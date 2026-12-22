@@ -384,7 +384,7 @@ async fn wait_satisfied_nodes(app: &Router) -> Vec<String> {
 #[tokio::test]
 async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
     use crate::db::decisions::{
-        discussion::admit,
+        discussion::{Admission, Source, admit},
         requests::{PublicationOutcome, begin_publication, load, settle_publication},
     };
 
@@ -478,8 +478,9 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
         assert!(settle_publication(&pool, id, posted).await.unwrap());
         if let Some((actor, ordinal)) = said {
             let request = load(&pool, id).await.unwrap().unwrap();
-            let by = (actor, message_id);
-            assert!(admit(&pool, &request, by, ordinal, "답").await.unwrap());
+            let by = (actor, Source::Discord(message_id));
+            let admission = admit(&pool, &request, by, ordinal, "답").await.unwrap();
+            assert!(matches!(admission, Admission::Recorded(_)));
         }
         let phase = if node == "repair" {
             "repair"

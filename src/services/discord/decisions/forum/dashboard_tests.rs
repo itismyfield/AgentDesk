@@ -1,0 +1,783 @@
+use std::time::Duration;
+
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, Request, header};
+use tower::ServiceExt;
+
+use super::*;
+use crate::services::discord::{Data, router, user_pairing};
+use crate::services::provider::ProviderKind;
+use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+const PAIRINGS: &str = "/user-session/pairings";
+const SESSION: &str = "/user-session";
+const INBOX: &str = "/decision-inbox";
+const STRANGER: u64 = 101;
+
+struct Reply {
+    status: StatusCode,
+    body: Value,
+    headers: HeaderMap,
+}
+
+impl Reply {
+    fn reason(&self) -> &str {
+        self.body["context"]["reason"].as_str().unwrap_or("")
+    }
+
+    fn cookies(&self) -> Vec<String> {
+        let cookies = self.headers.get_all(header::SET_COOKIE).iter();
+        cookies
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn issued(&self, name: &str) -> String {
+        let cookies = self.cookies();
+        let cookie = cookies.iter().find(|cookie| cookie.starts_with(name));
+        cookie.unwrap().split(';').next().unwrap().to_string()
+    }
+}
+
+async fn http(app: &Router, (method, path): (&str, &str), cookie: &str, body: Value) -> Reply {
+    http_with(app, (method, path), cookie, body, &[]).await
+}
+
+async fn http_with(
+    app: &Router,
+    (method, path): (&str, &str),
+    cookie: &str,
+    body: Value,
+    extra: &[(&str, &str)],
+) -> Reply {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", "Bearer dashboard-fixture")
+        .header("content-type", "application/json")
+        .header("cookie", cookie)
+        .header("host", "localhost");
+    if !extra.iter().any(|(name, _)| *name == "origin") {
+        request = request.header("origin", "https://localhost");
+    }
+    for (name, value) in extra {
+        request = request.header(*name, *value);
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, 1 << 20).await.unwrap();
+    Reply {
+        status: parts.status,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        headers: parts.headers,
+    }
+}
+
+struct Opened {
+    path: String,
+    id: Value,
+    cookie: String,
+}
+
+impl Rig {
+    fn api(&self, owner: Option<u64>) -> Router {
+        let mut config = crate::config::Config::default();
+        config.discord.owner_id = owner;
+        config.server.auth_token = Some("dashboard-fixture".into());
+        crate::server::routes::api_router_with_pg(
+            config,
+            crate::eventbus::new_broadcast(),
+            Default::default(),
+            None,
+            Some(self.pool.clone()),
+        )
+    }
+
+    fn start_bot(&self) {
+        user_pairing::spawn(&self.shared);
+    }
+
+    async fn second_bot(&self) -> Arc<SharedData> {
+        let shared = discord::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        shared.settings.write().await.owner_user_id = Some(OWNER);
+        let ctx = self.shared.http.cached_serenity_ctx.get().unwrap().clone();
+        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        let ordering = std::sync::atomic::Ordering::SeqCst;
+        shared.bot_connected.store(true, ordering);
+        user_pairing::spawn(&shared);
+        shared
+    }
+
+    async fn open(&self, app: &Router) -> Opened {
+        let opened = http(app, ("POST", PAIRINGS), "", json!({})).await;
+        assert_eq!(opened.status, 201, "{}", opened.body);
+        let id = opened.body["pairing"]["pairing_id"].clone();
+        Opened {
+            path: format!("{PAIRINGS}/{}", id.as_str().unwrap()),
+            id,
+            cookie: opened.issued("adk_pairing"),
+        }
+    }
+
+    async fn dm_settled(&self, app: &Router, opened: &Opened) -> Value {
+        let settled = poll_within(
+            async || {
+                let seen = http(app, ("GET", &opened.path), &opened.cookie, Value::Null).await;
+                let pairing = seen.body["pairing"].clone();
+                match pairing["dm_state"] == "pending" {
+                    true => Err(pairing.to_string()),
+                    false => Ok(pairing),
+                }
+            },
+            WAIT_CAP,
+            "pairing DM",
+        );
+        settled.await.unwrap()
+    }
+
+    fn buttons(&self) -> [String; 2] {
+        let forum = self.mock.lock().unwrap();
+        let row = &forum.dms.last().unwrap()["components"][0]["components"];
+        [0, 1].map(|index| row[index]["custom_id"].as_str().unwrap().to_string())
+    }
+
+    async fn press(&self, custom_id: &str, user: u64, bot: bool) {
+        let click = serde_json::from_value(json!({
+            "id": "9100", "application_id": discord_mock::BOT_ID.to_string(), "type": 3,
+            "data": {"custom_id": custom_id, "component_type": 2},
+            "channel_id": DM.to_string(), "token": "t", "version": 1, "locale": "ko",
+            "user": {"id": user.to_string(), "username": "someone", "discriminator": null,
+                     "bot": bot},
+            "entitlements": [], "authorizing_integration_owners": {}, "attachment_size_limit": 1,
+            "message": message_json(1, discord_mock::BOT_ID, ""),
+        }))
+        .unwrap();
+        self.gateway(serenity::FullEvent::InteractionCreate {
+            interaction: serenity::Interaction::Component(click),
+        })
+        .await;
+    }
+
+    async fn gateway(&self, event: serenity::FullEvent) {
+        let data = Data {
+            shared: self.shared.clone(),
+            token: "test-token".into(),
+            provider: ProviderKind::Claude,
+        };
+        let ctx = self.shared.http.cached_serenity_ctx.get().unwrap();
+        router::handle_event(ctx, &event, &data).await.unwrap();
+    }
+
+    async fn login(&self, app: &Router) -> String {
+        let opened = self.open(app).await;
+        assert_eq!(self.dm_settled(app, &opened).await["dm_state"], "sent");
+        self.press(&self.buttons()[0], OWNER, false).await;
+        let proof = json!({"pairing_id": opened.id});
+        let session = http(app, ("POST", SESSION), &opened.cookie, proof).await;
+        assert_eq!(session.status, 200, "{}", session.body);
+        session.issued("adk_user_session")
+    }
+
+    async fn sql(&self, statement: &'static str) {
+        sqlx::query(statement).execute(&self.pool).await.unwrap();
+    }
+
+    async fn count(&self, statement: &'static str) -> i64 {
+        let count = sqlx::query_scalar(statement).fetch_one(&self.pool);
+        count.await.unwrap()
+    }
+
+    async fn deliver_pending(&self, id: Uuid) {
+        let events = store::pending(&self.pool, id).await.unwrap();
+        assert_eq!(events.len(), 1);
+        let (event, text) = &events[0];
+        let approved = decisions::load_event(&self.pool, *event).await.unwrap();
+        assert!(approved.unwrap().approves(text));
+        let reserved = decisions::reserve_first_attempt(&self.pool, *event, "ticket").await;
+        assert!(reserved.unwrap());
+        assert!(decisions::begin_write(&self.pool, *event).await.unwrap());
+        let done = (AttemptState::MayHaveSent, AttemptState::Delivered);
+        let moved = decisions::advance(&self.pool, *event, done, None, None).await;
+        assert!(moved.unwrap());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_pairing_by_dm_button_gives_only_the_asking_browser_one_session_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    rig.start_bot();
+    let other_node = rig.second_bot().await;
+    let foreign = [("origin", "https://other")];
+    let refused = http_with(&app, ("POST", PAIRINGS), "", json!({}), &foreign).await;
+    assert_eq!(
+        (refused.status, refused.reason()),
+        (StatusCode::FORBIDDEN, "origin_mismatch")
+    );
+
+    let opened = rig.open(&app).await;
+    let pairing = rig.dm_settled(&app, &opened).await;
+    assert_eq!(pairing["dm_state"], "sent");
+    let code = pairing["display_code"].as_str().unwrap();
+    assert!((10..=99).contains(&code.parse::<u8>().unwrap()));
+    let dm = rig.mock.lock().unwrap().dms[0].clone();
+    assert!(dm["content"].as_str().unwrap().contains(code), "{dm}");
+    let labels = &dm["components"][0]["components"];
+    assert_eq!(labels[0]["label"], "이 기기 연결");
+    assert_eq!(labels[1]["label"], "거절");
+
+    let again = http(&app, ("POST", PAIRINGS), &opened.cookie, json!({})).await;
+    assert_eq!(again.status, 200);
+    assert_eq!(again.body["pairing"]["pairing_id"], opened.id);
+
+    let proof = json!({"pairing_id": opened.id});
+    for browser in ["", "adk_pairing=another-browser"] {
+        let read = http(&app, ("GET", &opened.path), browser, Value::Null).await;
+        let take = http(&app, ("POST", SESSION), browser, proof.clone()).await;
+        let unknown = format!("{PAIRINGS}/{}", Uuid::new_v4());
+        let unknown = http(&app, ("GET", &unknown), browser, Value::Null).await;
+        for reply in [read, take, unknown] {
+            assert_eq!(reply.status, 403);
+            assert_eq!(reply.reason(), "pairing_browser_mismatch");
+        }
+    }
+
+    let [approve, _] = rig.buttons();
+    rig.press(&approve, STRANGER, false).await;
+    rig.press(&approve, OWNER, true).await;
+    let early = http(&app, ("POST", SESSION), &opened.cookie, proof.clone()).await;
+    assert_eq!(
+        (early.status, early.reason()),
+        (StatusCode::CONFLICT, "pairing_pending")
+    );
+    assert!(rig.mock.lock().unwrap().edits.is_empty());
+
+    rig.press(&approve, OWNER, false).await;
+    {
+        let forum = rig.mock.lock().unwrap();
+        assert_eq!(forum.edits.len(), 1);
+        assert_eq!(forum.edits[0]["components"], json!([]));
+    }
+    let take = || http(&app, ("POST", SESSION), &opened.cookie, proof.clone());
+    let (one, two) = tokio::join!(take(), take());
+    let (won, lost) = if one.status == 200 {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_eq!(won.status, 200, "{}", won.body);
+    assert_eq!(
+        (lost.status, lost.reason()),
+        (StatusCode::CONFLICT, "pairing_already_used")
+    );
+    assert_eq!(rig.count("SELECT COUNT(*) FROM user_sessions").await, 1);
+    assert_eq!(won.body["user"]["role"], "owner");
+    assert_eq!(won.headers["cache-control"], "no-store");
+    assert!(won.headers.get("etag").is_none());
+    let cookies = won.cookies();
+    let session = cookies
+        .iter()
+        .find(|c| c.starts_with("adk_user_session="))
+        .unwrap();
+    for part in [
+        "HttpOnly",
+        "SameSite=Strict",
+        "Path=/api",
+        "Max-Age=7776000",
+        "Secure",
+    ] {
+        assert!(session.contains(part), "{part}");
+    }
+    let cleared = cookies
+        .iter()
+        .find(|c| c.starts_with("adk_pairing=;"))
+        .unwrap();
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+
+    let stored: String = sqlx::query_scalar(
+        "SELECT CONCAT((SELECT jsonb_agg(to_jsonb(p)) FROM user_session_pairings p),
+                       (SELECT jsonb_agg(to_jsonb(s)) FROM user_sessions s))",
+    )
+    .fetch_one(&rig.pool)
+    .await
+    .unwrap();
+    let token = won.issued("adk_user_session");
+    for secret in [&opened.cookie, &token, &approve] {
+        let secret = secret.rsplit(['=', ':']).next().unwrap();
+        assert!(secret.len() == 64 && !stored.contains(secret));
+        assert!(!won.body.to_string().contains(secret));
+    }
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
+
+    let shown = http(&app, ("GET", SESSION), &token, Value::Null).await;
+    assert_eq!(shown.body["authenticated"], true);
+    assert!(shown.cookies().is_empty());
+    let revoked = http(&app, ("DELETE", SESSION), &token, Value::Null).await;
+    assert_eq!(revoked.body, json!({"revoked": true}));
+    let shown = http(&app, ("GET", SESSION), &token, Value::Null).await;
+    assert_eq!(shown.body["authenticated"], false);
+    drop(other_node);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_pairing_rejected_expired_failed_and_repeated_requests_give_no_session_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    let unowned = http(&rig.api(None), ("POST", PAIRINGS), "", json!({})).await;
+    assert_eq!(unowned.status, 503);
+    assert_eq!(unowned.reason(), "owner_not_configured");
+    rig.start_bot();
+
+    let rejected = rig.open(&app).await;
+    rig.dm_settled(&app, &rejected).await;
+    let [approve, reject] = rig.buttons();
+    rig.press(&reject, OWNER, false).await;
+    rig.press(&approve, OWNER, false).await;
+    let expired = rig.open(&app).await;
+    rig.dm_settled(&app, &expired).await;
+    rig.press(&rig.buttons()[0], OWNER, false).await;
+    let changed = json!({"pairing_id": expired.id});
+    let other_owner = rig.api(Some(STRANGER));
+    let changed = http(&other_owner, ("POST", SESSION), &expired.cookie, changed).await;
+    assert_eq!(
+        (changed.status, changed.reason()),
+        (StatusCode::FORBIDDEN, "owner_required")
+    );
+    rig.sql("UPDATE user_session_pairings SET expires_at = NOW() WHERE state = 'approved'")
+        .await;
+
+    rig.mock.lock().unwrap().refuse_dm = true;
+    let failed = rig.open(&app).await;
+    assert_eq!(rig.dm_settled(&app, &failed).await["dm_state"], "failed");
+    for (opened, status, reason, state) in [
+        (&rejected, 403, "pairing_rejected", "rejected"),
+        (&expired, 410, "pairing_expired", "expired"),
+        (&failed, 409, "pairing_pending", "pending"),
+    ] {
+        let proof = json!({"pairing_id": opened.id});
+        let taken = http(&app, ("POST", SESSION), &opened.cookie, proof).await;
+        assert_eq!((taken.status.as_u16(), taken.reason()), (status, reason));
+        let seen = http(&app, ("GET", &opened.path), &opened.cookie, Value::Null).await;
+        assert_eq!(seen.body["pairing"]["state"], state);
+    }
+    let fourth = http(&app, ("POST", PAIRINGS), "", json!({})).await;
+    assert_eq!(fourth.status, 429);
+    assert_eq!(fourth.reason(), "pairing_rate_limited");
+    let wait: u64 = fourth.headers["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=600).contains(&wait));
+    rig.sql("UPDATE user_session_pairings SET created_at = NOW() - INTERVAL '11 minutes'")
+        .await;
+    let retried = http(&app, ("POST", PAIRINGS), &failed.cookie, json!({})).await;
+    assert_eq!(retried.status, 201, "a failed DM is asked again");
+    assert_ne!(retried.body["pairing"]["pairing_id"], failed.id);
+    assert_eq!(rig.count("SELECT COUNT(*) FROM user_sessions").await, 0);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_other_dm_buttons_and_dm_messages_stay_unhandled_pg() {
+    let rig = Rig::new().await;
+    let id = rig.ask().await;
+    rig.sweep().await;
+    let handle = rig.read(id).await.button_handles[0].clone();
+    rig.press(&handle, OWNER, false).await;
+    let mut message = discord_mock::user_message(9200, "안녕");
+    message.author.id = serenity::UserId::new(OWNER);
+    message.channel_id = serenity::ChannelId::new(DM);
+    message.guild_id = None;
+    rig.gateway(serenity::FullEvent::Message {
+        new_message: message,
+    })
+    .await;
+    assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
+    assert!(rig.shared.dispatch.intake_dedup.is_empty());
+    let forum = rig.mock.lock().unwrap();
+    assert!(forum.callbacks == 0 && forum.edits.is_empty() && forum.dms.is_empty());
+    drop(forum);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_session_renews_once_a_day_and_never_after_it_ended_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    rig.start_bot();
+    let token = rig.login(&app).await;
+    let id = rig.ask().await;
+    rig.sweep().await;
+    let select = format!("{INBOX}/{id}/selection");
+    let row = "SELECT xmin::TEXT FROM user_sessions";
+    let version =
+        async || -> String { sqlx::query_scalar(row).fetch_one(&rig.pool).await.unwrap() };
+    let hundred = async || {
+        let calls = (0..100).map(|_| http(&app, ("GET", SESSION), &token, Value::Null));
+        let replies = futures::future::join_all(calls).await;
+        let signed = |reply: &&Reply| reply.body["authenticated"] == true;
+        assert_eq!(replies.iter().filter(signed).count(), 100);
+        let cookies = replies.iter().flat_map(Reply::cookies);
+        cookies.collect::<Vec<_>>()
+    };
+    let before = version().await;
+    assert!(hundred().await.is_empty());
+    assert_eq!(version().await, before);
+
+    rig.sql("UPDATE user_sessions SET renewed_at = NOW() - INTERVAL '25 hours', expires_at = NOW() + INTERVAL '1 day'").await;
+    let reissued = hundred().await;
+    assert_eq!(reissued.len(), 1);
+    assert!(reissued[0].starts_with(&token));
+    assert!(reissued[0].contains("Max-Age=7776000") && reissued[0].contains("Secure"));
+    let renewed = "SELECT COUNT(*) FROM user_sessions
+                   WHERE expires_at > NOW() + INTERVAL '89 days'";
+    assert_eq!(rig.count(renewed).await, 1);
+
+    rig.sql("UPDATE user_sessions SET renewed_at = NOW() - INTERVAL '25 hours'")
+        .await;
+    let pairing = http(&app, ("POST", PAIRINGS), &token, json!({})).await;
+    assert_eq!(pairing.status, 201);
+    assert_eq!(pairing.issued("adk_user_session"), token);
+    assert!(!pairing.issued("adk_pairing").is_empty());
+    assert!(hundred().await.is_empty());
+
+    rig.sql("UPDATE user_sessions SET renewed_at = NOW() - INTERVAL '25 hours'")
+        .await;
+    let bad = http(
+        &app,
+        ("POST", &select),
+        &token,
+        json!({"option_ordinal": 9}),
+    )
+    .await;
+    assert_eq!(
+        (bad.status, bad.reason()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "option_not_found")
+    );
+    assert_eq!(
+        bad.cookies().len(),
+        1,
+        "a refused write still reissues its renewed cookie"
+    );
+    let least = json!({"option_ordinal": i64::MIN});
+    let least = http(&app, ("POST", &select), &token, least).await;
+    assert_eq!(least.reason(), "option_not_found");
+
+    rig.sql("UPDATE user_sessions SET renewed_at = NOW() - INTERVAL '25 hours'")
+        .await;
+    let pick = json!({"option_ordinal": 1});
+    let held = version().await;
+    let other_owner = rig.api(Some(STRANGER));
+    let shown = http(&other_owner, ("GET", SESSION), &token, Value::Null).await;
+    assert_eq!(shown.body["authenticated"], false);
+    let denied = http(&other_owner, ("POST", &select), &token, pick.clone()).await;
+    assert_eq!(
+        (denied.status, denied.reason()),
+        (StatusCode::FORBIDDEN, "owner_required")
+    );
+    assert_eq!(version().await, held);
+    for end in [
+        "UPDATE user_sessions SET revoked_at = NOW()",
+        "UPDATE user_sessions SET revoked_at = NULL, expires_at = NOW()",
+    ] {
+        sqlx::query(end).execute(&rig.pool).await.unwrap();
+        let held = version().await;
+        let denied = http(&app, ("POST", &select), &token, pick.clone()).await;
+        assert_eq!(denied.status, 403);
+        assert_eq!(denied.reason(), "user_session_required");
+        assert!(denied.cookies().is_empty());
+        assert_eq!(version().await, held);
+    }
+    assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_selection_is_shown_to_late_discord_click_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    rig.start_bot();
+    let token = rig.login(&app).await;
+    let id = rig.ask().await;
+    rig.sweep().await;
+    let request = rig.read(id).await;
+    let path = format!("{INBOX}/{id}/selection");
+    let won = http(&app, ("POST", &path), &token, json!({"option_ordinal": 1})).await;
+    assert_eq!(won.status, 201, "{}", won.body);
+    let mut pressed = click(&request, OWNER, &request.button_handles[1], 800);
+    pressed.guild_id = Some(serenity::GuildId::new(GUILD));
+    rig.gateway(serenity::FullEvent::InteractionCreate {
+        interaction: serenity::Interaction::Component(pressed),
+    })
+    .await;
+    {
+        let forum = rig.mock.lock().unwrap();
+        let answer = forum.edits.last().unwrap()["content"].as_str().unwrap();
+        assert!(answer.contains('1') && answer.contains("진행"), "{answer}");
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_and_discord_selections_race_for_one_row_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    rig.start_bot();
+    let id = rig.ask().await;
+    rig.sweep().await;
+    let select = format!("{INBOX}/{id}/selection");
+    let pick = json!({"option_ordinal": 1});
+    for headers in [vec![], vec![("x-agent-id", "asker")]] {
+        let refused = http_with(&app, ("POST", &select), "", pick.clone(), &headers).await;
+        assert_eq!(refused.status, 403);
+        assert_eq!(refused.reason(), "user_session_required");
+    }
+    let token = rig.login(&app).await;
+    let both = [("x-agent-id", "asker")];
+    let both = http_with(&app, ("POST", &select), &token, pick.clone(), &both).await;
+    assert_eq!(
+        (both.status, both.reason()),
+        (StatusCode::BAD_REQUEST, "actor_ambiguous")
+    );
+    let foreign = [("origin", "https://other")];
+    let foreign = http_with(&app, ("POST", &select), &token, pick.clone(), &foreign).await;
+    assert_eq!(
+        (foreign.status, foreign.reason()),
+        (StatusCode::FORBIDDEN, "origin_mismatch")
+    );
+    let extra = json!({"option_ordinal": 1, "actor": "someone"});
+    let extra = http(&app, ("POST", &select), &token, extra).await;
+    assert_eq!(
+        (extra.status, extra.reason()),
+        (StatusCode::BAD_REQUEST, "invalid_body")
+    );
+    let missing = format!("{INBOX}/{}/selection", Uuid::new_v4());
+    let missing = http(&app, ("POST", &missing), &token, pick.clone()).await;
+    assert_eq!(
+        (missing.status, missing.reason()),
+        (StatusCode::NOT_FOUND, "decision_not_found")
+    );
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM decision_input_events")
+            .await,
+        0
+    );
+
+    let request = rig.read(id).await;
+    let clicked = click(&request, OWNER, &request.button_handles[1], 800);
+    let (web, discord) = tokio::join!(
+        http(&app, ("POST", &select), &token, pick.clone()),
+        discussion::select(&clicked, &rig.shared)
+    );
+    let discord_won = discord.unwrap() == discussion::Selection::Recorded;
+    assert_eq!(
+        web.status,
+        if discord_won { 409 } else { 201 },
+        "{}",
+        web.body
+    );
+    let selections = "SELECT COUNT(*) FROM decision_input_events WHERE kind = 'selection'";
+    assert_eq!(rig.count(selections).await, 1);
+    let detail = http(&app, ("GET", &format!("{INBOX}/{id}")), "", Value::Null).await;
+    let first = &detail.body["decision"]["selection"];
+    let (source, ordinal) = if discord_won {
+        ("discord", 2)
+    } else {
+        ("dashboard", 1)
+    };
+    assert_eq!(
+        (&first["source"], &first["ordinal"]),
+        (&json!(source), &json!(ordinal))
+    );
+    assert_eq!(first["selected_by"], OWNER.to_string());
+    assert_eq!(detail.body["decision"]["lifecycle"], "selecting");
+    assert_eq!(
+        detail.body["decision"]["not_selectable_reason"],
+        "already_selected"
+    );
+    let loser = json!({"option_ordinal": 3 - ordinal});
+    let loser = http(&app, ("POST", &select), &token, loser).await;
+    assert_eq!(
+        (loser.status, loser.reason()),
+        (StatusCode::CONFLICT, "already_selected")
+    );
+    assert_eq!(&loser.body["context"]["selection"], first);
+    let same = http(
+        &app,
+        ("POST", &select),
+        &token,
+        json!({"option_ordinal": ordinal}),
+    )
+    .await;
+    assert_eq!(same.status, 200);
+    assert_eq!(
+        (&same.body["recorded"], &same.body["selection"]),
+        (&json!(false), first)
+    );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_opinion_is_noticed_once_and_a_choice_closes_the_post_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    rig.start_bot();
+    let token = rig.login(&app).await;
+    let id = rig.ask().await;
+    let select = format!("{INBOX}/{id}/selection");
+    let opine = format!("{INBOX}/{id}/opinions");
+    let pick = json!({"option_ordinal": 1});
+    let early = http(&app, ("POST", &select), &token, pick.clone()).await;
+    assert_eq!(
+        (early.status, early.reason()),
+        (StatusCode::CONFLICT, "decision_not_published")
+    );
+    rig.sweep().await;
+
+    let mut said = json!({"text": "🙂".repeat(900), "idempotency_key": Uuid::new_v4()});
+    let first = http(&app, ("POST", &opine), &token, said.clone()).await;
+    assert_eq!(first.status, 201, "{}", first.body);
+    let again = http(&app, ("POST", &opine), &token, said.clone()).await;
+    assert_eq!(again.status, 200);
+    assert_eq!(
+        again.body,
+        json!({"recorded": false, "event_id": first.body["event_id"]})
+    );
+    said["text"] = json!("다른 의견");
+    let other = http(&app, ("POST", &opine), &token, said.clone()).await;
+    assert_eq!(
+        (other.status, other.reason()),
+        (StatusCode::CONFLICT, "idempotency_conflict")
+    );
+    for text in ["", "a".repeat(1_801).as_str()] {
+        said["text"] = json!(text);
+        let refused = http(&app, ("POST", &opine), &token, said.clone()).await;
+        assert_eq!(refused.status, 422);
+        assert_eq!(refused.reason(), "opinion_length");
+    }
+
+    rig.deliver_pending(id).await;
+    for _ in 0..2 {
+        rig.sweep().await;
+    }
+    let sent = rig.drain().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "200 OK", "{sent:?}");
+    {
+        let forum = rig.mock.lock().unwrap();
+        assert!(forum.references.is_empty());
+        let notice = &forum.messages.last().unwrap().2;
+        assert!(notice.starts_with("의견 전달됨"), "{notice}");
+    }
+    let settled = "SELECT COUNT(*) FROM decision_followups WHERE kind = 'notice'";
+    assert_eq!(rig.count(settled).await, 1);
+
+    worker::spawn(&rig.shared, rig.registry.clone());
+    let chosen = http(&app, ("POST", &select), &token, pick).await;
+    assert_eq!(chosen.status, 201, "{}", chosen.body);
+    poll_within(
+        async || match rig.starter() {
+            (_, disabled) if disabled == [true, true] => Ok(()),
+            (text, _) => Err(text),
+        },
+        Duration::from_secs(20),
+        "the Discord post to close its buttons",
+    )
+    .await
+    .unwrap();
+    rig.settle_as(id, "selection", "delivered").await;
+    rig.sweep().await;
+    rig.sweep().await;
+    let bot = discord_mock::BOT_ID;
+    let left = store::live_requests(&rig.pool, bot, bot).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_inbox_revalidates_pages_and_never_shows_requester_secrets_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    let mut listener = sqlx::postgres::PgListener::connect_with(&rig.pool)
+        .await
+        .unwrap();
+    listener.listen("adk_dashboard").await.unwrap();
+    let id = rig.ask_with(json!({"record_only": true})).await;
+    let created = await_within(listener.recv(), WAIT_CAP).await.unwrap();
+    let created: Value = serde_json::from_str(created.payload()).unwrap();
+    assert_eq!(
+        created,
+        json!({"topic": "decision", "id": id, "project_id": null, "op": "created",
+               "revision": null, "hint": null})
+    );
+    rig.sweep().await;
+    let detail = format!("{INBOX}/{id}");
+    let handles = rig.read(id).await.button_handles;
+    let mut tags = Vec::new();
+    for path in [INBOX, detail.as_str()] {
+        let read = http(&app, ("GET", path), "", Value::Null).await;
+        assert_eq!(read.status, 200, "{}", read.body);
+        assert_eq!(read.headers["cache-control"], "no-cache");
+        for secret in ["capability", "button_handles", CAPABILITY, &handles[0]] {
+            assert!(!read.body.to_string().contains(secret), "{secret}");
+        }
+        tags.push((path, read.headers["etag"].to_str().unwrap().to_string()));
+    }
+
+    rig.sql("NOTIFY adk_dashboard, 'published'").await;
+    while await_within(listener.recv(), WAIT_CAP)
+        .await
+        .unwrap()
+        .payload()
+        != "published"
+    {}
+    store::scanned(&rig.pool, id, None).await.unwrap();
+    rig.sql("NOTIFY adk_dashboard, 'scanned'").await;
+    let next = await_within(listener.recv(), WAIT_CAP).await.unwrap();
+    assert_eq!(next.payload(), "scanned", "a scan is not a change");
+    for (path, tag) in &tags {
+        let known = [("if-none-match", tag.as_str())];
+        let again = http_with(&app, ("GET", path), "", Value::Null, &known).await;
+        assert_eq!(again.status, 304, "{path}");
+    }
+
+    rig.says(OWNER, "의견 하나");
+    rig.says(OWNER, "2번");
+    rig.sweep().await;
+    let shown = http(&app, ("GET", &detail), "", Value::Null).await;
+    let decision = &shown.body["decision"];
+    assert_eq!(decision["lifecycle"], "closed");
+    assert_eq!(decision["selection"]["source"], "discord");
+    assert_eq!(decision["selection"]["label"], "축소");
+    assert_eq!(decision["opinions"][0]["text"], "의견 하나");
+    assert_eq!(decision["discord"]["publication"], "published");
+    let url = format!("https://discord.com/channels/{GUILD}/800");
+    assert_eq!(decision["discord"]["thread_url"], url);
+
+    let newer = rig.ask_with(json!({"ref": "r2"})).await;
+    let page = |query: String| http_owned(&app, format!("{INBOX}?{query}"));
+    let first = page("status=all&limit=1".into()).await;
+    assert_eq!(first.body["open_count"], 1);
+    assert_eq!(first.body["decisions"][0]["request_id"], newer.to_string());
+    let cursor = first.body["next_cursor"].as_str().unwrap();
+    let second = page(format!("status=all&limit=1&cursor={cursor}")).await;
+    assert_eq!(second.body["decisions"][0]["request_id"], id.to_string());
+    assert!(second.body["next_cursor"].is_null());
+    for (query, reason) in [
+        (format!("status=closed&cursor={cursor}"), "invalid_cursor"),
+        ("cursor=broken".into(), "invalid_cursor"),
+        ("limit=201".into(), "invalid_query"),
+    ] {
+        let refused = page(query).await;
+        assert_eq!((refused.status.as_u16(), refused.reason()), (400, reason));
+    }
+    drop(listener);
+    rig.close().await;
+}
+
+async fn http_owned(app: &Router, path: String) -> Reply {
+    http(app, ("GET", &path), "", Value::Null).await
+}

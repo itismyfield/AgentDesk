@@ -2,9 +2,10 @@
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
-    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, health_api, hooks,
-    monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
-    termination_events, transcript_rotation,
+    channel_clear_api, cluster, decision_api, decision_inbox, decisions, dispatched_sessions,
+    health_api, hooks, monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api,
+    queued_inputs_api, request_actor::DashboardState, termination_events, transcript_rotation,
+    user_session,
 };
 use axum::{
     Router,
@@ -16,6 +17,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         .unwrap_or_default()
         .join(".local/bin/cua-driver");
     let handoff = super::super::desktop_handoff::router(state.clone(), driver);
+    let dashboard = DashboardState::new(state.pg_pool.clone(), state.config.discord.owner_id);
     protected_api_domain(
         Router::new()
             .route("/health/detail", get(health_api::health_detail_handler))
@@ -170,10 +172,41 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/internal/node-probe/readiness",
                 post(cluster::probe_local_readiness),
             )
+            .merge(decision_inbox_routes().with_state(dashboard.clone()))
+            .merge(user_session_routes().with_state(dashboard))
             .merge(herdr_routes()),
         state,
     )
     .merge(handoff)
+}
+
+fn decision_inbox_routes() -> Router<DashboardState> {
+    Router::new()
+        .route("/decision-inbox", get(decision_inbox::list))
+        .route("/decision-inbox/{request_id}", get(decision_inbox::detail))
+        .route(
+            "/decision-inbox/{request_id}/selection",
+            post(decision_inbox::select),
+        )
+        .route(
+            "/decision-inbox/{request_id}/opinions",
+            post(decision_inbox::opine),
+        )
+}
+
+fn user_session_routes() -> Router<DashboardState> {
+    Router::new()
+        .route(
+            "/user-session",
+            get(user_session::show)
+                .post(user_session::issue)
+                .delete(user_session::revoke),
+        )
+        .route("/user-session/pairings", post(user_session::open_pairing))
+        .route(
+            "/user-session/pairings/{pairing_id}",
+            get(user_session::pairing),
+        )
 }
 
 /// Herdr hosting exists only on unix; elsewhere `/herdr/terminate` answers 404.

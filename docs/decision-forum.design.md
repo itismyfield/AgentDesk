@@ -18,6 +18,13 @@
 - 결론은 답글로 올리고 starter에는 "요청자가 종료함"을 표시한다.
 - 아직 시작할 수 없는 대상은 예약하지 않고 기다린다.
 
+## 대시보드 선택·의견 (#10106)
+
+- 대시보드의 `/api/decision-inbox`와 Discord 버튼·답글은 같은 `admit` 트랜잭션을 쓴다. 요청 행을 `FOR UPDATE`로 잠그고 `selection:<request_id>`가 유일하므로 먼저 기록된 선택만 남는다. 기존 `/api/decisions`의 ask·show·reply·close 권한은 그대로다.
+- 대시보드 입력은 `decision_input_events.source = 'dashboard'`이고 `source_message_id`가 없다. 의견 알림의 멱등 키는 `COALESCE(source_message_id, event_id)`이며 답글 참조와 멘션이 없다.
+- 선택과 의견은 소유자 기기 세션만 보낼 수 있다. 연결 승인은 `src/services/discord/user_pairing.rs`가 소유자 DM으로 보낸 버튼 하나로 하고, 화면에 입력하는 코드는 없다. DB에는 임시 쿠키·버튼·세션 값의 해시만 남는다.
+- 결정 테이블 트리거가 `adk_dashboard`로 변경을 알린다. `scanned_at` 갱신은 알리지 않는다.
+
 ## 설계
 
 ### 1. 계약·수명

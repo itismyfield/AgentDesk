@@ -53,8 +53,25 @@ pub(super) fn router(
         app.route("/", get(runner_entry))
             .route("/settings", get(runner_entry))
     };
-    // Outermost, so static files, fallbacks, /ws and hook routes are filtered too.
-    peer_filter.wrap(browser_guard.wrap(app))
+    session_cache_policy(peer_filter.wrap(browser_guard.wrap(app)), "/api/")
+}
+
+fn api_domain<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    path.strip_prefix(prefix)?.split('/').next()
+}
+
+pub(super) fn session_cache_policy(app: Router, root: &'static str) -> Router {
+    app.layer(axum::middleware::map_response(
+        move |uri: axum::http::Uri, mut response: axum::response::Response| async move {
+            if api_domain(uri.path(), root) == Some("user-session") {
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-store"),
+                );
+            }
+            response
+        },
+    ))
 }
 
 async fn runner_entry() -> impl axum::response::IntoResponse {
