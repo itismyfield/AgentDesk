@@ -417,8 +417,7 @@ def _copy_tables(source, target, data_dir, staging, publish, deadline, channels)
         projection = ", ".join(_projection(k, v) for k, v in fields.items())
         if table == "intake_outbox":
             projection += ", (dense_rank() OVER (ORDER BY COALESCE(routing_receipt_id,id)) - 1) / 128"
-        order = "lock_key" if table == "resource_locks" else "id"
-        export.append(f"\\copy (SELECT {projection} FROM {name} ORDER BY {order}) TO '{table}.csv' WITH (FORMAT csv)")
+        export.append(f"\\copy (SELECT {projection} FROM {name} ORDER BY id) TO '{table}.csv' WITH (FORMAT csv)")
         if table == "intake_outbox":
             load.extend(_load_intake(columns))
         else:

@@ -112,23 +112,6 @@ impl RelayProducerRegistry {
         None
     }
 
-    /// Snapshot of `(session_name, frames_received)` pairs — used by the
-    /// `/api/cluster/sessions` diagnostic so operators can confirm the
-    /// supervisor-owned relay is no longer a zero-frame path.
-    pub fn frames_received_snapshot(&self) -> HashMap<String, u64> {
-        self.by_session
-            .read()
-            .map(|guard| {
-                guard
-                    .iter()
-                    .map(|(name, producer)| {
-                        (name.clone(), producer.metrics().snapshot().frames_received)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     /// Number of currently-registered producers. Test-only convenience.
     #[cfg(test)]
     pub fn len(&self) -> usize {

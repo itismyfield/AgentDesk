@@ -36,17 +36,10 @@ pub(super) fn router(
     if include_hook_receiver {
         app = app.merge(
             crate::services::claude_tui::hook_server::hook_receiver_router().route_layer(
-                axum::middleware::from_fn_with_state(state.clone(), routes::auth::auth_middleware),
+                axum::middleware::from_fn_with_state(state, routes::auth::auth_middleware),
             ),
         );
     }
-    // The event-driven TUI wait path is needed even before hook publication.
-    // Apply auth only to matched routes so unknown paths retain their 404.
-    app = app.merge(
-        crate::services::claude_tui::tui_relay::router().route_layer(
-            axum::middleware::from_fn_with_state(state, routes::auth::auth_middleware),
-        ),
-    );
     let app = if dashboard_enabled {
         dashboard_provision::serve_dashboard(app, dashboard_dir, true)
     } else {

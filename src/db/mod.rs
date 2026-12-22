@@ -4,9 +4,6 @@ pub mod campaigns;
 pub use adk_store::cancel_tombstones;
 pub(crate) mod channel_custody_lock;
 pub mod channel_home_preferences;
-pub mod cluster {
-    pub mod task_semaphores;
-}
 pub mod decision_forums;
 pub mod decisions;
 #[cfg(test)]
@@ -39,7 +36,6 @@ pub mod prompt_manifests;
 pub use adk_store::provider_session_prompts;
 pub mod relay_dead_letter;
 pub mod replay_disposition;
-pub mod search;
 pub mod session_agent_resolution;
 pub mod session_evidence;
 pub mod session_observability;

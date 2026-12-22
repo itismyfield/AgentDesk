@@ -1172,7 +1172,6 @@ mod dashboard_response_types {
         bindings.response::<handlers::RoutineLifecycleResult>();
         bindings.response::<release_notes::ReleaseNoteList>();
         bindings.response::<release_notes::ReleaseNote>();
-        bindings.response::<super::super::cron_api::CronJobsResponse>();
         bindings
             .response::<crate::services::agents::serialization::AgentDispatchedSessionsResponse>();
         bindings.response::<super::super::discord::DiscordBindingsResponse>();

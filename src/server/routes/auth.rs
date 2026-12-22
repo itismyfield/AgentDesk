@@ -85,9 +85,7 @@ pub(crate) async fn issue_ws_ticket(
 /// Same-origin (Origin/Referer) bypass is intentionally NOT honoured for these
 /// paths because headers are trivially forgeable by a LAN attacker.
 fn is_internal_loopback_path(path: &str) -> bool {
-    path.starts_with("/hook/")
-        || path.starts_with("/hooks/")
-        || path.starts_with("/tui/")
+    path.starts_with("/hooks/")
         || path == "/dispatched-sessions/webhook"
         || path.starts_with("/internal/")
 }

@@ -103,10 +103,10 @@ def collect_mounted_root_surface_endpoints(
 ) -> list[EndpointPair]:
     """Collect documented control routes mounted outside the nested /api router.
 
-    The root web surface composes the TUI and hook routers separately. Keep the
-    route scan tied to those mount points so a docs entry becomes stale when a
-    router is no longer mounted, while newly declared routes in those mounted
-    modules are discovered automatically.
+    The root web surface composes the hook router separately. Keep the
+    route scan tied to that mount point so a docs entry becomes stale when a
+    router is no longer mounted, while newly declared routes in that mounted
+    module are discovered automatically.
     """
 
     repo_root = inventory.REPO_ROOT
@@ -118,10 +118,6 @@ def collect_mounted_root_surface_endpoints(
         for line in web_surface.splitlines()
     )
     source_paths = [web_surface_path]
-    if re.search(r"\btui_relay::router\s*\(", active_web_surface):
-        source_paths.append(
-            repo_root / "src" / "services" / "claude_tui" / "tui_relay.rs"
-        )
     if re.search(r"\bhook_receiver_router\s*\(", active_web_surface):
         source_paths.append(
             repo_root / "src" / "services" / "claude_tui" / "hook_server.rs"
@@ -135,7 +131,7 @@ def collect_mounted_root_surface_endpoints(
     for source_path in source_paths:
         for entry in inventory.parse_route_file(source_path, "", by_file, by_name):
             # / and /settings are browser UI pages, not API/control surfaces.
-            if entry.path == "/ws" or entry.path.startswith(("/tui/", "/hooks/")):
+            if entry.path == "/ws" or entry.path.startswith("/hooks/"):
                 entries.append(EndpointPair(entry.method.upper(), entry.path))
     return entries
 
