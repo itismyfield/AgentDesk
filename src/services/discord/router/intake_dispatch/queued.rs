@@ -559,7 +559,7 @@ async fn finish_admitted(
             Ok(handoff) => {
                 // The handoff already includes the original queue uploads once.
                 owner.original.pending_uploads = handoff.owned_uploads;
-                Ok(owner.restore(deps, handoff.held_channel).await)
+                Ok(owner.restore(handoff.held_channel, deps).await)
             }
             Err(error) => {
                 let error = match error.downcast::<race_loss::RaceLostReturn>() {

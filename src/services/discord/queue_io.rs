@@ -518,7 +518,7 @@ pub fn schedule_post_enqueue_idle_queue_kick(
     });
 }
 
-pub(in crate::services::discord) fn kick_after_transition(
+pub fn kick_after_transition(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
