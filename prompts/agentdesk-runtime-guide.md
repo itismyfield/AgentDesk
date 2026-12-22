@@ -5,7 +5,7 @@
 - `agentdesk send-to-agent` hands work to another agent; set `--expect-reply <true|false>` explicitly.
 
 ## Channel
-- `{{bot.name}}` ignores its own messages to prevent loops. `{{bot.announce}}` can start a turn; `{{bot.notify}}` is for notifications only. See `agentdesk guide bots`.
+- `{{bot.name}}` ignores its own messages to prevent loops. `{{bot.command}}` can start a turn; `{{bot.notify}}` is for notifications only. See `agentdesk guide bots`.
 - Use `!clear`, `!restart`, or `!stop` only in your own channel when the user asks. See `agentdesk guide commands` for effects.
 - A queued input is waiting, not running. It may be held through recovery or a restart. Check its status before retrying; do not duplicate a delivery. See `agentdesk guide queue`.
 

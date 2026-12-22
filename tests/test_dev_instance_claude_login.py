@@ -418,7 +418,7 @@ class ClaudeLoginTests(TestCase):
                                              stop_grace=.1, max_aux=resource_plan(env)[0], pg_pool=4, pg_reserve=1)))
         up = ['up', '--instance', root.name, '--head', manifest['head'], '--resources', str(resources),
               '--binary-sha256', hashlib.sha256(binary.read_bytes()).hexdigest(), '--wall-timeout', '2', '--stop-grace', '.1']
-        frame = dict(kind='admission', schema=1, identities=dict(announce_bot_token='900003', claude_bot_token='900001',
+        frame = dict(kind='admission', schema=1, identities=dict(command_bot_token='900003', claude_bot_token='900001',
                                                                 codex_bot_token='900002', notify_bot_token='900006'))
         def lose_slot(*args, **kwargs):
             source.unlink()

@@ -140,33 +140,38 @@ pub(super) fn submit_owned(
             ),
         );
     }
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let (ticket, transcript, session) = (
-        slot.clone(),
+    let (transcript, session) = (
         transcript_path_string.to_owned(),
         tmux_session_name.to_owned(),
     );
     let sid = resolved_session_id.to_owned();
-    let submit = Box::new(move |frame: String| {
-        crate::services::claude_tui::guarded_outcome::set_fresh_receipt_source(&transcript, &sid);
-        let submitted = submit_on_created_pane(
-            &transcript,
-            fresh_turn_start_offset,
-            cancel_token.as_deref(),
-            &session,
-            &frame,
-        )?;
-        *ticket.lock().unwrap_or_else(|e| e.into_inner()) = Some(submitted);
-        Ok(())
-    });
     let source = serde_json::json!({"kind":"pre_source",
         "expected_session_id":resolved_session_id,
         "expected_transcript":transcript_path_string,"binding_watermark":null});
-    hook(Lineage::Created, target, source, None, submit).map_err(OwnedLaunch::Settled)?;
-    let submitted = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    submitted.ok_or_else(|| {
-        OwnedLaunch::Settled("owner submitted without the first prompt's ticket".into())
-    })
+    crate::services::claude_tui::owner_input::run_owned_hook(
+        hook,
+        Lineage::Created,
+        target,
+        source,
+        None,
+        "owner submitted without the first prompt's ticket",
+        move |frame, ticket| {
+            crate::services::claude_tui::guarded_outcome::set_fresh_receipt_source(
+                &transcript,
+                &sid,
+            );
+            let submitted = submit_on_created_pane(
+                &transcript,
+                fresh_turn_start_offset,
+                cancel_token.as_deref(),
+                &session,
+                &frame,
+            )?;
+            *ticket = Some(submitted);
+            Ok(())
+        },
+    )
+    .map_err(OwnedLaunch::Settled)
 }
 
 fn submit_using(

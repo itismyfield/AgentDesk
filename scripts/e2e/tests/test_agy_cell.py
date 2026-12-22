@@ -27,13 +27,13 @@ from scripts.e2e.agy_cell import __main__ as cell_cli, driver, instance, judge, 
 from scripts.e2e.continuous import __main__ as continuous_cli, budget, channel_lock, publication, release_host, runner, summary  # noqa: E402
 from scripts.e2e.continuous.store import read_json, write_json  # noqa: E402
 
-BOT, ANNOUNCE, CHANNEL, HEAD = TEST_ANTIGRAVITY_APP_ID, "900006", "900004", "a" * 40
+BOT, COMMAND, CHANNEL, HEAD = TEST_ANTIGRAVITY_APP_ID, "900006", "900004", "a" * 40
 FOOTER = "-# ⏱️ 3s"
 MANIFEST = {"instance_id": "inst", "head": HEAD, "root": "/nonexistent-agy-root",
             "api": {"self_url": "http://127.0.0.1:18791"},
             "profile": {"name": "agy-headless", "channels": [CHANNEL], "bots": {"antigravity": BOT, "driver": "900003"}}}
 ADMITTED = Admission(MANIFEST, {"nonce": "n1", "binary_sha256": "b" * 64},
-                     [{"name": "announce_bot_token", "application_id": ANNOUNCE}])
+                     [{"name": "command_bot_token", "application_id": COMMAND}])
 
 
 def long_parts(run):
@@ -54,7 +54,7 @@ class Cell:
     def sleep(self, seconds):
         self.now += max(seconds, 0.5)
 
-    def send_announce(self, channel, text):
+    def send_command(self, channel, text):
         self.inputs.append((str(1000 * (len(self.inputs) + 1)), self.now, text))
         return self.inputs[-1][0]
 
@@ -164,13 +164,13 @@ class E65Verdict(unittest.TestCase):
         calls = []
         def request(role, method, path, body=None):
             calls.append((role, method, path))
-            return {"id": "77", "channel_id": CHANNEL, "author": {"id": ANNOUNCE if body["content"] == "ok" else BOT}}
+            return {"id": "77", "channel_id": CHANNEL, "author": {"id": COMMAND if body["content"] == "ok" else BOT}}
         client = discord_rest.Client(ADMITTED, 0, request=request)
-        self.assertEqual(client.send_announce(CHANNEL, "ok"), "77")
+        self.assertEqual(client.send_command(CHANNEL, "ok"), "77")
         for channel, text in [("900099", "ok"), (CHANNEL, "spoofed")]:
             with self.subTest(channel=channel, text=text), self.assertRaises(InstanceError):
-                client.send_announce(channel, text)
-        self.assertEqual([call[:2] for call in calls], [("announce", "POST")] * 2)
+                client.send_command(channel, text)
+        self.assertEqual([call[:2] for call in calls], [("command", "POST")] * 2)
 
 
 def fixture_credential_ref(field):
@@ -193,7 +193,7 @@ class CellFixture(unittest.TestCase):
             "profile": paths["profile"], "admission": paths["admission"], "resources": paths["resources"],
             "deploy_lock": str(self.root / "deploy.lock"),
             "credentials": {name: fixture_credential_ref(name) for name in
-                            ("antigravity_bot_token", "announce_bot_token", "notify_bot_token", "gemini_api_key")}}))
+                            ("antigravity_bot_token", "command_bot_token", "notify_bot_token", "gemini_api_key")}}))
 
 
     def kill_holder(self, state):
@@ -244,7 +244,7 @@ class DeployRequests(CellFixture):
         self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: pipes.append(a)), "u1")
         self.assertEqual([source for source, _, _ in pipes],
                          [["agent-op", "read", fixture_credential_ref(name)]
-                          for name in ("announce_bot_token", "antigravity_bot_token", "gemini_api_key", "notify_bot_token")])
+                          for name in ("antigravity_bot_token", "command_bot_token", "gemini_api_key", "notify_bot_token")])
         self.assertTrue(all("op://" not in " ".join(call) for call in calls))
         self.assertEqual(pipes[0][2]["PATH"].split(":")[0], str(self.root / "worktree/target/debug"))
         # Same head reuses the instance only while its credential references are unchanged.
@@ -374,7 +374,7 @@ class AcpServer(Cell):
     def __init__(self, detail, replies=good):
         super().__init__(replies)
         self.detail, self.delivered = detail, []
-        self.send_announce = mock.Mock(side_effect=AssertionError("no bot input on the ACP cell"))
+        self.send_command = mock.Mock(side_effect=AssertionError("no bot input on the ACP cell"))
 
     def deliver(self, base, agent, text, author, guid, deadline):
         self.delivered.append((agent, author, guid))
@@ -426,7 +426,7 @@ class AcpCell(unittest.TestCase):
         passed = self.run_acp(server := AcpServer(READY_DETAIL))
         self.assertEqual((passed["status"], passed["output_path"], passed["transmissions"]), ("PASS", "acp", 3))
         self.assertEqual(passed["inputs"]["T1"], imessage_message_id(CHANNEL, "agy-e2e-r1-T1"))
-        self.assertEqual(server.send_announce.call_count, 0)
+        self.assertEqual(server.send_command.call_count, 0)
         # The author is the profile's human user; a profile without one sends nothing.
         factory = mock.Mock()
         nameless = Admission({**self.admitted.manifest, "profile": {**self.admitted.manifest["profile"], "human_user": None}},

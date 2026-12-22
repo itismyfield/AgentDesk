@@ -76,7 +76,7 @@ class Client:
 
     def messages(self, target, after):
         if target not in self.prompt_targets:raise InstanceError('unselected input target refused')
-        result = self._request('announce','GET',f'/channels/{target}/messages?after={snowflake(after)}&limit=100')
+        result = self._request('command','GET',f'/channels/{target}/messages?after={snowflake(after)}&limit=100')
         if type(result) is not list or any(type(row) is not dict or row.get('channel_id') != target for row in result):
             raise InstanceError('observed message channel mismatch')
         return result
@@ -85,30 +85,30 @@ class Client:
         if target not in self.prompt_targets:
             raise InstanceError('unselected input target refused')
         message_id = snowflake(message_id)
-        result = self._request('announce', 'GET', f'/channels/{target}/messages/{message_id}')
+        result = self._request('command', 'GET', f'/channels/{target}/messages/{message_id}')
         if (type(result) is not dict or result.get('id') != message_id or result.get('channel_id') != target
                 or type(result.get('author')) is not dict
                 or result['author'].get('id') != self.admission.manifest['profile']['bots']['driver']):
             raise InstanceError('observed input message identity mismatch')
         return result
 
-    def send_announce(self, channel, text):
+    def send_command(self, channel, text):
         """Post one plain Test-Announce input into a declared test channel of the admitted instance."""
         if channel not in self.admission.manifest['profile']['channels']:
-            raise InstanceError('announce target is outside the test allowlist')
-        announce = next(item['application_id'] for item in self.admission.observed
-                        if item['name'] == 'announce_bot_token')
-        result = self._request('announce','POST',f'/channels/{snowflake(channel)}/messages',
+            raise InstanceError('command target is outside the test allowlist')
+        command = next(item['application_id'] for item in self.admission.observed
+                       if item['name'] == 'command_bot_token')
+        result = self._request('command','POST',f'/channels/{snowflake(channel)}/messages',
                                {'content':text,'allowed_mentions':{'parse':[]}})
         if (type(result) is not dict or result.get('channel_id') != channel
-                or result.get('author',{}).get('id') != announce):
+                or result.get('author',{}).get('id') != command):
             raise InstanceError('input message identity mismatch')
         return snowflake(result.get('id'))
 
     def channel_messages(self, channel, after):
         if channel not in self.admission.manifest['profile']['channels']:
             raise InstanceError('observed channel is outside the test allowlist')
-        result = self._request('announce','GET',f'/channels/{snowflake(channel)}/messages?after={snowflake(after)}&limit=100')
+        result = self._request('command','GET',f'/channels/{snowflake(channel)}/messages?after={snowflake(after)}&limit=100')
         if type(result) is not list or any(type(row) is not dict or row.get('channel_id') != channel for row in result):
             raise InstanceError('observed message channel mismatch')
         return result

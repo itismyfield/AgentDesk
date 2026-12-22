@@ -36,7 +36,6 @@ pub struct DiscordBotSettings {
     pub allowed_user_ids: Vec<u64>,
     /// When true, any Discord user may talk to this bot in allowed channels.
     pub allow_all_users: bool,
-    /// Bot IDs whose messages are NOT ignored (e.g. announce bot for CEO directives)
     pub allowed_bot_ids: Vec<u64>,
 }
 

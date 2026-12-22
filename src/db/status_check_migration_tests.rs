@@ -943,8 +943,9 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "table:transcript_rotation_requests",
             ],
         ),
+        (256, &["column_default:message_outbox.bot.command"]),
         (
-            256,
+            257,
             &[
                 "!table:a2ui_unit_projection",
                 "!table:discord_a2ui_cards",
@@ -1053,6 +1054,12 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
                    WHERE table_schema='public' AND table_name=split_part($1,'.',1)
                      AND column_name=split_part($1,'.',2) AND is_nullable='NO')"
             }
+            "column_default" => {
+                "SELECT EXISTS(SELECT 1 FROM information_schema.columns
+                   WHERE table_schema='public' AND table_name=split_part($1,'.',1)
+                     AND column_name=split_part($1,'.',2)
+                     AND column_default=quote_literal(split_part($1,'.',3)) || '::text')"
+            }
             "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
             "enum" => {
                 "SELECT EXISTS(SELECT 1 FROM pg_enum
@@ -1073,7 +1080,7 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
             "index" => {
                 "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname=$1)"
             }
-            other => panic!("unknown schema object kind {other}"),
+            other => panic!("{version:04}: unknown schema object kind {other} for {name}"),
         };
         let present: bool = sqlx::query_scalar(query)
             .bind(name)

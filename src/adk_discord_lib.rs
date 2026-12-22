@@ -198,11 +198,11 @@ pub mod services {
         pub mod a2ui;
         pub mod adk_session;
         pub mod agentdesk_config;
-        pub mod announce_audit;
         pub mod answer_flush_barrier;
         pub mod bot_runtime;
         pub mod bot_settings_state;
         pub mod channel_effects;
+        pub mod command_audit;
         pub mod compact_turn_authority;
         pub mod completion_footer_metadata;
         pub mod delete_ownership;

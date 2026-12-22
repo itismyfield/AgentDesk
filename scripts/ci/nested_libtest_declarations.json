@@ -100,7 +100,7 @@
           "source": "src/services/claude_tui/hook_relay.rs",
           "function": "handoff_hook_relay_failure",
           "stdout": "null",
-          "sha256": "64ac4eeb2691d4b12d479237a29be6ae4b590271a942289096ce06598c27a32d",
+          "sha256": "2bf1184206683e8cf94d98b6f96b6f4614054f569e80dd28f99a408887368b28",
           "ignored_args": 1
         }
       ]
@@ -139,7 +139,7 @@
           "source": "src/services/claude_tui/hook_relay/ordered_queue.rs",
           "function": "start_ordered_hook_relay_worker",
           "stdout": "null",
-          "sha256": "691d2e7660f64c2725a0affa221072fc53366637934936ba3f798c47acd505cb",
+          "sha256": "ee015d868893004b2b82e9ead8f7ad34a14985ea617c56933335ce339c933511",
           "ignored_args": 1
         }
       ]

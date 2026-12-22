@@ -58,6 +58,7 @@ async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
     let pool = fixture.connect_and_migrate().await;
     let token_keys = [
         "onboarding_bot_token",
+        "onboarding_command_token",
         "onboarding_announce_token",
         "onboarding_notify_token",
         "onboarding_provider_token_2",
@@ -279,8 +280,8 @@ async fn onboarding_draft_responses_keep_their_json_bodies() {
     let stored = json!({
         "version": 1, "updated_at_ms": 7, "step": 2,
         "provider_bots": [{"provider": "codex", "token": "", "bot_info": null}],
-        "announce_token": "", "notify_token": "",
-        "announce_bot_info": null, "notify_bot_info": null,
+        "command_token": "", "notify_token": "",
+        "command_bot_info": null, "notify_bot_info": null,
         "provider_statuses": {"codex": {"installed": true, "logged_in": false, "version": null}},
         "selected_template": null,
         "agents": [{"id": "coder", "name": "", "name_en": null, "description": "",

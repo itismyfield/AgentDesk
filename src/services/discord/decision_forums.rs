@@ -24,7 +24,7 @@ pub(crate) enum ForumError {
     #[error("forum_ambiguous: {0} forums named {1:?} in this category")]
     Ambiguous(usize, String),
     #[error(
-        "forum_inventory_unavailable: the announce bot lacks Administrator, so an empty channel list does not prove the forum is absent"
+        "forum_inventory_unavailable: the command bot lacks Administrator, so an empty channel list does not prove the forum is absent"
     )]
     InventoryUnavailable,
     #[error("forum_create_rejected: {0}")]
