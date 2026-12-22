@@ -377,6 +377,27 @@ struct CodexLine<'a> {
 
 // ── Pricing table ──────────────────────────────────────────────
 
+const CLAUDE_PRICING: &[(&[&str], f64, f64, f64)] = &[
+    (&["fable-5-2", "fable-5.2"], 8.0, 40.0, 0.025),
+    (&["fable-5-1", "fable-5.1"], 10.0, 50.0, 0.025),
+    (&["opus-5-6", "opus-5.6"], 4.0, 20.0, 0.05),
+    (&["opus-5-5", "opus-5.5"], 4.0, 20.0, 0.05),
+    (&["opus-4-8", "opus-4.8"], 5.0, 25.0, 0.1),
+    (&["opus-4-7", "opus-4.7"], 5.0, 25.0, 0.1),
+    (&["opus-4-6", "opus-4.6"], 5.0, 25.0, 0.1),
+    (&["opus-4-5", "opus-4.5"], 5.0, 25.0, 0.1),
+    (&["sonnet-5-6", "sonnet-5.6"], 2.0, 10.0, 0.05),
+    (&["sonnet-5-5", "sonnet-5.5"], 2.0, 10.0, 0.05),
+    (&["haiku-5-5", "haiku-5.5"], 0.1, 0.5, 0.1),
+    (&["haiku-4-5", "haiku-4.5"], 1.0, 5.0, 0.1),
+    (&["fable-5"], 10.0, 50.0, 0.1),
+    (&["opus-5"], 5.0, 25.0, 0.1),
+    (&["opus-4"], 15.0, 75.0, 0.1),
+    (&["sonnet-5"], 2.0, 10.0, 0.1),
+    (&["sonnet-4"], 3.0, 15.0, 0.1),
+    (&["haiku-4"], 0.80, 4.0, 0.1),
+];
+
 fn pricing_for(model: &str) -> Pricing {
     match model {
         // Gemini pricing (Google AI / ai.google.dev, USD per 1M tokens, ≤200K context)
@@ -408,38 +429,25 @@ fn pricing_for(model: &str) -> Pricing {
             cache_read_factor: 0.0,
             cache_create_factor: 0.0,
         },
-        m if m.contains("opus-4-8") || m.contains("opus-4-6") || m.contains("opus-4-5") => {
-            Pricing {
-                input_per_m: 15.0,
-                output_per_m: 75.0,
-                cache_read_factor: 0.1,
-                cache_create_factor: 1.25,
-            }
-        }
-        m if m.contains("sonnet-4-6") || m.contains("sonnet-4-5") => Pricing {
-            input_per_m: 3.0,
-            output_per_m: 15.0,
-            cache_read_factor: 0.1,
-            cache_create_factor: 1.25,
-        },
-        m if m.contains("haiku-4-5") || m.contains("haiku-4") => Pricing {
-            input_per_m: 0.80,
-            output_per_m: 4.0,
-            cache_read_factor: 0.1,
-            cache_create_factor: 1.25,
-        },
         m if m.contains("gpt-5") || m.contains("codex") => Pricing {
             input_per_m: 2.0,
             output_per_m: 8.0,
             cache_read_factor: 0.5,
             cache_create_factor: 1.0,
         },
-        _ => Pricing {
-            input_per_m: 3.0,
-            output_per_m: 15.0,
-            cache_read_factor: 0.1,
-            cache_create_factor: 1.25,
-        },
+        _ => {
+            let (_, input_per_m, output_per_m, cache_read_factor) = CLAUDE_PRICING
+                .iter()
+                .copied()
+                .find(|(patterns, ..)| patterns.iter().any(|pattern| model.contains(*pattern)))
+                .unwrap_or((&[], 3.0, 15.0, 0.1));
+            Pricing {
+                input_per_m,
+                output_per_m,
+                cache_read_factor,
+                cache_create_factor: 1.25,
+            }
+        }
     }
 }
 
@@ -1638,6 +1646,45 @@ pub fn collect_token_analytics_from_home(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_pricing_prefers_specific_versions() {
+        for (version, input, output, read) in [
+            ("fable-5.2", 8.0, 40.0, 0.025),
+            ("fable-5.1", 10.0, 50.0, 0.025),
+            ("fable-5", 10.0, 50.0, 0.1),
+            ("opus-5.6", 4.0, 20.0, 0.05),
+            ("opus-5.5", 4.0, 20.0, 0.05),
+            ("opus-5", 5.0, 25.0, 0.1),
+            ("opus-4.8", 5.0, 25.0, 0.1),
+            ("opus-4.7", 5.0, 25.0, 0.1),
+            ("opus-4.6", 5.0, 25.0, 0.1),
+            ("opus-4.5", 5.0, 25.0, 0.1),
+            ("opus-4.1", 15.0, 75.0, 0.1),
+            ("opus-4", 15.0, 75.0, 0.1),
+            ("sonnet-5.6", 2.0, 10.0, 0.05),
+            ("sonnet-5.5", 2.0, 10.0, 0.05),
+            ("sonnet-5", 2.0, 10.0, 0.1),
+            ("sonnet-4.6", 3.0, 15.0, 0.1),
+            ("haiku-5.5", 0.1, 0.5, 0.1),
+            ("haiku-4.5", 1.0, 5.0, 0.1),
+        ] {
+            let id = format!("claude-{version}");
+            for model in [id.replace('.', "-"), id] {
+                let p = pricing_for(&model);
+                assert_eq!(
+                    (
+                        p.input_per_m,
+                        p.output_per_m,
+                        p.cache_read_factor,
+                        p.cache_create_factor
+                    ),
+                    (input, output, read, 1.25),
+                    "{model}"
+                );
+            }
+        }
+    }
 
     fn written_since(files: Vec<PathBuf>, start: DateTime<Utc>) -> Vec<PathBuf> {
         let start = std::time::SystemTime::from(start);
