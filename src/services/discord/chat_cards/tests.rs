@@ -342,3 +342,18 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
         f.finish().await;
     }
 }
+
+#[tokio::test]
+async fn expired_pending_card_stops_recovery_pg() {
+    let f = fixture().await;
+    assert!(f.press(0, 1).await);
+    sqlx::query("UPDATE discord_chat_cards SET expires_at=now()")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.recover().await.unwrap();
+    f.check("pending", 0, "active").await;
+    assert!(f.mock.lock().unwrap().inputs.is_empty());
+    assert!(f.mock.lock().unwrap().edits.is_empty());
+    f.finish().await;
+}
