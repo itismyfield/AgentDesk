@@ -96,7 +96,8 @@ pub enum Expected<'a> {
 impl From<Value> for Key {
     fn from(value: Value) -> Self {
         let typed = Typed::deserialize(&value).ok().filter(|typed| {
-            serde_json::to_string(typed).is_ok_and(|encoded| encoded == value.to_string())
+            serde_json::to_string(typed)
+                .is_ok_and(|encoded| serde_json::to_string(&value).is_ok_and(|raw| raw == encoded))
         });
         Self(Arc::new(typed.map_or(Shape::Opaque(value), Shape::Typed)))
     }
@@ -116,7 +117,7 @@ impl From<&Key> for Key {
 
 impl PartialEq<Value> for Key {
     fn eq(&self, other: &Value) -> bool {
-        *self == Self::from(other)
+        self.to_value() == *other
     }
 }
 
