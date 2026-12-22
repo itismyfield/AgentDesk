@@ -387,9 +387,7 @@ pub(crate) fn execute(
             ConfigAction::Audit { dry_run } => {
                 super::direct::run_async(super::client::cmd_config_audit(dry_run))
             }
-            ConfigAction::Validate { path } => crate::config::load_from_path(&path)
-                .map(drop)
-                .map_err(|error| format!("{error:#}")),
+            ConfigAction::Validate { path } => validate_config_file(&path),
             ConfigAction::SyncMcp => super::client::cmd_config_sync_mcp(),
         }),
         Commands::Api(ApiArgs { method, path, body }) => {
@@ -450,6 +448,12 @@ pub(crate) fn execute(
             no_agentdesk,
         )),
     }
+}
+
+fn validate_config_file(path: &std::path::Path) -> Result<(), String> {
+    crate::config::load_from_path(path)
+        .map(drop)
+        .map_err(|error| format!("{error:#}"))
 }
 
 fn build_restart_report_context(
