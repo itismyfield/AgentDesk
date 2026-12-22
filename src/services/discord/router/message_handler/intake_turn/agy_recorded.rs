@@ -753,6 +753,25 @@ mod tests {
         }
     }
 
+    struct StopAtFirst;
+
+    impl crate::services::agy_acp::relay::launch::RecordedObserver for StopAtFirst {
+        async fn discard(&mut self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+
+        async fn bind(&mut self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+
+        async fn observed(
+            &mut self,
+            _: &crate::services::agy_acp::relay::output::RecordedPrompt,
+        ) -> Result<(), String> {
+            Err("observed".into())
+        }
+    }
+
     async fn recover_live(
         shared: &Arc<SharedData>,
         root: &std::path::Path,
@@ -763,8 +782,9 @@ mod tests {
     ) {
         use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
         use crate::services::agy_acp::recorded_steering::active;
+        use crate::services::agy_acp::relay::{launch::recover_prompt, output::recorded_prompt};
         use crate::services::session_host::HostRecovery;
-        use crate::services::tui_o::writer::agy_delivery::recover_custody;
+        use crate::services::tui_o::writer::agy_delivery::{recover_custody, unfinished};
 
         let channel = header.destination;
         assert!(!shared.has_active_recorded_mailbox(channel).await.unwrap());
@@ -805,7 +825,12 @@ mod tests {
         }
         assert!(custody_open(channel));
         let seat = active(channel).expect("the recovery timeout must not release an active prompt");
-        assert!(!recover().await.unwrap());
+        let key = unfinished(root, channel).unwrap()[0].lease.key;
+        let open = recorded_prompt(dir, header, key).unwrap().unwrap();
+        let authority = (gate, gate.current().epoch().unwrap());
+        let next_pass =
+            recover_prompt((dir, header, key), &open, None, authority, &mut StopAtFirst).await;
+        assert_eq!(next_pass.err().as_deref(), Some("observed"));
         assert!(Arc::ptr_eq(&seat, &active(channel).unwrap()));
         if logical != channel {
             assert!(active(logical).is_none());

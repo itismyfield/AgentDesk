@@ -6,6 +6,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::super::{
@@ -15,7 +16,7 @@ use super::RelayLaunch;
 use crate::services::agy_acp::{
     model::ModelOptions,
     protocol,
-    recorded_steering::SteeringSeat,
+    recorded_steering::{SteeringSeat, active},
     relay::{
         idle::{self, Activity},
         journal::{LOG, invalid},
@@ -526,6 +527,7 @@ pub(crate) async fn recover_prompt(
     prompt: &output::RecordedPrompt,
     cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
+    observer: &mut impl RecordedObserver,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let mut update = authority.0.subscribe();
     if update.borrow().epoch() != Some(authority.1) || prompt.terminal.is_some() {
@@ -534,7 +536,7 @@ pub(crate) async fn recover_prompt(
     tokio::select! {
         biased;
         _ = update.changed() => Err("agy recovery controller authority changed".into()),
-        result = tokio::time::timeout(Duration::from_secs(10), reattach_prompt(relay, prompt, cancel, authority)) => {
+        result = tokio::time::timeout(Duration::from_secs(10), reattach_prompt(relay, prompt, cancel, authority, observer)) => {
             result.unwrap_or(Ok(None))
         }
     }
@@ -547,6 +549,7 @@ async fn reattach_prompt(
     prompt: &output::RecordedPrompt,
     cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
+    observer: &mut impl RecordedObserver,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let (dir, header, key) = relay;
     if prompt.ownership() != (key, header.execution_nonce)
@@ -558,7 +561,10 @@ async fn reattach_prompt(
         .await
         .map_err(|error| error.to_string())?
     else {
-        return Ok(None);
+        return match active(key.destination.get()).and_then(|seat| seat.recovered(header, key)) {
+            Some(progress) => observe_recovered(relay, progress, observer).await,
+            None => Ok(None),
+        };
     };
     let (prefix, pending, cancelling, ended) =
         restore_control(relay, controller.barrier().end, Some(prompt))
@@ -591,35 +597,87 @@ async fn reattach_prompt(
             )
         });
         let gate = crate::services::tui_o::ownership::gate("antigravity");
-        if cancel.is_none() && seat.is_some() && std::ptr::eq(gate.as_ref(), authority.0) {
+        if cancel.is_none()
+            && let Some(registered) = &seat
+            && std::ptr::eq(gate.as_ref(), authority.0)
+        {
             let gateway = authority.1;
             let mut update = gate.subscribe();
             if update.borrow().epoch() != Some(gateway) {
                 return Err("agy recovery controller authority changed".into());
             }
+            let (advanced, progress) = watch::channel(());
+            registered.publish(progress.clone());
             let (dir, header) = (dir.to_owned(), header.clone());
-            let restarted = tokio::spawn(async move {
+            tokio::spawn(async move {
                 let mut driver = Driver {
                     cancel: None,
                     authority: (&gate, gateway),
                     ..driver
                 };
-                tokio::select! {
+                let mut advanced = Advanced(advanced);
+                let lost = tokio::select! {
                     biased;
-                    _ = update.changed() => Err("agy recovery controller authority changed".into()),
-                    result = driver.follow_recovered((&dir, &header, key), seat.as_ref()) => {
-                        if let Err(error) = &result {
-                            tracing::warn!(channel = key.destination.get(), %error, "agy recovered prompt lost its controller");
-                        }
-                        result
-                    }
+                    _ = update.changed() => Some("agy recovery controller authority changed".into()),
+                    result = driver.follow_recovered((&dir, &header, key), seat.as_ref(), &mut advanced) => result.err(),
+                };
+                if let Some(error) = lost {
+                    tracing::warn!(channel = key.destination.get(), %error, "agy recovered prompt lost its controller");
                 }
+                drop(seat);
+                drop(advanced);
             });
-            return restarted.await.map_err(|error| error.to_string())?;
+            return observe_recovered(relay, progress, observer).await;
         }
-        driver.follow_recovered(relay, seat.as_ref()).await
+        driver
+            .follow_recovered(relay, seat.as_ref(), observer)
+            .await
     };
     drive_with_cancel(relay, &control, cancel.map(Arc::as_ref), authority, forward).await
+}
+
+struct Advanced(watch::Sender<()>);
+
+impl RecordedObserver for Advanced {
+    async fn discard(&mut self, _: &str) -> Result<(), String> {
+        Err("agy recovered prompt keeps its recorded selector".into())
+    }
+
+    async fn bind(&mut self, _: &str) -> Result<(), String> {
+        Err("agy recovered prompt keeps its recorded selector".into())
+    }
+
+    async fn observed(&mut self, _: &output::RecordedPrompt) -> Result<(), String> {
+        self.0.send_replace(());
+        Ok(())
+    }
+}
+
+async fn observe_recovered(
+    relay: Source<'_>,
+    mut progress: watch::Receiver<()>,
+    observer: &mut impl RecordedObserver,
+) -> Result<Option<output::RecordedPrompt>, String> {
+    let mut previous = None;
+    let mut driven = true;
+    loop {
+        let reader = read_prompt(previous.take(), relay).await?;
+        if !driven {
+            let prompt = reader.into_result().0;
+            return Ok(prompt.filter(|prompt| prompt.terminal.is_some()));
+        }
+        if let Some(open) = reader.prompt().filter(|prompt| prompt.terminal.is_none()) {
+            observer.observed(open).await?;
+        }
+        previous = Some(reader);
+        driven = loop {
+            tokio::select! {
+                biased;
+                advanced = progress.changed() => break advanced.is_ok(),
+                () = observer.background_ready() => observer.flush_background().await?,
+            }
+        };
+    }
 }
 
 async fn restore_control(
@@ -825,13 +883,32 @@ impl Driver<'_> {
         &mut self,
         relay: Source<'_>,
         seat: Option<&SteeringSeat>,
+        observer: &mut impl RecordedObserver,
     ) -> Result<Option<output::RecordedPrompt>, String> {
+        self.read_prompt(relay).await?;
         loop {
-            if self
-                .next_prompt(relay, seat)
-                .await?
-                .is_some_and(|prompt| prompt.terminal.is_some())
+            if let Some(current) = self
+                .prompt_reader
+                .as_ref()
+                .and_then(output::PromptReader::prompt)
+                .filter(|prompt| prompt.terminal.is_none())
             {
+                observer.observed(current).await?;
+            }
+            let ended = {
+                let next = self.next_prompt(relay, seat);
+                tokio::pin!(next);
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = next.as_mut() => {
+                            break result?.is_some_and(|prompt| prompt.terminal.is_some());
+                        }
+                        () = observer.background_ready() => observer.flush_background().await?,
+                    }
+                }
+            };
+            if ended {
                 return Ok(self
                     .prompt_reader
                     .take()
@@ -1932,9 +2009,15 @@ done"#,
         let done = await_within(
             async {
                 loop {
-                    if let Some(done) = recover_prompt(source, &open, Some(&cancel), (&gate, epoch))
-                        .await
-                        .unwrap()
+                    if let Some(done) = recover_prompt(
+                        source,
+                        &open,
+                        Some(&cancel),
+                        (&gate, epoch),
+                        &mut Observation::default(),
+                    )
+                    .await
+                    .unwrap()
                     {
                         break done;
                     }
@@ -2052,7 +2135,7 @@ done"#, [trace.to_string_lossy().into_owned()]);
             };
             assert!(prompt.terminal.is_none());
             let finished = loop {
-                if let Some(prompt) = recover_prompt((dir, header, key), &prompt, None, (&gate, gateway)).await.unwrap() {
+                if let Some(prompt) = recover_prompt((dir, header, key), &prompt, None, (&gate, gateway), &mut Observation::default()).await.unwrap() {
                     break prompt;
                 }
                 tokio::task::yield_now().await;

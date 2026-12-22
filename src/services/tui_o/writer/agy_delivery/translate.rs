@@ -243,7 +243,7 @@ impl Translations {
         };
         while self.jobs.try_join_next().is_some() {}
         for (ordinal, piece, source) in candidates {
-            if !needs_translation(&source) || !self.requested.insert((ordinal, piece)) {
+            if !self.requested.insert((ordinal, piece)) || !needs_translation(&source) {
                 continue;
             }
             let tx = self.tx.clone();
@@ -270,7 +270,7 @@ impl Translations {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -364,7 +364,7 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.agy_acp.thinking_translate_endpoint = Some(format!(" {url}/ "));
         crate::config_live_reload::install(config);
-        requests.start(vec![(0, 0, KOREAN.to_owned())]);
+        requests.start(vec![(1, 0, KOREAN.to_owned())]);
         assert!(requests.jobs.is_empty());
         requests.start(vec![(0, 0, SOURCE.to_owned()), (0, 0, SOURCE.to_owned())]);
         crate::test_support::wait::await_within(
@@ -414,7 +414,7 @@ mod tests {
         server.abort();
     }
 
-    async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    pub(crate) async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
