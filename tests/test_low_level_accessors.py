@@ -430,8 +430,8 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
         self.assertIn("ERROR", run(1))
         self.assertIn("ERROR", run(1, "--prune"))
         for actual, count, base, rc, prune_rc in (
-            (2, 1, 1, 1, 1), (0, 1, 1, 1, 0), (2, 2, 1, 1, 1), (1, 1, 0, 1, 1),
-            (0, 2, 1, 1, 1), (2, 3, 4, 1, 0), (0, 0, 1, 0, 0), (1, 1, 1, 0, 0),
+            (2, 1, 1, 1, 1), (0, 1, 1, 0, 0), (2, 2, 1, 1, 1), (1, 1, 0, 1, 1),
+            (0, 2, 1, 1, 1), (2, 3, 4, 0, 0), (0, 0, 1, 0, 0), (1, 1, 1, 0, 0),
         ):
             with self.subTest(actual=actual, count=count, base=base):
                 baseline(base)
@@ -439,7 +439,10 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
                 git("commit", "--allow-empty", "-m", "Refs #9104")
                 baseline(count)
                 self.write("src/consumer.rs", 'fn read() { ' + 'row.try_get("a").ok();' * actual + ' }')
-                self.assertIn(f"actual={actual} baseline={count} base={base}", run(rc))
+                output = run(rc)
+                self.assertIn(f"actual={actual} baseline={count} base={base}", output)
+                if actual < count and rc == 0:
+                    self.assertIn("NOTE:", output)
                 before = file.read_bytes()
                 self.assertIn("FAIL" if prune_rc else "PASS", run(prune_rc, "--prune"))
                 if actual == count:

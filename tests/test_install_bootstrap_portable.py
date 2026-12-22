@@ -1130,19 +1130,26 @@ else:
         for mode in ("source", "release"):
             with self.subTest(mode=mode):
                 _, runtime, fixture, env = self.installer_sandbox(mode)
-                timeout_env = {**env, "FIXTURE_BOOT_DELAY": "99", "FIXTURE_READINESS_TIMEOUT": "1"}
+                timeout_env = {
+                    **env, "FIXTURE_BINARY_SIGNER": "-", "FIXTURE_BINARY_SIGN_OPTIONS": "",
+                    "FIXTURE_BOOT_DELAY": "99", "FIXTURE_READINESS_TIMEOUT": "1",
+                }
+                attempts = Path(env["TMPDIR"]) / "readiness-boot"
                 failed = self.install_fixture(fixture, timeout_env)
                 self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
                 self.assertNotIn("Installation Complete", failed.stdout)
                 self.assertIn("process within 1s", failed.stdout + failed.stderr)
+                self.assertEqual(attempts.read_text(), "1")
                 binary = runtime / "bin/agentdesk"
                 self.assertTrue(binary.is_file(), failed.stdout + failed.stderr)
-                self.assertEqual(binary.read_bytes(), (fixture / "agentdesk").read_bytes())
-                self.assertTrue(binary.stat().st_flags & 2)
                 previous = binary.read_bytes()
+                self.assertEqual(previous, (fixture / "agentdesk").read_bytes())
+                self.assertTrue(binary.stat().st_flags & 2)
                 failed_again = self.install_fixture(fixture, timeout_env, "two")
                 self.assertNotEqual(failed_again.returncode, 0, failed_again.stdout + failed_again.stderr)
                 self.assertNotIn("Installation Complete", failed_again.stdout)
+                self.assertIn("process within 1s", failed_again.stdout + failed_again.stderr)
+                self.assertEqual(attempts.read_text(), "3")
                 self.assertEqual(binary.read_bytes(), previous)
                 self.assertTrue(binary.stat().st_flags & 2)
                 print("READINESS_TIMEOUT", mode, "first_retained=true previous_restored=true flags=2")
