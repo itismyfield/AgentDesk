@@ -2980,6 +2980,45 @@ fn pure_pg() {
         self.assertEqual(problems, [])
         self.assertEqual(pg, {"caller::opens_fixture": "src/caller.rs"})
 
+    def test_a_sibling_fixture_module_behind_a_glob_is_pg_or_a_problem(self):
+        source = """#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn imported() { use fence_tests::{create_pool, entry}; create_pool(); entry(); }
+    #[test]
+    fn direct() { fence_tests::create_pool(); }
+    #[test]
+    fn plain() { use fence_tests::entry; entry(); }
+}
+#[cfg(test)]
+mod glob_tests {
+    use super::*;
+    use fence_tests::*;
+    #[test]
+    fn chained() { create_pool(); }
+}
+#[cfg(test)]
+mod body_glob_tests {
+    #[test]
+    fn local() { use super::*; fence_tests::create_pool(); }
+}
+#[cfg(test)]
+mod fence_tests {
+    pub fn create_pool() { TestPostgresDb::create(); }
+    pub fn entry() {}
+}
+"""
+        self.tree({"src/lib.rs": "mod owner;\n", "src/owner.rs": source})
+        pg, problems = pgc.classify(self.root, exempt={})
+        self.assertEqual(problems, [])
+        self.assertEqual(set(pg), {"owner::tests::imported", "owner::tests::direct",
+                                   "owner::glob_tests::chained", "owner::body_glob_tests::local"})
+        self.tree({"src/owner.rs": source.replace("    use super::*;\n", "", 1)})
+        _, problems = pgc.classify(self.root, exempt={})
+        self.assertTrue(any(problem.startswith("unresolved-test-support-item: owner::tests::")
+                            for problem in problems), problems)
+
     def test_unresolved_receiver_from_a_body_import_blocks_native_selection(self):
         self.scoped_import_tree("""
 #[test]

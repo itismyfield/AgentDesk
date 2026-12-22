@@ -44,7 +44,6 @@ RUNTIME_GUIDES = {
     "prompts/shared-agent-rules.md",
     "prompts/channel-role-binding.md",
     "prompts/longterm-memory.md",
-    "prompts/queued-turn-rules.md",
     "prompts/secretary-delegation.md",
 }
 REQUIRED_FILTERS = {"dashboard", "high_risk_recovery", "rust_or_policy", "rust_compile",
