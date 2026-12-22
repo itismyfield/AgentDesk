@@ -1,0 +1,12 @@
+name: Runner image version
+description: Identify the hosted runner image for package cache keys.
+outputs:
+  version:
+    description: Hosted image build version
+    value: ${{ steps.image.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: image
+      shell: bash
+      run: echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"

@@ -1343,7 +1343,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 9fefbdd5e7b0111793503c455c4f97b0d93dd5d3122a2cfa9f992e59278485ed
+          pin scripts/check-ci-runner-hardening.sh 8a5220f8a9f32e2f056bad435f1c01b00754f269779c495f8b6997c3ba893e99
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1852,7 +1852,7 @@ jobs:
           fetch-depth: 2
       - id: mingw_image
         if: runner.environment == 'github-hosted'
-        run: echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/runner-image
       - name: Cache MinGW packages
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

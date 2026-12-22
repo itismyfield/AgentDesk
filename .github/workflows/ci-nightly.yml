@@ -672,7 +672,7 @@ jobs:
       # Self-tests include the credential CLI bundle owned by PR CI's cargo shard.
       - id: mingw_image
         if: runner.environment == 'github-hosted'
-        run: echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/runner-image
       - name: Cache MinGW packages
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

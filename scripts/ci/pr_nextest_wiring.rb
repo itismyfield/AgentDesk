@@ -321,7 +321,7 @@ module PrNextestWiring
       rust_cache = action_pin(jobs.slice("rust_build"), "Swatinem/rust-cache")
       mingw_cache = action_pin(jobs, "actions/cache")
       [
-        {"id" => "mingw_image", "if" => "runner.environment == 'github-hosted'", "run" => 'echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"'},
+        {"id" => "mingw_image", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/runner-image"},
         {"name" => "Cache MinGW packages", "if" => "runner.environment == 'github-hosted'", "uses" => mingw_cache,
          "with" => {"path" => "${{ runner.temp }}/mingw-apt/*.deb", "key" => "mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}"}},
         {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
