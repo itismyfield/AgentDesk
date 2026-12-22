@@ -369,13 +369,9 @@ async fn wait_satisfied_nodes(app: &Router) -> [Vec<String>; 2] {
     assert_eq!((listed, shown), (StatusCode::OK, StatusCode::OK));
     [&list["stale"]["nodes"]["gate"], &detail["stale"]].map(|entries| {
         let entries = entries.as_array().into_iter().flatten();
-        let satisfied = entries.filter(|entry| {
-            let reasons = entry["reasons"].as_array();
-            reasons.is_some_and(|reasons| reasons.contains(&json!("wait_satisfied")))
-        });
-        satisfied
-            .filter_map(|entry| entry["node_id"].as_str().map(str::to_string))
-            .collect()
+        let satisfied = |entry: &&Value| entry["reasons"].to_string().contains("wait_satisfied");
+        let node = |entry: &Value| entry["node_id"].as_str().unwrap().to_string();
+        entries.filter(satisfied).map(node).collect()
     })
 }
 
@@ -399,24 +395,15 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
     let mine = "ab".repeat(32);
     let post = ("POST", "/api/decisions");
     let (head, moved_head) = ("a1".repeat(20), "b2".repeat(20));
+    let upper = head.to_uppercase();
     let (lp, yes) = ("landing_prep", Some((owner, Some(1_i16))));
     let cases = [
-        (
-            "approved",
-            lp,
-            json!({"head_sha": head.to_uppercase()}),
-            yes,
-        ),
+        ("approved", lp, json!({"head_sha": upper}), yes),
         ("undecided", lp, json!({}), None),
         ("rejected", lp, json!({}), Some((owner, Some(2)))),
         ("opinion-only", lp, json!({}), Some((owner, None))),
         ("stranger", lp, json!({}), Some((stranger, Some(1)))),
-        (
-            "other-campaign",
-            lp,
-            json!({"campaign_id": "elsewhere"}),
-            yes,
-        ),
+        ("other-ledger", lp, json!({"campaign_id": "other"}), yes),
         ("other-node", lp, json!({"node_id": "elsewhere"}), yes),
         ("other-sha", lp, json!({"head_sha": moved_head}), yes),
         ("other-phase", lp, json!({"phase": "review"}), yes),
