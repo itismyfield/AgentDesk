@@ -25,6 +25,8 @@ pub(super) struct Source {
     pub path: PathBuf,
     pub file: (u64, u64),
     pub visit: DateTime<Utc>,
+    /// When this execution was launched; no child of an earlier process outlives it here.
+    pub launched: DateTime<Utc>,
 }
 impl Source {
     pub(super) fn current(session: &str) -> Option<Self> {
@@ -117,6 +119,7 @@ impl Source {
             path: pin.path,
             file: (pin.dev, pin.ino),
             visit: visit.max(ctx.created_at),
+            launched: ctx.created_at,
         };
         source.stamp().ok_or("pinned transcript file changed")?;
         match source_verify::observe_transcript(&source.path) {
