@@ -5,7 +5,7 @@ use axum::Json;
 use axum::routing::{MethodRouter, post};
 use serde_json::{Value, json};
 
-use super::super::translate::tests::serve;
+use super::super::translate::{finished, tests::serve};
 use super::*;
 use crate::services::agy_acp::relay::launch::{RecordedObserver, recover_prompt};
 use crate::services::agy_acp::relay::output::{
@@ -557,6 +557,58 @@ async fn resumed_turn_keeps_observing_while_translation_edit_is_blocked() {
         turn.assert_delivered([KOREAN, SECOND_KO], 2).await;
     };
     await_within(resume, WAIT_CAP * 2).await;
+}
+
+#[tokio::test]
+async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
+    for ended_between_windows in [false, true] {
+        let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+        let answered = Arc::new(Mutex::new(Some(answered)));
+        let _live = translate_with(post(async move || {
+            let first = answered.lock().unwrap().take();
+            requested.send(()).unwrap();
+            match first {
+                Some(answered) => answered.await.unwrap(),
+                None => std::future::pending().await,
+            }
+            Json(json!({"content": KOREAN}))
+        }))
+        .await;
+        let resume = async {
+            let turn = Resumed::new().await;
+            let (settled, ()) = tokio::join!(turn.recover(), async {
+                await_within(requests.recv(), WAIT_CAP).await.unwrap();
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(11)).await;
+                tokio::time::resume();
+            });
+            assert!(!settled);
+            assert_eq!(turn.thoughts(), [ENGLISH]);
+            answer.send(()).unwrap();
+            let end = async || {
+                turn.write_second().await;
+                turn.proceed();
+            };
+            if ended_between_windows {
+                let source = format!("{THINKING_LABEL}{ENGLISH}");
+                let done = async || match finished([(0, 0, source.as_str())].into_iter()) {
+                    results if results.is_empty() => Err("translation is still running".into()),
+                    _ => Ok(()),
+                };
+                poll_within(done, WAIT_CAP, "answer").await.unwrap();
+                end().await;
+                turn.settle().await;
+            } else {
+                tokio::join!(turn.settle(), async {
+                    turn.shows(KOREAN).await;
+                    end().await;
+                });
+            }
+            turn.assert_delivered([KOREAN, SECOND], 1).await;
+        };
+        await_within(resume, WAIT_CAP * 2).await;
+    }
 }
 
 #[tokio::test]
