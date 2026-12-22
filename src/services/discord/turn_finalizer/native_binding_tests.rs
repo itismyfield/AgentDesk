@@ -271,6 +271,14 @@ impl Fixture {
         };
         let target =
             json!({"host": host, "owner": logical, "root": target_root, "execution_nonce": nonce});
+        if host == "herdr"
+            && let Some(pool) = shared.pg_pool.as_ref()
+        {
+            use crate::db::dispatched_sessions::hosted_execution::test_support;
+            let provider = shared.provider.as_str();
+            test_support::insert_herdr_target(pool, provider, &shared.token_hash, channel, &target)
+                .await;
+        }
         let (mailbox, key, original) = reserve(&shared, channel, target, &session, &path).await;
         let owner = shared
             .restart

@@ -106,6 +106,11 @@ function useHandoff(id: string, finish: (end: End) => void) {
           if (pending !== "done") pending = undefined;
           return;
         }
+        if ("refused" in result) {
+          setFrame(undefined);
+          setNotice(result.refused);
+          return;
+        }
         mode = "active";
         if (pending === "done") return;
         const { width, height, seq, stale } = result;

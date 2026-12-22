@@ -284,8 +284,7 @@ campaign nodes link to which no unfinished node of any active campaign links;
 `finished_nodes` names the completed or skipped nodes that do. It is computed
 over all active campaigns regardless of `limit`/`offset`.
 `stale.open_issues_refreshed_at` maps each of those repos to its last complete
-read. `view=digest` omits `stale`. `GET /campaigns/{id}` returns that
-campaign's node entries as `stale`.
+read. `GET /campaigns/{id}` returns that campaign's node entries as `stale`.
 
 ## Node priority and launch order (#9061 s4)
 
