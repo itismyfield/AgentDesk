@@ -1484,6 +1484,7 @@ mod tests {
                 SetupError::from(failure)
             } else {
                 let candidate = Candidate {
+                    planned_resume: None,
                     channel: ReadyChannel {
                         root: root.path().to_owned(),
                         gate: gate.clone(),
