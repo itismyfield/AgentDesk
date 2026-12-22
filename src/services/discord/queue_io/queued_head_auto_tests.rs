@@ -350,25 +350,20 @@ async fn s3_a_slow_check_overlapping_a_reserved_owner_types_the_input_once_pg() 
     fixture.assert_still_busy().await;
 }
 
-/// A backlog restored with no new input is found by the listener's first reconcile while the
-/// channel stays busy, and the tail follows at the slow check that reconcile left armed.
 #[tokio::test(flavor = "current_thread")]
 async fn s3_a_restored_backlog_is_reached_by_the_reconcile_alone_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(6_813_521, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
+    fixture.pane.set("auto_clear_composer", "enabled");
     let queue = fixture.queue().await;
     let (h, b) = (queue[0].message_id, queue[1].message_id);
     assert!(!backstop::backstop_waiting(fixture.channel));
     queue_io::spawn_turn_completion_idle_queue_listener(fixture.shared.clone(), CLAUDE);
     fixture
-        .typed(1, 0, "the reconcile reaches a busy channel's backlog")
+        .typed(2, 0, "the reconciled head releases the next input")
         .await;
-    until("H is settled", || fixture.terminal() == [h.get()]).await;
-    fixture.slow_check().await;
-    fixture
-        .typed(2, 0, "the reconcile left the tail a slow check")
-        .await;
+    assert_eq!(backstop::completed_fires(fixture.channel), 0);
     until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
     assert_eq!(fixture.receipts(), ["status?", "distinct tail B"]);
     fixture.assert_still_busy().await;

@@ -185,33 +185,9 @@ impl Drop for FailureLogs {
     }
 }
 
-fn recovery_kick_observed(logs: &LogSink, channel: ChannelId) -> bool {
-    kick_observed_after(logs, channel, "turn_presence_idle", 0)
-}
-
 fn kick_observed_after(logs: &LogSink, channel: ChannelId, origin: &str, offset: usize) -> bool {
     let fresh = format!("one-shot kick for channel {channel} ({origin})");
-    let channel_field = format!("channel_id={channel}");
-    let quoted_reason = format!("reason=\"{origin}\"");
-    let plain_reason = format!("reason={origin}");
-    String::from_utf8(logs.0.lock().unwrap()[offset..].to_vec())
-        .unwrap()
-        .lines()
-        .any(|line| {
-            line.contains(&fresh)
-                || (line
-                    .contains("kickoff already active for channel; coalescing duplicate request")
-                    && line.split_whitespace().any(|field| field == channel_field)
-                    && line
-                        .split_whitespace()
-                        .any(|field| field == quoted_reason || field == plain_reason)
-                    && line
-                        .split_whitespace()
-                        .any(|field| field == "immediate=true")
-                    && line
-                        .split_whitespace()
-                        .any(|field| field == "wake_existing=true"))
-        })
+    String::from_utf8_lossy(&logs.0.lock().unwrap()[offset..]).contains(&fresh)
 }
 
 async fn assert_pair_untouched(fixture: &Fixture, a: u64, b: u64) {
@@ -610,6 +586,7 @@ async fn supervisor_drains_pair(
     // Capture A before its spawn; the existing transition fence suppresses direct finalizer dequeue.
     let mut completion_fence =
         periodic_only.then(|| PeriodicCompletionFence::install(fixture.rig.channel));
+    let initial = WakeObservations::install(fixture.rig.channel, false);
     let baseline = supervisor.state();
     assert_eq!(baseline["activity"], "idle");
     assert_eq!(baseline["generation"], 1);
@@ -625,9 +602,10 @@ async fn supervisor_drains_pair(
     let mut driver = RecoveryDriver::start(supervisor.clone(), periodic_only);
     let mut ledger = vec![first.wait(fixture, a).await];
     assert!(
-        recovery_kick_observed(logs, fixture.rig.channel),
+        initial.requests().contains(&"turn_presence_idle"),
         "the real LiveEffects recovery kick origin was not observed"
     );
+    drop(initial);
     let first_entry = began.elapsed();
     assert!(first_entry <= DRAIN_LIMIT);
     assert_eq!(fixture.disk_ids(), [b]);
