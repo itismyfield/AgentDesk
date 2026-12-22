@@ -806,6 +806,67 @@ mod store {
     }
 
     #[test]
+    fn evidence_registrations_are_shared_until_the_committed_revision_moves() {
+        const INPUTS: usize = 246;
+        let (_dir, root, file) = owned_root();
+        drop(open(&root, Budget::default()).unwrap());
+        let mut seeded = fresh();
+        for input in 1..=INPUTS as u64 {
+            let mut event = targeted(planned(&format!("a{input:03}"), input), "run");
+            if let SettlementEvent::Plan {
+                attribution: Some(live),
+                ..
+            } = &mut event
+            {
+                live.channel = Some(CHANNEL);
+            }
+            durable(&mut seeded, event).unwrap();
+        }
+        write_snapshot(&file, "codex", CHANNEL, EPOCH, &seeded.committed);
+        let mut store = open(&root, Budget::default()).unwrap();
+
+        let polls: Vec<_> = (0..50)
+            .map(|_| store.native_evidence_registrations())
+            .collect();
+        let built: BTreeSet<_> = polls
+            .iter()
+            .flat_map(|list| list.iter().map(std::sync::Arc::as_ptr))
+            .collect();
+        assert_eq!(built.len(), INPUTS, "one build serves every idle poll");
+        let first = &polls[0];
+        let kept = |store: &ChannelStore| {
+            std::ptr::eq(&first[..], &store.native_evidence_registrations()[..])
+        };
+        assert!(kept(&store));
+
+        let crash = Armed::new(&file);
+        assert!(matches!(
+            commit(&mut store, on("a001", MarkNotSent)),
+            Err(StoreError::PublishFailed(_))
+        ));
+        drop(crash);
+        assert!(kept(&store), "a refused publication moves nothing");
+
+        let epoch = store.settlement().epoch();
+        store.apply(epoch, on("a001", MarkNotSent)).unwrap();
+        assert!(kept(&store), "an unacknowledged revision stays unseen");
+        store.wait_commit().unwrap();
+        let moved = store.native_evidence_registrations();
+        assert!(!std::ptr::eq(&first[..], &moved[..]));
+        assert!(!first[0].not_sent && moved[0].not_sent);
+        assert!(std::ptr::eq(
+            &moved[..],
+            &store.native_evidence_registrations()[..]
+        ));
+
+        drop(store);
+        let store = open(&root, Budget::default()).unwrap();
+        let stamp =
+            crate::services::tui_input::human_frame::history::v2::native::registrations_fingerprint;
+        assert_eq!(stamp(&store.native_evidence_registrations()), stamp(&moved));
+    }
+
+    #[test]
     fn a_corrupt_envelope_is_refused_and_left_in_place() {
         let (_dir, root, file) = owned_root();
         drop(open_planned(&root));
