@@ -868,19 +868,6 @@ impl super::super::super::ChannelMailboxHandle {
             .await
     }
 
-    /// Admits under `ticket` in one actor turn; a ticket the owner already holds resumes its stored
-    /// original when `same_input` accepts the caller's copy. Returns the original admitted.
-    pub async fn v2_resume_ticket(
-        &self,
-        original: PendingQueueItem,
-        ticket: String,
-        same_input: fn(&PendingQueueItem, &PendingQueueItem) -> bool,
-    ) -> Result<(Admitted, PendingQueueItem), AdmitError> {
-        self.v2_resume_ticket_at_head(original, ticket, same_input, false)
-            .await
-            .map(|(admitted, item, _)| (admitted, item))
-    }
-
     /// The third result identifies a newly admitted sole head in the same actor turn.
     pub async fn v2_resume_ticket_at_head(
         &self,

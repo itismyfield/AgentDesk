@@ -84,7 +84,7 @@ terminal이 빠진 상류 원인도 있다. 02:47:35에 watcher instance 7이 �
 | C5 | src/services/discord/recovery_engine/runtime.rs:370,382 | reregister_active_turn_from_inflight | 행으로 lease 재부착 | C4와 같다 |
 | C6 | TO:2408-2436 | FinishTurn | 채널 범위 해제(식별자 없음) | 상한은 쓰지 않는다 |
 | C7 | TO:2445-2463; turn_orchestrator/episode_identity.rs:117-141 | FinishTurnIfMatches / release_turn_lease_if_matches | message id + nonce + started_before CAS | **상한 해제의 기본 도구** |
-| C8 | TO:2465; witnessed_release.rs:53,76 | release_witnessed_episode | 관찰된 episode 해제 | 대안(쓰지 않음) |
+| C8 | TO:2465; [witnessed_release (삭제 전 L53-94)](https://github.com/itismyfield/AgentDesk/blob/76414fff56655c46491e5f78aad8811612b1334e/src/services/turn_orchestrator/witnessed_release.rs#L53-L94) | release_witnessed_episode | 관찰된 episode 해제 | 대안(쓰지 않음) |
 | C9 | TO:2484; src/services/discord/mailbox_finish.rs:116-151 | FinishCancelledTurn | 취소된 lease 해제 | Cancel 경로 |
 | C10 | TO:2487; clear_channel.rs:25,113; src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | Clear | lease + 큐 + head 전부 비움 | 상한은 쓰지 않는다(큐 손실) |
 | C11 | TO:1827-1939; src/services/discord/mailbox_stop.rs:5 | CancelActiveTurn | token cancel 표시(해제 아님) | `!stop` 전제 |

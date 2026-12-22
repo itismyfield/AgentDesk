@@ -100,17 +100,6 @@ pub(crate) async fn stop_judged_provider_channel(
     Some(stop.await)
 }
 
-pub(crate) async fn stop_provider_channel_runtime_with_policy(
-    registry: &HealthRegistry,
-    provider_name: &str,
-    channel_id: ChannelId,
-    reason: &str,
-    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
-) -> Option<RuntimeTurnStopResult> {
-    let judged = judge_provider_channel_stop(registry, provider_name, channel_id).await;
-    stop_judged_provider_channel(judged, reason, cleanup_policy).await
-}
-
 /// A turn stop on `shared`'s channel; a force-kill passes the session its verdict approved
 /// (`Some(None)`: a process turn) so the stop never judges the host again.
 pub(crate) async fn stop_channel_runtime(

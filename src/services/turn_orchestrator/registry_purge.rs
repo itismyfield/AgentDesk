@@ -64,7 +64,6 @@ pub(super) fn gate_closed_arm(
         | M::HasBlockingActiveTurn { .. }
         | M::CancelToken { .. }
         | M::CloseIfIdle { .. }
-        | M::CommitCapturedReadyDelivery { .. }
         // Clears only its own reservation, which a closed actor cannot hold.
         | M::Injection(super::injected_inputs::InjectionMsg::Abandon { .. }) => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
@@ -109,7 +108,6 @@ pub(super) fn gate_closed_arm(
         M::AbandonPendingDispatch { .. } => "AbandonPendingDispatch",
         M::FinishTurn { .. } => "FinishTurn",
         M::FinishTurnIfMatches { .. } => "FinishTurnIfMatches",
-        M::ReleaseWitnessedEpisode(_) => "ReleaseWitnessedEpisode",
         M::FinishTurnIfToken { .. } => "FinishTurnIfToken",
         #[cfg(any(test, feature = "test-support"))]
         M::TurnFixture(_) => "TurnFixture",
@@ -207,24 +205,6 @@ impl ChannelMailboxRegistry {
             return MailboxPurgeOutcome::NoEntry;
         };
         self.remove_idle_handle(channel_id, &handle, None).await
-    }
-
-    /// Retire only the registered actor and claim history the caller observed.
-    /// A successor claim on the same actor refuses even when it has already finished.
-    pub async fn remove_idle_entry_if_current(
-        &self,
-        channel_id: ChannelId,
-        expected: &ChannelMailboxHandle,
-        observed: ClaimObservation,
-    ) -> MailboxPurgeOutcome {
-        let Some(current) = self.peek(channel_id) else {
-            return MailboxPurgeOutcome::NoEntry;
-        };
-        if !current.same_actor(expected) {
-            return MailboxPurgeOutcome::RefusedLiveWork("actor_changed");
-        }
-        self.remove_idle_handle(channel_id, expected, Some(observed))
-            .await
     }
 
     pub async fn with_current_mailbox<Fut: Future>(
@@ -336,9 +316,6 @@ pub(super) struct IdlePurge {
 
 #[cfg(test)]
 mod closed_gate_tests;
-
-#[cfg(test)]
-mod current_entry_tests;
 
 #[cfg(test)]
 mod tests {

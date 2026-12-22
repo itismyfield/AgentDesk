@@ -95,14 +95,6 @@ pub(crate) fn note_memento_dedup_hit(tool_name: &'static str) {
     record_metric(tool_name, MementoMetricAction::DedupHit);
 }
 
-pub fn note_memento_tool_feedback_trigger(trigger_type: &str) {
-    let trigger_type = normalize_feedback_trigger_type(trigger_type);
-    with_current_bucket(|bucket| {
-        let count = bucket.feedback_triggers.entry(trigger_type).or_default();
-        *count = count.saturating_add(1);
-    });
-}
-
 fn tools_json<'a>(
     tools: impl IntoIterator<Item = (&'a &'static str, &'a CallCounts)>,
 ) -> serde_json::Map<String, Value> {
@@ -172,38 +164,4 @@ pub fn memento_call_metrics_snapshot(window_hours: usize) -> Value {
         },
         "hours": hours,
     })
-}
-
-fn normalize_feedback_trigger_type(trigger_type: &str) -> String {
-    match trigger_type.trim().to_ascii_lowercase().as_str() {
-        "automatic" | "sampled" => "automatic".to_string(),
-        "manual" | "voluntary" => "voluntary".to_string(),
-        // #4308: terminal count after the model ignored both the first Stop
-        // reminder and its one permitted retry. This is an observation, not a
-        // successful manual/automatic tool_feedback call, so keep it distinct.
-        "unsubmitted_stop_flush" => "unsubmitted_stop_flush".to_string(),
-        _ => "voluntary".to_string(),
-    }
-}
-
-#[cfg(test)]
-// Covers the tool_feedback-trigger metric counter; the module keeps its historical name.
-mod forget_ratio_tests {
-    use super::*;
-
-    #[test]
-    fn unsubmitted_stop_flush_is_exposed_in_the_seven_day_process_snapshot() {
-        let before = memento_call_metrics_snapshot(24 * 7)["searchObservability"]
-            ["feedback_counts_by_trigger_type"]["unsubmitted_stop_flush"]
-            .as_u64()
-            .unwrap_or(0);
-
-        note_memento_tool_feedback_trigger("unsubmitted_stop_flush");
-
-        let after = memento_call_metrics_snapshot(24 * 7)["searchObservability"]
-            ["feedback_counts_by_trigger_type"]["unsubmitted_stop_flush"]
-            .as_u64()
-            .unwrap_or(0);
-        assert!(after >= before.saturating_add(1));
-    }
 }

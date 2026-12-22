@@ -315,26 +315,6 @@ pub async fn mailbox_finish_turn_if_matches_episode_started_before(
     result
 }
 
-pub(in crate::services::discord) async fn mailbox_finish_turn_if_matches_episode_started_before_without_completion(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    expected_user_message_id: serenity::model::id::MessageId,
-    expected_turn_nonce: Option<String>,
-    active_started_before: std::time::Instant,
-) -> FinishTurnResult {
-    mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
-        shared,
-        provider,
-        channel_id,
-        expected_user_message_id,
-        expected_turn_nonce,
-        active_started_before,
-        None,
-    )
-    .await
-}
-
 pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
     shared: &SharedData,
     provider: &ProviderKind,

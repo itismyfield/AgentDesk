@@ -117,14 +117,3 @@ pub async fn resolve_in_tx(
         ConsistentEpisodeSnapshot::decode(payloads.into_iter().map(|(payload,)| payload).collect());
     Ok(resolve_strict(episode, &snapshot))
 }
-
-pub(crate) async fn guard_terminal_in_tx(
-    connection: &mut sqlx::PgConnection,
-    target: &DbTarget,
-    intent: TerminalIntent,
-) -> Result<TerminalDisposition, sqlx::Error> {
-    let _resolution = resolve_in_tx(connection, target.episode).await?;
-    let _ = intent;
-    // Association projection and CAS are deliberately unavailable until activation.
-    Ok(TerminalDisposition::Deferred)
-}

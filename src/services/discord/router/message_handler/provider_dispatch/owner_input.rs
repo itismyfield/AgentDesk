@@ -689,23 +689,6 @@ async fn submit_busy_front(
     }
 }
 
-fn busy_transition(
-    shared: &Shared,
-    channel: u64,
-) -> Result<tokio::sync::OwnedMutexGuard<()>, Failure> {
-    if ingress::restart_held(shared, ChannelId::new(channel)) {
-        return Err(Failure::veto(NoKey::new(
-            Cause::RestartRecovery,
-            "restart_recovery",
-        )));
-    }
-    shared
-        .session_transition_locks
-        .lock(ChannelId::new(channel))
-        .try_lock_owned()
-        .map_err(|_| Failure::veto(NoKey::new(Cause::SessionSwitch, "session_transition_busy")))
-}
-
 fn busy_holder_open(token: &CancelToken) -> bool {
     !token.cancelled.load(std::sync::atomic::Ordering::Acquire) && !token.native_stop.is_completed()
 }

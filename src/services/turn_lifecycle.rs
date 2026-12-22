@@ -247,29 +247,6 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
     }
 }
 
-/// [`force_kill_verdict`] for a sessions row read as stored: its raw provider and thread.
-pub async fn force_kill_row_verdict<R: TurnStopPort>(
-    registry: Option<&R>,
-    pool: &sqlx::PgPool,
-    stored_provider: Option<&str>,
-    channel_id: Option<&str>,
-    session_key: &str,
-    tmux_name: &str,
-) -> ForceKillVerdict<<R as TurnStopPort>::Shared> {
-    let channel_id = channel_id.and_then(|raw| raw.parse::<u64>().ok());
-    let target = TurnLifecycleTarget {
-        provider: stored_provider.and_then(ProviderKind::from_str),
-        channel_id: channel_id.map(ChannelId::new),
-        tmux_name: tmux_name.to_string(),
-    };
-    let row = ForceKillRow {
-        pool,
-        session_key,
-        stored_provider,
-    };
-    force_kill_verdict(registry, &target, Some(row)).await
-}
-
 /// [`force_kill_turn`] of the target `verdict` judged, run on that verdict.
 pub async fn force_kill_turn_with_verdict<R: TurnStopPort>(
     health_registry: Option<&R>,
