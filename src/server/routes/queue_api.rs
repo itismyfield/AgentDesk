@@ -4,12 +4,15 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
+use poise::serenity_prelude::{ChannelId, MessageId};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::AppState;
-use super::respond::{Reply, ok};
+use super::respond::{POOL_UNAVAILABLE, Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::agents::delegation::{FencedTarget, StopFence};
+use crate::services::turn_orchestrator::{FENCED_EXECUTION, QueuedCancelTarget};
 
 // ── POST /api/turns/:channel_id/cancel ──────────────────────────
 
@@ -97,18 +100,92 @@ pub async fn cancel_turn(
     #[cfg(test)]
     CANCEL_SERVICE_ENTRIES.with(|count| count.set(count.get() + 1));
     let force = resolve_cancel_force(query.force, &body);
+    let fence = StopFence::from_body(&body).map_err(AppError::bad_request)?;
+    if force && fence.is_some() {
+        return Err(AppError::bad_request("delegation_stop_cannot_force"));
+    }
+    let settled = match &fence {
+        Some(fence) => settle_fence(&state, &headers, &channel_id, fence).await?,
+        None => FenceSettled::Unverified,
+    };
     let forward_context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
-    let response = state
-        .queue_service()
-        .cancel_turn(
-            state.health_registry.as_ref(),
-            &channel_id,
-            force,
-            &headers,
-            &forward_context,
-        )
-        .await?;
+    let service = state.queue_service();
+    let cancel = service.cancel_turn(
+        state.health_registry.as_ref(),
+        &channel_id,
+        force,
+        &headers,
+        &forward_context,
+        fence.as_ref(),
+    );
+    let response = match settled {
+        FenceSettled::Cancelled(answer) => answer,
+        FenceSettled::Running(execution) => FENCED_EXECUTION.scope(execution, cancel).await?,
+        FenceSettled::Unverified => cancel.await?,
+    };
     Ok(ok(response))
+}
+
+enum FenceSettled {
+    Cancelled(Value),
+    Running(MessageId),
+    Unverified,
+}
+
+async fn settle_fence(
+    state: &AppState,
+    headers: &HeaderMap,
+    channel_id: &str,
+    fence: &StopFence,
+) -> AppResult<FenceSettled> {
+    use crate::services::session_forwarding::{is_forwarded_request, load_cancel_turn_session};
+
+    let refused = |(status, code): (u16, &'static str)| {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT);
+        AppError::new(status, ErrorCode::Queue, code).with_context("channel_id", channel_id)
+    };
+    let pool = (state.pg_pool.as_ref()).ok_or_else(|| refused((503, POOL_UNAVAILABLE)))?;
+    let channel = (channel_id.parse::<u64>().ok())
+        .filter(|id| *id != 0)
+        .ok_or_else(|| refused((400, "invalid_channel_id")))?;
+    let session = load_cancel_turn_session(pool, channel_id).await?;
+    let owner = session.and_then(|session| session.owner_instance_id);
+    let remote = owner.is_some_and(|owner| {
+        (state.cluster_instance_id.as_deref()).is_some_and(|local| local.trim() != owner.trim())
+    });
+    if remote && !is_forwarded_request(headers) {
+        return Ok(FenceSettled::Unverified);
+    }
+    let running = |message_id| FenceSettled::Running(MessageId::new(message_id));
+    if let FencedTarget::Running { message_id } =
+        fence.target(pool, channel).await.map_err(refused)?
+    {
+        return Ok(running(message_id));
+    }
+    let registry = (state.health_registry.as_ref())
+        .ok_or_else(|| refused((503, "health registry unavailable in this runtime")))?;
+    let origin = QueuedCancelTarget::Origin(fence.delegation_origin_id.trim().to_string());
+    let report = registry
+        .cancel_waiting_inputs(ChannelId::new(channel), None, Some(origin))
+        .await
+        .map_err(|_| refused((409, "delegation_queue_unavailable")))?;
+    if report.removed_count > 0 {
+        return Ok(FenceSettled::Cancelled(json!({
+            "ok": true,
+            "channel_id": channel_id,
+            "turn_status": "cancelled_before_start",
+            "delegation_origin_id": fence.delegation_origin_id,
+            "queued_remaining": report.remaining,
+        })));
+    }
+    if let Some(error) = report.error {
+        tracing::warn!(channel_id, %error, "queued delegation cancel is unconfirmed");
+        return Err(refused((503, "delegation_queue_unconfirmed")));
+    }
+    match fence.target(pool, channel).await.map_err(refused)? {
+        FencedTarget::Running { message_id } => Ok(running(message_id)),
+        FencedTarget::Waiting => Err(refused((409, "delegation_start_in_progress"))),
+    }
 }
 
 // ── GET /api/channels/:id/watcher-state ─────────────────────────
@@ -405,6 +482,74 @@ mod cancel_queue_preserve_pg_tests {
             pool.close().await;
             db.drop().await;
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_waiting_delegation_is_cancelled_by_origin_and_never_as_the_active_turn_pg() {
+        use crate::services::agents::delegation::{DelegationTerms, handoff_origin, record_target};
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = ChannelId::new(7_340_941);
+        let seed = crate::db::agents::insert_agent_channels_for_tests;
+        seed(&pool, "requester", Some("7340940"), None).await;
+        seed(&pool, "worker", Some(&channel.get().to_string()), None).await;
+        let handoff = handoff_origin(&pool, "requester", "worker", true, None, None);
+        let handoff = handoff.await.unwrap();
+        let origin = handoff.delegation.unwrap().origin.id();
+        let terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+        let metadata = handoff.metadata;
+        record_target(&pool, metadata.as_ref(), channel.get(), &terms, None)
+            .await
+            .unwrap();
+
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let (mailboxes, token) = shared.queue_fixture_parts();
+        let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, token, None);
+        let (path, namespace) =
+            crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+        let handle = mailboxes.handle(channel);
+        handle.v2_adopt(path, namespace).await.unwrap();
+        for (id, context) in [
+            (
+                41_u64,
+                serde_json::json!({"origin": "headless", "metadata": metadata}),
+            ),
+            (42, serde_json::json!({"origin": "headless"})),
+        ] {
+            let item = serde_json::from_value(serde_json::json!({"author_id": 1,
+                "message_id": id, "source_message_ids": [id], "channel_id": channel.get(),
+                "queued_generation": 5, "text": format!("input {id}")}))
+            .unwrap();
+            let ticket = format!("t-{id}");
+            let admitted = handle.v2_admit_ticket_with_context(item, ticket, context);
+            admitted.await.unwrap();
+        }
+        let app = registered_app(&pool, &shared).await;
+        let fence = serde_json::json!({"requester_agent_id": "requester",
+            "delegation_origin_id": origin});
+        let stop = || async {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/turns/{}/cancel", channel.get()))
+                .header(header::AUTHORIZATION, format!("Bearer {AUTH_TOKEN}"))
+                .body(Body::from(fence.to_string()))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        };
+        let (status, body) = stop().await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["turn_status"], "cancelled_before_start", "{body}");
+        assert_eq!(body["queued_remaining"], 1, "{body}");
+        let (status, body) = stop().await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"], "delegation_already_ended", "{body}");
+        pool.close().await;
+        db.drop().await;
     }
 
     fn test_router(pool: sqlx::PgPool) -> Router {

@@ -1600,6 +1600,7 @@ async fn force_kill_entry(
             true,
             &headers,
             &forward,
+            None,
         )
         .await
     {

@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
-    TerminalDetails, start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
+    AnswerAbsenceReason, InputResult, TerminalDetails, lookup, origin_channels,
+    start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
 };
 use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
@@ -16,6 +17,7 @@ use super::origin_metadata::{
 };
 use crate::config::{AgentChannel, Config};
 use crate::db::turns::OriginReceipt;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
@@ -38,6 +40,252 @@ const TARGET_PREFIX: &str = "channel=";
 const WITHHELD_AUDIT_TYPE: &str = "delegation_result";
 const WITHHELD_AUDIT_ACTOR: &str = "delegation-result-publisher";
 const ANSWER_PREVIEW_CHARS: usize = 1500;
+const REPORT_WAKE_PREFIX: &str = "delegation-report:";
+const CHECK_WAKE_PREFIX: &str = "delegation-check:";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportBy {
+    #[default]
+    ServerCard,
+    Secretary,
+    WorkerDirect,
+}
+
+impl ReportBy {
+    fn body_owner(self, details: &TerminalDetails) -> Self {
+        match self {
+            Self::WorkerDirect if details.answer.is_none() => Self::ServerCard,
+            chosen => chosen,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DelegationTerms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester_agent: Option<String>,
+    #[serde(default)]
+    pub report_by: ReportBy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_at_ms: Option<i64>,
+}
+
+impl DelegationTerms {
+    pub fn from_request(
+        delegation: bool,
+        requester_agent: &str,
+        report_by: Option<ReportBy>,
+        next_check_at: Option<&str>,
+        supersedes: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        if !delegation {
+            let asked = report_by.is_some() || next_check_at.is_some() || supersedes.is_some();
+            return if asked {
+                Err("delegation_required")
+            } else {
+                Ok(Self::default())
+            };
+        }
+        let next_check_at_ms = next_check_at
+            .map(|at| {
+                chrono::DateTime::parse_from_rfc3339(at.trim())
+                    .ok()
+                    .filter(|at| *at > chrono::Utc::now())
+                    .map(|at| at.timestamp_millis())
+                    .ok_or("next_check_at_invalid")
+            })
+            .transpose()?;
+        Ok(Self {
+            parent_turn_id: None,
+            requester_agent: Some(requester_agent.trim().to_string()),
+            report_by: report_by.unwrap_or_default(),
+            next_check_at_ms,
+        })
+    }
+
+    pub fn with_parent(mut self, parent_turn_id: Option<&str>) -> Self {
+        self.parent_turn_id = parent_turn_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
+            .map(str::to_string);
+        self
+    }
+}
+
+struct RecordedDelegation {
+    origin_id: String,
+    requester_agent: Option<String>,
+    worker_agent: String,
+    channel: Option<u64>,
+}
+
+async fn recorded_delegation(
+    pool: &PgPool,
+    origin_id: &str,
+) -> Result<Option<RecordedDelegation>, String> {
+    type Row = (
+        String,
+        Option<sqlx::types::Json<DelegationTerms>>,
+        Option<sqlx::types::Json<CallerRoute>>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT a.action, a.detail, route.value::JSONB FROM audit_logs a
+           LEFT JOIN kv_meta route ON route.key = a.entity_id AND a.entity_id = $3
+          WHERE a.entity_type = $1 AND a.entity_id IN ($2, $3) ORDER BY a.id LIMIT 1",
+    )
+    .bind(TARGET_AUDIT_TYPE)
+    .bind(origin_id)
+    .bind(receipt_reference(origin_id))
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("read delegation target failed: {error}"))?;
+    let Some((action, terms, route)) = row else {
+        return Ok(None);
+    };
+    let route = route.map(|route| route.0);
+    let minted = || DelegationOrigin::parse(origin_id).map(|origin| origin.worker_agent);
+    let worker = (route.as_ref().map(|route| route.worker_agent.clone())).or_else(minted);
+    Ok(worker.map(|worker_agent| RecordedDelegation {
+        origin_id: origin_id.to_string(),
+        requester_agent: route
+            .map(|route| route.requester_agent)
+            .or_else(|| terms.and_then(|terms| terms.0.requester_agent)),
+        worker_agent,
+        channel: recorded_target(&action),
+    }))
+}
+
+pub async fn delegated_channel(
+    pool: &PgPool,
+    agent_id: &str,
+    origin_id: &str,
+) -> Result<Option<u64>, String> {
+    let recorded = recorded_delegation(pool, origin_id).await?;
+    Ok(recorded
+        .filter(|recorded| recorded.worker_agent == agent_id)
+        .and_then(|recorded| recorded.channel))
+}
+
+pub async fn requester_agent(pool: &PgPool, origin_id: &str) -> Result<String, String> {
+    recorded_delegation(pool, origin_id)
+        .await?
+        .and_then(|recorded| recorded.requester_agent)
+        .ok_or_else(|| "delegation_requester_unrecorded".to_string())
+}
+
+impl RecordedDelegation {
+    async fn state(&self, pool: &PgPool) -> Result<Option<InputResult>, String> {
+        let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, &self.worker_agent)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or("delegation worker is not registered")?;
+        let channels = origin_channels(&bindings, self.channel);
+        lookup(pool, &self.worker_agent, &self.origin_id, &channels).await
+    }
+}
+
+type Refusal = (u16, &'static str);
+
+pub async fn require_superseded_stopped(
+    pool: &PgPool,
+    requester_agent: &str,
+    superseded: Option<&str>,
+) -> Result<(), Refusal> {
+    let Some(superseded) = superseded else {
+        return Ok(());
+    };
+    let unconfirmed = |error: String| {
+        tracing::warn!(superseded, %error, "superseded delegation could not be read");
+        (503, "superseded_stop_unconfirmed")
+    };
+    let recorded = recorded_delegation(pool, superseded.trim())
+        .await
+        .map_err(unconfirmed)?
+        .ok_or((404, "superseded_delegation_not_found"))?;
+    if recorded.requester_agent.as_deref() != Some(requester_agent.trim()) {
+        return Err((403, "superseded_requester_mismatch"));
+    }
+    match recorded.state(pool).await.map_err(unconfirmed)? {
+        Some(InputResult::Terminal(_)) => Ok(()),
+        Some(_) => Err((409, "superseded_delegation_not_stopped")),
+        None => Err((409, "superseded_stop_unconfirmed")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct StopFence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_execution_id: Option<String>,
+    pub requester_agent_id: String,
+    pub delegation_origin_id: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FencedTarget {
+    Waiting,
+    Running { message_id: u64 },
+}
+
+impl StopFence {
+    pub fn from_body(body: &[u8]) -> Result<Option<Self>, &'static str> {
+        const FIELDS: [&str; 3] = [
+            "expected_execution_id",
+            "requester_agent_id",
+            "delegation_origin_id",
+        ];
+        let Ok(body) = serde_json::from_slice::<Value>(body) else {
+            return Ok(None);
+        };
+        if !FIELDS.iter().any(|key| body.get(*key).is_some()) {
+            return Ok(None);
+        }
+        serde_json::from_value::<Self>(body)
+            .ok()
+            .filter(|fence| {
+                !fence.requester_agent_id.trim().is_empty()
+                    && !fence.delegation_origin_id.trim().is_empty()
+            })
+            .map(Some)
+            .ok_or("delegation_stop_fence_incomplete")
+    }
+
+    pub async fn target(&self, pool: &PgPool, channel_id: u64) -> Result<FencedTarget, Refusal> {
+        let unavailable = |error: String| {
+            tracing::warn!(channel_id, %error, "delegation stop could not read its execution");
+            (503, "delegation_state_unavailable")
+        };
+        let recorded = recorded_delegation(pool, self.delegation_origin_id.trim())
+            .await
+            .map_err(unavailable)?
+            .ok_or((404, "delegation_not_found"))?;
+        if recorded.requester_agent.as_deref() != Some(self.requester_agent_id.trim()) {
+            return Err((403, "delegation_requester_mismatch"));
+        }
+        let expected = self.expected_execution_id.as_deref();
+        match recorded.state(pool).await.map_err(unavailable)? {
+            Some(InputResult::Accepted { channel_id: at })
+                if at == channel_id && expected.is_none() =>
+            {
+                Ok(FencedTarget::Waiting)
+            }
+            Some(InputResult::Running {
+                channel_id: at,
+                execution_id,
+            }) if at == channel_id && expected.is_none_or(|id| id == execution_id) => execution_id
+                .rsplit(':')
+                .next()
+                .and_then(|id| id.parse().ok())
+                .map(|message_id| FencedTarget::Running { message_id })
+                .ok_or((409, "delegation_execution_changed")),
+            Some(InputResult::Terminal(_)) => Err((409, "delegation_already_ended")),
+            Some(_) => Err((409, "delegation_execution_changed")),
+            None => Err((409, "delegation_execution_unconfirmed")),
+        }
+    }
+}
 
 /// The public input ID and the route needed by the requesting channel's card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,7 +500,7 @@ pub async fn record_target(
     pool: &PgPool,
     metadata: Option<&Value>,
     channel: u64,
-    parent_turn_id: Option<&str>,
+    terms: &DelegationTerms,
     route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<(), String> {
     let origin = metadata_receipt_origins(metadata).find(|origin| {
@@ -265,10 +513,6 @@ pub async fn record_target(
     let Some(origin) = origin else {
         return Ok(());
     };
-    let detail = parent_turn_id
-        .map(str::trim)
-        .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
-        .map(|id| serde_json::json!({"parent_turn_id": id}));
     let insert = sqlx::query(
         "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
          VALUES ($1, $2, $3, $4, $5)",
@@ -277,13 +521,26 @@ pub async fn record_target(
     .bind(origin)
     .bind(format!("{TARGET_PREFIX}{channel}"))
     .bind("agent-handoff")
-    .bind(detail);
+    .bind(sqlx::types::Json(terms));
     match route {
         Some(tx) => insert.execute(&mut **tx).await,
         None => insert.execute(pool).await,
     }
     .map(|_| ())
     .map_err(|error| format!("record delegation target failed: {error}"))
+}
+
+pub async fn forget_next_check(pool: &PgPool, origin: &DelegationOrigin) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE audit_logs SET detail = detail - 'next_check_at_ms'
+          WHERE entity_type = $1 AND entity_id = $2 AND detail ? 'next_check_at_ms'",
+    )
+    .bind(TARGET_AUDIT_TYPE)
+    .bind(origin.id())
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|error| format!("forget delegation check failed: {error}"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,12 +642,14 @@ impl Actor {
 #[async_trait::async_trait]
 pub trait DelegationControl {
     async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String>;
-    /// A non-forced cancel of the turn on `channel_id`; each host stops its own way, queue kept.
-    async fn stop(&self, channel_id: &str) -> Result<Value, String>;
+    async fn stop(
+        &self,
+        channel_id: &str,
+        origin_id: &str,
+        expected_execution_id: Option<&str>,
+    ) -> Result<Value, String>;
 }
 
-/// Only the owner pressing in the requesting channel may read or stop; a stop goes out only while
-/// input-result names a running execution, and only to the channel that execution runs on.
 pub async fn click_reply(
     control: &(dyn DelegationControl + Sync),
     click: Click,
@@ -411,23 +670,33 @@ pub async fn click_reply(
         Err(error) => return format!("상태를 읽지 못했습니다: {error}"),
     };
     let line = status_line(&state);
-    let running = state["consumption"] == "consumed" && state["terminal"].is_null();
+    if click == Click::Status {
+        return line;
+    }
+    let execution = state["execution_id"].as_str();
+    let stoppable = match state["consumption"].as_str() {
+        Some("accepted") => execution.is_none(),
+        Some("consumed") => state["terminal"].is_null() && execution.is_some(),
+        _ => false,
+    };
     let channel = state["channel_id"]
         .as_str()
-        .filter(|id| running && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
-    match (click, channel) {
-        (Click::Status, _) => line,
-        (Click::Stop, Some(channel)) => match control.stop(channel).await {
-            // A Herdr holder that refused its `/stop` answers 200 with the turn still running.
-            Ok(answer) if answer["turn_status"] == "refused" => {
-                let reason = answer["reason"].as_str().or(answer["intent"].as_str());
-                let reason = reason.unwrap_or("refused");
-                format!("중단 요청이 받아들여지지 않았습니다: {reason}\n{line}")
-            }
-            Ok(_) => format!("⏹ 중단을 요청했습니다.\n{line}"),
-            Err(error) => format!("중단 요청이 받아들여지지 않았습니다: {error}\n{line}"),
-        },
-        (Click::Stop, None) => format!("중단할 실행이 없습니다.\n{line}"),
+        .filter(|id| stoppable && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    let Some(channel) = channel else {
+        return format!("중단할 실행이 없습니다.\n{line}");
+    };
+    match control.stop(channel, &origin.id(), execution).await {
+        // A Herdr holder that refused its `/stop` answers 200 with the turn still running.
+        Ok(answer) if answer["turn_status"] == "refused" => {
+            let reason = answer["reason"].as_str().or(answer["intent"].as_str());
+            let reason = reason.unwrap_or("refused");
+            format!("중단 요청이 받아들여지지 않았습니다: {reason}\n{line}")
+        }
+        Ok(answer) if answer["turn_status"] == "cancelled_before_start" => {
+            "⏹ 시작 전에 취소했습니다.".to_string()
+        }
+        Ok(_) => format!("⏹ 중단을 요청했습니다.\n{line}"),
+        Err(error) => format!("중단 요청이 받아들여지지 않았습니다: {error}\n{line}"),
     }
 }
 
@@ -455,48 +724,184 @@ fn status_line(state: &Value) -> String {
     }
 }
 
+fn absence_text(reason: AnswerAbsenceReason) -> &'static str {
+    match reason {
+        AnswerAbsenceReason::NotCompleted => "완료되지 않은 실행",
+        AnswerAbsenceReason::RecordMissing => "실행 기록 없음",
+        AnswerAbsenceReason::RecordMismatch => "실행 기록 불일치",
+        AnswerAbsenceReason::ResultMissing => "최종 답 없음",
+        AnswerAbsenceReason::ResultAmbiguous => "최종 답을 하나로 정할 수 없음",
+        AnswerAbsenceReason::ResultUnverified => "최종 답을 확인하지 못함",
+        AnswerAbsenceReason::NoReply => "답하지 않음으로 끝냄",
+    }
+}
+
+fn result_label(details: &TerminalDetails) -> &'static str {
+    match details.status {
+        "success" => "✅ 완료",
+        "failed" => "❌ 실패",
+        "cancelled" => "⏹ 중단됨",
+        _ if details.answer.is_none() && details.summary.is_none() => "∅ 빈 응답",
+        _ => "⚠️ 부분 결과",
+    }
+}
+
+fn clip(text: &str, limit: usize) -> (String, bool) {
+    let mut chars = text.chars();
+    let cut: String = chars.by_ref().take(limit).collect();
+    let clipped = chars.next().is_some();
+    (cut, clipped)
+}
+
+fn result_details(receipt: &OriginReceipt, details: &TerminalDetails) -> String {
+    let line = |label: &str, text: &str| {
+        let (cut, clipped) = clip(text, 160);
+        format!("\n{label}: {cut}{}", if clipped { "…" } else { "" })
+    };
+    let mut tail = String::new();
+    if !details.attempted_methods.is_empty() {
+        tail += &line("시도한 방법", &details.attempted_methods.join(", "));
+    }
+    if let Some(action) = details.next_human_action.as_deref() {
+        tail += &line("다음 조치", action);
+    }
+    let answer = (details.summary.as_deref())
+        .or_else(|| details.answer.as_ref().map(|answer| answer.text.as_str()));
+    let channel = &receipt.channel_id;
+    let body = match (answer, details.answer_absence) {
+        (Some(text), _) => {
+            let limit = ANSWER_PREVIEW_CHARS.saturating_sub(tail.chars().count());
+            let (cut, clipped) = clip(text, limit);
+            if clipped {
+                format!("{cut}…\n전체 답은 워커 채널 <#{channel}>에 있습니다.")
+            } else {
+                cut
+            }
+        }
+        (None, Some(reason)) => format!(
+            "확인된 최종 답이 없습니다({}). 워커 채널 <#{channel}>에서 확인하세요.",
+            absence_text(reason)
+        ),
+        (None, None) => format!("결과는 워커 채널 <#{channel}>에서 확인하세요."),
+    };
+    format!("{body}{tail}")
+}
+
 fn result_card(
     origin: &DelegationOrigin,
     receipt: &OriginReceipt,
     details: &TerminalDetails,
+    owner: ReportBy,
 ) -> String {
-    let outcome = match details.status {
-        "partial" if receipt.terminal_outcome != "empty" => "⚠️ 부분 결과",
-        "failed" | "cancelled" => outcome_label(details.status),
-        _ => outcome_label(&receipt.terminal_outcome),
-    };
+    let outcome = result_label(details);
     let blocked = if details.blocked == Some(true) {
         " · ⛔ 막힘"
     } else {
         ""
     };
-    let action = details
-        .next_human_action
-        .as_deref()
-        .map_or_else(String::new, |action| {
-            let mut chars = action.chars();
-            let preview: String = chars.by_ref().take(160).collect();
-            let ellipsis = if chars.next().is_some() { "…" } else { "" };
-            format!("\n다음 조치: {preview}{ellipsis}")
-        });
-    let preview_chars = ANSWER_PREVIEW_CHARS.saturating_sub(action.chars().count());
-    let answer = details
-        .summary
-        .as_deref()
-        .or_else(|| details.answer.as_ref().map(|a| a.text.as_str()));
-    let body = match answer {
-        Some(text) if text.chars().count() > preview_chars => {
-            let cut: String = text.chars().take(preview_chars).collect();
-            format!(
-                "{cut}…\n전체 답은 워커 채널 <#{}>에 있습니다.",
-                receipt.channel_id
-            )
-        }
-        Some(text) => text.to_string(),
-        None => format!("결과는 워커 채널 <#{}>에서 확인하세요.", receipt.channel_id),
+    let body = match owner {
+        ReportBy::ServerCard => result_details(receipt, details),
+        ReportBy::Secretary => "상세 내용은 비서가 보고합니다.".to_string(),
+        ReportBy::WorkerDirect => format!(
+            "상세 내용은 워커가 직접 보고합니다 · <#{}>",
+            receipt.channel_id
+        ),
     };
     let (worker, id) = (&origin.worker_agent, origin.card_id_text());
-    format!("📬 **위임 결과** · `{worker}` · {outcome}{blocked}\n{body}{action}\n-# origin `{id}`")
+    format!("📬 **위임 결과** · `{worker}` · {outcome}{blocked}\n{body}\n-# origin `{id}`")
+}
+
+fn report_wake(origin: &DelegationOrigin, details: &TerminalDetails) -> String {
+    let (worker, id) = (&origin.worker_agent, origin.card_id_text());
+    format!(
+        "[위임 결과 보고 요청] `{worker}` 위임이 끝났습니다: {}.\n\
+         `GET /api/agents/{worker}/input-result`에 아래 origin을 `origin_id`로 넣어 결과를 읽고 사용자에게 한 번 보고하세요.\n\
+         origin `{id}`",
+        result_label(details)
+    )
+}
+
+fn check_wake(origin: &DelegationOrigin) -> String {
+    let (worker, id) = (&origin.worker_agent, origin.card_id_text());
+    format!(
+        "[위임 확인 요청] `{worker}` 위임이 다음 확인 시각까지 끝나지 않았습니다. 상태를 확인해 기다릴지 중단할지 정하고 사용자에게 알리세요.\n\
+         origin `{id}`"
+    )
+}
+
+async fn stage_message(
+    pool: &PgPool,
+    origin: &DelegationOrigin,
+    prefix: &str,
+    (bot, reason_code): (UtilityBotRole, &str),
+    content: &str,
+) -> Result<(), String> {
+    let origin_id = origin.id();
+    let message = OutboxMessage {
+        target: &format!("channel:{}", origin.requester_channel),
+        content,
+        bot: bot.alias(),
+        source: crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE,
+        reason_code: Some(reason_code),
+        session_key: Some(&origin_id),
+    };
+    let dedupe = format!("{prefix}{origin_id}");
+    crate::services::message_outbox::enqueue_outbox_pg_with_exact_origin(
+        pool, message, &dedupe, None, None, None, None,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| format!("stage {reason_code} failed: {error:?}"))
+}
+
+pub async fn wake_overdue_delegations(pool: &PgPool) -> Result<usize, String> {
+    let overdue: Vec<(String, Option<sqlx::types::Json<CallerRoute>>)> = sqlx::query_as(
+        "SELECT due.origin_id, due.route FROM (
+             SELECT DISTINCT ON (a.entity_id) a.entity_id, route.value::JSONB AS route,
+                    COALESCE(route.value::JSONB->>'origin_id', a.entity_id) AS origin_id,
+                    COALESCE(route.value::JSONB->>'worker_agent',
+                             split_part(a.entity_id, ':', 4)) AS worker,
+                    to_timestamp((a.detail->>'next_check_at_ms')::BIGINT / 1000.0) AS check_at
+               FROM audit_logs a
+               LEFT JOIN kv_meta route ON route.key = a.entity_id AND starts_with(a.entity_id, $4)
+              WHERE a.entity_type = $1 AND a.detail->>'next_check_at_ms' IS NOT NULL
+              ORDER BY a.entity_id, a.id
+         ) due
+         WHERE due.check_at BETWEEN NOW() - make_interval(hours => $2) AND NOW()
+           AND NOT EXISTS (SELECT 1 FROM message_outbox m WHERE m.dedupe_key = $3 || due.origin_id)
+           AND NOT EXISTS (
+                SELECT 1 FROM (
+                    SELECT agent_id, terminal_outcome FROM turns
+                     WHERE consumed_origin_ids @> ARRAY[due.entity_id]::TEXT[]
+                    UNION ALL
+                    SELECT agent_id, terminal_outcome FROM turns_archive
+                     WHERE consumed_origin_ids @> ARRAY[due.entity_id]::TEXT[]
+                ) ended
+                WHERE ended.terminal_outcome IS NOT NULL
+                  AND (ended.agent_id IS NULL OR ended.agent_id = due.worker))
+         ORDER BY due.check_at LIMIT $5",
+    )
+    .bind(TARGET_AUDIT_TYPE)
+    .bind(PUBLISH_WINDOW_HOURS)
+    .bind(CHECK_WAKE_PREFIX)
+    .bind(REFERENCE_PREFIX)
+    .bind(PUBLISH_BATCH)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("read overdue delegations failed: {error}"))?;
+    let mut woken = 0;
+    for (origin_id, route) in overdue {
+        let origin = route
+            .map(|route| route.0.origin())
+            .or_else(|| DelegationOrigin::parse(&origin_id));
+        let Some(origin) = origin else {
+            continue;
+        };
+        let wake = (UtilityBotRole::Command, "delegation.check");
+        stage_message(pool, &origin, CHECK_WAKE_PREFIX, wake, &check_wake(&origin)).await?;
+        woken += 1;
+    }
+    Ok(woken)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -515,6 +920,7 @@ type DueCard = (
     chrono::DateTime<chrono::Utc>,
     String,
     Option<String>,
+    Option<sqlx::types::Json<DelegationTerms>>,
     Option<sqlx::types::Json<CallerRoute>>,
 );
 
@@ -523,10 +929,11 @@ async fn publish_result_card_batch(pool: &PgPool) -> Result<(usize, usize), Stri
     let due: Vec<DueCard> = sqlx::query_as(
         "SELECT t.turn_id, t.channel_id, t.agent_id, t.provider, t.terminal_outcome, t.terminal_confirmed_at,
                 COALESCE(route.value::JSONB->>'origin_id', o.origin),
-                (SELECT a.action FROM audit_logs a
-                  WHERE a.entity_type = $8 AND a.entity_id = o.origin
-                  ORDER BY a.id LIMIT 1), route.value::JSONB
+                target.action, target.detail, route.value::JSONB
                FROM turns t CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
+               LEFT JOIN LATERAL (SELECT a.action, a.detail FROM audit_logs a
+                                   WHERE a.entity_type = $8 AND a.entity_id = o.origin
+                                   ORDER BY a.id LIMIT 1) target ON TRUE
                LEFT JOIN kv_meta route ON route.key = o.origin AND starts_with(o.origin, $9)
               WHERE t.finished_at >= NOW() - make_interval(hours => $1)
                 AND t.terminal_outcome IS NOT NULL AND t.terminal_confirmed_at IS NOT NULL
@@ -566,6 +973,7 @@ async fn publish_result_card_batch(pool: &PgPool) -> Result<(usize, usize), Stri
         terminal_confirmed_at,
         origin_id,
         target,
+        terms,
         route,
     ) in due
     {
@@ -590,22 +998,16 @@ async fn publish_result_card_batch(pool: &PgPool) -> Result<(usize, usize), Stri
             terminal_confirmed_at,
         };
         let details = terminal_details(pool, &receipt, &origin.worker_agent).await?;
-        let content = result_card(&origin, &receipt, &details);
-        let target = format!("channel:{}", origin.requester_channel);
-        let message = OutboxMessage {
-            target: &target,
-            content: &content,
-            bot: "notify",
-            source: crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE,
-            reason_code: Some("delegation.result"),
-            session_key: Some(&origin_id),
-        };
-        let dedupe = format!("{RESULT_DEDUPE_PREFIX}{origin_id}");
-        crate::services::message_outbox::enqueue_outbox_pg_with_exact_origin(
-            pool, message, &dedupe, None, None, None, None,
-        )
-        .await
-        .map_err(|error| format!("stage delegation result failed: {error:?}"))?;
+        let report_by = terms.map(|terms| terms.0.report_by).unwrap_or_default();
+        let owner = report_by.body_owner(&details);
+        if owner == ReportBy::Secretary {
+            let wake = (UtilityBotRole::Command, "delegation.report");
+            let content = report_wake(&origin, &details);
+            stage_message(pool, &origin, REPORT_WAKE_PREFIX, wake, &content).await?;
+        }
+        let card = (UtilityBotRole::Notify, "delegation.result");
+        let content = result_card(&origin, &receipt, &details, owner);
+        stage_message(pool, &origin, RESULT_DEDUPE_PREFIX, card, &content).await?;
         staged += 1;
     }
     Ok((staged, withheld))
@@ -663,6 +1065,9 @@ pub async fn result_card_loop_with_wakeup(
     let wakeups = wakeups.fuse();
     tokio::pin!(wakeups);
     loop {
+        if let Err(error) = wake_overdue_delegations(&pool).await {
+            tracing::warn!(%error, "overdue delegations not checked");
+        }
         let delay = match publish_result_card_batch(&pool).await {
             Ok((staged, withheld)) if staged + withheld >= PUBLISH_BATCH as usize => continue,
             Ok(_) => fallback,

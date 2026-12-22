@@ -78,8 +78,10 @@ impl Owner {
             .find(|item| named(item, message, origin))
             .map(|item| item.message_id);
         if let Some(id) = queued {
-            let id = poise::serenity_prelude::MessageId::new(id);
-            if let Some(error) = control::cancel(self, id, false).persistence_error {
+            let target = crate::services::turn_orchestrator::QueuedCancelTarget::FirstMatch(
+                poise::serenity_prelude::MessageId::new(id),
+            );
+            if let Some(error) = control::cancel(self, target).persistence_error {
                 return Err(error);
             }
         }

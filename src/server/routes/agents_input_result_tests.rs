@@ -429,7 +429,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     let declared = json!({
         "status":"partial", "summary":"Draft ready",
         "artifacts":["report.txt"], "unresolved_items":["pending review"], "blocked":true,
-        "next_human_action":"Approve the draft"
+        "next_human_action":"Approve the draft", "attempted_methods":["saved login"]
     })
     .to_string();
     let partial_only = r#"{"status":"partial","summary":"Not finished"}"#;
@@ -454,28 +454,28 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("failed", "claude", Failed, json!([result(&declared)]), None, "failed"),
         ("cancelled", "codex", Cancelled, json!([assistant(answer), result(answer)]), None, "cancelled"),
         ("empty", "antigravity", Empty, json!([result(answer)]), None, "partial"),
-        ("no-reply-body", "claude", Completed, json!([result("NO_REPLY")]), None, "success"),
-        ("no-reply-status", "codex", Completed, json!([assistant(answer), no_reply]), None, "success"),
-        ("failed-event", "claude", Completed, json!([error]), None, "success"),
-        ("empty-body", "claude", Completed, json!([result("  ")]), None, "success"),
-        ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "success"),
-        ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "success"),
-        ("foreign-transcript-channel", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("foreign-transcript-agent", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("foreign-transcript-provider", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("archive-duplicate", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("no-archive-fallback", "claude", Completed, json!([result(answer)]), None, "success"),
+        ("no-reply-body", "claude", Completed, json!([result("NO_REPLY")]), None, "partial"),
+        ("no-reply-status", "codex", Completed, json!([assistant(answer), no_reply]), None, "partial"),
+        ("failed-event", "claude", Completed, json!([error]), None, "partial"),
+        ("empty-body", "claude", Completed, json!([result("  ")]), None, "partial"),
+        ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "partial"),
+        ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "partial"),
+        ("foreign-transcript-channel", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("foreign-transcript-agent", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("foreign-transcript-provider", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("archive-duplicate", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("no-archive-fallback", "claude", Completed, json!([result(answer)]), None, "partial"),
         ("live-wins", "claude", Completed, json!([result(answer)]), claude(answer, 0), "success"),
-        ("no-record", "antigravity", Completed, json!([result(answer)]), None, "success"),
+        ("no-record", "antigravity", Completed, json!([result(answer)]), None, "partial"),
         ("claude-tool-error", "claude", Completed, json!([commentary, tool, tool_error, result(answer)]), claude(answer, 3), "success"),
         ("codex-tool-error", "codex", Completed, json!([commentary, tool_error, assistant(&codex_final), result(&codex_done)]), codex, "success"),
-        ("codex-error-after-commentary", "codex", Completed, json!([assistant(answer), tool_error, result(answer)]), None, "success"),
-        ("claude-error-after-result", "claude", Completed, json!([result(answer), tool_error]), None, "success"),
+        ("codex-error-after-commentary", "codex", Completed, json!([assistant(answer), tool_error, result(answer)]), None, "partial"),
+        ("claude-error-after-result", "claude", Completed, json!([result(answer), tool_error]), None, "partial"),
         ("thread-claude", "claude", Completed, json!([commentary, tool, result(answer)]), claude(answer, 2), "success"),
         ("thread-codex", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
         ("thread-agy", "antigravity", Completed, json!([commentary, result(&agy_answer)]), agy, "success"),
-        ("thread-foreign-thread", "claude", Completed, json!([result(answer)]), None, "success"),
-        ("thread-parent-transcript", "claude", Completed, json!([result(answer)]), None, "success"),
+        ("thread-foreign-thread", "claude", Completed, json!([result(answer)]), None, "partial"),
+        ("thread-parent-transcript", "claude", Completed, json!([result(answer)]), None, "partial"),
     ];
     for (index, (origin, provider, outcome, events, expected, terminal_status)) in
         cases.into_iter().enumerate()
@@ -583,7 +583,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         }
         assert_eq!(terminal["status"], terminal_status, "{origin}: {body}");
         let (summary, artifacts, unresolved, blocked, next) = match origin {
-            "worker-declared-partial" => (
+            "worker-declared-partial" | "failed" => (
                 Some("Draft ready"),
                 json!(["report.txt"]),
                 json!(["pending review"]),
@@ -609,6 +609,13 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ] {
             assert_eq!(terminal.get(field), Some(&value), "{origin}: {body}");
         }
+        assert_eq!(
+            terminal["answer_absence_reason"].is_null(),
+            expected.is_some(),
+            "{origin}: {body}"
+        );
+        let methods = terminal["attempted_methods"].as_array().unwrap();
+        assert_eq!(methods.len(), usize::from(summary == Some("Draft ready")));
     }
 
     pool.close().await;
@@ -755,7 +762,7 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     }
 
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
-    use crate::services::agents::delegation::{handoff_origin, record_target};
+    use crate::services::agents::delegation::{DelegationTerms, handoff_origin, record_target};
     use crate::services::agents::input_result::metadata_receipt_origins;
 
     sqlx::raw_sql(
@@ -798,7 +805,8 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     }
     let parent_id = parent(Some(" measured ")).await;
     let metadata = delegation.metadata.as_ref();
-    record_target(&pool, metadata, 42, parent_id.as_deref(), None)
+    let terms = DelegationTerms::default().with_parent(parent_id.as_deref());
+    record_target(&pool, metadata, 42, &terms, None)
         .await
         .unwrap();
     let origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();
@@ -1018,4 +1026,109 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
         assert_eq!(event["status"], "selected");
         assert_eq!(&event["decision_trace"], trace);
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn thread_worker_live_origin_lookup_and_stop_pg() {
+    use crate::services::agents::delegation::{
+        DelegationTerms, handoff_origin, record_target, require_superseded_stopped,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (bound, thread) = (7_340_921_u64, 7_340_922_u64);
+    let seed = crate::db::agents::insert_agent_channels_for_tests;
+    seed(&pool, "requester", Some("7340920"), None).await;
+    seed(&pool, "threaded", Some(&bound.to_string()), None).await;
+    let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None);
+    let handoff = handoff.await.unwrap();
+    let origin = handoff.delegation.unwrap().origin.id();
+    let terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+    record_target(&pool, handoff.metadata.as_ref(), thread, &terms, None)
+        .await
+        .unwrap();
+    let app = router_with(crate::config::Config::default(), Some(pool.clone()));
+    let uri = format!("/agents/threaded/input-result?origin_id={origin}");
+    let (status, _) = local_get(&app, &uri).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
+    assert_eq!(gate, Err((409, "superseded_stop_unconfirmed")));
+
+    write_row("antigravity", thread, &running_row(77, &[&origin]));
+    let execution = format!("discord:{thread}:77");
+    let (status, body) = local_get(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["execution_id"], execution, "{body}");
+    assert_eq!(body["channel_id"], thread.to_string(), "{body}");
+    let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
+    assert_eq!(gate, Err((409, "superseded_delegation_not_stopped")));
+    let gate = require_superseded_stopped(&pool, "threaded", Some(&origin)).await;
+    assert_eq!(gate, Err((403, "superseded_requester_mismatch")));
+
+    let stop = |channel: u64, fence: Value| {
+        let app = app.clone();
+        async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/turns/{channel}/cancel"))
+                .body(Body::from(fence.to_string()))
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            (
+                status,
+                body["error"].as_str().unwrap_or_default().to_string(),
+            )
+        }
+    };
+    let fence = |requester: &str, execution: &str| {
+        json!({"requester_agent_id": requester, "delegation_origin_id": origin,
+            "expected_execution_id": execution})
+    };
+    let other = format!("discord:{thread}:78");
+    for (channel, body, expected) in [
+        (
+            thread,
+            json!({"delegation_origin_id": origin}),
+            (400, "delegation_stop_fence_incomplete"),
+        ),
+        (
+            thread,
+            fence("threaded", &execution),
+            (403, "delegation_requester_mismatch"),
+        ),
+        (
+            thread,
+            fence("requester", &other),
+            (409, "delegation_execution_changed"),
+        ),
+        (
+            bound,
+            fence("requester", &execution),
+            (409, "delegation_execution_changed"),
+        ),
+    ] {
+        let (status, error) = stop(channel, body.clone()).await;
+        assert_eq!((status, error.as_str()), expected, "{body}");
+    }
+
+    let cancelled = crate::db::turns::TerminalOutcome::Cancelled;
+    let parent = thread.to_string();
+    commit_receipt(
+        &pool,
+        &execution,
+        &parent,
+        "antigravity",
+        &origin,
+        cancelled,
+    )
+    .await;
+    let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
+    assert_eq!(gate, Ok(()));
+    let (status, error) = stop(thread, fence("requester", &execution)).await;
+    assert_eq!((status, error.as_str()), (409, "delegation_already_ended"));
+    pool.close().await;
+    db.drop().await;
 }

@@ -7,6 +7,7 @@ use sqlx::PgPool;
 
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
+use crate::services::agents::delegation::StopFence;
 use crate::services::discord::health::health_port::{QueueCancelPort, TurnStopPort};
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
@@ -15,6 +16,7 @@ use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_without_cancel_event,
     stop_turn_preserving_queue_without_cancel_event,
 };
+use crate::services::turn_orchestrator::fenced_execution;
 use poise::serenity_prelude::ChannelId;
 
 pub mod cancel_effects;
@@ -54,15 +56,31 @@ pub async fn cancel_recorded_acp_mailbox(
     turn_nonce: uuid::Uuid,
     allow_current_token: bool,
 ) -> LiveMailboxCancel {
+    cancel_fenced_acp_mailbox(channel, turn_nonce, allow_current_token, None).await
+}
+
+#[cfg(unix)]
+async fn cancel_fenced_acp_mailbox(
+    channel: std::num::NonZeroU64,
+    turn_nonce: uuid::Uuid,
+    allow_current_token: bool,
+    fenced: Option<poise::serenity_prelude::MessageId>,
+) -> LiveMailboxCancel {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
     let channel = ChannelId::from(channel);
     let Some(mailbox) = ChannelMailboxRegistry::global_handle(channel) else {
-        return LiveMailboxCancel::NoActiveTurn;
+        return match fenced {
+            None => LiveMailboxCancel::NoActiveTurn,
+            Some(_) => LiveMailboxCancel::Changed,
+        };
     };
     let Ok(snapshot) = mailbox.try_snapshot().await else {
         return LiveMailboxCancel::Changed;
     };
+    if fenced.is_some() && snapshot.active_user_message_id != fenced {
+        return LiveMailboxCancel::Changed;
+    }
     if !ChannelMailboxRegistry::global_handle(channel)
         .is_some_and(|current| current.same_actor(&mailbox))
     {
@@ -119,15 +137,29 @@ impl QueueService {
         force: bool,
         headers: &HeaderMap,
         forward_context: &crate::services::session_forwarding::ForwardCallerContext,
+        fence: Option<&StopFence>,
     ) -> ServiceResult<Value> {
         {
+            let fenced = fenced_execution();
+            let unverified = fence.is_some() && fenced.is_none();
+            let mut command = json!({"force": force});
+            if let (Some(fence), Some(command)) = (fence, command.as_object_mut())
+                && let Ok(Value::Object(fields)) = serde_json::to_value(fence)
+            {
+                command.extend(fields);
+            }
             #[cfg(unix)]
             if let Some(answer) = crate::services::session_forwarding::acp_cancel::cancel(
                 forward_context,
                 headers,
                 channel_id,
-                force,
-                cancel_recorded_acp_mailbox,
+                &command,
+                move |channel, nonce, allow| async move {
+                    if unverified {
+                        return LiveMailboxCancel::Changed;
+                    }
+                    cancel_fenced_acp_mailbox(channel, nonce, allow, fenced).await
+                },
             )
             .await?
             {
@@ -138,11 +170,15 @@ impl QueueService {
                     forward_context,
                     headers,
                     channel_id,
-                    force,
+                    &command,
                 )
                 .await?
             {
                 return Ok(response);
+            }
+            if unverified {
+                return Err(ServiceError::conflict("delegation_execution_unconfirmed")
+                    .with_context("channel_id", channel_id));
             }
 
             let pool = self.pg_pool.as_ref().ok_or_else(|| {
@@ -215,7 +251,7 @@ impl QueueService {
 
             let provider_kind = provider_name.as_deref().and_then(ProviderKind::from_str);
             let parsed_channel_id = channel_id.parse::<u64>().ok().map(ChannelId::new);
-            if session_key.is_none()
+            if (session_key.is_none() || fenced.is_some())
                 && (provider_kind.is_none()
                     || parsed_channel_id.is_none()
                     || health_registry.is_none())

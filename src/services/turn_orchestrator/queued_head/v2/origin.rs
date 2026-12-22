@@ -76,6 +76,24 @@ impl SnapshotV2 {
 }
 
 impl Owner {
+    pub fn message_of(&self, origin: &str, skip: usize) -> Option<u64> {
+        let snapshot = &self.snapshot;
+        let named = |bind: &AdmissionBind| origins_of(bind).any(|id| id == origin);
+        (skip..snapshot.items.len())
+            .find(|at| snapshot.queued_binds(*at).any(named))
+            .map(|at| snapshot.items[at].message_id)
+            .or_else(|| {
+                let retained = snapshot.retained_inputs.iter().find(|entry| {
+                    snapshot.admission_binds.iter().any(|bind| {
+                        matches!(&bind.at, BindAt::Attempt { attempt, .. }
+                            if Some(attempt) == entry.input.attempt.as_ref())
+                            && named(bind)
+                    })
+                });
+                retained.map(|entry| entry.input.original.message_id)
+            })
+    }
+
     /// The owed receipts as committed; reading leaves them owed.
     pub fn owed_drops(&self) -> Vec<OwedDrop> {
         self.snapshot.owed_drop_receipts.clone()

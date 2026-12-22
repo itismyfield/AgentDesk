@@ -95,6 +95,12 @@ pub struct AgentHandoffBody {
     pub delegation: Option<bool>,
     #[serde(default)]
     pub parent_turn_id: Option<String>,
+    #[serde(default)]
+    pub report_by: Option<crate::services::agents::delegation::ReportBy>,
+    #[serde(default)]
+    pub next_check_at: Option<String>,
+    #[serde(default)]
+    pub supersedes_origin_id: Option<String>,
 }
 
 fn resolve_channel_identifier(value: &str) -> Option<u64> {
@@ -831,9 +837,35 @@ pub async fn agent_handoff(
         }
     };
 
-    use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+    use crate::services::agents::delegation::{
+        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin,
+        require_superseded_stopped,
+    };
     let delegation_error =
         |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
+    let supersedes = body.supersedes_origin_id.as_deref();
+    let terms = DelegationTerms::from_request(
+        body.delegation == Some(true),
+        &body.from_agent_id,
+        body.report_by,
+        body.next_check_at.as_deref(),
+        supersedes,
+    )
+    .map_err(|error| (400, error));
+    let admitted = match terms {
+        Ok(terms) => require_superseded_stopped(pool, &body.from_agent_id, supersedes)
+            .await
+            .map(|()| terms),
+        Err(refusal) => Err(refusal),
+    };
+    let terms = match admitted {
+        Ok(terms) => terms,
+        Err((status, error)) => {
+            super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+            return delegation_error(status, error);
+        }
+    };
     let HandoffOrigin {
         requester_bindings,
         metadata,
@@ -876,17 +908,23 @@ pub async fn agent_handoff(
         body.expect_reply,
         body.source,
         metadata,
-        parent_turn_id.as_deref(),
+        &terms.with_parent(parent_turn_id.as_deref()),
         route.as_mut(),
     )
     .await;
+    let never_started = (started.as_ref().err())
+        .is_some_and(|error| error.status() != StatusCode::SERVICE_UNAVAILABLE);
+    if let (true, None, Some(delegation)) = (never_started, &route, &delegation)
+        && let Err(error) = forget_next_check(pool, &delegation.origin).await
+    {
+        tracing::warn!(%error, "refused delegation keeps its next check");
+    }
     if let Some(route) = route {
         // An unavailable start may have reached the owner before its response was lost.
-        let keep_route = started
-            .as_ref()
-            .err()
-            .is_none_or(|error| error.status() == StatusCode::SERVICE_UNAVAILABLE);
-        if settle_delegation_route(route, keep_route).await.is_err() {
+        if settle_delegation_route(route, !never_started)
+            .await
+            .is_err()
+        {
             return delegation_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "delegation_route_unavailable",

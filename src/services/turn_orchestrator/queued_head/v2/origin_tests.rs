@@ -113,6 +113,28 @@ async fn removed_origins_are_owed_by_the_removing_commit_until_acked() {
     assert!(on_disk(&path).get("owed_drop_receipts").is_none());
 }
 
+#[tokio::test]
+async fn an_origin_cancel_removes_and_owes_only_its_own_waiting_input() {
+    use crate::services::turn_orchestrator::QueuedCancelTarget;
+    let _root = TestRuntimeRootGuard::new();
+    let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_302);
+    let (handle, path) = owner(&registry, channel).await;
+    admit(&handle, channel, 21, Some("o-21")).await;
+    admit(&handle, channel, 22, Some("o-22")).await;
+    let cancel = |origin: &str| {
+        let target = QueuedCancelTarget::Origin(origin.to_string());
+        handle.cancel_queued_primary_message(target, ctx())
+    };
+    let missed = cancel("o-absent").await;
+    assert!(missed.removed.is_none() && missed.persistence_error.is_none());
+    let removed = cancel("o-22").await.removed.unwrap();
+    assert_eq!(removed.message_id, MessageId::new(22));
+    let owes = [(22, "\"o-22\"".into(), "\"cancelled\"".into())];
+    assert_eq!(owed(&on_disk(&path)), owes);
+    assert_eq!(waiting(channel, "o-21"), Some(Waiting::Accepted));
+    assert!(cancel("o-22").await.removed.is_none());
+}
+
 fn attempt(nonce: &str) -> AttemptIdentity {
     AttemptIdentity {
         nonce: nonce.into(),

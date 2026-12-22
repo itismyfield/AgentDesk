@@ -6,8 +6,8 @@ use crate::db::turns::TerminalOutcome;
 use crate::services::turn_orchestrator::{
     CancelQueuedMessageResult, ChannelMailboxMsg as M, ChannelMailboxState,
     EnqueueInterventionResult, EnqueueRefusalReason, HasPendingSoftQueueResult,
-    HydratePendingQueueResult, Intervention, RequeueInterventionResult, RestartDrainResult,
-    TakeNextSoftResult,
+    HydratePendingQueueResult, Intervention, QueuedCancelTarget, RequeueInterventionResult,
+    RestartDrainResult, TakeNextSoftResult,
     pending_queue_persistence::{
         pending_queue_item_from_intervention, pending_queue_item_to_intervention,
     },
@@ -91,9 +91,9 @@ pub(in crate::services::turn_orchestrator) fn route(
             });
         }
         M::CancelQueuedPrimaryMessage {
-            message_id, reject_ambiguous, reply, ..
+            target, reply, ..
         } => {
-            let _ = reply.send(cancel(owner, message_id, reject_ambiguous));
+            let _ = reply.send(cancel(owner, target));
         }
         M::RestartDrain { reply, .. } => {
             let _ = reply.send(RestartDrainResult {
@@ -185,11 +185,15 @@ fn requeued(owner: &mut Owner, pick: impl Fn(&RetainedInput) -> bool) -> Snapsho
 }
 
 /// Takes only the cancelled original; an unrelated retained input stays where it is.
-pub(super) fn cancel(
-    owner: &mut Owner,
-    message_id: MessageId,
-    reject_ambiguous: bool,
-) -> CancelQueuedMessageResult {
+pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQueuedMessageResult {
+    let (message_id, reject_ambiguous) = match target {
+        QueuedCancelTarget::FirstMatch(id) => (id, false),
+        QueuedCancelTarget::SingleSelection(id) => (id, true),
+        QueuedCancelTarget::Origin(origin) => match owner.message_of(&origin, untried(owner)) {
+            Some(id) => (MessageId::new(id), true),
+            None => return CancelQueuedMessageResult::default(),
+        },
+    };
     if reject_ambiguous
         && owner
             .cancelable_primary_counts()

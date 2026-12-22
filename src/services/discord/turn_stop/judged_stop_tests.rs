@@ -86,6 +86,32 @@ async fn mailbox_holds(shared: &SharedData, channel: ChannelId, token: &Arc<Canc
         .is_some_and(|held| Arc::ptr_eq(&held, token))
 }
 
+#[tokio::test]
+async fn a_fenced_stop_leaves_every_other_execution_running() {
+    use crate::services::turn_orchestrator::FENCED_EXECUTION;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (shared, registry) = runtime().await;
+    let (channel, idle) = (ChannelId::new(7_340_931), ChannelId::new(7_340_932));
+    let token = Arc::new(CancelToken::new());
+    start(&shared, channel, &token).await;
+    let active = MessageId::new(channel.get() + 1);
+    for (channel, fence) in [(channel, MessageId::new(1)), (idle, active)] {
+        let target = TurnLifecycleTarget {
+            provider: Some(ProviderKind::Claude),
+            channel_id: Some(channel),
+            tmux_name: String::new(),
+        };
+        let stop = stop_turn_preserving_queue(Some(registry.as_ref()), &target, "fenced");
+        let stopped = FENCED_EXECUTION.scope(fence, stop).await;
+        assert!(stopped.host_guard_kept(), "{stopped:?}");
+    }
+    assert!(!token.cancelled.load(Ordering::SeqCst));
+    assert!(mailbox_holds(&shared, channel, &token).await);
+    let judge = ChannelStop::judge(&shared, &ProviderKind::Claude, channel, None, false);
+    let judged = FENCED_EXECUTION.scope(active, judge).await;
+    assert!(judged.is_ok_and(|stop| stop.is_some()));
+}
+
 #[test]
 fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
     let fx = Fixture::new();

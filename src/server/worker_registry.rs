@@ -501,7 +501,8 @@ mod leader_takeover_tests {
             TerminalOutcome, TurnReceipt, carry_turn_origins, record_turn_receipt,
         };
         use crate::services::agents::delegation::{
-            handoff_origin, publish_result_cards, record_target, result_card_loop_with_wakeup,
+            DelegationTerms, handoff_origin, publish_result_cards, record_target,
+            result_card_loop_with_wakeup,
         };
         use crate::services::agents::input_result::metadata_receipt_origins;
         use crate::services::discord::pg_wakeup::{FALLBACK, Topic, subscribe};
@@ -517,7 +518,8 @@ mod leader_takeover_tests {
             .await
             .unwrap();
         let metadata = pending.metadata.as_ref();
-        record_target(&pool, metadata, 7_340_901, None, pending.route.as_mut())
+        let terms = DelegationTerms::default();
+        record_target(&pool, metadata, 7_340_901, &terms, pending.route.as_mut())
             .await
             .unwrap();
         let mut origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();

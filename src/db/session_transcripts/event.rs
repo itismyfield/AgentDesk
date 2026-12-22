@@ -101,14 +101,30 @@ pub struct FinalMessage<'a> {
     pub assistant_event_index: Option<usize>,
 }
 
-pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<FinalMessage<'a>> {
-    let events = events.as_array()?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerAbsenceReason {
+    NotCompleted,
+    RecordMissing,
+    RecordMismatch,
+    ResultMissing,
+    ResultAmbiguous,
+    ResultUnverified,
+    NoReply,
+}
+
+pub fn headless_final_message<'a>(
+    provider: &str,
+    events: &'a Value,
+) -> Result<FinalMessage<'a>, AnswerAbsenceReason> {
+    use AnswerAbsenceReason::{NoReply, ResultAmbiguous, ResultMissing, ResultUnverified};
+    let events = events.as_array().ok_or(ResultMissing)?;
     let is = |event: &Value, kind: &str| event.get("kind").and_then(Value::as_str) == Some(kind);
     let mut results = events
         .iter()
         .enumerate()
         .filter(|(_, event)| is(event, "result"));
-    let (index, result) = results.next()?;
+    let (index, result) = results.next().ok_or(ResultMissing)?;
     if results.next().is_some()
         || events[index + 1..].iter().any(|event| {
             is(event, "error")
@@ -117,20 +133,28 @@ pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<F
                 || provider == "codex" && (is(event, "tool_use") || is(event, "tool_result"))
         })
     {
-        return None;
+        return Err(ResultAmbiguous);
     }
     let valid_status = match provider {
         "antigravity" => valid_result_status(result, true),
         "claude" | "codex" => valid_result_status(result, false),
         _ => false,
     };
-    let text = result.get("content").and_then(Value::as_str)?;
-    if !valid_status || !nonerror(result) || text.trim().is_empty() || is_no_reply_only(text) {
-        return None;
+    if result.get("status").and_then(Value::as_str) == Some("no_reply") {
+        return Err(NoReply);
+    }
+    if !valid_status || !nonerror(result) {
+        return Err(ResultUnverified);
+    }
+    let text = (result.get("content").and_then(Value::as_str))
+        .filter(|text| !text.trim().is_empty())
+        .ok_or(ResultMissing)?;
+    if is_no_reply_only(text) {
+        return Err(NoReply);
     }
 
     if provider != "codex" {
-        return Some(FinalMessage {
+        return Ok(FinalMessage {
             text,
             result_event_index: index,
             assistant_event_index: None,
@@ -138,14 +162,23 @@ pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<F
     }
 
     let before_result = &events[..index];
-    let (assistant_index, assistant) = before_result.iter().enumerate().rfind(|(_, event)| {
-        ["assistant", "user", "tool_use", "tool_result", "error"]
-            .iter()
-            .any(|kind| is(event, kind))
-    })?;
-    let answer = successful_assistant_text(assistant)?.trim();
-    if answer.is_empty() || is_no_reply_only(answer) {
-        return None;
+    let (assistant_index, assistant) = before_result
+        .iter()
+        .enumerate()
+        .rfind(|(_, event)| {
+            ["assistant", "user", "tool_use", "tool_result", "error"]
+                .iter()
+                .any(|kind| is(event, kind))
+        })
+        .ok_or(ResultUnverified)?;
+    let answer = successful_assistant_text(assistant)
+        .ok_or(ResultUnverified)?
+        .trim();
+    if answer.is_empty() {
+        return Err(ResultMissing);
+    }
+    if is_no_reply_only(answer) {
+        return Err(NoReply);
     }
     if answer != text.trim() {
         let turn_start = before_result
@@ -157,12 +190,12 @@ pub fn headless_final_message<'a>(provider: &str, events: &'a Value) -> Option<F
             .filter(|event| is(event, "assistant"))
             .try_fold(text, |rest, event| {
                 rest.strip_prefix(successful_assistant_text(event)?)
-            })?;
-        if !remaining.is_empty() {
-            return None;
+            });
+        if remaining != Some("") {
+            return Err(ResultUnverified);
         }
     }
-    Some(FinalMessage {
+    Ok(FinalMessage {
         text: answer,
         result_event_index: index,
         assistant_event_index: Some(assistant_index),
