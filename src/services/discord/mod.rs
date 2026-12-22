@@ -3,8 +3,8 @@ use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
 pub(crate) use adk_discord::services::discord::agentdesk_config;
-pub(crate) use adk_discord::services::discord::announce_audit;
 use adk_discord::services::discord::answer_flush_barrier;
+pub(crate) use adk_discord::services::discord::command_audit;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::herdr_terminate;
 use adk_discord::services::discord::previous_provider_session;
@@ -108,6 +108,7 @@ mod router;
 mod runtime_bootstrap;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
+mod user_pairing;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::routine_gateway_for_test;
 #[cfg(all(test, unix))]
@@ -366,7 +367,7 @@ pub use settings::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
 pub(in crate::services::discord) use turn_admission::{
-    is_allowed_turn_sender, prepend_monitor_auto_turn_origin, resolve_announce_bot_user_id,
+    is_allowed_turn_sender, prepend_monitor_auto_turn_origin, resolve_command_bot_user_id,
     should_phase2_recover_message, strip_monitor_auto_turn_origin,
 };
 // #2047 Finding 5 — expose the role-map resolver so HTTP channel lookups can deny channels that are

@@ -72,23 +72,45 @@ async fn kickoff_queue_channel_inner(
     let pool = shared.pg_pool.as_ref();
     queue_io::decision_drain::queued::settle_started(pool, channel_id.get()).await;
     let settings_snapshot = shared.settings.read().await.clone();
-    let thread_parent = match session_runtime::validate_rest_channel_routing_with_parent(
+    let thread_parent = match session_runtime::validate_queued_channel_routing(
         deps.http,
         provider,
         &settings_snapshot,
         channel_id,
-        None,
     )
     .await
     {
-        Ok(parent) => parent,
-        Err(reason) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ⚠ KICKOFF-GUARD: preserving queued item(s) for channel {} (reason={})",
-                channel_id,
-                reason
-            );
+        Ok(Ok(parent)) => parent,
+        Ok(Err(reason)) => {
+            tracing::info!(%channel_id, %reason, "queue routing policy held input");
+            return IdleQueueKickoffChannelOutcome::default();
+        }
+        Err(error) => {
+            tracing::warn!(%channel_id, %error, "queue route unavailable, preserving input");
+            let snapshot = mailbox_snapshot(shared, channel_id).await;
+            let input = match lane {
+                KickoffLane::Idle => snapshot.pending_user_dispatch.or_else(|| {
+                    snapshot
+                        .intervention_queue
+                        .first()
+                        .map(|item| item.message_id)
+                }),
+                KickoffLane::QueuedOnly(_) => {
+                    use queue_io::auto_queue_eligibility::{QueuedReach, queued_reach};
+                    match queued_reach(shared, provider, channel_id, &snapshot) {
+                        QueuedReach::Ready(input) => Some(input),
+                        QueuedReach::Wait | QueuedReach::NoCandidate => None,
+                    }
+                }
+            };
+            if let Some(input) = input {
+                (shared.router_ports.watch_queued_parent)(
+                    shared,
+                    deps.http,
+                    provider.clone(),
+                    (channel_id, input),
+                );
+            }
             return IdleQueueKickoffChannelOutcome::default();
         }
     };
@@ -127,17 +149,6 @@ async fn kickoff_queue_channel_inner(
 
     #[cfg(unix)]
     if queue_dispatch::canary_workspace::parked(shared, provider, channel_id).await {
-        return IdleQueueKickoffChannelOutcome::default();
-    }
-
-    // #4270 A — pre-dequeue hosted-TUI readiness gate. A verifiably busy hosted
-    // TUI defers the promotion BEFORE `take_next_soft` and BEFORE the queued-view
-    // teardown below (turn-view started/⏳ flip + 📬 marker drain + merged-card
-    // deletion), so a still-busy channel keeps its steady `📬 Queued` view with
-    // zero churn. No-start here is fail-open: callers arm the slow (60s)
-    // backstop on a no-start with backlog, and the watcher-idle re-drain
-    // delivers the fast edge once the TUI reaches Idle.
-    if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel_id).await {
         return IdleQueueKickoffChannelOutcome::default();
     }
 
@@ -343,17 +354,8 @@ pub async fn kickoff_idle_queues_with_deps(
         }
         use queue_io::auto_queue_eligibility::{QueuedReach, queued_reach};
         let reason = "full_reconcile_queued_head";
-        match queued_reach(Some(deps.http), shared, provider, channel_id, &snapshot).await {
-            QueuedReach::Ready => {
-                channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)))
-            }
-            QueuedReach::Wait => {
-                super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                    shared, provider, channel_id, reason,
-                )
-                .await;
-            }
-            QueuedReach::Closed | QueuedReach::NoCandidate => {}
+        if let QueuedReach::Ready(_) = queued_reach(shared, provider, channel_id, &snapshot) {
+            channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)));
         }
     }
 
@@ -372,19 +374,6 @@ pub async fn kickoff_idle_queues_with_deps(
         let outcome = kickoff_queue_channel(deps, provider, channel_id, lane).await;
         if outcome.started {
             started_count += 1;
-        } else if lane != KickoffLane::Idle
-            || crate::services::tui_o::turn_mode::transcript_turns(channel_id.get())
-        {
-            // Boot and full reconcile have no later no-start arm; a held direct turn needs one,
-            // and so does whatever a queued-only paste left behind.
-            let reason = match lane {
-                KickoffLane::Idle => "boot kickoff turn-mode no-start",
-                KickoffLane::QueuedOnly(reason) => reason,
-            };
-            super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                shared, provider, channel_id, reason,
-            )
-            .await;
         }
     }
     started_count

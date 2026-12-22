@@ -35,7 +35,7 @@ pub(super) fn claude_tui_prompt_remained_in_input_buffer(
     snapshot: &crate::services::claude_tui::input::PromptReadinessSnapshot,
     prompt: &str,
 ) -> bool {
-    if !snapshot.tmux_pane_alive || !snapshot.capture_available {
+    if !snapshot.live_capture() {
         return false;
     }
     let prompt = prompt.trim();

@@ -155,6 +155,48 @@ fn fact(record: &CapturedRecord, source: &SourceId) -> Result<Fact, &'static str
     }
 }
 
+impl SourceCapture {
+    pub(crate) fn reopen_native(source: &SourceId) -> std::io::Result<Self> {
+        Self::reopen(
+            source.clone(),
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        )
+    }
+    pub(crate) fn scan_verified_prefix(
+        &mut self,
+        through: u64,
+        mut accept: impl FnMut(Vec<CapturedRecord>),
+        [changed, truncated, incomplete]: [&'static str; 3],
+    ) -> Result<(), &'static str> {
+        while self.read_through() < through {
+            let before = self.read_through();
+            match self.poll((through - before).min(MAX_READ_BYTES)) {
+                CaptureOutcome::Batch(batch) => accept(batch.records),
+                CaptureOutcome::Anomaly(_) => return Err(changed),
+            }
+            if self.read_through() == before {
+                return Err(truncated);
+            }
+        }
+        if self.captured_through() != through {
+            return Err(incomplete);
+        }
+        Ok(())
+    }
+    pub(crate) fn check_prefix(
+        &mut self,
+        unavailable: &'static str,
+        changed: &'static str,
+    ) -> Result<(), &'static str> {
+        if !self.verify_prefix().map_err(|_| unavailable)?
+            || matches!(self.poll(0), CaptureOutcome::Anomaly(_))
+        {
+            return Err(changed);
+        }
+        Ok(())
+    }
+}
 fn records(
     source: &SourceId,
     from: u64,
@@ -165,28 +207,21 @@ fn records(
     }
     strict_parent_session(&source.path, &source.session_id)
         .map_err(|_| "source_session_mismatch")?;
-    // Reopen permits dev-only renumbering; historical prefix verification belongs to the caller.
-    let empty_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    let mut capture = SourceCapture::reopen(source.clone(), 0, empty_hash)
-        .map_err(|_| "source_descriptor_mismatch")?;
+    let mut capture =
+        SourceCapture::reopen_native(source).map_err(|_| "source_descriptor_mismatch")?;
     if capture.file_len().map_err(|_| "unreadable_native_source")? < through {
         return Err("truncated_native_source");
     }
     let mut records = Vec::new();
-    while capture.read_through() < through {
-        let before = capture.read_through();
-        let remaining = through - capture.read_through();
-        match capture.poll(remaining.min(MAX_READ_BYTES)) {
-            CaptureOutcome::Batch(batch) => records.extend(batch.records),
-            CaptureOutcome::Anomaly(_) => return Err("native_source_changed"),
-        }
-        if capture.read_through() == before {
-            return Err("truncated_native_source");
-        }
-    }
-    if capture.captured_through() != through {
-        return Err("incomplete_native_record");
-    }
+    capture.scan_verified_prefix(
+        through,
+        |batch| records.extend(batch),
+        [
+            "native_source_changed",
+            "truncated_native_source",
+            "incomplete_native_record",
+        ],
+    )?;
     if from != 0
         && !records
             .iter()
@@ -194,13 +229,7 @@ fn records(
     {
         return Err("nonboundary_native_offset");
     }
-    if !capture
-        .verify_prefix()
-        .map_err(|_| "unreadable_native_source")?
-        || matches!(capture.poll(0), CaptureOutcome::Anomaly(_))
-    {
-        return Err("native_prefix_changed");
-    }
+    capture.check_prefix("unreadable_native_source", "native_prefix_changed")?;
     records.retain(|record| record.start >= from);
     Ok(records)
 }

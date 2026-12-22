@@ -90,10 +90,11 @@ pub(crate) use super::host_input::submit_codex_followup_prompt;
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HostKey;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
-use crate::services::tui_input::literal_chunks::split_literal_chunks;
+pub use crate::services::tui_input::prompt_plan::{
+    PromptReadinessSnapshot, TuiInputAction, plan_prompt_submit,
+};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Notify;
-const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 
 #[cfg(unix)]
 pub mod compact;
@@ -126,7 +127,7 @@ const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
 const PROMPT_READY_DEBUG_TAIL_BYTES: usize = 4096;
 
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
-pub const FOLLOWUP_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(45);
+pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 const FRESH_PROMPT_READY_EVENT_BUDGET: Duration = Duration::from_millis(1500);
 const FOLLOWUP_PROMPT_READY_EVENT_BUDGET: Duration = Duration::from_millis(1500);
 /// Post-turn handoff probe budget. Sized to fit inside the turn-bridge
@@ -140,7 +141,7 @@ const PROMPT_READY_POST_EVENT_SETTLE: Duration = Duration::from_millis(25);
 const PROMPT_READY_TIMEOUT_ERROR_PREFIX: &str = "timeout waiting for codex tui";
 const PROMPT_READY_SESSION_DEAD_ERROR: &str =
     "codex tui session died before prompt input was ready";
-pub const PROMPT_READY_CANCELLED_ERROR: &str = "codex tui prompt readiness wait cancelled";
+pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LEGACY_INPUT.cancelled();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptReadinessKind {
@@ -155,20 +156,8 @@ pub enum PromptReadinessKind {
     PostTurnHandoff,
 }
 
-/// Resolve the Follow-up readiness budget from the live config snapshot,
-/// falling back to the compiled-in 45s default. `config_live_reload::current()`
-/// returns `None` before boot install and in unit tests, so the const stays the
-/// safe fallback. A configured `0` is treated as unset to avoid an
-/// immediate-timeout footgun. See `RuntimeSettingsConfig::followup_prompt_ready_timeout_secs`.
 fn followup_prompt_ready_timeout() -> Duration {
-    crate::config_live_reload::current()
-        .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)
-        .filter(|secs| *secs > 0)
-        // Clamp to a generous upper bound (24h) so a bad hot-reload value (e.g.
-        // u64::MAX) cannot overflow `Instant + Duration` at the deadline
-        // computation and panic the readiness wait.
-        .map(|secs| Duration::from_secs(secs.min(86_400)))
-        .unwrap_or(FOLLOWUP_PROMPT_READY_TIMEOUT)
+    crate::config_live_reload::followup_prompt_ready_timeout(FOLLOWUP_PROMPT_READY_TIMEOUT)
 }
 
 impl PromptReadinessKind {
@@ -197,10 +186,6 @@ impl PromptReadinessKind {
     }
 }
 
-fn screen_ready(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.composer_marker_detected
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RolloutReadySnapshotDecision {
     Accept,
@@ -226,7 +211,12 @@ fn source_ready(session_name: &str, snapshot: &PromptReadinessSnapshot) -> Sourc
         Verdict::Gone => SourceReady::Gone,
         Verdict::Unknown(_) => SourceReady::Unproven,
     };
-    note_ready_disagreement(session_name, &verdict, judged, screen_ready(snapshot));
+    note_ready_disagreement(
+        session_name,
+        &verdict,
+        judged,
+        snapshot.prompt_marker_detected,
+    );
     judged
 }
 
@@ -261,7 +251,7 @@ fn wait_ready(session_name: &str, snapshot: &PromptReadinessSnapshot) -> bool {
     match source_ready(session_name, snapshot) {
         SourceReady::Ready => true,
         SourceReady::NotReady | SourceReady::Gone => false,
-        SourceReady::Unproven => screen_ready(snapshot),
+        SourceReady::Unproven => snapshot.prompt_marker_detected,
     }
 }
 
@@ -286,16 +276,10 @@ fn decide_rollout_ready_snapshot(
     snapshot: &PromptReadinessSnapshot,
     warm_followup_enabled: bool,
 ) -> RolloutReadySnapshotDecision {
-    if !warm_followup_enabled {
-        if snapshot.capture_available && !snapshot.tmux_pane_alive {
-            return RolloutReadySnapshotDecision::SessionDead;
-        }
-        return RolloutReadySnapshotDecision::Accept;
-    }
     if snapshot.capture_available && !snapshot.tmux_pane_alive {
         return RolloutReadySnapshotDecision::SessionDead;
     }
-    if snapshot.capture_available && !screen_ready(snapshot) {
+    if warm_followup_enabled && snapshot.capture_available && !snapshot.prompt_marker_detected {
         return RolloutReadySnapshotDecision::Ignore;
     }
     RolloutReadySnapshotDecision::Accept
@@ -374,40 +358,6 @@ fn observe_rollout_composer_ready_for_prompt_wait(session_name: &str) -> bool {
 
 fn rollout_composer_ready_notify() -> Arc<Notify> {
     rollout_composer_ready_state().notify.clone()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PromptReadinessSnapshot {
-    pub composer_marker_detected: bool,
-    pub tmux_pane_alive: bool,
-    pub capture_available: bool,
-    pub pane_tail: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TuiInputAction {
-    Literal(String),
-    PasteBuffer(String),
-    Enter,
-    Escape,
-}
-
-/// Plan the sequence of tmux input actions required to deliver `prompt`
-/// to a Codex TUI composer. Multiline prompts use a paste buffer so
-/// embedded newlines do not get interpreted as `Enter` submissions.
-pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
-    validate_prompt_text(prompt)?;
-    validate_prompt_not_empty(prompt)?;
-    let mut actions = if prompt.contains(['\n', '\r']) {
-        vec![TuiInputAction::PasteBuffer(prompt.to_string())]
-    } else {
-        split_literal_chunks(prompt, DEFAULT_LITERAL_CHUNK_CHARS)
-            .into_iter()
-            .map(TuiInputAction::Literal)
-            .collect::<Vec<_>>()
-    };
-    actions.push(TuiInputAction::Enter);
-    Ok(actions)
 }
 
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
@@ -849,31 +799,20 @@ pub enum CodexFollowupPromptSubmitOutcome {
     },
 }
 
-fn snapshot_allows_tail_only_no_replay(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.tmux_pane_alive && snapshot.capture_available
-}
-
 fn classify_prompt_submit_confirmation(
     first: &PromptReadinessSnapshot,
     second: &PromptReadinessSnapshot,
 ) -> PromptSubmitConfirmation {
-    if snapshot_allows_tail_only_no_replay(first) || snapshot_allows_tail_only_no_replay(second) {
+    if first.live_capture() || second.live_capture() {
         PromptSubmitConfirmation::Submitted
     } else {
         PromptSubmitConfirmation::Unconfirmed
     }
 }
 
-// A submission snapshot already scoped modal and busy evidence to the current composer.
-fn snapshot_allows_guarded_submission(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.tmux_pane_alive && snapshot.capture_available && snapshot.composer_marker_detected
-}
-
 #[cfg(test)]
 fn snapshot_allows_warm_followup_submit(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.tmux_pane_alive
-        && snapshot.capture_available
-        && snapshot.composer_marker_detected
+    snapshot.live_marker()
         && !modal::CODEX_STARTUP_UPDATE_MODAL_MARKERS
             .iter()
             .any(|marker| snapshot.pane_tail.to_ascii_lowercase().contains(marker))
@@ -900,13 +839,13 @@ pub(crate) fn admit_codex_prompt_under_lock(
     let (mut final_snapshot, mut before) =
         snapshot_with_pane(session_name, SnapshotKind::Submission);
     if dismiss
-        && snapshot_allows_guarded_submission(&final_snapshot)
+        && final_snapshot.live_marker()
         && Composer::parse(&final_snapshot.pane_tail).dismissible_banner()
     {
         let _ = inline_banner::dismiss_action_banner_once(session_name);
         (final_snapshot, before) = snapshot_with_pane(session_name, SnapshotKind::Submission);
     }
-    if !snapshot_allows_guarded_submission(&final_snapshot)
+    if !final_snapshot.live_marker()
         || Composer::parse(&final_snapshot.pane_tail).dismissible_banner()
     {
         return Err("Codex TUI warm follow-up final pane snapshot rejected submit".to_string());
@@ -962,29 +901,23 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
         && !submit.enter_attempted
         && matches!(
             &submit.run,
-            crate::services::claude_tui::host_input::InputRun::Refused(
-                crate::services::claude_tui::host_input::InputRefusal::Composer(
-                    crate::services::tui_input::submission::Refusal::UnpredictableRender
-                )
-            )
+            host_input::InputRun::Refused(host_input::InputRefusal::Composer(
+                crate::services::tui_input::submission::Refusal::UnpredictableRender
+            ))
         )
     {
         return CodexFollowupPromptSubmitOutcome::NotSubmitted {
             error: "Codex TUI prompt cannot be rendered predictably before submission".to_string(),
         };
     }
-    if host_input::refused_by_gate(&submit.run) {
-        return CodexFollowupPromptSubmitOutcome::Refused { run: submit.run };
-    }
-    if matches!(
-        submit.run,
-        crate::services::claude_tui::host_input::InputRun::Indeterminate { .. }
-    ) && submit.composer_mutated
-        && !submit.enter_attempted
+    if submit.run.gate_refusal().is_some()
+        || (matches!(submit.run, host_input::InputRun::Indeterminate { .. })
+            && submit.composer_mutated
+            && !submit.enter_attempted)
     {
         return CodexFollowupPromptSubmitOutcome::Refused { run: submit.run };
     }
-    let action_result = host_input::legacy_result(submit.run.clone());
+    let action_result = host_input::LEGACY_INPUT.result(submit.run.clone());
     if action_result
         .as_ref()
         .err()
@@ -1005,7 +938,7 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
         return CodexFollowupPromptSubmitOutcome::Cancelled;
     }
     let first = snapshot_with_pane(session_name, SnapshotKind::AfterEnter).0;
-    let needs_recheck = !first.tmux_pane_alive || !first.capture_available;
+    let needs_recheck = !first.live_capture();
     let second = if needs_recheck {
         std::thread::sleep(PROMPT_SUBMIT_RECHECK_SETTLE);
         if cancel_requested(cancel_token) {
@@ -1160,9 +1093,9 @@ fn log_prompt_ready_timeout(
         tmux_session_name = session_name,
         readiness = readiness.label(),
         timeout_secs = timeout.as_secs(),
-        composer_marker_detected = snapshot.composer_marker_detected,
+        composer_marker_detected = snapshot.prompt_marker_detected,
         previous_tui_turn_still_running =
-            snapshot.tmux_pane_alive && !snapshot.composer_marker_detected,
+            snapshot.tmux_pane_alive && !snapshot.prompt_marker_detected,
         tmux_pane_alive = snapshot.tmux_pane_alive,
         capture_available = snapshot.capture_available,
         pane_tail = %snapshot.pane_tail,
@@ -1171,41 +1104,14 @@ fn log_prompt_ready_timeout(
 }
 
 fn prompt_ready_debug_tail(pane: &str) -> String {
-    let mut lines = pane
-        .lines()
-        .rev()
-        .take(PROMPT_READY_DEBUG_TAIL_LINES)
-        .map(|line| line.trim_end_matches('\r'))
-        .collect::<Vec<_>>();
-    lines.reverse();
-    let tail = lines.join("\n");
-    crate::utils::format::safe_suffix(tail.trim(), PROMPT_READY_DEBUG_TAIL_BYTES).to_string()
+    let tail =
+        crate::services::tui_input::prompt_plan::debug_tail(pane, PROMPT_READY_DEBUG_TAIL_LINES);
+    crate::utils::format::safe_suffix(&tail, PROMPT_READY_DEBUG_TAIL_BYTES).to_string()
 }
-
-fn validate_prompt_text(input: &str) -> Result<(), String> {
-    // Block terminal control channels such as ESC bracketed-paste markers,
-    // DEL, and C1 controls before either literal send or tmux paste-buffer
-    // delivery can relay them into the hosted Codex TUI. Mirrors
-    // claude_tui::input::validate_prompt_text.
-    if input
-        .chars()
-        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-    {
-        return Err("prompt contains unsupported terminal control characters".to_string());
-    }
-    Ok(())
-}
-
-fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
-    if input.trim().is_empty() {
-        return Err("prompt must contain non-whitespace text".to_string());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_input::prompt_plan::DEFAULT_LITERAL_CHUNK_CHARS;
     mod startup_update_tests;
 
     fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
@@ -1231,25 +1137,6 @@ mod tests {
     // ------------------------------------------------------------------
     // plan_prompt_submit
     // ------------------------------------------------------------------
-
-    // U-3+ Bare ESC / BEL / FF must all be rejected by the validator before
-    // any tmux delivery — mirrors claude_tui::input coverage.
-    #[test]
-    fn bare_control_bytes_are_rejected() {
-        for prompt in [
-            "hello\u{1b}stop", // bare ESC
-            "ring\u{07}bell",  // BEL
-            "form\u{0c}feed",  // FF
-            "hello\u{7f}",     // DEL
-            "hello\u{85}",     // C1 NEXT LINE
-        ] {
-            let error = plan_prompt_submit(prompt).unwrap_err();
-            assert_eq!(
-                error,
-                "prompt contains unsupported terminal control characters"
-            );
-        }
-    }
 
     // U-5 8 KiB single-line prompt → Literal chunks bounded by
     // DEFAULT_LITERAL_CHUNK_CHARS, followed by Enter, reassembling
@@ -1301,7 +1188,8 @@ mod tests {
         );
         assert_eq!(run.run, host_input::InputRun::Cancelled { confirmed: 1 });
         assert!(run.composer_mutated && !run.enter_attempted);
-        let error = host_input::legacy_result(run.run)
+        let error = host_input::LEGACY_INPUT
+            .result(run.run)
             .expect_err("cancelled token must stop before next literal chunk");
         assert_eq!(error, PROMPT_READY_CANCELLED_ERROR);
         assert_eq!(guard.calls(), ["literal:first"]);
@@ -1325,29 +1213,32 @@ mod tests {
                 ..SpyState::default()
             });
             let outcome = submit_codex_followup_prompt("idle-submit-veto", "hello", None);
-            assert!(
-                matches!(
-                    outcome,
-                    CodexFollowupPromptSubmitOutcome::Refused {
-                        run: InputRun::Indeterminate {
-                            cause: StopCause::Refused(_),
-                            ..
-                        }
-                    }
-                ),
-                "{outcome:?}"
-            );
+            let CodexFollowupPromptSubmitOutcome::Refused { run } = outcome else {
+                panic!("{outcome:?}");
+            };
+            let InputRun::Indeterminate {
+                confirmed: 1,
+                cause: StopCause::Refused(reason),
+            } = &run
+            else {
+                panic!("{run:?}");
+            };
             assert!(
                 !spy.calls()
                     .iter()
                     .any(|c| c.starts_with("keys:") || c.starts_with("kill"))
             );
-            let error = match outcome {
-                CodexFollowupPromptSubmitOutcome::Refused { run } => {
-                    host_input::refusal_error(&run)
-                }
-                _ => unreachable!(),
-            };
+            let error = host_input::LEGACY_INPUT.refusal(&run);
+            assert_eq!(
+                error,
+                format!("codex tui input held after mutation: {run:?}")
+            );
+            assert_eq!(
+                run.clone().into_legacy(),
+                Err(format!(
+                    "claude tui input refused before mutation: {reason:?}"
+                ))
+            );
             assert!(!is_prompt_ready_timeout_error(&error));
             assert!(!crate::services::claude_tui::input::is_prompt_ready_timeout_error(&error));
         }

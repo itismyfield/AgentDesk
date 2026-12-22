@@ -9,6 +9,7 @@ mod submitted {
     pub struct Submitted {
         pub(super) target: HerdrTarget,
         pub(super) logged: tokio::sync::watch::Receiver<u64>,
+        pub(super) hold_id: String,
     }
 }
 #[cfg(not(any(test, feature = "test-support")))]
@@ -53,39 +54,28 @@ pub(super) fn submit_owned(
         "execution_nonce":nonce});
     let source = serde_json::json!({"kind":"pre_source","expected_session_id":null,
         "expected_transcript":null,"binding_watermark":null});
-    let slot = Arc::new(std::sync::Mutex::new(None));
-    let (ticket, channel, cancel, nonce) = (
-        slot.clone(),
-        turn.channel_id,
-        turn.cancel.clone(),
-        nonce.to_owned(),
-    );
+    let (channel, cancel, nonce) = (turn.channel_id, turn.cancel.clone(), nonce.to_owned());
     let (pool, owner, runtime) = (turn.pool.clone(), turn.owner.clone(), Handle::current());
-    let epoch_scope = clear_epoch::current();
-    let submit = Box::new(move |frame: String| {
-        let _epoch = clear_epoch::install(epoch_scope);
-        let at = (logical.as_str(), channel, nonce.as_str());
-        let written = write(
-            at,
-            cancel.as_deref(),
-            &frame,
-            || Ok(target),
-            || restore_pending(&pool, &owner, &runtime, &nonce),
-        )?;
-        let closed = || "herdr turn: the input closed before its first key".to_string();
-        let submitted = written.ok_or_else(closed)?;
-        *ticket.lock().unwrap_or_else(|e| e.into_inner()) = Some(submitted);
-        Ok(())
-    });
-    hook(
+    crate::services::claude_tui::owner_input::run_herdr_hook(
+        hook,
         lineage,
         attempt,
         source,
-        Some(format!("{socket}#{pane}")),
-        submit,
-    )?;
-    let submitted = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    submitted.ok_or_else(|| "herdr turn: the owner submitted without a ticket".into())
+        format!("{socket}#{pane}"),
+        clear_epoch::scoped_effect(move |frame: String| {
+            let at = (logical.as_str(), channel, nonce.as_str());
+            let written = write(
+                at,
+                cancel.as_deref(),
+                &frame,
+                || Ok(target),
+                || restore_pending(&pool, &owner, &runtime, &nonce),
+            )?;
+            let closed = || "herdr turn: the input closed before its first key".to_string();
+            let submitted = written.ok_or_else(closed)?;
+            Ok(submitted)
+        }),
+    )
 }
 
 fn restore_pending(
@@ -138,12 +128,7 @@ fn write(
     target: impl FnOnce() -> Result<HerdrTarget, String>,
     restore: impl FnOnce() -> Result<(), String>,
 ) -> Result<Option<Submitted>, SubmissionError> {
-    let epoch_scope = clear_epoch::current();
-    let checked = epoch_scope
-        .as_ref()
-        .map(|scope| scope.check_epoch())
-        .transpose()
-        .map_err(|_| owned_hold("clear_epoch_changed"))?;
+    let epoch = checked_epoch()?;
     let owned = crate::services::claude_tui::owner_input::active();
     let plan = if owned {
         crate::services::codex_tui::input::owned_prompt_plan(prompt)?
@@ -178,69 +163,15 @@ fn write(
     })?;
     crate::services::tui_prompt_dedupe::register_provider_session("codex", logical, logical);
     crate::services::tui_prompt_dedupe::register_codex_herdr_placeholder(logical, channel);
-    hold(nonce).inspect_err(|_| {
-        if owned {
-            crate::services::claude_tui::owner_input::vetoed("hold_unavailable");
-        }
-    })?;
-    #[cfg(any(test, feature = "test-support"))]
-    crate::services::provider::herdr_before_start::test_input_boundary(cancel);
-    let mut denied = false;
-    let run = observed_input(
-        cancel,
-        nonce,
-        || None,
-        || {
-            let _permit = match checked
-                .as_ref()
-                .map(|checked| checked.begin_effect())
-                .transpose()
-            {
-                Ok(permit) => permit,
-                Err(_) => {
-                    denied = true;
-                    return PlanRun {
-                        run: InputRun::Refused(
-                            crate::services::codex_tui::host_input::InputRefusal::Conflict,
-                        ),
-                        composer_mutated: false,
-                        enter_attempted: false,
-                    };
-                }
-            };
-            run_herdr(&target, &plan, cancel)
-        },
-    );
-    if let Some(scope) = epoch_scope {
-        scope.finish_start();
-    }
-    let run = run?;
-    if denied {
-        release_closed_hold(logical, nonce);
-        return Err(owned_hold("clear_epoch_changed"));
-    }
-    let run = match run {
-        crate::services::provider::herdr_before_start::InputRun::Ran(run) => run,
-        crate::services::provider::herdr_before_start::InputRun::Closed => {
-            release_closed_hold(logical, nonce);
-            if owned {
-                return Err(owned_hold("input_closed"));
-            }
-            return Ok(None);
-        }
-    };
-    if run.run != InputRun::Applied {
-        if composer_untouched(&run) {
-            warn_release(logical, release_hold(nonce));
-            if owned {
-                crate::services::claude_tui::owner_input::first_key_held("herdr_input_untouched");
-                return Err(owned_hold("gate_refused"));
-            }
-        }
-        legacy_result(run.run)?;
+    let hold_id = input_hold::record(logical, nonce, prompt, None)?;
+    if !write_guarded((logical, nonce), cancel, epoch, &target, &plan, None)? {
         return Ok(None);
     }
-    Ok(Some(Submitted { target, logged }))
+    Ok(Some(Submitted {
+        target,
+        logged,
+        hold_id,
+    }))
 }
 
 fn wait_for_source(
@@ -276,7 +207,11 @@ pub(super) fn observe(
     submitted: Submitted,
 ) -> Result<(), String> {
     let logical = turn.owner.logical_key.as_str();
-    let Submitted { target, mut logged } = submitted;
+    let Submitted {
+        target,
+        mut logged,
+        hold_id,
+    } = submitted;
     let source = wait_for_source(turn, runtime, nonce, &mut logged, SOURCE_WAIT)?;
     let context =
         crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)?;
@@ -315,7 +250,7 @@ pub(super) fn observe(
         submitted_at: None,
     };
     record_turn_start(turn.cancel.as_deref(), start)?;
-    warn_release(logical, release_hold(nonce));
+    input_hold::release_own(logical, nonce, &hold_id);
     read_reply(
         turn,
         &target,

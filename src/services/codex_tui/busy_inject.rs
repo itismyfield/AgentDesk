@@ -7,11 +7,12 @@ mod rollout;
 pub mod screen;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use crate::services::claude_tui::busy_inject::{MAX_INPUT_BYTES, at_offsets, frame};
+use crate::services::claude_tui::busy_inject::frame;
 use crate::services::claude_tui::owner_input;
 use crate::services::session_host::{BusyTarget, SubmitPayload, TmuxHost};
+pub(crate) use rollout::user_input;
 pub use rollout::{
     NativeEnd, TurnVerdict, read_latest_turn, read_native_end, read_turn, read_turn_detail,
     submitted,
@@ -51,25 +52,7 @@ pub enum Outcome {
     Unconfirmed(Unconfirmed),
 }
 
-pub struct Timing {
-    pub lock_retries: &'static [Duration],
-    pub settle: Duration,
-    /// Receipt collection runs separately and never delays the next input.
-    pub confirm_window: Duration,
-    pub confirm_poll: Duration,
-}
-
-pub const TIMING: Timing = Timing {
-    lock_retries: &[
-        Duration::ZERO,
-        Duration::from_millis(80),
-        Duration::from_millis(160),
-    ],
-    settle: Duration::from_millis(200),
-    confirm_window: Duration::from_secs(3),
-    confirm_poll: Duration::from_millis(250),
-};
-
+pub use crate::services::tui_input::busy_inject::{TIMING, Timing};
 pub struct Request<'a> {
     pub session: &'a str,
     pub rollout: &'a Path,
@@ -102,6 +85,35 @@ pub fn inject(
     ledger: &dyn Ledger,
     timing: &Timing,
 ) -> Outcome {
+    use crate::services::tui_input::busy_inject::tmux_names;
+    let started = Instant::now();
+    let outcome = inject_with(
+        request,
+        timing,
+        tmux_names(request.session, request.nonce),
+        |text| {
+            let held = Instant::now();
+            let outcome = inject_locked(pane, request, text, ledger, timing);
+            tracing::debug!(
+                lock_held_micros = held.elapsed().as_micros() as u64,
+                "Codex composer lock held"
+            );
+            outcome
+        },
+    );
+    tracing::debug!(
+        elapsed_micros = started.elapsed().as_micros() as u64,
+        "Codex composer mutation elapsed"
+    );
+    outcome
+}
+pub(crate) fn inject_with(
+    request: &Request<'_>,
+    timing: &Timing,
+    valid: bool,
+    body: impl Fn(&str) -> Outcome,
+) -> Outcome {
+    use crate::services::tui_input::busy_inject::validate_and_lock;
     let text = frame(
         request.source,
         request.author,
@@ -109,46 +121,17 @@ pub fn inject(
         request.nonce,
         request.text,
     );
-    // Keep the session target and buffer name restricted to plain characters.
-    let plain = |value: &str, extra: &[char]| {
-        !value.is_empty()
-            && value
-                .chars()
-                .all(|c| c.is_alphanumeric() || extra.contains(&c))
-    };
-    if request.text.trim().is_empty()
-        || text.len() > MAX_INPUT_BYTES
-        || !plain(request.session, &['-', '_'])
-        || request.nonce.is_empty()
-        || !request.nonce.chars().all(|c| c.is_ascii_alphanumeric())
-        || (!owner_input::active() && request.target_turn.trim().is_empty())
-    {
-        return Outcome::NotSent(Veto::InvalidInput);
-    }
-    let started = Instant::now();
-    let locked = at_offsets(
-        timing.lock_retries,
-        || started.elapsed(),
-        std::thread::sleep,
-        || {
-            super::input::try_with_composer_mutation_lock(request.session, || {
-                let held = Instant::now();
-                let outcome = inject_locked(pane, request, &text, ledger, timing);
-                tracing::debug!(
-                    lock_held_micros = held.elapsed().as_micros() as u64,
-                    "Codex composer lock held"
-                );
-                outcome
-            })
-        },
-    );
-    tracing::debug!(
-        elapsed_micros = started.elapsed().as_micros() as u64,
-        "Codex composer mutation elapsed"
-    );
-    locked.unwrap_or(Outcome::NotSent(Veto::LockContended))
+    let text = text.as_str();
+    validate_and_lock(
+        text,
+        (request.nonce, request.text),
+        timing,
+        valid && (owner_input::active() || !request.target_turn.trim().is_empty()),
+        Outcome::NotSent(Veto::InvalidInput),
+        Outcome::NotSent(Veto::LockContended),
+        || super::input::try_with_composer_mutation_lock(request.session, || body(text)),
+    )
 }
-
 struct ComposerProof {
     identity: (String, u32),
     geometry: (usize, usize),
@@ -262,23 +245,64 @@ fn inject_locked(
     ledger: &dyn Ledger,
     timing: &Timing,
 ) -> Outcome {
-    let not_sent = Outcome::NotSent;
-    let before = match composer_proof(pane, owner_input::active()) {
-        Ok(proof) => proof,
-        Err(veto) => return not_sent(veto),
-    };
-    // Register every subsequent native record for the diagnostic observer.
+    let buffer = format!("agentdesk-busy-inject-{}", request.nonce);
+    inject_locked_with(
+        request,
+        text,
+        ledger,
+        || composer_proof(pane, owner_input::active()).map(|p| (p.identity, p.geometry)),
+        || TmuxHost.load_busy_text(pane, &buffer, text),
+        || TmuxHost.discard_busy_buffer(pane, &buffer),
+        || {
+            use crate::services::session_host::KeyOutcome as Key;
+            match key(
+                pane,
+                crate::services::session_host::PinnedInput::Paste { buffer: &buffer },
+            ) {
+                Key::Applied => {}
+                #[cfg(unix)]
+                Key::Held if owner_input::active() => {
+                    owner_input::first_key_held("pane_moved");
+                    return Outcome::NotSent(Veto::PaneUnavailable);
+                }
+                _ => return Outcome::Unconfirmed(Unconfirmed::PasteFailed),
+            }
+            std::thread::sleep(timing.settle);
+            if !matches!(
+                key(pane, crate::services::session_host::PinnedInput::Enter),
+                Key::Applied
+            ) {
+                return Outcome::Unconfirmed(Unconfirmed::EnterFailed);
+            }
+            Outcome::Injected
+        },
+    )
+    .map(|offset| {
+        rollout::observe(request, offset, text, timing);
+        Outcome::Injected
+    })
+    .unwrap_or_else(std::convert::identity)
+}
+pub(crate) fn inject_locked_with<P: PartialEq>(
+    request: &Request<'_>,
+    text: &str,
+    ledger: &dyn Ledger,
+    probe: impl Fn() -> Result<P, Veto>,
+    load: impl FnOnce() -> bool,
+    drop_buffer: impl Fn(),
+    send: impl FnOnce() -> Outcome,
+) -> Result<u64, Outcome> {
+    let not_sent = |veto| Err(Outcome::NotSent(veto));
+    let before = probe().map_err(Outcome::NotSent)?;
     let Ok(offset) = std::fs::metadata(request.rollout).map(|meta| meta.len()) else {
         return not_sent(Veto::TranscriptUnavailable);
     };
     if let Err(veto) = turn(request) {
         return not_sent(veto);
     }
-    let buffer = format!("agentdesk-busy-inject-{}", request.nonce);
-    if !TmuxHost.load_busy_text(pane, &buffer, text) {
+    if !load() {
         return not_sent(Veto::LoadFailed);
     }
-    let drop_buffer = || TmuxHost.discard_busy_buffer(pane, &buffer);
     if !ledger.register() {
         drop_buffer();
         return not_sent(Veto::LedgerFull);
@@ -303,14 +327,12 @@ fn inject_locked(
     }
     let final_veto = turn(request)
         .err()
-        .or_else(|| match composer_proof(pane, owner_input::active()) {
-            Ok(current) if current.identity != before.identity => Some(Veto::PaneUnavailable),
-            Ok(current) if current.geometry != before.geometry => Some(Veto::PaneUnavailable),
+        .or_else(|| match probe() {
+            Ok(current) if current != before => Some(Veto::PaneUnavailable),
             Ok(_) => None,
             Err(veto) => Some(veto),
         })
         .or_else(|| {
-            // An owner refusal before the paste is a not-sent veto like the reads above.
             use crate::services::claude_tui::owner_input::{ReadyRefusal, ready_payload};
             match ready_payload() {
                 Ok(()) => None,
@@ -333,11 +355,6 @@ fn inject_locked(
         drop_buffer();
         return not_sent(Veto::LedgerFull);
     }
-    let unconfirmed = |reason| {
-        let _ = append::mark(request.nonce, request.rollout, Admission::Uncertain);
-        Outcome::Unconfirmed(reason)
-    };
-    // The owner's payload start comes just before the paste, so its refusal leaves no key.
     if crate::services::claude_tui::owner_input::start_payload().is_err() {
         ledger.withdraw();
         crate::services::tui_input::human_frame::history::withdraw(request.nonce, request.rollout);
@@ -345,32 +362,21 @@ fn inject_locked(
         return not_sent(Veto::LockContended);
     }
     crate::services::claude_tui::owner_input::keyed();
-    // After a write is attempted, its failure cannot prove that the pane took no input.
-    use crate::services::session_host::KeyOutcome as Key;
-    match key(
-        pane,
-        crate::services::session_host::PinnedInput::Paste { buffer: &buffer },
-    ) {
-        Key::Applied => {}
-        #[cfg(unix)]
-        Key::Held if owner_input::active() => {
-            owner_input::first_key_held("pane_moved");
+    match send() {
+        Outcome::NotSent(veto) => {
             ledger.withdraw();
             crate::services::tui_input::human_frame::history::withdraw(
                 request.nonce,
                 request.rollout,
             );
             drop_buffer();
-            return not_sent(Veto::PaneUnavailable);
+            return not_sent(veto);
         }
-        _ => return unconfirmed(Unconfirmed::PasteFailed),
-    }
-    std::thread::sleep(timing.settle);
-    if !matches!(
-        key(pane, crate::services::session_host::PinnedInput::Enter),
-        Key::Applied
-    ) {
-        return unconfirmed(Unconfirmed::EnterFailed);
+        Outcome::Unconfirmed(reason) => {
+            let _ = append::mark(request.nonce, request.rollout, Admission::Uncertain);
+            return Err(Outcome::Unconfirmed(reason));
+        }
+        Outcome::Injected => {}
     }
     if append::mark(request.nonce, request.rollout, Admission::Admitted).is_ok() {
         ledger.admitted();
@@ -380,10 +386,8 @@ fn inject_locked(
             "Codex admission retained without durable confirmation"
         );
     }
-    rollout::observe(request, offset, text, timing);
-    Outcome::Injected
+    Ok(offset)
 }
-
 /// Native completion is receipt evidence; later response aliases cannot mint ownership.
 pub(crate) fn observe_native_record(
     path: &Path,

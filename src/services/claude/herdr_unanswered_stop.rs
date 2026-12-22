@@ -836,15 +836,7 @@ mod tests {
         );
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &logical,
-            TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: path.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(native.clone()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
+            TuiRuntimeBinding::claude(path.display().to_string(), Some(native.clone()), 0),
         );
         let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
         wait.with(|budget| budget.set(Some(Duration::from_millis(500))));

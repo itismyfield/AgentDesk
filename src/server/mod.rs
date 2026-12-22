@@ -480,7 +480,7 @@ mod message_outbox_retry_tests {
             crate::services::message_outbox::OutboxMessage {
                 target: "channel:123",
                 content: "hello",
-                bot: "notify",
+                bot: "announce",
                 source: "system",
                 reason_code: None,
                 session_key: None,
@@ -491,6 +491,7 @@ mod message_outbox_retry_tests {
         .expect("new message outbox row");
         let claimed = super::claim_pending_message_outbox_batch_pg(&pool, "old-owner").await;
         assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].bot, "command");
 
         sqlx::query(
             "UPDATE message_outbox
@@ -604,7 +605,7 @@ mod message_outbox_retry_tests {
 
     /// Mutation sentinel: removing the drain loop's fence call turns this into a delivery.
     #[tokio::test]
-    async fn drain_fences_superseded_circuit_row_before_delivery_pg() {
+    async fn drain_skips_a_row_reclaimed_before_delivery_pg() {
         let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_drain_delivery_fence",
             "worker delivery fence drain integration",
@@ -614,83 +615,65 @@ mod message_outbox_retry_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
-            &pool,
-            crate::services::message_outbox::OutboxMessage {
-                target: "channel:777",
-                content: "fenced body",
-                bot: "notify",
-                source: "system",
-                reason_code: Some("fence"),
-                session_key: Some("channel:777"),
-            },
-            300,
-        )
-        .await
-        .expect("enqueue circuit row");
-        assert!(inserted);
-        let id: i64 = sqlx::query_scalar(
-            "UPDATE message_outbox
-                SET circuit_provider='discord',
-                    circuit_channel_id='777',
-                    circuit_episode_key='e1',
-                    circuit_baseline_relay_offset=10,
-                    circuit_open_generation=1,
-                    circuit_authority_epoch=1,
-                    circuit_dedupe_ttl_secs=300,
-                    circuit_owner_instance_id='node-a',
-                    circuit_owner_generation=7
-              WHERE target='channel:777'
-             RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("stamp circuit columns");
-        sqlx::query(
-            "INSERT INTO message_outbox_circuit_authority
-                 (provider,channel_id,owner_instance_id,owner_generation,episode_key,
-                  baseline_relay_offset,open_generation,authority_epoch)
-             VALUES ('discord','777','node-a',7,'e2',10,1,2)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed superseded authority");
+        for target in ["channel:777", "channel:778"] {
+            let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
+                &pool,
+                crate::services::message_outbox::OutboxMessage {
+                    target,
+                    content: "fenced body",
+                    bot: "notify",
+                    source: "system",
+                    reason_code: Some("fence"),
+                    session_key: Some(target),
+                },
+                300,
+            )
+            .await
+            .expect("enqueue outbox row");
+            assert!(inserted);
+        }
 
         let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
-        let observed_delivery = observed.clone();
-        let drained = drain_message_outbox_batch_once(&pool, Some("fence-drain-test"), {
-            move |row| {
-                let observed_delivery = observed_delivery.clone();
-                async move {
-                    observed_delivery
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .push(row.id);
-                    ("200 OK".to_string(), String::new())
-                }
+        let drained = drain_message_outbox_batch_once(&pool, Some("fence-drain-test"), |row| {
+            let (observed, pool) = (observed.clone(), pool.clone());
+            async move {
+                observed
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(row.id);
+                sqlx::query("UPDATE message_outbox SET claim_owner = 'new-owner' WHERE id <> $1")
+                    .bind(row.id)
+                    .execute(&pool)
+                    .await
+                    .expect("reclaim the other row");
+                ("200 OK".to_string(), String::new())
             }
         })
         .await;
 
-        assert_eq!(drained, 1, "the row is claimed and accounted for");
-        assert!(
-            observed
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .is_empty(),
-            "a superseded circuit row must never reach deliver()"
+        assert_eq!(drained, 2, "both rows are claimed and accounted for");
+        let delivered = observed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            delivered.len(),
+            1,
+            "a reclaimed row must never reach deliver()"
         );
-        let row =
-            sqlx::query("SELECT status,delivery_fence_checked_at FROM message_outbox WHERE id=$1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .expect("load fenced row");
-        assert_eq!(row.get::<String, _>("status"), "cancelled");
+        let row = sqlx::query(
+            "SELECT status, claim_owner, delivery_fence_checked_at
+               FROM message_outbox WHERE id <> $1",
+        )
+        .bind(delivered[0])
+        .fetch_one(&pool)
+        .await
+        .expect("load reclaimed row");
+        assert_eq!(row.get::<String, _>("status"), "processing");
+        assert_eq!(row.get::<String, _>("claim_owner"), "new-owner");
         assert!(
             row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("delivery_fence_checked_at")
-                .is_some(),
-            "the fenced row must stamp delivery_fence_checked_at"
+                .is_none()
         );
 
         pool.close().await;
@@ -722,14 +705,6 @@ where
         use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome;
         match outbox_worker::fence_delivery(pg_pool, row).await {
             Ok(DeliveryFenceOutcome::Cleared) => {}
-            Ok(DeliveryFenceOutcome::Fenced) => {
-                tracing::info!(
-                    outbox_id = row.id,
-                    target = %row.target,
-                    "[outbox] delivery fenced before send"
-                );
-                continue;
-            }
             Ok(DeliveryFenceOutcome::LeaseLost) => {
                 tracing::warn!(
                     outbox_id = row.id,

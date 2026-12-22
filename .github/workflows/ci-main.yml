@@ -42,9 +42,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTC_WRAPPER: sccache
   SCCACHE_CACHE_SIZE: 10G
-  SCCACHE_GHA_ENABLED: "true"
   SCCACHE_IDLE_TIMEOUT: "0"
-  SCCACHE_GHA_RW_MODE: READ_WRITE
   POSTGRES_SERVICE_IMAGE: ${{ vars.AGENTDESK_POSTGRES_SERVICE_IMAGE }}
 
 permissions:
@@ -52,6 +50,8 @@ permissions:
 
 jobs:
   fake_e2e:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     uses: ./.github/workflows/fake-e2e.yml
 
   reuse_pr_sweep:
@@ -176,10 +176,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
@@ -583,14 +583,13 @@ jobs:
         with:
           enabled: "false"
 
-      # `target/` is not cached: sccache holds compiled output (docs/ci/sccache-setup.md §4.2).
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
 
       - name: just fmt-check
         run: just fmt-check
@@ -710,11 +709,14 @@ jobs:
           enabled: "false"
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for non-lib tests
         uses: ./.github/actions/ensure-swap
 
@@ -807,11 +809,15 @@ jobs:
           enabled: "false"
       - name: Cache Cargo dependencies for lib inventory
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for the lib test build
         uses: ./.github/actions/ensure-swap
       - name: Setup script checks environment
@@ -897,11 +903,15 @@ jobs:
           enabled: "false"
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap
         uses: ./.github/actions/ensure-swap
       - name: Setup script checks environment

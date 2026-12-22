@@ -143,6 +143,8 @@ async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
 
 #[cfg(unix)]
 mod forum {
+    mod dashboard_tests;
+
     use std::sync::{Arc, Mutex};
 
     use axum::extract::{Path, Query, State};
@@ -169,6 +171,7 @@ mod forum {
     const CHILD: u64 = 8_211_400_002;
     const FORUM: u64 = 711;
     const OWNER: u64 = 100;
+    const DM: u64 = 909;
     const CAPABILITY: &str = "owner-hash";
 
     #[derive(Default)]
@@ -186,6 +189,10 @@ mod forum {
         posts: usize,
         lose_post: bool,
         refuse_moderation: bool,
+        dms: Vec<Value>,
+        refuse_dm: bool,
+        callbacks: usize,
+        edits: Vec<Value>,
     }
 
     type Mock = Arc<Mutex<Forum>>;
@@ -302,11 +309,16 @@ mod forum {
         Json(result)
     }
 
-    async fn edit_starter(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+    async fn edit_starter(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
         let mut forum = mock.lock().unwrap();
+        let clears = body.get("content").is_some_and(Value::is_null);
+        if body["flags"] == 1 << 15 && !forum.messages[0].2.is_empty() && !clears {
+            return refused(StatusCode::BAD_REQUEST);
+        }
+        forum.messages[0].2.clear();
         forum.starter_edits += 1;
         forum.starter = body;
-        Json(message_json(800, discord_mock::BOT_ID, ""))
+        Json(message_json(800, discord_mock::BOT_ID, "")).into_response()
     }
 
     async fn read_channel(State(mock): State<Mock>, Path(id): Path<u64>) -> Json<Value> {
@@ -335,6 +347,31 @@ mod forum {
             .map(|id| channel_json(*id, &forum))
             .collect();
         Json(json!({"threads": threads, "members": [], "has_more": false}))
+    }
+
+    async fn open_dm(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
+        if mock.lock().unwrap().refuse_dm {
+            return refused(StatusCode::FORBIDDEN);
+        }
+        let recipient = body["recipient_id"].to_string();
+        assert_eq!(recipient.trim_matches('"'), OWNER.to_string());
+        let recipient = message_json(1, OWNER, "")["author"].clone();
+        Json(json!({"id": DM.to_string(), "type": 1, "recipients": [recipient]})).into_response()
+    }
+
+    async fn send_dm(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        mock.lock().unwrap().dms.push(body);
+        Json(message_json(1, discord_mock::BOT_ID, ""))
+    }
+
+    async fn acknowledge(State(mock): State<Mock>) -> StatusCode {
+        mock.lock().unwrap().callbacks += 1;
+        StatusCode::NO_CONTENT
+    }
+
+    async fn edit_answer(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        mock.lock().unwrap().edits.push(body);
+        Json(message_json(1, discord_mock::BOT_ID, ""))
     }
 
     struct Rig {
@@ -369,6 +406,16 @@ mod forum {
                     }),
                 )
                 .route("/api/v10/guilds/{g}/threads/active", get(threads))
+                .route("/api/v10/users/@me/channels", post(open_dm))
+                .route(&format!("/api/v10/channels/{DM}/messages"), post(send_dm))
+                .route(
+                    "/api/v10/interactions/{id}/{token}/callback",
+                    post(acknowledge),
+                )
+                .route(
+                    "/api/v10/webhooks/{app}/{token}/messages/@original",
+                    axum::routing::patch(edit_answer),
+                )
                 .route(
                     "/api/v10/channels/{id}/threads/archived/public",
                     get(async || Json(json!({"threads": [], "members": [], "has_more": false}))),
@@ -402,7 +449,7 @@ mod forum {
             let registry = Arc::new(HealthRegistry::new());
             registry.register("claude".into(), shared.clone()).await;
             registry
-                .set_utility_bot_http_for_tests(UtilityBotRole::Announce, http.clone())
+                .set_utility_bot_http_for_tests(UtilityBotRole::Command, http.clone())
                 .await;
             let (_, gateway, gateway_server) =
                 discord_mock::start(discord_mock::DiscordMockState::new()).await;
@@ -560,7 +607,10 @@ mod forum {
             .unwrap();
         let open = rig.read(id).await;
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
-        assert!(discussion::select(&chosen, &rig.shared).await.unwrap());
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
         worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
             .await
             .unwrap();
@@ -688,10 +738,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .unwrap()
                 .to_owned()
         };
-        assert!(
+        assert_eq!(
             discussion::select(&click(&open, OWNER, &handle, 800), &rig.shared)
                 .await
-                .unwrap()
+                .unwrap(),
+            discussion::Selection::Recorded
         );
         assert_eq!(rig.read(id).await.selected_option, Some(1));
         rig.close().await;
@@ -704,7 +755,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let rig = Rig::new().await;
         let name = "게임-결정";
         rig.mock.lock().unwrap().name = Some(name);
-        let http = rig.registry.announce().await.unwrap();
+        let http = rig.registry.command().await.unwrap();
         discord::decision_forums::resolve_or_create(
             &rig.pool,
             &http,
@@ -757,14 +808,20 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             click(&open, OWNER, &second, 801),
         ];
         for refused in &refusals {
-            assert!(!discussion::select(refused, &rig.shared).await.unwrap());
+            assert_eq!(
+                discussion::select(refused, &rig.shared).await.unwrap(),
+                discussion::Selection::Refused
+            );
         }
         let chosen = click(&open, OWNER, &second, 800);
         let (first, again) = tokio::join!(
             discussion::select(&chosen, &rig.shared),
             discussion::select(&chosen, &rig.shared)
         );
-        assert_ne!(first.unwrap(), again.unwrap());
+        assert_ne!(
+            first.unwrap() == discussion::Selection::Recorded,
+            again.unwrap() == discussion::Selection::Recorded
+        );
         rig.says(OWNER, "1번");
         let pending = store::pending(&rig.pool, id).await.unwrap();
         assert_eq!(pending.len(), 1);
@@ -1030,6 +1087,33 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_post_written_as_plain_content_is_cleared_and_closed_after_a_choice_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask_with(json!({"record_only": true})).await;
+        rig.sweep().await;
+        rig.mock.lock().unwrap().messages[0].2 = "1. 진행 (70%)".into();
+        let open = rig.read(id).await;
+        let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
+        rig.sweep().await;
+        rig.sweep().await;
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert!(forum.initial.get("content").is_none());
+            assert_eq!(forum.starter.get("content"), Some(&Value::Null));
+            assert_eq!(forum.starter["flags"], 1 << 15);
+            assert_eq!(forum.messages[0].2, "");
+            assert_eq!((forum.archived, forum.locked), (true, true));
+        }
+        assert!(rig.starter().0.contains("선택: 2. 축소"));
+        assert_eq!(rig.read(id).await.moderation_error, None);
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_record_only_answer_is_kept_for_get_and_never_reaches_a_session_pg() {
         let rig = Rig::new().await;
         let id = rig.ask_with(json!({"record_only": true})).await;
@@ -1040,7 +1124,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let open = rig.read(id).await;
         assert_eq!(open.lifecycle, Lifecycle::Open);
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
-        assert!(discussion::select(&chosen, &rig.shared).await.unwrap());
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
         rig.sweep().await;
         rig.sweep().await;
 

@@ -34,7 +34,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         let settings = shared.settings.read().await;
         settings.allowed_bot_ids.clone()
     };
-    let (announce_resolution_phase2, notify_resolution_phase2) =
+    let (command_resolution_phase2, notify_resolution_phase2) =
         api.utility_bot_user_ids(shared).await;
 
     // Same per-channel pacing as phase 1 (see `catch_up_scan_pace`).
@@ -254,7 +254,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
                 consumed: &consumed,
                 noticed: &noticed,
                 allowed_bot_ids_phase2: &allowed_bot_ids_phase2,
-                announce_resolution_phase2,
+                command_resolution_phase2,
                 notify_resolution_phase2,
                 phase1_read_through: phase1_read_through.get(&channel_id).copied(),
                 consumed_retry_states_this_cycle,
@@ -332,7 +332,7 @@ struct MessageEvidence<'a> {
     consumed: &'a consumed_commands::ConsumedCommands,
     noticed: &'a HashSet<u64>,
     allowed_bot_ids_phase2: &'a [u64],
-    announce_resolution_phase2: health::UtilityBotUserIdResolution,
+    command_resolution_phase2: health::UtilityBotUserIdResolution,
     notify_resolution_phase2: health::UtilityBotUserIdResolution,
     phase1_read_through: Option<u64>,
     consumed_retry_states_this_cycle: &'a HashMap<ChannelId, CatchUpRetryState>,
@@ -407,7 +407,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             current_bot_user_id,
             shared.known_slash_commands.get(),
             evidence.allowed_bot_ids_phase2,
-            evidence.announce_resolution_phase2,
+            evidence.command_resolution_phase2,
             evidence.notify_resolution_phase2,
         );
         if let Some(reason) = rejection {
@@ -470,7 +470,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             hold_utility_resolution(
                 phase2_prior.is_some_and(|state| state.hold_expired_at(scan_instant))
                     && age_secs > phase2::MAX_AGE_SECS,
-                evidence.announce_resolution_phase2,
+                evidence.command_resolution_phase2,
                 (utility_view.author_is_bot && utility_view.trimmed_text.starts_with("DISPATCH:"))
                     .then_some(utility_view.author_id),
             ),
@@ -586,7 +586,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             &intervention_text,
             (
                 evidence.allowed_bot_ids_phase2,
-                evidence.announce_resolution_phase2,
+                evidence.command_resolution_phase2,
             ),
             evidence.noticed.contains(&mid),
             evidence.consumed,

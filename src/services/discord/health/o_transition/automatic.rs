@@ -238,14 +238,6 @@ async fn send(
         .map_err(|_| "stale_actor_reply")
 }
 
-fn codex_actor_error(reason: &'static str, suspended: bool) -> &'static str {
-    if suspended {
-        "codex_suspended_sources"
-    } else {
-        reason
-    }
-}
-
 async fn codex_send(
     ready: &Readiness,
     channel: u64,
@@ -260,7 +252,10 @@ async fn codex_send(
     let result = tokio::time::timeout(budget, send)
         .await
         .map_err(|_| "codex_inspect_timeout")?;
-    result.map_err(|reason| codex_actor_error(reason, !port.sources_unsuspended()))
+    result.map_err(|reason| match port.sources_unsuspended() {
+        true => reason,
+        false => "codex_suspended_sources",
+    })
 }
 
 async fn channel_sweep(
@@ -285,7 +280,7 @@ async fn channel_sweep(
         return Ok(());
     }
     if expected == ShadowProvider::Codex && !port.sources_unsuspended() {
-        return Err(codex_actor_error("actor_reply_unavailable", true));
+        return Err("codex_suspended_sources");
     }
     let shared = registry
         .shared_for_provider_on_channel(provider, ChannelId::new(channel))

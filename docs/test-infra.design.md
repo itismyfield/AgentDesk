@@ -129,7 +129,7 @@ Driver ID만 수신 봇의 `allowed_bot_ids`에 넣는다(`intake_gate.rs:352`).
 | --- | --- | --- |
 | Test-ClaudeCode | claude_bot_token | Claude 수신/출력 |
 | Test-Codex | codex_bot_token | Codex 수신/출력 |
-| Test-Announce | announce_bot_token | Driver GET |
+| Test-Announce | command_bot_token | Driver GET |
 | Test-Notify | notify_bot_token | Driver DISPATCH 입력·public thread 생성 |
 
 기존 `write_secret_file`(`src/utils/secret_file.rs:41`, `:96`)로 디렉터리0700·파일0600을 만든다.
@@ -532,7 +532,7 @@ GitHub 호스티드 ubuntu-24.04에서 시험 단계는 5분, 시나리오의 �
 
 실행물은 재사용 워크플로의 한 잡(`timeout-minutes: 45`)이 같은 러너에서 만들고 바로 돌린다. 약 685MB의
 실행물을 아티팩트로 넘기면 내려받기만으로 5분을 넘긴 실측(run 50726918900)이 있어
-러너 사이 전송을 두지 않는다. Cargo 의존성은 `Swatinem/rust-cache`(`cache-targets: false`)로 복원하고,
+러너 사이 전송을 두지 않는다. Cargo 의존성은 `Swatinem/rust-cache`의 공유 보관본(`cargo-target-debug0-v1`, 저장은 `ci-linux-cache-warm.yml`만)으로 복원하고,
 고정 커밋(`44bc6b327ceee8a058fff958788834de8cadf295`)의 `previous/agentdesk` 바이너리는 `actions/cache`로
 복원하며 `main`과 야간 워크플로에서 시드한다. 캐시 미스 시에만 `previous/`를 체크아웃하고 컴파일한다. 필수 검사 사슬의
 `test_non_lib`는 등록되지 않은 스크립트를 돌릴 수 없어 그 빌드를 재사용하지 않는다.

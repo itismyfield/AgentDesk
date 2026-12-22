@@ -26,7 +26,11 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
             ["git", "grep", "-lwE", "(resolve|create)_dm_channel", "--", "*.rs"],
             cwd=ROOT, capture_output=True, text=True,
         )
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["src/services/discord/user_pairing.rs"],
+            result.stderr,
+        )
 
     def test_retired_human_alert_producers_enqueue_nothing(self) -> None:
         # #5993: terminal outbox failures and relay signals are WARN lines plus

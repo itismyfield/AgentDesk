@@ -92,7 +92,7 @@ impl Port {
         };
         let store = channel.try_lock().map_err(|_| NoticeOwner::Busy)?;
         let mut matches = Vec::new();
-        for registration in store.native_evidence_registrations() {
+        for registration in store.native_evidence_registrations().iter() {
             let ticket = &registration.ticket;
             let target = &ticket.key["attempt"]["target"];
             if registration.not_sent
@@ -110,7 +110,7 @@ impl Port {
                     return Err(NoticeOwner::Pending);
                 }
             }
-            matches.push(registration);
+            matches.push(registration.clone());
         }
         Ok(matches)
     }
@@ -460,7 +460,8 @@ impl Port {
         }
         let registrations: Vec<_> = owner
             .native_evidence_registrations()
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|registration| with_devices(registration, &observed.devices))
             .filter(|registration| {
                 registration.ticket.source.is_none() || registration.matches(&observed.binding)

@@ -526,7 +526,7 @@
         "type": "string"
       },
       "bot": {
-        "description": "Delivery bot: announce (default) or notify",
+        "description": "Delivery bot: command (default) or notify",
         "location": "body",
         "required": false,
         "type": "string"
@@ -592,7 +592,7 @@
       "request": {
         "body": {
           "message": "deploy done",
-          "mode": "announce",
+          "mode": "command",
           "role_id": "project-agentdesk"
         }
       },
@@ -613,9 +613,9 @@
         "type": "string"
       },
       "mode": {
-        "description": "Delivery bot: announce (default) or notify",
+        "description": "Delivery bot: command (default) or notify",
         "enum": [
-          "announce",
+          "command",
           "notify"
         ],
         "location": "body",
@@ -1192,7 +1192,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/message -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"message\":\"hello\",\"channel_kind\":\"cc\",\"prefix\":true,\"expect_reply\":true}'",
-    "description": "Send a trigger-capable agent handoff via the announce bot",
+    "description": "Send a trigger-capable agent handoff via the command bot",
     "error_example": {
       "request": {
         "body": {
@@ -1227,7 +1227,7 @@
         }
       },
       "response": {
-        "bot": "announce",
+        "bot": "command",
         "channel_id": "example-id-19d-03",
         "channel_kind": "cc",
         "message_id": "example-id-19d-12",
@@ -1299,7 +1299,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
-    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting an announce message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the announce-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
+    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting a command-bot message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the message-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
     "error_example": {
       "request": {
         "body": {
@@ -2643,7 +2643,7 @@
   {
     "category": "integrations",
     "curl_example": "curl 'http://localhost:8791/api/discord/channels/123456789012345678/messages?limit=5'",
-    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the announce bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the announce bot's message request. Check the bot's channel and message history permissions.",
+    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the command bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the command bot's message request. Check the bot's channel and message history permissions.",
     "error_example": {
       "request": {
         "path": {
@@ -6268,6 +6268,143 @@
       }
     },
     "path": "/api/decisions/{id}/close"
+  },
+  {
+    "category": "ops",
+    "description": "Whether this browser is a connected owner device: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
+    "method": "GET",
+    "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Ask the owner to connect this browser. 201 {pairing} sets the HttpOnly adk_pairing cookie (10 minutes) and the bot sends discord.owner_id one DM with the same two-digit display_code and the buttons 이 기기 연결 and 거절. Nothing is typed anywhere. A browser whose request is still waiting gets 200 with the same pairing and no second DM; after dm_state failed a new request is made. pairing is {pairing_id, display_code, state, dm_state, expires_at}: state is pending, approved, rejected, expired or consumed, and dm_state is pending, sent or failed. A request lives 5 minutes and an approval 5 more. Requires an Origin that matches Host (403 origin_mismatch). 429 pairing_rate_limited with Retry-After after 3 new requests in 10 minutes; 503 owner_not_configured. The body is {}.",
+    "method": "POST",
+    "path": "/api/user-session/pairings",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Read the pairing this browser opened. Rejected and expired requests still answer 200 with their state. A missing or different adk_pairing cookie and an unknown id all answer 403 pairing_browser_mismatch.",
+    "method": "GET",
+    "params": {
+      "pairing_id": {
+        "description": "Pairing id from POST /api/user-session/pairings",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/user-session/pairings/{pairing_id}",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Exchange an approved pairing for a 90-day session. Only the browser holding the adk_pairing cookie may do it, and only once: concurrent calls issue one session. 200 answers like GET /api/user-session, sets the HttpOnly adk_user_session cookie and clears adk_pairing. Requires an Origin that matches Host (403 origin_mismatch). 403 pairing_browser_mismatch, pairing_rejected or owner_required (the owner changed); 409 pairing_pending or pairing_already_used; 410 pairing_expired; 503 owner_not_configured.",
+    "method": "POST",
+    "params": {
+      "pairing_id": {
+        "description": "Approved pairing id",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Disconnect this device: the session in the adk_user_session cookie is revoked and the cookie cleared. Answers {revoked: true} also without a session. Requires an Origin that matches Host (403 origin_mismatch).",
+    "method": "DELETE",
+    "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "agents",
+    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed or null), options, selection ({ordinal, label, selected_at, selected_by, source} or null; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
+    "method": "GET",
+    "params": {
+      "status": {
+        "description": "open (default), selecting, closed or all",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "limit": {
+        "description": "1 to 200, default 50",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "cursor": {
+        "description": "next_cursor of the previous page, for the same status",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision-inbox"
+  },
+  {
+    "category": "agents",
+    "description": "One decision as {decision}: the list item plus opinions, an array of {event_id, source, created_at, text, delivery}. text is kept only for record_only requests and is null otherwise. Supports ETag with If-None-Match. 404 decision_not_found.",
+    "method": "GET",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}"
+  },
+  {
+    "category": "agents",
+    "description": "Record the owner's choice. The dashboard and Discord share one record and the first choice wins. 201 {recorded: true, lifecycle, selection}; 200 with recorded false when the same option was already chosen; 409 already_selected with context.selection when another option was; 409 decision_closed or decision_not_published. Requires a connected owner device: 403 user_session_required (the server token or X-Agent-Id alone is not enough) or owner_required; 400 actor_ambiguous when both a session and a registered X-Agent-Id are sent. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 422 option_not_found.",
+    "method": "POST",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "option_ordinal": {
+        "description": "One-based option number",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}/selection"
+  },
+  {
+    "category": "agents",
+    "description": "Send an opinion outside the options as the owner. 201 {recorded: true, event_id}; 200 with recorded false for the same key and text; 409 idempotency_conflict for the same key with another text; 409 already_selected, decision_closed or decision_not_published. The caller rules are those of the selection route. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 422 opinion_length.",
+    "method": "POST",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "text": {
+        "description": "1 to 1800 UTF-16 units",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "idempotency_key": {
+        "description": "UUID of this opinion; repeat it when retrying",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}/opinions"
   },
   {
     "category": "agents",

@@ -56,7 +56,7 @@ mod tests {
         });
         let session = "composer-security-banner";
         let snapshot = prompt_readiness_snapshot(session);
-        assert!(snapshot.composer_marker_detected, "{snapshot:?}");
+        assert!(snapshot.prompt_marker_detected, "{snapshot:?}");
         let ready = wait_until_codex_tui_input_ready(session, PromptReadinessKind::Followup, None);
         assert!(ready.is_ok(), "{ready:?}");
         // A digit-first prompt is what the banner would take as its menu choice.

@@ -314,11 +314,22 @@ pub async fn of_thread(pool: &PgPool, thread: u64) -> Result<Option<RequestRow>,
     read(pool, (None, None, Some(thread))).await
 }
 
+macro_rules! lifecycle {
+    () => {
+        "CASE WHEN r.closed_at IS NOT NULL
+                          OR a.state IN ('delivered', 'failed', 'unknown_closed')
+                          OR (r.record_only AND s.event_id IS NOT NULL) THEN 'closed'
+                     WHEN s.event_id IS NOT NULL THEN 'selecting'
+                     ELSE 'open' END AS lifecycle"
+    };
+}
+pub(super) use lifecycle;
+
 async fn read(
     pool: &PgPool,
     (request_id, capability_sha256, thread): (Option<Uuid>, Option<&str>, Option<u64>),
 ) -> Result<Option<RequestRow>, sqlx::Error> {
-    let request: Option<RequestRow> = sqlx::query_as(
+    let request: Option<RequestRow> = sqlx::query_as(concat!(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
                 r.target_channel_id, r.request_ref, r.title, r.context, r.images, r.uploads, r.record_only, r.created_at, r.expires_at,
                 r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
@@ -329,11 +340,9 @@ async fn read(
                 COALESCE(p.scanned_at < NOW() - INTERVAL '60 seconds', TRUE) AS scan_due,
                 COALESCE(p.moderation_tried_at < NOW() - INTERVAL '10 minutes', TRUE)
                     AS moderation_due,
-                CASE WHEN r.closed_at IS NOT NULL
-                          OR a.state IN ('delivered', 'failed', 'unknown_closed')
-                          OR (r.record_only AND s.event_id IS NOT NULL) THEN 'closed'
-                     WHEN s.event_id IS NOT NULL THEN 'selecting'
-                     ELSE 'open' END AS lifecycle,
+                ",
+        lifecycle!(),
+        ",
                 s.option_ordinal AS selected_option, s.created_at AS selected_at,
                 a.state AS delivery, a.detail AS delivery_detail,
                 (SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
@@ -349,8 +358,8 @@ async fn read(
          LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id
          WHERE ($1::UUID IS NULL OR r.request_id = $1)
            AND ($2::TEXT IS NULL OR r.capability_sha256 = $2)
-           AND ($3::TEXT IS NULL OR p.forum_thread_id = $3)",
-    )
+           AND ($3::TEXT IS NULL OR p.forum_thread_id = $3)"
+    ))
     .bind(request_id)
     .bind(capability_sha256)
     .bind(thread.map(|id| id.to_string()))

@@ -32,8 +32,6 @@ pub(super) async fn acquire_after_redirect_or_requeue(
         preserve_on_cancel,
         (queued_drain, route),
     ) = requeue;
-    // Busy queued drains return their already owned uploads to the restore owner.
-    // Fresh input keeps the durable tail enqueue and slow wake policy.
     let admitted = try_intake_runtime_transition_after_redirect(shared, channel_id, fallback_state)
         .await
         .ok();
@@ -41,8 +39,6 @@ pub(super) async fn acquire_after_redirect_or_requeue(
         Some(transition) => Ok(Some(transition)),
         None => {
             if queued_drain {
-                // An owner's front stays queued and its owner looks again once this holder
-                // releases; a legacy queue parks no transition waiter and keeps its backstop.
                 #[cfg(unix)]
                 let (waker, lock) = (
                     shared.clone(),
@@ -68,6 +64,7 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 );
                 return Err(Box::new(
                     super::super::super::intake_dispatch::QueuedTransitionBusyHandoff {
+                        held_channel: Some(channel_id),
                         owned_uploads: std::mem::take(pending_uploads),
                     },
                 ));
@@ -76,8 +73,6 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 channel_id = channel_id.get(),
                 "session transition is busy; preserving intake immediately as a durable queued intervention"
             );
-            // Ordinary input already owns its R1 uploads; later arrivals stay
-            // in the session. Locally completable input leaves them there too.
             race_loss::handle_race_loss_enqueue(
                 http,
                 shared,

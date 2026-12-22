@@ -55,7 +55,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 #[cfg(unix)]
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::services::agent_protocol::{RuntimeHandoff, StreamMessage, is_valid_session_id};
@@ -86,15 +86,12 @@ pub const CODEX_BACKGROUND_TASK_NOTIFICATION_STATUS: &str = "completed";
 type CodexTuiSessionTurnLock = Arc<Mutex<()>>;
 
 #[cfg(unix)]
-static CODEX_TUI_SESSION_TURN_LOCKS: LazyLock<dashmap::DashMap<String, CodexTuiSessionTurnLock>> =
-    LazyLock::new(dashmap::DashMap::new);
+static CODEX_TUI_SESSION_TURN_LOCKS: crate::services::tui_input::locks::KeyedMutexTable =
+    crate::services::tui_input::locks::KeyedMutexTable::new();
 
 #[cfg(unix)]
 pub(crate) fn codex_tui_session_turn_lock(tmux_session_name: &str) -> CodexTuiSessionTurnLock {
-    CODEX_TUI_SESSION_TURN_LOCKS
-        .entry(tmux_session_name.to_string())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
+    CODEX_TUI_SESSION_TURN_LOCKS.lock_arc(tmux_session_name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,7 +217,6 @@ fn clean_nonempty(value: Option<&str>) -> Option<String> {
 }
 
 /// Public so onboarding/health-check can use the exact same resolution contract.
-#[allow(dead_code)]
 pub fn resolve_codex_path() -> Option<String> {
     crate::services::platform::resolve_provider_binary("codex").resolved_path
 }
@@ -423,20 +419,15 @@ fn codex_tui_idle_relay_binding(
     tail_result: &crate::services::codex_tui::rollout_tail::CodexTuiTailResult,
 ) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
     let relay_output_path = session_host::session_temp_path(tmux_session_name, "jsonl");
-    let relay_last_offset = std::fs::metadata(&relay_output_path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-        output_path: tail_result.rollout_path.display().to_string(),
-        relay_output_path: Some(relay_output_path),
-        input_fifo_path: None,
-        session_id: tail_result.session_id.clone(),
-        last_offset: tail_result.final_offset,
-        relay_last_offset: Some(relay_last_offset),
-    }
+    let relay_last_offset =
+        std::fs::metadata(&relay_output_path).map_or(0, |metadata| metadata.len());
+    crate::services::tui_prompt_dedupe::TuiRuntimeBinding::codex(
+        &tail_result.rollout_path,
+        tail_result.session_id.clone(),
+        tail_result.final_offset,
+        (Some(relay_output_path), Some(relay_last_offset)),
+    )
 }
-
 fn render_codex_tui_tmux_script(env_lines: &str, codex_bin: &str, args: &[String]) -> String {
     let rendered_args = args
         .iter()
@@ -667,7 +658,6 @@ pub fn execute_command_simple_cancellable(
     prompt: &str,
     cancel_token_arc: Option<std::sync::Arc<CancelToken>>,
 ) -> Result<String, String> {
-    let cancel_token = cancel_token_arc.as_deref();
     let session_selection =
         crate::services::provider_hosting::resolve_provider_session_selection_with_capability(
             &ProviderKind::Codex,
@@ -696,35 +686,19 @@ pub fn execute_command_simple_cancellable(
     crate::services::platform::apply_binary_resolution(&mut command, &resolution);
     // Own a process group so cancellation also terminates wrappers and grandchildren.
     crate::services::process::configure_child_process_group(&mut command);
-    let mut child = command
+    command
         .args(&args)
         .current_dir(working_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to start Codex: {}", e))?;
-
-    let child_pid = child.id();
-    register_child_pid(cancel_token, child_pid);
-    if cancel_requested(cancel_token) {
-        kill_child_tree(&mut child);
-        return Err("Codex request cancelled".to_string());
-    }
-
-    // `wait_with_output` blocks this thread, so a watcher kills the child tree when a cancel arrives mid-flight.
-    let cancel_watcher =
-        crate::services::process::spawn_simple_cancel_watcher(cancel_token_arc.clone(), child_pid);
-
-    let output_result = child.wait_with_output();
-    cancel_watcher.disarm();
-    let was_cancelled = cancel_requested(cancel_token);
-    let output = output_result.map_err(|e| format!("Failed to read Codex output: {}", e))?;
-
-    if was_cancelled {
-        return Err("Codex request cancelled".to_string());
-    }
-
+        .stderr(Stdio::piped());
+    let output = crate::services::process::run_simple_cancellable_command(
+        command,
+        cancel_token_arc,
+        None,
+        "Codex",
+        "Failed to read Codex output",
+    )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
@@ -1432,7 +1406,27 @@ mod tui_hosting_tests {
         assert_eq!(binding.output_path, rollout_path.display().to_string());
         assert_eq!(binding.session_id.as_deref(), Some("thread-xyz"));
         assert_eq!(binding.last_offset, 321);
+        assert_eq!(binding.input_fifo_path, None);
+        assert_eq!(
+            binding.relay_output_path,
+            Some(crate::services::session_host::session_temp_path(
+                &tmux_session_name,
+                "jsonl"
+            ))
+        );
         assert_eq!(binding.relay_last_offset, Some(0));
+        for (relay_offset, consumed) in [(None, 321), (Some(0), 0), (Some(19), 19)] {
+            let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding::codex(
+                &rollout_path,
+                None,
+                321,
+                (None, relay_offset),
+            );
+            assert_eq!(binding.relay_output_path, None);
+            assert_eq!(binding.relay_output_path(), binding.output_path);
+            assert_eq!(binding.relay_last_offset, relay_offset);
+            assert_eq!(binding.relay_last_offset(), consumed);
+        }
     }
 
     #[test]

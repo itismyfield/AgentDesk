@@ -134,8 +134,8 @@ the local composite action (§2.3.1); the other main/nightly jobs still call
   uses: ./.github/actions/sccache-or-nothing
 ```
 
-Cache storage is backed by GitHub Actions cache (automatic when using the
-action) — no manual GCS/S3 wiring needed.
+Linux PR, main, fake E2E and Linux warm jobs use local sccache storage.
+Only the native Windows matrix enables the GHA backend in PR CI (§4.2).
 
 The same workflow `env:` sets `SCCACHE_IDLE_TIMEOUT: "0"`. The `agentdesk`
 lib-test rustc is not cacheable and runs for 20+ minutes after the last
@@ -235,9 +235,9 @@ harness assignment/clearing sites:
 | The `setup_sccache_env` call in `scripts/deploy-release.sh` | Same size default and empty wrapper pair on helper failure. |
 | `scripts/build_token.py:622-631` | Eligible POSIX child only: writes `PATH`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE`, `SCCACHE_IDLE_TIMEOUT`, and `RUSTC_WRAPPER` (§2.4). |
 | `scripts/ci/run-writer-namespace-windows-targets.sh:8` | Defaults `SCCACHE_IDLE_TIMEOUT` to `0`, preserving nonempty overrides. |
-| `.github/workflows/ci-main.yml:16-20` | Workflow env: `RUSTC_WRAPPER=sccache`, size `10G`, GHA enabled, idle timeout `0`, GHA mode `READ_WRITE`. |
-| `.github/workflows/ci-nightly.yml:20-24` | Same workflow env defaults as `ci-main.yml`. |
-| `.github/workflows/ci-pr.yml:21-27` | Same wrapper, size, GHA enablement, and idle timeout `0`; GHA mode is `READ_ONLY` for PRs and `READ_WRITE` otherwise. |
+| `.github/workflows/ci-main.yml` | Local sccache, size `10G`, idle timeout `0`. |
+| `.github/workflows/ci-nightly.yml` | Same size and timeout with GHA in `READ_WRITE` mode. |
+| `.github/workflows/ci-pr.yml` | Same size and timeout. Native Windows enables GHA in `READ_ONLY` mode on PRs and `READ_WRITE` otherwise. |
 | `.github/workflows/ci-pr.yml:511-512`, `.github/workflows/ci-pr.yml:580-581` | Hosted macOS jobs write empty `RUSTC_WRAPPER` and `SCCACHE_GHA_ENABLED` to `$GITHUB_ENV`. |
 | `.github/workflows/ci-nightly.yml:120-121` | Hosted macOS job writes the same empty pair to `$GITHUB_ENV`. |
 | `scripts/run_relay_authority_mutations.sh:204` | Mutation build command unsets `RUSTC_WRAPPER` with `env -u`. |
@@ -344,10 +344,67 @@ sccache shards constantly. Observed effect: **Rust cache hit rate collapsed
 from 99.80% to 0.00% within a few hours of merges**, even though every
 workflow continued to run `mozilla-actions/sccache-action`.
 
-The fix in this repo: keep `actions/cache@v4` for `~/.cargo/registry` +
-`~/.cargo/git` only (small, low-churn). Let sccache own all compiled rustc
-output. This keeps the GHA quota dominated by small sccache shards, which is
-the documented best practice for `mozilla-actions/sccache-action`.
+The first fix kept only `~/.cargo/registry` + `~/.cargo/git` in the archive and
+let sccache own all compiled output. That traded the quota problem for a rate
+limit: each Linux job sent about 830-920 separate cache requests, and jobs of one
+PR failed 262-451 reads each with HTTP 429 (run 51021221635).
+
+Linux PR and main jobs share the `cargo-target-debug0-v1` rust-cache archive
+with fake E2E. It contains Cargo sources and third-party build outputs.
+Only the independent Ubuntu main warmer saves it, even when main reuses a
+PR sweep or selects a WSL builder. On a key miss it builds Linux lib tests
+and runs `scripts/ci/windows_cross_check.py` for `x86_64-pc-windows-gnu`.
+Both must succeed before saving. Keep the cache-step Cargo profile and job
+settings aligned because rust-cache hashes the CARGO and RUST environment.
+
+All Linux compiles in these workflows use local sccache or build uncached
+if setup fails. A stale archive, a complete miss or a different lint profile
+can require recompilation without issuing per-crate GHA reads. Native Windows
+and nightly retain their separate backends.
+
+### Capacity and elapsed time for #10158
+
+The review snapshot counted 2,604 entries using 10,687,516,186 bytes of
+10 GiB, leaving 49,902,054 bytes (47.6 MiB). No Linux archive existed yet.
+One saver still leaves older keys competing with Windows and nightly entries.
+At unchanged usage, a compressed archive of A bytes requires at least
+max(0, A − 49,902,054) bytes to expire or be evicted. For example, two
+512 MiB generations would exceed that headroom by about 976 MiB.
+
+Compare [run 51021221635](https://github.com/itismyfield/AgentDesk/actions/runs/51021221635)
+with matched hosted PR runs on a warm key and a miss. Record runner, SHA,
+resolved cache key and hit status. Use step timestamps for restore and job
+elapsed time, archive-list timing and sccache stats for compile evidence.
+After each main save, paginate the repository Actions caches API and sum
+`size_in_bytes` by key and version, separating the current Linux archive
+from all older generations. Track total usage and disappearance of active
+keys over two lockfile changes.
+
+| Metric | Before | Warm hit | Miss |
+|---|---:|---:|---:|
+| Repository bytes / entries | 10,687,516,186 / 2,604 | pending | pending |
+| Current / older Linux archive bytes | 0 / 0 | pending | pending |
+| Restore elapsed | ~3 s registry only | pending | pending |
+| Rust tests build and plan | 561 s | pending | pending |
+| Archive-list | 529.6 s | pending | pending |
+| Rust GHA read errors / compile requests | 262 / 842 | pending | pending |
+| Windows GNU GHA read errors / compile requests | 372 / 827 | pending | pending |
+| Windows GNU workspace compile | 539.125 s | pending | pending |
+
+The 420 s goal requires 141 s net savings. Holding other steps fixed,
+a 10–20 s restore instead of 3 s requires 148–158 s off archive-list,
+bringing it to 371.6–381.6 s. If the archive avoids 80 s of critical-path
+compilation, the job takes 561 − 80 + (10–20 − 3) = 488–498 s, still
+68–78 s over goal. These are scenarios. The 206 s compiler write counter
+sums parallel work and cannot establish elapsed savings. A cold build may
+regress. Check for zero per-crate GHA requests on both paths separately
+from archive transfer errors.
+
+### 4.2.1 Linker
+
+rustc 1.90 and later links `x86_64-unknown-linux-gnu` with its bundled LLD by
+default, so CI on 1.94.1 already uses it without a linker setting. To check a
+binary: `readelf -p .comment <binary>` prints `Linker: LLD`.
 
 Verification: every Rust job ends with an explicit `sccache --show-stats` step
 so the hit-rate trend is visible directly in CI logs without needing to grep
@@ -357,20 +414,8 @@ through the action's post-step output.
 
 ### 4.3 PR vs main GHA cache scoping
 
-GitHub Actions cache scopes entries by ref. PR/feature-branch builds write to
-their own cache scope and can read from the default-branch (`main`) cache.
-PR writes therefore do not directly evict `main`'s cache shards under normal
-ref isolation — only the *global* 10GB quota matters. With `target/` removed
-from `actions/cache@v4` (§4.2), total cache usage drops by ~5–15GB, well below
-the 10GB cap, and main-branch sccache shards should remain stable.
-
-If future ops still observe `main` cache eviction under heavy PR traffic,
-the next escalation is to set `SCCACHE_GHA_VERSION` per event type (separate
-namespaces for `push to main` vs `pull_request`), or to disable
-`SCCACHE_GHA_ENABLED` on PR jobs entirely and rely on per-job runner-local
-state — at the cost of giving up cache reuse for PR builds. Do not apply that
-escalation pre-emptively; verify with the per-job `sccache --show-stats`
-output first.
+PR jobs only restore the Linux archive. Native Windows PR jobs read the
+default-branch sccache entries. All refs share the repository capacity.
 
 ---
 
@@ -392,5 +437,5 @@ output first.
   enables via `incremental = false`) — sccache cannot cache incremental rustc
   invocations.
 - **CI Rust hit rate stuck at 0%** — see §4.2. Most commonly the GHA cache
-  budget is being consumed by something other than sccache (e.g. `target/`
-  added back to `actions/cache@v4`).
+  budget is being consumed by something other than sccache (e.g. a second
+  `target/` archive or a second saver next to `cargo-target-debug0-v1`).

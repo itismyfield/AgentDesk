@@ -19,14 +19,14 @@ mod run_identity;
 #[test]
 fn control_request_matches_the_cross_language_vector() {
     let key = crate::config::test_instance::lifecycle::derive_control_key_for_test([
-        ("announce_bot_token", b"fixture-announce".as_slice()),
         ("claude_bot_token", b"fixture-claude".as_slice()),
         ("codex_bot_token", b"fixture-codex".as_slice()),
+        ("command_bot_token", b"fixture-command".as_slice()),
         ("notify_bot_token", b"fixture-notify".as_slice()),
     ]);
     assert_eq!(
         crate::config::test_instance::lifecycle::hex_digest_for_test(key),
-        "b5608c372adc5486f387dfa64c820fb55585348284b575a6d206e6de12293d8a"
+        "e0bf0a1013ffd6679d34ba18dcce158cf31839136c6c05bfab6fe70dce35a684"
     );
     let request = json!({"schema":1,"action":"stop","root":"/tmp/adk-control-vector",
         "instance_id":"12345678-1234-4234-8234-123456789abc",
@@ -39,7 +39,7 @@ fn control_request_matches_the_cross_language_vector() {
             &request
         )
         .unwrap(),
-        "ab2729a91124a68241bd4ddd2ee230cc3c6291238b957c382512951fba238249"
+        "9f91a55cdb20671dc4e64e1517a5f84e80555c37caa32743fedd2dfb5fc038df"
     );
 }
 
@@ -52,9 +52,9 @@ fn control_probe_rejects_bad_auth_scope_peer_and_changed_image() {
         "::control_probe_rejects_bad_auth_scope_peer_and_changed_image"
     );
     let material = [
-        ("announce_bot_token", b"fixture-announce".as_slice()),
         ("claude_bot_token", b"fixture-claude".as_slice()),
         ("codex_bot_token", b"fixture-codex".as_slice()),
+        ("command_bot_token", b"fixture-command".as_slice()),
         ("notify_bot_token", b"fixture-notify".as_slice()),
     ];
     if std::env::var_os(CHILD).is_some() {

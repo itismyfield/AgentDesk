@@ -5,10 +5,9 @@ Numbered migrations are embedded into the Rust binary by sqlx at compile time
 and are also recorded in live databases in `_sqlx_migrations`. Editing an
 already-applied migration changes the resolved checksum and can block deploys.
 
-The immutable manifest records the checksum baseline for each numbered
-PostgreSQL migration. New migration files must be added to the manifest. Edits
-to an existing migration must keep the baseline unchanged and add an explicit
-entry to the repair allowlist with the old and new checksum.
+The baseline is the migration tree of the git base commit, so a new migration
+needs no shared file. Edits to an existing migration must add an explicit entry
+to the repair allowlist with the old and new checksum.
 """
 
 from __future__ import annotations
@@ -21,14 +20,16 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 
-DEFAULT_MANIFEST = Path("migrations/postgres/immutable-checksums.json")
+MIGRATIONS_DIR = "migrations/postgres"
 DEFAULT_ALLOWLIST = Path("migrations/postgres/checksum-repair-allowlist.json")
 MIGRATION_NAME_RE = re.compile(r"^(?P<version>[0-9]+)_.+\.sql$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+LAST_SEQUENTIAL_VERSION = 9999
 
 
 @dataclass(frozen=True)
@@ -96,94 +97,117 @@ def version_collision_errors(migrations: dict[str, Migration], source: str) -> l
     ]
 
 
+def version_format_error(path: str) -> str | None:
+    match = MIGRATION_NAME_RE.match(Path(path).name)
+    assert match is not None
+    version = match.group("version")
+    if len(version) == 4:
+        return None
+    if len(version) == 14:
+        try:
+            datetime.strptime(version, "%Y%m%d%H%M%S")
+            return None
+        except ValueError:
+            pass
+    return (
+        f"{path}: version {version} must be a UTC YYYYMMDDHHMMSS timestamp "
+        "(date -u +%Y%m%d%H%M%S)"
+    )
+
+
 def find_migrations(root: Path) -> dict[str, Migration]:
-    migrations_dir = root / "migrations" / "postgres"
+    migrations_dir = root / MIGRATIONS_DIR
     migrations: dict[str, Migration] = {}
     if not migrations_dir.is_dir():
         raise ValueError(f"missing migrations directory: {migrations_dir}")
     for path in sorted(migrations_dir.iterdir()):
-        if not path.is_file():
-            continue
-        match = MIGRATION_NAME_RE.match(path.name)
-        if not match:
+        version = migration_version_from_path(path.name)
+        if version is None or not path.is_file():
             continue
         rel_path = path.relative_to(root).as_posix()
-        migrations[rel_path] = Migration(
-            path=rel_path,
-            version=int(match.group("version")),
-            sha256=sha256_file(path),
-        )
-    collisions = version_collision_errors(migrations, "current migrations")
-    if collisions:
-        raise ValueError("\n".join(collisions))
+        migrations[rel_path] = Migration(rel_path, version, sha256_file(path))
+    errors = version_collision_errors(migrations, "current migrations")
+    errors.extend(filter(None, map(version_format_error, migrations)))
+    if errors:
+        raise ValueError("\n".join(errors))
     return migrations
 
 
-def manifest_payload(migrations: dict[str, Migration]) -> dict[str, Any]:
-    return {
-        "version": 1,
-        "policy": (
-            "Numbered postgres migrations are immutable after merge. "
-            "Add new migration files and append their checksum here. "
-            "For intentional edits to an existing migration, keep this baseline "
-            "unchanged and add migrations/postgres/checksum-repair-allowlist.json."
-        ),
-        "protected_migrations": [
-            {
-                "path": migration.path,
-                "version": migration.version,
-                "sha256": migration.sha256,
-            }
-            for migration in sorted(migrations.values(), key=lambda item: item.path)
-        ],
-    }
+def git_output(root: Path, *args: str, stdin: bytes | None = None) -> bytes | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args], check=False, capture_output=True, input=stdin
+        )
+    except OSError as exc:
+        raise ValueError(f"git unavailable while reading the migration baseline: {exc}") from exc
+    return result.stdout if result.returncode == 0 else None
+
+
+def resolve_commit(root: Path, ref: str) -> str | None:
+    if not ref:
+        return None
+    output = git_output(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    return output.decode().strip() if output else None
+
+
+def migrations_at(root: Path, commit: str) -> dict[str, Migration]:
+    listing = git_output(root, "ls-tree", "-z", commit, "--", f"{MIGRATIONS_DIR}/")
+    blobs: list[tuple[str, int, str]] = []
+    for row in (listing or b"").decode().split("\0"):
+        if not row:
+            continue
+        meta, path = row.split("\t", 1)
+        _, kind, blob = meta.split()
+        version = migration_version_from_path(path)
+        if kind == "blob" and version is not None:
+            blobs.append((path, version, blob))
+    if not blobs:
+        raise ValueError(f"{commit}: no migrations; cannot verify the migration baseline")
+    request = "".join(f"{blob}\n" for _, _, blob in blobs).encode()
+    contents = git_output(root, "cat-file", "--batch", stdin=request)
+    if contents is None:
+        raise ValueError(f"{commit}: cannot read migration contents")
+    migrations: dict[str, Migration] = {}
+    offset = 0
+    for path, version, blob in blobs:
+        header_end = contents.index(b"\n", offset)
+        name, kind, size = contents[offset:header_end].decode().split()
+        if (name, kind) != (blob, "blob"):
+            raise ValueError(f"{commit}: cannot read {path}")
+        body = header_end + 1
+        digest = hashlib.sha256(contents[body:body + int(size)]).hexdigest()
+        migrations[path] = Migration(path, version, digest)
+        offset = body + int(size) + 1
+    return migrations
+
+
+def load_baseline(
+    root: Path, base_ref: str, require_base: bool
+) -> tuple[dict[str, Migration], dict[str, Migration], list[str]]:
+    warnings: list[str] = []
+    base = resolve_commit(root, base_ref)
+    if base is None:
+        reason = f"{base_ref or 'empty base ref'} does not resolve to a commit"
+        base = None if require_base else resolve_commit(root, "HEAD")
+        if base is None:
+            raise ValueError(reason)
+        warnings.append(f"{reason}; comparing migrations with HEAD only")
+    fork = git_output(root, "merge-base", "HEAD", base)
+    if not fork:
+        raise ValueError(
+            f"cannot determine merge-base of HEAD and {base_ref}; "
+            "fetch full shared Git history before running the guard"
+        )
+    fork_commit = fork.decode().strip()
+    base_migrations = migrations_at(root, base)
+    if fork_commit == base:
+        return base_migrations, base_migrations, warnings
+    return base_migrations, migrations_at(root, fork_commit), warnings
 
 
 def load_json_file(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
-
-
-def parse_manifest(data: Any, source: str) -> tuple[dict[str, Migration], list[str]]:
-    errors: list[str] = []
-    if not isinstance(data, dict):
-        return {}, [f"{source}: manifest must be a JSON object"]
-    entries = data.get("protected_migrations")
-    if not isinstance(entries, list):
-        return {}, [f"{source}: protected_migrations must be a list"]
-
-    manifest: dict[str, Migration] = {}
-    for idx, entry in enumerate(entries):
-        prefix = f"{source}: protected_migrations[{idx}]"
-        if not isinstance(entry, dict):
-            errors.append(f"{prefix}: entry must be an object")
-            continue
-        path = entry.get("path")
-        sha256 = entry.get("sha256")
-        version = entry.get("version")
-        if not isinstance(path, str) or not path:
-            errors.append(f"{prefix}: path must be a non-empty string")
-            continue
-        path_error = validate_migration_relpath(path)
-        if path_error:
-            errors.append(f"{prefix}: {path_error}")
-            continue
-        derived_version = migration_version_from_path(path)
-        if version != derived_version:
-            errors.append(
-                f"{prefix}: version must match filename prefix "
-                f"({derived_version}), got {version!r}"
-            )
-        if not isinstance(sha256, str) or not HEX64_RE.match(sha256):
-            errors.append(f"{prefix}: sha256 must be a lowercase SHA-256 hex digest")
-            continue
-        if path in manifest:
-            errors.append(f"{prefix}: duplicate manifest path {path}")
-            continue
-        assert derived_version is not None  # validated by validate_migration_relpath
-        manifest[path] = Migration(path=path, version=derived_version, sha256=sha256)
-    errors.extend(version_collision_errors(manifest, source))
-    return manifest, errors
 
 
 def parse_allowlist(
@@ -249,15 +273,6 @@ def parse_allowlist(
     return repairs, errors
 
 
-def load_manifest(path: Path, source: str) -> tuple[dict[str, Migration], list[str]]:
-    try:
-        return parse_manifest(load_json_file(path), source)
-    except FileNotFoundError:
-        return {}, [f"{source}: missing manifest {path}"]
-    except json.JSONDecodeError as exc:
-        return {}, [f"{source}: invalid JSON: {exc}"]
-
-
 def load_allowlist(
     path: Path,
     source: str,
@@ -270,192 +285,54 @@ def load_allowlist(
         return {}, [f"{source}: invalid JSON: {exc}"]
 
 
-def load_base_manifest_from_git(
-    root: Path,
-    base_ref: str,
-    manifest_relpath: str,
-    require_base: bool = False,
-) -> tuple[dict[str, Migration] | None, list[str], set[str] | None]:
-    if not base_ref:
-        if require_base:
-            return None, ["empty base ref does not resolve to a commit"], None
-        return None, [], None
-    show_ref = f"{base_ref}:{manifest_relpath}"
-    try:
-        base_commit = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if base_commit.returncode != 0:
-            if require_base:
-                return None, [f"{base_ref} does not resolve to a commit"], None
-            return None, [], None
-        # The base tip can gain migrations after this branch forks. Only files
-        # present at the merge-base can have been deleted by this branch.
-        merge_base = subprocess.run(
-            ["git", "-C", str(root), "merge-base", "HEAD", base_ref],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if merge_base.returncode != 0 or not merge_base.stdout.strip():
-            return None, [
-                f"cannot determine merge-base of HEAD and {base_ref}; "
-                "fetch full shared Git history before running the guard"
-            ], None
-        base_tree = subprocess.run(
-            [
-                "git", "-C", str(root), "ls-tree", "-r", "--name-only", "-z",
-                merge_base.stdout.strip(), "--", "migrations/postgres",
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if base_tree.returncode != 0:
-            return None, [
-                f"cannot read migration paths at merge-base of HEAD and {base_ref}"
-            ], None
-        result = subprocess.run(
-            ["git", "-C", str(root), "show", show_ref],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except OSError as exc:
-        return None, [f"git unavailable while checking baseline {base_ref}: {exc}"], None
-    if result.returncode != 0:
-        return None, [f"{show_ref} unavailable; cannot verify the migration baseline"], None
-    try:
-        data = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        return None, [f"{show_ref}: invalid JSON: {exc}"], None
-    manifest, errors = parse_manifest(data, show_ref)
-    return manifest, errors, set(base_tree.stdout.split("\0")) - {""}
-
-
-def repair_for(
-    repairs: dict[tuple[str, str, str], RepairEntry],
-    path: str,
-    old_sha256: str,
-    new_sha256: str,
-) -> RepairEntry | None:
-    return repairs.get((path, old_sha256, new_sha256))
-
-
 def check_migrations(
     root: Path,
     migrations: dict[str, Migration],
-    manifest_path: Path,
     allowlist_path: Path,
     base_ref: str,
-    base_manifest_path: Path | None,
     require_base: bool = False,
 ) -> tuple[list[str], list[str], list[str]]:
-    errors: list[str] = []
-    warnings: list[str] = []
     allowed: list[str] = []
-    used_repairs: set[tuple[str, str, str]] = set()
-    manifest, manifest_errors = load_manifest(manifest_path, str(manifest_path))
-    repairs, repair_errors = load_allowlist(allowlist_path, str(allowlist_path))
-    errors.extend(manifest_errors)
-    errors.extend(repair_errors)
+    repairs, errors = load_allowlist(allowlist_path, str(allowlist_path))
     if errors:
-        return errors, warnings, allowed
+        return errors, [], allowed
+    base, fork, warnings = load_baseline(root, base_ref, require_base)
 
-    base_manifest: dict[str, Migration] | None = None
-    base_migration_paths: set[str] | None = None
-    if base_manifest_path is not None:
-        base_manifest, base_errors = load_manifest(base_manifest_path, str(base_manifest_path))
-        errors.extend(base_errors)
-    else:
-        manifest_relpath = manifest_path.relative_to(root).as_posix()
-        base_manifest, base_errors, base_migration_paths = load_base_manifest_from_git(
-            root,
-            base_ref,
-            manifest_relpath,
-            require_base=require_base,
-        )
-        errors.extend(base_errors)
-        if base_ref and base_manifest is None and not base_errors:
-            warnings.append(
-                f"{base_ref}:{manifest_relpath} unavailable; enforcing current checksum manifest only"
-            )
-    if errors:
-        return errors, warnings, allowed
+    # Versions added at the base tip stay reserved after a fork.
+    # Deduplicate shared migration paths before checking for collisions.
+    errors.extend(version_collision_errors({**base, **migrations}, "base and current migrations"))
+    for path in sorted(set(fork) - set(migrations)):
+        errors.append(f"{path}: protected migration from the base commit was deleted")
 
-    for path, migration in migrations.items():
-        expected = manifest.get(path)
-        if expected is None:
+    for path, current in migrations.items():
+        baseline = base.get(path) or fork.get(path)
+        if baseline is None:
+            if current.version <= LAST_SEQUENTIAL_VERSION:
+                warnings.append(
+                    f"{path}: sequential versions collide across branches; "
+                    "name new migrations with date -u +%Y%m%d%H%M%S"
+                )
+            continue
+        if current.sha256 in (baseline.sha256, fork.get(path, baseline).sha256):
+            continue
+        repair = repairs.get((path, baseline.sha256, current.sha256))
+        if repair is None:
             errors.append(
-                f"{path}: missing from immutable checksum manifest; "
-                "append it when adding a new migration"
+                f"{path}: checksum drift without repair allowlist "
+                f"(base={baseline.sha256}, current={current.sha256})"
             )
             continue
-        if expected.sha256 != migration.sha256:
-            repair = repair_for(repairs, path, expected.sha256, migration.sha256)
-            if repair is None:
-                errors.append(
-                    f"{path}: checksum drift without repair allowlist "
-                    f"(manifest={expected.sha256}, current={migration.sha256})"
-                )
-            else:
-                used_repairs.add(repair.key)
-                allowed.append(
-                    f"{path}: repair allowlisted by {repair.issue} "
-                    f"(old={repair.old_sha256}, new={repair.new_sha256})"
-                )
-
-    for path in sorted(set(manifest) - set(migrations)):
-        errors.append(f"{path}: listed in manifest but file is missing")
-
-    if base_manifest is not None:
-        # Versions added at the base tip stay reserved after a fork.
-        # Deduplicate shared migration paths before checking for collisions.
-        errors.extend(version_collision_errors(
-            {**base_manifest, **migrations}, "base manifest and current migrations"
-        ))
-        for path, base in sorted(base_manifest.items()):
-            current = migrations.get(path)
-            current_manifest = manifest.get(path)
-            if current is None:
-                if base_migration_paths is None or path in base_migration_paths:
-                    errors.append(f"{path}: protected migration from base manifest was deleted")
-                continue
-            if current_manifest is not None and current_manifest.sha256 != base.sha256:
-                errors.append(
-                    f"{path}: immutable manifest entry changed relative to base; keep "
-                    f"sha256={base.sha256} and use the repair allowlist for intentional drift "
-                    f"(manifest={current_manifest.sha256}, current={current.sha256})"
-                )
-                continue
-            if (
-                current.sha256 == base.sha256
-                and current_manifest
-                and current_manifest.sha256 == base.sha256
-            ):
-                continue
-            repair = repair_for(repairs, path, base.sha256, current.sha256)
-            if repair is None:
-                errors.append(
-                    f"{path}: existing migration changed relative to base without repair "
-                    f"allowlist (base={base.sha256}, current={current.sha256})"
-                )
-                continue
-            used_repairs.add(repair.key)
-            allowed.append(
-                f"{path}: base drift repair allowlisted by {repair.issue} "
-                f"(old={repair.old_sha256}, new={repair.new_sha256})"
-            )
-
-    stale_repairs = sorted(set(repairs) - used_repairs)
-    for path, old_sha, new_sha in stale_repairs:
-        errors.append(
-            f"{path}: stale repair allowlist entry is not used by current drift "
-            f"(old={old_sha}, new={new_sha})"
+        allowed.append(
+            f"{path}: repair allowlisted by {repair.issue} "
+            f"(old={repair.old_sha256}, new={repair.new_sha256})"
         )
+
+    for path, old_sha, new_sha in sorted(repairs):
+        if path not in migrations or migrations[path].sha256 != new_sha:
+            errors.append(
+                f"{path}: stale repair allowlist entry does not match the current file "
+                f"(old={old_sha}, new={new_sha})"
+            )
 
     return errors, warnings, allowed
 
@@ -463,12 +340,6 @@ def check_migrations(
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root")
-    parser.add_argument(
-        "--manifest",
-        type=Path,
-        default=None,
-        help=f"checksum manifest path (default: {DEFAULT_MANIFEST})",
-    )
     parser.add_argument(
         "--allowlist",
         type=Path,
@@ -479,25 +350,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--base-ref",
         default=None,
         help=(
-            "git ref used to detect baseline edits and merge-base deletions; "
-            "empty string disables git baseline check unless --require-base is set"
+            "git ref whose migrations are the baseline (default: origin/main); without "
+            "--require-base an unresolvable ref falls back to HEAD"
         ),
     )
     parser.add_argument(
         "--require-base",
         action="store_true",
         help="fail if the git base ref does not resolve to a commit (for CI guards)",
-    )
-    parser.add_argument(
-        "--base-manifest",
-        type=Path,
-        default=None,
-        help="load a base manifest from this file instead of git (test helper)",
-    )
-    parser.add_argument(
-        "--print-manifest",
-        action="store_true",
-        help="print a manifest for the current migration tree and exit",
     )
     return parser.parse_args(argv)
 
@@ -511,7 +371,6 @@ def resolve_repo_path(root: Path, path: Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv or sys.argv[1:])
     root = args.root.resolve()
-    manifest_path = resolve_repo_path(root, args.manifest or DEFAULT_MANIFEST)
     allowlist_path = resolve_repo_path(root, args.allowlist or DEFAULT_ALLOWLIST)
     if args.base_ref is None:
         base_ref = os.environ.get("AGENTDESK_MIGRATION_GUARD_BASE_REF") or "origin/main"
@@ -520,23 +379,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         migrations = find_migrations(root)
-    except ValueError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-
-    if args.print_manifest:
-        json.dump(manifest_payload(migrations), sys.stdout, indent=2, sort_keys=True)
-        sys.stdout.write("\n")
-        return 0
-
-    try:
         errors, warnings, allowed = check_migrations(
             root=root,
             migrations=migrations,
-            manifest_path=manifest_path,
             allowlist_path=allowlist_path,
             base_ref=base_ref,
-            base_manifest_path=args.base_manifest,
             require_base=args.require_base,
         )
     except ValueError as exc:

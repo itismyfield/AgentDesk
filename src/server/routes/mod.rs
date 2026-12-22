@@ -15,6 +15,7 @@ mod channel_clear_api;
 pub mod claude_accounts_api;
 pub mod cluster;
 mod decision_api;
+mod decision_inbox;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
@@ -42,6 +43,7 @@ mod queue_api;
 mod queued_inputs_api;
 pub mod receipt;
 mod release_notes;
+pub(super) mod request_actor;
 mod respond;
 mod route_calls;
 pub mod routines;
@@ -54,6 +56,7 @@ pub mod skills_api;
 pub mod stats;
 mod telemetry_latency;
 mod transcript_rotation;
+mod user_session;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]
 mod herdr_terminate;
@@ -263,7 +266,7 @@ pub fn api_router_with_pg_and_cluster(
     };
 
     let access = super::dashboard_auth::DashboardAccess::new(&state.config);
-    api_router_with_dashboard_access(state, access)
+    super::web_surface::session_cache_policy(api_router_with_dashboard_access(state, access), "/")
 }
 
 pub(super) fn api_router_with_dashboard_access(
@@ -275,9 +278,12 @@ pub(super) fn api_router_with_dashboard_access(
         state.health_registry.clone(),
     );
 
+    let rule = access.clone();
+    let origin = request_actor::OriginRule::new(move |headers| rule.request_origin(headers).ok());
     compose_api_router(state.clone())
         .with_state(state)
         .route_layer(axum::middleware::map_request(route_calls::count))
+        .layer(axum::Extension(origin))
         .layer(axum::Extension(access))
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(axum::middleware::from_fn(
