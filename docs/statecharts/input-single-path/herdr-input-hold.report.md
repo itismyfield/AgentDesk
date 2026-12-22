@@ -531,3 +531,16 @@ done
 ```
 
 차트 이름표는 레인 실행 폴더의 보기 모듈(`--view`)로 붙였다. TLC 판정은 보기 모듈과 무관하다.
+
+## Codex 보류 (#9879)
+
+모델과 cfg는 바꾸지 않았다. Codex Herdr 표지도 v2로 기록하고 같은 `judge_with`를 지난다. 전달 증거는 그 실행의 rollout에서 표지 경계 뒤에 있는 정확히 같은 사용자 기록뿐이다(`DeliveredSeen`). Codex에는 보류 알림 경로가 없으므로 증거가 없으면 `Keep`이고 다음 입력은 거절된다. 미전달 해제(`ReleaseUnconfirmed`)는 Codex에 적용되지 않는다.
+
+| 진입점 | 전이 | 코드 |
+|---|---|---|
+| 첫 입력·후속 입력의 표지 기록 | `Init` (`in_flight`) | `src/services/codex/herdr_turn/input_hold.rs` `record` |
+| 다음 입력의 Bound 실행 | `Resolve` → `Unhold` 또는 `Keep` | `input_hold.rs` `admit_next` |
+| 다음 입력의 Pending 실행 | 증거 확인 → attach로 Bound → `Unhold`. attach가 실패하면 `Keep` | `input_hold.rs` `admit_next` |
+| 첫 입력 observer의 정상 해제 | `Unhold`, 자기 `hold_id`만 | `input_hold.rs` `release_own` |
+
+`RestartInFlight`·`RestartInFlightSend`·`TranscriptResidue`·`TranscriptUnreadAfterKeys`는 GREEN이고, 기록 대신 시간으로 전달을 인정하는 `MutTimeReceipt`는 `DeliveredIsTrue`에서 RED다.
