@@ -12,3 +12,4 @@
   - `pro/provider-status.tsx` re-vendored from `7efa6710f4` (labels, optional latency and history, `unknown` state).
   - `illustrations/`: `illustrations/model-orbit.tsx`.
   - `free/` refreshes: `free/tool-call-card-clean.tsx`, `free/thinking-loader-clean.tsx`, `free/message-actions-clean.tsx`.
+- `free/dialog-clean.tsx` and `free/select-clean.tsx` carry the upstream fixes from `11fee972e6` (Escape in an open list closes only that list; lists never scroll sideways).
