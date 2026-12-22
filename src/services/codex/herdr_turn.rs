@@ -861,15 +861,9 @@ fn followup(
     read_reply(turn, target, &path, before, session_id, sender)
 }
 
-/// A bound execution's gated prompt under the token's observation; `false` when the input closed
-/// before its first key.
-fn checked_epoch() -> Result<
-    (
-        Option<Arc<clear_epoch::Scope>>,
-        Option<clear_epoch::Checked>,
-    ),
-    SubmissionError,
-> {
+type CheckedEpoch = (Option<Arc<clear_epoch::Scope>>, Option<clear_epoch::Checked>);
+
+fn checked_epoch() -> Result<CheckedEpoch, SubmissionError> {
     let epoch_scope = clear_epoch::current();
     let checked = epoch_scope
         .as_ref()
@@ -898,10 +892,7 @@ fn followup_write(
 fn write_guarded(
     (logical, nonce): (&str, &str),
     cancel: Option<&CancelToken>,
-    (epoch_scope, checked): (
-        Option<Arc<clear_epoch::Scope>>,
-        Option<clear_epoch::Checked>,
-    ),
+    (epoch_scope, checked): CheckedEpoch,
     target: &HerdrTarget,
     plan: &[crate::services::codex_tui::input::TuiInputAction],
     start: Option<(&Path, u64)>,

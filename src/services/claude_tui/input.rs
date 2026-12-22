@@ -439,8 +439,8 @@ mod tests {
             "ring\u{07}bell",
             "form\u{0c}feed",
             "hello\u{1b}stop",
-            "hello\u{7f}", // DEL
-            "hello\u{85}", // C1 control NEXT LINE
+            "hello\u{7f}",
+            "hello\u{85}",
         ] {
             let error = plan_prompt_submit(prompt).unwrap_err();
 
