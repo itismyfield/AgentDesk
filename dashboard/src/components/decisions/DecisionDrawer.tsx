@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { answeredFirst, getUserSession, refusalReason, selectOption, sendOpinion, type Answered, type Decision } from "../../api/decisions";
@@ -85,9 +85,7 @@ function Opinions({ decision, tr, isKo }: { decision: Decision; tr: Tr; isKo: bo
   return (
     <div className="grid gap-1.5 text-[13px] leading-5">
       <Cap>
-        {readable.length
-          ? tr(`남긴 의견 ${decision.opinion_count}개`, `${decision.opinion_count} opinions`)
-          : tr(`남긴 의견 ${decision.opinion_count}개 · 내용은 Discord 글에 있어요`, `${decision.opinion_count} opinions · see the Discord post`)}
+        {tr(`남긴 의견 ${decision.opinion_count}개`, `${decision.opinion_count} opinions`)}
       </Cap>
       {readable.map((opinion) => (
         <p key={opinion.event_id} className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
@@ -112,7 +110,10 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
   const opinionKey = useRef({ text: "", key: "" });
 
   const settle = (answered: Answered) => client.setQueryData<Decision>(decisionKey(decision.request_id), { ...decision, ...answered, selectable: false });
+  const mutationKey = ["decision-answer", decision.request_id];
+  const busy = useIsMutating({ mutationKey }) > 0;
   const send = useMutation({
+    mutationKey,
     networkMode: "always",
     mutationFn: async (answer: Answer) => {
       if ("ordinal" in answer) {
@@ -131,7 +132,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
     onSettled: () => client.invalidateQueries({ queryKey: DECISIONS_KEY }),
   });
   const answer = (next: Answer) => {
-    if (send.isPending) return;
+    if (busy) return;
     if (session.data?.authenticated === false) setConnecting(next);
     else send.mutate(next);
   };
@@ -142,6 +143,8 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
     answer(opinionKey.current);
   };
 
+  const choosing = send.isPending && "ordinal" in send.variables;
+  const saying = send.isPending && "text" in send.variables;
   const status = decisionStatus(decision, tr);
   const reason = refusalReason(send.error);
   const problem = send.isError && reason !== "user_session_required" ? refusalText(reason, tr) : null;
@@ -170,13 +173,13 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
 
       <section className="grid min-w-0 gap-3">
         <h3 className={HEADING}>{decision.selectable ? tr("무엇으로 할까요?", "Which one?") : tr("선택지", "Options")}</h3>
-        <Options decision={decision} picked={picked} onPick={setPicked} busy={send.isPending} tr={tr} />
+        <Options decision={decision} picked={picked} onPick={setPicked} busy={busy} tr={tr} />
         {decision.selectable ? (
           <Button
             size="lg"
             className="justify-self-start"
-            disabled={picked === null || (send.isPending && "text" in send.variables)}
-            loading={send.isPending && "ordinal" in send.variables}
+            disabled={picked === null || (busy && !choosing)}
+            loading={choosing}
             onClick={() => { if (picked !== null) answer({ ordinal: picked }); }}
           >
             {tr("이걸로 정하기", "Choose this")}
@@ -200,7 +203,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
             value={opinion}
             maxLength={OPINION_LIMIT}
             minRows={2}
-            disabled={send.isPending}
+            disabled={busy}
             onChange={(event) => setOpinion(event.target.value)}
             onSubmitShortcut={say}
           />
@@ -208,8 +211,8 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
             variant="secondary"
             size="lg"
             className="justify-self-start"
-            disabled={!opinion.trim() || (send.isPending && "ordinal" in send.variables)}
-            loading={send.isPending && "text" in send.variables}
+            disabled={!opinion.trim() || (busy && !saying)}
+            loading={saying}
             onClick={say}
           >
             {tr("의견 보내기", "Send opinion")}

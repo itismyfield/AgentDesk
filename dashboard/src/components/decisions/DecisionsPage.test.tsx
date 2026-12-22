@@ -199,6 +199,27 @@ it("blocks the other kind of answer while one is being sent", async () => {
   expect(writes()).toHaveLength(1);
 });
 
+it("stays locked when the detail is closed and opened again while an answer is being sent", async () => {
+  let reply!: (value: Reply) => void;
+  server.answer = () => new Promise<Reply>((resolve) => { reply = resolve; });
+  await open();
+  await until(() => expect(text()).toContain("링크 미리보기를 끌까요?"));
+  await click(button("링크 미리보기를 끌까요?"));
+  await until(() => expect(radios()).toHaveLength(2));
+  await click(radios()[0]);
+  await click(button("이걸로 정하기"));
+  await until(() => expect(writes()).toHaveLength(1));
+  await click(document.querySelector<HTMLButtonElement>('[aria-label="닫기"], [aria-label="Close"]')!);
+  await until(() => expect(radios()).toHaveLength(0));
+  await click(button("링크 미리보기를 끌까요?"));
+  await until(() => expect(radios()).toHaveLength(2));
+  expect([...radios()].map((radio) => radio.disabled)).toEqual([true, true]);
+  choose(1, "dashboard");
+  await act(async () => reply([201, { recorded: true, lifecycle: "selecting", selection: server.decision.selection }]));
+  await until(() => expect(document.querySelector('[aria-label="고른 답"]')).not.toBeNull());
+  expect(writes()).toHaveLength(1);
+});
+
 it("fails at once while offline instead of sending the answer later", async () => {
   await openDetail();
   server.answer = () => { throw new TypeError("offline"); };
