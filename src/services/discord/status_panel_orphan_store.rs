@@ -63,8 +63,50 @@ enum StatusPanelOrphanKind {
 pub struct SubagentSource {
     pub parent: std::path::PathBuf,
     pub agent: String,
-    pub native: String,
+    pub tool: String,
+    pub offset: u64,
+    pub resumed: bool,
     pub launched: chrono::DateTime<chrono::Utc>,
+}
+
+impl SubagentSource {
+    pub fn matches_end(&self, tool: Option<&str>, agent: Option<&str>, identified: bool) -> bool {
+        agent.is_none_or(|id| id == self.agent)
+            && match tool {
+                Some(id) => id == self.tool,
+                None => !self.resumed && identified && agent.is_some(),
+            }
+    }
+
+    fn outcome(self) -> Option<&'static str> {
+        use super::subagent_events::{Event, read_events};
+        let mut offset = self.offset;
+        loop {
+            let batch = match read_events(&self.parent, Some(offset), self.launched) {
+                Ok(batch) => batch,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("알 수 없음"),
+                Err(_) => return None,
+            };
+            for event in batch.events {
+                if let Event::End {
+                    tool,
+                    agent,
+                    notice_uuid,
+                    success,
+                    ..
+                } = event
+                    && self.matches_end(tool.as_deref(), agent.as_deref(), notice_uuid.is_some())
+                {
+                    return Some(if success { "완료" } else { "실패" });
+                }
+            }
+            if batch.modified.is_some() || batch.next == batch.start {
+                return (chrono::Utc::now() - self.launched >= chrono::Duration::hours(24))
+                    .then_some("알 수 없음");
+            }
+            offset = batch.next;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,45 +472,22 @@ async fn reclaim_subagent_card(
     if bot_id(http, shared).await != Some(msg.author.id) {
         return false;
     }
-    let current = match msg.content.lines().next() {
-        Some(SUBAGENT_RUNNING_TITLE) => {
-            if msg
-                .edited_timestamp
-                .unwrap_or(msg.timestamp)
-                .unix_timestamp()
-                >= boot
-            {
-                return false;
-            }
-            "진행 중"
-        }
-        Some("**백그라운드 서브에이전트 · 알 수 없음**") if source.is_some() => {
-            "알 수 없음"
-        }
-        _ => return true,
-    };
-    let (status, recoverable) = if let Some(source) = source {
-        tokio::task::spawn_blocking(move || {
-            let status = adk_runtime::services::claude_tui::activity::ChildCompletion::replay(
-                &source.parent,
-                &source.native,
-                &source.agent,
-                source.launched,
-            );
-            let recoverable = status.is_none()
-                && chrono::Utc::now() - source.launched < chrono::Duration::hours(24)
-                && source.parent.try_exists().unwrap_or(true);
-            (status, recoverable)
-        })
-        .await
-        .unwrap_or((None, true))
-    } else {
-        (None, false)
-    };
-    let target = match status {
-        Some(true) => "완료",
-        Some(false) => "실패",
-        None if current == "알 수 없음" => return !recoverable,
+    if msg.content.lines().next() != Some(SUBAGENT_RUNNING_TITLE) {
+        return true;
+    }
+    if msg
+        .edited_timestamp
+        .unwrap_or(msg.timestamp)
+        .unix_timestamp()
+        >= boot
+    {
+        return false;
+    }
+    let target = match source {
+        Some(source) => match tokio::task::spawn_blocking(move || source.outcome()).await {
+            Ok(Some(status)) => status,
+            _ => return false,
+        },
         None => "알 수 없음",
     };
     match super::gateway::edit_outbound_message_classified(
@@ -476,11 +495,11 @@ async fn reclaim_subagent_card(
         shared.clone(),
         channel,
         id,
-        &msg.content.replacen(current, target, 1),
+        &msg.content.replacen("진행 중", target, 1),
     )
     .await
     {
-        Ok(()) => !recoverable,
+        Ok(()) => true,
         Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_)) => true,
         Err(_) => false,
     }

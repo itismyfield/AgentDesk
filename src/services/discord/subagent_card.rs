@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::SystemTime;
 
-use adk_runtime::services::discord::tui_task_card;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use poise::serenity_prelude as serenity;
@@ -15,13 +14,11 @@ use serde_json::Value;
 use serenity::{ChannelId, ChannelType, MessageId};
 use tokio::sync::Mutex;
 
-use super::placeholder_live_events::{
-    notification_is_error, notification_is_terminal, render_subagent_done_summary,
-    status_events_from_json,
-};
-use super::task_notification_delivery::background_child_completion::read_complete_lines;
-use crate::services::agent_protocol::{StatusEvent, SubagentSummary};
+use super::placeholder_live_events::render_subagent_done_summary;
+use super::status_panel_orphan_store::{self, SubagentSource};
+use crate::services::agent_protocol::SubagentSummary;
 use crate::services::claude_tui::activity::{ChildCompletion, child_description};
+use adk_discord::services::discord::subagent_events::{Batch, Event, read_events};
 
 pub(super) const CONNECT: &str = "adk:bg:connect";
 
@@ -33,6 +30,7 @@ struct Relay {
     parent: PathBuf,
     agent: String,
     native: Option<String>,
+    launched: DateTime<Utc>,
     relay_offset: u64,
     sent: u32,
     pending: VecDeque<String>,
@@ -66,24 +64,26 @@ fn relay_output(content: &Value, pending: &mut VecDeque<String>) {
 }
 
 impl Relay {
-    async fn relay(&mut self, http: &serenity::Http) {
-        self.deferred = true;
-        self.deferred = match self.flush(http).await {
-            Ok(()) => false,
+    async fn relay(&mut self, http: &serenity::Http, limit: usize) {
+        self.deferred = match self.flush(http, limit).await {
+            Ok(more) => more,
             Err(error) => {
                 let terminal = matches!(&error,
                     serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
-                    if matches!((response.status_code.as_u16(), response.error.code), (403 | 404, _) | (400, 50083))
+                    if response.status_code.is_client_error() && response.status_code.as_u16() != 429
                 );
                 tracing::warn!(%error, terminal, "background subagent relay failed");
+                if terminal {
+                    self.channel = None;
+                }
                 !terminal
             }
         };
     }
 
-    async fn flush(&mut self, http: &serenity::Http) -> serenity::Result<()> {
+    async fn flush(&mut self, http: &serenity::Http, mut limit: usize) -> serenity::Result<bool> {
         let Some(channel) = self.channel else {
-            return Ok(());
+            return Ok(false);
         };
         let mut eof = false;
         loop {
@@ -96,10 +96,15 @@ impl Relay {
                 super::http::dispatch_channel_message(http, channel, message).await?;
                 self.sent += 1;
                 self.pending.pop_front();
+                limit -= 1;
+                if limit == 0 {
+                    return Ok(true);
+                }
             }
             if eof {
-                return Ok(());
+                return Ok(false);
             }
+            let launched = self.launched;
             let (parent, agent, native, start) = (
                 self.parent.clone(),
                 self.agent.clone(),
@@ -113,13 +118,14 @@ impl Relay {
                     native.as_deref(),
                     &agent,
                     start,
+                    launched,
                     |content| relay_output(content, &mut pending),
                 )?;
                 Some((offset, pending, eof))
             })
             .await
             .map_err(std::io::Error::other)?;
-            let Some(batch) = batch else { return Ok(()) };
+            let Some(batch) = batch else { return Ok(false) };
             (self.relay_offset, self.pending, eof) = batch;
         }
     }
@@ -134,6 +140,24 @@ static SINCE: OnceLock<DateTime<Utc>> = OnceLock::new();
 /// A Discord thread opened from a message has the starter message's ID.
 pub(super) fn is_output_thread(channel: ChannelId) -> bool {
     CARDS.contains_key(&MessageId::new(channel.get()))
+}
+
+pub(super) async fn has_output_starter(
+    http: &serenity::Http,
+    parent: ChannelId,
+    thread: ChannelId,
+) -> bool {
+    let id = MessageId::new(thread.get());
+    let Ok(msg) = parent.message(http, id).await else {
+        return false;
+    };
+    if msg.id != id || msg.channel_id != parent || !msg.author.bot {
+        return false;
+    }
+    msg.components.iter().flat_map(|row| &row.components).any(|component| {
+        matches!(component, serenity::ActionRowComponent::Button(button)
+            if matches!(&button.data, serenity::ButtonKind::NonLink {custom_id,..} if custom_id == CONNECT))
+    })
 }
 
 pub(super) fn start_observing() {
@@ -202,175 +226,6 @@ fn observe_tail(
     }))
 }
 
-enum Event {
-    Start {
-        tool: String,
-        agent: String,
-        description: Option<String>,
-        source: Option<(String, DateTime<Utc>)>,
-        resumed: bool,
-        at: DateTime<Utc>,
-    },
-    End {
-        tool: Option<String>,
-        agent: Option<String>,
-        notice_uuid: Option<String>,
-        at: DateTime<Utc>,
-        success: bool,
-        summary: Option<SubagentSummary>,
-    },
-}
-
-struct Batch {
-    events: Vec<Event>,
-    start: u64,
-    next: u64,
-    modified: Option<SystemTime>,
-}
-
-fn read_events(path: &Path, offset: Option<u64>, since: DateTime<Utc>) -> std::io::Result<Batch> {
-    let metadata = std::fs::metadata(path)?;
-    let len = metadata.len();
-    let start = offset.filter(|offset| *offset <= len).unwrap_or_default();
-    let mut events = Vec::new();
-    let next = read_complete_lines(path, start, start.saturating_add(262_144), |_, line| {
-        if let Ok(row) = serde_json::from_str::<Value>(line)
-            && row["isSidechain"] != true
-            && let Some(at) = row["timestamp"]
-                .as_str()
-                .and_then(|t| t.parse::<DateTime<Utc>>().ok())
-            && at >= since
-        {
-            record_events(&row, at, &mut events);
-        }
-    })?;
-    Ok(Batch {
-        events,
-        start,
-        next,
-        modified: (next == len).then(|| metadata.modified().ok()).flatten(),
-    })
-}
-
-fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
-    let source = || row["sessionId"].as_str().map(|id| (id.to_owned(), at));
-    if row["type"] == "user" && row["message"]["content"].is_array() {
-        for status in status_events_from_json(row) {
-            match status {
-                StatusEvent::SubagentStart {
-                    tool_use_id: Some(tool),
-                    agent_id: Some(agent),
-                    background: true,
-                    desc,
-                    ..
-                } => events.push(Event::Start {
-                    tool,
-                    agent,
-                    source: source(),
-                    resumed: false,
-                    at,
-                    description: desc.or_else(|| {
-                        row["toolUseResult"]["description"]
-                            .as_str()
-                            .map(str::to_owned)
-                    }),
-                }),
-                StatusEvent::SubagentEnd {
-                    tool_use_id: Some(tool),
-                    agent_id: agent,
-                    success,
-                    summary,
-                    ack_only: false,
-                    ..
-                } => events.push(Event::End {
-                    tool: Some(tool),
-                    agent,
-                    notice_uuid: None,
-                    at,
-                    success,
-                    summary,
-                }),
-                _ => {}
-            }
-        }
-        // Claude's successful SendMessage resume result differs from a message
-        // queued for a running child. It carries the resumed agent's ID.
-        if row["toolUseResult"]["success"] == true
-            && let Some(agent) = row["toolUseResult"]["resumedAgentId"].as_str()
-            && let Some(tool) = row["message"]["content"].as_array().and_then(|blocks| {
-                blocks
-                    .iter()
-                    .find_map(|block| block["tool_use_id"].as_str())
-            })
-        {
-            events.push(Event::Start {
-                tool: tool.into(),
-                agent: agent.into(),
-                description: None,
-                source: source(),
-                resumed: true,
-                at,
-            });
-        }
-    }
-
-    let origin = &row["origin"]["kind"];
-    let native_notice = row["type"] == "user" && origin == "task-notification";
-    let text = match row["type"].as_str() {
-        Some("user") if native_notice || (row["isMeta"] == true && origin != "human") => {
-            let content = &row["message"]["content"];
-            content
-                .as_str()
-                .or_else(|| content.as_array()?.first()?["text"].as_str())
-        }
-        Some("attachment")
-            if row["attachment"]["type"] == "queued_command"
-                && row["attachment"]["commandMode"] == "task-notification" =>
-        {
-            row["attachment"]["prompt"].as_str()
-        }
-        _ => None,
-    };
-    let Some(text) = text.filter(|text| {
-        super::session_notice::injected_prompt_policy::is_start_anchored_task_notification(text)
-    }) else {
-        return;
-    };
-    let note = tui_task_card::parse_task_notification(text);
-    // Claude reports this intermediate state as completed while the agent waits.
-    let waiting = note.summary.as_deref().is_some_and(|summary| {
-        summary
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase()
-            .ends_with(" is waiting on its own background work")
-    });
-    if note.kind() == "subagent"
-        && !waiting
-        && let Some(status) = note.status.filter(|s| notification_is_terminal(s))
-    {
-        events.push(Event::End {
-            tool: note.tool_use_id,
-            agent: note.task_id,
-            notice_uuid: row["uuid"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned),
-            at,
-            success: !notification_is_error(&status),
-            summary: Some(SubagentSummary {
-                tool_count: note.tool_uses.and_then(|n| n.parse().ok()),
-                tokens: note.subagent_tokens.and_then(|n| n.parse().ok()),
-                duration_secs: note
-                    .duration_ms
-                    .and_then(|n| n.parse::<u64>().ok())
-                    .map(|ms| ms.div_ceil(1000)),
-            }),
-        });
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Tail {
     offset: Option<u64>,
@@ -386,15 +241,14 @@ struct Agent {
     description: String,
     thread: ThreadBinding,
     running: Option<Running>,
+    final_flush: bool,
 }
 
 struct Running {
-    tool: String,
+    source: SubagentSource,
     channel: ChannelId,
     message: MessageId,
-    source: Option<(String, DateTime<Utc>)>,
-    started: DateTime<Utc>,
-    resumed: bool,
+    native: Option<String>,
     child: ChildCompletion,
     token_hash: Option<String>,
 }
@@ -410,7 +264,7 @@ impl Tail {
 
     pub(super) async fn tick(
         &mut self,
-        http: &serenity::Http,
+        http: &Arc<serenity::Http>,
         channel: ChannelId,
         path: &Path,
         since: DateTime<Utc>,
@@ -421,7 +275,9 @@ impl Tail {
 
     fn has_running(&self) -> bool {
         self.agents.values().any(|agent| {
-            agent.running.is_some() || agent.thread.try_lock().is_ok_and(|relay| relay.deferred)
+            agent.running.is_some()
+                || agent.final_flush
+                || agent.thread.try_lock().is_ok_and(|relay| relay.deferred)
         })
     }
 
@@ -438,7 +294,7 @@ impl Tail {
 
     async fn apply_batch(
         &mut self,
-        http: &serenity::Http,
+        http: &Arc<serenity::Http>,
         channel: ChannelId,
         path: &Path,
         batch: Batch,
@@ -449,6 +305,14 @@ impl Tail {
         }
         for (id, agent) in &mut self.agents {
             agent.refresh(http, path, id).await?;
+            if let Ok(mut relay) = agent.thread.clone().try_lock_owned() {
+                let flush = agent.running.is_some() || agent.final_flush || relay.deferred;
+                agent.final_flush = false;
+                if flush && relay.channel.is_some() {
+                    let http = http.clone();
+                    tokio::spawn(async move { relay.relay(&http, 4).await });
+                }
+            }
         }
         self.offset = Some(batch.next);
         self.modified = batch.modified;
@@ -467,7 +331,8 @@ impl Tail {
                 tool,
                 agent,
                 description,
-                source,
+                native,
+                offset,
                 resumed,
                 at,
             } => {
@@ -478,7 +343,8 @@ impl Tail {
                     thread: Arc::new(Mutex::new(Relay {
                         parent: path.to_owned(),
                         agent: agent.clone(),
-                        native: source.as_ref().map(|(native, _)| native.clone()),
+                        native: native.clone(),
+                        launched: at,
                         ..Relay::default()
                     })),
                     ..Agent::default()
@@ -501,28 +367,27 @@ impl Tail {
                         child.description = super::session_notice::preview(&description);
                     }
                     let (channel, message) = child.post(http, channel).await?;
+                    let source = SubagentSource {
+                        parent: path.to_owned(),
+                        tool: tool.clone(),
+                        offset,
+                        resumed,
+                        agent: agent.clone(),
+                        launched: at,
+                    };
                     if let Some(hash) = &self.token_hash {
-                        super::status_panel_orphan_store::record_subagent_card(
+                        status_panel_orphan_store::record_subagent_card(
                             hash,
                             channel.get(),
                             message.get(),
-                            source.as_ref().map(|(native, launched)| {
-                                super::status_panel_orphan_store::SubagentSource {
-                                    parent: path.to_owned(),
-                                    native: native.clone(),
-                                    agent: agent.clone(),
-                                    launched: *launched,
-                                }
-                            }),
+                            Some(source.clone()),
                         );
                     }
                     child.running = Some(Running {
-                        tool: tool.clone(),
+                        source,
                         channel,
                         message,
-                        source,
-                        started: at,
-                        resumed,
+                        native,
                         child: ChildCompletion::default(),
                         token_hash: self.token_hash.clone(),
                     });
@@ -540,21 +405,18 @@ impl Tail {
                 let id = tool
                     .as_ref()
                     .map_or(agent.as_ref(), |tool| self.invocations.get(tool));
-                let Some(child) = id
-                    .filter(|child| agent.as_ref().is_none_or(|id| id == *child))
-                    .and_then(|id| self.agents.get_mut(id))
-                else {
+                let Some(child) = id.and_then(|id| self.agents.get_mut(id)) else {
                     return Ok(());
                 };
                 let Some(run) = &child.running else {
                     return Ok(());
                 };
-                // An agent-only notice can arrive late from a previous run.
-                // A resumed run needs its own tool ID or child rollout evidence.
-                let exact = tool.as_ref() == Some(&run.tool);
-                let by_agent = !run.resumed && tool.is_none() && notice_uuid.is_some();
-                if at < run.started
-                    || !(exact || by_agent)
+                if at < run.source.launched
+                    || !run.source.matches_end(
+                        tool.as_deref(),
+                        agent.as_deref(),
+                        notice_uuid.is_some(),
+                    )
                     || notice_uuid
                         .as_ref()
                         .is_some_and(|id| self.completed_notice_ids.contains(id))
@@ -583,14 +445,10 @@ impl Agent {
         id: &str,
     ) -> serenity::Result<()> {
         let Some(run) = &mut self.running else {
-            if let Ok(mut relay) = self.thread.try_lock()
-                && relay.deferred
-            {
-                relay.relay(http).await;
-            }
             return Ok(());
         };
-        if let Some((native, at)) = run.source.clone() {
+        if let Some(native) = run.native.clone() {
+            let at = run.source.launched;
             let (path, id) = (path.to_owned(), id.to_owned());
             let mut child = std::mem::take(&mut run.child);
             let (child, status) = tokio::task::spawn_blocking(move || {
@@ -604,9 +462,6 @@ impl Agent {
                 return self.finish(http, terminal_status(success), None).await;
             }
         }
-        if let Ok(mut relay) = self.thread.try_lock() {
-            relay.relay(http).await;
-        }
         Ok(())
     }
 
@@ -617,7 +472,6 @@ impl Agent {
         summary: Option<SubagentSummary>,
     ) -> serenity::Result<()> {
         if let Some(run) = &self.running {
-            self.thread.lock().await.relay(http).await;
             let done = summary.as_ref().and_then(render_subagent_done_summary);
             let edit = super::http::edit_channel_message(
                 http,
@@ -633,13 +487,14 @@ impl Agent {
                 CARDS.remove(&run.message);
             }
             if let Some(hash) = &run.token_hash {
-                super::status_panel_orphan_store::forget_subagent_card(
+                status_panel_orphan_store::forget_subagent_card(
                     hash,
                     run.channel.get(),
                     run.message.get(),
                 );
             }
             self.running = None;
+            self.final_flush = true;
         }
         Ok(())
     }
@@ -727,16 +582,38 @@ pub(super) async fn connect(
     }
 }
 
+async fn existing_thread(
+    http: &serenity::Http,
+    parent: ChannelId,
+    message: MessageId,
+) -> Option<ChannelId> {
+    let thread = http
+        .get_channel(ChannelId::new(message.get()))
+        .await
+        .ok()?
+        .guild()?;
+    (thread.parent_id == Some(parent)
+        && matches!(
+            thread.kind,
+            ChannelType::PublicThread | ChannelType::NewsThread
+        ))
+    .then_some(thread.id)
+}
+
 pub(super) async fn connect_card(
     http: &Arc<serenity::Http>,
     channel: ChannelId,
     message: MessageId,
 ) -> serenity::Result<ChannelId> {
-    let binding = CARDS
+    let Some(binding) = CARDS
         .get(&message)
         .filter(|card| card.0 == channel)
         .map(|card| card.1.clone())
-        .ok_or(serenity::Error::Other("subagent card unavailable"))?;
+    else {
+        return existing_thread(http, channel, message)
+            .await
+            .ok_or(serenity::Error::Other("subagent thread unavailable"));
+    };
     let mut bound = binding.lock_owned().await;
     if let Some(thread) = bound.channel {
         return Ok(thread);
@@ -746,19 +623,13 @@ pub(super) async fn connect_card(
         .create_thread_from_message(http, message, builder)
         .await
     {
-        Ok(thread) => thread,
-        Err(error) => http
-            .get_channel(ChannelId::new(message.get()))
-            .await
-            .ok()
-            .and_then(serenity::Channel::guild)
-            .filter(|thread| thread.parent_id == Some(channel))
-            .ok_or(error)?,
+        Ok(thread) => thread.id,
+        Err(error) => existing_thread(http, channel, message).await.ok_or(error)?,
     };
-    bound.channel = Some(thread.id);
+    bound.channel = Some(thread);
     let http = http.clone();
-    tokio::spawn(async move { bound.relay(&http).await });
-    Ok(thread.id)
+    tokio::spawn(async move { bound.relay(&http, usize::MAX).await });
+    Ok(thread)
 }
 
 #[cfg(test)]

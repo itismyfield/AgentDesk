@@ -183,6 +183,7 @@ impl ChildCompletion {
         native: Option<&str>,
         agent: &str,
         start: u64,
+        launched: DateTime<Utc>,
         mut emit: impl FnMut(&Value),
     ) -> Option<(u64, bool)> {
         let (_, mut file) = open_child(parent, agent, "jsonl").ok()?;
@@ -213,27 +214,15 @@ impl ChildCompletion {
                     .zip(native)
                     .is_none_or(|(id, expected)| id == expected)
                 && row["type"] == "assistant"
+                && row["timestamp"]
+                    .as_str()
+                    .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+                    .is_none_or(|at| at >= launched)
             {
                 emit(&row["message"]["content"]);
             }
         }
         Some((offset, false))
-    }
-
-    pub fn replay(
-        parent: &Path,
-        native: &str,
-        agent: &str,
-        launched: DateTime<Utc>,
-    ) -> Option<bool> {
-        let mut cursor = None;
-        loop {
-            let status = read_rollout(parent, native, agent, launched, &mut cursor).ok()?;
-            let progress = cursor.as_ref()?;
-            if progress.through >= progress.len {
-                return status;
-            }
-        }
     }
 
     pub fn refresh(
