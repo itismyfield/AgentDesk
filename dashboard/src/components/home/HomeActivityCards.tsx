@@ -56,7 +56,7 @@ export function HomeCampaignsCard({
         {!campaigns.data && !campaigns.failed ? (
           <CardSkeleton label={tr("프로젝트 불러오는 중", "Loading projects")} />
         ) : rows.length === 0 ? (
-          <CardNote>{unreadable ? tr("프로젝트 목록을 읽지 못해 확인 불가예요.", "Project lists did not load, so projects are unknown.") : tr("진행 중인 프로젝트가 없어요.", "No open campaigns.")}</CardNote>
+          <CardNote>{unreadable ? tr("프로젝트 목록을 읽지 못해 확인 불가예요.", "Project lists did not load, so projects are unknown.") : tr("진행 중인 프로젝트가 없어요.", "No open projects.")}</CardNote>
         ) : (
           <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
             {(expanded ? rows : rows.slice(0, shown)).map((row) => (

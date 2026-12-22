@@ -221,16 +221,17 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     const enCloseButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Close"]'));
     expect(enCloseButtons).toHaveLength(2);
     for (const button of enCloseButtons) {
-      expect(button.className).toContain("hover:bg-[var(--th-overlay-light)]");
-      expect(button.className).toContain("hover:text-[var(--th-text)]");
+      expect(button.className).toContain("hover:bg-[var(--bg-1)]");
+      expect(button.className).toContain("hover:text-[var(--fg)]");
+      expect(button.className).toContain("pointer-coarse:size-11");
       expect(button.className).not.toContain("hover:bg-white/5");
     }
 
     const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'));
     expect(dialogs.length).toBeGreaterThanOrEqual(2);
     for (const dialog of dialogs) {
-      expect(dialog.className).toContain("bg-[var(--th-card-bg,_var(--bg-2))]");
-      expect(dialog.className).toContain("text-[var(--th-text,_var(--fg))]");
+      expect(dialog.className).toContain("bg-[var(--bg-2)]");
+      expect(dialog.className).toContain("text-[var(--fg)]");
       expect(dialog.className).not.toContain("#0f172a");
     }
 

@@ -57,7 +57,7 @@ export default function CampaignNodeDetails({
         cause instanceof ApiRequestError && cause.status === 409
           ? tr(
               "다른 곳에서 이 프로젝트를 수정했습니다. 취소 후 새로고침하여 최신 내용을 확인해 주세요.",
-              "This campaign changed elsewhere. Cancel and refresh before editing again.",
+              "This project changed elsewhere. Cancel and refresh before editing again.",
             )
           : cause instanceof Error
             ? cause.message

@@ -50,7 +50,7 @@ export function useLegacyCampaigns() {
       setCampaigns((current) => newest(current, values));
       setError(null); setRefreshedAt(Date.now());
     } catch (cause) {
-      if (mounted.current && id === listRequest.current) setError(cause instanceof Error ? cause.message : "Unable to load campaigns");
+      if (mounted.current && id === listRequest.current) setError(cause instanceof Error ? cause.message : "Unable to load projects");
     } finally { if (mounted.current && id === listRequest.current) setLoading(false); }
   }, []);
 
@@ -63,7 +63,7 @@ export function useLegacyCampaigns() {
       setCampaigns((current) => current.map((value) => value.id === campaignId ? newest([value], [campaign])[0] : value));
       setError(null); setRefreshedAt(Date.now());
     } catch (cause) {
-      if (mounted.current && id === detailRequest.current) setError(cause instanceof Error ? cause.message : "Unable to load campaigns");
+      if (mounted.current && id === detailRequest.current) setError(cause instanceof Error ? cause.message : "Unable to load projects");
     }
   }, []);
 

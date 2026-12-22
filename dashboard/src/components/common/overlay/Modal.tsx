@@ -59,7 +59,7 @@ export function Modal({
       modal
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[90] bg-black/45" />
+        <Dialog.Overlay className="fixed inset-0 z-[90] bg-black/30" />
         <Dialog.Content
           aria-modal="true"
           aria-label={accessibleTitle}
@@ -70,16 +70,14 @@ export function Modal({
             if (!closeOnBackdrop) event.preventDefault();
           }}
           onCloseAutoFocus={returnFocus}
-          className={`fixed left-1/2 top-1/2 z-[100] flex max-h-[85dvh] w-[calc(100vw-2rem)] ${SIZE_CLASS[size]} -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-[var(--th-card-bg,_var(--bg-2))] text-[var(--th-text,_var(--fg))] shadow-lg outline-none`}
-          style={{ borderColor: "var(--th-border, rgba(148,163,184,0.18))" }}
+          className={`fixed left-1/2 top-1/2 z-[100] flex max-h-[85dvh] w-[calc(100vw-2rem)] ${SIZE_CLASS[size]} -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-[var(--bg-2)] text-[var(--fg)] border-[var(--line-soft)] shadow-[var(--shadow-md)] outline-none`}
         >
           {(hideHeader || !title) && (
             <Dialog.Title className="sr-only">{accessibleTitle}</Dialog.Title>
           )}
           {!hideHeader && (title || hasDescription) && (
             <div
-              className="flex items-start justify-between gap-3 border-b px-5 py-4"
-              style={{ borderColor: "var(--th-border, rgba(148,163,184,0.12))" }}
+              className="flex items-start justify-between gap-3 border-b border-[var(--line-soft)] px-5 py-4"
             >
               <div className="min-w-0 flex-1">
                 {title && (
@@ -88,7 +86,7 @@ export function Modal({
                   </Dialog.Title>
                 )}
                 {hasDescription && (
-                  <Dialog.Description className="mt-1 text-xs text-[var(--th-text-muted,_#94a3b8)]">
+                  <Dialog.Description className="mt-1 text-xs text-[var(--fg-muted)]">
                     {description}
                   </Dialog.Description>
                 )}
@@ -96,8 +94,7 @@ export function Modal({
               <Dialog.Close asChild>
                 <button
                   type="button"
-                  className="flex h-11 w-11 items-center justify-center rounded-lg border text-[var(--th-text-muted,_#94a3b8)] hover:bg-[var(--th-overlay-light)] hover:text-[var(--th-text)] transition-colors"
-                  style={{ borderColor: "var(--th-border, rgba(148,163,184,0.16))" }}
+                  className="flex size-8 shrink-0 items-center justify-center rounded-[var(--r-sm)] border-0 bg-transparent text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-1)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] pointer-coarse:size-11"
                   aria-label={resolvedCloseLabel}
                 >
                   <X size={14} />
