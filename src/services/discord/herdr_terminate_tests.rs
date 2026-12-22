@@ -242,3 +242,103 @@ fn recorded_acp_turn_is_captured_from_its_own_delivery_record() {
             assert_eq!(captured.nonce(), Some(nonce));
         });
 }
+
+#[tokio::test]
+async fn rowless_host_termination_releases_only_the_captured_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let shared = super::super::make_shared_data_for_tests();
+        let channel = ChannelId::new(10_184_001);
+        let start = |nonce| {
+            test_turn::start_without_inflight(&shared, provider.clone(), channel, 51, nonce)
+        };
+        let first = start("first").await;
+        let capture = || capture_turn(&shared, &provider, channel);
+        let old = capture().await.unwrap().unwrap();
+        assert_eq!(old.nonce(), Some("first"));
+        assert!(Arc::ptr_eq(&old.token, &first));
+        assert!(old.dispatch_id.is_none());
+        let duplicate = capture().await.unwrap();
+        assert_eq!(
+            settle_captured(&shared, &provider, Some(old)).await,
+            TerminationResult::Retired
+        );
+        assert!(test_turn::active(&shared, channel).await.is_none());
+        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+        let next = start("second").await;
+        let _ = settle_captured(&shared, &provider, duplicate).await;
+        assert!(Arc::ptr_eq(
+            &test_turn::active(&shared, channel).await.unwrap(),
+            &next
+        ));
+        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+        assert!(
+            super::super::inflight::load_inflight_state_read_only_result(&provider, channel.get())
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = super::super::make_shared_data_for_tests();
+    let channel = ChannelId::new(10_184_002);
+    let provider = ProviderKind::Claude;
+    let mailbox = shared.mailbox(channel);
+    test_turn::start_without_inflight(&shared, provider.clone(), channel, 51, "expired").await;
+    let turn = capture_turn(&shared, &provider, channel)
+        .await
+        .unwrap()
+        .unwrap();
+    let expired = || {
+        idle_channel_expired(
+            &shared,
+            Some(&mailbox),
+            &provider,
+            channel,
+            Some((&turn, 360)),
+            None,
+        )
+    };
+    assert!(!expired().await);
+    mailbox
+        .age_active_turn_for_test(std::time::Duration::from_secs(6 * 3600))
+        .await;
+    assert!(expired().await);
+    let replacement = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+        "expired".into(),
+    )));
+    mailbox
+        .restore_active_turn(replacement.clone(), UserId::new(7), MessageId::new(51))
+        .await;
+    assert!(!expired().await);
+    assert!(!same_turn(Some(&turn), Some(&mailbox)).await);
+    let _ = settle_captured(&shared, &provider, Some(turn)).await;
+    assert!(Arc::ptr_eq(
+        &test_turn::active(&shared, channel).await.unwrap(),
+        &replacement
+    ));
+}
+
+#[tokio::test]
+async fn another_inflight_nonce_does_not_authorize_a_close() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = super::super::make_shared_data_for_tests();
+    let channel = ChannelId::new(10_184_003);
+    test_turn::start(&shared, channel, 51, "old").await;
+    let provider = ProviderKind::Claude;
+    let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+        "current".into(),
+    )));
+    shared
+        .mailbox(channel)
+        .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(51))
+        .await;
+    assert!(capture_turn(&shared, &provider, channel).await.is_err());
+    assert!(Arc::ptr_eq(
+        &test_turn::active(&shared, channel).await.unwrap(),
+        &token
+    ));
+}
