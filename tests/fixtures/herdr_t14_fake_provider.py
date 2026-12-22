@@ -610,7 +610,8 @@ try:
             prompt = read_frame(raw)
         seq += 1
         if scripted:
-            current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()))
+            current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()),
+                                   transcript_exists=source.exists())
         else:
             current = control["prompts"][seq - 1]
             assert current in prompt, "T14 actual stdin carries the expected prompt"

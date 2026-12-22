@@ -2061,6 +2061,13 @@ mod fake_discord {
                 playback["startup"][0]["delay_ms"] = json!(delay_ms);
                 let (t, inputs) =
                     Scenario::replay_bundle("claude", name, &playback.to_string()).await;
+                t.until("first replay input", || !t.receipts("inputs").is_empty())
+                    .await;
+                assert_eq!(
+                    t.receipts("inputs")[0]["transcript_exists"],
+                    false,
+                    "the cold launch exposed its transcript before receiving the first input"
+                );
                 t.visible("out1-9969").await;
                 t.assert_observed_binding(bundle);
                 t.completed(&inputs[0]).await;
