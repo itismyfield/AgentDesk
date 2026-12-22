@@ -1,4 +1,5 @@
 import type { Campaign, CampaignNode, CampaignNodeStatus } from "../../api/campaigns";
+import type { Decision } from "../../api/decisions";
 import type { RoutineRecord } from "../../api/routines";
 import type { HealthResponse, RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { formatRelativeTime } from "../../app/shellFormatting";
@@ -22,6 +23,7 @@ import { isLedgerHumanApprovalPending } from "../campaigns/campaignOverviewModel
 import { campaignLocationQuery } from "../campaigns/relationsEditorModel";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
+import { decisionPath } from "../decisions/decisionModel";
 import { progressOf } from "../projects/progress";
 import { workspaceOf, type WorkspaceId } from "../projects/workspaces";
 
@@ -448,7 +450,7 @@ export function buildRunningNowTasks({
 
 export interface TodoItem {
   key: string;
-  kind: "approve";
+  kind: "approve" | "decide";
   tone: HomeTone;
   chip: string;
   title: string;
@@ -497,7 +499,8 @@ function formatTodoIssueTitle(rawTitle: string, issueNumber?: string | number | 
   return clean ? `#${issue} ${clean}` : `#${issue}`;
 }
 
-export function buildTodoItems({ legacy, tr, isKo }: {
+export function buildTodoItems({ decisions, legacy, tr, isKo }: {
+  decisions?: ReadonlyArray<Pick<Decision, "request_id" | "title" | "created_at" | "agent_id">> | null;
   legacy?: ReadonlyArray<HomeLegacySummary> | null;
   tr: Tr;
   isKo: boolean;
@@ -507,6 +510,18 @@ export function buildTodoItems({ legacy, tr, isKo }: {
     const time = coerceTimestampMs(value);
     return time === null ? null : formatRelativeTime(time, isKo);
   };
+  for (const decision of decisions ?? []) {
+    items.push({
+      key: `decision:${decision.request_id}`,
+      kind: "decide",
+      tone: "warn",
+      chip: tr("결정", "Decide"),
+      title: decision.title,
+      detail: join(ago(decision.created_at)),
+      to: decisionPath(decision.request_id),
+      agentId: decision.agent_id,
+    });
+  }
   for (const campaign of legacy ?? []) {
     if (campaign.status === "completed" || campaign.status === "cancelled") continue;
     for (const node of campaign.pending_approvals) {
@@ -583,7 +598,7 @@ export function todoHeaderLink(
       return { to: "/agents", label: tr("에이전트에서 보기", "Open agents") };
     }
   }
-  return { to: CAMPAIGNS_PATH, label: tr("프로젝트에서 보기", "Open projects") };
+  return { to: "/decisions", label: tr("결정에서 보기", "Open decisions") };
 }
 
 /** Promoted 3-second triage alerts: quota danger/warning, degraded server, stalled linked agents, and stalled unlinked sessions. */
