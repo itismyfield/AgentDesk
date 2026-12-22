@@ -102,10 +102,10 @@ function cronSlots(schedule: string | null | undefined, dayStarts: number[]): nu
 }
 
 function everySlots(schedule: string | null | undefined, due: number | null, dayStarts: number[]): number[][] | null {
-  const match = (schedule ?? "").trim().match(/^@?every\s+(\d+)\s*(ms|s|m|h|d)$/i);
-  if (!match || due == null) return null;
-  const unit = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS }[match[2].toLowerCase() as "ms" | "s" | "m" | "h" | "d"];
-  const step = Math.max(1_000, Number(match[1]) * unit);
+  const match = (schedule ?? "").trim().match(/^(?:@?every\s+)?(\d+)\s*(s|m|h|d)(?:ec|ecs|econd|econds|in|ins|inute|inutes|r|rs|our|ours|ay|ays)?$/i);
+  if (!match || !Number(match[1]) || due == null) return null;
+  const unit = { s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS }[match[2].toLowerCase() as "s" | "m" | "h" | "d"];
+  const step = Number(match[1]) * unit;
   const first = due - dayStarts[0];
   const slots = dayStarts.map((): number[] => []);
   for (let at = first < 0 ? first + Math.ceil(-first / step) * step : first; at < dayStarts.length * DAY_MS; at += step) {
@@ -162,7 +162,7 @@ function dayBars(routine: RoutineRecord, slots: number[], dayStart: number, now:
       label: group.length > 1 ? `${clockLabel(startMin)}–${clockLabel(endMin)}` : clockLabel(startMin),
       repeat: repeatLabel(group, t),
       state: marked && group.length === 1 ? outcome : endMin < nowMin ? "past" : "upcoming",
-      mark: marked && group.length > 1 ? { minute: Math.min(marks, endMin), state: outcome } : null,
+      mark: marked && group.length > 1 ? { minute: Math.max(marks, startMin), state: outcome } : null,
     };
   });
 }

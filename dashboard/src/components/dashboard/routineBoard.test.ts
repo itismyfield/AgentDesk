@@ -94,11 +94,13 @@ describe("routine board", () => {
   it("marks only the run that failed inside a merged bar", () => {
     const [bar] = today({ schedule: "*/30 * * * *", last_run: lastRun("failed", "2026-12-01T00:00:20Z") });
     expect(bar).toMatchObject({ count: 48, state: "upcoming", mark: { minute: 540, state: "failed" } });
+    expect(today({ schedule: "0 8,9 * * *", last_run: lastRun("failed", "2026-12-01T00:22:00Z") })).toMatchObject([{ label: "08:00–09:00", mark: { minute: 562 } }]);
   });
 
   it("draws interval and named-weekday schedules and nothing before the next run or after the end", () => {
     expect(today({ schedule: "@every 30m", next_due_at: "2026-12-01T01:30:00Z" })).toMatchObject([{ label: "10:30–23:30", repeat: "30분마다" }]);
     expect(today({ schedule: "every 6 h", next_due_at: "2026-12-01T03:00:00Z" }).map((bar) => bar.label)).toEqual(["12:00", "18:00"]);
+    expect(today({ schedule: "every 15 minutes", next_due_at: "2026-12-01T01:30:00Z" })).toMatchObject([{ label: "10:30–23:45", repeat: "15분마다" }]);
     expect(today({ schedule: "@every 90s", next_due_at: "2026-12-01T01:30:20Z" })).toMatchObject([{ label: "10:30–23:58", repeat: "90초마다" }]);
     const labels = (patch: Partial<RoutineRecord>) => board([routineFixture({ id: "r", name: "r", ...patch })]).rows[0]?.days.map((bars) => bars.length);
     expect(labels({ schedule: "0 9 * * MON-FRI" })).toEqual([1, 1, 1, 1, 0, 0, 1]);

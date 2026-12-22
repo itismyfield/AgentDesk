@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { ClusterNode } from "../../api/clusterNodes";
 import { SettingsMachineCard } from "./SettingsMachineCard";
+import { machineProviderRows } from "./SettingsMachineModel";
 
 vi.mock("./useMachineResourceHistory", () => ({
   useMachineResourceHistory: () => ({ data: [] }),
@@ -64,4 +65,14 @@ it("never offers healthy execution readiness on offline, expired, stale, or full
 it("keeps missing capacity and failed session summaries unknown", () => {
   expect(render({ ...node, execution_occupied: null })).toContain("Capacity unknown");
   expect(render(node, false, true)).toMatch(/Active sessions<\/dt><dd[^>]*>Unknown<\/dd>/);
+});
+
+it("prefers the check over the raw heartbeat when both were taken at the same moment", () => {
+  const slow = { cli_installed: true, cli_usable: false, version: null, credential_present: null };
+  const [row] = machineProviderRows({
+    node: { ...node, capabilities: { ...node.capabilities, execution_readiness: { ...node.capabilities.execution_readiness!, providers: { codex: { ...slow, failure: "version_probe_timeout" } } } } },
+    observation: { observed_at_ms: now, expires_at_ms: now + 60_000, providers: { codex: { ...slow, failure: "cli_timeout" } } },
+    stale: false, now, tr: (_ko, en) => en,
+  });
+  expect(row.cli).toBe("CLI timed out");
 });

@@ -112,7 +112,8 @@ export function machineProviderRows({ node, observation, stale, now, leaseTtlSec
 }): MachineProviderRow[] {
   const probe = node.capabilities.execution_readiness;
   const current = !stale && machineOnline(node, now, leaseTtlSeconds) && Boolean(probe && probe.expires_at_ms > now);
-  const ahead = Boolean(observation && observation.observed_at_ms > (probe?.observed_at_ms ?? 0));
+  const lead = (observation?.observed_at_ms ?? 0) - (probe?.observed_at_ms ?? 0);
+  const ahead = lead > 0;
   const checks: Record<string, ProviderCheck | undefined> = observation?.providers ?? {};
   const reports = node.execution_readiness?.providers ?? {};
   const slots = node.capabilities.execution_capacity?.slots;
@@ -122,7 +123,7 @@ export function machineProviderRows({ node, observation, stale, now, leaseTtlSec
     const evidence = probe?.providers?.[id];
     const check = checks[id];
     const report = reports[id];
-    const newest = ahead ? check ?? evidence : evidence ?? check;
+    const newest = lead >= 0 ? check ?? evidence : evidence ?? check;
     const brokenCli = newest?.cli_installed !== false && (newest?.failure === "cli_timeout" || newest?.failure === "cli_unavailable");
     const installed = Boolean(evidence?.cli_installed ?? evidence?.cli_usable) || Boolean(check?.cli_installed) || Boolean(report?.eligible) || brokenCli;
     if (!installed) return [];
