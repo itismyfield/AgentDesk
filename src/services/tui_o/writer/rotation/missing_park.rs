@@ -5,11 +5,13 @@ use std::collections::btree_map::Entry;
 use std::ops::Range;
 
 use crate::services::tui_o::store::ledger::{
-    LedgerState, PieceOutcome, exclusion_reason::INPUT_NOTICE_MIGRATION_FLOOR,
+    LedgerState, PieceOutcome,
+    exclusion_reason::INPUT_NOTICE_MIGRATION_FLOOR,
     settlement::{MAX_HOLES, ReplayScope},
 };
 use crate::services::tui_o::writer::{
-    ReplaySummary, boot::Backfill, input_notices::native_input, owed::acked, replay::independent_hole,
+    ReplaySummary, boot::Backfill, input_notices::native_input, owed::acked,
+    replay::independent_hole,
 };
 
 struct ReplayOwe<'a, O> {
@@ -21,12 +23,7 @@ struct ReplayOwe<'a, O> {
 }
 
 impl<O: Owe> Owe for ReplayOwe<'_, O> {
-    fn owe(
-        &mut self,
-        source: &SourceId,
-        record: &CapturedRecord,
-        derived: Vec<Derived>,
-    ) {
+    fn owe(&mut self, source: &SourceId, record: &CapturedRecord, derived: Vec<Derived>) {
         if let Some(holes) = self.holes.as_mut() {
             let ledger = self.ledger;
             let settled = &mut *self.settled;
@@ -56,8 +53,10 @@ impl<O: Owe> Owe for ReplayOwe<'_, O> {
 }
 
 fn posted_or_excluded(ledger: &LedgerState, key: &UnitKey) -> bool {
-    ledger.excluded(key).is_some() || ledger.latest_piece(key, 0)
-        .is_some_and(|(_, piece)| matches!(piece.outcome, Some(PieceOutcome::Posted(_))))
+    ledger.excluded(key).is_some()
+        || ledger
+            .latest_piece(key, 0)
+            .is_some_and(|(_, piece)| matches!(piece.outcome, Some(PieceOutcome::Posted(_))))
 }
 
 fn settled_notice(
@@ -80,19 +79,32 @@ fn settled_notice(
     {
         return false;
     }
-    let key = UnitKey { channel_id: channel, provider, native_key, kind: UnitKind::InputNotice };
+    let key = UnitKey {
+        channel_id: channel,
+        provider,
+        native_key,
+        kind: UnitKind::InputNotice,
+    };
     let notices = ledger.input_notices();
     let id = (source.clone(), record.start, record.end);
     if notices.unresolved.contains_key(&id) {
         return false;
     }
     match notices.evidence.get(&id) {
-        Some(evidence) => evidence.unit_key.as_ref() == Some(&key)
-            && evidence.same_record(&record.line)
-            && posted_or_excluded(ledger, &key),
-        None => ledger.excluded(&key) == Some(INPUT_NOTICE_MIGRATION_FLOOR)
-            && notices.migration.as_ref().is_some_and(|snapshot| snapshot.sources.iter()
-                .any(|entry| entry.source == *source && record.end <= entry.lower)),
+        Some(evidence) => {
+            evidence.unit_key.as_ref() == Some(&key)
+                && evidence.same_record(&record.line)
+                && posted_or_excluded(ledger, &key)
+        }
+        None => {
+            ledger.excluded(&key) == Some(INPUT_NOTICE_MIGRATION_FLOOR)
+                && notices.migration.as_ref().is_some_and(|snapshot| {
+                    snapshot
+                        .sources
+                        .iter()
+                        .any(|entry| entry.source == *source && record.end <= entry.lower)
+                })
+        }
     }
 }
 
@@ -121,9 +133,11 @@ impl<B: BindingEvents> Sources<B> {
         if self.provider == ShadowProvider::Claude
             && deriver.input_notices_enabled()
             && let Some(scope) = scope
-            && store.retired_holes_settled(source.0, scope, |record, version, ledger| {
-                settled_notice(self.channel, source.0, record, version, ledger)
-            }).map_err(halted("retired notice replay"))?
+            && store
+                .retired_holes_settled(source.0, scope, |record, version, ledger| {
+                    settled_notice(self.channel, source.0, record, version, ledger)
+                })
+                .map_err(halted("retired notice replay"))?
         {
             self.finish_source(store, deriver, owed, source.0, bindings)?;
             return Ok(true);
@@ -312,7 +326,10 @@ impl<B: BindingEvents> Sources<B> {
             id.0 == *source
                 && (notices.unresolved.contains_key(id)
                     || (!notices.settled.contains_key(id)
-                        && !notice.unit_key.as_ref().is_some_and(|key| posted_or_excluded(ledger, key))))
+                        && !notice
+                            .unit_key
+                            .as_ref()
+                            .is_some_and(|key| posted_or_excluded(ledger, key))))
         });
         if unpublished {
             return Ok(retained);

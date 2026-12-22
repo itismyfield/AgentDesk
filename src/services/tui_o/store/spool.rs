@@ -943,7 +943,8 @@ impl ChannelStore {
             scope,
             |_, _, _| false,
             |frame, version, ledger| {
-                complete = complete && matches!(frame, SpoolFrame::Record(record)
+                complete = complete
+                    && matches!(frame, SpoolFrame::Record(record)
                     if settled(&record, version, ledger));
             },
         )?;
@@ -1371,12 +1372,30 @@ mod tests {
         two_batches(&fixture, &mut channel);
         let source = &fixture.source;
         let scope = (1, 0, 1);
-        channel.backfill_replay(source, scope, &[0..3, 3..6]).unwrap();
-        assert!(!channel.retired_holes_settled(source, scope, |_, _, _| true).unwrap());
+        channel
+            .backfill_replay(source, scope, &[0..3, 3..6])
+            .unwrap();
+        assert!(
+            !channel
+                .retired_holes_settled(source, scope, |_, _, _| true)
+                .unwrap()
+        );
         channel.set_retired(source, true).unwrap();
-        assert!(!channel.retired_holes_settled(source, (2, 0, 1), |_, _, _| true).unwrap());
-        assert!(!channel.retired_holes_settled(source, scope, |row, _, _| row.start == 0).unwrap());
-        assert!(channel.retired_holes_settled(source, scope, |_, _, _| true).unwrap());
+        assert!(
+            !channel
+                .retired_holes_settled(source, (2, 0, 1), |_, _, _| true)
+                .unwrap()
+        );
+        assert!(
+            !channel
+                .retired_holes_settled(source, scope, |row, _, _| row.start == 0)
+                .unwrap()
+        );
+        assert!(
+            channel
+                .retired_holes_settled(source, scope, |_, _, _| true)
+                .unwrap()
+        );
         assert!(!channel.settled_replay_allows_gc(source));
     }
 

@@ -725,7 +725,8 @@ async fn settled_notice_hole_does_not_reopen_a_closed_retired_turn() {
         let provider = ShadowProvider::Claude;
         let mut actor = Actor::new_for_test(
             harness.writer(),
-            UnitDeriver::new(CHANNEL, provider).with_input_notices_for_test(Projection::for_tests()),
+            UnitDeriver::new(CHANNEL, provider)
+                .with_input_notices_for_test(Projection::for_tests()),
             Sources::new(CHANNEL, provider, bindings.clone()),
             bindings.clone(),
         );
@@ -743,11 +744,13 @@ async fn settled_notice_hole_does_not_reopen_a_closed_retired_turn() {
     let writer = actor.writer_mut_for_test();
     assert_eq!(writer.store().retained_segments(&source), 1);
     assert!(!writer.store().settled_replay_allows_gc(&source));
-    writer.record_for_test(LedgerEntry::Excluded {
-        unit_key: keys[0].clone(),
-        reason: "settled by the operator".into(),
-        settled_coord: None,
-    }).unwrap();
+    writer
+        .record_for_test(LedgerEntry::Excluded {
+            unit_key: keys[0].clone(),
+            reason: "settled by the operator".into(),
+            settled_coord: None,
+        })
+        .unwrap();
     drop(actor);
 
     let mut actor = resume();
