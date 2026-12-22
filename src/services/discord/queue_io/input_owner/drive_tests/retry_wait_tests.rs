@@ -4,7 +4,7 @@ use super::*;
 use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
 use crate::services::discord::queue_io::input_owner::{held_watch, ingress::Hold};
 use crate::services::turn_orchestrator::RetryWaitCause;
-use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
@@ -919,6 +919,23 @@ async fn input_owner_retries_momentary_refusals_silently_and_delivers_once() {
     }
 }
 
+async fn native_io_done(
+    mailbox: &ChannelMailboxHandle,
+    channel: u64,
+    what: &str,
+    done: impl Fn(&serde_json::Value) -> bool,
+) {
+    tokio::time::resume();
+    let sample = async || {
+        let now = snapshot(mailbox).await;
+        let idle = !super::super::running_for_test(channel);
+        (idle && done(&now)).then_some(()).ok_or(now.to_string())
+    };
+    let result = poll_within(sample, WAIT_CAP, what).await;
+    tokio::time::pause();
+    result.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and_a_restart() {
     use crate::services::discord::queue_io::input_owner::recovery;
@@ -969,12 +986,15 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
         });
         let ready = Arc::new(AtomicBool::new(false));
         let writable = ready.clone();
+        let refused = Arc::new(AtomicBool::new(false));
+        let held = refused.clone();
         let (sent, mut submissions) = tokio::sync::mpsc::unbounded_channel();
         let answer = move |frame: &str| {
             if writable.load(Ordering::SeqCst) {
                 sent.send(frame.to_owned()).unwrap();
                 return Completion::Submitted;
             }
+            held.store(true, Ordering::SeqCst);
             Completion::ReadinessHeld(NoKey::new(Cause::PaneUnavailable, "PaneUnavailable"))
         };
         let submit = handoff_through(
@@ -994,27 +1014,37 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
             })
         };
         wake(drive(&mailbox));
+        native_io_done(&mailbox, channel, "refused before any key", |_| {
+            refused.load(Ordering::SeqCst)
+        })
+        .await;
         at(channel, NOTICE_START, 31_000).await;
+        native_io_done(&mailbox, channel, "one delay notice", |_| {
+            !posts(&calls).is_empty()
+        })
+        .await;
         assert_eq!(posts(&calls).len(), 1, "held at its writer: one notice");
         let mut release = Some(release);
         if !answered_late {
             release.take().unwrap().send(()).unwrap();
+            native_io_done(&mailbox, channel, "notice answered", |now| {
+                now["hold_notices"][0]["message_id"] == 9284
+            })
+            .await;
         }
         ready.store(true, Ordering::SeqCst);
         wake(drive(&mailbox));
-        assert_eq!(
-            await_within(submissions.recv(), WAIT_CAP).await.as_deref(),
-            Some("input 0")
-        );
-        at(channel, NOTICE_START, 33_000).await;
+        native_io_done(&mailbox, channel, "native custody", |now| {
+            now["retained_inputs"][0]["disposition"] == "native_held"
+        })
+        .await;
+        assert_eq!(submissions.try_recv().as_deref(), Ok("input 0"));
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let held = snapshot(&mailbox).await;
         assert_eq!(held["items"], json!([]), "{held}");
-        assert_eq!(
-            held["retained_inputs"][0]["disposition"], "native_held",
-            "{held}"
-        );
         assert!(patches(&calls).is_empty(), "delivery is not settled yet");
 
+        let now = test_clock::now(channel).unwrap();
         let settled = mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("no owner")?;
             let state = owner.json()?;
@@ -1024,13 +1054,13 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
             )
             .map_err(|error| error.to_string())?;
             let originals = [key.identity.clone()];
-            owner.settle_native(&key, &originals, NOTICE_START + 33_000)
+            owner.settle_native(&key, &originals, now)
         });
         settled.await.unwrap();
         if let Some(release) = release {
             release.send(()).unwrap();
         }
-        at(channel, NOTICE_START, 34_000).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(
             patches(&calls),
             [9284],
@@ -1043,7 +1073,7 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
         );
         let restarted = ChannelMailboxRegistry::default();
         let mailbox = restarted.handle(id);
-        let now = NOTICE_START + 34_000;
+        let now = test_clock::now(channel).unwrap();
         recovery::recover_owner(&mailbox, queue, None, None, ("claude", channel, now))
             .await
             .unwrap();
