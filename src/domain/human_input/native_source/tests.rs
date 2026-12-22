@@ -1,6 +1,14 @@
 use super::*;
 use serde_json::json;
 
+pub(super) fn json_nodes(value: &Value) -> usize {
+    1 + match value {
+        Value::Array(items) => items.iter().map(json_nodes).sum::<usize>(),
+        Value::Object(fields) => fields.values().map(json_nodes).sum::<usize>(),
+        _ => 0,
+    }
+}
+
 fn ticket(id: u64, pre_source: bool) -> Value {
     let source = if pre_source {
         json!({"kind":"pre_source","expected_session_id":null,
@@ -25,11 +33,22 @@ fn stored_tickets_reencode_byte_for_byte_with_unknown_fields_and_shapes() {
     let typed = ticket(42, false);
     let mut unknown_field = typed.clone();
     unknown_field["key"]["attempt"]["target"]["future"] = json!("kept");
+    unknown_field["key"]["future"] = json!(true);
+    unknown_field["key"]["identity"]["sources"][0]["added"] = json!({"numbers": [1, 0.1]});
     let mut unknown_kind = typed.clone();
     unknown_kind["key"]["attempt"]["source"]["kind"] = json!("future_kind");
+    let mut object_kind = typed.clone();
+    object_kind["key"]["attempt"]["source"]["kind"] = json!({"existing": null});
     let mut absent_generation = typed.clone();
     let identity = absent_generation["key"]["identity"].as_object_mut();
     identity.unwrap().remove("queued_generation");
+    let mut null_generation = typed.clone();
+    null_generation["key"]["identity"]["queued_generation"] = Value::Null;
+    let mut missing_watermark = ticket(44, true);
+    missing_watermark["key"]["attempt"]["source"]
+        .as_object_mut()
+        .unwrap()
+        .remove("binding_watermark");
     let mut null_target = typed.clone();
     null_target["key"]["attempt"]["target"] = Value::Null;
     for raw in [
@@ -37,8 +56,11 @@ fn stored_tickets_reencode_byte_for_byte_with_unknown_fields_and_shapes() {
         ticket(43, true),
         unknown_field,
         unknown_kind,
+        object_kind,
         absent_generation,
         null_target,
+        null_generation,
+        missing_watermark,
     ] {
         let read: Ticket = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap(), raw);
@@ -48,6 +70,14 @@ fn stored_tickets_reencode_byte_for_byte_with_unknown_fields_and_shapes() {
         );
         let key = &raw["key"];
         let target = &key["attempt"]["target"];
+        let (before, after) = read.key.json_node_counts();
+        println!(
+            "KEY_NODES kind={} before={before} after={after}",
+            key["attempt"]["source"]["kind"]
+        );
+        assert_eq!(read.key, Key::from(key));
+        assert_eq!(read.key.target(), *target);
+        assert_eq!(read.key.identity(), key["identity"]);
         assert_eq!(read.key.nonce(), key["attempt"]["nonce"].as_str());
         assert_eq!(read.key.provider(), key["attempt"]["provider"].as_str());
         assert_eq!(read.key.primary(), key["identity"]["primary"].as_u64());

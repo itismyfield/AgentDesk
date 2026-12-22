@@ -414,10 +414,7 @@ impl Registry {
                 if r.namespace != namespace {
                     return None;
                 }
-                let same = |input: &Value| {
-                    input["attempt"]["nonce"].as_str() == r.key.nonce()
-                        && r.key == json!({"identity":input["identity"],"attempt":input["attempt"]})
-                };
+                let same = |input: &Value| r.key.matches_input(input);
                 if same(&snapshot["head_injection"]) {
                     return None;
                 }

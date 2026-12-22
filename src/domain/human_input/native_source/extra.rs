@@ -1,5 +1,5 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use std::borrow::Cow;
 
 const KNOWN: [&str; 9] = [
@@ -14,12 +14,15 @@ const KNOWN: [&str; 9] = [
     "not_sent",
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(untagged)]
 enum Stored {
     Flag(bool),
     Text(Box<str>),
-    Encoded(Box<str>),
-    Exact(Box<Value>),
+    Null,
+    Number(Number),
+    Array(Box<[Stored]>),
+    Object(Extra),
 }
 
 impl From<Value> for Stored {
@@ -27,36 +30,38 @@ impl From<Value> for Stored {
         match value {
             Value::Bool(flag) => Self::Flag(flag),
             Value::String(text) => Self::Text(text.into()),
-            value => {
-                let encoded = value.to_string();
-                if serde_json::from_str::<Value>(&encoded).is_ok_and(|decoded| decoded == value) {
-                    Self::Encoded(encoded.into())
-                } else {
-                    Self::Exact(Box::new(value))
-                }
-            }
+            Value::Null => Self::Null,
+            Value::Number(number) => Self::Number(number),
+            Value::Array(items) => Self::Array(items.into_iter().map(Self::from).collect()),
+            Value::Object(fields) => Self::Object(fields.into_iter().collect()),
         }
     }
 }
 
 impl Stored {
     fn value(&self) -> Value {
-        match self {
-            Self::Flag(flag) => Value::Bool(*flag),
-            Self::Text(text) => Value::String(text.to_string()),
-            Self::Encoded(encoded) => serde_json::from_str(encoded).unwrap_or_default(),
-            Self::Exact(value) => value.as_ref().clone(),
-        }
+        serde_json::json!(self)
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Extra(Vec<(Cow<'static, str>, Stored)>);
 
 impl Extra {
     fn position(&self, name: &str) -> Result<usize, usize> {
         self.0
             .binary_search_by(|(known, _)| known.as_ref().cmp(name))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn text(&self, name: &str) -> Option<&str> {
+        match &self.0[self.position(name).ok()?].1 {
+            Stored::Text(text) => Some(text),
+            _ => None,
+        }
     }
 
     pub fn contains_key(&self, name: &str) -> bool {
@@ -104,7 +109,7 @@ impl FromIterator<(String, Value)> for Extra {
 
 impl Serialize for Extra {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().map(|(name, stored)| (name, stored.value())))
+        serializer.collect_map(self.0.iter().map(|(name, stored)| (name, stored)))
     }
 }
 

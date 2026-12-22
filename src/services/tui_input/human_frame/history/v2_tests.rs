@@ -563,8 +563,23 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
             snapshot.planned.len(),
             snapshot.passive.len(),
         );
+        let mut key_nodes = std::collections::BTreeMap::new();
+        for registration in collision::candidates(&snapshot).filter_map(|candidate| candidate.0) {
+            let key = &registration.key;
+            let kind = match key.expected() {
+                Some(Expected::Existing { .. }) => "existing",
+                Some(Expected::PreSource { .. }) => "pre_source",
+                None => "unknown",
+            };
+            let (before, after) = key.json_node_counts();
+            let totals = key_nodes.entry(kind).or_insert([0usize; 4]);
+            totals[0] += 1;
+            totals[1] += usize::from(after == 0);
+            totals[2] += before;
+            totals[3] += after;
+        }
         println!(
-            "DECODE_PEAK raw={} peak={peak} counts={counts:?}",
+            "DECODE_PEAK raw={} peak={peak} counts={counts:?} keys_total_typed_nodes_before_after={key_nodes:?}",
             raw.len()
         );
         assert_eq!(
