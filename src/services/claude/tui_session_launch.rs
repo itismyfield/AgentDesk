@@ -318,15 +318,11 @@ pub(super) fn register_owned_tmux_launch(
 fn tmux_launch_binding(
     (native_session_id, transcript): (&str, &std::path::Path),
 ) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-    crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-        output_path: transcript.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some(native_session_id.to_owned()),
-        last_offset: std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
-        relay_last_offset: None,
-    }
+    crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(
+        transcript.display().to_string(),
+        Some(native_session_id.to_owned()),
+        std::fs::metadata(transcript).map_or(0, |m| m.len()),
+    )
 }
 
 pub(super) fn record_locked_turn(tmux: &str) {
