@@ -1,9 +1,9 @@
-//! Release notes: the generator PUTs one issue per period into PG `release_notes`; the dashboard
-//! lists and reads them. PUT purges rows with a period end more than 7 days ago, and reads hide them.
-
 use axum::{
     Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{
+        Path, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::StatusCode,
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -18,8 +18,14 @@ pub(super) mod assets;
 /// The whole PUT body, A2UI messages included, must fit in this many bytes.
 pub const BODY_LIMIT_BYTES: usize = 1024 * 1024;
 
-/// Retention is measured in calendar days from `period_end`.
-const RETENTION_DAYS: i32 = 7;
+const DEFAULT_PAGE_LIMIT: i64 = 50;
+const MAX_PAGE_LIMIT: i64 = 200;
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
 
 #[derive(Deserialize)]
 pub struct PutReleaseNote {
@@ -45,6 +51,7 @@ struct ReleaseNoteSummary {
 #[derive(serde::Serialize)]
 pub struct ReleaseNoteList {
     notes: Vec<ReleaseNoteSummary>,
+    next_cursor: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -112,19 +119,6 @@ pub async fn put(
     body: Result<Json<PutReleaseNote>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
     let (body, start, end) = validate(body)?;
-    let mut tx = state.require_pg_pool()?.begin().await.map_err(database)?;
-    sqlx::query("DELETE FROM release_note_assets WHERE period_end < CURRENT_DATE - $1::int")
-        .bind(RETENTION_DAYS)
-        .execute(&mut *tx)
-        .await
-        .map_err(database)?;
-    let expired =
-        sqlx::query("DELETE FROM release_notes WHERE period_end < CURRENT_DATE - $1::int")
-            .bind(RETENTION_DAYS)
-            .execute(&mut *tx)
-            .await
-            .map_err(database)?
-            .rows_affected();
     let (id, start, end, title, created_at, updated_at, inserted): (
         i64,
         NaiveDate,
@@ -146,10 +140,9 @@ pub async fn put(
     .bind(&body.title)
     .bind(&body.messages)
     .bind(&body.data_model)
-    .fetch_one(&mut *tx)
+    .fetch_one(state.require_pg_pool()?)
     .await
     .map_err(database)?;
-    tx.commit().await.map_err(database)?;
     let mut response = json!(ReleaseNoteSummary {
         id,
         period_start: start,
@@ -159,25 +152,59 @@ pub async fn put(
         updated_at
     });
     response["replaced"] = (!inserted).into();
-    response["expired_deleted"] = expired.into();
+    response["expired_deleted"] = 0.into();
     Ok(Json(response))
 }
 
-/// `GET /api/release-notes` — summaries of the retained issues, newest period first.
-pub async fn list(State(state): State<AppState>) -> AppResult<Json<ReleaseNoteList>> {
-    let notes: Vec<ReleaseNoteSummary> = sqlx::query_as(
+fn parse_cursor(cursor: &str) -> AppResult<(NaiveDate, NaiveDate)> {
+    cursor
+        .split_once('_')
+        .and_then(|(end, start)| {
+            let end = parse_date("cursor", end).ok()?;
+            Some((end, parse_date("cursor", start).ok()?))
+        })
+        .ok_or_else(|| {
+            AppError::bad_request("invalid cursor; reload from the first page")
+                .with_context("reason", "invalid_cursor")
+        })
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    query: Result<Query<ListQuery>, QueryRejection>,
+) -> AppResult<Json<ReleaseNoteList>> {
+    let Query(query) = query.map_err(|error| AppError::bad_request(error.body_text()))?;
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_PAGE_LIMIT)
+        .clamp(1, MAX_PAGE_LIMIT);
+    let (before_end, before_start) = query
+        .cursor
+        .as_deref()
+        .map(parse_cursor)
+        .transpose()?
+        .unzip();
+    let mut notes: Vec<ReleaseNoteSummary> = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at
-         FROM release_notes WHERE period_end >= CURRENT_DATE - $1::int
-         ORDER BY period_end DESC, period_start DESC, id DESC",
+         FROM release_notes
+         WHERE $1::date IS NULL OR (period_end, period_start) < ($1::date, $2::date)
+         ORDER BY period_end DESC, period_start DESC LIMIT $3",
     )
-    .bind(RETENTION_DAYS)
+    .bind(before_end)
+    .bind(before_start)
+    .bind(limit + 1)
     .fetch_all(state.require_pg_pool()?)
     .await
     .map_err(database)?;
-    Ok(Json(ReleaseNoteList { notes }))
+    let more = notes.len() as i64 > limit;
+    notes.truncate(limit as usize);
+    let next_cursor = notes
+        .last()
+        .filter(|_| more)
+        .map(|note| format!("{}_{}", note.period_end, note.period_start));
+    Ok(Json(ReleaseNoteList { notes, next_cursor }))
 }
 
-/// `GET /api/release-notes/{id}` — one retained issue in full; unknown or expired ids are 404.
 pub async fn get(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -187,10 +214,9 @@ pub async fn get(
     let row: Option<ReleaseNote> = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at, messages, data_model
              FROM release_notes
-             WHERE id = $1 AND period_end >= CURRENT_DATE - $2::int",
+             WHERE id = $1",
     )
     .bind(id)
-    .bind(RETENTION_DAYS)
     .fetch_optional(state.require_pg_pool()?)
     .await
     .map_err(database)?;
@@ -338,27 +364,42 @@ mod tests {
             );
         }
 
-        // A fresh upload can already be expired if its period ended eight days ago.
-        let (status, expired) = put_note(&app, note(&date(9), &date(8), "expired")).await;
-        assert_eq!(status, StatusCode::OK, "{expired}");
-        assert_eq!(listed_titles(&app).await, ["newest", "second"]);
-        let expired_path = format!("/release-notes/{}", expired["id"]);
-        assert_eq!(
-            send(&app, Method::GET, &expired_path, None).await.0,
-            StatusCode::NOT_FOUND
-        );
-
+        let (status, old) = put_note(&app, note(&date(31), &date(30), "month-old")).await;
+        assert_eq!(status, StatusCode::OK, "{old}");
         let today = date(0);
         let (status, body) = put_note(&app, note(&today, &today, "today")).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["expired_deleted"], json!(1));
-        let (left,): (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM release_notes WHERE title = 'expired'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(left, 0);
-        assert_eq!(listed_titles(&app).await, ["today", "newest", "second"]);
+        assert_eq!(body["expired_deleted"], json!(0));
+        let old_path = format!("/release-notes/{}", old["id"]);
+        let (status, full) = send(&app, Method::GET, &old_path, None).await;
+        assert_eq!(status, StatusCode::OK, "{full}");
+        assert_eq!(full["title"], json!("month-old"));
+        let all = ["today", "newest", "second", "month-old"];
+        assert_eq!(listed_titles(&app).await, all);
+
+        put_note(&app, note(&date(32), &date(30), "same-end")).await;
+        let mut pages = Vec::new();
+        let mut path = "/release-notes?limit=2".to_owned();
+        loop {
+            let (status, page) = send(&app, Method::GET, &path, None).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            let notes = page["notes"].as_array().unwrap();
+            pages.push(notes.iter().map(|n| n["title"].clone()).collect::<Vec<_>>());
+            let Some(cursor) = page["next_cursor"].as_str() else {
+                assert_eq!(page.get("next_cursor"), Some(&Value::Null));
+                break;
+            };
+            path = format!("/release-notes?limit=2&cursor={cursor}");
+        }
+        let expected = [
+            vec!["today", "newest"],
+            vec!["second", "month-old"],
+            vec!["same-end"],
+        ];
+        assert_eq!(json!(pages), json!(expected));
+        let (status, body) = send(&app, Method::GET, "/release-notes?cursor=bad", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["context"]["reason"], json!("invalid_cursor"));
         drop(pool);
         fixture.drop().await;
     }
@@ -457,26 +498,13 @@ mod tests {
         big.push(0);
         upload(&name, "image/png", &big, StatusCode::PAYLOAD_TOO_LARGE).await;
 
-        let expired = format!("{}-8679-old.png", today - Days::new(8));
-        upload(&expired, "image/png", &png, StatusCode::NO_CONTENT).await;
-        let hidden = asset(&app, &expired, None).await;
-        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
-        assert_eq!(hidden.headers()[header::CACHE_CONTROL], "no-store");
-        let expired_exists = async || {
-            sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM release_note_assets WHERE name = $1)",
-            )
-            .bind(&expired)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        };
-        assert!(expired_exists().await);
+        let old = format!("{}-8679-old.png", today - Days::new(30));
+        upload(&old, "image/png", &png, StatusCode::NO_CONTENT).await;
         let date = today.to_string();
         let (status, body) = put_note(&app, note(&date, &date, "published")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["expired_deleted"], 0);
-        assert!(!expired_exists().await);
+        verify(&old, "image/png", &png).await;
         verify(&name, "image/png", &black).await;
         drop(app);
         drop(pool);
