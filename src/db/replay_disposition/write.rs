@@ -115,6 +115,23 @@ async fn settle_on_tx(
     if settled.rows_affected() != 1 {
         return Err(WriteError::CasMiss);
     }
+    if disposition == "classified_normal" && attempt.retry_of().is_some() {
+        sqlx::query(
+            "UPDATE sessions s
+                SET active_turn_nonce = r.replay_preserved #>> '{projection,binding,turn_nonce}',
+                    dispatched_origin_turn_nonce = NULL
+               FROM intake_outbox r
+              WHERE r.id = $1 AND s.current_replay_receipt_id = r.id
+                AND s.replay_episode_nonce = r.replay_episode_nonce
+                AND s.channel_id = r.channel_id AND lower(btrim(s.provider)) = lower(btrim(r.provider))
+                AND s.active_dispatch_id IS NULL
+                AND NULLIF(r.replay_preserved #>> '{projection,binding,turn_nonce}', '') IS NOT NULL",
+        )
+        .bind(attempt.receipt_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(refused)?;
+    }
     Ok(())
 }
 

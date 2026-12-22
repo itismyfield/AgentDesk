@@ -202,6 +202,12 @@ struct Live {
     claude_missing: Option<Arc<missing::ClaudeMissing>>,
 }
 
+impl Live {
+    fn running(&self) -> bool {
+        !*self.stopping.borrow() && self.resumed.has_changed().is_ok()
+    }
+}
+
 /// The actor's published owed view and the demand that requests a store read.
 #[derive(Clone)]
 pub struct OwedView {
@@ -308,11 +314,7 @@ impl Readiness {
         let Some(live) = live.get(&channel).filter(|_| self.is_ready(channel)) else {
             return false;
         };
-        let owned = owned_now(&live.gate);
-        owned
-            && !*live.stopping.borrow()
-            && live.resumed.has_changed().is_ok()
-            && *live.resumed.borrow()
+        owned_now(&live.gate) && live.running() && *live.resumed.borrow()
     }
 
     /// Rotated-away sources the channel's running actor has not retired, as its last poll read
@@ -515,6 +517,13 @@ pub(crate) async fn claude_missing_can_start(channel: u64) -> bool {
 
 pub fn channel_startup_failure(channel: u64) -> Option<String> {
     locked(&PROCESS.startup_failures).get(&channel).cloned()
+}
+
+pub(crate) fn live_writer_can_resume(channel: u64) -> Option<bool> {
+    use crate::services::tui_o::ownership::GatewayOwnership;
+    locked(&PROCESS.live)
+        .get(&channel)
+        .map(|live| live.gate.current() != GatewayOwnership::Lost && live.running())
 }
 
 pub(crate) fn channel_starting(channel: u64) -> bool {
