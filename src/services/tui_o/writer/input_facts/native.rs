@@ -242,6 +242,7 @@ mod projection {
         rollout: codex::Rollout,
         binding: SourceBinding,
         facts: Vec<Fact>,
+        local_command: super::super::LocalCommand,
         tracker: TurnTracker,
         awaiting_first_reply: Option<usize>,
         state: super::super::TurnState,
@@ -288,6 +289,7 @@ mod projection {
             },
             rollout: Default::default(),
             facts: Vec::new(),
+            local_command: Default::default(),
             tracker: TurnTracker::starting_at(0),
             awaiting_first_reply: None,
             state: super::super::TurnState::Idle,
@@ -353,7 +355,13 @@ mod projection {
                 {
                     vec![RecordFact::Assistant]
                 } else {
-                    super::super::scoped_facts(&projection.binding, &projection.state, &value)
+                    super::super::scoped_facts(
+                        &projection.binding,
+                        &projection.state,
+                        &value,
+                        &mut projection.local_command,
+                        record.start == 0,
+                    )
                 };
                 if (closed || alternate_end) && (duration || !facts.is_empty())
                     || abnormal && (closed || opened.is_none())
@@ -443,6 +451,7 @@ mod projection {
                     binding: binding.clone(),
                     rollout: Default::default(),
                     facts: Vec::new(),
+                    local_command: Default::default(),
                     tracker: TurnTracker::starting_at(0),
                     awaiting_first_reply: None,
                     state: super::super::TurnState::Unknown,
@@ -670,7 +679,13 @@ mod projection {
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
-            let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
+            let facts = super::super::scoped_facts(
+                &self.binding,
+                &self.state,
+                &value,
+                &mut self.local_command,
+                range.0 == 0,
+            );
             self.read_value(range, &value, line, facts)
         }
         fn read_value(

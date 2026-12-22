@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::agent_protocol::claude_record::LocalCommand;
 
 /// Widened re-scan ceiling for when the default 64KB tail lacks a terminator
 /// (#3030); bounds the one-time widen so hot call sites never read a multi-MB file.
@@ -77,7 +78,7 @@ fn scan_strict_terminator_idle_with_strictness(
         // A read error cannot prove the turn has ended → conservative Busy.
         return false;
     };
-    match scan_strict_terminator(provider, &window.lines, strictness, herdr_abort) {
+    match scan_strict_terminator(provider, &window, strictness, herdr_abort) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
         StrictTerminatorScan::Busy => return false,
         // Inconclusive over the whole file stays Busy; otherwise widen once (#3030).
@@ -91,7 +92,7 @@ fn scan_strict_terminator_idle_with_strictness(
     let Ok(wide) = read_recent_jsonl_window(path, TURN_STATE_MAX_TAIL_BYTES) else {
         return false;
     };
-    match scan_strict_terminator(provider, &wide.lines, strictness, herdr_abort) {
+    match scan_strict_terminator(provider, &wide, strictness, herdr_abort) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
         // Still no terminator at the 1MB ceiling: stay Busy, not idle-by-default.
         StrictTerminatorScan::Busy
@@ -126,10 +127,11 @@ enum StrictTerminatorScan {
 /// reports `Idle` on plausible in-flight evidence — false-idle is worse (#3030).
 fn scan_strict_terminator(
     provider: &ProviderKind,
-    lines: &[String],
+    window: &JsonlTailWindow,
     strictness: TerminatorStrictness,
     herdr_abort: bool,
 ) -> StrictTerminatorScan {
+    let lines = &window.lines;
     let mut allow_torn_trailing_skip = true;
     for (rev_index, line) in lines.iter().rev().enumerate() {
         let trimmed = line.trim();
@@ -164,7 +166,26 @@ fn scan_strict_terminator(
         }
         let claude = (*provider == ProviderKind::Claude).then(|| ClaudeRecord::new(&json));
         if let Some(row) = claude {
-            match claude_classifier_ends_turn(row, &lines[..lines.len() - rev_index - 1]) {
+            let earlier = &lines[..lines.len() - rev_index - 1];
+            if strictness == TerminatorStrictness::DrainReadiness
+                && !row.sidechain
+                && LocalCommand::output(&json)
+            {
+                let mut command = LocalCommand::default();
+                if let Some(line) = earlier.last() {
+                    if let Ok(prior) = serde_json::from_str::<Value>(line)
+                        && !claude_sidechain_record(&prior)
+                    {
+                        command.observe(&prior, false);
+                    }
+                } else if !window.window_covers_file {
+                    return StrictTerminatorScan::ClassifierNeedsPrompt;
+                }
+                if command.observe(&json, earlier.is_empty()) {
+                    return StrictTerminatorScan::ClassifierStopped;
+                }
+            }
+            match claude_classifier_ends_turn(row, earlier) {
                 Some(true) => return StrictTerminatorScan::ClassifierStopped,
                 None => return StrictTerminatorScan::ClassifierNeedsPrompt,
                 Some(false) => {}
@@ -213,7 +234,7 @@ fn scan_strict_terminator(
 pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool> {
     match scan_strict_terminator(
         &ProviderKind::Claude,
-        &window.lines,
+        window,
         TerminatorStrictness::DrainReadiness,
         false,
     ) {

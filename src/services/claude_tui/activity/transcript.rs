@@ -1,5 +1,6 @@
 //! Complete root records only; the screen and file age never establish activity.
 use super::source::{Source, Stamp};
+use crate::services::agent_protocol::claude_record::LocalCommand;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -28,6 +29,8 @@ pub(super) struct Frame {
     pub turn: Option<Turn>,
     pub uses: HashMap<String, Invocation>,
     pub results: HashSet<String>,
+    pub local_command: LocalCommand,
+    pub standalone_local: bool,
     pub terminal: u64,
     pub progress: Option<(u64, DateTime<Utc>)>,
     pub through: u64,
@@ -62,6 +65,8 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         turn: None,
         uses: HashMap::new(),
         results: HashSet::new(),
+        local_command: LocalCommand::default(),
+        standalone_local: false,
         terminal: 0,
         progress: None,
         through: 0,
@@ -124,7 +129,16 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
                 "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
             )
         });
-        let terminal = row["type"] == "result"
+        let local_end = frame.local_command.observe(&row, floor == 0);
+        frame.standalone_local = local_end && floor == 0;
+        if frame.local_command.pending()
+            && (frame.progress.is_some() || frame.uses.keys().any(|id| !frame.results.contains(id)))
+        {
+            frame.local_command = LocalCommand::default();
+            continue;
+        }
+        let terminal = local_end
+            || row["type"] == "result"
             || (row["type"] == "system" && row["subtype"] == "turn_duration")
             || interrupted;
         if terminal {
@@ -218,4 +232,49 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         frame.children.observe_record(frame.turn.as_ref(), &row);
     }
     (source.stamp().as_ref() == Some(&frame.stamp)).then_some(frame)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn local_command_closes_remote_letter_even_across_reads() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let transcript = include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
+    let (prompt, output) = transcript.split_once('\n').unwrap();
+    for prefix in [format!("{prompt}\n"), String::new()] {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let meta = file.as_file().metadata().unwrap();
+        let source = Source {
+            session: "fixture".into(),
+            channel: 0,
+            owner: "fixture".into(),
+            host: None,
+            nonce: "fixture".into(),
+            native: "010fc561-79d3-414b-86db-2c86b8acb843".into(),
+            path: file.path().into(),
+            file: (meta.dev(), meta.ino()),
+            visit: Utc::now(),
+        };
+        file.write_all(prefix.as_bytes()).unwrap();
+        let frame = read(&source, None).unwrap();
+        assert_eq!(frame.turn.is_some(), !prefix.is_empty());
+        file.write_all(output.as_bytes()).unwrap();
+        let frame = read(&source, Some(frame)).unwrap();
+        assert_eq!(frame.terminal, frame.through);
+        assert_eq!(
+            super::foreground(&super::Entry::default(), &frame, Utc::now(), false, false),
+            super::Foreground::Idle
+        );
+        assert_eq!(
+            crate::services::tui_turn_state::observe_claude_jsonl_turn_state(file.path()),
+            crate::services::tui_turn_state::TuiTurnState::Idle
+        );
+        let tool = serde_json::json!({"type":"assistant","timestamp":"2026-12-22T05:16:52.769Z",
+            "message":{"content":[{"type":"tool_use","id":"running","name":"Bash"}]}});
+        writeln!(file, "{tool}").unwrap();
+        file.write_all(transcript.as_bytes()).unwrap();
+        let frame = read(&source, Some(frame)).unwrap();
+        assert_eq!(frame.terminal, 0);
+        assert!(frame.uses.contains_key("running"));
+    }
 }

@@ -1,5 +1,6 @@
 //! Each exact child rollout is replayed once, then read from its saved cursor.
 use super::super::source::Source;
+use crate::services::agent_protocol::claude_record::LocalCommand;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -12,6 +13,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Cursor {
     identity: (u64, u64),
+    local_command: LocalCommand,
     failed: bool,
     modified: SystemTime,
     len: u64,
@@ -88,6 +90,7 @@ fn read_rollout(
     let modified = meta.modified().map_err(|_| ())?;
     let mut cursor = previous.clone().unwrap_or(Cursor {
         identity,
+        local_command: LocalCommand::default(),
         failed: false,
         modified,
         len: meta.len(),
@@ -141,7 +144,8 @@ fn read_rollout(
         if time.is_none_or(|time| time < at) {
             continue;
         }
-        let terminal = row["type"] == "result"
+        let terminal = cursor.local_command.observe(&row, first)
+            || row["type"] == "result"
             || (row["type"] == "system" && row["subtype"] == "turn_duration")
             || (row["type"] == "assistant" && row["message"]["stop_reason"] == "end_turn");
         if terminal {
