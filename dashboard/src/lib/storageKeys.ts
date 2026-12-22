@@ -3,7 +3,6 @@ export type DashboardAccentId = "indigo" | "violet" | "amber" | "rose" | "cyan" 
 
 export const STORAGE_KEYS = {
   language: "climpire.language",
-  languageUserSet: "climpire.language.user_set",
   theme: "agentdesk.theme",
   accent: "agentdesk.accent",
   sidebarCollapsed: "agentdesk.sidebar.collapsed",
