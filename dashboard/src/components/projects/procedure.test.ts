@@ -30,7 +30,7 @@ describe("project board columns", () => {
 
   it("files a project under the workspace the server names, then under its repository", () => {
     expect(workspaceOf({ workspace: "daily" })).toBe("daily");
-    expect(workspaceOf({ running_nodes: [{ issue_url: "https://github.com/itismyfield/CookingHeart/issues/1" }] })).toBe("cookingheart");
+    expect(workspaceOf({ running_nodes: [{ issue_url: "https://github.com/example/CookingHeart/issues/1" }] })).toBe("cookingheart");
     expect(workspaceOf({ running_nodes: [] })).toBe("agentdesk");
   });
 });
