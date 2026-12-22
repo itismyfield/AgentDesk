@@ -18,7 +18,6 @@ import {
 } from "./homeModel";
 import {
   campaignTodoSource,
-  cleanupStaleIdleSession,
   loadHomeCampaigns,
   loadHomeHealth,
   loadHomeMemento,
@@ -115,42 +114,23 @@ export default function HomePageView({
     setBusyKeys((prev) => new Set(prev).add(sessionKey));
     try {
       const target = sessions.find((session) => session.session_key === sessionKey);
-      if (target?.status === "idle") {
-        const result = await cleanupStaleIdleSession(sessionKey);
-        if (result.disconnected) {
-          setSessions((prev) =>
-            prev.map((session) =>
-              isSameSessionRow(session, target) ? { ...session, status: "disconnected" } : session,
-            ),
-          );
-          onNotify?.(tr("오래된 세션을 정리했어요.", "Cleaned up the stale session."), "success");
-        } else {
-          onNotify?.(
-            result.reason
-              ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
-              : tr("아직 활성 상태라 세션을 유지했어요.", "Session is still active; kept as-is."),
-            "info",
-          );
-        }
+      const result = await reconcileStaleSessionTurn(sessionKey);
+      if (result.reconciled) {
+        setSessions((prev) =>
+          prev.map((session) =>
+            isSameSessionRow(session, target)
+              ? { ...session, status: "idle", last_seen_at: Date.now() }
+              : session,
+          ),
+        );
+        onNotify?.(tr("멈춘 세션을 정리했어요.", "Reconciled the stale session."), "success");
       } else {
-        const result = await reconcileStaleSessionTurn(sessionKey);
-        if (result.reconciled) {
-          setSessions((prev) =>
-            prev.map((session) =>
-              isSameSessionRow(session, target)
-                ? { ...session, status: "idle", last_seen_at: Date.now() }
-                : session,
-            ),
-          );
-          onNotify?.(tr("멈춘 세션을 정리했어요.", "Reconciled the stale session."), "success");
-        } else {
-          onNotify?.(
-            result.reason
-              ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
-              : tr("멈춘 세션 상태를 확인했어요.", "Checked session state."),
-            "info",
-          );
-        }
+        onNotify?.(
+          result.reason
+            ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
+            : tr("멈춘 세션 상태를 확인했어요.", "Checked session state."),
+          "info",
+        );
       }
       void getDispatchedSessions("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
     } catch (error) {
