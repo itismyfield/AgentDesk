@@ -349,7 +349,6 @@ impl DeliveryPorts for LivePorts {
             else {
                 return self.start_reserved(reservation).await;
             };
-            // The reserved turn is named before anything can start it; a refused start releases it.
             let (provider, channel) = (&self.request.provider, self.request.channel_id.get());
             let episode = episode::turn(provider, channel, reservation.user_msg_id().get());
             if !reply.bind_episode(&episode, None).await {

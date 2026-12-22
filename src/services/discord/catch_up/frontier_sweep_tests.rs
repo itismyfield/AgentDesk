@@ -160,10 +160,7 @@ impl CatchUpDiscordApi for StrictApi {
                 .filter(|(_, from)| call >= *from)
                 .map(|(message, _)| message.clone())
                 .collect();
-            // Discord pages are newest-first; `after` selects the oldest ids past
-            // the cursor, `before` and no cursor the newest ids below it.
             visible.sort_by_key(|message| std::cmp::Reverse(message.id.get()));
-            // Serenity's `GetMessages::limit` clamps to 100.
             let limit = usize::from(request.limit.min(100));
             let page: Vec<serenity::Message> = match request.cursor {
                 Some(CatchUpFetchCursor::After(after)) => {
