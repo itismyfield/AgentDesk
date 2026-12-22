@@ -22,6 +22,9 @@ INSTALL_DIR="${AGENTDESK_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 LAUNCHD_LABEL="${AGENTDESK_LAUNCHD_LABEL:-}"
 INSTALL_PORT="${AGENTDESK_INSTALL_PORT:-}"
 CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
+DATABASE_URL_INPUT="${AGENTDESK_INSTALL_DATABASE_URL:-}"
+unset AGENTDESK_INSTALL_DATABASE_URL
+DATABASE_CONFIG=""
 CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
 INSTALL_SUPPORT_REF="c7c6b3bbed6b86c5dcb4bc1481d27df9087c2bf9"
 INSTALL_SUPPORT_HELPER_SHA256="e9fd618c9739c2065554bba1bb833e7b54e919d6064ce857e1ec241a005c1f45"
@@ -364,6 +367,45 @@ verify_release_archive() {
   fi
 }
 
+render_database_config() {
+  AGENTDESK_INSTALL_DATABASE_URL="$DATABASE_URL_INPUT" python3 - <<'PY_DATABASE'
+import json
+import os
+import re
+import sys
+from urllib.parse import unquote, urlsplit
+
+url = os.environ["AGENTDESK_INSTALL_DATABASE_URL"]
+try:
+    parts = urlsplit(url)
+    port = 5432 if parts.port is None else parts.port
+    fields = {"host": parts.hostname or "", "port": port}
+    for key, value in (("dbname", parts.path[1:]), ("user", parts.username), ("password", parts.password)):
+        fields[key] = unquote(value or "", errors="strict")
+except ValueError:
+    sys.exit(1)
+if (
+    parts.scheme not in ("postgres", "postgresql")
+    or not url.isprintable()
+    or "?" in url
+    or "#" in url
+    or "/" in parts.path[1:]
+    or re.search(r"%(?![0-9A-Fa-f]{2})", url)
+    or not port
+    or not re.fullmatch(r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?", parts.netloc.rpartition("@")[2])
+    or not fields["dbname"]
+    or not fields["user"]
+    or not all(str(value).isprintable() for value in fields.values())
+):
+    sys.exit(1)
+if not fields["password"]:
+    del fields["password"]
+lines = ["database:", "  enabled: true"]
+lines += [f"  {key}: {json.dumps(value, ensure_ascii=False)}" for key, value in fields.items()]
+sys.stdout.buffer.write("\n".join(lines).encode("utf-8"))
+PY_DATABASE
+}
+
 finish_install() {
   local status="$?" target="$INSTALL_DIR/bin/agentdesk"
   trap - EXIT
@@ -564,18 +606,8 @@ if [ "$OS" != "darwin" ]; then
   fail "One-click installer is only available on macOS."
 fi
 
-DEFAULT_INSTALL_DIR="$(normalize_install_dir "$DEFAULT_INSTALL_DIR")"
-INSTALL_DIR="$(normalize_install_dir "$INSTALL_DIR")"
-CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
 if [ ! -f "$CONFIG_PATH" ] && [ -f "$INSTALL_DIR/agentdesk.yaml" ]; then
   fail "Move the root-level config to $CONFIG_PATH before installing."
-fi
-
-if [ -z "$LAUNCHD_LABEL" ]; then
-  LAUNCHD_LABEL="$(default_launchd_label)"
-fi
-if [ -z "$INSTALL_PORT" ]; then
-  INSTALL_PORT="$(default_install_port)"
 fi
 
 echo ""
@@ -589,6 +621,23 @@ fi
 if ! command -v python3 &>/dev/null; then
   fail "python3 is required for runtime asset installation"
 fi
+
+if [ ! -f "$CONFIG_PATH" ]; then
+  DATABASE_CONFIG=$(render_database_config) ||
+    fail "A new install needs PostgreSQL. Set AGENTDESK_INSTALL_DATABASE_URL to postgres://user:password@host:port/dbname without options, percent-encode special characters, and re-run. Nothing was changed."
+fi
+
+DEFAULT_INSTALL_DIR="$(normalize_install_dir "$DEFAULT_INSTALL_DIR")"
+INSTALL_DIR="$(normalize_install_dir "$INSTALL_DIR")"
+CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
+
+if [ -z "$LAUNCHD_LABEL" ]; then
+  LAUNCHD_LABEL="$(default_launchd_label)"
+fi
+if [ -z "$INSTALL_PORT" ]; then
+  INSTALL_PORT="$(default_install_port)"
+fi
+
 trap finish_install EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -715,7 +764,9 @@ fi
 # ── Create default config if not exists ───────────────────────────────────────
 if [ ! -f "$CONFIG_PATH" ]; then
   mkdir -p "$(dirname "$CONFIG_PATH")"
-  cat > "$CONFIG_PATH" << YAML
+  (
+    umask 077
+    cat > "$CONFIG_PATH" << YAML
 # AgentDesk Configuration
 # Edit this file to add Discord bot tokens and customize settings.
 # Run the web onboarding wizard for guided setup: http://${DEFAULT_LOOPBACK}:${INSTALL_PORT}
@@ -730,7 +781,9 @@ discord:
 memory:
   backend: auto
 
+${DATABASE_CONFIG}
 YAML
+  )
   ok "Created default config: $CONFIG_PATH"
 else
   ok "Using existing config: $CONFIG_PATH"
@@ -763,7 +816,7 @@ if ! launchctl bootstrap "$LAUNCHD_DOMAIN" "$PLIST_PATH" 2>/dev/null; then
   fail "launchd bootstrap failed. Check logs: $INSTALL_DIR/logs/"
 fi
 
-wait_for_new_boot || fail "Could not verify a new AgentDesk process within ${READINESS_TIMEOUT_SECONDS}s. Check logs: $INSTALL_DIR/logs/"
+wait_for_new_boot || fail "Could not verify a new AgentDesk process within ${READINESS_TIMEOUT_SECONDS}s. Check the database settings in $CONFIG_PATH and logs: $INSTALL_DIR/logs/"
 ok "AgentDesk API is ready on port $INSTALL_PORT"
 INSTALL_COMMITTED=1
 

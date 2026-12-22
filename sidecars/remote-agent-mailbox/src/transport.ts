@@ -18,6 +18,7 @@ export interface Hooks {
   now(): number
   introspect(bearer: string): Promise<Record<string, unknown>>
   callback(url: string, body: string, headers: Record<string, string>, ms: number, readBody: boolean): Promise<Response>
+  routine(url: string, body: string, headers: Record<string, string>, ms: number): Promise<Response>
   secrets: Keys
 }
 
@@ -118,6 +119,7 @@ export function liveHooks(cfg: Config): Hooks {
   return {
     now: Date.now,
     callback: (url, body, headers, ms, readBody) => callbackPost(callbackUrl(url, cfg.origin), body, headers, ms, readBody),
+    routine: (url, body, headers, ms) => callbackPost(httpsUrl(url), body, headers, ms),
     secrets: {
       get: async (id) => (await entry(id)).getPassword(AbortSignal.timeout(timeout)),
       set: async (id, value) => (await entry(id)).setPassword(value, AbortSignal.timeout(timeout)),
