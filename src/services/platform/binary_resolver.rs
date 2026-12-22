@@ -692,7 +692,7 @@ pub fn apply_runtime_path(command: &mut Command) {
     }
 }
 
-pub fn augment_exec_path(command: &mut Command, binary_path: impl AsRef<Path>) {
+fn augment_exec_path(command: &mut Command, binary_path: impl AsRef<Path>) {
     if let Some(path) = exec_path_for_binary(binary_path.as_ref()) {
         command.env("PATH", path);
     } else {
