@@ -7,6 +7,7 @@ use crate::services::cluster::intake_router_hook::owner_record::output::{Artifac
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
 use crate::services::tui_o::store::{StoreError, damage};
+use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -114,7 +115,12 @@ impl Plan {
                 fingerprint.update([1]);
                 fingerprint.update(conversation.as_bytes());
                 fingerprint.update(sha256);
-                (split_with_source_ranges(body), DONE_FOOTER)
+                let pieces = if is_no_reply_only(body) {
+                    Vec::new()
+                } else {
+                    split_with_source_ranges(body)
+                };
+                (pieces, DONE_FOOTER)
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
             Terminal::Failed => (Vec::new(), FAILED_FOOTER),

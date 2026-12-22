@@ -1852,6 +1852,52 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
 }
 
 #[tokio::test]
+async fn no_reply_only_turn_posts_only_its_footer() {
+    let footer = "-# 완료 · Gemini · 12초";
+    for body in ["NO_REPLY", " no_reply\nNO_REPLY\n"] {
+        let fixture = Fixture::new();
+        let plan = Plan::record(
+            Seal {
+                steered: Vec::new(),
+                key: fixture.key,
+                last_seq: 8,
+                terminal: Terminal::Done {
+                    conversation: fixture.key.nonce,
+                    body: body.into(),
+                    sha256: hash(body),
+                    split_version: 1,
+                },
+            },
+            None,
+            Some(footer.into()),
+        )
+        .unwrap();
+        let mut store = fixture.open_store();
+        let wire = Wire::default();
+        let effects = Effects::default();
+        let mut replay = Replay::open(
+            &mut store,
+            &fixture.gate,
+            fixture.epoch(),
+            fixture.lease,
+            &plan,
+        )
+        .unwrap();
+        finish(&mut replay, &wire, &effects).await;
+        let posts: Vec<_> = wire
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| message.content.clone())
+            .collect();
+        assert_eq!(posts, [footer], "{body:?}");
+        assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
+    }
+    assert_eq!(derive("NO_REPLY 이유").body[0].payload, "NO_REPLY 이유");
+}
+
+#[tokio::test]
 async fn receipt_write_rejection_recovers_the_exact_post() {
     let fixture = Fixture::new();
     let plan = fixture.plan("short answer");
