@@ -29,6 +29,16 @@ pub(super) fn stamp(source: &Source, file: &std::fs::File) -> Result<Fingerprint
     Ok(open)
 }
 
+pub(super) fn still_holds(
+    source: &Source,
+    file: &File,
+    before: &Fingerprint,
+) -> Result<bool, String> {
+    #[cfg(any(test, feature = "test-support"))]
+    read_probe::after_read(&[]).map_err(|e| e.to_string())?;
+    Ok(stamp(source, file)? == *before)
+}
+
 /// Reads exactly `through..EOF` once; a stamp or byte that differs from the capture discards it.
 fn read_tail(source: &Source, tail: &Tail) -> Result<(Vec<u8>, std::fs::File), String> {
     read_tail_with(source, tail, |reader, bytes| {
