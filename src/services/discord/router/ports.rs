@@ -12,7 +12,7 @@ use crate::services::discord::shared_state::{
     PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{DispatchLease, Intervention, QueueIdentity};
+use crate::services::turn_orchestrator::QueueIdentity;
 
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
@@ -20,8 +20,10 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     promote_readiness_blocked,
     admit_and_finish_queued,
     start_exact_retry,
-    defer_promoted_dispatch,
     queued_head_inject_covers: super::queued_head_inject_covers,
+    watch_queued_parent: |shared, http, provider, source| {
+        super::intake_dispatch::boot_custody::watch_source((shared, http), provider, source, None, true);
+    },
     queued_head_ready: InjectOrigin::queued_head_ready,
     inject_queued_head,
     owned_original: super::input_payload::owned_original,
@@ -133,22 +135,6 @@ fn start_exact_retry<'a>(
     retry: crate::services::discord::replay_policy::ExactRetry,
 ) -> PortFuture<'a, crate::services::discord::replay_policy::ExactHandoff> {
     Box::pin(super::start_exact_retry(http, shared, channel_id, retry))
-}
-
-fn defer_promoted_dispatch<'a>(
-    shared: &'a Arc<SharedData>,
-    provider: &'a ProviderKind,
-    channel_id: ChannelId,
-    intervention: &'a Intervention,
-    dispatch_lease: Arc<DispatchLease>,
-) -> PortFuture<'a, bool> {
-    Box::pin(super::defer_promoted_dispatch_if_hosted_tui_busy(
-        shared,
-        provider,
-        channel_id,
-        intervention,
-        dispatch_lease,
-    ))
 }
 
 #[cfg(unix)]

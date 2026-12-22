@@ -26,9 +26,5 @@ pub fn set_owner_answered_hook(channel: ChannelId, hook: Option<OwnerAnsweredHoo
 
 pub fn request_unobserved(shared: &super::SharedData, channel: ChannelId) {
     let slot = shared.restart.deferred_hook_channels.get(&channel).unwrap();
-    slot.request(false, None);
-    assert!(
-        slot.pending_request
-            .load(std::sync::atomic::Ordering::Acquire)
-    );
+    slot.request(super::Schedule::Slow, channel);
 }

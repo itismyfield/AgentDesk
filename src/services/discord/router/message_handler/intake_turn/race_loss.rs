@@ -96,34 +96,31 @@ async fn enqueue_race_loss_requeued_intervention(
         }
     }
     if outcome.enqueued && outcome.persistence_error.is_none() {
-        if cause.wants_immediate_idle_recheck() {
-            crate::services::discord::queue_io::schedule_race_loss_requeue_post_enqueue_idle_recheck(
-                shared.clone(),
-                provider.clone(),
-                channel_id,
-            );
-        } else {
-            // #5170 A — the durable enqueue above stays exactly where it is (it
-            // is what closes the process-crash loss window). Only the wake
-            // policy changes: an immediate re-kick here would re-enter intake
-            // while the transition it just failed to take is still held, and
-            // every such failure enqueued again. Arm the slow fail-open
-            // backstop so the channel still drains if no other edge arrives —
-            // the same treatment the finalize epilogue already gives a
-            // transition-owned channel.
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                user_message_id = user_msg_id.get(),
-                "session-transition-busy intake queued durably; deferring the drain to the slow backstop instead of an immediate re-kick"
-            );
-            crate::services::discord::arm_slow_idle_queue_backstop_if_queue_nonempty(
+        use crate::services::discord::queue_io;
+        match cause {
+            QueuedIntakeCause::RaceLoss => {
+                queue_io::schedule_race_loss_requeue_post_enqueue_idle_recheck(
+                    shared.clone(),
+                    provider.clone(),
+                    channel_id,
+                )
+            }
+            QueuedIntakeCause::SessionTransitionBusy => queue_io::kick_after_transition(
                 shared,
                 provider,
                 channel_id,
+                channel_id,
                 "intake_session_transition_busy",
-            )
-            .await;
+            ),
+            QueuedIntakeCause::ExpiryDeferred => {
+                queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
+                    shared,
+                    provider,
+                    channel_id,
+                    "intake_expiry_deferred",
+                )
+                .await;
+            }
         }
     }
     outcome
@@ -612,6 +609,9 @@ pub(super) async fn handle_race_loss_enqueue(
             "  [{ts}] 🔀 RACE: message queued (another turn won), channel {}",
             channel_id
         ),
+        QueuedIntakeCause::ExpiryDeferred => {
+            tracing::info!(%channel_id, "queued until session expiry resolves")
+        }
         QueuedIntakeCause::SessionTransitionBusy => tracing::info!(
             "  [{ts}] 🔀 QUEUE: message queued (session transition held at intake), channel {}",
             channel_id
