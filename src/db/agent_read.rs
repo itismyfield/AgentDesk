@@ -2,19 +2,6 @@
 
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
-use super::search::{SearchRow, search_rows};
-
-pub async fn search_agents(pool: &PgPool, term: &str) -> Result<Vec<SearchRow>, sqlx::Error> {
-    search_rows(
-        pool,
-        term,
-        "SELECT id, name AS title, name_ko AS alternate_title, status,
-                NULL::text AS repo, NULL::bigint AS number
-         FROM agents",
-    )
-    .await
-}
-
 macro_rules! agent_rows_query {
     ($clause:literal) => {
         concat!(

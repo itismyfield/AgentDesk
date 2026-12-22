@@ -364,13 +364,6 @@ pub async fn run_pre_emit_guard(
         // Auto-retry: persist Discord history for LLM injection, then queue the
         // original user message as an internal follow-up instead of self-routing
         // through /api/discord/send announce.
-        //
-        // #897 round-4 Medium: a `rebind_origin` inflight has no real
-        // user message or text to retry with (`user_msg_id=0`,
-        // user_text="/api/inflight/rebind"), so auto-retry would
-        // enqueue a garbage internal follow-up. Skip the retry; the
-        // operator is expected to re-invoke `/api/inflight/rebind`
-        // once the tmux session is healthy again.
         match crate::services::discord::inflight::load_inflight_state(
             watcher_provider,
             channel_id.get(),

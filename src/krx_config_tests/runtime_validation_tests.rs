@@ -63,43 +63,20 @@ fn runtime_audit_load_preserves_removed_runtime_cause() {
 
 #[test]
 fn cluster_value_config_preserves_yaml_contract() {
-    use crate::config::{
-        ClusterBlackoutWindowConfig, ClusterConfig, ClusterDispatchRoutingConfig, ClusterNodeConfig,
-    };
+    use crate::config::{ClusterConfig, ClusterNodeConfig};
 
     let yaml = r#"
 nodes:
   worker:
-    max_concurrent_dispatches: 3
-blackout_windows:
-  worker:
-    - start: "22:00"
-      end: "06:00"
-dispatch_routing:
-  constraints: [blackout]
+    allow_private_forwarding: true
 "#;
     let config: ClusterConfig = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(
         config.nodes["worker"],
         ClusterNodeConfig {
-            max_concurrent_dispatches: Some(3),
             trusted_forward_origin: None,
-            allow_private_forwarding: false,
+            allow_private_forwarding: true,
             allow_insecure_http_forwarding: false,
-        }
-    );
-    assert_eq!(
-        config.blackout_windows["worker"],
-        [ClusterBlackoutWindowConfig {
-            start: "22:00".into(),
-            end: "06:00".into(),
-            reason: None,
-        }]
-    );
-    assert_eq!(
-        config.dispatch_routing,
-        ClusterDispatchRoutingConfig {
-            constraints: vec!["blackout".into()],
         }
     );
 
@@ -110,19 +87,12 @@ dispatch_routing:
             .get("trusted_forward_origin")
             .is_none()
     );
-    assert!(
-        output["blackout_windows"]["worker"][0]
-            .get("reason")
-            .is_none()
-    );
-    let input: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
-    assert_eq!(output["dispatch_routing"], input["dispatch_routing"]);
     assert_eq!(
         serde_yaml::from_str::<ClusterConfig>(&serialized).unwrap(),
         config
     );
     assert_eq!(
-        std::any::type_name::<ClusterDispatchRoutingConfig>(),
-        "adk_runtime::config::cluster_types::ClusterDispatchRoutingConfig"
+        std::any::type_name::<ClusterNodeConfig>(),
+        "adk_runtime::config::cluster_types::ClusterNodeConfig"
     );
 }

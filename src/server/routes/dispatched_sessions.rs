@@ -10,7 +10,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 
 pub use crate::services::dispatched_sessions::{
     DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, KillTmuxOptions,
-    ListDispatchedSessionsQuery, TmuxOutputQuery, UpdateDispatchedSessionBody,
+    ListDispatchedSessionsQuery, SessionOutputQuery,
 };
 
 /// GET /api/dispatched-sessions
@@ -34,20 +34,6 @@ pub async fn hook_session(
         Json(body),
     )
     .await
-}
-
-/// DELETE /api/dispatched-sessions/cleanup — manual: delete disconnected sessions
-pub async fn cleanup_sessions(
-    State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::cleanup_sessions(State(state)).await
-}
-
-/// DELETE /api/dispatched-sessions/gc-threads — periodic: delete stale thread sessions
-pub async fn gc_thread_sessions(
-    State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::gc_thread_sessions(State(state)).await
 }
 
 /// DELETE /api/dispatched-sessions/webhook — delete a session by session_key
@@ -112,52 +98,19 @@ pub async fn clear_session_id_by_key(
     ))
 }
 
-/// PATCH /api/dispatched-sessions/:id
-pub async fn update_dispatched_session(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-    Json(body): Json<UpdateDispatchedSessionBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::update_dispatched_session(
-        State(state),
-        Path(id),
-        Json(body),
-    )
-    .await
-}
-
-/// GET /api/sessions/{id}/tmux-output?lines=N
-pub async fn tmux_output(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<i64>,
-    Query(params): Query<TmuxOutputQuery>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    crate::services::dispatched_sessions::tmux_output(
-        State(state),
-        headers,
-        Path(id),
-        Query(params),
-        crate::services::discord::admin_host_guard::session_key_refusal_port,
-        false,
-    )
-    .await
-}
-
 /// GET /api/sessions/{id}/output?lines=N
 pub async fn session_output(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Query(params): Query<TmuxOutputQuery>,
+    Query(params): Query<SessionOutputQuery>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    crate::services::dispatched_sessions::tmux_output(
+    crate::services::dispatched_sessions::session_output(
         State(state),
         headers,
         Path(id),
         Query(params),
         crate::services::discord::admin_host_guard::session_key_refusal_port,
-        true,
     )
     .await
 }
@@ -241,6 +194,29 @@ pub(crate) fn precondition_changed_response(
     )
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Default, serde::Serialize)]
+pub(crate) struct SessionReconcileResponse {
+    ok: bool,
+    session_key: String,
+    reconciled: bool,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'static str>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mailbox_foreground_released: Option<bool>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mailbox_release_verdict: Option<&'static str>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qualification: Option<&'static str>,
+}
+
 /// POST /api/sessions/{session_key}/reconcile-stale-turn
 pub async fn reconcile_stale_turn(
     State(state): State<AppState>,
@@ -276,23 +252,26 @@ pub async fn reconcile_stale_turn(
                 }
                 None => crate::services::discord::zombie_foreground_release::ZombieForegroundReleaseOutcome::default(),
             };
-            Ok(ok(serde_json::json!({
-                "ok": true,
-                "session_key": session_key,
-                "reconciled": true,
-                "status": "idle",
-                "mailbox_foreground_released": release.released,
-                "mailbox_release_verdict": release.verdict_str(),
-                "qualification": qualification.as_str(),
+            Ok(ok(serde_json::json!(SessionReconcileResponse {
+                ok: true,
+                session_key,
+                reconciled: true,
+                reason: None,
+                status: Some("idle"),
+                mailbox_foreground_released: Some(release.released),
+                mailbox_release_verdict: Some(release.verdict_str()),
+                qualification: Some(qualification.as_str()),
             })))
         }
         crate::services::stale_turn_reconciler::SessionReconcileOutcome::Unchanged => {
-            Ok(ok(serde_json::json!({
-                "ok": true,
-                "session_key": session_key,
-                "reconciled": false,
-                "reason": "session is live, or has an inflight turn record, \
-                           or its tmux evidence was not terminal",
+            Ok(ok(serde_json::json!(SessionReconcileResponse {
+                ok: true,
+                session_key,
+                reason: Some(
+                    "session is live, or has an inflight turn record, \
+                     or its tmux evidence was not terminal"
+                ),
+                ..Default::default()
             })))
         }
         crate::services::stale_turn_reconciler::SessionReconcileOutcome::PreconditionChanged(

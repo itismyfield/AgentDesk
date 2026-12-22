@@ -88,7 +88,7 @@ import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 api, start, end = sys.argv[1:]
@@ -211,7 +211,6 @@ signals = {
 log_dir = Path(os.environ.get("B10_LOG_DIR", str(Path.home() / ".adk/release/logs")))
 logs = sorted(path for path in log_dir.glob("dcserver.stdout.log*")
               if re.fullmatch(r"dcserver\.stdout\.log(?:\.[0-9]+)?", path.name))
-outbox_ids = set()
 first_seen = last_seen = None
 partial_line = False
 episodes = {}
@@ -255,38 +254,16 @@ for path in logs:
                 if (re.search(r'\bvariable="?AGENTDESK_HEADLESS_DURABLE_OUTBOX\b', line)
                         and "invalid boolean environment variable; using default" in line):
                     print("log", at.isoformat(), "-", "-", "outbox_rollout_defaulted")
-                if "headless delivery" in line or "terminal delivery marker" in line:
-                    outbox_ids.update(int(x) for x in re.findall(r"\b(?:headless (?:delivery )?outbox row|outbox|session .+? row) ([0-9]+)\b", line))
     except (OSError, UnicodeError, TypeError):
         print("log_read INCONCLUSIVE")
 if partial_line or not first_seen or not first_seen <= begin < finish <= last_seen:
     print("log_bounds INCONCLUSIVE")
 else:
     print("log_bounds", first_seen.isoformat(), last_seen.isoformat())
-
-ids = sorted(outbox_ids)
-for offset in range(0, len(ids), 50):
-    query = urlencode({"ids": ",".join(map(str, ids[offset:offset + 50]))})
-    try:
-        evidence = get("/api/message-outbox/failed?" + query)
-        for row in evidence["rows"]:
-            if row["source"] == "headless_turn" and row["reason_code"] == "headless.delivery":
-                target = re.fullmatch(r"channel:([0-9]+)", row.get("target") or "")
-                print("body_outbox", channel(target[1]) if target else "-",
-                      row["created_at"], row.get("sent_at"),
-                      label(row["status"], "pending claimed processing sent failed cancelled"),
-                      "exact" if (row.get("dedupe_key") or "").startswith("headless_delivery:v2|") else "other",
-                      "body_present" if (row.get("content_snippet") or "").strip() else "body_unconfirmed")
-        if evidence["missing_ids"]:
-            print("outbox_missing INCONCLUSIVE", len(evidence["missing_ids"]))
-    except (OSError, ValueError, KeyError, TypeError):
-        print("outbox_get INCONCLUSIVE")
-if not ids:
-    print("outbox_row_sample INCONCLUSIVE")
 PY
 ```
 
-기존 로그 신호는 [first activation](../../src/services/tui_o/writer/activation.rs#L121), [deferred adoption](../../src/services/tui_o/writer/deferred.rs), [headless enqueue·보관 로그](../../src/services/discord/turn_bridge/headless_delivery.rs#L326), [row hold](https://github.com/itismyfield/AgentDesk/blob/b4f54ddbe52c5aa4d4073c0ae464386c63472d77/src/services/discord/recovery_engine/herdr_row_end/diagnostics.rs#L171), [writer notice 결과](../../src/services/tui_o/writer/restart_notice.rs#L102)에 있다. 이름에 `failed`가 붙은 [outbox GET](../../src/server/routes/message_outbox.rs#L201)은 [지정 row의 현재 상태](../../src/services/message_outbox_recovery_support.rs#L105)를 조회한다. 로그에서 확인한 row만 대상으로 하므로 성공 전체의 분모로 쓰지 않는다.
+기존 로그 신호는 [first activation](../../src/services/tui_o/writer/activation.rs#L121), [deferred adoption](../../src/services/tui_o/writer/deferred.rs), [headless enqueue·보관 로그](../../src/services/discord/turn_bridge/headless_delivery.rs#L326), [row hold](https://github.com/itismyfield/AgentDesk/blob/b4f54ddbe52c5aa4d4073c0ae464386c63472d77/src/services/discord/recovery_engine/herdr_row_end/diagnostics.rs#L171), [writer notice 결과](../../src/services/tui_o/writer/restart_notice.rs#L102)에 있다. 로그로는 outbox 인수·보류·실패 신호까지만 확인한다. 행의 `sent` 여부는 조회하지 않으므로 INCONCLUSIVE로 둔다.
 
 로그 창과 회전 경계를 원본에서 확인하고, `body_records`의 `result confirmed`를 writer/adoption 시각과 대조한다. 사용 횟수의 분모는 동일 창의 확인된 실행과 출처가 있는 request로 잡고 `begin`은 시도 수에만 사용한다. 부팅 연결은 API의 boot 경계를 쓴다. 채널·시각만 같은 중단과 안내는 대응 episode가 유일할 때만 연결한다. `headless_prompt_prep`와 `direct_pending_restore`는 출처의 단서이며 확인된 실행·episode에 대응시킨다. 기존 evaluator가 읽은 manifest, boot 연결, drain 또는 로그 창이 불완전하면 해당 항목은 INCONCLUSIVE로 둔다. 확정 위반은 불완전한 창에서도 양의 증거로 보존한다. 기존 계측으로 플래그·origin·성공 intent나 대기 원인을 식별할 수 없는 경우도 미확인으로 남긴다. 결과 표에는 호스트, UTC 창, 실행·origin·선택 이유별 분모, 별칭별 확인 건수와 미확인 수를 기록한다.
 

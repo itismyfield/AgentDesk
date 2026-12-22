@@ -16,8 +16,8 @@ use crate::db::campaigns::stale::{judged_waits, open_issues_without_node, stale_
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use dashboard_response::{
-    CampaignDetailResponse, CampaignListResponse, CampaignLive, CampaignStaleResponse,
-    CampaignSummaryListResponse,
+    CampaignDeleteResponse, CampaignDetailResponse, CampaignListResponse, CampaignLive,
+    CampaignStaleResponse, CampaignSummaryListResponse, CampaignWriteResponse,
 };
 
 /// A ledger write carries the whole DAG, so campaign routes need far more than the
@@ -281,7 +281,7 @@ fn ledger_body<T>(body: Result<Json<T>, JsonRejection>) -> AppResult<T> {
 pub async fn create(
     State(state): State<AppState>,
     body: Result<Json<CreateCampaign>, JsonRejection>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<CampaignWriteResponse>)> {
     let body = ledger_body(body)?;
     body.read_only_priority.reject()?;
     let id = body.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -300,7 +300,7 @@ pub async fn replace(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Result<Json<ReplaceCampaign>, JsonRejection>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<CampaignWriteResponse>> {
     let body = ledger_body(body)?;
     body.read_only_priority.reject()?;
     if body.nodes_partial {
@@ -315,8 +315,8 @@ pub async fn replace(
 pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<Json<Value>> {
-    let revisions = campaigns::delete(state.require_pg_pool()?, &id)
+) -> AppResult<Json<CampaignDeleteResponse>> {
+    let deleted_revisions = campaigns::delete(state.require_pg_pool()?, &id)
         .await
         .map_err(|e| match e {
             CampaignError::Conflict => AppError::conflict(
@@ -324,31 +324,17 @@ pub async fn delete(
             ),
             other => error(other),
         })?;
-    Ok(Json(
-        json!({ "deleted": id, "deleted_revisions": revisions }),
-    ))
-}
-
-pub async fn get_node(
-    State(state): State<AppState>,
-    Path((id, node_id)): Path<(String, String)>,
-) -> AppResult<Json<Value>> {
-    let campaign = campaigns::get(state.require_pg_pool()?, &id)
-        .await
-        .map_err(error)?;
-    let node = campaign
-        .nodes
-        .into_iter()
-        .find(|node| node.input.id == node_id)
-        .ok_or_else(|| AppError::not_found("campaign node not found"))?;
-    Ok(Json(json!({ "node": node })))
+    Ok(Json(CampaignDeleteResponse {
+        deleted: id,
+        deleted_revisions,
+    }))
 }
 
 pub async fn patch_node(
     State(state): State<AppState>,
     Path((id, node_id)): Path<(String, String)>,
     Json(body): Json<PatchCampaignNode>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<CampaignWriteResponse>> {
     let pool = state.require_pg_pool()?;
     let mut campaign = campaigns::get(pool, &id).await.map_err(error)?;
     if campaign.revision != body.expected_revision {
@@ -401,7 +387,7 @@ async fn replace_campaign(
     id: &str,
     expected_revision: i64,
     input: CampaignInput,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<CampaignWriteResponse>> {
     let pool = state.require_pg_pool()?;
     let targets = crate::server::campaign_deploy_checks::targets(
         &state.config,
@@ -413,7 +399,7 @@ async fn replace_campaign(
     Ok(campaign_write_response(write))
 }
 
-fn campaign_write_response(write: campaigns::CampaignWrite) -> Json<Value> {
+fn campaign_write_response(write: campaigns::CampaignWrite) -> Json<CampaignWriteResponse> {
     let campaign = write.campaign;
     if write.warn_node_limit {
         crate::services::observability::record_campaign_node_limit_near(
@@ -421,7 +407,7 @@ fn campaign_write_response(write: campaigns::CampaignWrite) -> Json<Value> {
             campaign.nodes.len(),
         );
     }
-    Json(json!({ "campaign": campaign }))
+    Json(CampaignWriteResponse { campaign })
 }
 
 #[cfg(test)]

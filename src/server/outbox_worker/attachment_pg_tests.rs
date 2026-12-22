@@ -181,29 +181,6 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
     assert!(
         settle_outbox_lease_pg(&pool, &reclaimed[0], Some(("retry exhausted", exhausted))).await
     );
-    crate::services::message_outbox_recovery::redrive_failed_rows(
-        &pool,
-        &[persistent],
-        "image-redrive",
-        "test durable image replay",
-        false,
-    )
-    .await
-    .unwrap();
-    let redriven = claim_pending_message_outbox_batch_pg(&pool, "redriven-worker").await;
-    assert_eq!(redriven.len(), 1);
-    assert_eq!(redriven[0].id, persistent);
-    assert_eq!(
-        redriven[0]
-            .attachment
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .data,
-        image().data
-    );
-    assert_eq!(redriven[0].delivery_ids(), ids);
     assert_ne!(persistent, ttl);
     pool.close().await;
     db.drop().await;
@@ -363,7 +340,7 @@ async fn image_prod_options_and_sent_cleanup_preserve_sentinel_pg() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(retained, "failed image must keep bytes for redrive");
+    assert!(retained, "failed image must keep bytes");
     pool.close().await;
     db.drop().await;
 }

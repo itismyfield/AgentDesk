@@ -74,7 +74,6 @@ const AUDIT_RECORD_RETENTION_DAYS: i32 = 180; // audit, recovery-audit and termi
 const API_FRICTION_EVENT_RETENTION_DAYS: i32 = 90; // repeat-pattern detection window
 const MEMENTO_FEEDBACK_STATS_RETENTION_DAYS: i32 = 90; // feedback totals window
 const DISPATCH_EVENT_RETENTION_DAYS: i32 = 90; // status-transition log of any dispatch
-const REDRIVE_AUDIT_RETENTION_DAYS: i32 = 90; // outbox redrive idempotency ledger
 const ENTRY_TRANSITION_RETENTION_DAYS: i32 = 90; // auto-queue entry status transitions
 const DELIVERY_EVENT_RETENTION_DAYS: i32 = 90; // dispatch delivery attempts
 const REVIEW_TUNING_RETENTION_DAYS: i32 = 90; // review tuning outcomes (the aggregate reads 30 days)

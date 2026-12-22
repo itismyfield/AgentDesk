@@ -37,11 +37,15 @@ pub struct MigrationDiagnostics {
 }
 
 /// Response body for `GET /api/provider-cli`.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderCliStatusResponse {
     pub catalog: Vec<ProviderCatalogEntry>,
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
     pub providers: Vec<ProviderDiagnostics>,
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
     pub migrations: Vec<MigrationDiagnostics>,
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
     pub generated_at: DateTime<Utc>,
 }
 
@@ -50,13 +54,4 @@ pub fn migration_state_wire_value(state: &MigrationState) -> String {
         .ok()
         .and_then(|value| value.as_str().map(str::to_string))
         .unwrap_or_else(|| format!("{state:?}"))
-}
-
-/// Request body for `PATCH /api/provider-cli/{provider}`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ProviderCliActionRequest {
-    /// "confirm_promote" | "rollback" | "rollback_to_previous"
-    pub action: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub evidence: Option<String>,
 }

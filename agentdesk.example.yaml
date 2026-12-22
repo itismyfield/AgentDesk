@@ -29,10 +29,8 @@ cluster:
   # HTTPS by default, have path `/`, and contain no userinfo, query, or fragment.
   nodes:
     example-main-node:
-      max_concurrent_dispatches: 4
       trusted_forward_origin: "https://main.example.net:8791"
     example-worker-node:
-      max_concurrent_dispatches: 4
       # Private RFC1918, IPv6 ULA, and Tailscale CGNAT addresses require this
       # node-specific opt-in. Loopback, link-local, metadata, unspecified,
       # multicast, and deprecated IPv6 site-local fec0::/10 targets remain
@@ -44,11 +42,6 @@ cluster:
       # together with allow_private_forwarding. HTTP to public or mixed DNS is
       # always rejected. HTTPS private forwarding does not need this flag.
       # allow_insecure_http_forwarding: true
-  blackout_windows:
-    example-main-node:
-      - start: "23:00"
-        end: "23:30"
-        reason: "maintenance"
   # Intake routing is opt-in. Keep disabled until runners advertise
   # intake_worker capability and the operator is ready to test observe/enforce.
   intake_routing:
@@ -61,11 +54,9 @@ cluster:
     stale_claim_recovery_secs: 60
     max_attempts_per_message: 5
     retry_authorization_secs: 300
-  # #4351. The gateway node is the node every conversational tmux session runs
-  # on. Left unset, the Discord gateway lease is pure first-come, so restart
-  # ordering silently decides where sessions live. Set it to pin the gateway to
-  # one instance: a non-preferred node yields the lease when this node is
-  # online, and takes it when this node is offline (failover is unchanged).
+  # Prefer this instance for the Discord gateway lease, not for session placement.
+  # If unset, the first eligible node takes the lease. Other nodes can take over
+  # when the preferred gateway is offline.
   # gateway_preferred_instance_id: "example-main-node"
   # gateway_yield_grace_secs: 90
   # An idle gateway lease session is ended by PostgreSQL after this many seconds,
@@ -153,7 +144,7 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-e2e.prompt.md"
         runtime: tui
 
-  # Add this worker's channel to session_hosts.tmux_channels when enabling a Herdr default.
+  # Legacy tmux compatibility test cell, not a template for new TUI channels.
   - id: adk-claude-tui-2-e2e
     peer_directory: false
     name: "ADK Claude tui (tmux) E2E"
@@ -195,10 +186,10 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-e2e-orchestrator.prompt.md"
         runtime: tui
 
-# Host selection takes effect on restart. Replace the sample ID with your Discord channel ID.
-# An explicit Herdr channel mapping overrides the default. List tmux exceptions in tmux_channels.
-# For tmux-only use, omit default_endpoint and list every Claude or Codex TUI channel in tmux_channels.
-# Enable runtime.herdr_turn_enabled for Claude and runtime.herdr_codex_turn_enabled for Codex on Herdr.
+# For new managed TUI channels on Unix, configure a Herdr endpoint on the execution node.
+# An explicit Herdr channel mapping overrides default_endpoint. Host selection takes effect on restart.
+# Enable runtime.herdr_turn_enabled for Claude or runtime.herdr_codex_turn_enabled for Codex.
+# Leave tmux_channels unset for new channels. For a legacy binding, use its actual Discord channel ID.
 # session_hosts:
 #   herdr:
 #     default_endpoint: example-local
@@ -208,7 +199,7 @@ agents:
 #         socket_path: /example/herdr/herdr.sock
 #         herdr_home: /example/herdr
 #         herdr_session: agentdesk
-#   tmux_channels: ["123456789012345679"]
+#   # tmux_channels: ["123456789012345679"]
 session_hosts: {}
 
 github:
@@ -255,10 +246,9 @@ runtime:
   # value still matches the live one. Caveats: observe and enforce each read the
   # per-spawn .spawn_nonce marker twice per destruction decision, so leaving
   # legacy is what turns that marker I/O on (#5399 stopped legacy from paying
-  # for a comparison it discards); a missing or unreadable nonce is a deny under
-  # enforce, which means a host with no tmux marker store refuses both paths
-  # unconditionally; and no mode restores the #5067 in-flight emission fences
-  # T3-A1 removed.
+  # for a comparison it discards). In enforce mode, a missing or unreadable
+  # marker blocks those two legacy watcher removals, including on hosts without
+  # a tmux marker store. No mode restores the #5067 in-flight emission fences.
   execution_identity_mode: legacy
   context_compact_percent: 60
   context_compact_percent_codex: 75

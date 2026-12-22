@@ -1,5 +1,4 @@
 import type { UiLanguage } from "../i18n";
-import type { RoutingDecisionTrace } from "./routingDecision";
 
 export type { UiLanguage };
 
@@ -130,25 +129,7 @@ export interface TaskLog {
   created_at: number;
 }
 
-export interface AuditLogEntry {
-  id: string;
-  actor: string;
-  action: string;
-  entity_type: string;
-  entity_id: string;
-  summary: string;
-  metadata?: Record<string, unknown> | null;
-  decision_trace?: RoutingDecisionTrace | null;
-  created_at: number;
-  /* Enrichment fields populated by the audit-logs LEFT JOIN with kanban_cards
-     when entity_type === "kanban_card". Used by the agent drawer's restored
-     "감사 / Audit" panel so rows can render the human-readable card title +
-     issue number instead of raw `kanban_card:UUID` strings (#1258 follow-up). */
-  card_title?: string | null;
-  card_issue_number?: number | null;
-  card_issue_url?: string | null;
-  card_assigned_agent_id?: string | null;
-}
+export type { AuditLogView as AuditLogEntry } from "../api/generated/dashboardResponses";
 
 // CLI Status
 export interface CliToolStatus {

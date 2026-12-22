@@ -1,8 +1,4 @@
-use axum::{
-    Json,
-    extract::{Query, State},
-    http::StatusCode,
-};
+use axum::{Json, extract::State, http::StatusCode};
 use serde_json::Value;
 
 use super::{AppState, pg_pool};
@@ -19,17 +15,20 @@ pub async fn status(
     service::status(&state).await
 }
 
-pub async fn draft_get(state: State<AppState>) -> AppResult<(StatusCode, Json<Value>)> {
+pub async fn draft_get(
+    state: State<AppState>,
+) -> AppResult<(StatusCode, Json<service::OnboardingDraftResponse>)> {
     service::draft_get(&state).await
 }
 
 pub async fn draft_put(
     body: Json<service::OnboardingDraft>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<service::OnboardingDraftSavedResponse>)> {
     service::draft_put(body.0).await
 }
 
-pub async fn draft_delete() -> AppResult<(StatusCode, Json<Value>)> {
+pub async fn draft_delete() -> AppResult<(StatusCode, Json<service::OnboardingDraftDeletedResponse>)>
+{
     service::draft_delete().await
 }
 
@@ -37,12 +36,6 @@ pub async fn validate_token(
     body: Json<service::ValidateTokenBody>,
 ) -> (StatusCode, Json<service::OnboardingValidateTokenResponse>) {
     service::validate_token(body.0).await
-}
-
-pub async fn channels(
-    Query(query): Query<service::ChannelsQuery>,
-) -> AppResult<(StatusCode, Json<service::OnboardingChannelsResponse>)> {
-    service::channels(query).await
 }
 
 pub async fn channels_post(
