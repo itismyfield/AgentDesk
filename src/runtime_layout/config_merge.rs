@@ -102,35 +102,60 @@ mod retirement_tests {
         fs::write(credential_token_path(root, "command"), "first").unwrap();
         fs::write(credential_token_path(root, "command_2"), "second").unwrap();
         fs::write(credential_token_path(root, "announce"), "third").unwrap();
-        let active = startup(root, &path);
-        assert!(active.bots.contains_key("provider") && active.bots.contains_key("provider_2"));
-        let first = fs::read(&path).unwrap();
-        let yaml: serde_yaml::Value = serde_yaml::from_slice(&first).unwrap();
-        let bots = &yaml["discord"]["bots"];
-        assert!(bots.get("command").is_none() && bots.get("command_2").is_none());
-        assert_eq!(bots["provider"]["provider"].as_str(), Some("claude"));
-        assert_eq!(
-            bots["provider"]["auth"]["allow_all_users"].as_bool(),
-            Some(false)
-        );
-        assert_eq!(bots["provider_2"]["provider"].as_str(), Some("codex"));
-        assert_eq!(bots["provider_2"]["token"].as_str(), Some("inline"));
-        assert_eq!(bots["announce"]["description"].as_str(), Some("utility"));
-        assert_eq!(yaml["extra"].as_str(), Some("keep"));
-        for (bot, expected) in [
-            ("provider", "first"),
-            ("provider_2", "second"),
-            ("announce", "third"),
-        ] {
+        let mut settled = None;
+        for _ in 0..2 {
+            let active = startup(root, &path);
+            for (slot, provider) in [
+                ("provider", Some("claude")),
+                ("provider_2", Some("codex")),
+                ("command", None),
+            ] {
+                assert_eq!(active.bots[slot].provider.as_deref(), provider, "{slot}");
+            }
+            let written = fs::read(&path).unwrap();
+            let yaml: serde_yaml::Value = serde_yaml::from_slice(&written).unwrap();
+            let bots = &yaml["discord"]["bots"];
+            assert!(bots.get("announce").is_none() && bots.get("command_2").is_none());
+            assert_eq!(bots["provider"]["provider"].as_str(), Some("claude"));
             assert_eq!(
-                fs::read_to_string(credential_token_path(root, bot)).unwrap(),
-                expected
+                bots["provider"]["auth"]["allow_all_users"].as_bool(),
+                Some(false)
             );
+            assert_eq!(bots["provider_2"]["provider"].as_str(), Some("codex"));
+            assert_eq!(bots["provider_2"]["token"].as_str(), Some("inline"));
+            assert!(bots["command"].get("provider").is_none());
+            assert_eq!(bots["command"]["description"].as_str(), Some("utility"));
+            assert_eq!(yaml["extra"].as_str(), Some("keep"));
+            for (bot, expected) in [
+                ("provider", "first"),
+                ("provider_2", "second"),
+                ("command", "third"),
+            ] {
+                assert_eq!(
+                    fs::read_to_string(credential_token_path(root, bot)).unwrap(),
+                    expected
+                );
+            }
+            assert!(!credential_token_path(root, "announce").exists());
+            assert!(!credential_token_path(root, "command_2").exists());
+            assert_eq!(settled.get_or_insert_with(|| written.clone()), &written);
         }
-        assert!(!credential_token_path(root, "command").exists());
-        assert!(!credential_token_path(root, "command_2").exists());
-        startup(root, &path);
-        assert_eq!(fs::read(&path).unwrap(), first);
+
+        for bot in ["provider", "provider_2", "command"] {
+            fs::remove_file(credential_token_path(root, bot)).unwrap();
+        }
+        fs::write(&path, "server: {}\ndiscord: {bots: {announce: {description: utility}, claude: {provider: claude}}}\n").unwrap();
+        fs::write(credential_token_path(root, "announce"), "third").unwrap();
+        for _ in 0..2 {
+            let active = startup(root, &path);
+            assert!(active.bots.contains_key("command") && active.bots.contains_key("claude"));
+            assert_eq!(
+                fs::read_to_string(credential_token_path(root, "command")).unwrap(),
+                "third"
+            );
+            assert!(!credential_token_path(root, "provider").exists());
+            assert!(!credential_token_path(root, "announce").exists());
+        }
     }
 
     #[test]
