@@ -108,11 +108,11 @@ impl HostedPaneRig {
             pane_id: PANE.into(),
         });
         record.expected = Some(expected);
-        fs::write(
-            crate::services::session_host::session_temp_path(session, "spawn_nonce"),
-            &nonce,
-        )
-        .unwrap();
+        let host_kind = crate::services::herdr_launch::host_kind_temp_ext_for_test();
+        for (extension, value) in [(host_kind, "herdr"), ("spawn_nonce", nonce.as_str())] {
+            let path = crate::services::session_host::session_temp_path(session, extension);
+            fs::write(path, value).unwrap();
+        }
         let key = crate::services::discord::adk_session::build_namespaced_session_key(
             token, provider, session,
         );
