@@ -28,6 +28,7 @@ scripts/ci/test_wait_allowlist.txt merge=agentdesk-list
 # hand-authored / emitted by a different generator and must never be clobbered.
 docs/generated/route-inventory.md merge=regen-inventory
 docs/generated/worker-inventory.md merge=regen-inventory
+docs/data/api-endpoints.json merge=regen-inventory
 
 # #5071 T4-B2a: the relay-obligation golden corpus is byte-exact fixture DATA,
 # and one case (`malformed_and_nonobject.jsonl`) is deliberately not valid
