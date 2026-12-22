@@ -590,7 +590,9 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 | `source` | provider, 기록 당시 CLI 버전, 사고 설명과 시각 구간 |
 
 사건의 `at_ms`는 누적 밀리초이며 앞 사건과의 차이가 최소 실행 간격이다.
-12-20 사고 재생에서는 SessionStart를 보낸 뒤 `binding_events`에 Pending이 기록돼야 transcript를 만든다.
+12-20 사고 재생에서는 SessionStart를 보낸 뒤 `binding_events`의 Pending을 확인한다.
+Claude가 처음 시작할 때 Pending 다음이 Resolved라면 `create` 시각에는 빈 파일을 공개하지 않는다. 첫 입력을 받은 뒤 첫 행을 쓰면서 transcript를 만든다.
+입력을 연결할 때 빈 파일이 이미 있으면 서버는 세션을 연결된 상태로 판단해 첫 사용자 행에서 SessionStart를 검증하는 단계를 건너뛸 수 있다.
 첫 사용자 행을 쓴 뒤 Resolved와 Source(session_start)를 확인하고 첫 UserPromptSubmit을 보낸다. 그 다음에는 Source(user_prompt_submit)을 확인한다.
 SessionStart 요청은 첫 입력을 허용하므로 먼저 보내고, HTTP 전달 완료 기록은 Resolved까지 보류한다. 1초 지연 시험에서는 이 보류 없이 전송만 늦춘다.
 각 행이 10초 안에 나타나지 않으면 로그 이름과 행 번호, 기대한 값을 남기고 실패한다.

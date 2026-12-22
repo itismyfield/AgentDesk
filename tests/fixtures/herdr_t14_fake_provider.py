@@ -507,6 +507,9 @@ def run(events):
         if kind == "create":
             if binding_index < len(observed) and observed[binding_index][0] == "pending":
                 before_binding(binding_index + 1)
+                if (PROVIDER == "claude" and binding_index < len(observed)
+                        and observed[binding_index][0] == "resolved"):
+                    continue
             create()
         elif kind == "hook":
             name = event["hook"]
