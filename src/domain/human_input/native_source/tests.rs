@@ -1,14 +1,6 @@
 use super::*;
 use serde_json::json;
 
-pub(super) fn json_nodes(value: &Value) -> usize {
-    1 + match value {
-        Value::Array(items) => items.iter().map(json_nodes).sum::<usize>(),
-        Value::Object(fields) => fields.values().map(json_nodes).sum::<usize>(),
-        _ => 0,
-    }
-}
-
 fn ticket(id: u64, pre_source: bool) -> Value {
     let source = if pre_source {
         json!({"kind":"pre_source","expected_session_id":null,

@@ -188,15 +188,6 @@ impl<'de> Deserialize<'de> for Key {
 }
 
 impl Key {
-    #[cfg(test)]
-    pub(crate) fn json_node_counts(&self) -> (usize, usize) {
-        let before = super::tests::json_nodes(&self.to_value());
-        match &*self.0 {
-            Shape::Typed(_) => (before, 0),
-            Shape::Opaque(_) => (before, before),
-        }
-    }
-
     pub fn to_value(&self) -> Value {
         match &*self.0 {
             Shape::Typed(typed) => json!(typed),
@@ -376,6 +367,29 @@ impl Key {
         match &*self.0 {
             Shape::Typed(typed) => Some(known(typed)),
             Shape::Opaque(value) => value.pointer(pointer)?.as_str(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod measurements {
+    use super::{Key, Shape, Value};
+
+    fn json_nodes(value: &Value) -> usize {
+        1 + match value {
+            Value::Array(items) => items.iter().map(json_nodes).sum::<usize>(),
+            Value::Object(fields) => fields.values().map(json_nodes).sum::<usize>(),
+            _ => 0,
+        }
+    }
+
+    impl Key {
+        pub(crate) fn json_node_counts(&self) -> (usize, usize) {
+            let before = json_nodes(&self.to_value());
+            match &*self.0 {
+                Shape::Typed(_) => (before, 0),
+                Shape::Opaque(_) => (before, before),
+            }
         }
     }
 }
