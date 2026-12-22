@@ -53,14 +53,21 @@ pub(in crate::services::discord::commands) async fn dormant(
     channel: ChannelId,
 ) -> bool {
     let provider = ProviderKind::Claude;
-    herdr_claude_tui(&provider, channel, true)
-        && match recorded(shared, &provider, channel).await {
-            HostedLookup::Missing => true,
-            HostedLookup::Found(row) => {
-                matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Retired)
-            }
-            _ => false,
+    if !herdr_claude_tui(&provider, channel, true) {
+        return false;
+    }
+    match (
+        recorded(shared, &provider, channel).await,
+        shared.pg_pool.as_ref(),
+    ) {
+        (HostedLookup::Missing, _) => true,
+        (HostedLookup::Found(row), Some(pool)) if matches!(row.record, HostedRecord::Known(_)) => {
+            let key = (row.session_key(), None);
+            crate::services::turn_host::session_start_is_cold(pool, &provider, channel.get(), key)
+                .await
         }
+        _ => false,
+    }
 }
 
 async fn identity(
