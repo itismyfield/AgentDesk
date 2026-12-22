@@ -92,10 +92,12 @@ async fn publish(
                 let insert = sqlx::query("INSERT INTO discord_chat_cards
                     (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
                     VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '24 hours')")
-                    .bind(token).bind(id.get() as i64).bind((parent!=id).then_some(parent.get() as i64))
+                    .bind(&token).bind(id.get() as i64).bind((parent!=id).then_some(parent.get() as i64))
                     .bind(agent).bind(provider).bind(message.id.get() as i64).bind(surface.snapshot());
                 if insert.execute(pool).await.is_err() {
-                    let _ = http.delete_message(id, message.id, None).await;
+                    if let Ok(closed) = surface.card(&token, 0, true) {
+                        let _ = dispatch_channel_edit(http, id, message.id, closed.message).await;
+                    }
                     return Err(Code::SERVICE_UNAVAILABLE);
                 }
             }
