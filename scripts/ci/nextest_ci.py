@@ -16,6 +16,7 @@ A missing or unreadable artifact fails the audit.
 import argparse
 import datetime
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -237,42 +238,35 @@ def weights_for(universe, timings):
                      "fallback_seconds": fallback}
 
 
-def lpt(weights, workers, serial=(), test_threads=4):
-    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index.
-
-    `serial` holds one ID set per max-threads = 1 group. The groups run side by side on a worker, so each is
-    balanced on its own load, with the worker total as tie-break; the remaining tests then level the totals.
-    """
+def lpt(weights, workers, serial=frozenset(), test_threads=4):
+    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
     if not 1 <= workers <= MAX_WORKERS:
         raise PlanError(f"workers must be between 1 and {MAX_WORKERS}, got {workers}")
     if workers > len(weights):
         raise PlanError(f"{workers} workers but only {len(weights)} tests; every worker needs a test")
     if type(test_threads) is not int or test_threads < 1:
         raise PlanError(f"test_threads must be a positive integer, got {test_threads!r}")
+    heap = [(0.0, 0, i) for i in range(workers)]
     buckets = [[] for _ in range(workers)]
-    totals = [0.0] * workers
-    longest = [0.0] * workers
-
-    def assign(ids, balance_total):
-        loads = [0.0] * workers
-        heaviest = [0.0] * workers
-        for test_id in sorted(ids, key=lambda t: (-weights[t], t)):
-            index = min(range(workers), key=lambda i: (0.0 if balance_total else loads[i], totals[i],
-                                                       len(buckets[i]), i))
-            weight = weights[test_id]
-            buckets[index].append(test_id)
-            loads[index] += weight
-            totals[index] += weight
-            heaviest[index] = max(heaviest[index], weight)
-        for i, seconds in enumerate(heaviest if balance_total else loads):
-            longest[i] = max(longest[i], seconds)
-
-    remaining = set(weights)
-    for group in serial:
-        assign(remaining & group, balance_total=False)
-        remaining -= group
-    assign(remaining, balance_total=True)
-    return [sorted(b) for b in buckets], [max(longest[i], totals[i] / test_threads) for i in range(workers)]
+    serial_loads = [0.0] * workers
+    parallel_loads = [0.0] * workers
+    max_parallel = [0.0] * workers
+    for test_id in sorted(weights, key=lambda t: (t not in serial, -weights[t], t)):
+        load, count, index = heapq.heappop(heap)
+        weight = weights[test_id]
+        buckets[index].append(test_id)
+        if test_id in serial:
+            serial_loads[index] += weight
+        else:
+            parallel_loads[index] += weight
+            if weight > max_parallel[index]:
+                max_parallel[index] = weight
+        heapq.heappush(heap, (load + weight, count + 1, index))
+    loads = [
+        max(serial_loads[i], max_parallel[i], (serial_loads[i] + parallel_loads[i]) / test_threads)
+        for i in range(workers)
+    ]
+    return [sorted(b) for b in buckets], loads
 
 
 def load_policy(path, scope, today, universe, ignored):
