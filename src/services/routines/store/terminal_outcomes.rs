@@ -232,7 +232,7 @@ impl RoutineStore {
                 },
                 pause_routine: pause,
                 pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
-                checkpoint: None,
+                ..Default::default()
             },
             Some(claimed_input),
             false,

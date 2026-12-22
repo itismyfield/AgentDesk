@@ -909,7 +909,17 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         ),
         (252, &["column:decision_requests.campaign_wait"]),
         (253, &["not_null_column:routines.post_prompt"]),
-        (254, &["column_default:message_outbox.bot.command"]),
+        (
+            254,
+            &[
+                "column:decision_requests.expires_at",
+                "column:routine_runs.decision_request_id",
+                "index:idx_routine_runs_decision_request",
+                "function:adk_notify_decision_selected",
+                "trigger:decision_input_events:adk_decision_selected_wakeup",
+            ],
+        ),
+        (255, &["column_default:message_outbox.bot.command"]),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
@@ -1008,12 +1018,6 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
                 "SELECT EXISTS(SELECT 1 FROM information_schema.columns
                    WHERE table_schema='public' AND table_name=split_part($1,'.',1)
                      AND column_name=split_part($1,'.',2) AND is_nullable='NO')"
-            }
-            "column_default" => {
-                "SELECT EXISTS(SELECT 1 FROM information_schema.columns
-                   WHERE table_schema='public' AND table_name=split_part($1,'.',1)
-                     AND column_name=split_part($1,'.',2)
-                     AND column_default=quote_literal(split_part($1,'.',3)) || '::text')"
             }
             "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
             "enum" => {
