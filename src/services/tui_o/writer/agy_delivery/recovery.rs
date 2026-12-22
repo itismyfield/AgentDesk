@@ -4,8 +4,13 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use uuid::Uuid;
 
+use super::translate::Translations;
 use super::{Effect, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease};
-use crate::services::agy_acp::relay::{Header, launch::recover_prompt, output::RecordedPrompt};
+use crate::services::agy_acp::relay::{
+    Header,
+    launch::{RecordedObserver, recover_prompt},
+    output::RecordedPrompt,
+};
 use crate::services::provider::CancelToken;
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -129,11 +134,19 @@ pub async fn recover_custody(
                     .and_then(|nonce| Uuid::parse_str(nonce).ok())
                     == Some(key.nonce)
             });
+            let mut resumed = ResumedTurn {
+                root,
+                live: &mut activity,
+                translations: Translations::new(),
+                port,
+                delivery,
+            };
             if same_turn
                 && host == Some(HostRecovery::SameExecution)
                 && let Some(open) = prompt.as_ref().filter(|prompt| prompt.terminal.is_none())
             {
-                match recover_prompt((dir, header, key), open, cancel, (gate, epoch)).await {
+                let relay = (dir, header, key);
+                match recover_prompt(relay, open, cancel, (gate, epoch), &mut resumed).await {
                     Ok(Some(terminal)) => prompt = Some(terminal),
                     Ok(None) => prompt = snapshot(dir, header, key, false).await?.0,
                     Err(error) => {
@@ -142,11 +155,17 @@ pub async fn recover_custody(
                     }
                 }
             }
+            let mut translations = resumed.translations;
             if let Some(prompt) = prompt {
                 activity
                     .capture(root, &prompt.output, prompt.terminal.as_ref())
                     .map_err(|error| {
                         StoreError::Rejected(format!("agy activity capture held: {error:?}"))
+                    })?;
+                activity
+                    .apply_translations(&mut translations)
+                    .map_err(|error| {
+                        StoreError::Rejected(format!("agy thinking edit held: {error:?}"))
                     })?;
                 if prompt.terminal.is_some() {
                     let members = projection
@@ -196,6 +215,47 @@ pub async fn recover_custody(
         settled &= finish_recorded(root, gate, epoch, &plan, port, delivery, projection).await?;
     }
     Ok(settled)
+}
+
+struct ResumedTurn<'a, 'b, P, L> {
+    root: &'a Path,
+    live: &'a mut LiveReplay<'b>,
+    translations: Translations,
+    port: &'a P,
+    delivery: &'a L,
+}
+
+impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for ResumedTurn<'_, '_, P, L> {
+    async fn discard(&mut self, _: &str) -> Result<(), String> {
+        Err("agy resumed turn keeps its recorded selector".into())
+    }
+
+    async fn bind(&mut self, _: &str) -> Result<(), String> {
+        Err("agy resumed turn keeps its recorded selector".into())
+    }
+
+    async fn background_ready(&mut self) {
+        self.translations.ready().await;
+    }
+
+    async fn flush_background(&mut self) -> Result<(), String> {
+        self.live
+            .apply_translations(&mut self.translations)
+            .map_err(|error| format!("agy thinking edit held: {error:?}"))?;
+        if let Err(error) = self.live.drain_all(self.port, self.delivery).await {
+            tracing::warn!(?error, "agy resumed activity remains in custody");
+        }
+        Ok(())
+    }
+
+    async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+        let thoughts = self
+            .live
+            .capture(self.root, &prompt.output, prompt.terminal.as_ref())
+            .map_err(|error| format!("agy activity capture held: {error:?}"))?;
+        self.translations.start(thoughts);
+        self.flush_background().await
+    }
 }
 
 async fn snapshot(
