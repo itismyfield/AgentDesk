@@ -6,8 +6,8 @@ use std::thread::JoinHandle;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AttemptId, AttemptPhase, Budget, ChannelSettlement, MigrationDrain, Refusal, SettlementEvent,
-    SourceBinding, SourceId, SourceRoute, State,
+    AttemptId, AttemptPhase, Budget, ChannelSettlement, Format4, MigrationDrain, Refusal,
+    SettlementEvent, SourceBinding, SourceId, SourceRoute, State,
 };
 #[cfg(unix)]
 use super::{SourceGrant, SourceRelease, SourceSeal};
@@ -16,6 +16,36 @@ use crate::services::discord::runtime_store::AtomicWriteContext;
 use crate::services::discord::runtime_store::durable_publish::{
     FlushStatus, critical_publish_status,
 };
+
+impl Serialize for State {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("revision", &self.revision)?;
+        map.serialize_entry("attempts", &self.attempts.iter().collect::<Vec<_>>())?;
+        map.serialize_entry("inputs", &self.inputs)?;
+        map.serialize_entry("input_fence", &self.input_fence)?;
+        map.serialize_entry("rows", &self.rows.iter().collect::<Vec<_>>())?;
+        map.serialize_entry("floor", &self.floor)?;
+        if let Some(drain) = &self.migration_drain {
+            map.serialize_entry("migration_drain", drain)?;
+        }
+        let effects = self.effects().collect::<Vec<_>>();
+        if !effects.is_empty() {
+            map.serialize_entry("effects", &effects)?;
+        }
+        if !self.deliveries.is_empty() {
+            map.serialize_entry("deliveries", &self.deliveries)?;
+        }
+        if let Some(clear) = &self.clear {
+            map.serialize_entry("clear", clear)?;
+        }
+        if !self.controls.is_empty() {
+            map.serialize_entry("controls", &self.controls)?;
+        }
+        map.end()
+    }
+}
 
 const FORMAT: u32 = 4;
 
@@ -551,7 +581,7 @@ pub(super) fn protected_projection(
         .state
         .validate_boot(namespace, channel, envelope.epoch, size)?;
     let state = envelope.state;
-    Ok(state.clear.is_some_and(|clear| !clear.confirmed())
+    Ok(state.clear.as_ref().is_some_and(|clear| !clear.confirmed())
         || state.attempts.values().any(|attempt| {
             attempt.attribution.is_some()
                 && !matches!(
@@ -561,7 +591,7 @@ pub(super) fn protected_projection(
                         | super::AttemptPhase::Retired { .. }
                 )
         })
-        || state.effects.values().any(|debt| debt.next().is_some()))
+        || state.effects().any(|(_, debt)| debt.next().is_some()))
 }
 
 fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String> {
@@ -593,7 +623,10 @@ pub(super) fn confirmed(written: Result<FlushStatus, String>) -> Result<(), Stor
     }
 }
 
-pub(super) fn scoped_digest(state: &State, lineage: Option<uuid::Uuid>) -> Result<String, String> {
+pub(super) fn scoped_digest(
+    state: &impl Serialize,
+    lineage: Option<uuid::Uuid>,
+) -> Result<String, String> {
     let mut hash = blake3::Hasher::new();
     match lineage {
         Some(lineage) => serde_json::to_writer(&mut hash, &(lineage, state)),
@@ -722,7 +755,7 @@ fn load_existing(
     let Some(raw) = read_owned(path)? else {
         return Ok(None);
     };
-    let envelope: Envelope<State> =
+    let envelope: Envelope<Format4> =
         serde_json::from_str(&raw).map_err(|error| StoreError::Corrupt(error.to_string()))?;
     if envelope.format != FORMAT
         || envelope.namespace != namespace
@@ -734,7 +767,27 @@ fn load_existing(
             "native settlement envelope mismatch".into(),
         ));
     }
-    Ok(Some((envelope, raw.len())))
+    let Envelope {
+        format,
+        namespace,
+        channel,
+        epoch,
+        digest,
+        lineage,
+        state,
+    } = envelope;
+    Ok(Some((
+        Envelope {
+            format,
+            namespace,
+            channel,
+            epoch,
+            digest,
+            lineage,
+            state: state.restore()?,
+        },
+        raw.len(),
+    )))
 }
 
 pub(super) mod pairs {
@@ -844,13 +897,7 @@ impl ChannelStore {
         self.settlement()
             .attempts()
             .filter_map(|(id, attempt)| {
-                let grant = attempt
-                    .attribution
-                    .as_ref()?
-                    .live
-                    .as_ref()?
-                    .source_grant
-                    .as_ref()?;
+                let grant = attempt.attribution.as_ref()?.source_grant.as_ref()?;
                 Some((id.clone(), grant.clone()))
             })
             .collect()
@@ -873,7 +920,7 @@ impl ChannelStore {
         source: &SourceId,
         release: &SourceRelease,
     ) -> Result<(), StoreError> {
-        super::retention::closing_ordinals(&self.settlement().committed, source, release)
+        super::phase::closing_ordinals(&self.settlement().committed, source, release)
             .map(drop)
             .map_err(StoreError::Refused)
     }
@@ -928,9 +975,9 @@ impl State {
                 .migration_drain
                 .as_ref()
                 .is_some_and(|frozen| size as u64 > frozen.quota)
-            || self.attempts.iter().any(|(id, input)| {
+            || self.attempts.values().any(|input| {
                 matches!(input.phase, AttemptPhase::OutcomeCommitted { .. })
-                    && !self.effects.contains_key(id)
+                    && input.phase.effect().is_none()
             })
         {
             return Err(StoreError::Corrupt(
