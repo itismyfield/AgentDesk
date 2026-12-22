@@ -941,4 +941,65 @@ NoPriorReceiptAfterHandoff ==
           /\ src.rows \subseteq {<<1, 1>>, <<2, 2>>}
           /\ <<2, 2>> \in src.rows => src.bound # {}
 
+HeldPhases == {"Keyed", "OutcomeCommitted"}
+HeldRuns == {"old", "current"}
+
+HeldInit ==
+    /\ BaseInit
+    /\ \E phases \in [HeldRuns -> HeldPhases] :
+         caseState = [initial |-> phases, phase |-> phases, held |-> HeldRuns,
+                      terminal |-> {}, selector |-> "old", entry |-> "Idle",
+                      posted |-> {}, cleared |-> FALSE]
+
+HeldEnter ==
+    /\ caseState.entry = "Idle"
+    /\ \E via \in {"End", "Boot", "Clear"} :
+         caseState' = [caseState EXCEPT !.selector = "current", !.entry = via]
+
+HeldRecover(run) ==
+    LET c == caseState IN
+    /\ c.entry # "Idle"
+    /\ run # c.selector
+    /\ c.phase[run] \in HeldPhases
+    /\ IF After
+       THEN caseState' = [c EXCEPT !.phase[run] = IF @ = "Keyed" THEN "OutcomeCommitted" ELSE "CleanupDone",
+                                   !.held = IF c.phase[run] = "Keyed" THEN @ ELSE @ \ {run},
+                                   !.terminal = IF c.phase[run] = "Keyed" THEN @ ELSE @ \cup {run}]
+       ELSE /\ c.entry = "Boot"
+            /\ c.phase[run] = "OutcomeCommitted"
+            /\ caseState' = [c EXCEPT !.posted = @ \cup {run}, !.phase[run] = "CleanupDone",
+                                       !.held = @ \ {run}, !.terminal = @ \cup {run}]
+
+HeldRetire ==
+    /\ caseState.phase["old"] = "CleanupDone"
+    /\ caseState' = [caseState EXCEPT !.phase["old"] = "Retired"]
+
+HeldClear ==
+    /\ caseState.entry # "Idle"
+    /\ caseState.phase["old"] \in {"CleanupDone", "Retired"}
+    /\ caseState' = [caseState EXCEPT !.cleared = TRUE]
+
+HeldStep == HeldEnter \/ (\E run \in HeldRuns : HeldRecover(run)) \/ HeldRetire \/ HeldClear
+
+HeldSpec ==
+    /\ HeldInit
+    /\ [][HeldStep /\ UNCHANGED legacyVars]_vars
+    /\ WF_caseState(HeldEnter)
+    /\ WF_caseState(HeldRecover("old"))
+    /\ WF_caseState(HeldRetire)
+    /\ WF_caseState(HeldClear)
+
+HeldProtectsCurrent ==
+    LET c == caseState IN
+    /\ c.selector \in c.held
+    /\ c.phase[c.selector] = c.initial[c.selector]
+
+HeldNoReinjection == caseState.held \cup caseState.terminal = HeldRuns
+
+HeldNoNewNotice == caseState.posted = {}
+
+EndedHeldEventuallyClears ==
+    caseState.selector = "current" ~>
+        (caseState.phase["old"] = "Retired" /\ "old" \notin caseState.held /\ caseState.cleared)
+
 =============================================================================
