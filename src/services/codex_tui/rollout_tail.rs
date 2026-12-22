@@ -5,8 +5,6 @@ use confirmed_dead_pane::ConfirmedDeadPane;
 pub use discovery::find_rollout_by_session_id_under;
 pub use discovery::{default_codex_home, observe_rollout_turn_state, rollout_file_matches_cwd};
 pub use discovery::{default_codex_sessions_dir, find_rollout_by_session_id};
-#[cfg(test)]
-use options::DEFAULT_PANE_BUSY_VETO_CAP_SECS;
 
 #[cfg(test)]
 use serde_json::Value;

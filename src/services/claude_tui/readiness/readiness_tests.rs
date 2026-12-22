@@ -10,7 +10,6 @@ use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 #[cfg(test)]
-use std::time::Duration;
 
 pub struct Rig {
     _dir: tempfile::TempDir,

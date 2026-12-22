@@ -89,7 +89,7 @@ stateDiagram-v2
 
 | 전이 | 코드 좌표 |
 | --- | --- |
-| `ConfirmExternalTurn` | `src/services/claude_tui/readiness/source.rs:39`의 현재 source, `src/services/claude_tui/readiness/watched.rs:142`의 시작 및 파일 검사와 상태 판정, [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L29)와 `src/services/claude_tui/input/preparation_hold.rs:96`의 전달 |
+| `ConfirmExternalTurn` | `src/services/claude_tui/readiness/source.rs:39`의 현재 source, `src/services/claude_tui/readiness/watched.rs:142`의 시작 및 파일 검사와 상태 판정, [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L29)와 [T3 이전 preparation hold](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/preparation_hold.rs#L96)의 전달 |
 | `PreparationDue` | `src/services/discord/queue_io/input_owner/effect.rs:119`의 확인된 턴 분류 및 기한 우회, `src/services/turn_orchestrator/queued_head/v2/retained.rs:175`의 기한 제거와 원본 정산, `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:237`의 기한 처리 |
 | `ObserveIdle` | `src/services/claude_tui/readiness/mod.rs:135`의 유휴 증거, `src/services/claude_tui/readiness/mod.rs:817`의 같은 실행 및 composer 관측, `src/services/claude_tui/readiness/watched.rs:71`의 유휴 증거 재확인 |
 | `IdleWatchWake` | `src/services/discord/queue_io/input_owner/effect.rs:167`의 감시 등록, `src/services/discord/queue_io/input_owner/held_watch.rs:98`의 현재 감시 세대 및 선두 확인 |
@@ -113,7 +113,7 @@ stateDiagram-v2
 
 | 호스트 | 생존 확인과 턴 관측 |
 | --- | --- |
-| tmux | `TmuxHost::liveness`로 기존 대상을 확인한다. 검증된 전사의 유휴 근거를 기존 held watch에 연결한다. [T3 이전 tmux host](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/session_host/tmux_host.rs#L230), `src/services/claude_tui/input/preparation_hold.rs:96` |
+| tmux | `TmuxHost::liveness`로 기존 대상을 확인한다. 검증된 전사의 유휴 근거를 기존 held watch에 연결한다. [T3 이전 tmux host](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/session_host/tmux_host.rs#L230), [T3 이전 preparation hold](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/preparation_hold.rs#L96) |
 | Herdr | `HerdrHost::liveness`와 기존 Bound 감시가 해당 호스트의 재판정을 맡는다. Claude 전사 판독의 기존 Herdr 보류 결과를 유지한다. `src/services/session_host/herdr_host.rs:255`, `src/services/discord/turn_presence/supervisor.rs:549`, `src/services/claude/herdr_turn/composer.rs:238` |
 
 ### 검증

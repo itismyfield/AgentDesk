@@ -1,8 +1,6 @@
 //! Typed submission stops and preparation holds reach the attempt's owner through nested adapters.
 
 use super::host_input::InputRun;
-#[cfg(any(test, feature = "test-support"))]
-use super::input;
 use super::input::{PreparationHold, UserReceipt};
 use crate::services::provider::CancelToken;
 use std::cell::RefCell;

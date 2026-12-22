@@ -5,8 +5,6 @@ pub(crate) mod fresh_start;
 #[path = "codex/source_io_tests.rs"]
 pub mod source_io;
 use crate::services::process::reaping::CommandReapExt;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-use effort::from_env as codex_reasoning_effort_from_env;
 mod direct_reader;
 #[cfg(any(test, feature = "test-support"))]
 pub use command_streaming::execute_command_streaming_with_launch;
@@ -68,7 +66,6 @@ impl CodexRuntimeKind {
 
     fn uses_codex_exec_json(self) -> bool {
         match self {
-            Self::DirectTui => false,
             Self::DirectHeadless | Self::SimpleHeadless => true,
         }
     }

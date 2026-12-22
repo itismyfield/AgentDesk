@@ -10,8 +10,6 @@ use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
-#[cfg(unix)]
-use std::time::Duration;
 
 use crate::services::agent_protocol::{StreamMessage, is_valid_session_id};
 use crate::services::claude_command::ClaudeCommandBuilder;
@@ -127,74 +125,6 @@ pub(crate) fn append_claude_mcp_config_arg(args: &mut Vec<String>, dispatch_type
 fn apply_headless_launch_env(command: &mut Command, effort: LaunchEffort<'_>) {
     effort.apply_command_env(command);
     apply_auto_compact_window_to_command(command, configured_launch_auto_compact_window());
-}
-
-#[cfg(unix)]
-const CLAUDE_TUI_TRANSCRIPT_INITIAL_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
-#[cfg(unix)]
-const CLAUDE_TUI_TRANSCRIPT_INITIAL_WAIT_MAX_INTERVAL: Duration = Duration::from_millis(500);
-
-#[cfg(unix)]
-fn wait_for_claude_tui_transcript_file_inner<Exists, Alive, Snapshot>(
-    transcript_path: &str,
-    start_offset: u64,
-    cancel_token: Option<&CancelToken>,
-    tmux_session_name: &str,
-    timeout: Duration,
-    mut exists: Exists,
-    mut alive: Alive,
-    mut snapshot: Snapshot,
-) -> Result<Option<ReadOutputResult>, String>
-where
-    Exists: FnMut() -> bool,
-    Alive: FnMut() -> bool,
-    Snapshot: FnMut() -> crate::services::claude_tui::input::PromptReadinessSnapshot,
-{
-    if exists() {
-        return Ok(None);
-    }
-
-    let started_at = std::time::Instant::now();
-    let mut wait_interval = Duration::from_millis(10);
-    loop {
-        if cancel_requested(cancel_token) {
-            return Ok(Some(ReadOutputResult::Cancelled {
-                offset: start_offset,
-            }));
-        }
-        if exists() {
-            return Ok(None);
-        }
-        if !alive() {
-            return Ok(Some(ReadOutputResult::SessionDied {
-                offset: start_offset,
-            }));
-        }
-        if started_at.elapsed() >= timeout {
-            let snapshot = snapshot();
-            tracing::warn!(
-                tmux_session_name = %tmux_session_name,
-                transcript_path = %transcript_path,
-                timeout_secs = timeout.as_secs(),
-                prompt_marker_detected = snapshot.prompt_marker_detected,
-                tmux_pane_alive = snapshot.tmux_pane_alive,
-                capture_available = snapshot.capture_available,
-                pane_tail = %snapshot.pane_tail,
-                "claude_tui transcript file did not appear after prompt submission"
-            );
-            return Err(format!(
-                "timeout waiting for claude tui transcript file after {}s; capture_available={}; prompt_marker_detected={}",
-                timeout.as_secs(),
-                snapshot.capture_available,
-                snapshot.prompt_marker_detected,
-            ));
-        }
-        std::thread::sleep(wait_interval);
-        wait_interval = std::cmp::min(
-            Duration::from_millis((wait_interval.as_millis() as f64 * 1.5) as u64),
-            CLAUDE_TUI_TRANSCRIPT_INITIAL_WAIT_MAX_INTERVAL,
-        );
-    }
 }
 
 /// Global runtime debug flag — set by COKACDIR_DEBUG=1 at startup.

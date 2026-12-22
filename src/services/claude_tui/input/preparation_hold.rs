@@ -1,5 +1,4 @@
 //! Readiness waits keep their typed evidence through legacy string adapters.
-use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectPhase {
@@ -69,28 +68,5 @@ impl PreparationHold {
 
     pub fn may_requeue(&self) -> bool {
         self.phase == EffectPhase::BeforePayload
-    }
-}
-
-#[cfg(unix)]
-pub(super) fn idle_stash_stopped(
-    session: &str,
-    error: SubmissionError,
-    modal: bool,
-) -> SubmissionError {
-    use crate::services::tui_input::submission::Refusal;
-    use host_input::{InputRefusal, InputRun};
-    match error {
-        SubmissionError::Guarded(InputRun::Refused(InputRefusal::Composer(
-            Refusal::NotReady | Refusal::CaptureUnavailable | Refusal::WriterContended,
-        ))) => SubmissionError::Held(PreparationHold {
-            target: session.into(),
-            reason: "composer_not_ready",
-            phase: EffectPhase::BeforePayload,
-            detail: "claude tui idle preparation held before payload".into(),
-            modal,
-            unproven: None,
-        }),
-        other => other,
     }
 }

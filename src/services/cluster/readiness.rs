@@ -663,7 +663,7 @@ fn collect(config: &Config, start: std::time::Instant) -> Result<ExecutionProbe,
             (id.clone(), ready)
         })
         .collect();
-    let mut backends = vec!["process".into()];
+    let backends = vec!["process".into()];
     let root = crate::config::runtime_root().unwrap_or_else(|| config.data.dir.clone());
     Ok(ExecutionProbe {
         schema: 1,

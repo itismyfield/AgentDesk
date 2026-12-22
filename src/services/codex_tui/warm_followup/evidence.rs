@@ -1,4 +1,4 @@
-use super::CodexLaunchOptions;
+use crate::services::codex::CodexLaunchOptions;
 use crate::services::codex_tui::session::{self, LaunchEvidenceFile};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -198,7 +198,7 @@ impl LaunchOptionsMismatch {
     pub(crate) fn log(&self, tmux_session_name: &str, message: &'static str) {
         tracing::warn!(
             tmux_session_name,
-            fallback_reason = super::CodexWarmFallbackReason::LaunchOptionsChanged.reason_code(),
+            fallback_reason = "launch_options_changed",
             detail = "eligibility gate rejected reuse",
             launch_options_mismatch = self.kind(),
             changed_fields = self.changed_fields_log().as_str(),

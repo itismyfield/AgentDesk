@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::services::session_host::{self, TmuxSourceAuthority};
-use crate::services::tmux_common as tc;
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext, SpawnNonceMarker};
 
 mod disposition_cache;

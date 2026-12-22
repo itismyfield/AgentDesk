@@ -2,8 +2,8 @@ use sqlx::PgPool;
 
 use crate::config::session_hosts::{self, ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLocation, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner,
-    HostedRecord, HostedState, load_hosted_execution_pg,
+    HostedLocation, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
+    HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;

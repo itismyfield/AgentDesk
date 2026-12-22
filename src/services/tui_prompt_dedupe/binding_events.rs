@@ -21,8 +21,8 @@ use crate::services::claude_tui::source_verify::{
 };
 pub use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::file_identity;
+pub(crate) use herdr_resume::herdr_launch;
 use herdr_resume::resumes_under_new_execution;
-pub(crate) use herdr_resume::{herdr_launch, herdr_resume_launch};
 pub use herdr_resume::{latest_logged_read, start_log_read};
 pub const BINDING_EVENTS_DIR: &str = "binding_events";
 pub mod claude_fold;
