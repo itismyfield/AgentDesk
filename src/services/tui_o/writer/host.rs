@@ -180,6 +180,7 @@ impl ReadinessClaim {
 
     fn record_startup_failure(&self, detail: &str) {
         locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
+        crate::services::tui_o::store::wake_writer(self.channel);
     }
 }
 
@@ -201,6 +202,12 @@ struct Live {
     clear_blocked: Option<mpsc::Sender<ClearReply>>,
     halted_fresh: bool,
     claude_missing: Option<Arc<missing::ClaudeMissing>>,
+}
+
+impl Live {
+    fn running(&self) -> bool {
+        !*self.stopping.borrow() && self.resumed.has_changed().is_ok()
+    }
 }
 
 /// The actor's published owed view and the demand that requests a store read.
@@ -538,6 +545,13 @@ pub(crate) async fn claude_missing_can_start(channel: u64) -> bool {
 
 pub fn channel_startup_failure(channel: u64) -> Option<String> {
     locked(&PROCESS.startup_failures).get(&channel).cloned()
+}
+
+pub(crate) fn live_writer_can_resume(channel: u64) -> Option<bool> {
+    use crate::services::tui_o::ownership::GatewayOwnership;
+    locked(&PROCESS.live)
+        .get(&channel)
+        .map(|live| live.gate.current() != GatewayOwnership::Lost && live.running())
 }
 
 /// [`Readiness::rotation_unsettled`] of this process's writer.
@@ -953,6 +967,7 @@ async fn publish(
         }
         readiness.set(channel, ready);
         if ready && !was_ready {
+            crate::services::tui_o::store::wake_writer(channel);
             input_ready();
         }
         was_ready = ready;

@@ -29,7 +29,7 @@ pub const HELD: &str = "NotSent(\"claude_handoff_held\")";
 /// What a front's turn runs under, as the context kept with it tells.
 pub enum Start<'a> {
     /// A person's input, which runs in the channel's own session and alone opens a handoff.
-    Person,
+    Person(Option<&'a serde_json::Value>),
     /// A routine, scheduled or HTTP start; its kept context names the session it runs under.
     Kept(&'a serde_json::Value),
 }
@@ -56,7 +56,10 @@ pub async fn prepare(
         .v2_request(|slot| Ok(slot.as_ref().and_then(|owner| owner.handoff())))
         .await?;
     // Only a person's input opens a handoff; any other front is judged under one that stands.
-    let person = matches!(start, Start::Person);
+    let (person, context) = match start {
+        Start::Person(context) => (true, context),
+        Start::Kept(_) => (false, None),
+    };
     if journal.is_none() && !person {
         return Ok(false);
     }
@@ -103,7 +106,7 @@ pub async fn prepare(
         return spend(shared, mailbox, channel, front, &journal.id, Held::Left).await;
     }
     let refused = journal.as_ref().map(|journal| journal.id.clone());
-    let judged = judge(shared, provider, channel, journal.is_some()).await;
+    let judged = judge(shared, provider, channel, journal.is_some(), context).await;
     let (key, host) = match judged {
         Ok(Some(target)) => target,
         Ok(None) => return Ok(false),
@@ -266,6 +269,7 @@ async fn judge(
     provider: &ProviderKind,
     channel: Channel,
     continuing: bool,
+    context: Option<&serde_json::Value>,
 ) -> Result<Option<(String, TurnHost)>, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(target) = hook_tests::judged(channel.get()) {
@@ -273,13 +277,19 @@ async fn judge(
     }
     if !continuing
         && (!crate::services::turn_host::herdr_turn_switched_on()
-            || !crate::services::session_host::thread_host::next_is_herdr(channel.get()))
+            || !crate::services::session_host::thread_host::legacy_handoff_target(channel.get()))
     {
         return Ok(None);
     }
-    let key = crate::services::discord::adk_session::turn_session_key(shared, channel, provider)
-        .await
-        .ok_or(HELD)?;
+    let current =
+        crate::services::discord::adk_session::turn_session_key(shared, channel, provider).await;
+    let key = match (current, context) {
+        (None, Some(context)) => {
+            (shared.router_ports.owner_start_session_key)(shared, channel, context).await
+        }
+        (current, _) => current,
+    }
+    .ok_or(HELD)?;
     let host = crate::services::turn_host::for_turn(
         shared.pg_pool.as_ref(),
         provider,
@@ -638,7 +648,7 @@ pub fn recover(shared: Shared, channel: Channel) {
         if left_herdr(channel.get()) && abandon(&mailbox, journal.id.clone()).await == Ok(true) {
             return;
         }
-        let host = judge(&shared, &ProviderKind::Claude, channel, true).await;
+        let host = judge(&shared, &ProviderKind::Claude, channel, true, None).await;
         if let Ok(Some((_, TurnHost::Herdr(plan)))) = host
             && journal.ended
             && plan.row.as_ref().is_some_and(|row| matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound && record.owner.logical_key == journal.logical)) {
@@ -684,7 +694,7 @@ pub fn observe_busy(
         TurnHost::Tmux => return BusyObservation::only(BusyState::Legacy),
         TurnHost::Herdr(plan) => plan,
         // Lifecycle refusals and returns keep the existing driver's recovery policy.
-        TurnHost::Return(_) | TurnHost::Refused(_) => {
+        TurnHost::StreamJson | TurnHost::Return(_) | TurnHost::Refused(_) => {
             return BusyObservation::only(BusyState::Idle);
         }
     };

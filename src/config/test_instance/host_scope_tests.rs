@@ -287,7 +287,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
         Err("test Herdr workspace adoption is not admitted".into())
     );
     let residue = Residue {
-        parent_pane_id: None,
+        child_tab: false,
         pane_id: "foreign-pane".into(),
         label: "foreign-workspace".into(),
         token: None,

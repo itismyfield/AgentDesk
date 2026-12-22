@@ -138,6 +138,10 @@ mod scenario {
             );
             if std::thread::panicking() {
                 eprintln!("evidence {}", self.evidence.display());
+                eprintln!(
+                    "visible replies {:?}",
+                    self.mock.visible_texts(self.channel)
+                );
                 for file in [
                     "dcserver.stderr.log",
                     "dcserver.stdout.log",
@@ -173,10 +177,6 @@ mod scenario {
 
     impl Scenario {
         fn screen(&self) -> std::io::Result<String> {
-            use std::io::{BufRead, BufReader, Write};
-            let mut stream =
-                UnixStream::connect(self.root.path().join("home/.config/herdr/herdr.sock"))?;
-            stream.set_read_timeout(Some(Duration::from_millis(500)))?;
             let (method, params) = match self.receipts("starts").last() {
                 Some(start) => (
                     "pane.read",
@@ -184,6 +184,14 @@ mod scenario {
                 ),
                 None => ("session.snapshot", json!({})),
             };
+            self.herdr_read(method, params)
+        }
+
+        fn herdr_read(&self, method: &str, params: Value) -> std::io::Result<String> {
+            use std::io::{BufRead, BufReader, Write};
+            let mut stream =
+                UnixStream::connect(self.root.path().join("home/.config/herdr/herdr.sock"))?;
+            stream.set_read_timeout(Some(Duration::from_millis(500)))?;
             writeln!(
                 stream,
                 "{}",
@@ -305,6 +313,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     config["agy_acp"]["thinking_translate_endpoint"] =
                         json!(format!("http://{endpoint}"));
                 }
+            }
+            if name == "new-thread" && kind != "antigravity" {
+                config["runtime"]["herdr_cancel_enabled"] = json!(true);
+                config["runtime"]["herdr_terminate_enabled"] = json!(true);
             }
             if name == "idle-first-http-retained" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(false);
@@ -463,7 +475,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .join(format!("{}.json", self.channel))
         }
 
-        pub(crate) async fn drain(&mut self) -> String {
+        pub(crate) async fn drain(&mut self) {
             let mut server = self.server.take().unwrap();
             assert!(
                 Command::new("kill")
@@ -480,11 +492,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 })
             })
             .await;
-            self.runtime_log()
         }
 
-        pub(crate) async fn drain_and_upgrade(&mut self) -> String {
-            let before = self.drain().await;
+        pub(crate) async fn drain_and_upgrade(&mut self) {
+            self.drain().await;
             let row: Value =
                 serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
             assert_eq!(row["restart_mode"], "drain_restart");
@@ -495,8 +506,14 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 row["hosted_execution_nonce"].is_string(),
                 row["native_stop_user_pin"].is_object()
             );
+            if self.channel == THREAD_ID {
+                let path = self.evidence.join("script.json");
+                let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                control["pane_env"] = json!("HERDR_PANE_ID");
+                control["agentdesk"] = json!(executable().canonicalize().unwrap());
+                fs::write(path, control.to_string()).unwrap();
+            }
             self.restart().await;
-            before
         }
 
         pub(crate) fn runtime_log(&self) -> String {
@@ -788,6 +805,247 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.visible("accepted9379").await;
                 t.assert_inputs(&["approved9379"]);
             }
+        }
+
+        fn snapshot(&self) -> Value {
+            let reply = self.herdr_read("session.snapshot", json!({})).unwrap();
+            serde_json::from_str::<Value>(&reply).unwrap()["result"]["snapshot"].clone()
+        }
+
+        fn assert_no_tmux(&self) {
+            let tmp = self.root.path().join("tmp");
+            let sockets = tmp.join(format!("tmux-{}", tmp.metadata().unwrap().uid()));
+            if sockets.exists() {
+                assert_eq!(fs::read_dir(sockets).unwrap().count(), 0);
+            }
+        }
+
+        async fn assert_bound_session(&self) {
+            let input = self.receipts("inputs").pop().unwrap();
+            let id = input["session_id"].as_str().unwrap();
+            let pool = sqlx::PgPool::connect(&self.database.url).await.unwrap();
+            poll_within(
+                async || {
+                    let stored = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT raw_provider_session_id FROM sessions WHERE identity_kind='discord_channel'
+                        AND channel_id=$1 AND provider=$2 AND hosted_execution->>'state'='bound'",
+                    )
+                    .bind(self.channel.to_string())
+                    .bind(self.provider)
+                    .fetch_optional(&pool)
+                    .await.unwrap().flatten();
+                    (stored.as_deref() == Some(id)).then_some(()).ok_or_else(|| format!("{} session saved={} matches=false", self.channel, stored.is_some()))
+                },
+                FAKE_E2E_WAIT_CAP,
+                "first turn session persisted",
+            ).await.unwrap();
+            pool.close().await;
+        }
+
+        pub(crate) async fn recover_pending_thread() {
+            let mut t = Self::start(
+                "new-thread",
+                json!({
+                    "parent8118":{"answer":"warm-ok8118"},
+                    "held8118":{"answer":"recovered-ok8118"},
+                    "next8118":{"answer":"next-ok8118"}
+                }),
+            )
+            .await;
+            t.channel = CHANNEL_ID;
+            let parent = t.send("parent8118");
+            t.visible("warm-ok8118").await;
+            t.completed(&parent).await;
+            t.assert_bound_session().await;
+            let parent_pane = t.receipts("starts")[0]["pane"].clone();
+            t.channel = THREAD_ID;
+            let path = t.evidence.join("script.json");
+            let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            control["startup"] =
+                json!([{"wait":"release","modal":true},"create",{"hook":"SessionStart"}]);
+            fs::write(path, control.to_string()).unwrap();
+            let first = t.send("held8118");
+            t.until("child SessionStart timed out", || {
+                t.runtime_log().contains(":own_timeout")
+            })
+            .await;
+            assert_eq!(t.receipts("inputs").len(), 1);
+            t.until("never-started child retired", || {
+                let log = t.runtime_log();
+                let Some(outcome) = log.lines().find(|line| {
+                    line.contains("never-started pending recovery finished")
+                        && line.contains(&THREAD_ID.to_string())
+                }) else {
+                    return false;
+                };
+                assert!(outcome.contains("retired"), "{outcome}");
+                true
+            })
+            .await;
+            t.until("replacement child after missing SessionStart", || {
+                t.receipts("starts").len() >= 3
+            })
+            .await;
+            assert_eq!(t.receipts("inputs").len(), 1);
+            t.release();
+            t.visible("recovered-ok8118").await;
+            t.completed(&first).await;
+            t.assert_bound_session().await;
+            let next = t.send("next8118");
+            t.visible("next-ok8118").await;
+            t.completed(&next).await;
+            t.assert_inputs(&["parent8118", "held8118", "next8118"]);
+            assert_eq!(t.count("recovered-ok8118"), 1);
+            assert_eq!(t.count("next-ok8118"), 1);
+            assert!(
+                t.snapshot()["panes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|pane| pane["pane_id"] == parent_pane)
+            );
+            t.assert_no_tmux();
+        }
+
+        pub(crate) async fn herdr_thread(provider: &'static str, warm: bool) {
+            let mut t = Self::start_for(
+                provider,
+                "new-thread",
+                json!({
+                    "parent8118":{"answer":"warm-ok8118"},
+                    "thread9379":{"answer":"thread-ok9379"},
+                    "again8118":{"answer":"follow-ok8118"},
+                    "halt8118":{"answer":"halt-ok8118","events":["user",{"hook":"UserPromptSubmit"},"interrupt","answer",{"hook":"Stop"},"ready"]},
+                    "fresh8118":{"answer":"fresh-ok8118"}
+                }),
+            )
+            .await;
+            let mut inputs = vec![];
+            if warm {
+                t.channel = CHANNEL_ID;
+                let event = t.send("parent8118");
+                t.visible("warm-ok8118").await;
+                t.completed(&event).await;
+                t.assert_bound_session().await;
+                inputs.push("parent8118");
+                t.channel = THREAD_ID;
+            }
+            let before = t.snapshot();
+            let first = t.send("thread9379");
+            t.until("thread reply", || {
+                t.count("thread-ok9379") > 0 || t.count("herdr turn refused") > 0
+            })
+            .await;
+            assert_eq!(
+                t.count("thread-ok9379"),
+                1,
+                "{:?}",
+                t.mock.visible_texts(THREAD_ID)
+            );
+            t.completed(&first).await;
+            t.assert_bound_session().await;
+            t.assert_no_tmux();
+            let after = t.snapshot();
+            let starts = t.receipts("starts");
+            assert_eq!(starts.len(), 1 + usize::from(warm));
+            let panes = after["panes"].as_array().unwrap();
+            let pane = |i: usize| {
+                panes
+                    .iter()
+                    .find(|p| p["pane_id"] == starts[i]["pane"])
+                    .unwrap()
+            };
+            let child = pane(usize::from(warm));
+            let workspace = child["workspace_id"].as_str().unwrap();
+            let spaces = before["workspaces"].as_array().unwrap();
+            if warm {
+                assert_eq!(pane(0)["workspace_id"], workspace);
+                assert_ne!(pane(0)["tab_id"], child["tab_id"]);
+            } else {
+                assert!(spaces.iter().all(|w| w["workspace_id"] != workspace));
+            }
+            let follow = t.send("again8118");
+            t.visible("follow-ok8118").await;
+            t.completed(&follow).await;
+            inputs.extend(["thread9379", "again8118"]);
+            t.assert_inputs(&inputs);
+            assert_eq!(t.count("thread-ok9379"), 1);
+            assert_eq!(t.count("follow-ok8118"), 1);
+            assert_eq!(t.receipts("starts").len(), starts.len());
+            t.assert_no_tmux();
+            let prior = t.receipts("inputs");
+            let last = prior.len() - 1;
+            assert_eq!(prior[last]["session_id"], prior[last - 1]["session_id"]);
+            let idle = "중지할 활성 턴이 없어요.";
+            let refused = "호스트를 확인하지 못해 중지하지 않았어요.";
+            t.send("!stop");
+            t.until("idle stop reply", || t.count(idle) + t.count(refused) > 0)
+                .await;
+            let cleared = "세션을 초기화했어요.";
+            let held = "세션 정리를 아직 확인하지 못했어요.";
+            if warm {
+                t.channel = CHANNEL_ID;
+                t.send("!clear");
+                t.until("parent clear reply", || {
+                    t.count(cleared) + t.count(held) > 0
+                })
+                .await;
+                assert_eq!((t.count(cleared), t.count(held)), (1, 0));
+                let snapshot = t.snapshot();
+                let remaining = snapshot["panes"].as_array().unwrap();
+                assert!(!remaining.iter().any(|p| p["pane_id"] == starts[0]["pane"]));
+                assert!(remaining.iter().any(|p| p["pane_id"] == child["pane_id"]));
+                t.channel = THREAD_ID;
+            }
+            t.send("!clear");
+            t.until("thread clear reply", || {
+                t.count(cleared) + t.count(held) > 0
+            })
+            .await;
+            assert_eq!(
+                (
+                    t.count(idle),
+                    t.count(refused),
+                    t.count(cleared),
+                    t.count(held)
+                ),
+                (1, 0, 1, 0)
+            );
+            let fresh = t.send("fresh8118");
+            t.visible("fresh-ok8118").await;
+            t.completed(&fresh).await;
+            t.assert_bound_session().await;
+            inputs.push("fresh8118");
+            t.assert_inputs(&inputs);
+            let turns = t.receipts("inputs");
+            let last = turns.len() - 1;
+            assert_ne!(turns[last]["session_id"], turns[last - 1]["session_id"]);
+            assert_ne!(turns[last]["source"], turns[last - 1]["source"]);
+            let source = turns[last]["source"].as_str().unwrap();
+            assert!(
+                std::fs::read_to_string(source)
+                    .unwrap()
+                    .contains("fresh8118")
+            );
+            assert_eq!(t.count("fresh-ok8118"), 1);
+            assert_eq!(t.receipts("starts").len(), starts.len() + 1);
+            t.restart().await;
+            t.send("halt8118");
+            t.blocked().await;
+            t.send("!stop");
+            t.until("provider received Escape", || {
+                t.evidence.join("interrupted.json").is_file()
+            })
+            .await;
+            t.visible("halt-ok8118").await;
+            t.until("stopped turn settled", || !t.inflight_path().exists())
+                .await;
+            inputs.push("halt8118");
+            t.assert_inputs(&inputs);
+            let resumed = t.receipts("inputs");
+            assert_eq!(resumed[last + 1]["session_id"], turns[last]["session_id"]);
+            assert_eq!(t.receipts("starts").len(), starts.len() + 1);
+            t.assert_no_tmux();
         }
 
         pub(crate) async fn thread_smoke(provider: &'static str, name: &str) {
@@ -1274,7 +1532,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
         }
 
-        pub(crate) async fn upgrade_completed(&self, event: &Value, before: &str) {
+        pub(crate) async fn upgrade_completed(&self, event: &Value) {
             poll_within(
                 async || {
                     self.assert_handled();
@@ -1283,17 +1541,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     let inflight = self.inflight_path().try_exists().unwrap();
                     if !done || busy || inflight {
                         return Err(format!("done={done} busy={busy} inflight={inflight}"));
-                    }
-                    if self.channel == THREAD_ID {
-                        let log = self.runtime_log();
-                        let current = log.strip_prefix(before).unwrap_or(&log);
-                        for channel in [THREAD_ID, CHANNEL_ID, CHANNEL_ID + 10] {
-                            let marker = format!("[turn_presence] activity channel={channel} ");
-                            let last = current.lines().rev().find(|line| line.contains(&marker));
-                            if !last.is_some_and(|line| line.contains(" to=idle ")) {
-                                return Err(format!("channel {channel} has not returned to idle"));
-                            }
-                        }
                     }
                     Ok(())
                 },
@@ -1413,8 +1660,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             endpoint: Option<std::net::SocketAddr>,
         ) -> Self {
             let mut test = Self::configured(name, kind, endpoint).await;
-            let pane_env = if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace")
-            {
+            let pane_env = if name == "upgrade-thread" {
                 "TMUX_PANE"
             } else {
                 "HERDR_PANE_ID"

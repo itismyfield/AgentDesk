@@ -1,59 +1,21 @@
-//! `storage.target_sweep` — monthly `cargo sweep --time 30` over the main
-//! workspace `target/` directory, with a 50 GB disk-usage escape hatch.
-//!
-//! Resilience rules:
-//!   * If `cargo-sweep` binary is missing (not installed on the host), log a
-//!     single warning and return `Ok(())` — this is a best-effort cleanup, not
-//!     a critical path.
-//!   * If the target directory doesn't exist (e.g. a fresh checkout), also
-//!     return `Ok(())` silently.
-//!   * Disk-usage measurement is walk-based (via `walkdir`-style `std::fs`
-//!     recursion). For a `target/` dir this is O(N files) but N is bounded and
-//!     we only run monthly, so the cost is negligible.
-
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::Result;
 
 use crate::utils::format::safe_prefix;
-
-/// 50 GB threshold (bytes).
 pub const DISK_THRESHOLD_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Workspace root (`target/` is resolved relative to this).
     pub workspace_root: PathBuf,
-    /// `cargo sweep --time N` value.
     pub sweep_time_days: u32,
-    /// Disk-usage threshold (bytes) that forces a sweep regardless of cadence.
     pub disk_threshold_bytes: u64,
-    /// If true, skip actually invoking `cargo sweep` (used by tests). The
-    /// function still measures disk usage and logs what it *would* do.
     pub dry_run: bool,
 }
 
 impl Config {
-    /// Default config for production: the managed workspace repo
-    /// (`~/.adk/release/workspaces/agentdesk`), whose `target/` is the
-    /// build-cache that accumulates and triggered the #3231 disk-full incident.
-    ///
-    /// In the release runtime the process cwd is `AGENTDESK_ROOT_DIR`
-    /// (`~/.adk/release`) and `CARGO_MANIFEST_DIR` is unset, so the old
-    /// `CARGO_MANIFEST_DIR`→`"."` fallback resolved `~/.adk/release/target`
-    /// (wrong/absent) and the sweep silently no-op'd. Resolve via the runtime
-    /// root when available; fall back to `CARGO_MANIFEST_DIR` (dev checkouts)
-    /// then `"."`.
     pub fn default_runtime() -> Self {
-        // Order matters: `CARGO_MANIFEST_DIR` is set by cargo during dev/test runs
-        // (resolving the actual checkout) but is UNSET in the deployed release
-        // binary, so it cleanly distinguishes dev from prod. In prod we fall
-        // through to the runtime root (`config::runtime_root()`, which yields
-        // `$AGENTDESK_ROOT_DIR` or `$HOME/.adk/release`) and target the managed repo
-        // `~/.adk/release/workspaces/agentdesk`. Final `"."` guards the rare case
-        // where neither resolves. (Putting runtime_root first would shadow the
-        // dev checkout because runtime_root always returns Some.)
         let workspace_root = std::env::var_os("CARGO_MANIFEST_DIR")
             .map(PathBuf::from)
             .or_else(|| crate::config::runtime_root().map(|root| root.join("workspaces/agentdesk")))
@@ -94,8 +56,6 @@ pub async fn run(config: Config) -> Result<()> {
     );
     Ok(())
 }
-
-/// Split out for unit-testability — returns the structured report.
 pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
     let target_dir = config.workspace_root.join("target");
     let disk_threshold_bytes = config.disk_threshold_bytes;
@@ -205,10 +165,6 @@ pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
         removed_bytes,
     })
 }
-
-/// Recursively sum file sizes under `dir`. Best-effort: fs errors are swallowed
-/// per-entry (we don't want a single permission-denied to abort the whole
-/// maintenance tick).
 #[cfg(any(test, feature = "test-support"))]
 static MEASURE_THREAD_OBSERVER: std::sync::Mutex<
     Option<std::sync::mpsc::Sender<std::thread::ThreadId>>,
@@ -368,8 +324,8 @@ mod tests {
     async fn target_sweep_reports_nonzero_exit_and_stderr() {
         with_fake_cargo_sweep(
             "printf '[INFO] Cleaned nothing from target\\n'\n\
-             printf 'sweep could not remove artifact\\n' >&2\n\
-             exit 1",
+         printf 'sweep could not remove artifact\\n' >&2\n\
+         exit 1",
             |result| {
                 let error = result.unwrap_err().to_string();
                 assert!(error.contains("exit status: 1"), "{error}");
@@ -434,8 +390,8 @@ mod tests {
     async fn target_sweep_rejects_remove_warning_with_success_exit() {
         with_fake_cargo_sweep(
             "printf '[WARN] Failed to remove: \"target/debug/deps/example\" Permission denied\\n'\n\
-             printf '[INFO] Cleaned 1.50 GiB from \"target\"\\n'\n\
-             exit 0",
+         printf '[INFO] Cleaned 1.50 GiB from \"target\"\\n'\n\
+         exit 0",
             |result| {
                 let error = result.unwrap_err().to_string();
                 assert!(error.contains("[WARN] Failed to remove:"), "{error}");
@@ -450,7 +406,7 @@ mod tests {
     async fn target_sweep_accepts_other_warning_with_success_exit() {
         with_fake_cargo_sweep(
             "printf '%s\\n' '[WARN] unrelated diagnostic' '[INFO] Cleaned 1.50 KiB from target'\n\
-             exit 0",
+         exit 0",
             |result| {
                 let report = result.unwrap();
                 assert!(report.invoked_sweep);

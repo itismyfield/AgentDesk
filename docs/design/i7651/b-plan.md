@@ -194,7 +194,7 @@ stateDiagram-v2
 |---|---|
 | watcher 메인 루프의 세션 종료: `src/services/discord/tmux_watcher.rs`의 `tmux_output_watcher_with_restore` | `src/services/discord/watchers/lifecycle/liveness.rs`의 `handle_tmux_watcher_observed_death` → `resume_aborted_restart_turn` |
 | 출력 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:322` | 같은 watcher 종료 통지 |
-| 생존 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:597` | 같은 watcher 종료 통지 |
+| 생존 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:550` | 같은 watcher 종료 통지 |
 | 결과 없이 빠져나갈 때 감지한 종료 `src/services/discord/tmux_watcher/no_result_exits.rs:574` | 같은 watcher 종료 통지 |
 | 공용 종료 통지 이후 `src/services/discord/tmux_restart_handoff.rs:500` | 행이 있으면 `src/services/discord/tmux_restart_handoff.rs:588`에서 편집 진입. 행이 없고 mailbox가 유휴면 기존 대기열 wake. |
 

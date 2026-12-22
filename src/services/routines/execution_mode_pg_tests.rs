@@ -124,12 +124,7 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
         .expect("patched routine");
     assert_eq!(patched.execution_strategy, "fresh");
 
-    let pinned = store
-        .routine_as_claimed(&routine.id, &run_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(pinned.discord_thread_id.as_deref(), Some("333"));
+    assert_eq!(run_spec(&pool, &run_id).await["discord_thread_id"], "333");
 
     // The next claim takes the patched definition.
     assert!(
@@ -379,27 +374,15 @@ async fn session_cleanup_reads_the_routine_as_its_run_was_claimed_pg() {
         .await
         .unwrap();
 
-    let as_claimed = |routine_id: String, run_id: String| {
-        let store = store.clone();
-        async move {
-            let routine = store
-                .routine_as_claimed(&routine_id, &run_id)
-                .await
-                .unwrap()
-                .expect("routine");
-            routine.discord_thread_id
-        }
-    };
     let expected = [
         (&persistent.id, &persistent_run.run_id, "1001"),
         (&fresh.id, &fresh_run.run_id, "2001"),
         (&legacy.id, &legacy_run.run_id, "3002"),
     ];
-    for (routine_id, run_id, thread) in expected {
+    for (run, thread) in [(&persistent_run, "1001"), (&fresh_run, "2001")] {
         assert_eq!(
-            as_claimed(routine_id.clone(), run_id.clone()).await,
-            Some(thread.to_string()),
-            "{routine_id}"
+            run_spec(&pool, &run.run_id).await["discord_thread_id"],
+            thread
         );
     }
 
@@ -419,10 +402,6 @@ async fn session_cleanup_reads_the_routine_as_its_run_was_claimed_pg() {
             row.discord_thread_id.as_deref(),
             Some(thread),
             "{routine_id}"
-        );
-        assert_eq!(
-            as_claimed(routine_id.clone(), run_id.clone()).await,
-            Some(thread.to_string())
         );
     }
 

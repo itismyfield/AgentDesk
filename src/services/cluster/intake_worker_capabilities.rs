@@ -369,33 +369,63 @@ pub async fn refresh_worker_node_runtime_capabilities(
         .unwrap_or_else(|| {
             super::session_routing::node_capabilities(&crate::config::Config::default())
         });
-    let capabilities = capabilities_with_runtime_state(&base);
-    // A refresh can race registration. Leave the previous boot's gateway evidence
-    // together until its replacement captures it in the registration upsert.
-    sqlx::query(
-        "UPDATE worker_nodes
-            SET capabilities = $2::jsonb
-                || CASE WHEN worker_nodes.capabilities ? 'running_build'
-                    THEN jsonb_build_object('running_build', worker_nodes.capabilities->'running_build')
-                    ELSE '{}'::jsonb END
-                || CASE WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
-                    THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
-                    ELSE '{}'::jsonb END
-                || CASE WHEN worker_nodes.capabilities #>> '{running_build,boot_id}' <> $3
-                    THEN jsonb_build_object(
-                        'execution_readiness', worker_nodes.capabilities->'execution_readiness',
-                        'intake_poller', worker_nodes.capabilities->'intake_poller',
-                        'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
-                    )
-                    ELSE '{}'::jsonb END,
-                updated_at = NOW()
-          WHERE instance_id = $1",
-    )
-    .bind(instance_id)
-    .bind(capabilities)
-    .bind(&crate::services::process_boot::initialize().id)
-    .execute(pool)
-    .await
-    .map(|_| ())
-    .map_err(|error| format!("refresh worker_node runtime capabilities: {error}"))
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    if let Some(previous) = locked_capabilities(&mut tx, instance_id).await? {
+        let mut state = NodeState::new(&base);
+        state.retain_restart(&previous, false);
+        if let Some(build) = previous.get(RUNNING_BUILD_KEY) {
+            state.0[RUNNING_BUILD_KEY] = build.clone();
+            if build["boot_id"]
+                .as_str()
+                .is_some_and(|id| id != crate::services::process_boot::initialize().id)
+            {
+                for key in [
+                    "execution_readiness",
+                    "intake_poller",
+                    "discord_gateway_candidates",
+                ] {
+                    state.0[key] = previous[key].clone();
+                }
+            }
+        }
+        sqlx::query(
+            "UPDATE worker_nodes SET capabilities=$2,updated_at=NOW() WHERE instance_id=$1",
+        )
+        .bind(instance_id)
+        .bind(state.0)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
+pub(super) async fn locked_capabilities(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    instance: &str,
+) -> Result<Option<Value>, String> {
+    sqlx::query_scalar("SELECT capabilities FROM worker_nodes WHERE instance_id=$1 FOR UPDATE")
+        .bind(instance)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(super) struct NodeState(pub Value);
+impl NodeState {
+    pub(super) fn new(base: &Value) -> Self {
+        Self(capabilities_with_runtime_state(base))
+    }
+    pub(super) fn retain_restart(&mut self, previous: &Value, registering: bool) {
+        if registering
+            && !previous["execution_readiness"].is_null()
+            && previous
+                .get("discord_gateway_candidates")
+                .is_some_and(|v| v != &json!({}))
+        {
+            self.0["discord_gateway_restart"] = json!({"execution_readiness":previous["execution_readiness"],"discord_gateway_candidates":previous["discord_gateway_candidates"]});
+        } else if let Some(restart) = previous.get("discord_gateway_restart") {
+            self.0["discord_gateway_restart"] = restart.clone();
+        }
+    }
 }

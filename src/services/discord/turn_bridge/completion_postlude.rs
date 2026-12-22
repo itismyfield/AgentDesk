@@ -43,6 +43,9 @@ pub(super) async fn run_completion_postlude(
     let full_response = state.full_response;
     let user_text_owned = state.user_text_owned;
     let role_binding = state.role_binding;
+    let role_id = role_binding
+        .as_ref()
+        .map(|binding| binding.role_id.as_str());
     let adk_session_key = state.adk_session_key;
     let adk_session_name = state.adk_session_name;
     let adk_session_info = state.adk_session_info;
@@ -201,6 +204,8 @@ pub(super) async fn run_completion_postlude(
         )
         .await;
 
+    let replay_withheld =
+        channel_writeback::replay_withheld(&shared_owned, &cancel_token, &inflight_state).await;
     let completion_r1 = ownership.read("completion_r1").await;
     let not_submitted_status = input_not_submitted
         && !cancelled
@@ -208,7 +213,8 @@ pub(super) async fn run_completion_postlude(
             .turn_nonce
             .as_deref()
             .is_some_and(|nonce| !nonce.is_empty());
-    if completion_r1.permits_channel_effects()
+    if !replay_withheld
+        && completion_r1.permits_channel_effects()
         && (not_submitted_status
             || (status_panel_terminal_committed && status_panel_completion_committed))
         && !preserve_inflight_for_cleanup_retry
@@ -237,9 +243,7 @@ pub(super) async fn run_completion_postlude(
                     crate::services::discord::adk_session::parse_thread_channel_id_from_name,
                 ),
                 channel_id: Some(channel_id),
-                agent_id: role_binding
-                    .as_ref()
-                    .map(|binding| binding.role_id.as_str()),
+                agent_id: role_id,
                 turn_nonce: inflight_state.turn_nonce.as_deref(),
             },
         )
@@ -295,9 +299,8 @@ pub(super) async fn run_completion_postlude(
     )
     .await;
     let completion_r2 = ownership.read("completion_r2").await;
-    let channel_effects_suppressed = isolated_from_channel
-        || !completion_r2.permits_channel_effects()
-        || channel_writeback::replay_withheld(&shared_owned, &cancel_token, &inflight_state).await;
+    let channel_effects_suppressed =
+        isolated_from_channel || replay_withheld || !completion_r2.permits_channel_effects();
     // #5168: path-B reflect gate. Scanned once here and reused by the
     // tool_feedback analysis below, so the transcript is walked a single time.
     let memento_tool_call_observed =
@@ -377,11 +380,7 @@ pub(super) async fn run_completion_postlude(
     )
     .await;
 
-    let memory_role_id = resolve_memory_role_id(
-        role_binding
-            .as_ref()
-            .map(|binding| binding.role_id.as_str()),
-    );
+    let memory_role_id = resolve_memory_role_id(role_id);
     let recall_feedback_analysis = if should_analyze_recall_feedback || memento_tool_call_observed {
         Some(analyze_recall_feedback_turn(&transcript_events))
     } else {
@@ -498,9 +497,7 @@ pub(super) async fn run_completion_postlude(
                 turn_id: turn_id.as_str(),
                 session_key: adk_session_key.as_deref(),
                 channel_id: Some(channel_id_text.as_str()),
-                agent_id: role_binding
-                    .as_ref()
-                    .map(|binding| binding.role_id.as_str()),
+                agent_id: role_id,
                 provider: Some(provider.as_str()),
                 dispatch_id: dispatch_id.as_deref(),
                 user_message: &user_text_owned,

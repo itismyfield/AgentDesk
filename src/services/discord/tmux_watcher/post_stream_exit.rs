@@ -164,9 +164,6 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
             .await;
         }
 
-        // Kill dead tmux session to prevent accumulation (especially for thread sessions
-        // which are created per-dispatch and would otherwise linger for 24h).
-        // #145: skip kill for unified-thread sessions with active auto-queue runs.
         {
             let sess = tmux_session_name.clone();
             let provider = provider.clone();
@@ -253,9 +250,6 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
         // Report idle status to DB so the dashboard doesn't show stale "working" state.
         // Always report idle when the watcher exits, even if dispatch protection
         // keeps the dead tmux session around for the active-dispatch safety path.
-        let thread_channel_id = channel_name
-            .as_deref()
-            .and_then(crate::services::discord::adk_session::parse_thread_channel_id_from_name);
         let agent_id = resolve_role_binding(channel_id, channel_name.as_deref())
             .map(|binding| binding.role_id);
         crate::services::discord::adk_session::post_adk_session_status(
@@ -268,7 +262,7 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
             None, // tokens
             None, // cwd
             None, // dispatch_id
-            thread_channel_id,
+            None,
             Some(channel_id),
             agent_id.as_deref(),
             api_port,

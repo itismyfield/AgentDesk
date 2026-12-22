@@ -73,12 +73,14 @@ pub(super) fn add_cached_candidates_for_root(
     }
 }
 
+pub(super) type DiscoveryCache = HashMap<PathBuf, (std::time::SystemTime, u64, bool)>;
 pub(super) fn collect_routine_script_paths(
     root: &Path,
     loaded: &HashMap<String, LoadedRoutineScript>,
     out: &mut Vec<PathBuf>,
+    cache: &mut DiscoveryCache,
 ) -> Result<()> {
-    collect_routine_script_paths_inner(root, root, loaded, out)
+    collect_routine_script_paths_inner(root, root, loaded, out, cache)
 }
 
 fn collect_routine_script_paths_inner(
@@ -86,15 +88,16 @@ fn collect_routine_script_paths_inner(
     current_dir: &Path,
     loaded: &HashMap<String, LoadedRoutineScript>,
     out: &mut Vec<PathBuf>,
+    cache: &mut DiscoveryCache,
 ) -> Result<()> {
     for entry in std::fs::read_dir(current_dir)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
         let path = entry.path();
         if file_type.is_dir() {
-            collect_routine_script_paths_inner(root, &path, loaded, out)?;
+            collect_routine_script_paths_inner(root, &path, loaded, out, cache)?;
         } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "js") {
-            if is_routine_entry(root, &path, loaded) {
+            if is_routine_entry(root, &path, loaded, cache) {
                 out.push(path);
             } else {
                 tracing::debug!(
@@ -113,16 +116,40 @@ fn is_routine_entry(
     root: &Path,
     path: &Path,
     loaded: &HashMap<String, LoadedRoutineScript>,
+    cache: &mut DiscoveryCache,
 ) -> bool {
-    loaded
+    if loaded
         .get(&script_ref(root, path))
         .is_some_and(|script| script.file == path)
-        || std::fs::read_to_string(path).map_or(true, |source| declares_quickjs_routine(&source))
+    {
+        return true;
+    }
+    let stamp = path
+        .metadata()
+        .ok()
+        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    if let Some(&(time, len, entry)) = cache.get(path)
+        && Some((time, len)) == stamp
+    {
+        return entry;
+    }
+    let Ok(source) = std::fs::read_to_string(path) else {
+        cache.remove(path);
+        return true;
+    };
+    let entry = declares_quickjs_routine(&source);
+    if let Some((time, len)) = stamp {
+        cache.insert(path.to_owned(), (time, len, entry));
+    }
+    entry
 }
 
 /// Whether code (not comments, strings, template text or regex literals) calls
 /// `agentdesk.routines.register(`, optionally through `globalThis.`.
 fn declares_quickjs_routine(source: &str) -> bool {
+    if !source.contains("register") {
+        return false;
+    }
     let tokens = code_tokens(source);
     tokens.windows(6).enumerate().any(|(start, window)| {
         let [agentdesk, dot1, routines, dot2, register, open] = window else {
@@ -154,6 +181,45 @@ impl Token {
     fn is_ident(&self, name: &str) -> bool {
         matches!(self, Token::Ident(ident) if ident == name)
     }
+}
+
+pub(super) fn tick_inputs(source: &str) -> (bool, bool) {
+    use Token::{Ident, Punct};
+    let tokens = code_tokens(source);
+    let mut ticks = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_ident("tick"));
+    let Some((start, _)) = ticks.next() else {
+        return (true, true);
+    };
+    if ticks.next().is_some()
+        || source.contains(r"\u")
+        || tokens
+            .iter()
+            .any(|t| t.is_ident("arguments") || t.is_ident("eval"))
+    {
+        return (true, true);
+    }
+    let parameter = match &tokens[start + 1..] {
+        [Punct('('), Punct(')'), Punct('{'), ..] => return (false, false),
+        [Punct('('), Ident(name), Punct(')'), Punct('{'), ..] => name,
+        _ => return (true, true),
+    };
+    let mut inputs = (false, false);
+    for (index, token) in tokens.iter().enumerate() {
+        if index == start + 2 || !token.is_ident(parameter) {
+            continue;
+        }
+        match &tokens[index + 1..] {
+            [Punct('.'), Ident(field), ..] | [Punct('?'), Punct('.'), Ident(field), ..] => {
+                inputs.0 |= field == "observations";
+                inputs.1 |= field == "automationInventory";
+            }
+            _ => return (true, true),
+        }
+    }
+    inputs
 }
 
 const REGEX_PRECEDING_KEYWORDS: [&str; 14] = [

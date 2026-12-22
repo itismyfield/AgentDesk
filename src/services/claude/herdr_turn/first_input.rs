@@ -73,7 +73,13 @@ impl Attached {
     }
 
     fn admit_child(&self) -> Result<(), String> {
-        self.fresh_child().map_or(Ok(()), ChildExecution::admit)
+        let Some(child) = self.fresh_child() else {
+            return Ok(());
+        };
+        let _permit = clear_epoch::current()
+            .map(|scope| scope.check_epoch()?.begin_effect())
+            .transpose()?;
+        child.check_pending(self, true)
     }
 }
 
@@ -323,7 +329,7 @@ fn write(
                 }
             };
             if let Some(child) = attached.fresh_child()
-                && let Err(error) = child.reserve(&attached)
+                && let Err(error) = child.check_pending(&attached, false)
             {
                 denied = Some(error);
                 return InputRun::Refused(

@@ -89,68 +89,69 @@ pub async fn execute_claimed_script_run(
         .clone()
         .and_then(checkpoint::script_checkpoint);
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
-    let observations = match store
-        .fetch_recent_run_observations(
-            Some(&claimed.script_ref),
-            MAX_OBSERVATIONS_PER_TICK,
-            MAX_OBSERVATION_PAYLOAD_BYTES,
-        )
-        .await
-    {
-        Ok(observations) => observations,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                routine_script = %claimed.script_ref,
-                "routine observation provider failed"
-            );
-            Vec::new()
+    let observations = if script.as_ref().is_ok_and(|s| s.needs_observations) {
+        match store
+            .fetch_recent_run_observations(
+                Some(&claimed.script_ref),
+                MAX_OBSERVATIONS_PER_TICK,
+                MAX_OBSERVATION_PAYLOAD_BYTES,
+            )
+            .await
+        {
+            Ok(observations) => observations,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    routine_script = %claimed.script_ref,
+                    "routine observation provider failed"
+                );
+                Vec::new()
+            }
         }
+    } else {
+        Vec::new()
     };
     let observation_count = observations.len();
-    let observations = if observations.is_empty() {
-        None
+    let observations = (!observations.is_empty()).then_some(observations);
+    let automation_inventory = if script.as_ref().is_ok_and(|s| s.needs_inventory) {
+        let mut automation_inventory = match store
+            .fetch_active_routine_automation_inventory(
+                MAX_AUTOMATION_INVENTORY_ITEMS,
+                MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
+            )
+            .await
+        {
+            Ok(inventory) => inventory,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    routine_script = %claimed.script_ref,
+                    "routine automation inventory provider failed"
+                );
+                Vec::new()
+            }
+        };
+        match loader.script_refs() {
+            Ok(script_refs) => merge_loaded_script_automation_inventory(
+                &mut automation_inventory,
+                script_refs,
+                MAX_AUTOMATION_INVENTORY_ITEMS,
+                MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
+            ),
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    routine_script = %claimed.script_ref,
+                    "loaded routine script inventory unavailable"
+                );
+            }
+        }
+        automation_inventory
     } else {
-        Some(observations)
+        Vec::new()
     };
-    let mut automation_inventory = match store
-        .fetch_active_routine_automation_inventory(
-            MAX_AUTOMATION_INVENTORY_ITEMS,
-            MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
-        )
-        .await
-    {
-        Ok(inventory) => inventory,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                routine_script = %claimed.script_ref,
-                "routine automation inventory provider failed"
-            );
-            Vec::new()
-        }
-    };
-    match loader.script_refs() {
-        Ok(script_refs) => merge_loaded_script_automation_inventory(
-            &mut automation_inventory,
-            script_refs,
-            MAX_AUTOMATION_INVENTORY_ITEMS,
-            MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
-        ),
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                routine_script = %claimed.script_ref,
-                "loaded routine script inventory unavailable"
-            );
-        }
-    }
     let automation_inventory_count = automation_inventory.len();
-    let automation_inventory = if automation_inventory.is_empty() {
-        None
-    } else {
-        Some(automation_inventory)
-    };
+    let automation_inventory = (!automation_inventory.is_empty()).then_some(automation_inventory);
     run_diagnostics::inputs(
         store,
         &claimed,
