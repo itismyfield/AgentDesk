@@ -1346,17 +1346,56 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
+        check_capped_setup(Some("session_mismatch")).await;
+        check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn corrupt_delivery_journal_is_not_a_free_previous_turn_wait() {
+        check_capped_setup(None).await;
+    }
+
+    async fn check_capped_setup(failure: Option<&str>) {
         use crate::services::discord::{
             busy_followup_retry_store as retry, idle_queue_take_next_soft_if_ready,
             increment_global_active, mailbox_snapshot, mailbox_try_start_turn,
             make_shared_data_for_tests,
         };
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let mut shared = make_shared_data_for_tests();
         let provider = ProviderKind::Antigravity;
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let channel = ChannelId::new(9474001);
         let message = MessageId::new(9474011);
+        let gate = Arc::new(OwnershipGate::default());
+        let epoch = NonZeroU64::new(gate.acquired()).unwrap();
+        let target = failure.is_none().then(|| {
+            use crate::services::tui_o::{
+                channel_policy::BootChannels, writer::agy_delivery::record_custody_scan,
+            };
+            let config = serde_json::from_value(serde_json::json!({
+                "server": {},
+                "agents": [{"id":"fixture","name":"Fixture","channels":{
+                    "antigravity":{"id":channel.to_string(),"runtime":"tui"}
+                }}],
+                "tui_o":{"writer":{"channels":[channel.get()],"all_tui":false}}
+            }))
+            .unwrap();
+            let target = BootChannels::validate(&config)
+                .unwrap()
+                .agy_target(channel.get())
+                .unwrap();
+            record_custody_scan(root.path(), [channel.get()]);
+            assert!(idle_scan_complete(root.path()));
+            let dir = root
+                .path()
+                .join("o_store")
+                .join(channel.to_string())
+                .join("agy-delivery");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("1.json"), b"{").unwrap();
+            target
+        });
         let mut state = InflightTurnState::new(
             provider.clone(),
             channel.get(),
@@ -1397,12 +1436,47 @@ mod tests {
                 .await
             );
             increment_global_active(&shared, "agy setup retry");
+            let error = if let Some(failure) = failure {
+                failure.to_owned()
+            } else {
+                let candidate = Candidate {
+                    channel: ReadyChannel {
+                        root: root.path().to_owned(),
+                        gate: gate.clone(),
+                        epoch,
+                        target: target.unwrap(),
+                    },
+                    destination: channel,
+                    message,
+                };
+                candidate.stamp_target(&mut state);
+                let input = Input {
+                    prompt: "preserved input",
+                    system: "",
+                    model: None,
+                    cwd: ".",
+                    allowed_tools: &[],
+                    cancel: &cancel,
+                    context: &ProviderExecutionContext::default(),
+                };
+                candidate
+                    .prepare(
+                        &Arc::new(serenity::Http::new("fixture")),
+                        &shared,
+                        &state,
+                        input,
+                        &ReplayStart::legacy(),
+                    )
+                    .await
+                    .err()
+                    .expect("damaged journal must prevent handoff")
+            };
             super::super::intake_turn::replay_start::hand_back_setup(
                 &shared,
                 &state,
                 &cancel,
                 Duration::from_millis(1),
-                "session_mismatch".into(),
+                error,
                 |_, existing, text| {
                     let id =
                         existing.unwrap_or_else(|| MessageId::new(9474100 + posted.len() as u64));
@@ -1429,7 +1503,8 @@ mod tests {
             binding.capped
                 && binding.notice_bound
                 && posted.len() == 1
-                && notice.contains("세션 불일치")
+                && (failure != Some("session_mismatch") || notice.contains("세션 불일치"))
+                && !notice.contains("private relay detail")
                 && notice.contains("보존")
         );
         assert!(
@@ -1475,6 +1550,15 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn inputs_waiting_out_a_long_previous_turn_keep_their_budget_and_run_in_order() {
+        check_waiting_inputs(false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn previous_turn_handback_does_not_restart_resend_dedup_window() {
+        check_waiting_inputs(true).await;
+    }
+
+    async fn check_waiting_inputs(resend: bool) {
         use crate::services::discord::{
             busy_followup_retry_store as retry, idle_queue_take_next_soft_if_ready,
             increment_global_active, mailbox_enqueue_intervention, mailbox_finish,
@@ -1487,7 +1571,7 @@ mod tests {
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let channel = ChannelId::new(10196001);
         let waiting = [MessageId::new(10196011), MessageId::new(10196012)];
-        for message in waiting {
+        let enqueue = async |message: MessageId| {
             let queued = mailbox_enqueue_intervention(
                 &shared,
                 &provider,
@@ -1500,9 +1584,18 @@ mod tests {
                     source_message_ids: vec![message],
                     source_message_queued_generations: Vec::new(),
                     source_text_segments: Vec::new(),
-                    text: format!("waiting {message}"),
+                    text: if resend {
+                        "same input".into()
+                    } else {
+                        format!("waiting {message}")
+                    },
                     mode: InterventionMode::Soft,
-                    created_at: std::time::Instant::now(),
+                    created_at: std::time::Instant::now()
+                        - Duration::from_secs(if resend && message == waiting[0] {
+                            30
+                        } else {
+                            0
+                        }),
                     reply_context: None,
                     has_reply_boundary: false,
                     merge_consecutive: false,
@@ -1511,6 +1604,10 @@ mod tests {
             )
             .await;
             assert!(queued.enqueued && !queued.merged);
+        };
+        enqueue(waiting[0]).await;
+        if !resend {
+            enqueue(waiting[1]).await;
         }
         let start = async |message: MessageId| {
             let cancel = Arc::new(CancelToken::new());
@@ -1528,7 +1625,7 @@ mod tests {
             cancel
         };
         let mut notices = Vec::new();
-        for _ in 0..2 * retry::MAX_BUSY_RETRY_COUNT + 2 {
+        for attempt in 0..2 * retry::MAX_BUSY_RETRY_COUNT + 2 {
             let Some((taken, _, _lease)) =
                 idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
                     .await
@@ -1566,6 +1663,9 @@ mod tests {
             )
             .await
             .unwrap();
+            if resend && attempt == 0 {
+                enqueue(waiting[1]).await;
+            }
         }
         let snapshot = mailbox_snapshot(&shared, channel).await;
         let queued: Vec<_> = snapshot
