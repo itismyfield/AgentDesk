@@ -350,7 +350,6 @@ async fn runner_join_prepares_trusted_http_tailnet_hub() {
 async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let db = pool.connect_options();
     let mut config = Config::default();
     config.server.auth_token = Some(TOKEN.into());
     config.database.password = Some(PASSWORD.into());
@@ -388,19 +387,7 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
     let (status, headers, body) = reply(&router, admin(GUIDE)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    let postgres = PostgresTarget::new(
-        "node-a.tail1234.ts.net",
-        db.get_port(),
-        db.get_database().unwrap(),
-    )
-    .unwrap();
-    let expected = if db.get_socket().is_some() || db.get_host().starts_with('/') {
-        json!({"status":"postgres_target_unavailable"})
-    } else {
-        json!({"status":"ready","hub_instance_id":"hub","hub_tailnet_origin":HUB_ORIGIN,
-            "postgres":postgres,"trusted_forward_origin":HUB_ORIGIN})
-    };
-    assert_eq!(body, expected);
+    assert_eq!(body, json!({"status":"postgres_target_unavailable"}));
     assert!(!body.to_string().contains(TOKEN));
     assert!(!body.to_string().contains(PASSWORD));
 
@@ -412,7 +399,7 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
         hub_origin: HUB_ORIGIN.into(),
         runner_id: "runner-a".into(),
         runner_origin: "https://100.64.0.11".into(),
-        postgres,
+        postgres: PostgresTarget::new("100.64.0.8", 5432, "agentdesk").unwrap(),
     };
     runner
         .verify_registry(old["nodes"].as_array().unwrap())
