@@ -13,7 +13,7 @@ separate from the intake authentication/admission checks, which still apply.
 ## Agent text commands
 
 Agents cannot run slash commands, so three session controls stay as plain
-messages, mainly for the announce bot that agent-to-agent sends post as:
+messages, mainly for the command bot that agent-to-agent sends post as:
 
 - `!clear` runs the `/clear` handler.
 - `!restart` runs the `/restart` handler.

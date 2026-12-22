@@ -129,7 +129,7 @@ Driver ID만 수신 봇의 `allowed_bot_ids`에 넣는다(`intake_gate.rs:352`).
 | --- | --- | --- |
 | Test-ClaudeCode | claude_bot_token | Claude 수신/출력 |
 | Test-Codex | codex_bot_token | Codex 수신/출력 |
-| Test-Announce | announce_bot_token | Driver GET |
+| Test-Announce | command_bot_token | Driver GET |
 | Test-Notify | notify_bot_token | Driver DISPATCH 입력·public thread 생성 |
 
 기존 `write_secret_file`(`src/utils/secret_file.rs:41`, `:96`)로 디렉터리0700·파일0600을 만든다.

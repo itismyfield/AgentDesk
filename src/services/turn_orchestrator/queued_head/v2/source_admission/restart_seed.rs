@@ -28,11 +28,10 @@ impl ChannelMailboxHandle {
 
 impl SnapshotV2 {
     fn seed_bind(&self, index: usize) -> Option<&AdmissionBind> {
-        self.admission_binds.iter().find(|bind| {
-            matches!(bind.at, BindAt::Queued { index: at, .. } if at == index)
-                && ChannelMailboxHandle::restart_seed_input(
-                    bind.context.as_ref().and_then(|c| c.execution.as_ref()),
-                )
+        self.queued_binds(index).find(|bind| {
+            ChannelMailboxHandle::restart_seed_input(
+                bind.context.as_ref().and_then(|c| c.execution.as_ref()),
+            )
         })
     }
 
@@ -81,7 +80,7 @@ impl Owner {
             return Ok(Some(Admitted::Duplicate));
         }
         let receipt = alias.receipt.clone();
-        next.admission_binds.push(alias);
+        next.items[index].entry.binds.push(alias);
         self.admit_commit(next, Some(receipt))?;
         Ok(Some(Admitted::Duplicate))
     }
@@ -115,17 +114,7 @@ impl Owner {
     }
 
     fn place_tail(next: &mut SnapshotV2, at: usize) {
-        let last = next.items.len() - 1;
         next.items[at..].rotate_right(1);
-        for bind in &mut next.admission_binds {
-            if let BindAt::Queued { index, .. } = &mut bind.at {
-                if *index == last {
-                    *index = at;
-                } else if *index >= at {
-                    *index += 1;
-                }
-            }
-        }
     }
 
     /// The front right changes hands only when the greeting became the front itself.
@@ -142,19 +131,11 @@ impl Owner {
         let Some(receipt) = snapshot.ticket_receipt(&prefix) else {
             return SeedStatus::Absent;
         };
-        let binds = || {
-            snapshot
-                .admission_binds
-                .iter()
-                .filter(|b| b.receipt == *receipt)
-        };
+        let binds = || snapshot.binds().filter(|b| b.receipt == *receipt);
         let live = |attempt: &AttemptIdentity| {
             (snapshot.head_injection.as_ref()).is_some_and(|h| h.attempt.as_ref() == Some(attempt))
         };
-        if binds().any(|b| {
-            matches!(&b.at, BindAt::Queued { index, item }
-            if snapshot.queued_digest(*index).as_ref() == Some(item))
-        }) {
+        if snapshot.queued_index(receipt).is_some() {
             SeedStatus::Queued
         } else if binds().any(|b| matches!(&b.at, BindAt::Attempt { attempt, .. } if live(attempt)))
         {
@@ -176,19 +157,15 @@ impl Owner {
         let prefix = ticket.prefix();
         let at = self
             .snapshot
-            .admission_binds
+            .items
             .iter()
-            .find_map(|b| match b.at {
-                BindAt::Queued { index, .. } if b.receipt.starts_with(&prefix) => Some(index),
-                _ => None,
-            });
+            .position(|i| i.entry.binds.iter().any(|b| b.receipt.starts_with(&prefix)));
         let Some(at) = at.filter(|at| *at >= self.protected_unit()) else {
             return Ok(false);
         };
         let mut next = self.snapshot.clone();
         next.owe_queued([at], TerminalOutcome::Cancelled, origin::now_ms());
         next.items.remove(at);
-        next.unbind_item(at);
         self.commit(next)?;
         self.seed_placed(at);
         Ok(true)
@@ -225,12 +202,11 @@ impl Owner {
             return Err(STALE_SEED.into());
         }
         let mut next = self.snapshot.clone();
-        for bind in &mut next.admission_binds {
-            let at_front = matches!(bind.at, BindAt::Queued { index: 0, .. });
+        for bind in &mut next.items[0].entry.binds {
             let Some(execution) = bind.context.as_mut().and_then(|c| c.execution.as_mut()) else {
                 continue;
             };
-            if at_front && ChannelMailboxHandle::restart_seed_input(Some(&*execution)) {
+            if ChannelMailboxHandle::restart_seed_input(Some(&*execution)) {
                 execution["metadata"]["restart_seed"]["successor_nonce"] = nonce.into();
             }
         }
@@ -248,7 +224,6 @@ impl Owner {
                 }
                 next.owe_queued([0], TerminalOutcome::Cancelled, origin::now_ms());
                 next.items.remove(0);
-                next.unbind_item(0);
             }
             SeedStopAuthority::Reserved { attempt, proof } => {
                 if !self.seed_attempt(&attempt) || !proof.herdr_user_stop() {

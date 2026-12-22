@@ -10,7 +10,6 @@ use super::{
 pub fn queue_exit_feedback_emoji(kind: QueueExitKind) -> char {
     match kind {
         QueueExitKind::Cancelled => '🚫',
-        QueueExitKind::Expired => '⌛',
         // #4260 dual r1: `Overflow` inherits the pre-split ⏏ feedback.
         QueueExitKind::Superseded | QueueExitKind::Overflow => '⏏',
     }
@@ -26,7 +25,6 @@ pub fn queue_exit_card_body(kind: QueueExitKind) -> &'static str {
         QueueExitKind::Cancelled => {
             "🚫 **큐에서 제거됨** — 사용자 요청으로 대기 목록에서 제외했습니다."
         }
-        QueueExitKind::Expired => "⌛ **큐에서 제거됨** — 대기 시간 초과로 처리되지 않습니다.",
         QueueExitKind::Superseded => {
             "⏏ **큐에서 제거됨** — 후속 메시지로 대체되어 처리되지 않습니다."
         }

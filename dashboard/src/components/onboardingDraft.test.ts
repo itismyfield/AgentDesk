@@ -15,9 +15,9 @@ function makeDraft(overrides: Partial<OnboardingDraft> = {}): OnboardingDraft {
     updatedAtMs: 1,
     step: 1,
     providerBots: [{ provider: "claude", token: "", botInfo: null }],
-    announceToken: "",
+    commandToken: "",
     notifyToken: "",
-    announceBotInfo: null,
+    commandBotInfo: null,
     notifyBotInfo: null,
     providerStatuses: {},
     selectedTemplate: null,
@@ -48,7 +48,7 @@ describe("onboardingDraft", () => {
       updated_at_ms: 20,
       step: 4,
       provider_bots: [{ provider: "codex", token: "server-token" }],
-      announce_token: "announce-token",
+      command_token: "announce-token",
       selected_template: "operations",
       selected_guild: "guild-1",
       channel_assignments: [
@@ -115,20 +115,20 @@ describe("onboardingDraft", () => {
       const localDraft = makeDraft({
         updatedAtMs: 10,
         providerBots: [{ provider: "claude", token: "local-cmd-token", botInfo: null }],
-        announceToken: "local-announce",
+        commandToken: "local-announce",
         notifyToken: "local-notify",
       });
       const serverDraft = makeDraft({
         updatedAtMs: 20,
         providerBots: [{ provider: "claude", token: "", botInfo: null }],
-        announceToken: "",
+        commandToken: "",
         notifyToken: "",
       });
 
       const restored = restoreServerDraftTokens(serverDraft, localDraft, emptyStatus);
 
       expect(restored.providerBots[0].token).toBe("local-cmd-token");
-      expect(restored.announceToken).toBe("local-announce");
+      expect(restored.commandToken).toBe("local-announce");
       expect(restored.notifyToken).toBe("local-notify");
       // Inputs are not mutated.
       expect(serverDraft.providerBots[0].token).toBe("");
@@ -157,13 +157,13 @@ describe("onboardingDraft", () => {
     it("keeps credentials empty when only the redacted server draft is available", () => {
       const serverDraft = makeDraft({
         providerBots: [{ provider: "claude", token: "", botInfo: null }],
-        announceToken: "",
+        commandToken: "",
       });
 
       const restored = restoreServerDraftTokens(serverDraft, null, { guild_id: "42", owner_id: null });
 
       expect(restored.providerBots[0].token).toBe("");
-      expect(restored.announceToken).toBe("");
+      expect(restored.commandToken).toBe("");
       expect(restored.selectedGuild).toBe("42");
     });
   });
@@ -181,9 +181,10 @@ it("migrates a saved local draft without losing provider bots or onboarding prog
   const migrated = normalizeOnboardingDraft(saved);
   expect(migrated).toMatchObject({
     version: 1, step: 4, updatedAtMs: 142, selectedGuild: "8",
-    announceToken: "announce-value", providerBots: legacyBots,
+    commandToken: "announce-value", providerBots: legacyBots,
   });
   expect(migrated).not.toHaveProperty("commandBots");
+  expect(migrated).not.toHaveProperty("announceToken");
   expect(normalizeOnboardingDraft(JSON.parse(JSON.stringify(migrated)))).toEqual(migrated);
   expect(normalizeOnboardingDraft({ ...saved, providerBots: legacyBots.slice(1) })?.providerBots)
     .toMatchObject(legacyBots.slice(1));

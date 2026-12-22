@@ -69,13 +69,13 @@ async fn only_an_activated_kickoff_resets_the_recovery_done_latch() {
 /// installs, and records the installed token as the started episode.
 #[tokio::test]
 async fn an_adopting_claim_is_fenced_on_the_named_episode() {
+    use crate::services::discord::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before as finish;
+
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel_id = ChannelId::new(5_951_203);
     let (owner, released, latest) = (UserId::new(53), MessageId::new(301), MessageId::new(302));
     let exact = |msg, nonce: &str| {
         let nonce = Some(nonce.to_owned());
-        let finish =
-            crate::services::discord::mailbox_finish_turn_if_matches_episode_started_before;
         finish(
             &shared,
             &shared.provider,
