@@ -285,7 +285,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .execute(&pool)
         .await
         .unwrap();
-    let child = list_transcripts_pg(&pool, "worker-a", 1).await.unwrap();
+    let child = json!(list_transcripts_pg(&pool, "worker-a", 1).await.unwrap());
     assert_eq!(child[0]["parent_turn_id"], "discord:7000001:15");
     let (joined, _) = admit_origin(&pool, "requester", "worker-a", true, None, None)
         .await
@@ -301,7 +301,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     .unwrap();
     let extra = metadata_receipt_origins(joined.as_ref()).next().unwrap();
     end_turn(&pool, caller_turn, &[&extra], TerminalOutcome::Completed).await;
-    let merged = list_transcripts_pg(&pool, "worker-a", 1).await.unwrap();
+    let merged = json!(list_transcripts_pg(&pool, "worker-a", 1).await.unwrap());
     assert_eq!(merged[0]["turn_id"], caller_turn);
     assert!(merged[0].get("parent_turn_id").is_none());
 
