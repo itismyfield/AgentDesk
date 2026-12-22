@@ -1,11 +1,12 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { z } from 'zod'
 import type { Config } from './config.js'
+import type { Mailbox } from './mailbox.js'
 import type { Hooks } from './transport.js'
 import { type Box, type Job, Store, unknown } from './store.js'
 
-const exec = promisify(execFile)
+const maxOutput = 4 * 1024 * 1024
 const sendLimit = 30_000
 const recheck = 20_000
 const deliveryMargin = 10_000
@@ -16,12 +17,6 @@ const waitOutput = z.object({
   status: z.string(),
   replies: z.array(z.object({ kind: z.string(), text: z.string().catch('') })),
 })
-
-export interface Mail {
-  write(principal: string, rid: string, kind: 'progress' | 'final', text: string): Promise<number>
-  finish(job: Job, code: number, notify: boolean): number
-  kick(): void
-}
 
 const marker = (rid: string) => '[ADK-' + rid.slice(0, 8) + ']'
 
@@ -49,14 +44,13 @@ function split(text: string) {
 export class OhEasy {
   private turn?: Promise<void>
   private retryAt = 0
-  private answer?: { rid: string; parts: string[] }
   private readonly halt = new AbortController()
   constructor(
     readonly cfg: NonNullable<Config['pickle']>,
     readonly principal: string,
     readonly s: Store,
     readonly hooks: Hooks,
-    readonly mail: Mail,
+    readonly mail: Pick<Mailbox, 'write' | 'finish' | 'kick'>,
   ) {}
   advance(now: number) {
     if (this.turn || this.halt.signal.aborted) return Infinity
@@ -82,8 +76,8 @@ export class OhEasy {
     this.halt.abort()
     await this.turn
   }
-  private async run(args: string[], timeout: number, budget: number, signal?: AbortSignal) {
-    const { stdout } = await exec(this.cfg.bin, [...args, '--to', 'pickle'], {
+  private async run(args: string[], timeout: number, budget: number) {
+    const child = spawn(this.cfg.bin, [...args, '--to', 'pickle'], {
       env: {
         HOME: this.cfg.userHome,
         PATH: this.cfg.path,
@@ -92,11 +86,20 @@ export class OhEasy {
         OHEASY_WAIT_CAP: String(budget),
       },
       timeout,
-      signal,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      signal: this.halt.signal,
       killSignal: 'SIGKILL',
-      maxBuffer: 4 * 1024 * 1024,
     })
-    return JSON.parse(stdout) as unknown
+    const chunks: Buffer[] = []
+    let size = 0
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > maxOutput) child.kill('SIGKILL')
+      else chunks.push(chunk)
+    })
+    const [code] = await once(child, 'close')
+    if (code !== 0 || size > maxOutput) throw new Error('OhEasy command failed')
+    return JSON.parse(Buffer.concat(chunks).toString()) as unknown
   }
   private async step(b: Box) {
     const remaining = Math.max(1, b.expires - this.hooks.now()),
@@ -106,14 +109,14 @@ export class OhEasy {
       await this.send(b, job, Math.min(sendLimit, remaining), budget)
       return 0
     }
-    if (this.answer?.rid !== b.id) {
-      const output = waitOutput.parse(await this.run(['wait', String(budget)], remaining, budget, this.halt.signal))
-      if (output.status === 'input_required') await this.mail.write(b.owner, b.id, 'progress', confirmation)
-      const text = markedAnswer(output, marker(b.id))
-      if (!text) return recheck
-      this.answer = { rid: b.id, parts: split(text) }
-    }
-    return this.deliver(b, this.answer.parts)
+    const output = waitOutput.parse(await this.run(['wait', String(budget)], remaining, budget))
+    if (output.status === 'input_required') await this.mail.write(b.owner, b.id, 'progress', confirmation)
+    const text = markedAnswer(output, marker(b.id))
+    if (!text) return recheck
+    const parts = split(text),
+      final = parts.pop()!
+    await this.mail.write(b.owner, b.id, 'final', final, parts)
+    return 0
   }
   private async send(b: Box, job: Job, timeout: number, budget: number) {
     if (!this.s.run('UPDATE jobs SET tries=1 WHERE id=? AND tries=0 AND result=0', job.id).changes) {
@@ -127,17 +130,5 @@ export class OhEasy {
       () => false,
     )
     this.mail.finish(job, sent ? 204 : unknown, !sent)
-  }
-  private async deliver(b: Box, parts: string[]) {
-    for (const [i, part] of parts.entries()) {
-      if (this.halt.signal.aborted) return 0
-      const last = i === parts.length - 1,
-        code = await this.mail.write(b.owner, b.id, last ? 'final' : 'progress', part)
-      if (last || code === 204) continue
-      if (code === 202) return 1000
-      this.s.abandonWake(b.id)
-      return 0
-    }
-    return 0
   }
 }
