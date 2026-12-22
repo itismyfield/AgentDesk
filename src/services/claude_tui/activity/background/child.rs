@@ -178,6 +178,64 @@ pub struct ChildCompletion {
 }
 
 impl ChildCompletion {
+    pub fn read_output(
+        parent: &Path,
+        native: Option<&str>,
+        agent: &str,
+        start: u64,
+        mut emit: impl FnMut(&Value),
+    ) -> Option<(u64, bool)> {
+        let (_, mut file) = open_child(parent, agent, "jsonl").ok()?;
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut reader = BufReader::new(file);
+        let mut offset = start;
+        let mut line = Vec::new();
+        while offset - start < 256 * 1024 {
+            line.clear();
+            let limit = crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
+            let n = reader
+                .by_ref()
+                .take(limit as u64)
+                .read_until(b'\n', &mut line)
+                .ok()?;
+            if !line.ends_with(b"\n") {
+                return Some((offset, true));
+            }
+            offset += n as u64;
+            if let Ok(row) = serde_json::from_slice::<Value>(&line)
+                && row["agentId"]
+                    .as_str()
+                    .or_else(|| row["agent_id"].as_str())
+                    .is_none_or(|id| id == agent)
+                && row["sessionId"]
+                    .as_str()
+                    .or_else(|| row["session_id"].as_str())
+                    .zip(native)
+                    .is_none_or(|(id, expected)| id == expected)
+                && row["type"] == "assistant"
+            {
+                emit(&row["message"]["content"]);
+            }
+        }
+        Some((offset, false))
+    }
+
+    pub fn replay(
+        parent: &Path,
+        native: &str,
+        agent: &str,
+        launched: DateTime<Utc>,
+    ) -> Option<bool> {
+        let mut cursor = None;
+        loop {
+            let status = read_rollout(parent, native, agent, launched, &mut cursor).ok()?;
+            let progress = cursor.as_ref()?;
+            if progress.through >= progress.len {
+                return status;
+            }
+        }
+    }
+
     pub fn refresh(
         &mut self,
         parent: &Path,
