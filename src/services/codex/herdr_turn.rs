@@ -861,7 +861,10 @@ fn followup(
     read_reply(turn, target, &path, before, session_id, sender)
 }
 
-type CheckedEpoch = (Option<Arc<clear_epoch::Scope>>, Option<clear_epoch::Checked>);
+type CheckedEpoch = (
+    Option<Arc<clear_epoch::Scope>>,
+    Option<clear_epoch::Checked>,
+);
 
 fn checked_epoch() -> Result<CheckedEpoch, SubmissionError> {
     let epoch_scope = clear_epoch::current();
