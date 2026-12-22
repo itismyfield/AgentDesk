@@ -113,9 +113,14 @@ pub(super) static INPUT_PROMPT_PROBE: std::sync::Mutex<
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static COUNTED_DISPATCHES: std::sync::Mutex<Option<(u64, usize)>> =
     std::sync::Mutex::new(None);
+#[cfg(test)]
+static COUNTED_FALLBACKS: std::sync::Mutex<Option<(u64, usize)>> = std::sync::Mutex::new(None);
 #[cfg(any(test, feature = "test-support"))]
-fn count_dispatch(channel: u64) -> Result<(), String> {
-    let mut counted = COUNTED_DISPATCHES.lock().unwrap();
+fn count_dispatch(
+    counter: &std::sync::Mutex<Option<(u64, usize)>>,
+    channel: u64,
+) -> Result<(), String> {
+    let mut counted = counter.lock().unwrap();
     let Some((_, count)) = counted.as_mut().filter(|(counted, _)| *counted == channel) else {
         return Ok(());
     };
@@ -327,7 +332,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         turn.host,
         TurnHost::Herdr(_) | TurnHost::NonTerminal | TurnHost::StreamJson
     ) {
-        count_dispatch(turn.channel_id)?;
+        count_dispatch(&COUNTED_DISPATCHES, turn.channel_id)?;
         {
             let mut probe = INPUT_PROMPT_PROBE.lock().unwrap();
             if probe
@@ -358,6 +363,8 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             });
         }
     }
+    #[cfg(test)]
+    count_dispatch(&COUNTED_FALLBACKS, turn.channel_id)?;
     let _execution_guard = crate::services::cluster::execution_capacity::acquire(
         turn.pool,
         turn.provider.as_str(),

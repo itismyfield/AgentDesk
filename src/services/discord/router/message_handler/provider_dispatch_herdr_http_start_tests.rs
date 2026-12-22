@@ -256,16 +256,16 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
 struct FallbackCount;
 impl FallbackCount {
     fn new() -> Self {
-        *COUNTED_DISPATCHES.lock().unwrap() = Some((CHANNEL, 0));
+        *COUNTED_FALLBACKS.lock().unwrap() = Some((CHANNEL, 0));
         Self
     }
     fn assert_none(&self) {
-        assert_eq!(*COUNTED_DISPATCHES.lock().unwrap(), Some((CHANNEL, 0)));
+        assert_eq!(*COUNTED_FALLBACKS.lock().unwrap(), Some((CHANNEL, 0)));
     }
 }
 impl Drop for FallbackCount {
     fn drop(&mut self) {
-        *COUNTED_DISPATCHES.lock().unwrap() = None;
+        *COUNTED_FALLBACKS.lock().unwrap() = None;
     }
 }
 
@@ -340,6 +340,7 @@ fn idle_endpoint(endpoint: &str) {
         drop(closed_writer);
         let sends = fx.rig.sends();
         assert_eq!(sends.len(), before + 2, "{sends:?}");
+        assert!(sends[before..].iter().all(|send| send["pane_id"] == PANE));
         assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
         assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
@@ -847,6 +848,12 @@ pub(super) fn start_writer(
 
 #[test]
 fn rowless_writer_refusal_retains_original_and_delivers_next_pg() {
+    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
+        module_path!(),
+        "::rowless_writer_refusal_retains_original_and_delivers_next_pg"
+    )) {
+        return;
+    }
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
     use crate::services::discord::router::message_handler::{
         provider_dispatch::start_failure, writer_turn::WriterTurn,
@@ -898,7 +905,7 @@ fn rowless_writer_refusal_retains_original_and_delivers_next_pg() {
             )
             .await
             .unwrap();
-        let state = inflight::InflightTurnState::new(
+        let mut state = inflight::InflightTurnState::new(
             ProviderKind::Claude,
             CHANNEL,
             None,
@@ -912,6 +919,10 @@ fn rowless_writer_refusal_retains_original_and_delivers_next_pg() {
             None,
             0,
         );
+        state.session_key =
+            discord::adk_session::turn_session_key(shared, channel, &shared.provider).await;
+        state.turn_nonce = token.turn_nonce().map(str::to_owned);
+        let key = discord::admin_host_guard::tests::start_writer_session(shared, &state).await;
         let failed = WriterTurn::new(true, None).finish(
             shared.clone(),
             token,
@@ -921,6 +932,7 @@ fn rowless_writer_refusal_retains_original_and_delivers_next_pg() {
             false,
         );
         assert!(failed.await.unwrap().is_err());
+        discord::admin_host_guard::tests::assert_writer_idle(&fx.pool, &key).await;
         completed(&intake, 1).await;
         let snapshot = mailbox
             .v2_request(|slot| slot.as_ref().unwrap().json())

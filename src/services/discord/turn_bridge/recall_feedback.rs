@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct RecallFeedbackTurnAnalysis {
+pub(in super::super) struct RecallFeedbackTurnAnalysis {
     pub recall_count: usize,
     pub manual_feedback_count: usize,
     pub manual_covered_recall_count: usize,
@@ -45,7 +45,7 @@ struct ToolFeedbackObservation {
     fragment_ids: Vec<String>,
 }
 
-pub(super) fn analyze_recall_feedback_turn(
+pub(in super::super) fn analyze_recall_feedback_turn(
     events: &[SessionTranscriptEvent],
 ) -> RecallFeedbackTurnAnalysis {
     let completed_calls = completed_memento_tool_calls(events);
@@ -85,7 +85,7 @@ pub(super) fn analyze_recall_feedback_turn(
     }
 }
 
-pub(super) fn transcript_contains_explicit_memento_tool_call(
+pub(in super::super) fn transcript_contains_explicit_memento_tool_call(
     events: &[SessionTranscriptEvent],
 ) -> bool {
     events.iter().any(|event| {

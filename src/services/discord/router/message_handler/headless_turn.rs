@@ -910,6 +910,13 @@ async fn start_reserved_headless_turn_admitted(
         && !inflight_state.routine_presentation.isolated_run()
         && super::writer_turn::owns(&provider, channel_id)
     {
+        super::intake_turn::inflight_create_log::record_turn_start_origin(
+            shared,
+            &provider,
+            channel_id,
+            &inflight_state,
+        )
+        .await;
         (
             Delivery::Writer(super::writer_turn::WriterTurn::new(
                 true,
