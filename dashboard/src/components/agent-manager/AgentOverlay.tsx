@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, type BaseSyntheticEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type BaseSyntheticEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Cap } from "../common/KitPrimitives";
+import { lockBackground } from "../common/overlay/lockBackground";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { SectionErrorRetry, SectionLoading } from "./AgentInfoCardSections";
 import { AgentManagerStyles } from "./AgentManagerStyles";
@@ -80,18 +81,10 @@ export function AgentOverlay({
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return undefined;
-    const restore: Array<[HTMLElement, boolean]> = [];
-    for (const child of Array.from(document.body.children)) {
-      if (child instanceof HTMLElement && child !== root && !child.contains(root)) {
-        restore.push([child, child.inert]);
-        child.inert = true;
-      }
-    }
+    const unlock = lockBackground(root);
     const opener = openerRef.current;
     return () => {
-      restore.forEach(([element, inert]) => {
-        element.inert = inert;
-      });
+      unlock();
       if (opener?.isConnected && opener !== document.body) window.setTimeout(() => opener.focus({ preventScroll: true }), 0);
     };
   }, []);
@@ -102,14 +95,6 @@ export function AgentOverlay({
       ?? panelRef.current;
     target?.focus({ preventScroll: true });
   }, [pending]);
-
-  useEffect(() => {
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previous;
-    };
-  }, []);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.defaultPrevented) return;

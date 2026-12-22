@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { lockBackground } from "../common/overlay/lockBackground";
 import { SettingsButton } from "./SettingsPrimitives";
 
 const OnboardingWizard = lazy(() => import("../OnboardingWizard"));
@@ -37,24 +38,11 @@ export function SettingsOnboardingOverlay({
     if (!open || typeof document === "undefined") return;
     const root = rootRef.current;
     if (!root) return;
-    const restore: Array<[HTMLElement, boolean]> = [];
-    for (const child of Array.from(document.body.children)) {
-      if (child instanceof HTMLElement && child !== root && !child.contains(root)) {
-        restore.push([child, child.inert]);
-        child.inert = true;
-      }
-    }
-    return () => {
-      restore.forEach(([element, inert]) => {
-        element.inert = inert;
-      });
-    };
+    return lockBackground(root);
   }, [open]);
 
   useEffect(() => {
     if (!open || typeof window === "undefined") return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     const previousActiveElement =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     onboardingCloseButtonRef.current?.focus({ preventScroll: true });
@@ -97,7 +85,6 @@ export function SettingsOnboardingOverlay({
     return () => {
       window.clearTimeout(focusCloseButton);
       window.removeEventListener("keydown", handleKeyDown, true);
-      document.body.style.overflow = previousOverflow;
       if (previousActiveElement?.isConnected) {
         previousActiveElement.focus({ preventScroll: true });
       }
