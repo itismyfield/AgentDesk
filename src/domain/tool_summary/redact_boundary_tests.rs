@@ -57,6 +57,13 @@ fn rejected_shell_keeps_safe_exec_description() {
 #[test]
 fn rejected_shell_shows_only_known_executable() {
     for (cmd, expected) in [
+        (
+            "python3 - <<'PY'\nprint(\"hello world\")\nPY",
+            Some("python3"),
+        ),
+        ("cargo test \\\n  --lib foo", Some("cargo")),
+        (r"A=$(sudo git x) cargo \y", None),
+        (r"A=`sudo git x` cargo \y", None),
         ("python3 - <<'PY'\nprivate\nPY", Some("python3")),
         (
             r"cd dir && MODE=test git diff private\argument",

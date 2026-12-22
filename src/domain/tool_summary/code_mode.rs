@@ -82,8 +82,8 @@ fn shell_executable<'a>(
     }
 }
 
-pub(super) fn first_executable(raw: &str) -> Option<String> {
-    let mut words = shell_words(raw.lines().next()?);
+pub(super) fn first_executable(first_line: &str) -> Option<String> {
+    let mut words = shell_words(first_line).take_while(|w| !w.contains("$(") && !w.contains('`'));
     shell_executable(&mut words, &mut std::path::PathBuf::new()).map(str::to_owned)
 }
 
