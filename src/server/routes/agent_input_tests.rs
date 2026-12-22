@@ -624,7 +624,7 @@ mod desktop_handoff {
     const BEARER: &str = "Bearer desktop-handoff-fixture";
     const SERVING: &str = "http://100.64.0.11:8791";
     const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
-import base64, json, sys, time
+import json, struct, sys, time, zlib
 from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
@@ -646,8 +646,13 @@ if marker.exists():
 if tool == "get_window_state":
     out = sys.argv[sys.argv.index("--screenshot-out-file") + 1]
     screen = Path(__file__).with_name("screen")
-    drawn = screen.read_bytes() if screen.exists() else b""
-    Path(out).write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAC0lEQVR4nGNggAAAAAgAAbdYc5UAAAAASUVORK5CYII=") + drawn)
+    state = screen.read_text() if screen.exists() else ""
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    header = struct.pack(">IIBBBBB", 3, 2, 8, 0, 0, 0, 0)
+    pixels = bytes([0, int(state == "moved"), 0, 0, 0, 0, 0, 0])
+    data = zlib.compress(pixels, 0 if state == "reencoded" else 6)
+    Path(out).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", data) + chunk(b"IEND", b""))
 print(json.dumps({"ok": True}))
 "#;
 
@@ -1094,25 +1099,46 @@ print(json.dumps({"ok": True}))
             .unwrap()
             .to_owned();
         let viewer = [("cookie", cookie.as_str())];
-        let tap = async |u: f64| {
-            let body = json!({"u": u, "v": 0.0, "frame_seq": seen});
+        let tap = async |u: f64, seq: u64| {
+            let body = json!({"u": u, "v": 0.0, "frame_seq": seq});
             send(&app, "POST", &input, TAILNET, &viewer, body).await
         };
         let taps = [0.0, 0.4, 0.8, 0.4, 0.0];
         for u in taps {
-            let tapped = tap(u).await;
+            let tapped = tap(u, seen).await;
             assert_eq!((tapped.status(), sequence(&tapped)), (StatusCode::OK, seen));
         }
         std::fs::write(root.path().join("click.refuse"), "").unwrap();
-        assert_eq!(json_body(tap(0.0).await).await["error"], "input_refused");
-        assert_eq!(tap(0.8).await.status(), StatusCode::OK);
-        std::fs::write(root.path().join("click.refuse"), "").unwrap();
-        assert_eq!(tap(0.0).await.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            json_body(tap(0.0, seen).await).await["error"],
+            "input_refused"
+        );
+        assert_eq!(tap(0.8, seen).await.status(), StatusCode::OK);
         std::fs::write(root.path().join("screen"), "moved").unwrap();
-        let changed = tap(0.8).await;
+        let changed = tap(0.8, seen).await;
         assert_eq!(changed.status(), StatusCode::CONFLICT);
         assert!(sequence(&changed) > seen);
-        assert_eq!(tap(0.8).await.status(), StatusCode::CONFLICT);
+        assert_eq!(tap(0.8, seen).await.status(), StatusCode::CONFLICT);
+        std::fs::write(root.path().join("click.refuse"), "").unwrap();
+        assert_eq!(
+            tap(0.0, sequence(&changed)).await.status(),
+            StatusCode::CONFLICT
+        );
+        std::fs::write(root.path().join("screen"), "reencoded").unwrap();
+        let restored = tap(0.8, sequence(&changed)).await;
+        assert_eq!(restored.status(), StatusCode::CONFLICT);
+        assert!(sequence(&restored) > sequence(&changed));
+        std::fs::write(root.path().join("screen"), "").unwrap();
+        let frame = send(
+            &app,
+            "GET",
+            &format!("{link}/frame"),
+            TAILNET,
+            &viewer,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(sequence(&frame), sequence(&restored));
         let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
         let clicked: Vec<u64> = log
             .lines()

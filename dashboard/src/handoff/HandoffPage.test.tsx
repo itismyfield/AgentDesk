@@ -68,6 +68,15 @@ it("keeps the screen tappable during a background refresh and sends the tap for 
   expect(inputs()).toEqual([at(100, 4), at(300, 5)]);
 });
 
+it("keeps a tap on the newly displayed frame after an older tap conflicts", async () => {
+  await tick(1000);
+  await tap(100);
+  await show(5);
+  await tap(300);
+  await show(5, 409);
+  expect(inputs()).toEqual([at(100, 4), at(300, 5)]);
+});
+
 it("sends five taps made within a second one at a time and in order", async () => {
   const taps = [50, 100, 150, 200, 250];
   for (const x of taps) {
