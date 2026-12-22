@@ -355,10 +355,11 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     );
 
     let routine_path = format!("/api/routines/{id}");
-    let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
-    let (_, _, routine) = conditional_request(&app, "GET", &routine_path, "100.64.0.1:1", "").await;
-    assert_eq!(&routine["routine"]["next_due_at"], due_at);
-    assert_eq!(routine["routine"]["checkpoint"], json!({"accepted":true}));
+    let state = pg_route_state(pool.clone(), None);
+    let store = super::helpers::routine_store(&state).unwrap();
+    let routine = get_view(&state, id).await;
+    assert_eq!(&routine["next_due_at"], due_at);
+    assert_eq!(routine["checkpoint"], json!({"accepted":true}));
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
     let (_, runs) = run_due_tick(&store, &loader, None, None, 1, false)

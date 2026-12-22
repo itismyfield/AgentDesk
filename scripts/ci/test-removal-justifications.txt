@@ -62,7 +62,7 @@ agentdesk server::database_fixture_invariant_tests::tests::cluster_fixtures_read
 agentdesk server::issue_specs::issue_specs_pg_tests::* | removed | #10111: 이슈 명세 API 삭제
 agentdesk server::issue_specs::tests::* | removed | #10111: 이슈 명세 API 삭제
 agentdesk server::multinode_regression::multinode_regression_pg_tests::* | removed | #10111: 작업 청구·자원 잠금 API 삭제, 리더 잠금은 node_registry 시험이 본다
-agentdesk server::outbox_actionable_delivery::routine_incident_pg_tests::a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_pg | removed | #10111: 재발송 API 삭제로 a_failed_incident_keeps_its_fence_and_its_key_reserves_the_same_row_pg로 바꿨다
+agentdesk server::outbox_actionable_delivery::routine_incident_pg_tests::a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_pg | removed | #10111: 재발송 API 삭제로 a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg로 바꿨다
 agentdesk server::resource_locks::resource_locks_pg_tests::* | removed | #10111: 자원 잠금 API 삭제
 agentdesk server::routes::agents_turn_deliver::pg_tests::a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
 agentdesk server::routes::agents_turn_deliver::pg_tests::an_external_tui_turn_row_is_busy_for_start_and_deliver_pg | removed | landing train item (landing train): test removed by the item, justification row restored at assembly

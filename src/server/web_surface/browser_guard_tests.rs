@@ -343,7 +343,8 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body.contains("postgres pool unavailable"), "{body}");
 }
 
 fn concrete(template: &str) -> String {

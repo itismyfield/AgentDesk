@@ -342,7 +342,7 @@ async fn a_lost_lease_never_posts_and_only_an_aged_posting_row_is_swept_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_incident_keeps_its_fence_and_its_key_reserves_the_same_row_pg() {
+async fn a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg() {
     let (db, pool) = setup().await;
     let row = incident(&pool, "refused").await;
     // An unresolvable target is refused before any post: the same row retries, then fails.
@@ -396,17 +396,14 @@ async fn a_failed_incident_keeps_its_fence_and_its_key_reserves_the_same_row_pg(
     )
     .await
     .unwrap();
-    assert_eq!(again, row);
-    message_outbox::gc_stale_outbox_rows(&pool).await.unwrap();
+    assert_ne!(again, row);
+    let ack = r#"{"ok":true,"message_id":"1900"}"#;
+    assert_eq!(drain(&pool, "200 OK", ack, false).await, posting());
     assert_eq!(state(&pool, row).await, ("failed".into(), None, None));
-    assert_eq!(drain(&pool, "200 OK", "{}", false).await, []);
-    let rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE session_key = $1")
-            .bind(session)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(rows, 1);
+    assert_eq!(
+        state(&pool, again).await,
+        ("sent".into(), Some("acked".into()), Some("1900".into()))
+    );
 
     pool.close().await;
     db.drop().await;
