@@ -333,7 +333,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         next_pass = next_pass.max(requested);
 
         let notices = staged(&drive) && drive.notice.is_some();
-        let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
+        let mut state = super::recovery::drive_state(&drive, notices).await;
         let source = state.as_ref().map(|state| state.source);
         if source.is_none() {
             use super::held_watch::{self, Verdict};
