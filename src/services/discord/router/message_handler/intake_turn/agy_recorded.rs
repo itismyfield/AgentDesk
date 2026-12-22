@@ -549,6 +549,8 @@ fn delivery_result(completed: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::services::discord::inflight;
+    use crate::services::tui_o::writer::agy_delivery::custody_open;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn recorded_handoff_does_not_report_held_delivery_as_complete() {
@@ -957,7 +959,6 @@ mod tests {
         };
         use crate::test_support::wait::{WAIT_CAP, await_within};
         use serde_json::json;
-        use std::sync::atomic::Ordering;
         use uuid::Uuid;
 
         let witnessed = Arc::new(std::sync::atomic::AtomicBool::new(false));
