@@ -44,7 +44,6 @@ SPLIT_INVENTORY = (
     ('guards', 'Reachability judgment-authority source lint'),
     ('guards', 'Operator routine scripts must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'Repo agent contract files must stay out of git (docs/source-of-truth.md)'),
-    ('guards', 'Windows env_clear children that open HTTP keep SystemRoot'),
     ('guards', 'External toolchain draft/approval/smoke tests (#4555)'),
     ('windows', 'Windows GNU workspace compile'),
     ('guards', 'Crate split equivalence check tests'),

@@ -15,7 +15,7 @@ Claude Code concatenates matching `CLAUDE.md` content into its instruction strea
    - Edit: the symlink target. Do not replace the symlink with inline content.
 
 2. **Repo root** — `<repo>/CLAUDE.md` (absent in AgentDesk)
-   - Claude Code would load it when its cwd is a repo root, but the AgentDesk repo tracks no `CLAUDE.md` or `AGENTS.md` (`scripts/check_repo_agent_contract_files.py` fails if Git tracks either file). This layer is empty for the AgentDesk repo and its campaign worktrees.
+   - Claude Code would load it when its cwd is a repo root, but the AgentDesk repo tracks no `CLAUDE.md` or `AGENTS.md` (`scripts/ci/checks.d/0241-repo-agent-contract-files-must-stay-out-of-git.sh` fails if Git tracks either file). This layer is empty for the AgentDesk repo and its campaign worktrees.
    - AgentDesk agent instructions live in the Obsidian prompts instead: the shared prompt `~/ObsidianVault/RemoteVault/adk-config/agents/_shared.prompt.md` and the per-agent prompts beside it. Operational path mappings live in [`docs/source-of-truth.md`](source-of-truth.md).
    - Edit: those Obsidian files. Do not add a repo-root `CLAUDE.md`.
 
