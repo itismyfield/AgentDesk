@@ -12,17 +12,19 @@ enum Selector {
     Successor,
     Unproven,
     Child,
+    ParentGone,
+    ParentRetired,
 }
 
 fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
     if !herdr::in_child(name, channel) {
         return;
     }
-    let rig = herdr::P11TerminationRig::boot(if selector == Selector::Child {
-        channel + 1
-    } else {
-        channel
-    });
+    let is_child = matches!(
+        selector,
+        Selector::Child | Selector::ParentGone | Selector::ParentRetired
+    );
+    let rig = herdr::P11TerminationRig::boot(if is_child { channel + 1 } else { channel });
     rig.thread_installer()();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -40,8 +42,8 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
         Arc::get_mut(&mut shared).unwrap().token_hash = hash.into();
         let _switches = rig.bind(&fx.pool, hash, &key, herdr::HostedState::Bound).await;
-        if selector == Selector::Child {
-            child_clear(&rig, &shared, channel, &key, logical).await;
+        if is_child {
+            child_clear(&rig, &shared, channel, &key, logical, selector).await;
             fx.pool.close().await;
             return;
         }
@@ -138,6 +140,7 @@ async fn child_clear(
     channel: u64,
     key: &str,
     logical: &str,
+    selector: Selector,
 ) {
     use super::super::super::{ClearReport, HerdrEnd, end_herdr};
     use crate::services::provider::ProviderKind;
@@ -171,6 +174,9 @@ async fn child_clear(
     sqlx::query("UPDATE sessions SET channel_id=$1, hosted_execution=$2, claude_session_id='child-id' WHERE session_key=$3")
         .bind(channel.to_string()).bind(json!(child)).bind(key).execute(pool).await.unwrap();
     let mut owner = rig.record_as((hash, &parent_key), herdr::HostedState::Bound, "claude");
+    if selector == Selector::ParentRetired {
+        owner.state = herdr::HostedState::Retired;
+    }
     let other = "11111111111111111111111111111111";
     owner.execution_nonce = other.into();
     owner.source_ref.execution_nonce = other.into();
@@ -178,8 +184,6 @@ async fn child_clear(
     owner.location.as_mut().unwrap().pane_id = "w1-parent".into();
     sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution, claude_session_id) VALUES ($1,'claude','idle','discord_channel',$2,$3,$4,'parent-id')")
         .bind(&parent_key).bind(hash).bind(parent.to_string()).bind(json!(owner)).execute(pool).await.unwrap();
-    rig.show_child_tab(logical, herdr::EXECUTION, false);
-    assert_eq!(clear(shared, channel, key).await, HerdrEnd::Unconfirmed);
     rig.show_child_tab(logical, other, true);
     assert_eq!(clear(shared, channel, key).await, HerdrEnd::Unconfirmed);
     rig.show_child_tab(logical, herdr::EXECUTION, true);
@@ -205,6 +209,7 @@ async fn child_clear(
         .execute(pool)
         .await
         .unwrap();
+    rig.show_child_tab(logical, herdr::EXECUTION, selector == Selector::Child);
     assert_eq!(clear(shared, channel, key).await, HerdrEnd::Ended);
     assert_eq!(
         herdr::row(pool, key).await,
@@ -265,6 +270,11 @@ async fn child_clear(
         rig.writes(),
         vec![(herdr::SINGLE_PANE_TERMINATION.to_owned(), pane)]
     );
+    let missing = format!("claude/{hash}/{}:AgentDesk-claude-missing", herdr::NODE);
+    assert_eq!(
+        clear(shared, channel, &missing).await,
+        HerdrEnd::NoExecution
+    );
     drop(relation);
 }
 
@@ -275,6 +285,14 @@ fn owner_cleanup_herdr_postlude_archives_before_fresh_pg() {
         "::owner_cleanup_herdr_postlude_archives_before_fresh_pg"
     );
     let cases = [
+        (
+            "clear_child_without_parent_pane_pg",
+            (73369321, false, Selector::ParentGone),
+        ),
+        (
+            "clear_child_after_parent_retirement_pg",
+            (73369323, false, Selector::ParentRetired),
+        ),
         (
             "clear_ends_only_the_exact_child_and_resumes_retired_postlude_pg",
             (73369317, false, Selector::Child),

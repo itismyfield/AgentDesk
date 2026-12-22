@@ -13,7 +13,6 @@ struct PausedTurnWatcherAttachRequest {
     output_path: String,
     initial_offset: u64,
     source: &'static str,
-    thread_parent_channel_id: Option<serenity::ChannelId>,
 }
 
 #[cfg(unix)]
@@ -213,7 +212,6 @@ fn test_attach_request(
         output_path: output_path.to_string(),
         initial_offset,
         source,
-        thread_parent_channel_id: None,
     }
 }
 
@@ -232,6 +230,9 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
     thread_parent_channel_id: Option<serenity::ChannelId>,
     inflight_state: &mut InflightTurnState,
 ) -> Option<serenity::ChannelId> {
+    if thread_parent_channel_id.is_some() {
+        return None;
+    }
     #[cfg(unix)]
     if let (Some(tmux_session_name), Some(output_path)) = (tmux_session_name, output_path) {
         let request = PausedTurnWatcherAttachRequest {
@@ -243,7 +244,6 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
             output_path,
             initial_offset,
             source,
-            thread_parent_channel_id,
         };
         return request
             .attach_for_inflight(inflight_state, RuntimeWatcherEffects)
@@ -353,7 +353,6 @@ fn attach_paused_turn_watcher_inner(
             output_path,
             initial_offset,
             source,
-            thread_parent_channel_id,
             ..
         } = request;
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -382,7 +381,7 @@ fn attach_paused_turn_watcher_inner(
             handle,
             &provider,
             source,
-            super::super::super::tmux::thread_follow_up_parent_from_live(thread_parent_channel_id),
+            None,
             host_now,
         )?;
         watcher_owner_channel_id = claim.owner_channel_id();
@@ -496,7 +495,6 @@ pub(in crate::services::discord) async fn incident_attach(
             output_path: row.output_path.clone().unwrap(),
             initial_offset: 0,
             source: "turn_start_headless",
-            thread_parent_channel_id: None,
         };
         assert_eq!(
             attach_paused_turn_watcher_inner(

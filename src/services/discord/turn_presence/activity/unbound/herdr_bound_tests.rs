@@ -232,7 +232,7 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
         thread_host::current_execution_cached(id),
         thread_host::Execution::Unknown
     );
-    assert_eq!(admitted().await, None);
+    assert_eq!(admitted().await.as_deref(), Some(name.as_str()));
     assert!(!first_input_waits(&rig.shared, &provider, rig.channel).await);
     assert_eq!(admitted().await.as_deref(), Some(name.as_str()));
     crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "other-execution");

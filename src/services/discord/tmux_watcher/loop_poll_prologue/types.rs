@@ -56,7 +56,6 @@ pub(in crate::services::discord::tmux::tmux_watcher) struct PollWatcherContext<'
     pub(in crate::services::discord::tmux::tmux_watcher) watcher_provider: &'a ProviderKind,
     pub(in crate::services::discord::tmux::tmux_watcher) tmux_session_name: &'a str,
     pub(in crate::services::discord::tmux::tmux_watcher) output_path: &'a str,
-    pub(in crate::services::discord::tmux::tmux_watcher) watcher_thread_channel_id: Option<u64>,
     pub(in crate::services::discord::tmux::tmux_watcher) watcher_instance_id: u64,
     pub(in crate::services::discord::tmux::tmux_watcher) host: &'a Arc<HostSnapshot>,
 }

@@ -465,8 +465,7 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         pub use session_notice::input_notice::input_notice_content;
         use session_runtime::{
-            DiscordSession, resolve_thread_parent, select_restored_session_path,
-            validate_live_channel_routing,
+            DiscordSession, select_restored_session_path, validate_live_channel_routing,
         };
         use session_status_hook::{
             post_canonical as post_adk_session_status_with_canonical_identity,

@@ -6,7 +6,6 @@
 //! sites stay byte-identical.
 
 use super::*;
-use crate::services::discord::session_canonical_identity::thread_channel_id_for_watched_session;
 
 /// Resolve the provider session selector to durably persist at turn end.
 ///
@@ -86,7 +85,7 @@ pub(super) async fn persist_watcher_provider_session_id(
         &shared.token_hash,
         provider,
         tmux_session_name,
-        thread_channel_id_for_watched_session(provider, tmux_session_name),
+        None,
         "provider_selector_persisted",
         "tmux_watcher.rs:persist_provider_session_selector",
     )

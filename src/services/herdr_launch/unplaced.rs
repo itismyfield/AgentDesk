@@ -93,7 +93,7 @@ pub struct ChannelPane {
 /// The shell a lost create left, read on `witness`'s server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Residue {
-    pub parent_pane_id: Option<String>,
+    pub child_tab: bool,
     pub pane_id: String,
     pub label: String,
     pub token: Option<String>,
@@ -327,20 +327,29 @@ async fn resolve(
         let owned = nonce.to_owned();
         let read = on_blocking_thread(&target.host, move |host| {
             let witness = host.unplaced_witness(&endpoint, &owned)?;
-            let panes = if child.is_some() {
+            let mut panes = host.channel_panes(&endpoint, &key, &witness)?;
+            let mut tab = false;
+            if child.is_some() {
                 let marker = super::workspace_marker(&key, &owned);
-                let panes = host.child_panes(&endpoint, &marker, &witness)?;
-                if !panes.is_empty() && !matches!(panes.as_slice(), [pane] if pane.label == marker)
+                if !panes.is_empty()
+                    && !matches!(panes.as_slice(), [pane] if pane.label == marker || (pane.label == key && pane.token.as_deref() == Some(owned.as_str())))
                 {
-                    return Err("child tab identity ambiguous".into());
+                    return Err("child workspace identity ambiguous".into());
                 }
-                panes
-            } else {
-                host.channel_panes(&endpoint, &key, &witness)?
-            };
-            Ok::<_, String>((witness, panes))
+                let tabs = host.child_panes(&endpoint, &marker, &witness)?;
+                if !tabs.is_empty() {
+                    if !panes.is_empty()
+                        || !matches!(tabs.as_slice(), [pane] if pane.label == marker)
+                    {
+                        return Err("child tab identity ambiguous".into());
+                    }
+                    panes = tabs;
+                    tab = true;
+                }
+            }
+            Ok::<_, String>((witness, panes, tab))
         });
-        let (witness, panes) = match read.await {
+        let (witness, panes, tab) = match read.await {
             Some(Ok(read)) => read,
             Some(Err(why)) => return Resolution::Held(why),
             None => return Resolution::Held("pane read panicked".into()),
@@ -348,22 +357,6 @@ async fn resolve(
         if child.is_some_and(|parent| super::verify_parent(owner, target.endpoint, parent).is_err())
         {
             return Resolution::Held("child endpoint changed during recovery".into());
-        }
-        if let (Some(parent), [pane]) = (child, panes.as_slice()) {
-            match super::checked(
-                target.pool,
-                owner,
-                target.endpoint,
-                &target.host,
-                parent,
-                &witness,
-            )
-            .await
-            {
-                Ok((super::HerdrPlacement::ParentTab { workspace_id, .. }, _))
-                    if workspace_id == pane.workspace_id => {}
-                _ => return Resolution::Held("child workspace unverified".into()),
-            }
         }
         match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),
@@ -391,22 +384,8 @@ async fn resolve(
                 label,
                 root,
             } => {
-                let parent_pane_id = match child {
-                    None => None,
-                    Some(parent) => {
-                        match super::parent_execution(target.pool, owner, target.endpoint, parent)
-                            .await
-                        {
-                            Ok(record) => match record.location {
-                                Some(at) => Some(at.pane_id),
-                                None => return Resolution::Held("parent pane missing".into()),
-                            },
-                            Err(why) => return Resolution::Held(why),
-                        }
-                    }
-                };
                 let residue = Residue {
-                    parent_pane_id,
+                    child_tab: tab,
                     pane_id,
                     token: (label == owner.logical_key).then(|| nonce.to_owned()),
                     label,
