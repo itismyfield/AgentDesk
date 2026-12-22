@@ -136,7 +136,7 @@ it("sends a 409 again up to three times, each on a fresh read, and takes the sav
   await act(async () => flow.props!.onEdgesDelete([edge("A->C")]));
   await click(saveButton());
   expect(vi.mocked(saveCampaignNodes)).toHaveBeenCalledTimes(8);
-  expect(text()).toContain("The campaign keeps changing.");
+  expect(text()).toContain("The project keeps changing.");
 });
 
 it("saves nothing when the server changed the same field, and can keep the newest value there", async () => {
@@ -223,7 +223,7 @@ it("restores dependency edits and ties in a fresh document after reload, until d
     const key = sessionStorage.key(i)!;
     return [key, sessionStorage.getItem(key)!] as const;
   });
-  await click(named("Campaign"));
+  await click(named("Project"));
   expect(text()).toContain("2 unsaved changes");
   await click(named("Keep editing"));
   const proceed = vi.fn();

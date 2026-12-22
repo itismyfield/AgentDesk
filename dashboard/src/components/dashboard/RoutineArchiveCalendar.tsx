@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, CircleAlert, CircleStop, Ellipsis, Pause, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { getRoutineRunArchive, type RoutineRecord, type RoutineRunArchive } from "../../api/routines";
 import { Button } from "../../kit/free/button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
-import { Cap, Chip, SectionCard, type DotTone } from "../common/KitPrimitives";
+import { SectionCard, StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
 import { compactResultText, runStatusLabel, runStatusTone, summarizeRoutineRunResult, type RoutineTone } from "./routineModel";
 
@@ -71,26 +71,30 @@ function RunRow({ run, t, time, onOpen }: {
   time: Intl.DateTimeFormat;
   onOpen?: ArchiveProps["onOpen"];
 }) {
+  const [expanded, setExpanded] = useState(false);
   const status = run.status === "error" ? "failed" : run.status;
   const label = runStatusLabel(status, t)?.replace(/^(최근|Last|前回|最近)\s?/, "");
   const result = summarizeRoutineRunResult(run.result_json);
   const summary = result.summary ?? result.assistantPreview ?? result.notes[0]?.value ?? result.rawPreview;
   const error = compactResultText(run.error ?? "");
   const name = run.name || run.routine_id;
+  const tone = tones[runStatusTone(status)];
 
   return (
-    <li className="flex min-w-0 flex-col gap-1 px-3 py-2 text-[13px] [overflow-wrap:anywhere] sm:px-4">
-      <div className="flex flex-wrap items-center gap-x-2">
-        <time className="text-xs tabular-nums text-[var(--fg-muted)]" dateTime={run.started_at}>{time.format(Date.parse(run.started_at))}</time>
-        <Chip tone={tones[runStatusTone(status)]}>{label}</Chip>
-        <button type="button" disabled={!onOpen} onClick={(e) => onOpen?.(run.routine_id, e.currentTarget)}
-          aria-label={t({ ko: `${name} 상세 열기`, en: `Open details for ${name}`, ja: `${name} の詳細を開く`, zh: `查看 ${name} 的详情` })}
-          className="flex min-h-11 min-w-0 flex-1 items-center justify-end gap-1 text-right font-medium text-[var(--accent-fg)] hover:underline focus-visible:outline-2 disabled:text-[var(--fg-muted)]">
-          {name}{onOpen && <ChevronRight size={14} className="shrink-0" aria-hidden />}
-        </button>
-      </div>
+    <li className="flex min-w-0 flex-col px-3 py-1.5 text-[13px] leading-5 [overflow-wrap:anywhere] sm:px-4">
+      <button type="button" disabled={!onOpen} onClick={(e) => onOpen?.(run.routine_id, e.currentTarget)}
+        className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-[var(--r-sm)] border-0 bg-transparent p-0 text-left enabled:hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)] min-[900px]:min-h-8">
+        <time className="shrink-0 text-xs text-[var(--fg-muted)] tabular-nums" dateTime={run.started_at}>{time.format(Date.parse(run.started_at))}</time>
+        <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs" style={{ color: toneText(tone) }}><StatusDot tone={tone} />{label}</span>
+      </button>
       {error && <span className="whitespace-pre-wrap text-[var(--err)]">{error}</span>}
-      {summary && summary !== error && <span className="whitespace-pre-wrap">{summary}</span>}
+      {summary && summary !== error && (
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}
+          className="rounded-[var(--r-sm)] border-0 bg-transparent p-0 text-left text-xs leading-5 text-[var(--fg-muted)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] pointer-coarse:min-h-11">
+          <span className={expanded ? "whitespace-pre-wrap" : "line-clamp-3 whitespace-pre-wrap"}>{summary}</span>
+        </button>
+      )}
     </li>
   );
 }
@@ -110,10 +114,10 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
     setAnchor(key);
   };
   const stats = [
-    { key: "succeeded", name: m("완료", "Completed", "完了", "完成"), tone: "ok", Icon: Check },
-    { key: "failed", name: m("오류", "Errors", "エラー", "错误"), tone: "err", Icon: CircleAlert },
-    { key: "interrupted", name: m("중단", "Interrupted", "中断", "中断"), tone: "warn", Icon: CircleStop },
-    { key: "paused", name: m("보류", "Paused", "保留", "暂停"), tone: "info", Icon: Pause },
+    { key: "succeeded", name: m("완료", "Completed", "完了", "完成"), tone: "ok" },
+    { key: "failed", name: m("오류", "Errors", "エラー", "错误"), tone: "err" },
+    { key: "interrupted", name: m("중단", "Interrupted", "中断", "中断"), tone: "warn" },
+    { key: "paused", name: m("보류", "Paused", "保留", "暂停"), tone: "neutral" },
   ] as const;
   const total = m("전체", "Total", "合計", "总计");
   const describe = (day: Day) => [
@@ -123,7 +127,7 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
   const title = period === "month" ? from.slice(0, 7) : `${from} – ${to}`;
   const loading = m("불러오는 중…", "Loading…", "読み込み中…", "正在加载…");
   const unavailable = (
-    <p className="p-3 text-sm text-[var(--err)]" role="alert">
+    <p className="m-0 px-3 py-3 text-[13px] text-[var(--err)] sm:px-4" role="alert">
       {m("실행 기록을 불러오지 못했어요.", "Could not load run history.", "実行履歴を読み込めませんでした。", "无法加载运行记录。")}
     </p>
   );
@@ -149,35 +153,36 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
             aria-label={m("새로고침", "Refresh", "更新", "刷新")} />
         </div>
       </div>
-      {listError && <p role="alert">{m("루틴 목록을 새로 읽지 못했어요.", "Could not refresh routines.", "ルーチンを更新できませんでした。", "无法刷新例程。")}</p>}
+      {listError && <p role="alert" className="m-0 text-[13px] text-[var(--fg-muted)]">{m("루틴 목록을 새로 읽지 못했어요.", "Could not refresh routines.", "ルーチンを更新できませんでした。", "无法刷新例程。")}</p>}
       <div className="grid min-w-0 grid-cols-1 items-start gap-3 @[52rem]/archive:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <SectionCard title={`${title} · KST`} testId="routine-archive-calendar">
           {days && (
-            <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3 tabular-nums sm:px-4">
-              <Cap className="mr-1">{m("활동 일수", "Active days", "稼働日数", "活跃天数")} {active}</Cap>
-              {stats.map(({ key, name, tone, Icon }) => (
-                <Chip key={key} tone={tone}>
-                  <Icon aria-hidden />{name} {days.reduce((sum, day) => sum + day[key], 0)}
-                </Chip>
+            <p className="m-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-3 pb-3 text-xs leading-5 text-[var(--fg-dim)] tabular-nums sm:px-4">
+              <span>{m("활동 일수", "Active days", "稼働日数", "活跃天数")} {active}</span>
+              {stats.map(({ key, name, tone }) => (
+                <span key={key} className="inline-flex items-center gap-1.5">
+                  <StatusDot tone={tone} />{name} {days.reduce((sum, day) => sum + day[key], 0)}
+                </span>
               ))}
-            </div>
+            </p>
           )}
           {state === "error" && !selected && unavailable}
-          {state === "loading" && !selected && <p className="px-3 pb-3 text-sm" role="status">{loading}</p>}
+          {state === "loading" && !selected && <p className="m-0 px-3 pb-3 text-[13px] sm:px-4" role="status">{loading}</p>}
           {active === 0 && state === "ready" && (
-            <p className="px-3 pb-3 text-sm" role="status">
+            <p className="m-0 px-3 pb-3 text-[13px] sm:px-4" role="status">
               {m("이 기간에는 실행 기록이 없어요.", "No runs in this period.", "この期間の実行履歴はありません。", "本期没有运行记录。")}
             </p>
           )}
           {days && (
-            <div className="grid grid-cols-7 gap-0.5 border-t border-[var(--line-soft)] p-1.5 text-xs tabular-nums sm:gap-1 sm:p-3">
-              {weekdays.map((label) => <span key={label} className="py-1 text-center text-[var(--fg-muted)]">{label}</span>)}
+            <div className="grid grid-cols-7 border-t border-[var(--line-soft)] px-1.5 py-2 text-xs tabular-nums sm:px-3">
+              {weekdays.map((label) => <span key={label} className="py-1 text-center text-[11px] text-[var(--fg-muted)]">{label}</span>)}
               {days.map((day, i) => {
                 const other = day.total - day.succeeded - day.failed - day.interrupted - day.paused;
+                const isToday = today === day.date;
                 return (
                   <button
                     key={day.date} type="button" aria-label={describe(day)} title={describe(day)}
-                    aria-current={today === day.date ? "date" : undefined} aria-pressed={selected === day.date}
+                    aria-current={isToday ? "date" : undefined} aria-pressed={selected === day.date}
                     style={i === 0 ? { gridColumnStart: new Date(from).getUTCDay() + 1 } : undefined}
                     onClick={() => setSelected(day.date)}
                     onKeyDown={(event) => {
@@ -186,18 +191,16 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
                       event.preventDefault();
                       event.currentTarget.parentElement?.querySelectorAll("button")[i + offset]?.focus();
                     }}
-                    className="flex min-h-14 min-w-0 flex-col items-center gap-1 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-1)] px-0.5 py-1 hover:bg-[var(--bg-3)] focus-visible:outline-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] aria-pressed:border-[var(--accent)] aria-pressed:bg-[var(--bg-3)] sm:min-h-16"
+                    className="flex min-h-14 min-w-0 flex-col items-center gap-0.5 border-0 border-t border-solid border-[var(--line-soft)] bg-transparent px-0.5 py-1.5 hover:bg-[var(--bg-1)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] aria-pressed:bg-[var(--accent-soft)] sm:min-h-16"
                   >
-                    <span className={today === day.date ? "font-bold text-[var(--accent-fg)] underline underline-offset-2" : day.total ? "font-medium" : "text-[var(--fg-muted)]"}>
+                    <span className={isToday ? "font-semibold text-[var(--accent-fg)]" : day.total ? "text-[var(--fg)]" : "text-[var(--fg-muted)]"}>
                       {Number(day.date.slice(-2))}
                     </span>
-                    <span className="flex max-w-full flex-wrap justify-center gap-0.5 [overflow-wrap:anywhere]">
-                      {stats.map(({ key, tone, Icon }) => day[key] > 0 && (
-                        <Chip key={key} tone={tone} className="h-auto max-w-full shrink gap-0.5 px-0.5 py-0.5 text-[11px] whitespace-normal sm:px-1">
-                          <Icon aria-hidden className="shrink-0" />{day[key]}
-                        </Chip>
+                    <span className="flex max-w-full flex-wrap justify-center gap-x-1.5 text-[11px] leading-4 text-[var(--fg-muted)]">
+                      {stats.map(({ key, tone }) => day[key] > 0 && (
+                        <span key={key} className="inline-flex items-center gap-1" style={{ color: toneText(tone) }}><StatusDot tone={tone} />{day[key]}</span>
                       ))}
-                      {other > 0 && <span className="inline-flex items-center gap-0.5 text-[var(--fg-muted)]"><Ellipsis size={12} aria-hidden />{other}</span>}
+                      {other > 0 && <span className="inline-flex items-center gap-1"><StatusDot tone="neutral" />{other}</span>}
                     </span>
                   </button>
                 );
@@ -205,22 +208,21 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
             </div>
           )}
         </SectionCard>
-        <SectionCard title={selected ?? m("날짜별 실행 기록", "Daily runs", "日別の実行履歴", "每日运行记录")} testId="routine-archive-runs">
+        <SectionCard title={selected ?? m("날짜별 실행 기록", "Daily runs", "日別の実行履歴", "每日运行记录")} count={selectedDay?.total} testId="routine-archive-runs">
           <div aria-live="polite" className="min-w-0 border-t border-[var(--line-soft)]">
             {!selected ? (
-              <p className="p-4 text-sm text-[var(--fg-muted)]">{m("날짜를 선택해 실행 결과를 확인하세요.", "Choose a day to see its results.", "日付を選択して結果を確認できます。", "选择日期查看结果。")}</p>
+              <p className="m-0 px-3 py-4 text-[13px] text-[var(--fg-muted)] sm:px-4">{m("날짜를 고르면 그날의 실행 결과가 나와요.", "Choose a day to see its results.", "日付を選択して結果を確認できます。", "选择日期查看结果。")}</p>
             ) : state === "loading" ? (
-              <p className="p-4 text-sm" role="status">{loading}</p>
+              <p className="m-0 px-3 py-4 text-[13px] sm:px-4" role="status">{loading}</p>
             ) : state === "error" ? unavailable : runs && selectedDay ? (
               <>
-                <div className="flex flex-wrap items-center gap-2 px-3 pt-3 sm:px-4">
-                  <Cap>{selectedDay.total > runs.length
-                    ? m(`전체 ${selectedDay.total}건 중 ${runs.length}건 표시`, `Showing ${runs.length} of ${selectedDay.total}`, `全${selectedDay.total}件中${runs.length}件を表示`, `共${selectedDay.total}条，显示${runs.length}条`)
-                    : `${total} ${runs.length}`}</Cap>
-                  {stats.map(({ key, name, tone }) => selectedDay[key] > 0 && <Chip key={key} tone={tone}>{name} {selectedDay[key]}</Chip>)}
-                </div>
+                {selectedDay.total > runs.length ? (
+                  <p className="m-0 px-3 pt-3 text-xs text-[var(--fg-muted)] sm:px-4">
+                    {m(`전체 ${selectedDay.total}건 중 ${runs.length}건 표시`, `Showing ${runs.length} of ${selectedDay.total}`, `全${selectedDay.total}件中${runs.length}件を表示`, `共${selectedDay.total}条，显示${runs.length}条`)}
+                  </p>
+                ) : null}
                 {runs.length === 0 ? (
-                  <p className="p-4 text-sm">{m("이날은 실행 기록이 없어요.", "No runs on this day.", "この日の実行履歴はありません。", "当天没有运行记录。")}</p>
+                  <p className="m-0 px-3 py-4 text-[13px] sm:px-4">{m("이날은 실행 기록이 없어요.", "No runs on this day.", "この日の実行履歴はありません。", "当天没有运行记录。")}</p>
                 ) : (
                   <ul className="m-0 list-none divide-y divide-[var(--line-soft)] p-0">
                     {runs.map((run) => <RunRow key={run.id} run={run} time={time} t={t} onOpen={routineIds.has(run.routine_id) ? onOpen : undefined} />)}

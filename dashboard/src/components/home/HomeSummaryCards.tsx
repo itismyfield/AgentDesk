@@ -2,7 +2,8 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { useCallback, useId, useMemo, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "../../kit/free/button-clean";
-import { AgentMonitor, type AgentMonitorLabels } from "../../kit/pro/agent-monitor";
+import type { AgentMonitorLabels } from "../../kit/pro/agent-monitor";
+import { formatElapsedCompact } from "../../agent-insights";
 import { formatLoopSummary } from "../../lib/agentObservability";
 import { useNow } from "../../lib/useNow";
 import type { Agent } from "../../types";
@@ -28,9 +29,9 @@ const FULL_TOUCH_BUTTON_STYLE = {
 
 const BUTTON_STYLE = {
   "--aui-button-clean-muted": "var(--fg-dim)",
-  "--aui-button-clean-surface": "var(--bg-3)",
+  "--aui-button-clean-surface": "var(--bg-2)",
   "--aui-button-clean-shadow": "inset 0 0 0 1px var(--line)",
-  "--aui-button-clean-shadow-hover": "inset 0 0 0 1px var(--fg-muted)",
+  "--aui-button-clean-shadow-hover": "inset 0 0 0 1px var(--fg-faint)",
 } as CSSProperties;
 
 function TodoAction({ tr }: { tr: Tr }) {
@@ -133,7 +134,7 @@ export function HomeTodoCard({
             <strong className="font-semibold text-[var(--fg)]">{tr("할 일 0", "To do 0")}</strong>
             <span className="truncate text-[var(--fg-muted)]">{tr("지금 할 일이나 긴급 경보가 없어요.", "Nothing needs you right now.")}</span>
           </span>
-          <HeaderLink to={CAMPAIGNS_PATH}>{tr("캠페인에서 보기", "Open campaigns")}</HeaderLink>
+          <HeaderLink to={CAMPAIGNS_PATH}>{tr("프로젝트에서 보기", "Open projects")}</HeaderLink>
         </div>
       </KitCard>
     );
@@ -169,7 +170,7 @@ export function HomeTodoCard({
                       {alert.kind === "stale-session" && alert.sessionKey && onReconcileSession ? (
                         <span className="shrink-0 pr-3 sm:pr-4">
                           <Button
-                            size="lg"
+                            size="md"
                             variant="secondary"
                             loading={reconciling}
                             onClick={() => void onReconcileSession(alert.sessionKey!)}
@@ -181,7 +182,7 @@ export function HomeTodoCard({
                       ) : alert.kind === "health" ? (
                         <span className="shrink-0 pr-3 sm:pr-4">
                           <Button
-                            size="lg"
+                            size="md"
                             variant="secondary"
                             aria-expanded={healthOpen}
                             iconRight={<ChevronDown size={14} className={cn("transition-transform", healthOpen && "rotate-180")} />}
@@ -193,7 +194,7 @@ export function HomeTodoCard({
                         </span>
                       ) : (
                         <span className="hidden shrink-0 pr-4 sm:inline-flex">
-                          <Button size="lg" variant="secondary" onClick={() => navigate(alert.to)} style={BUTTON_STYLE}>
+                          <Button size="md" variant="secondary" onClick={() => navigate(alert.to)} style={BUTTON_STYLE}>
                             {alert.kind === "quota" ? tr("한도 보기", "View limits") : tr("에이전트 보기", "View agent")}
                           </Button>
                         </span>
@@ -234,7 +235,7 @@ export function HomeTodoCard({
               <HeaderLink to={CAMPAIGNS_PATH}>{tr(`${hidden}건 더 보기`, `${hidden} more`)}</HeaderLink>
             </div>
           ) : null}
-          {campaigns === "failed" ? <CardNote>{tr("캠페인 요약을 읽지 못해 할 일 일부는 확인 불가예요.", "Campaign summaries did not load, so some to-dos are unknown.")}</CardNote> : null}
+          {campaigns === "failed" ? <CardNote>{tr("프로젝트 요약을 읽지 못해 할 일 일부는 확인 불가예요.", "Project summaries did not load, so some to-dos are unknown.")}</CardNote> : null}
         </>
       )}
     </SectionCard>
@@ -348,7 +349,7 @@ export function HomeSystemCard({ healthState, mementoState, agents, onlyWhenOff,
 }
 
 const PERSONA: Record<HomeAgentState, PersonaState> = { working: "working", background: "waiting", resting: "idle", noSession: "idle", unknown: "offline" };
-const LEGEND_TONE: Record<HomeAgentState, HomeTone> = { working: "ok", background: "warn", resting: "neutral", noSession: "neutral", unknown: "neutral" };
+const LEGEND_TONE: Record<HomeAgentState, HomeTone> = { working: "info", background: "neutral", resting: "neutral", noSession: "neutral", unknown: "neutral" };
 const DESKTOP_SHOWN = 7;
 
 function AgentCell({ entry, tr, isKo, now, onOpen }: { entry: HomeAgent; tr: Tr; isKo: boolean; now: number; onOpen: (entry: HomeAgent) => void }) {
@@ -382,49 +383,35 @@ export const monitorLabels = (tr: Tr): Partial<AgentMonitorLabels> => ({
   recent: tr("완료한 단계", "Finished steps"),
 });
 
-function AgentMonitors({
-  items,
-  isMobile,
-  tr,
-  isKo,
-  onOpen,
-  onStopTurn,
-}: {
+function WorkingAgents({ items, tr, isKo, onOpen, onStopTurn }: {
   items: Array<{ entry: HomeAgent; view: MonitorView }>;
-  isMobile: boolean;
   tr: Tr;
   isKo: boolean;
   onOpen: (entry: HomeAgent) => void;
   onStopTurn?: (agent: Agent) => void;
 }) {
-  const now = useNow(1_000);
-  const labels = useMemo(() => monitorLabels(tr), [tr]);
+  const now = useNow(30_000);
   return (
-    <ul className={cn("m-0 grid list-none gap-2 border-t border-[var(--line-soft)] p-3 sm:gap-3 sm:px-4", items.length === 1 ? "grid-cols-1" : "sm:grid-cols-2")}>
+    <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
       {items.map(({ entry, view }) => {
-        const canCancel = Boolean(onStopTurn && !entry.agent.id.startsWith("dispatched:"));
+        const name = agentName(entry.agent, isKo);
         return (
-          <li key={entry.agent.id} className="flex min-w-0 flex-col gap-1.5" data-testid={`home-agent-monitor-${entry.agent.id}`}>
-            <AgentMonitor
-              status="running"
-              defaultFolded={isMobile}
-              agent={{ name: agentName(entry.agent, isKo), role: view.role ?? undefined, mark: <AgentPersona agent={entry.agent} state="working" size={28} /> }}
-              current={{ label: view.label, kind: view.kind }}
-              steps={view.steps}
-              started={view.started ?? undefined}
-              now={now}
-              onCancel={canCancel ? () => onStopTurn!(entry.agent) : undefined}
-              onOpenLog={() => onOpen(entry)}
-              labels={labels}
-              style={{ width: "100%" }}
-            />
-            {view.loop ? (
-              <div data-testid={`home-agent-loop-${entry.agent.id}`} className="flex min-w-0 items-center gap-2 rounded-(--r-sm) bg-(--bg-1) px-2.5 py-1.5 text-xs">
-                <Chip tone={view.loop.pattern === "contract" ? "err" : "warn"}>{tr("루프 의심", "Looping")}</Chip>
-                <span className="min-w-0 truncate text-(--fg-dim)" title={formatLoopSummary(view.loop, tr)}>
-                  {formatLoopSummary(view.loop, tr)}
-                </span>
-              </div>
+          <li key={entry.agent.id} data-testid={`home-agent-monitor-${entry.agent.id}`} className="flex min-w-0 items-center border-t border-[var(--line-soft)] first:border-t-0">
+            <RowButton className="min-h-14 min-w-0 flex-1 gap-2.5 py-2.5" onClick={() => onOpen(entry)}>
+              <span aria-hidden className="flex"><AgentPersona agent={entry.agent} state="working" size={32} /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm leading-5 font-medium">{name}</span>
+                <Cap className="mt-0.5 block truncate" title={view.label}>{view.label}</Cap>
+              </span>
+              {view.loop ? (
+                <Chip tone={view.loop.pattern === "contract" ? "err" : "warn"} data-testid={`home-agent-loop-${entry.agent.id}`} title={formatLoopSummary(view.loop, tr)}>{tr("루프 의심", "Looping")}</Chip>
+              ) : null}
+              {view.started !== null ? <Cap className="shrink-0 tabular-nums">{formatElapsedCompact(Math.max(0, now - view.started), isKo)}</Cap> : null}
+            </RowButton>
+            {onStopTurn && !entry.agent.id.startsWith("dispatched:") ? (
+              <span className="shrink-0 pr-3 sm:pr-4">
+                <Button size="md" variant="secondary" style={BUTTON_STYLE} aria-label={tr(`${name} 중단`, `Stop ${name}`)} onClick={() => onStopTurn(entry.agent)}>{tr("중단", "Stop")}</Button>
+              </span>
             ) : null}
           </li>
         );
@@ -453,7 +440,7 @@ export function HomeAgentsCard({
 }) {
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState(false);
-  const cellNow = useNow(15_000);
+  const cellNow = useNow(30_000);
   const workingAgentIds = useMemo(
     () => everyone.filter((entry) => entry.state === "working" && !entry.agent.id.startsWith("dispatched:")).map((entry) => entry.agent.id),
     [everyone],
@@ -508,9 +495,8 @@ export function HomeAgentsCard({
   return (
     <SectionCard title={tr("에이전트", "Agents")} count={isMobile ? null : everyone.length} aside={legend} testId="home-agents">
       {monitors.length > 0 ? (
-        <AgentMonitors
+        <WorkingAgents
           items={monitors}
-          isMobile={isMobile}
           tr={tr}
           isKo={isKo}
           onOpen={handleOpenEntry}

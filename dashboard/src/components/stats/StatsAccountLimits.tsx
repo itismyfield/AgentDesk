@@ -1,11 +1,10 @@
 import { z } from "zod";
 import { useEffect, useState, type CSSProperties } from "react";
-import { ArrowRightLeft, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { ApiRequestError, request } from "../../api/httpClient";
 import { Button } from "../../kit/free/button-clean";
-import { UsageMeter, type UsageLimit, type UsageMeterLabels } from "../../kit/pro/usage-meter";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
-import { Cap, CardNote, CardSkeleton, Chip, InspSection, SectionCard, Well } from "../common/KitPrimitives";
+import { Cap, CardNote, CardSkeleton, MeterBar, Num, SectionCard, StatusDot } from "../common/KitPrimitives";
 import { formatClock } from "../dashboard/routineModel";
 import type { TFunction } from "../dashboard/model";
 import { autoPauseRule, pauseMeterScale } from "../home/homeModel";
@@ -30,7 +29,6 @@ interface Load { status: "loading" | "ready" | "notInstalled" | "failed"; data: 
 
 const TIMEOUT_MS = 15_000, SWITCH_TIMEOUT_MS = 30_000, STALE_MS = 2 * 60_000;
 const ICON_BTN_STYLE = { "--aui-button-clean-h": "44px" } as CSSProperties;
-const METER_STYLE = { "--aui-usage-meter-meter-fill": "var(--accent)" } as CSSProperties;
 
 export function claudeWindowLabel(rawKey: string, t: TFunction): string {
   const n = rawKey.trim().toLowerCase().replace(/[\s_-]+/g, "");
@@ -57,46 +55,52 @@ function span(minutes: number, t: TFunction): string {
   return t(msg(`${minutes}분`, `${minutes}m`, `${minutes}分`, `${minutes}分`));
 }
 
-export function accountLimits(data: ClaudeAccountsResponse | null, t: TFunction, now: number): UsageLimit[] {
-  return (data?.accounts ?? []).flatMap((account) => {
-    const name = account.label ?? t(msg(`계정 ${account.number ?? "-"}`, `Account ${account.number ?? "-"}`));
-    const group = account.active ? `${name} · ${t(msg("사용 중", "In use", "使用中", "使用中"))}` : name;
-    const windows = [...BASE_WINDOWS, ...MODEL_WINDOWS.filter((key) => account.usage?.[key] != null)];
-    return windows.map((key): UsageLimit => {
-      const window = account.usage?.[key];
-      const label = claudeWindowLabel(key, t);
-      const hasPct = typeof window?.pct === "number" && Number.isFinite(window.pct);
-      const left = window?.resetsAt ? new Date(window.resetsAt).getTime() - now : Number.NaN;
-      const detail = Number.isFinite(left)
-        ? (left < 60_000 ? t(msg("곧 초기화", "Resets soon", "まもなくリセット", "即将重置")) : t(msg(`${span(Math.floor(left / 60_000), t)} 후 초기화`, `Resets in ${span(Math.floor(left / 60_000), t)}`)))
-        : (hasPct ? undefined : unmeasuredWindowReason(account, t));
-      return { group, label, used: hasPct ? Math.round(window!.pct!) : null, total: 100, unit: "%", detail };
+export interface AccountWindowRow { key: string; label: string; pct: number | null; note: string | null }
+export interface AccountRow { account: ClaudeAccount; name: string; windows: AccountWindowRow[]; reason: string | null }
+
+export function accountLimits(data: ClaudeAccountsResponse | null, t: TFunction, now: number): AccountRow[] {
+  const spareScore = (a: ClaudeAccount) => Math.max(a.usage?.fiveHour?.pct ?? Infinity, a.usage?.sevenDay?.pct ?? Infinity);
+  return [...(data?.accounts ?? [])]
+    .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || (spareScore(a) === spareScore(b) ? 0 : spareScore(a) - spareScore(b)))
+    .map((account) => {
+      const windows = [...BASE_WINDOWS, ...MODEL_WINDOWS.filter((key) => account.usage?.[key] != null)].map((key): AccountWindowRow => {
+        const window = account.usage?.[key];
+        const pct = typeof window?.pct === "number" && Number.isFinite(window.pct) ? Math.round(window.pct) : null;
+        const left = window?.resetsAt ? new Date(window.resetsAt).getTime() - now : Number.NaN;
+        const note = !Number.isFinite(left)
+          ? (pct === null ? unmeasuredWindowReason(account, t) : null)
+          : left < 60_000
+            ? t(msg("곧 초기화", "Resets soon", "まもなくリセット", "即将重置"))
+            : t(msg(`${span(Math.floor(left / 60_000), t)} 후 초기화`, `Resets in ${span(Math.floor(left / 60_000), t)}`));
+        return { key, label: claudeWindowLabel(key, t), pct, note };
+      });
+      const measured = windows.some((window) => window.pct !== null);
+      return {
+        account,
+        name: account.label ?? t(msg(`계정 ${account.number ?? "-"}`, `Account ${account.number ?? "-"}`)),
+        windows: measured ? windows : [],
+        reason: measured ? null : unmeasuredWindowReason(account, t),
+      };
     });
-  });
 }
 
-function limitLabels(t: TFunction, pausePct: number | null): Partial<UsageMeterLabels> {
-  return {
-    limits: t(msg("계정별 한도", "Limits by account", "アカウント別の上限", "按账号划分的上限")),
-    limitReached: t(msg("한도 도달", "Limit reached")), nearLimit: t(msg("한도에 가까움", "Close to the limit")),
-    notMeasured: t(msg("측정 안 됨", "Not measured")), unlimited: t(msg("무제한", "Unlimited")),
-    announce: (state, title, actual, percent) => state === "limit" ? t(msg(`${title}, 한도 도달. ${actual}.`, `${title}, limit reached. ${actual}.`)) : t(msg(`${title}, ${percent}% 썼어요.`, `${title}, ${percent}% used.`)),
-    ...(pausePct === null ? {} : {
-      danger: t(msg(`멈춤 기준 ${pausePct}% 이상`, `At or past the ${pausePct}% pause line`)),
-      announceDanger: (title: string, _actual: string, percent: number) => t(msg(`${title}, 멈춤 기준 ${pausePct}% 이상이에요. ${percent}%.`, `${title}, at or past the ${pausePct}% pause line. ${percent}%.`)),
-    }),
-  };
+function limitState(pct: number, warnAt: number, dangerAt: number, pausePct: number | null, t: TFunction): { tone: "accent" | "warn" | "err"; text: string | null } {
+  if (pct >= 100) return { tone: "err", text: t(msg("한도 도달", "Limit reached")) };
+  if (pct >= dangerAt * 100) return { tone: "err", text: pausePct === null ? t(msg("한도에 가까움", "Close to the limit")) : t(msg(`멈춤 기준 ${pausePct}% 이상`, `At or past the ${pausePct}% pause line`)) };
+  if (pct >= warnAt * 100) return { tone: "warn", text: t(msg("한도에 가까움", "Close to the limit")) };
+  return { tone: "accent", text: null };
 }
 
-export function StatsAccountLimits({ t, locale, allowSwitch = false, className }: { t: TFunction; locale: string; allowSwitch?: boolean; className?: string }) {
+export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: TFunction; allowSwitch?: boolean; className?: string }) {
   const [load, setLoad] = useState<Load>({ status: "loading", data: null, error: null, hint: null });
   const [busy, setBusy] = useState(true);
   const [nonce, setNonce] = useState(0);
   const [confirmAccount, setConfirmAccount] = useState<ClaudeAccount | null>(null);
   const [switching, setSwitching] = useState(false);
   const [switchFeedback, setSwitchFeedback] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
-  const pauseScale = pauseMeterScale(autoPauseRule(usePolled(loadRuntimeConfig, 300_000).data));
-  const pausePct = pauseScale.dangerAt === undefined ? null : Math.round(pauseScale.dangerAt * 100);
+  const pauseRule = autoPauseRule(usePolled(loadRuntimeConfig, 300_000).data);
+  const { warnAt, dangerAt } = pauseMeterScale(pauseRule);
+  const pausePct = pauseRule?.enabled && pauseRule.pct !== null && pauseRule.pct < 100 ? Math.round(dangerAt * 100) : null;
 
   useEffect(() => {
     let controller: AbortController | null = null;
@@ -121,17 +125,10 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, className }
   }, [nonce]);
 
   const { status, data, error, hint } = load;
-  const now = Date.now(), accounts = data?.accounts ?? [];
-  const limits = accountLimits(data, t, now);
-  const spareScore = (a: ClaudeAccount) => Math.max(a.usage?.fiveHour?.pct ?? Infinity, a.usage?.sevenDay?.pct ?? Infinity);
-  const spareAccounts = allowSwitch
-    ? accounts.filter((a): a is ClaudeAccount & { number: number } => !a.active && typeof a.number === "number")
-        .sort((a, b) => spareScore(a) - spareScore(b))
-    : [];
+  const now = Date.now();
+  const rows = accountLimits(data, t, now);
   const fetchedAt = data?.fetchedAt ? new Date(data.fetchedAt).getTime() : Number.NaN;
   const stale = Boolean(data?.usageDataStale) || (Number.isFinite(fetchedAt) && now - fetchedAt > STALE_MS);
-
-  const labelFor = (a: ClaudeAccount) => a.label ?? `#${a.number}`;
 
   const runSwitch = async (target: ClaudeAccount) => {
     if (target.number == null || switching) return;
@@ -158,50 +155,72 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, className }
     }>
       {status === "notInstalled" ? (
         <CardNote>{t(msg("cswap이 설치되지 않았어요", "cswap is not installed", "cswap がインストールされていません", "尚未安装 cswap"))}{hint || error ? <Cap className="mt-1 block [overflow-wrap:anywhere]">{hint ? `${hint} · ${error ?? ""}` : error}</Cap> : null}</CardNote>
-      ) : status === "failed" && limits.length === 0 ? (
+      ) : status === "failed" && rows.length === 0 ? (
         <CardNote>{t(msg("Claude 계정 정보를 불러오지 못했어요", "Unable to load Claude accounts", "Claude アカウント情報を読み込めませんでした", "无法加载 Claude 账号信息"))}{error ? <Cap className="mt-1 block [overflow-wrap:anywhere]">{error}</Cap> : null}</CardNote>
-      ) : status === "loading" && limits.length === 0 ? (
+      ) : status === "loading" && rows.length === 0 ? (
         <CardSkeleton label={t(msg("Claude 계정 사용량 불러오는 중", "Loading Claude account usage", "Claude アカウント使用量を読み込み中", "正在加载 Claude 账号用量"))} />
-      ) : limits.length === 0 ? (
+      ) : rows.length === 0 ? (
         <CardNote>{t(msg("등록된 Claude 계정이 없어요", "No Claude accounts registered", "登録された Claude アカウントがありません", "没有已注册的 Claude 账号"))}</CardNote>
       ) : (
-        <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none!" style={METER_STYLE}>
-          {stale || status === "failed" ? <Cap className="[overflow-wrap:anywhere]" style={{ color: "var(--warn)" }}>{t(msg("최신이 아닌 사용량이에요", "Showing stale usage data", "古い使用量データを表示中", "正在显示过期用量数据"))}{data?.staleReason ?? error ? ` · ${data?.staleReason ?? error}` : ""}</Cap> : null}
-          <UsageMeter layout="limits" title={t(msg("계정별 한도", "Limits by account", "アカウント別の上限", "按账号划分的上限"))} locale={locale} limits={limits} {...pauseScale} labels={limitLabels(t, pausePct)} upgradeLabel={t(msg("여유 계정 전환", "Use spare account"))} topUpLabel={t(msg("여유 계정 전환", "Use spare account"))} onUpgrade={spareAccounts.length > 0 ? () => setConfirmAccount(spareAccounts[0]) : undefined} />
-          {spareAccounts.length > 0 ? (
-            <div className="flex flex-col gap-2" data-testid="stats-claude-switch-bar">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Cap className="mr-1">{t(msg("빠른 계정 전환", "Quick account change"))}</Cap>
-                {spareAccounts.map((a) => {
-                  const fivePct = typeof a.usage?.fiveHour?.pct === "number" ? a.usage.fiveHour.pct : null;
-                  const sevenPct = typeof a.usage?.sevenDay?.pct === "number" ? a.usage.sevenDay.pct : null;
-                  const sevenBottleneck = sevenPct !== null && sevenPct >= 80 && (fivePct === null || sevenPct > fivePct);
-                  const pctSuffix = sevenBottleneck
-                    ? ` · ${t(msg("7일", "7d"))} ${Math.round(sevenPct)}%`
-                    : fivePct !== null || sevenPct !== null
-                      ? ` · ${Math.round(Math.max(fivePct ?? 0, sevenPct ?? 0))}%`
-                      : "";
-                  return (
-                    <Button key={a.number} size="sm" variant="secondary" icon={<ArrowRightLeft size={13} />} disabled={switching} data-testid={`stats-claude-switch-${a.number}`} onClick={() => { setSwitchFeedback(null); setConfirmAccount(a); }}>
-                      {t(msg(`#${a.number} 전환`, `Use #${a.number}`))}{pctSuffix}
-                    </Button>
-                  );
-                })}
-              </div>
-              {confirmAccount ? (
-                <Well className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs" data-testid="stats-claude-switch-confirm">
-                  <span className="min-w-0 flex-1 text-[var(--fg)] [word-break:keep-all]">{t(msg(`활성 Claude 계정을 ${labelFor(confirmAccount)}로 바로 전환할까요?`, `Change active Claude account to ${labelFor(confirmAccount)}?`))}</span>
-                  <span className="flex shrink-0 items-center gap-1.5">
-                    <Button size="sm" variant="ghost" disabled={switching} data-testid="stats-claude-switch-cancel" onClick={() => setConfirmAccount(null)}>{t(msg("취소", "Cancel"))}</Button>
-                    <Button size="sm" variant="primary" loading={switching} disabled={switching} data-testid="stats-claude-switch-submit" onClick={() => void runSwitch(confirmAccount)}>{t(msg("전환 확인", "Confirm"))}</Button>
-                  </span>
-                </Well>
-              ) : null}
-            </div>
+        <div className="border-t border-[var(--line-soft)]">
+          {stale || status === "failed" ? (
+            <p className="m-0 border-b border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--warn)] [overflow-wrap:anywhere] sm:px-4">
+              {t(msg("최신이 아닌 사용량이에요", "Showing stale usage data", "古い使用量データを表示中", "正在显示过期用量数据"))}{data?.staleReason ?? error ? ` · ${data?.staleReason ?? error}` : ""}
+            </p>
           ) : null}
-          {switchFeedback ? <div role={switchFeedback.tone === "err" ? "alert" : "status"} data-testid="stats-claude-switch-feedback"><Chip tone={switchFeedback.tone === "err" ? "err" : "ok"} className="h-auto py-1 whitespace-normal [word-break:keep-all]">{switchFeedback.message}</Chip></div> : null}
-          {pausePct !== null ? <Cap>{t(msg("자동 진행 멈춤은 공급자 사용량으로 판정해요", "Auto-run pauses are judged by provider usage"))}</Cap> : null}
-        </InspSection>
+          <ul aria-label={t(msg("계정별 한도", "Limits by account", "アカウント別の上限", "按账号划分的上限"))} className="m-0 list-none divide-y divide-[var(--line-soft)] p-0">
+            {rows.map(({ account, name, windows, reason }) => {
+              const switchable = allowSwitch && !account.active && typeof account.number === "number";
+              const confirming = switchable && confirmAccount?.number === account.number;
+              return (
+                <li key={account.number ?? name} className="flex min-w-0 flex-col gap-1.5 px-3 py-2 sm:px-4">
+                  <div className="flex min-h-7 min-w-0 items-center gap-2">
+                    <span className="shrink-0 text-[13px] leading-5 font-medium text-[var(--fg)]">{account.active ? `${name} · ${t(msg("사용 중", "In use", "使用中", "使用中"))}` : name}</span>
+                    {reason ? <Cap className="min-w-0 flex-1 [word-break:keep-all]">{reason}</Cap> : <span className="flex-1" />}
+                    {switchable && !confirming ? (
+                      <Button size="sm" variant="ghost" className="min-h-11! shrink-0 min-[900px]:min-h-7!" disabled={switching} data-testid={`stats-claude-switch-${account.number}`} aria-label={t(msg(`${name} 계정으로 전환`, `Use account ${name}`))} onClick={() => { setSwitchFeedback(null); setConfirmAccount(account); }}>
+                        {t(msg("전환", "Use", "切り替え", "切换"))}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {windows.map((window) => {
+                    const state = window.pct === null ? null : limitState(window.pct, warnAt, dangerAt, pausePct, t);
+                    const color = state && state.tone !== "accent" ? `var(--${state.tone})` : undefined;
+                    return (
+                      <div key={window.key} className="flex min-w-0 flex-col gap-1 pb-1">
+                        <div className="flex min-w-0 items-center gap-3 text-xs leading-4">
+                          <span className="w-[38%] min-w-0 truncate text-[var(--fg-dim)]" title={window.label}>{window.label}</span>
+                          <MeterBar ratio={(window.pct ?? 0) / 100} tone={state?.tone ?? "muted"} className="min-w-0 flex-1" />
+                          <Num className="w-10 shrink-0 text-right" style={{ color }}>{window.pct === null ? "—" : `${window.pct}%`}</Num>
+                        </div>
+                        {state?.text || window.note ? (
+                          <span className="text-[11px] leading-4 text-[var(--fg-muted)]">
+                            {state?.text ? <span style={{ color }}>{state.text}</span> : null}{state?.text && window.note ? " · " : ""}{window.note}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {confirming ? (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-1" data-testid="stats-claude-switch-confirm">
+                      <span className="min-w-0 flex-1 text-[13px] leading-5 text-[var(--fg)] [word-break:keep-all]">{t(msg(`${name} 계정으로 바로 전환할까요?`, `Switch to account ${name} now?`))}</span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <Button size="sm" variant="ghost" className="min-h-11! min-[900px]:min-h-7!" disabled={switching} data-testid="stats-claude-switch-cancel" onClick={() => setConfirmAccount(null)}>{t(msg("취소", "Cancel"))}</Button>
+                        <Button size="sm" variant="primary" className="min-h-11! min-[900px]:min-h-7!" loading={switching} disabled={switching} data-testid="stats-claude-switch-submit" onClick={() => void runSwitch(account)}>{t(msg("전환", "Confirm"))}</Button>
+                      </span>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+          {switchFeedback ? (
+            <p role={switchFeedback.tone === "err" ? "alert" : "status"} data-testid="stats-claude-switch-feedback" className="m-0 flex items-center gap-1.5 border-t border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 [word-break:keep-all] sm:px-4">
+              <StatusDot tone={switchFeedback.tone} />{switchFeedback.message}
+            </p>
+          ) : null}
+          {pausePct !== null ? <p className="m-0 border-t border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--fg-muted)] sm:px-4">{t(msg("자동 진행 멈춤은 공급자 사용량으로 판정해요", "Auto-run pauses are judged by provider usage"))}</p> : null}
+        </div>
       )}
     </SectionCard>
   );

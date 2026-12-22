@@ -6,7 +6,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { beginAuthentication, getAuthSnapshot, requireAuthentication } from "../api/authState";
-import ReceiptWidget from "./dashboard/ReceiptWidget";
 import { HomeUsageCard } from "./home/HomeActivityCards";
 import OnboardingWizard from "./OnboardingWizard";
 import SettingsView from "./SettingsView";
@@ -176,29 +175,28 @@ describe("dashboard widgets under token authentication", () => {
     expect(view.textContent).toContain("No measurements");
   });
 
-  it("receipt sends the tab token, a 401 starts re-login, and the next credential never sees the old receipt", async () => {
-    serve({ "GET /api/receipt?period=month": ok(receipt("first-credential")) });
-    let view = await render(<ReceiptWidget t={t} />);
-    expectBearer("GET /api/receipt?period=month");
-    expect(view.textContent).toContain("first-credential");
+  it("claude accounts start re-login on a 401 and never show the earlier credential's accounts", async () => {
+    serve({ "GET /api/claude-accounts": ok(accounts) });
+    let view = await render(<StatsAccountLimits t={t} />);
+    expect(view.textContent).toContain("#2");
     await unmount();
 
     requireAuthentication("logged out");
     beginAuthentication(TOKEN);
-    serve({ "GET /api/receipt?period=month": () => ({ status: 404, body: { error: "receipt unavailable" } }) });
-    view = await render(<ReceiptWidget t={t} />);
-    expect(view.textContent).not.toContain("first-credential");
-    expect(view.textContent).toContain("Could not load receipt data.");
+    serve({ "GET /api/claude-accounts": () => ({ status: 503, body: { error: "accounts unavailable" } }) });
+    view = await render(<StatsAccountLimits t={t} />);
+    expect(view.textContent).not.toContain("#2");
+    expect(view.textContent).toContain("accounts unavailable");
     await unmount();
 
     beginAuthentication("expired-token");
-    await render(<ReceiptWidget t={t} />);
+    await render(<StatsAccountLimits t={t} />);
     expect(getAuthSnapshot().phase).toBe("required");
   });
 
   it("claude accounts load with the tab token and offer no account switch", async () => {
     serve({ "GET /api/claude-accounts": ok(accounts) });
-    const view = await render(<StatsAccountLimits t={t} locale="en-US" />);
+    const view = await render(<StatsAccountLimits t={t} />);
     expectBearer("GET /api/claude-accounts");
     expect(view.textContent).toContain("#2");
     expect(view.textContent).not.toContain("Switch");
@@ -212,7 +210,7 @@ describe("dashboard widgets under token authentication", () => {
         body: { status: "not_installed", code: "not_installed", error: "cswap is not installed or is not executable", install: { command: "uv tool install claude-swap" } },
       }),
     });
-    const view = await render(<StatsAccountLimits t={t} locale="en-US" />);
+    const view = await render(<StatsAccountLimits t={t} />);
     expect(callsTo("GET /api/claude-accounts")).toHaveLength(1);
     expect(view.textContent).toContain("cswap is not installed");
     expect(view.textContent).toContain("uv tool install claude-swap · cswap is not installed or is not executable");

@@ -6,6 +6,7 @@ import { IconButton } from "../../kit/free/icon-button-clean";
 import { Eyebrow, KitCard, Num, StageTrack, StatusDot, type DotTone, type TrackSegment } from "../common/KitPrimitives";
 import { useReturnFocus } from "../common/overlay/useReturnFocus";
 import { CAMPAIGN_SCOPE, type Tr } from "./campaignPresentation";
+import { pushEntry } from "./historyEntry";
 
 const TASK_ENTRY = "campaignTaskScreen";
 // The task detail fills it in, so the screen's top bar can carry a title and number only the detail knows.
@@ -31,7 +32,7 @@ export function TaskScreen({ campaign, label, onClose, tr, children }: { campaig
   const closing = useRef(false);
   useEffect(() => {
     // The entry this screen pushed keeps a mark, so a reload with the task open does not push a second one.
-    if (!window.history.state?.[TASK_ENTRY]) window.history.pushState({ ...window.history.state, [TASK_ENTRY]: true }, "", window.location.href);
+    if (!window.history.state?.[TASK_ENTRY]) pushEntry({ ...window.history.state, [TASK_ENTRY]: true }, window.location.href);
     const onPop = () => close.current();
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);

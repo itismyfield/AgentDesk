@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { pushEntry } from "./historyEntry";
 
 export const EDITOR_HISTORY_KEY = "adkCampaignEditor";
 const EDITOR_PUSHED_KEY = "adkCampaignEditorPushed";
@@ -58,7 +59,7 @@ export function useEditorHistory({ active, enabled = true, editorUrl, onBack }: 
     const nextState = { ...stripEditorMarks(window.history.state), [EDITOR_HISTORY_KEY]: token };
     if (!wasActive.current && existing !== token) {
       pushedRef.current = true;
-      window.history.pushState({ ...nextState, [EDITOR_PUSHED_KEY]: true }, "", urlRef.current ?? window.location.href);
+      pushEntry({ ...nextState, [EDITOR_PUSHED_KEY]: true }, urlRef.current ?? window.location.href);
     } else if (existing !== token) {
       pushedRef.current = false;
       window.history.replaceState(nextState, "", urlRef.current ?? window.location.href);
@@ -70,7 +71,7 @@ export function useEditorHistory({ active, enabled = true, editorUrl, onBack }: 
     if (!enabled) return;
     const token = tokenRef.current ?? `ed-${++tokenSeq}`;
     tokenRef.current = token; pushedRef.current = true;
-    window.history.pushState({ ...stripEditorMarks(window.history.state), [EDITOR_HISTORY_KEY]: token, [EDITOR_PUSHED_KEY]: true }, "", urlRef.current ?? window.location.href);
+    pushEntry({ ...stripEditorMarks(window.history.state), [EDITOR_HISTORY_KEY]: token, [EDITOR_PUSHED_KEY]: true }, urlRef.current ?? window.location.href);
   }, [enabled]);
 
   const releaseEntry = useCallback(() => {
@@ -80,7 +81,6 @@ export function useEditorHistory({ active, enabled = true, editorUrl, onBack }: 
     const onMarked = token !== null && currentEditorToken() === token;
     if (pushedRef.current && live.current && onMarked) {
       pushedRef.current = false;
-      window.history.replaceState(stripEditorMarks(window.history.state), "");
       window.history.back();
     } else {
       pushedRef.current = false;
