@@ -53,8 +53,11 @@ pub(in crate::services::discord) struct Release<'a> {
 type Drive<C> =
     for<'a> fn(&'a Arc<C>, &'a ChannelOwner, &'a AttemptId) -> PortFuture<'a, Result<bool, String>>;
 
-type Cancel<R> =
-    for<'a> fn(&'a ChannelOwner, &'a AttemptId, &'a R) -> PortFuture<'a, Result<(), String>>;
+type Cancel<R> = for<'a> fn(
+    &'a ChannelOwner,
+    &'a AttemptId,
+    Option<&'a R>,
+) -> PortFuture<'a, Result<(), String>>;
 
 type ReleaseOperator<C, R> = for<'a> fn(
     &'a Arc<C>,
