@@ -111,7 +111,7 @@
   completed validation, or prove bad-row absence fail-closed, in addition to
   checking both concurrent indexes are present and `indisvalid=true`. Recovery
   that records an already-applied manual migration must never copy the 64-hex
-  SHA-256 from `immutable-checksums.json` into `_sqlx_migrations`; that manifest
+  SHA-256 printed by the migration checksum guard into `_sqlx_migrations`; it
   verifies exact migration file bytes only. `_sqlx_migrations.checksum` must be
   the 96-hex SHA-384 resolved from those bytes by the exact pinned SQLx
   migrator. For diagnosis and any approved guarded row repair, follow the

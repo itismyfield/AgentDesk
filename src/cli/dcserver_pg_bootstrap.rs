@@ -165,16 +165,17 @@ pub(crate) fn schema_ahead_hold_enabled() -> bool {
     crate::utils::env_flag(SCHEMA_AHEAD_HOLD_ENV, true)
 }
 
-/// Describes a database whose applied migrations are all newer than this
-/// binary's latest; a gap below that latest is drift, not "ahead".
+const LAST_SEQUENTIAL_MIGRATION: i64 = 9999;
+
 fn schema_ahead_detail(status: &MigrationStatus) -> Option<String> {
     let latest = *status.resolved_versions.iter().max()?;
     let ahead = &status.missing_from_resolved;
-    if ahead.is_empty() || ahead.iter().any(|version| *version <= latest) {
+    let drift_ceiling = latest.min(LAST_SEQUENTIAL_MIGRATION);
+    if ahead.is_empty() || ahead.iter().any(|version| *version <= drift_ceiling) {
         return None;
     }
     Some(format!(
-        "database has migration(s) {ahead:?} newer than this binary's latest embedded migration {latest}"
+        "database has migration(s) {ahead:?} that this binary does not embed (its latest is {latest})"
     ))
 }
 
@@ -514,6 +515,14 @@ mod tests {
         assert!(schema_ahead_detail(&status(&[1, 2, 3], &[0, 4])).is_none());
         assert!(schema_ahead_detail(&status(&[1, 2, 3], &[])).is_none());
         assert!(schema_ahead_detail(&status(&[], &[4])).is_none());
+    }
+
+    #[test]
+    fn a_timestamp_migration_merged_late_is_ahead_even_below_the_latest() {
+        let resolved = [255, 20261222233000];
+        assert!(schema_ahead_detail(&status(&resolved, &[20261222120000])).is_some());
+        assert!(schema_ahead_detail(&status(&resolved, &[254])).is_none());
+        assert!(schema_ahead_detail(&status(&resolved, &[254, 20261222120000])).is_none());
     }
 
     /// Writes `bytes` beside `path` and renames it over, as the deploy does.

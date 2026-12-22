@@ -13,11 +13,36 @@ Run the checksum guard before release work:
 python3 scripts/check_postgres_migration_checksums.py
 ```
 
-New migration files must be appended to
-`migrations/postgres/immutable-checksums.json`.
+The guard compares the working tree with the migrations of the Git base commit
+(`origin/main`, or `--base-ref`). An edited or deleted migration fails, and so
+does a version number that another migration already uses. CI passes
+`--require-base`. Without it, a checkout that has no base ref is compared with
+its own `HEAD`.
 
-For an intentional edit to an existing numbered migration, do not update that
-existing entry in the immutable manifest. Add a matching entry to
+## Adding A Migration
+
+Name a new file with the current UTC time to the second:
+
+```bash
+date -u +%Y%m%d%H%M%S   # 20261222233000 -> 20261222233000_<name>.sql
+```
+
+Then add its schema expectations as
+`migrations/postgres/expectations/<version>.json`, a JSON list of
+`kind:name` entries (`!kind:name` means the object must be gone; the kinds are
+in `assert_schema_objects` in `src/db/status_check_migration_tests.rs`). No
+shared file changes, so migrations on separate branches do not conflict.
+
+- Files `0001` to `0255` keep their names, because `_sqlx_migrations` records
+  those versions. The guard still accepts a new four-digit number but warns
+  about it.
+- Migrations may land out of time order. SQLx applies every version missing
+  from the database, so an earlier timestamp merged later still runs. Do not
+  rely on another unmerged migration having run first.
+
+## Intentional Edits
+
+For an intentional edit to an existing migration, add a matching entry to
 `migrations/postgres/checksum-repair-allowlist.json` with:
 
 - `path`
@@ -28,7 +53,9 @@ existing entry in the immutable manifest. Add a matching entry to
 - `covered_by_migration`
 - `repair_doc`
 
-That allowlist entry is the review surface for checksum drift.
+`old_sha256` is the base commit's file and `new_sha256` is the edited file. That
+allowlist entry is the review surface for checksum drift. It stays after the
+merge and fails as stale once the file no longer matches `new_sha256`.
 
 ## Approved Repair Procedure
 
