@@ -1,4 +1,8 @@
 use std::path::Path;
+use std::time::Duration;
+
+pub(super) const MAX_DISMISSALS: usize = 5;
+pub(super) const SETTLE: Duration = Duration::from_millis(500);
 
 /// Footer shared by Claude Code modal dialogs. Selector overlays such as
 /// `/effort` render the same footer, so detection always pairs it with a

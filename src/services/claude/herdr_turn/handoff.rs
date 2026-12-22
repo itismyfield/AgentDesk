@@ -597,13 +597,12 @@ pub(super) fn launch_planned(
         ));
     }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
-    let mut startup = super::dead_resume::watch_startup(turn, runtime, ports, &nonce);
     session_started(
         turn,
         runtime,
         &mut hooks,
         (&session_id, &nonce, resumed.is_some()),
-        &mut startup,
+        ports,
     )
     .map_err(|e| launch_error("session_start", e))?;
     if !operator_approved && let Some(captured) = fence {

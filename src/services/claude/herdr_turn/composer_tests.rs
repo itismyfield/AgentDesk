@@ -54,7 +54,7 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedExecution, HerdrTarget)
 #[test]
 fn herdr_trust_only_opens_the_original_repository() {
     use crate::config::TestEnvVarGuard;
-    use crate::services::claude_tui::input::HerdrTrust;
+    use crate::services::claude_tui::host_input::HerdrTrust;
     use serde_json::json;
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
