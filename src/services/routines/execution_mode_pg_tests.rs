@@ -1266,12 +1266,22 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
             Some(full),
         )
         .await;
-        let (_, outcomes) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
-            .await
-            .unwrap();
+        let claimed = store.claim_run_now(&id).await.unwrap().unwrap();
+        let run_id = claimed.run_id.clone();
+        let (_, outcomes) = crate::services::routines::execute_due_runs(
+            &store,
+            &loader,
+            Some(&bot),
+            None,
+            None,
+            false,
+            vec![claimed],
+        )
+        .await;
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].status, "succeeded");
-        bot.assert_start(PARENT, &prompt, &id, &outcomes[0].run_id, attempt);
+        assert_eq!(outcomes[0].run_id, run_id);
+        bot.assert_start(PARENT, &prompt, &id, &run_id, attempt);
         assert_eq!(posted_bodies(&mock, PARENT).len(), attempt);
         assert_post_failure(
             &store,
