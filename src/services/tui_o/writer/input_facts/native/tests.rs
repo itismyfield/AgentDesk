@@ -618,3 +618,50 @@ fn an_api_refusal_alone_closes_its_turn_with_one_notice() {
     );
     assert_eq!(posted(&f, &rows, SAFETY_REFUSAL_VERSION - 1), ["api"]);
 }
+
+#[test]
+fn consecutive_refusals_settle_both_joined_prompts() {
+    use crate::services::tui_o::shadow::IDENTITY_VERSION;
+    use crate::services::tui_o::writer::input_facts::TurnState;
+
+    let f = Fixture::new();
+    let first = f.register_as("refused", "first", true);
+    let joined = f.register("joined", "second");
+    f.receipt(&first, "u1", "first");
+    f.receipt(&joined, "u2", "second");
+    let mut second_stop = keyed_refusal("u2");
+    second_stop["uuid"] = json!("stop2");
+    let mut second_api = api_refusal();
+    second_api["uuid"] = json!("api2");
+    let rows = [
+        user("u1", "first"),
+        user("u2", "second"),
+        keyed_refusal("u1"),
+        api_refusal(),
+        second_stop,
+        second_api,
+    ];
+    let mut facts = InputFacts::open(f.binding.clone()).unwrap();
+    f.append(&rows[..4]);
+    let pending = facts.poll(u64::MAX).unwrap().state;
+    f.append(&rows[4..]);
+    let registrations = f.history.native_evidence_registrations().unwrap();
+    let evidence = f.reopen().evidence(&registrations).unwrap();
+    assert_eq!(evidence.len(), 2);
+    for (ticket, id) in [(first, "u1"), (joined, "u2")] {
+        let result = evidence.iter().find(|item| item.ticket == ticket).unwrap();
+        assert_eq!(result.disposition, Disposition::Cancelled);
+        assert_eq!(result.membership_row.as_deref(), Some(id));
+    }
+    assert_eq!(
+        pending,
+        TurnState::Open {
+            native_turn_id: Some("u2".into())
+        }
+    );
+    assert_eq!(facts.poll(u64::MAX).unwrap().state, TurnState::Idle);
+    assert_eq!(
+        posted(&f, &rows, IDENTITY_VERSION),
+        ["u1#safety_classifier", "u2#safety_classifier"]
+    );
+}

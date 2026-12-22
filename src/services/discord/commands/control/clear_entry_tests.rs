@@ -1762,7 +1762,15 @@ mod safety_refusal_choice {
             panic!("one card: {calls:?}")
         };
         assert!(call.contains(&format!("/channels/{channel}/")));
-        let buttons = &body(call)["components"][0]["components"];
+        let message = body(call);
+        assert_eq!(message["flags"].as_u64().unwrap_or(0) & 32768, 32768);
+        assert!(message.get("content").is_none());
+        let container = &message["components"][0];
+        assert_eq!(container["type"], 17);
+        let parts = &container["components"];
+        assert_eq!(parts[0]["type"], 10);
+        assert_eq!(parts[1]["type"], 1);
+        let buttons = &parts[1]["components"];
         [0, 1].map(|at| buttons[at]["custom_id"].as_str().unwrap().to_owned())
     }
 

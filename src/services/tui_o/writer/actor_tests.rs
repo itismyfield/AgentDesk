@@ -243,12 +243,10 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
 
     append(&path, format!("{end}\n").as_bytes());
     assert!(reader.process_for_test(&line, &tx));
-    replay(
-        &json!({"type":"assistant", "uuid":"api-refusal", "sessionId":"s1",
+    let api = json!({"type":"assistant", "uuid":"api-refusal", "sessionId":"s1",
         "isApiErrorMessage":true, "message":{"role":"assistant", "stop_reason":"refusal",
-        "content":[{"type":"text", "text":"API Error: blocked"}]}}),
-        &mut reader,
-    );
+        "content":[{"type":"text", "text":"API Error: blocked"}]}});
+    replay(&api, &mut reader);
     polls(3).await;
     assert_eq!(
         (
@@ -279,7 +277,14 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     let mut next = HerdrTurnLines::default();
     replay(&prompt("next"), &mut next);
     replay(&refusal("own-stop", "current"), &mut next);
+    replay(&api, &mut next);
     polls(3).await;
+    assert_eq!(
+        facts.poll(MAX_READ_BYTES).unwrap().state,
+        TurnState::Open {
+            native_turn_id: Some("next".into())
+        }
+    );
     assert_eq!(next.terminal(), None);
     assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     append(&path, &row("next-answer", "next answer"));
