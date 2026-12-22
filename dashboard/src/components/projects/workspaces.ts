@@ -26,13 +26,11 @@ export const isWorkspaceId = (value: unknown): value is WorkspaceId => WORKSPACE
 export interface ProjectLike {
   workspace?: unknown;
   nodes?: ReadonlyArray<{ issue_url?: string | null }>;
-  running_nodes?: ReadonlyArray<{ issue_url?: string | null }>;
 }
 
 export function workspaceOf(project: ProjectLike): WorkspaceId {
   if (isWorkspaceId(project.workspace)) return project.workspace;
-  const urls = [...(project.nodes ?? []), ...(project.running_nodes ?? [])];
-  return urls.some((node) => /github\.com\/[^/]+\/CookingHeart\//i.test(node.issue_url ?? "")) ? "cookingheart" : DEFAULT_WORKSPACE;
+  return (project.nodes ?? []).some((node) => /github\.com\/[^/]+\/CookingHeart\//i.test(node.issue_url ?? "")) ? "cookingheart" : DEFAULT_WORKSPACE;
 }
 
 interface ProjectScope {
