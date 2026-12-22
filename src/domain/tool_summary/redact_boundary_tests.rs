@@ -39,3 +39,65 @@ fn known_token_prefixes_respect_word_boundary() {
         }
     }
 }
+
+#[test]
+fn rejected_shell_keeps_safe_exec_description() {
+    for cmd in ["python3 - <<'PY'\nprivate\nPY", r"unknown private\argument"] {
+        let source = format!(
+            "// 결과 확인\nawait tools.exec_command({});",
+            serde_json::json!({"cmd":cmd})
+        );
+        assert_eq!(
+            super::safe_tool_summary("exec", &source, None).as_deref(),
+            Some("Bash · 결과 확인")
+        );
+    }
+}
+
+#[test]
+fn rejected_shell_shows_only_known_executable() {
+    for (cmd, expected) in [
+        (
+            "python3 - <<'PY'\nprint(\"hello world\")\nPY",
+            Some("python3"),
+        ),
+        ("cargo test \\\n  --lib foo", Some("cargo")),
+        (
+            r"cd dir && MODE=test git diff private\argument",
+            Some("git"),
+        ),
+        (r"unknown git private\argument", None),
+        (r"git\suffix private", None),
+        (r"TOKEN=FixtureValue cargo check private\argument", None),
+        (
+            "# 목록 확인\npython3 - <<PY\nprivate\nPY",
+            Some("목록 확인"),
+        ),
+        ("cargo test\nprivate <<EOF", Some("cargo")),
+        (r"gh auth login private\argument", None),
+    ] {
+        let input = serde_json::json!({"command":cmd}).to_string();
+        assert_eq!(
+            super::safe_tool_summary("run_command", &input, None).as_deref(),
+            expected
+        );
+        let source = format!(
+            "await tools.exec_command({});",
+            serde_json::json!({"cmd":cmd})
+        );
+        for prefix in ["", "// TOKEN=FixtureValue\n"] {
+            assert_eq!(
+                super::safe_tool_summary("exec", &format!("{prefix}{source}"), None),
+                Some(expected.map_or_else(|| "Bash".to_owned(), |name| format!("Bash · {name}")))
+            );
+        }
+    }
+}
+
+#[test]
+fn rejected_shell_does_not_label_assignment_subcommands() {
+    for cmd in [r"A=$(sudo git x) cargo \y", r"A=`sudo git x` cargo \y"] {
+        let input = serde_json::json!({"command":cmd}).to_string();
+        assert_eq!(super::safe_tool_summary("run_command", &input, None), None);
+    }
+}
