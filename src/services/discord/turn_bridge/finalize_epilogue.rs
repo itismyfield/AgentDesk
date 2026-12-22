@@ -526,6 +526,51 @@ mod tests {
             });
     }
 
+    #[tokio::test]
+    async fn busy_host_keeps_the_original_queued_before_finalizer_dispatch_4270() {
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .router_ports
+            .promote_readiness_blocked = |_, _, _| Box::pin(async { true });
+        shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
+        shared.restart.global_finalizing.store(1, Ordering::Relaxed);
+        let channel = ChannelId::new(4_270_701);
+        let provider = ProviderKind::Claude;
+        let item = queued_intervention(4_270_702);
+        let dispatched_message_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+        shared
+            .mailbox(channel)
+            .replace_queue(
+                vec![item.clone()],
+                super::super::queue_persistence_context(&shared, &provider, channel),
+            )
+            .await;
+        finalize_and_drain_queued_turns(
+            shared.clone(),
+            true,
+            false,
+            Arc::new(RecordingFailingQueuedDispatchGateway {
+                dispatched_message_ids: dispatched_message_ids.clone(),
+            }),
+            channel,
+            provider,
+            "requester".to_owned(),
+            None,
+            None,
+            true,
+        )
+        .await;
+        assert!(dispatched_message_ids.lock().unwrap().is_empty());
+        let snapshot = super::super::mailbox_snapshot(&shared, channel).await;
+        assert_eq!(snapshot.pending_user_dispatch, None);
+        assert_eq!(snapshot.intervention_queue.len(), 1);
+        assert_eq!(snapshot.intervention_queue[0].message_id, item.message_id);
+        assert!(!shared.restart.deferred_hook_channels.contains_key(&channel));
+        drop(runtime);
+    }
+
     #[test]
     fn session_transition_fences_finalizer_dequeue_and_preserves_fifo_4794() {
         let tmp = tempfile::tempdir().expect("runtime root");
