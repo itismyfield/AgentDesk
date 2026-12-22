@@ -164,6 +164,19 @@ pub fn is_no_repo_mapping_error(error: &str) -> bool {
 /// When `repo_id` is present but no mapping exists, this returns an error
 /// instead of silently falling back to the default repo.
 pub fn resolve_repo_dir_for_id(repo_id: Option<&str>) -> Result<Option<String>, String> {
+    resolve_repo_mapping(repo_id, false)
+}
+
+pub(crate) fn verified_repo_dir(id: &str) -> bool {
+    !id.is_empty()
+        && id.trim() == id
+        && resolve_repo_mapping(Some(id), true).is_ok_and(|path| path.is_some())
+}
+
+fn resolve_repo_mapping(
+    repo_id: Option<&str>,
+    require_origin: bool,
+) -> Result<Option<String>, String> {
     let requested = repo_id.map(str::trim).filter(|value| !value.is_empty());
     let Some(requested) = requested else {
         return Ok(resolve_repo_dir());
@@ -178,6 +191,8 @@ pub fn resolve_repo_dir_for_id(repo_id: Option<&str>) -> Result<Option<String>, 
                     mapped_dir, actual_repo_id, requested
                 ));
             }
+        } else if require_origin {
+            return Ok(None);
         }
         return Ok(Some(mapped_dir));
     }
