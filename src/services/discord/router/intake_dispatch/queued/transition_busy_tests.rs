@@ -152,8 +152,15 @@ impl Fixture {
         assert!(result.enqueued && result.persistence_error.is_none());
     }
     async fn take(&self) -> queue_dispatch::MailboxTakeNextSoftOutcome {
-        discord::idle_queue_take_next_soft_if_ready(&self.shared, &self.provider, self.channel)
-            .await
+        let ready = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "ADK_TEST_CODEX_PROMOTE_READY",
+            "1".as_ref(),
+        );
+        let taken =
+            discord::idle_queue_take_next_soft_if_ready(&self.shared, &self.provider, self.channel)
+                .await;
+        drop(ready);
+        taken
     }
     async fn admit(
         &self,

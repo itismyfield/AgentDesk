@@ -259,23 +259,22 @@ impl Fixture {
             axum::Json(answer).into_response()
             }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let proxy = format!("http://{address}");
+        let (proxy, server) =
+            crate::services::discord::test_fixtures::discord_http::serve_recording_rest(rest_app)
+                .await;
+        let gateway = format!("{}/gateway", proxy.replacen("http://", "ws://", 1));
         let http = Arc::new(
             serenity::HttpBuilder::new("s2b-test-token")
                 .proxy(proxy.clone())
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        let server = tokio::spawn(async move { axum::serve(listener, rest_app).await.unwrap() });
         let rest = crate::services::discord::shared_state::test_rest::install(http.clone());
         // A Managed row proceeds through the route's normal start veto before enqueue.
         // Give it a ready local gateway Context, retaining the real route and actor admission.
         let context =
             crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::serenity_context(
-                proxy,
-                format!("ws://{address}/gateway"),
+                proxy, gateway,
             )
             .await;
         shared
