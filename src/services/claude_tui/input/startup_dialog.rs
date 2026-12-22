@@ -59,7 +59,7 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
                 && detect_claude_startup_dialog(&tail).as_ref() == Some(dialog))
             .then_some(tail)
         };
-        let send = |key| -> Result<(), String> {
+        let send = |key| -> Result<bool, String> {
             owner_input::ready_payload().map_err(|refusal| format!("{refusal:?}"))?;
             super::check_prompt_cancel(cancel)?;
             if !crate::services::claude_tui::guarded_outcome::first_key() {
@@ -75,7 +75,7 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
                 owner_input::first_key_held("workspace_trust_key_held");
             }
             match outcome {
-                KeyOutcome::Applied => Ok(()),
+                KeyOutcome::Applied => Ok(true),
                 _ => Err("Claude workspace trust key was not confirmed".into()),
             }
         };

@@ -71,19 +71,24 @@ fn herdr_trust_only_opens_the_original_repository() {
     let _registry = rig.registry_on_this_thread();
     rig.run_provider(&rig.context(NONCE), false);
     let logical = "trust-repository";
-    std::fs::write(session_host::session_temp_path(logical, "host_kind"), "herdr").unwrap();
+    std::fs::write(
+        session_host::session_temp_path(logical, "host_kind"),
+        "herdr",
+    )
+    .unwrap();
     let (_, target) = bound_target(&rig, logical);
-    rig.answer("pane.read", json!({"type":"pane_read","read":{
-        "pane_id":PANE,"source":"recent_unwrapped","text":"Trust this folder?\n /\n❯ No, exit\n  Unknown\nEnter to confirm","revision":1,"truncated":false
-    }}));
+    let screen = |text: String| {
+        json!({"type":"pane_read","read":{
+            "pane_id":PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false
+        }})
+    };
+    rig.answer(
+        "pane.read",
+        screen("Trust this folder?\n /\n❯ No, exit\n  Unknown\nEnter to confirm".into()),
+    );
     assert!(HerdrTrust::default().poll(&target, None).is_err());
     assert!(rig.sends().is_empty());
     for shown in [&other, &repo] {
-        let screen = |text: String| {
-            json!({"type":"pane_read","read":{
-                "pane_id":PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false
-            }})
-        };
         let prompt = |path: &Path, choices: &str| {
             screen(format!(
                 "Trust this repository?\n {}\nOpened from /worktrees/topic\nFiles here can run code without asking. Learn more\n{choices}\nenter to confirm · esc to cancel",
@@ -109,7 +114,10 @@ fn herdr_trust_only_opens_the_original_repository() {
         let result = trust.poll(&target, None);
         let sends = rig.sends();
         assert!(sends.iter().any(|send| send["keys"] == json!(["down"])));
-        assert_eq!(sends.iter().any(|send| send["keys"] == json!(["enter"])), shown == &repo);
+        assert_eq!(
+            sends.iter().any(|send| send["keys"] == json!(["enter"])),
+            shown == &repo
+        );
         assert_eq!(result.is_ok(), shown == &repo, "{result:?}");
         assert_eq!(target.capture(-80) == Some(ready), shown == &repo);
     }

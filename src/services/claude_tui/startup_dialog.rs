@@ -68,12 +68,8 @@ pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStar
     if !contains_ascii_icase(pane_tail, DIALOG_FOOTER_MARKER) {
         return None;
     }
-    if let Some((FOLDER | REPOSITORY, workspace)) =
-        confirmation_at_bottom(pane_tail).and_then(trust_heading)
-    {
-        return Some(ClaudeStartupDialog::WorkspaceTrust {
-            workspace: workspace.into(),
-        });
+    if let Some((_, workspace)) = confirmation_at_bottom(pane_tail).and_then(trust_heading) {
+        return Some(ClaudeStartupDialog::WorkspaceTrust { workspace });
     }
     if contains_ascii_icase(pane_tail, RESUME_FROM_SUMMARY_MARKER) {
         return Some(ClaudeStartupDialog::ResumeFromSummary);
@@ -93,8 +89,14 @@ pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStar
         return Some(ClaudeStartupDialog::RateLimitFallback);
     }
     if contains_ascii_icase(pane_tail, WORKSPACE_TRUST_MARKER) {
-        let workspace = trust_heading(pane_tail)
-            .map_or("", |(_, path)| path)
+        let workspace = rsplit_once_ascii_icase(pane_tail, WORKSPACE_TRUST_PATH_HEADER)
+            .and_then(|(_, rest)| {
+                rest.lines()
+                    .skip(1)
+                    .map(str::trim)
+                    .find(|row| !row.is_empty())
+            })
+            .unwrap_or_default()
             .to_owned();
         return Some(ClaudeStartupDialog::WorkspaceTrust { workspace });
     }
@@ -142,36 +144,65 @@ pub(crate) fn startup_dialog_at_bottom(capture: &str, scan_lines: usize) -> Opti
         .nth(scan_lines - 1)
         .map_or(0, |(index, _)| index + 1);
     let tail = &capture[start..];
-    confirmation_at_bottom(tail)?;
+    let body = confirmation_at_bottom(tail)?;
     Some(match detect_claude_startup_dialog(tail)? {
         ClaudeStartupDialog::ResumeFromSummary => RESUME_FROM_SUMMARY_MARKER,
         ClaudeStartupDialog::RateLimitFallback => RATE_LIMIT_FALLBACK_OPTION_MARKER,
         ClaudeStartupDialog::WorkspaceTrust { .. } => {
-            trust_heading(tail).map_or(WORKSPACE_TRUST_MARKER, |(heading, _)| heading)
+            trust_heading(body).map_or(WORKSPACE_TRUST_MARKER, |(heading, _)| heading)
         }
     })
 }
 
-fn trust_heading(capture: &str) -> Option<(&'static str, &str)> {
-    let rows = capture
+fn trust_heading(body: &str) -> Option<(&'static str, String)> {
+    let mut rows = body
         .lines()
+        .rev()
         .map(str::trim)
-        .filter(|row| !row.is_empty())
-        .rev();
-    let mut path = "";
+        .filter(|row| !row.is_empty());
+    let labels = [rows.next()?, rows.next()?]
+        .map(|row| choice_label(row.trim_start_matches('❯').trim_start()));
+    if !labels.iter().any(|row| {
+        row.eq_ignore_ascii_case("No, exit")
+            || row.eq_ignore_ascii_case("Yes, I trust this folder")
+            || row.eq_ignore_ascii_case("Yes, I trust this repository")
+    }) {
+        return None;
+    }
+    let mut path = Vec::new();
     for row in rows {
-        if contains_ascii_icase(row, WORKSPACE_TRUST_PATH_HEADER) {
-            return Some((WORKSPACE_TRUST_MARKER, path));
-        }
-        if let Some(heading) = [FOLDER, REPOSITORY]
+        if let Some(title) = [FOLDER, REPOSITORY]
             .into_iter()
             .find(|title| row.eq_ignore_ascii_case(title))
         {
-            return Some((heading, path));
+            path.reverse();
+            return Some((title, path.concat()));
         }
-        path = row;
+        if contains_ascii_icase(row, DIALOG_FOOTER_MARKER)
+            || contains_ascii_icase(row, WORKSPACE_TRUST_PATH_HEADER)
+            || row.starts_with('❯')
+            || choice_label(row) != row
+        {
+            break;
+        }
+        if row.to_ascii_lowercase().starts_with("opened from ")
+            || row
+                .to_ascii_lowercase()
+                .starts_with("files here can run code")
+        {
+            path.clear();
+        } else {
+            path.push(row);
+        }
     }
     None
+}
+
+fn choice_label(choice: &str) -> &str {
+    choice
+        .split_once(". ")
+        .filter(|(number, _)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(choice, |(_, label)| label)
 }
 
 #[derive(PartialEq, Eq)]
@@ -186,22 +217,22 @@ impl<'a> TrustMenu<'a> {
         let body = confirmation_at_bottom(capture)?;
         let mut rows = body.trim_end().lines().rev().map(str::trim);
         let (second, first) = (rows.next()?, rows.next()?);
-        if rows.next() != Some("") {
+        if rows
+            .next()
+            .is_some_and(|row| row.starts_with('❯') || choice_label(row) != row)
+        {
             return None;
         }
         let choices = [first, second].map(|row| row.strip_prefix('❯').unwrap_or(row).trim_start());
-        let labels = choices.map(|choice| {
-            choice
-                .split_once(". ")
-                .filter(|(number, _)| {
-                    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-                })
-                .map_or(choice, |(_, label)| label)
-        });
+        let labels = choices.map(choice_label);
         let accept = match trust_heading(body) {
-            Some((FOLDER | REPOSITORY, path)) if !Path::new(path).is_dir() => return None,
+            Some((_, path)) if !Path::new(&path).is_dir() => return None,
             Some((REPOSITORY, _)) => "Yes, I trust this repository",
-            _ => "Yes, I trust this folder",
+            Some(_) => "Yes, I trust this folder",
+            None if contains_ascii_icase(body, WORKSPACE_TRUST_MARKER) => {
+                "Yes, I trust this folder"
+            }
+            None => return None,
         };
         let yes = labels
             .iter()
@@ -365,8 +396,14 @@ mod tests {
     #[test]
     fn stale_trust_heading_does_not_override_the_active_picker() {
         for (picker, expected) in [
-            (RESUME_DIALOG_PANE, Some(ClaudeStartupDialog::ResumeFromSummary)),
-            (RATE_LIMIT_FALLBACK_DIALOG_PANE, Some(ClaudeStartupDialog::RateLimitFallback)),
+            (
+                RESUME_DIALOG_PANE,
+                Some(ClaudeStartupDialog::ResumeFromSummary),
+            ),
+            (
+                RATE_LIMIT_FALLBACK_DIALOG_PANE,
+                Some(ClaudeStartupDialog::RateLimitFallback),
+            ),
             ("Select effort\n❯ High\n  Medium\nEnter to confirm", None),
         ] {
             let pane = format!("Trust this folder?\n /Users/operator/work\n\n{picker}");

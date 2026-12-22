@@ -556,7 +556,7 @@ impl TuiInputAction {
 pub(super) fn confirm_selection(
     menu: &TrustMenu<'_>,
     read: impl Fn() -> Option<String>,
-    send: impl Fn(HostKey) -> Result<(), String>,
+    send: impl Fn(HostKey) -> Result<bool, String>,
     settle: std::time::Duration,
 ) -> Result<bool, String> {
     let changed = || "Claude workspace trust menu or pane changed before confirmation".to_owned();
@@ -570,7 +570,9 @@ pub(super) fn confirm_selection(
         std::cmp::Ordering::Equal => None,
     };
     if let Some(direction) = direction {
-        send(direction)?;
+        if !send(direction)? {
+            return Ok(false);
+        }
         std::thread::sleep(settle);
         let shown = read().ok_or_else(changed)?;
         let shown = TrustMenu::read(&shown).ok_or_else(changed)?;
@@ -581,13 +583,13 @@ pub(super) fn confirm_selection(
             return Err(changed());
         }
     }
-    send(HostKey::Enter)?;
-    Ok(true)
+    send(HostKey::Enter)
 }
 
 #[cfg(unix)]
 #[derive(Default)]
 pub(crate) struct HerdrTrust {
+    original: Option<super::startup_dialog::ClaudeStartupDialog>,
     attempts: usize,
     confirmed: bool,
 }
@@ -614,11 +616,14 @@ impl HerdrTrust {
         else {
             return Ok(());
         };
+        if plan_startup_dialog_response(&dialog) != StartupDialogPlan::ConfirmWorkspaceTrust {
+            return Err("Claude refused workspace trust outside the operator home".into());
+        }
         let Some(menu) = TrustMenu::read(&capture) else {
             return Ok(());
         };
-        if plan_startup_dialog_response(&dialog) != StartupDialogPlan::ConfirmWorkspaceTrust {
-            return Err("Claude refused workspace trust outside the operator home".into());
+        if self.original.get_or_insert_with(|| dialog.clone()) != &dialog {
+            return Err("Claude workspace changed during trust confirmation".into());
         }
         let read = || {
             target
@@ -641,8 +646,8 @@ fn herdr_trust_key(
     target: &HerdrTarget,
     key: HostKey,
     cancel: Option<&CancelToken>,
-) -> Result<(), String> {
-    writer(
+) -> Result<bool, String> {
+    match writer(
         target.pane_id(),
         target,
         AuthorizedHostTarget::herdr(target),
@@ -652,7 +657,11 @@ fn herdr_trust_key(
         },
     )
     .apply(Step::Key(key))
-    .map_err(|run| format!("Claude trust key failed: {run:?}"))
+    {
+        Ok(()) => Ok(true),
+        Err(InputRun::Refused(refusal)) if transient_pane_gap(refusal) => Ok(false),
+        Err(run) => Err(format!("Claude trust key failed: {run:?}")),
+    }
 }
 
 /// A plan on a Herdr pane: its own gate admits each write and pins the server for it.
