@@ -179,6 +179,7 @@ async fn create(
         viewer: None,
         frame: None,
         seq: 0,
+        content: None,
         resume: Some((request, target.thread)),
     };
     capture(&sessions, &mut session, StatusCode::OK).await?;
@@ -247,6 +248,9 @@ async fn input(
         (Some(u), Some(v), Some(frame_seq), None, None) => {
             if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
                 return Err(HandoffError::BadRequest);
+            }
+            if session.frame.is_none() {
+                capture(&sessions, &mut session, StatusCode::OK).await?;
             }
             let Some((_, width, height)) = session.frame.filter(|frame| frame.0 == frame_seq)
             else {
@@ -325,7 +329,11 @@ async fn capture(
     let (true, Some(width), Some(height)) = (signature, edge(16), edge(20)) else {
         return Err(HandoffError::Unavailable);
     };
-    session.seq += 1;
+    let content: Option<[u8; 32]> = Some(Sha256::digest(&png).into());
+    if session.content != content {
+        session.content = content;
+        session.seq += 1;
+    }
     session.frame = Some((session.seq, width, height));
     let headers = [
         (header::CONTENT_TYPE.as_str(), "image/png".to_owned()),
@@ -361,6 +369,7 @@ enum HandoffError {
     WindowClosed,
     DirectOnly,
     InputRefused,
+    NoFocusedTextInput,
 }
 
 impl IntoResponse for HandoffError {
@@ -374,6 +383,7 @@ impl IntoResponse for HandoffError {
             Self::WindowClosed => (StatusCode::CONFLICT, "window_closed"),
             Self::DirectOnly => (StatusCode::FORBIDDEN, "direct_only"),
             Self::InputRefused => (StatusCode::CONFLICT, "input_refused"),
+            Self::NoFocusedTextInput => (StatusCode::CONFLICT, "no_focused_text_input"),
         };
         let message = matches!(self, Self::Closed).then_some(CLOSED_MESSAGE);
         (status, Json(json!({"error": error, "message": message}))).into_response()

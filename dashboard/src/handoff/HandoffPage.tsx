@@ -50,7 +50,6 @@ export function HandoffPage({ id }: { id?: string }) {
 function useHandoff(id: string, finish: (end: End) => void) {
   const [windowStop, setWindowStop] = useState<End>();
   const [frame, setFrame] = useState<Display>();
-  const [refreshing, setRefreshing] = useState(true);
   const [latency, setLatency] = useState<number>();
   const [notice, setNotice] = useState("");
   const [text, setText] = useState("");
@@ -64,7 +63,11 @@ function useHandoff(id: string, finish: (end: End) => void) {
     let controller: AbortController | undefined;
     let url: string | undefined;
     let current: Action | "frame" | undefined;
-    let pending: Action | undefined;
+    let queue: Action[] = [];
+
+    function cancelInputs() {
+      queue = queue.filter((action) => action === "done");
+    }
 
     function releaseImage() {
       if (url) URL.revokeObjectURL(url);
@@ -87,7 +90,6 @@ function useHandoff(id: string, finish: (end: End) => void) {
 
     async function run(action: Action | "frame") {
       current = action;
-      if (action === "frame") setRefreshing(true);
       const request = new AbortController();
       controller = request;
       const timeout = window.setTimeout(() => request.abort(), 15000);
@@ -103,16 +105,16 @@ function useHandoff(id: string, finish: (end: End) => void) {
           setFrame(undefined);
           setText("");
           setWindowStop(result.windowStopped);
-          if (pending !== "done") pending = undefined;
+          cancelInputs();
           return;
         }
         if ("refused" in result) {
-          setFrame(undefined);
+          cancelInputs();
           setNotice(result.refused);
           return;
         }
         mode = "active";
-        if (pending === "done") return;
+        if (queue[0] === "done") return;
         const { width, height, seq, stale } = result;
         releaseImage();
         const src = URL.createObjectURL(result.blob);
@@ -127,37 +129,39 @@ function useHandoff(id: string, finish: (end: End) => void) {
             setLatency(Math.round(performance.now() - action.tappedAt));
           }
           if ("text" in action.input && !stale) setText("");
+          if (stale) cancelInputs();
           setNotice(stale ? "화면이 바뀌었어요. 확인 후 다시 탭해 주세요." : "");
         }
       } catch {
         if (stopped) return;
         if (action === "done") return end(unconfirmed);
         setFrame(undefined);
-        if (action !== "frame") setNotice("입력 결과를 확인할 수 없어요. 화면을 확인해 주세요.");
+        if (action !== "frame") {
+          cancelInputs();
+          setNotice("입력 결과를 확인할 수 없어요. 화면을 확인해 주세요.");
+        }
       } finally {
         window.clearTimeout(timeout);
         current = undefined;
         if (!stopped) {
-          if (action === "frame") setRefreshing(false);
-          if (!pending) setSending(null);
-          if (pending) {
-            const next = pending;
-            pending = undefined;
+          const next = queue.shift();
+          if (next) {
             void run(next);
-          } else if (!document.hidden && mode !== "doneOnly") {
-            timer = window.setTimeout(poll, 1000);
+          } else {
+            setSending(null);
+            if (!document.hidden && mode !== "doneOnly") timer = window.setTimeout(poll, 1000);
           }
         }
       }
     }
 
     submit.current = (action) => {
-      if (stopped || document.hidden || pending || (current && current !== "frame")) return false;
-      if (action !== "done" && (mode !== "active" || (current && "u" in action.input))) return false;
+      if (stopped || document.hidden || current === "done" || queue.includes("done")) return false;
+      if (action !== "done" && mode !== "active") return false;
       window.clearTimeout(timer);
       setNotice("");
       setSending(action === "done" ? "done" : "input");
-      if (current) pending = action;
+      if (current) queue.push(action);
       else void run(action);
       return true;
     };
@@ -172,15 +176,17 @@ function useHandoff(id: string, finish: (end: End) => void) {
     };
   }, [id, finish]);
 
-  return { frame, windowStop, refreshing, notice, latency, text, setText, sending, submit };
+  return { frame, windowStop, notice, latency, text, setText, sending, submit };
 }
 
 function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
-  const { frame, windowStop, refreshing, notice, latency, text, setText, sending, submit } = useHandoff(id, finish);
+  const { frame, windowStop, notice, latency, text, setText, sending, submit } = useHandoff(id, finish);
   const [marker, setMarker] = useState<Marker>();
+  const shown = useRef<Display>(undefined);
   const composing = useRef(false);
   const tooLong = encoder.encode(text).length > 4096;
   const disabled = !frame || sending !== null;
+  const tappable = frame !== undefined && sending !== "done";
   const canSend = !disabled && !tooLong && text.length > 0;
   const send = () => {
     if (canSend && !composing.current) submit.current({ input: { text } });
@@ -205,12 +211,15 @@ function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
             src={frame.url}
             alt="도움이 필요한 맥 창"
             draggable={false}
-            aria-disabled={disabled || refreshing}
-            onLoad={() => frame.loaded(true)}
+            aria-disabled={!tappable}
+            onLoad={() => {
+              shown.current = frame;
+              frame.loaded(true);
+            }}
             onError={() => frame.loaded(false)}
             onClick={(event) => {
-              if (disabled || refreshing) return;
-              const point = tapPoint(event, frame);
+              if (!tappable || !shown.current) return;
+              const point = tapPoint(event, shown.current);
               if (point && submit.current({ input: point.input, tappedAt: performance.now() })) {
                 setMarker(point.marker);
               }
@@ -220,11 +229,9 @@ function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
         {marker && <i style={marker} onAnimationEnd={() => setMarker(undefined)} />}
       </div>
       <div className="handoff-status">
-        {frame && refreshing ? <span>갱신 중 · 잠시 후 탭해 주세요.</span> : (
-          <span role="status">
-            {notice || (!frame ? "연결을 확인하고 있어요." : sending ? "처리 중…" : "창 안을 탭해 주세요.")}
-          </span>
-        )}
+        <span role="status">
+          {notice || (!frame ? "연결을 확인하고 있어요." : sending ? "처리 중…" : "창 안을 탭해 주세요.")}
+        </span>
         {latency !== undefined && <small>최근 탭 {latency} ms</small>}
       </div>
       <div className="handoff-compose">
