@@ -88,7 +88,11 @@ fn m1_hold_release_window_preserves_input_until_settlement() {
             );
             assert!(opened.load(Ordering::Relaxed));
             assert!(
-                shared.session_transition_locks.lock(channel).try_lock_owned().is_ok(),
+                shared
+                    .session_transition_locks
+                    .lock(channel)
+                    .try_lock_owned()
+                    .is_ok(),
                 "settlement must return the transition permit to the input consumer"
             );
             assert_eq!(
