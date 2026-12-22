@@ -1151,7 +1151,7 @@ fn completion_context(
         serde_json::from_value(context[name].clone()).map_err(|error| format!("{name}: {error}"))
     }
     let episode = claim.episode().ok_or("missing native episode")?;
-    let context = episode
+    let context = &episode
         .extra
         .get("execution")
         .ok_or("missing native context")?;

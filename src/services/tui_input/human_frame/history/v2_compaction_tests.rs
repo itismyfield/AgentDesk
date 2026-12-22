@@ -47,11 +47,11 @@ fn answers(history: &Registry, path: &Path, keys: &[(&Value, &str)]) -> Vec<Stri
     for (key, frame) in keys {
         out.push(format!(
             "registered={}",
-            history.registered(NS, key, path, frame)
+            history.registered(NS, &Key::from(*key), path, frame)
         ));
         out.push(format!(
             "source={:?}",
-            history.source(NS, key).map(|s| s.offset)
+            history.source(NS, *key).map(|s| s.offset)
         ));
         out.push(format!("known={}", super::super::known(frame)));
     }
@@ -258,7 +258,7 @@ fn compacted_frame_text_releases_capacity() {
         for (k, f) in [(&s, &fs), (&x, &fx), (&r, &fr)] {
             out.push(format!(
                 "registered={} source={:?} known={}",
-                history.registered(NS, k, &path, f),
+                history.registered(NS, &Key::from(k), &path, f),
                 history.source(NS, k).map(|s| s.offset),
                 super::super::known(f)
             ));
@@ -420,10 +420,10 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         let mut out: Vec<String> = kept
             .iter()
             .map(|(k, at)| {
-                let path = history.source(NS, k).unwrap().transcript;
+                let path = history.source(NS, *k).unwrap().transcript;
                 format!(
                     "registered={} known={}",
-                    history.registered(NS, k, &path, &frames[*at]),
+                    history.registered(NS, &Key::from(*k), &path, &frames[*at]),
                     super::super::known(&frames[*at])
                 )
             })
@@ -531,7 +531,8 @@ fn non_scoped_registration_survives_pruning_on_an_idle_transcript() {
     let history = Registry::at(super::super::path().unwrap());
     let old = frame("old non-scoped input");
     let attempt = key(880, &transcript, false);
-    let mut old_entry = Frame::new("7", &old).bind(&attempt, &source(&attempt, &transcript));
+    let mut old_entry =
+        Frame::new("7", &old).bind(&Key::from(&attempt), &source(&attempt, &transcript));
     old_entry.id = "keyless".into();
     history
         .transaction(|state| {
@@ -989,8 +990,8 @@ fn old_completed_items_expire_without_losing_pending_duplicate_custody() {
         })
         .unwrap();
     let reopened = Registry::at(history.path.clone());
-    assert!(reopened.registered(NS, &pending_key, &transcript, &pending_frame));
-    assert!(reopened.registered(NS, &recent_key, &fresh, &recent_frame));
+    assert!(reopened.registered(NS, &Key::from(&pending_key), &transcript, &pending_frame));
+    assert!(reopened.registered(NS, &Key::from(&recent_key), &fresh, &recent_frame));
     assert!(super::super::known(&pending_frame));
     assert!(super::super::known(&recent_frame));
     assert!(!super::super::known(&frame("done retained")));
@@ -1024,10 +1025,10 @@ fn passive_expiry_handles_missing_and_zero_identity_without_pruning_a_reader() {
     let live_source = source(&live_key, &live);
     let live_frame = Frame::new("7", "live");
     state.live.push(Bound {
-        entry: live_frame.bind(&live_key, &live_source),
+        entry: live_frame.bind(&Key::from(&live_key), &live_source),
         registration: Registration {
             namespace: NS.into(),
-            key: live_key,
+            key: live_key.into(),
             frame: live_frame,
             source: Some(live_source),
             native_settlement: None,
@@ -1055,7 +1056,7 @@ fn passive_expiry_handles_missing_and_zero_identity_without_pruning_a_reader() {
         state.passive.push(
             Passive {
                 registration: None,
-                entry: Some(Frame::new("7", "passive").bind(&key, &src)),
+                entry: Some(Frame::new("7", "passive").bind(&key.into(), &src)),
                 state: "settled".into(),
                 retired_at: Some(epoch - 8 * 86_400),
             }

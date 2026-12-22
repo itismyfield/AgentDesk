@@ -467,6 +467,7 @@ fn v3_fixture(path: &Path) -> Snapshot {
         let text = super::super::super::idle("ann", "7", &format!("synthetic prompt {id}"));
         let frame = Frame::new("ann", &text);
         let source = source(&key, path);
+        let key = Key::from(key);
         let mut entry = frame.bind(&key, &source);
         entry.events.push(Event {
             key: format!("event-{id}"),
@@ -801,6 +802,7 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
         let mut src = source(&k, &transcript);
         src.provider = provider.into();
         let frame = Frame::new("private-author", &format!("private prompt {id}"));
+        let k = Key::from(k);
         let mut entry = frame.bind(&k, &src);
         if id % 2 == 1 {
             entry.events.push(Event {
