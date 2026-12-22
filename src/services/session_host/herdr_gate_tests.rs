@@ -352,7 +352,12 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
     let target = InputTarget::from_hosted_target_for_test(&resolved(PANE), &bound);
     assert!(matches!(target, InputTarget::Herdr(_)));
     let outcome = classify(&target, SessionLiveness::Missing, &HostCapture::Unavailable);
-    assert!(!outcome.allows_recreate_for_test(), "{outcome:?}");
+    assert!(matches!(
+        outcome,
+        host_input::HostInputOutcome::Refused(InputRefusal::Herdr(
+            HerdrGateRefusal::PaneUnverified { transient: false }
+        ))
+    ));
     drop(forced);
     assert_eq!(
         InputTarget::from_hosted_target_for_test(&resolved(PANE), &bound),

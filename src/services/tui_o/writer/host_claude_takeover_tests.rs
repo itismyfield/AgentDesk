@@ -342,7 +342,6 @@ fn fixture_launch(
         (None, policy),
     )
     .unwrap();
-    session_host::record_tmux_host_marker(&f.binds.tmux);
     std::fs::write(
         session_host::session_temp_path(&f.binds.tmux, "spawn_nonce"),
         &launch.context.execution_nonce,

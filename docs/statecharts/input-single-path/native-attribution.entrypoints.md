@@ -47,7 +47,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 
 | 코드 좌표 | 포함 함수/진입점 | 모델 행동 |
 |---|---|---|
-| `src/services/discord/admin_host_guard.rs:236` | `apply` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/discord/admin_host_guard.rs` | `apply` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/catch_up/retry_state.rs` | `clear_channel_discarding_catch_up_backlog` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/health/recovery.rs:285` | `clear_provider_channel_runtime` | BootRestore / Reconstruct |
 | [inflight_repair.rs · L188](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/health/recovery/inflight_repair.rs#L188) | `clear_idle_tmux_stale_turn` | BootRestore / Reconstruct |
@@ -117,14 +117,14 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/message_handler/busy_retry.rs:51` | `defer_owned_front` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/router/message_handler/intake_turn.rs:997` | `handle_text_message` | Inject(배타 lease claim) |
 | `src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs:48` | `abort_terminal_dispatch_at_turn_start` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/router/message_handler/tui_followup.rs:679` | `defer_promoted_dispatch_if_hosted_tui_busy` | BootRestore / Reconstruct |
+| `src/services/discord/router/message_handler/tui_followup.rs` | `defer_promoted_dispatch_if_hosted_tui_busy` | BootRestore / Reconstruct |
 | `src/services/discord/router/message_handler/turn_lifecycle.rs:14` | `mailbox_try_start_turn_with_terminal_marker_cleanup` | Inject(배타 lease claim) |
 | `src/services/discord/router/message_handler/turn_lifecycle.rs:31` | `mailbox_try_start_turn_with_terminal_marker_cleanup` | Inject(배타 lease claim) |
 | `src/services/discord/router/turn_start.rs::release_mailbox_after_placeholder_post_failure` | `release_mailbox_after_placeholder_post_failure` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/router/turn_start.rs::release_mailbox_after_hosted_tui_busy_pre_submit` | `release_mailbox_after_hosted_tui_busy_pre_submit` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/tmux.rs:651` | `start_monitor_auto_turn_when_available` | Inject(배타 lease claim) |
-| `src/services/discord/tmux_restart_handoff.rs:463` | `release_relinquished_turn_mailbox` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/tmux_watcher/turn_stream_collector.rs:239` | `collect_turn_stream_body` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux.rs#L651) | `start_monitor_auto_turn_when_available` | Inject(배타 lease claim) |
+| [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L463) | `release_relinquished_turn_mailbox` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| [T3 이전 turn stream collector](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_stream_collector.rs#L239) | `collect_turn_stream_body` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/mod.rs:787` | `headless_turn_setup_failure_releases_only_its_slot_and_active_count` | Inject(배타 lease claim) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/mod.rs:872` | `headless_turn_provider_mismatch_refuses_before_mailbox_or_session_mutation` | Inject(배타 lease claim) |
 | `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:196` | `admit_kinded` | Inject(배타 lease claim) |
@@ -196,7 +196,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/server/routes/health_api.rs` | `stale_mailbox_repair_handler` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/commands/control/clear_teardown.rs:229` | `stop_released_turn` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:471` | `archive_completed_identity` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/health/recovery.rs:845` | `maybe_recover_completed_stale_leak` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/health/recovery.rs` | `maybe_recover_completed_stale_leak` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/carried_turn_close.rs:279` | `try_close` | BootRestore / ProjectionSave / ProjectionClear |
 | [inflight_repair.rs · L73](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/health/recovery/inflight_repair.rs#L73) | `clear_idle_tmux_stale_turn_inflight_if_pinned` | BootRestore / ProjectionSave / ProjectionClear |
 | [inflight_repair.rs · L81](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/health/recovery/inflight_repair.rs#L81) | `clear_idle_tmux_stale_turn_inflight_if_pinned` | BootRestore / ProjectionSave / ProjectionClear |
@@ -213,8 +213,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/health/recovery/runtime_stop.rs:174` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs:179` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs:194` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/health/recovery/runtime_stop.rs:246` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/health/recovery/runtime_stop.rs:252` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/health/recovery/runtime_stop.rs` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/health/recovery/runtime_stop.rs` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/watchdog_pass.rs:95` | `revalidate_and_clear_explicit_background_inflight` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/watchdog_pass.rs:119` | `revalidate_and_clear_explicit_background_inflight` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/watchdog_pass.rs:363` | `run_stall_watchdog_pass` | BootRestore / ProjectionSave / ProjectionClear |
@@ -374,30 +374,30 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/message_handler/foreign_row.rs:21` | `held_by_another_turn` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/foreign_row.rs:47` | `admit_headless` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/headless_turn.rs:942` | `start_reserved_headless_turn_admitted` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/router/message_handler/intake_turn.rs:1740` | `handle_text_message` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/router/message_handler/intake_turn.rs` | `handle_text_message` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/intake_turn/inflight_create_log.rs:21` | `log_create_new_inflight_outcome` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/provider_isolation.rs:253` | `save_intake_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/provider_isolation.rs:259` | `save_intake_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/provider_isolation.rs:261` | `save_intake_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/router/message_handler/provider_isolation.rs:807` | `ensure_provider_worktree_isolation` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/router/message_handler/watchdog.rs:284` | `attach_paused_turn_watcher_for_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/router/message_handler/provider_isolation.rs` | `ensure_provider_worktree_isolation` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| [T3 이전 watchdog](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/router/message_handler/watchdog.rs#L284) | `attach_paused_turn_watcher_for_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/session_runtime/worktree.rs` | `sync_inflight_worktree_context` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/tmux/monitor_auto_turn_inflight.rs:54` | `ensure_monitor_auto_turn_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/tmux_restart_handoff.rs:420` | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/tmux_restart_handoff.rs:424` | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/tmux_restart_handoff.rs:426` | `start_restart_handoff_from_state` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/tmux_watcher/liveness.rs:411` | `discard_restored_response_seed_before_no_inflight_terminal_relay` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/tmux_watcher/liveness/claude_reacquire.rs:45` | `reacquire_from_claude_transcript` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/tmux_watcher/liveness/claude_reacquire.rs:98` | `save_reacquired_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/tmux_watcher/no_result_exits.rs:447` | `handle_no_result_exits` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| [T3 이전 monitor auto turn inflight](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux/monitor_auto_turn_inflight.rs#L54) | `ensure_monitor_auto_turn_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L420) | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L424) | `start_restart_handoff_from_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L426) | `start_restart_handoff_from_state` | BootRestore / ProjectionSave / ProjectionClear |
+| [T3 이전 liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/liveness.rs#L411) | `discard_restored_response_seed_before_no_inflight_terminal_relay` | BootRestore / ProjectionSave / ProjectionClear |
+| [T3 이전 claude reacquire](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/liveness/claude_reacquire.rs#L45) | `reacquire_from_claude_transcript` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| [T3 이전 claude reacquire](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/liveness/claude_reacquire.rs#L98) | `save_reacquired_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| [T3 이전 no result exits](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/no_result_exits.rs#L447) | `handle_no_result_exits` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | [stall_exit.rs · L50](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/tmux_watcher/stall_exit.rs#L50) | `finalize_pinned_watcher_exit` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:309` | `run_terminal_commit_epilogue` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/tmux_watcher/terminal_preflight.rs:524` | `run_terminal_preflight_prepare` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/tmux_watcher/turn_identity.rs:24` | `emit_explicit_inflight_cleanup_signal` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/tmux_watcher/turn_identity.rs:146` | `emit_explicit_inflight_cleanup_signal_pane_dead` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/tui_direct_pending_start/foreign_recovery.rs:198` | `submit_stale_foreign_inflight_cancel` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/tui_direct_pending_start/foreign_recovery.rs:289` | `submit_committed_foreign_inflight_complete` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/tui_direct_pending_start/state.rs:403` | `save_row_unless_retired` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| [T3 이전 terminal commit epilogue](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_commit_epilogue.rs#L309) | `run_terminal_commit_epilogue` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| [T3 이전 terminal preflight](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_preflight.rs#L524) | `run_terminal_preflight_prepare` | BootRestore / ProjectionSave / ProjectionClear |
+| [T3 이전 turn identity](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_identity.rs#L24) | `emit_explicit_inflight_cleanup_signal` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| [T3 이전 turn identity](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_identity.rs#L146) | `emit_explicit_inflight_cleanup_signal_pane_dead` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| [T3 이전 foreign recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_direct_pending_start/foreign_recovery.rs#L198) | `submit_stale_foreign_inflight_cancel` | BootRestore / ProjectionSave / ProjectionClear |
+| [T3 이전 foreign recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_direct_pending_start/foreign_recovery.rs#L289) | `submit_committed_foreign_inflight_complete` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/tui_direct_pending_start/state.rs` | `save_row_unless_retired` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/registered_bootstrap_e2e.rs:144` | `seed` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:456` | `thread_guard_keeps_a_successor_admitted_after_the_witness_pg` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:477` | `thread_guard_keeps_a_successor_admitted_after_the_witness_pg` | ProjectionSave(Inject / native observation, 기존 identity fence) |
@@ -412,7 +412,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_bridge/completion_postlude.rs:812` | `run_completion_postlude` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/turn_bridge/completion_postlude.rs:871` | `run_completion_postlude` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_bridge/completion_postlude.rs:944` | `run_completion_postlude` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/turn_bridge/completion_postlude.rs:976` | `run_completion_postlude` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| `src/services/discord/turn_bridge/completion_postlude.rs` | `run_completion_postlude` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_bridge/guards.rs` | `drop` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_bridge/post_loop_finalize.rs:186` | `run_post_loop_finalize` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/turn_bridge/post_loop_finalize.rs:206` | `run_post_loop_finalize` | ProjectionSave(Inject / native observation, 기존 identity fence) |
@@ -439,7 +439,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/watchers/dispatched_origin_ghost.rs:103` | `consume_dispatched_origin_ghost_if_current` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/turn_lifecycle.rs:525` | `stop_turn_with_policy` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/turn_lifecycle.rs:527` | `stop_turn_with_policy` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/health/recovery/stop_judgement/turn_stop_port.rs:222` | `clear_inflight_by_channel` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| `src/services/discord/health/recovery/stop_judgement/turn_stop_port.rs` | `clear_inflight_by_channel` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 
 ## inflight_alias: 64행 (시험·주석 제외 20행)
 
@@ -524,7 +524,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/health/recovery.rs:158` | `apply_runtime_hard_stop_cleanup` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/health/recovery.rs:188` | `apply_runtime_hard_stop_cleanup` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/health/recovery.rs:208` | `apply_runtime_hard_stop_finalizer_cleanup_pre_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/health/recovery/channel_runtime.rs:234` | `schedule_pending_queue_drain_after_cancel` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/health/recovery/channel_runtime.rs` | `schedule_pending_queue_drain_after_cancel` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [watchdog_pass.rs · L414](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/health/recovery/watchdog_pass.rs#L414) | `run_stall_watchdog_pass` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/health/recovery/zombie_reclaim.rs:41` | `release_zombie_foreground_turn_by_tmux_name` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/live_bridge.rs:337` | `defer_unstarted_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -570,7 +570,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/queue_io/backstop.rs:669` | `reconcile_all_ready_idle_queues` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/backstop.rs:786` | `schedule_deferred_idle_queue_kickoff_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/backstop.rs:834` | `schedule_deferred_idle_queue_kickoff_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/input_owner/claude_handoff.rs:303` | `schedule` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_io/input_owner/claude_handoff.rs` | `schedule` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/closed.rs:28` | `closed` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/ingress.rs:453` | `admit_raw` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/routine.rs:380` | `owner_input_wake` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -600,17 +600,17 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/message_handler/intake_turn/race_loss.rs:120` | `enqueue_race_loss_requeued_intervention` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs:66` | `abort_terminal_dispatch_at_turn_start` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:611` | `wake` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/message_handler/tui_followup.rs:701` | `defer_promoted_dispatch_if_hosted_tui_busy` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/message_handler/tui_followup.rs` | `defer_promoted_dispatch_if_hosted_tui_busy` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/turn_start.rs::release_mailbox_after_placeholder_post_failure` | `release_mailbox_after_placeholder_post_failure` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/turn_start.rs::release_mailbox_after_hosted_tui_busy_pre_submit` | `release_mailbox_after_hosted_tui_busy_pre_submit` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/runtime_bootstrap/recovery_flush.rs:95` | `run_bot_spawn_recovery_and_flush_restart_reports` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/runtime_bootstrap/recovery_flush.rs:136` | `run_bot_spawn_recovery_and_flush_restart_reports` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/session_transition.rs:153` | `wake_installed_owner` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/tmux_restart_handoff.rs:481` | `release_relinquished_turn_mailbox` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/tmux_restart_handoff.rs:541` | `resume_aborted_restart_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/tmux_restart_handoff.rs:545` | `resume_aborted_restart_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:539` | `run_terminal_commit_epilogue` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/tui_direct_pending_start.rs:592` | `promote_queued_follow_up_after_abort` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L481) | `release_relinquished_turn_mailbox` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L541) | `resume_aborted_restart_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L545) | `resume_aborted_restart_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [T3 이전 terminal commit epilogue](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_commit_epilogue.rs#L539) | `run_terminal_commit_epilogue` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/tui_direct_pending_start.rs` | `promote_queued_follow_up_after_abort` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_direct_pending_start/state.rs:258` | `pending_synthetic_start_blocks_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay.rs:330` | `relay_observed_prompt` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:20` | `module` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -620,7 +620,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:84` | `drain_promoted_b_completion_lifecycle` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:172` | `promoted_b_completion_lifecycle_validates_order_and_cardinality` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:184` | `promoted_b_completion_lifecycle_validates_order_and_cardinality` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/tui_prompt_relay/rehydration.rs:459` | `wake_observed_source` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/tui_prompt_relay/rehydration.rs` | `wake_observed_source` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/registered_bootstrap_e2e.rs:250` | `kick_off` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:372` | `thread_guard_leaves_an_unanchored_thread_turn_alone_pg` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_bridge/finalize_epilogue.rs:120` | `finalize_and_drain_queued_turns` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -657,7 +657,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_finalizer/policy_commit.rs:216` | `run_tail` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/policy_commit.rs:227` | `run_tail` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/reconcile.rs:63` | `run_backstop_finalize` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer/reconcile.rs:353` | `reconcile` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/turn_finalizer/reconcile.rs` | `reconcile` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_presence/supervisor.rs:295` | `kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_presence/supervisor.rs:525` | `act` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_presence/supervisor.rs:857` | `kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -710,7 +710,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/removal/boot_reaper.rs:218` | ProjectionClear: lock-held 직접 unlink |
 | `src/services/discord/inflight/circuit_removal.rs` `delete` | AdjacentEnd/ProjectionClear: circuit 제거 |
 | `src/services/discord/inflight/rebind_reap.rs:311` | AdjacentEnd/ProjectionClear: abandoned rebind |
-| `src/services/discord/inflight/rebind_reap.rs:422` | AdjacentEnd/ProjectionClear: dead watcher rebind |
+| `src/services/discord/inflight/rebind_reap.rs` | AdjacentEnd/ProjectionClear: dead watcher rebind |
 
 모델의 review record는 registration 있음·owning_episode None follower와 boot 준비/보존/행 존재/restore-head를 이 진입점의 두 값으로 구분한다. 실패한 준비는 reaper를 허가하지 않는다.
 

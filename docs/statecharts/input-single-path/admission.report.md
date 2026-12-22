@@ -11,7 +11,7 @@ The following production coordinates refer to the fixed F5 source above:
 
 | Branch | Production path | Model |
 |---|---|---|
-| Ordinary Discord owner, idle mailbox, busy native pane | `intake_turn.rs:1720-1771` calls `owner.into_busy_pane` and returns before inflight create/admit | `DriveIdleBusyPane` keeps `row # "carried"` and preserves `fvars`, including a marked row |
+| Ordinary Discord owner, idle mailbox, busy native pane | `intake_turn.rs` calls `owner.into_busy_pane` and returns before inflight create/admit | `DriveIdleBusyPane` keeps `row # "carried"` and preserves `fvars`, including a marked row |
 | Headless start, including an owner front with preserved admission context | `owner_input.rs:464-470` selects `start_owner_headless`; `headless_turn.rs:916-919` creates/adopts before provider execution; `foreign_row.rs:43-47` settles a marked row and retries create | `DriveStartBusy` uses `RowClear`, writes `row' = "none"`, and preserves `ep`, `leak`, `outside`, `observer` |
 | Ordinary idle start | F5's create/settle/retry admission | `DriveIdle` updates `row` and explicitly preserves `observer` alongside the other F6 variables |
 

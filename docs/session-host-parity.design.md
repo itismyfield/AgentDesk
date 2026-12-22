@@ -488,7 +488,7 @@ src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:162: 
 src/services/discord/turn_presence/activity/unbound/herdr_bound.rs:18:    let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get())?;
 src/services/discord/turn_presence/activity/unbound/herdr_bound_tests.rs:62:    let endpoint = crate::config::session_hosts::herdr_endpoint(rig.channel.get()).unwrap();
 src/services/discord/turn_presence/activity/unbound/herdr_chain_tests.rs:25:        let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
-src/services/discord/turn_presence/activity/unbound/legacy_divergence_entry_tests.rs:168:    let api = discord::admin_host_guard::tests::Recorder::start().await;
+[T3 이전 legacy divergence entry tests](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_presence/activity/unbound/legacy_divergence_entry_tests.rs#L168):    let api = discord::admin_host_guard::tests::Recorder::start().await;
 src/services/discord/turn_presence/activity/unbound/live_review_tests.rs:52:        let endpoint = boot.herdr_endpoint(self.channel.get()).unwrap();
 src/services/discord/turn_presence/activity/unbound/retired_codex_runtime_marker_tests.rs:53:        let endpoint = crate::config::session_hosts::herdr_endpoint(id).unwrap();
 src/services/discord/turn_presence/activity/unbound/retired_codex_runtime_marker_tests.rs:145:    let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
@@ -554,11 +554,11 @@ src/services/discord/router/herdr_consent/startup.rs:27:    session_hosts::with_
 [pre-T3 codex resume companion queue tests L66](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/codex_resume_companion_queue_tests.rs#L66):            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:42:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs:461:        crate::config::session_hosts::with_boot(|boot| boot == Some(&disk_boot)),
-src/services/discord/turn_presence/activity/unbound/clear_owner_race_tests.rs:694:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+[T3 이전 clear owner race tests](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_presence/activity/unbound/clear_owner_race_tests.rs#L694):            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/turn_presence/activity/unbound/collection_publication_tests.rs:37:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/turn_presence/activity/unbound/herdr_bound_tests.rs:117:        crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/turn_presence/activity/unbound/stale_binding_tests.rs:54:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/turn_presence/activity/unbound/stale_binding_tests.rs:655:                    crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+src/services/discord/turn_presence/activity/unbound/stale_binding_tests.rs:                    crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 [pre-T3 resume companion restore tests L719](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/resume_companion_restore_tests.rs#L719):            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/maintenance.rs#L279    if let Some(boot) = with_boot(|boot| boot.cloned()) {
 https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/maintenance.rs#L286    let Some(boot) = with_boot(|boot| boot.cloned()) else {

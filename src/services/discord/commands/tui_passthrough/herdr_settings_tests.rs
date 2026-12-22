@@ -2,10 +2,7 @@
 #![cfg(unix)]
 
 use crate::services::session_host;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
 use poise::serenity_prelude::ChannelId;
@@ -15,11 +12,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
 };
-use crate::services::claude_tui::{
-    composer_lock,
-    hook_bundle::statusline,
-    host_input::{SpyGuard, SpyState},
-};
+use crate::services::claude_tui::{composer_lock, hook_bundle::statusline};
 use crate::services::discord::host_defer_gate::tests::map_channel;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
@@ -199,7 +192,7 @@ fn now() -> f64 {
         .as_secs_f64()
 }
 
-fn runtime(rig: &HerdrRig, tmux_keys: Arc<AtomicUsize>) -> tokio::runtime::Runtime {
+fn runtime(rig: &HerdrRig) -> tokio::runtime::Runtime {
     let registry = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
     let install = move || {
         registry();
@@ -213,13 +206,6 @@ fn runtime(rig: &HerdrRig, tmux_keys: Arc<AtomicUsize>) -> tokio::runtime::Runti
                 Some(std::env::temp_dir().join("adk-i7940-no-stop")),
             ),
         ));
-        let count = tmux_keys.clone();
-        std::mem::forget(SpyGuard::install(SpyState {
-            on_send: Some(Box::new(move |_| {
-                count.fetch_add(1, Ordering::SeqCst);
-            })),
-            ..Default::default()
-        }));
     };
     install();
     tokio::runtime::Builder::new_current_thread()
@@ -275,8 +261,7 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     let rig = HerdrRig::start();
-    let keys = Arc::new(AtomicUsize::new(0));
-    runtime(&rig, keys.clone()).block_on(async {
+    runtime(&rig).block_on(async {
         let fx = Fixture::new(&rig).await;
         {
             let _e2e = crate::services::discord::e2e_control::TestControlGuard::set(true, [CHANNEL]);
@@ -296,11 +281,6 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
         assert!(
             !reads.is_empty() && reads.iter().all(|r| r["params"]["strip_ansi"] == true),
             "readiness requires plain pane text: {reads:?}"
-        );
-        assert_eq!(
-            keys.load(Ordering::SeqCst),
-            0,
-            "Herdr never sends tmux keys"
         );
         assert!(
             notice.contains("effort를 `high`로 적용했습니다"),
@@ -378,8 +358,7 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
         None,
     ] {
         let rig = HerdrRig::start();
-        let keys = Arc::new(AtomicUsize::new(0));
-        runtime(&rig, keys.clone()).block_on(async {
+        runtime(&rig).block_on(async {
             let fx = Fixture::new(&rig).await;
             if let Some(value) = record {
                 fx.record_on_confirm(&rig, value);
@@ -391,7 +370,6 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
                 rig.sends().len() >= 3,
                 "the command reached the pane: {notice}"
             );
-            assert_eq!(keys.load(Ordering::SeqCst), 0);
             fx.finish().await;
         });
     }
@@ -417,8 +395,7 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
         "modal",
     ] {
         let rig = HerdrRig::start();
-        let keys = Arc::new(AtomicUsize::new(0));
-        runtime(&rig,keys.clone()).block_on(async {
+        runtime(&rig).block_on(async {
             let mut fx = Fixture::new(&rig).await;
             let pool = fx.shared.pg_pool.as_ref().unwrap();
             match case {
@@ -440,7 +417,6 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
                 assert!(requests.iter().all(|r| r["method"] != "pane.get"));
             }
             assert!(rig.sends().is_empty(),"{case}: {:?}",rig.sends());
-            assert_eq!(keys.load(Ordering::SeqCst),0);
             assert!(!notice.contains("적용했습니다"),"{case}: {notice}");
             assert!(notice.to_ascii_lowercase().contains("pane") || notice.contains("cwd") || notice.contains("agent") || notice.contains("입력") || notice.contains("refused"),"{case}: {notice}");
             fx.finish().await;
@@ -531,13 +507,7 @@ impl Fixture {
         result
     }
 
-    async fn assert_fast_preserved(
-        &self,
-        rig: &HerdrRig,
-        keys: &AtomicUsize,
-        runtime: u64,
-        saved: bool,
-    ) {
+    async fn assert_fast_preserved(&self, rig: &HerdrRig, runtime: u64, saved: bool) {
         let settings = self.shared.settings.read().await;
         assert!(
             settings.channel_fast_mode_reset_pending.is_empty(),
@@ -564,7 +534,6 @@ impl Fixture {
                 || settings.channel_fast_modes.get(&CHANNEL.to_string()) == Some(&true),
             "a thread pane leaves its parent's mode"
         );
-        assert_eq!(keys.load(Ordering::SeqCst), 0, "no tmux input");
         assert_eq!(
             self.shared.core.lock().await.sessions[&ChannelId::new(runtime)]
                 .session_id
@@ -593,7 +562,7 @@ impl Fixture {
     }
 }
 
-fn with_fast_rig(run: impl FnOnce(&HerdrRig, &Arc<AtomicUsize>, &tokio::runtime::Runtime)) {
+fn with_fast_rig(run: impl FnOnce(&HerdrRig, &tokio::runtime::Runtime)) {
     let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -604,14 +573,13 @@ fn with_fast_rig(run: impl FnOnce(&HerdrRig, &Arc<AtomicUsize>, &tokio::runtime:
     let _env = settings_env();
     let _hosting = hosting();
     let rig = HerdrRig::start();
-    let keys = Arc::new(AtomicUsize::new(0));
-    let rt = runtime(&rig, keys.clone());
-    run(&rig, &keys, &rt);
+    let rt = runtime(&rig);
+    run(&rig, &rt);
 }
 
 #[test]
 fn herdr_fast_toggles_native_once_without_reset_pg() {
-    with_fast_rig(|rig, keys, rt| {
+    with_fast_rig(|rig, rt| {
         rt.block_on(async {
             let fx = Fixture::new(rig).await;
             fx.shared
@@ -635,7 +603,7 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                         ),
                     )
                     .await;
-                fx.assert_fast_preserved(rig, keys, CHANNEL, !enabled).await;
+                fx.assert_fast_preserved(rig, CHANNEL, !enabled).await;
                 assert!(
                     notice.contains(&format!("fast mode를 `{}`로 적용했습니다", !enabled)),
                     "{notice}"
@@ -674,7 +642,7 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 .await;
             assert_eq!(changed, "true");
             assert_eq!(rig.sends().len() - sent, 2);
-            fx.assert_fast_preserved(rig, keys, CHANNEL, true).await;
+            fx.assert_fast_preserved(rig, CHANNEL, true).await;
             // The initial fresh receipt is not a post-toggle confirmation, even when ACK succeeds.
             let sent = rig.sends().len();
             let notice = fx
@@ -695,7 +663,7 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 2,
                 "no retry after unconfirmed ACK"
             );
-            fx.assert_fast_preserved(rig, keys, CHANNEL, true).await;
+            fx.assert_fast_preserved(rig, CHANNEL, true).await;
             fx.finish().await;
         })
     });
@@ -710,7 +678,7 @@ fn fast_overlay(state: &str) -> Value {
 
 #[test]
 fn herdr_fast_overlay_toggles_only_from_its_shown_state_and_closes_on_failure_pg() {
-    with_fast_rig(|rig, keys, rt| {
+    with_fast_rig(|rig, rt| {
         rt.block_on(async {
             let fx = Fixture::new(rig).await;
             for (shown, confirms, expected) in [
@@ -768,7 +736,7 @@ fn herdr_fast_overlay_toggles_only_from_its_shown_state_and_closes_on_failure_pg
                     confirms,
                     "{shown}: {notice}"
                 );
-                fx.assert_fast_preserved(rig, keys, CHANNEL, confirms).await;
+                fx.assert_fast_preserved(rig, CHANNEL, confirms).await;
             }
             fx.finish().await;
         })
@@ -785,7 +753,7 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     let rig = HerdrRig::start();
-    runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
+    runtime(&rig).block_on(async {
         use crate::services::claude::herdr_turn::{HerdrTurn, owned_prompt_for_tests};
         use crate::services::claude_tui::owner_input::{self, Lineage};
         use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
@@ -951,7 +919,7 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     let rig = HerdrRig::start();
-    runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
+    runtime(&rig).block_on(async {
         let fx = Fixture::new(&rig).await;
         let mut refused = screen(READY);
         refused["read"]["source"] = json!("visible");

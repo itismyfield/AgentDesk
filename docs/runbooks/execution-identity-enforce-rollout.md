@@ -297,7 +297,7 @@ formula's P4 floor exists to reject. Both are stated on
 - **5 of the 6 production registry removals.** The `registry_remove` category
   of `scripts/destructive_call_site_baseline.json` records 6 removals across 5
   files. The fence covers the single site in
-  `src/services/discord/tui_direct_pending_start/foreign_recovery.rs`
+  [T3 이전 foreign recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_direct_pending_start/foreign_recovery.rs)
   (`tui_direct_stale_foreign_cancel`); every other entry is unchanged in every
   mode.
 - **Every `tmux_kill`, `process_kill`, and unfenced `watcher_cancel` site** in

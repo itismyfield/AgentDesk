@@ -23,7 +23,7 @@ retire가 되면 같은 판독이 Ready를 내고, start는 claim한 뒤 새 실
 1. `admit_start`(owner_input.rs:713) → `start::admit_synthetic` → drive → `start_idle`(owner_input.rs:943).
 2. `start_idle`은 `!joins_running_turn()`인 출처(RestartSeed 제외)를 `start_waits`로 보낸다(owner_input.rs:963-971).
 3. `start_waits`(owner_input.rs:770): boot·inflight·rest 검사를 지난 뒤 `start_wait::observe`(owner_input_start_wait.rs:33)를 부른다.
-4. `observe`: Claude는 Bound 행이면 `claude_handoff::observe_busy`(claude_handoff.rs:569) → `busy::observe_herdr` → `Context::read`(busy/herdr.rs:303-306) `!execution_alive() → Reading::held()`.
+4. `observe`: Claude는 Bound 행이면 `claude_handoff::observe_busy`(claude_handoff.rs) → `busy::observe_herdr` → `Context::read`(busy/herdr.rs:303-306) `!execution_alive() → Reading::held()`.
    Codex는 그보다 먼저 `activity_now`로 조기 반환한다(owner_input_start_wait.rs:67-76). watcher가 없는 채널은 unbound 판독이 Bound 행을 `Hold("hosted_active_or_unknown")`으로 남겨(turn_presence/activity/unbound.rs:319-329) `Activity::Unknown → Screen::Unknown`이 된다. 끝난 rollout의 마지막 턴이 Open이면 Busy를 거쳐 Unknown("open_without_progress")으로 남는 경로도 있다(리뷰 P1-1 근거).
 5. `BusyState::Held → Screen::Unknown`(owner_input_start_wait.rs:91-95) → `Wait::Watch`(owner_input.rs:791-803) → `held_watch::arm` + `hold_start` → `Err(START_WAITS)`(owner_input.rs:974-978).
 6. held_watch는 2초마다 같은 `observe`를 다시 부른다. Unknown이면 Keep, Gone이면 **wake 없이** End다(held_watch.rs:65-71).
@@ -47,7 +47,7 @@ retire가 되면 같은 판독이 Ready를 내고, start는 claim한 뒤 새 실
 | A8 | owner_input_start_wait.rs:78-86 | Bound 행인데 `start_target` 실패 → Unknown | Foreign/unknown 계열; 수리 뒤 공통 함수가 판단 |
 | A9 | owner_input_start_wait.rs:91-95 | `BusyState::Held/Legacy → Unknown` | `HerdrRead`의 dead→Unknown; **정체 원인** |
 | A10 | busy/herdr.rs:304-306 | `!execution_alive() → Reading::held()` | exec=dead |
-| A11 | claude_handoff.rs:587, 590-600, 602-604 | Unknown record·owner 불일치·target 없음 → Held | Foreign=TRUE |
+| A11 | claude_handoff.rs, 590-600, 602-604 | Unknown record·owner 불일치·target 없음 → Held | Foreign=TRUE |
 | R1 | owner_input.rs:262 | 활성 턴 중 비사람 start → `Err(START_WAITS)` (hold 없음, prefer_person 뒤 stalled) | turn 경계 wake |
 | R2 | owner_input.rs:974-978 | `Wait::Watch` → arm + `hold_start` + `Err(START_WAITS)` | Drive→held |
 | R3 | owner_input.rs:979-981 | `Wait::Event` → `Err(START_WAITS)` (hold 없음) | Drive→queued(awake=F) |
@@ -81,7 +81,7 @@ START_WAITS를 돌려주는 곳은 R1·R2·R3·R4·R5 다섯 곳이다(정의 ow
 | B11 | herdr_terminate/restart_recovery.rs:74, 143-152; commands/restart/herdr.rs:396 | restart 명령 회수 | `execution_end==Ended` | restart 범위 |
 | B12 | herdr_terminate/root_replaced.rs:539 | root 교체 회수 | root 교체 증명 | 회수 범위 |
 | B13 | [native_terminal (묶음 A 기록 L133)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_terminal.rs#L133) | native terminal 판독 | `execution_end` | 턴 끝 |
-| B14 | claude/herdr_return.rs:84; herdr_launch.rs:711; herdr_server_replaced.rs:286 | tmux 복귀·launch 교체·server 교체 | 각자 CAS | 각 경로 |
+| B14 | [T3 이전 herdr return](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/herdr_return.rs#L84); herdr_launch.rs:711; herdr_server_replaced.rs:286 | tmux 복귀·launch 교체·server 교체 | 각자 CAS | 각 경로 |
 
 inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로 retire하는 경로는 없다. B10은 행이 있어야 돌고, B9는 Pending만 받고, B3은 Missing만 받는다.
 그래서 pane이 남아 있고 provider만 끝난 죽은 Bound(lone root shell)는 재시작해도 그대로다. 운영 사례에서 "배포 재시작 뒤에도 풀리지 않음"은 이것으로 설명된다.
@@ -96,7 +96,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 | C4 | turn_presence/supervisor.rs:691-701, 873-877 | owned 채널의 busy→idle(`turned_idle`) → WakeOwner | herdr 죽은 Bound는 idle 전환이 없다 |
 | C5 | queue_io/input_owner/ingress.rs:463-466 | 새 입력 Accepted → owner_wake | 새 입력이 오면 다시 같은 판정(정체 반복) |
 | C6 | queue_dispatch/kickoff.rs:120-127; queue_io.rs:381-384; backstop.rs:428, 834 | idle kickoff·writer ready·backstop | 같은 판정 반복 |
-| C7 | queue_io/input_owner/claude_handoff.rs:470-478 | handoff journal 만기 | 해당 없음 |
+| C7 | queue_io/input_owner/claude_handoff.rs | handoff journal 만기 | 해당 없음 |
 | C8 | queue_io/input_owner/routine.rs:399; restart_gate.rs:133; start_failure.rs:349 | 루틴·restart gate·start 실패 정산 | 해당 없음 |
 | C9 | drive.rs:124-170 | owner deadline(`settle_due`) | hold에는 due가 없다 |
 
@@ -263,12 +263,12 @@ token 등록(`mailbox_try_start_turn*`, `try_start_turn_with_stale_busy_heal`, `
 |---|---|---|---|---|---|
 | 1 | router/turn_start.rs:142-179 `claim_reserved_headless_turn` | token | `acquire`(:151) | 예 | 이미 배제 |
 | 2 | intake_turn.rs:663 → 1011 사람 intake(`try_start_turn_with_stale_busy_heal`, message_handler.rs:110-150) | token | intake guard | 예 | 이미 배제, recovery는 borrow |
-| 3 | tui_prompt_relay/synthetic_start/claim/admitted.rs:279 → tui_direct_pending_start/state.rs:403, bridge_handoff.rs `capture_dormant` | inflight·token | AdmissionFence lease(admission_fence.rs:40-44) | 예 | 이미 배제 |
+| 3 | [T3 이전 admitted](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted.rs#L279) → tui_direct_pending_start/state.rs, bridge_handoff.rs `capture_dormant` | inflight·token | AdmissionFence lease(admission_fence.rs:40-44) | 예 | 이미 배제 |
 | 4 | recovery_engine/runtime.rs:189-386 `reregister_active_turn_from_inflight(_under_episode_guard)` | token | 없음 | caller별: (a) 부팅 inflight 복원 restore_inflight.rs:793·1962(`restore_inflight_states`, 아래 #11의 부팅 barrier 안), (b) 운영자 rebind의 episode handoff manual_rebind/episode_handoff.rs:97(`LockedInflightEpisode`를 쥐고, 살아 있는 tmux 세션 확인이 먼저), (c) runtime.rs는 시험 | 모두 기존 inflight 행을 전제로 하므로 ③ inflight 판독이 먼저 막는다 |
 | 5 | provider_isolation.rs:278 `save_intake_inflight` | inflight | (#2 뒤) | token 등록 뒤 | ③ token 판독이 먼저 막음 |
 | 6 | foreign_row.rs:47, headless_turn/replay_start.rs:73, headless_turn.rs:1015 | inflight | (#1 뒤) | token 등록 뒤 | ③ token 판독이 먼저 막음 |
-| 7 | tmux_watcher/liveness.rs:473-529 `reacquire_watcher_inflight_for_active_stream`(호출 streaming_status_tick.rs:282, loop_poll_prologue.rs:436) | inflight 단독 | 없었음 | **아니오**(impl-w2 정정): 두 호출자 모두 `watcher_pane_actively_streaming`(liveness.rs:386-388)을 요구하고, 이 함수는 `HostSnapshot::tmux_only`(watch_host.rs:99-105)가 Herdr에서 `None`이라 거짓이다. 시험 `a_herdr_snapshot_never_reads_a_streaming_pane_so_no_reacquire_runs` | 보수적 보호로 lease 유지(`reacquire_under_transition`, `try_acquire`) |
-| 8 | tmux.rs:614-680 `start_monitor_auto_turn_when_available`(+ monitor_auto_turn_inflight.rs:54) | token(+ 뒤따르는 inflight) | 없었음 | 예(같은 watcher) | **lease 적용**: headless claim처럼 `acquire`(최대 3초), 실패는 기존 deferred 경로 |
+| 7 | [T3 이전 liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/liveness.rs#L473-L529) `reacquire_watcher_inflight_for_active_stream`(호출 [T3 이전 streaming status tick](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/streaming_status_tick.rs#L282), [T3 이전 loop poll prologue](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/loop_poll_prologue.rs#L436)) | inflight 단독 | 없었음 | **아니오**(impl-w2 정정): 두 호출자 모두 `watcher_pane_actively_streaming`(liveness.rs)을 요구하고, 이 함수는 `HostSnapshot::tmux_only`([T3 이전 watch host](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/watch_host.rs#L99-L105))가 Herdr에서 `None`이라 거짓이다. 시험 `a_herdr_snapshot_never_reads_a_streaming_pane_so_no_reacquire_runs` | 보수적 보호로 lease 유지(`reacquire_under_transition`, `try_acquire`) |
+| 8 | tmux.rs:614-680 `start_monitor_auto_turn_when_available`(+ [T3 이전 monitor auto turn inflight](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux/monitor_auto_turn_inflight.rs#L54)) | token(+ 뒤따르는 inflight) | 없었음 | 예(같은 watcher) | **lease 적용**: headless claim처럼 `acquire`(최대 3초), 실패는 기존 deferred 경로 |
 | 9 | recovery_engine/manual_rebind/mod.rs:770 | inflight | 없음 | 아니오: 운영자 `/rebind`, 살아 있는 tmux 세션 확인이 먼저 | 근거만 |
 | 10 | turn_orchestrator.rs:799 `restore_active_turn_kinded` | (정의 wrapper) | — | — | 해당 없음 |
 | 11 | `recovery_engine/restore_inflight.rs`의 `restore_inflight_states` → `queue_io/turn_admission.rs`의 `mailbox_recovery_kickoff` | token | 없음 | 부팅 inflight 복원 안에서만 돈다 | 부팅 barrier: 복원 완료(`reconcile_done`) 전에는 ingress가 `Hold::RestartRecovery`(input_owner/ingress.rs:191-198)이고 `start_waits`도 `boot_ready` 전에는 Event(owner_input.rs:771-774)라 recovery와 겹치지 않는다. 완료 뒤 owner wake. 기존 시험 `owner_ingress_tests::automatic_ingress_and_handoff_keep_the_first_hold_reason`, `owner_input_idle_tests::active_reconcile_completion_resumes_the_busy_owner_once` |

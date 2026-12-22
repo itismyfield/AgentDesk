@@ -147,12 +147,12 @@ journal or its saved deadline.
 
 | Model step | Code |
 |---|---|
-| `Hold` arms the timer (fresh chain at zero) | `claude_handoff.rs:423` `schedule` -> `:458-463` `arm` key |
-| `DeadlineLook` (answer resets; failure counts, stops at the cap) | `claude_handoff.rs:470-489`, `:443-456` `failed` |
-| `Tick` (timer asleep until its deadline) | `claude_handoff.rs:490-494` |
-| `WakeOk` (due: recover and wake; gone: DEBUG clear) | `claude_handoff.rs:497-522`, `:528-531` |
-| `WakeFail` (counts; re-arms below the cap, WARN and stop at it) | `claude_handoff.rs:523-527` |
-| `Boot` (timer dies; recovery re-arms a pending deadline) | `native_input.rs:188,208` -> `claude_handoff.rs:584` `recover` -> `:606` |
+| `Hold` arms the timer (fresh chain at zero) | `claude_handoff.rs` `schedule` ->  `arm` key |
+| `DeadlineLook` (answer resets; failure counts, stops at the cap) | `claude_handoff.rs`,  `failed` |
+| `Tick` (timer asleep until its deadline) | `claude_handoff.rs` |
+| `WakeOk` (due: recover and wake; gone: DEBUG clear) | `claude_handoff.rs` |
+| `WakeFail` (counts; re-arms below the cap, WARN and stop at it) | `claude_handoff.rs` |
+| `Boot` (timer dies; recovery re-arms a pending deadline) | `native_input.rs:188,208` -> `claude_handoff.rs` `recover` ->  |
 
 Progress assumes strong fairness of `WakeOk`: a mailbox that answers wake looks infinitely often
 answers one. One that answers every deadline look and fails every wake look keeps the timer by
@@ -168,7 +168,7 @@ Every entry point that arms the timer:
 
 | Entry | Path | Arms |
 |---|---|---|
-| Ordinary input | `owner_input.rs:242` `claude_handoff::prepare` -> `hold`/`spend`/`refuse` | `schedule` with the journal's failures (`claude_handoff.rs:359,397,420`) |
-| Boot recovery | `native_input.rs:188` `recover` -> `:208` `claude_handoff::recover` | `schedule` for an ended journal or a pending deadline (`claude_handoff.rs:606`) |
-| Start-failure cleanup | `start_failure.rs:379` `retry_start` | `schedule` for a future deadline (`claude_handoff.rs:341`) |
-| Timer re-entry | `claude_handoff.rs:518` (later deadline), `:525` (failed look below the cap) | `arm` under the same key |
+| Ordinary input | `owner_input.rs:242` `claude_handoff::prepare` -> `hold`/`spend`/`refuse` | `schedule` with the journal's failures (`claude_handoff.rs,397,420`) |
+| Boot recovery | `native_input.rs:188` `recover` -> `:208` `claude_handoff::recover` | `schedule` for an ended journal or a pending deadline (`claude_handoff.rs`) |
+| Start-failure cleanup | `start_failure.rs:379` `retry_start` | `schedule` for a future deadline (`claude_handoff.rs`) |
+| Timer re-entry | `claude_handoff.rs` (later deadline),  (failed look below the cap) | `arm` under the same key |

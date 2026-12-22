@@ -37,8 +37,8 @@
 
 **개정**: 독립 좌표의 출처를 **워처 레지스트리 엔트리**로 교체한다.
 `TmuxWatcherRegistry`의 엔트리는 자기 `output_path`를 들고 있고
-[확인 `watchers/lifecycle/claims.rs:60-72` — `find_watcher_by_tmux_session`가
-`entry.output_path.clone()`을 반환], `claims.rs:196-205`의 가드는 바로 이 값이
+[확인 [T3 이전 claims](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/claims.rs#L60-L72) — `find_watcher_by_tmux_session`가
+`entry.output_path.clone()`을 반환], [T3 이전 claims](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/claims.rs#L196-L205)의 가드는 바로 이 값이
 provider-native로 승격된 뒤 wrapper 경로로 **강등되지 않도록** 보호한다.
 #4986 이슈 본문이 이 분리를 직접 진술한다:
 
@@ -112,7 +112,7 @@ R2의 두 번째 지적 — *"assistant 블록이 있다"와 "라이브 턴이 �
 
 `.generation`이 스폰 후 절대 재기록되지 않고(그래서 mtime이 wrapper 인스턴스를 유일하게
 식별하고 #1270 rotation 대응), adoption이 내용을 고칠 때조차 **mtime을 보존**한다는 것도
-확인했다 [확인 `discord/tmux_session_files.rs:136`(보존 함수 `preserve_session_generation_mtime_after_write`), `:227–228`(mtime 복원 `set_times`)]. 화신 identity로 쓰기에 적합하다.
+확인했다 [확인 [T3 이전 tmux session files](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_session_files.rs#L136)(보존 함수 `preserve_session_generation_mtime_after_write`), `:227–228`(mtime 복원 `set_times`)]. 화신 identity로 쓰기에 적합하다.
 
 **단, 코디네이터 단서 중 하나는 범주 오류다 [확인]:**
 `born_generation`(=50)은 `.generation` 파일의 **내용**(=49)과 비교 대상이 아니다.
@@ -146,7 +146,7 @@ struct IncarnationRange {
 
 | 순위 | 출처 | 행 독립 | 비고 |
 |---|---|---|---|
-| 1 | **워처 레지스트리 엔트리 `output_path`** [확인 `claims.rs:60-72`] | YES | #4986-1에서 native를 들고 있던 값. **health에 노출 필요** (신규 배선) |
+| 1 | **워처 레지스트리 엔트리 `output_path`** [확인 [T3 이전 claims](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/claims.rs#L60-L72)] | YES | #4986-1에서 native를 들고 있던 값. **health에 노출 필요** (신규 배선) |
 | 2 | `TuiRuntimeBinding` | **부분적** — R1대로 wrapper로 fallback 가능 | 1과 **다를 때만** 의미 있는 비교 피연산자로 사용 |
 | 3 | 파일시스템 discovery (워치독 방식) | YES | provider별 휴리스틱. 비용·위험 큼 |
 | — | 전부 실패 | — | `Unknown{TranscriptUnresolved}` — **`Reachable`이 아니다** |
@@ -278,7 +278,7 @@ enum ReachabilityVerdict {
 2. 극성 반전 덕에 **수용 기준이 "non-GREEN"** 이므로 discovery 실패도 검출이다(§-1.4).
    R1의 "좌표가 같이 틀릴 수 있다"가 검출을 무력화하지 못한다.
 3. 세 형상 모두 **행·턴 identity 없이** non-GREEN에 도달한다(§-1.4 표).
-4. S0~S2는 핫파일 0, `tmux_watcher.rs` +0줄.
+4. S0~S2는 핫파일 0, [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) +0줄.
 
 **GO 근거에서 삭제된 것**: "DB migration 불요" — host-local sidecar는 cluster
 authority가 아니므로 장점이 아니라 **범위 한정 사실**이다.
@@ -340,9 +340,9 @@ authority가 아니므로 장점이 아니라 **범위 한정 사실**이다.
 ```
 HEAD            dd46cc807
 #4974 수정      f4f816438 "fix(#4974): admit zero-origin relay reattach identity (#4982)"
-                 → destructive_cancel_gate.rs / relay_recovery_circuit_breaker.rs /
+                 → [T3 이전 destructive cancel gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/destructive_cancel_gate.rs) / relay_recovery_circuit_breaker.rs /
                    relay_recovery_auto_heal_apply.rs (+259 -10)
-tmux_watcher.rs  3569줄 (캡 3571, 여유 2줄)
+[T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)  3569줄 (캡 3571, 여유 2줄)
 계약 문서        docs/relay-state-contract.md 494줄, I1–I12
 ```
 
@@ -550,7 +550,7 @@ commit을 분리했으므로, **그 분리를 그대로 연장해 3단으로 정
    배달의 정의가 아니다. 매 메시지 재조회는 비현실적이고(§3), 재조회 실패가
    배달 실패로 오독되면 안 되기 때문이다(§7).
 3. **`#4081 fingerprint`는 이 사다리에 들어가지 않는다.** 그것은
-   degenerate-key 상황의 *중복 억제* 휴리스틱이고 [확인 `tmux_watcher/turn_identity.rs:304-350`],
+   degenerate-key 상황의 *중복 억제* 휴리스틱이고 [확인 [T3 이전 turn identity](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_identity.rs#L304-L350)],
    그 자체가 오판 이력이 있다(`:333` — "the #4081 guard misjudged it as a duplicate and
    refused delivery"). **배달 증거로 승격하지 않는다.** dedup 권한으로만 남긴다.
 
@@ -746,7 +746,7 @@ enum ReachabilityUnknownReason {
 | `stall_shadow_verdict` | **폐기** | shadow(관측 전용) 재분류기. 같은 구조 스냅샷을 다시 분류할 뿐이라 §1.5의 결함을 그대로 상속 | `ReachabilityVerdict`가 shadow 자리를 대체. `stall_verdict.rs:250 classify_health_snapshot_lossy` 호출 제거 |
 | `CaptureAssessment.advancing` | **유지 + 역할 명시** | 현재 **방어적으로만** 사용 [확인 `stall_liveness.rs:364-418`] | 그대로 방어적으로만. **경보 생산 금지를 계약에 명문화** — 이걸 경보로 승격시키는 것이 전형적 증상 패치다 |
 | `DeliveredCommit` / `ConfirmedDeliveryReceipt` | **승격** | 이미 정확한 배달 증거인데 dedup에만 쓰임 (§2.2) | **판정 1급 입력**. E1/E2 |
-| `#4081 fingerprint` | **유지, 승격 금지** | 오판 이력 [확인 `turn_identity.rs:333`] | dedup 권한만. 배달 증거로 쓰지 않음 |
+| `#4081 fingerprint` | **유지, 승격 금지** | 오판 이력 [확인 `turn_identity.rs`] | dedup 권한만. 배달 증거로 쓰지 않음 |
 | `CompletedTurnLedger` | **유지** | inbound 원장. 직교 | 변경 없음 |
 | out-of-band 워치독 | **승격** (§5) | 유일하게 세 형상 전부 검출 | 판정 권위 부여, 단 out-of-band 유지 |
 
@@ -1070,7 +1070,7 @@ edit-failure 게이트 (I11), `#4081` fingerprint.
 따라서 도달 오탐 → 중복 배달 경로는 **이 네 개를 전부 뚫어야** 성립한다.
 
 그런데 **반대 위험이 실재한다**: `#4081` 가드는 정상 배달을 중복으로 오판한
-이력이 있다 [확인 `tmux_watcher/turn_identity.rs:333` — *"the #4081 guard misjudged it
+이력이 있다 [확인 [T3 이전 turn identity](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_identity.rs#L333) — *"the #4081 guard misjudged it
 as a duplicate and refused delivery — stranding..."*]. 즉 재배달이 **조용히 억제**될 수 있다.
 
 **[제안] 따라서 재배달 결과는 3분류로 typed 기록한다:**
@@ -1154,8 +1154,8 @@ typed outcome 원칙(`Delivered`/`FreshDelivered`/`NotDelivered`/`Unknown`)과 �
 
 1. 새 `sym:` 앵커마다 `#[cfg(test)] mod relay_state_contract_refs` 블록에
    컴파일러 검증 참조(`use <path> as _;` 등)를 추가. 허용 위치는 6개 모듈:
-   `inflight/store.rs`, `turn_bridge/terminal_delivery.rs`, `tmux_watcher/liveness.rs`,
-   `router/message_handler/watchdog.rs`, `mailbox_finish.rs`, `session_relay_sink.rs`.
+   `inflight/store.rs`, `turn_bridge/terminal_delivery.rs`, [T3 이전 liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/liveness.rs),
+   [T3 이전 watchdog](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/router/message_handler/watchdog.rs), `mailbox_finish.rs`, `session_relay_sink.rs`.
    **이 중 `session_relay_sink.rs`는 핫파일**이다 (§9 직렬 판정에 반영).
 2. `scripts/check_contract_symbol_refs.py` 집합 비교 통과.
    블록 cfg 게이트는 `#[cfg(test)]` 또는 `#[cfg(all(test, unix))]` 만 허용.
@@ -1185,12 +1185,12 @@ typed outcome 원칙(`Delivered`/`FreshDelivered`/`NotDelivered`/`Unknown`)과 �
 
 ### 9.1 핫파일 접촉 총평
 
-**S1–S6은 핫파일(`turn_bridge/mod.rs`, `tmux_watcher.rs`, `session_relay_sink.rs`,
+**S1–S6은 핫파일(`turn_bridge/mod.rs`, [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs), `session_relay_sink.rs`,
 `turn_finalizer.rs`)을 전혀 건드리지 않는다.** 이것은 우연이 아니라 설계 결정이다:
 도달 판정 층은 *관측*이므로 전송 경로에 손댈 이유가 없다. 전송 경로를 건드리는 것은
 S7(재배달)뿐이고, S7은 **범위 밖으로 분리**한다(§9.3).
 
-`tmux_watcher.rs`(3569줄 / 캡 3571, 여유 2줄)에 **1줄도 추가하지 않는다.**
+[T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)(3569줄 / 캡 3571, 여유 2줄)에 **1줄도 추가하지 않는다.**
 따라서 #4229 W7b 분해(`scratchpad/design-4712.md` S-A)는 **S1–S6의 선행조건이 아니다.**
 S7에 대해서만 선행조건이 된다.
 
@@ -1209,9 +1209,9 @@ S7에 대해서만 선행조건이 된다.
 ### 9.3 S7을 분리하는 이유
 
 §5의 수용 기준은 **검출**이다. 재배달(remediation)은 별개 문제이고,
-전송 경로(`session_relay_sink.rs` 또는 `tmux_watcher.rs`)를 건드려야 한다.
+전송 경로(`session_relay_sink.rs` 또는 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs))를 건드려야 한다.
 
-- `tmux_watcher.rs` 경유 시: 여유 2줄 → **#4229 W7b 분해 선행 필수**
+- [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) 경유 시: 여유 2줄 → **#4229 W7b 분해 선행 필수**
   (`scratchpad/design-4712.md` S-A: 128줄, 외부 제어흐름 0, GO 판정됨).
 - `session_relay_sink.rs` 경유 시: 핫파일 #3016 규칙 → **직렬 단독**.
 - 대안: `health/relay_auto_heal.rs`의 기존 redrive 경로 재사용 (핫파일 아님).
@@ -1419,7 +1419,7 @@ range 집합**을 산출해야 하며, 불일치는 CI 실패다.
 1. 세 형상 전부에 대한 검출 경로가 **행과 독립인 단일 항(Tier A 의무 뺄셈)** 으로
    성립하고, 각각에 대해 **구조 신호가 GREEN인 채 최종 판정이 RED**임을 단언하는
    뮤테이션 테스트를 쓸 수 있다 (§6.1–6.3).
-2. **핫파일 접촉 0**, `tmux_watcher.rs` **+0줄**, **DB 마이그레이션 불요**.
+2. **핫파일 접촉 0**, [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) **+0줄**, **DB 마이그레이션 불요**.
    #4229 W7b는 S1–S6의 선행조건이 아니다 (§9.1).
 3. 오탐 비용의 상한이 설계상 고정된다 — 도달 판정에 파괴 권한이 없으므로
    "멀쩡한 턴을 죽인다"가 발생 불가능하고, 중복은 기존 dedup 4겹 하위다 (§7.1, §7.3).
@@ -1438,8 +1438,8 @@ range 집합**을 산출해야 하며, 불일치는 CI 실패다.
 
 | 항목 | 판정 | 사유 |
 |---|---|---|
-| **S7 (미커버 range 재배달)** | **NO-GO (범위 밖)** | 핫파일 접촉 불가피. `tmux_watcher.rs` 경유 시 #4229 W7b 선행 필수(여유 2줄), `session_relay_sink.rs` 경유 시 #3016 직렬 단독. `relay_auto_heal.rs` redrive 재사용 가능성은 **미검증 [추정]**. **검출이 수용 기준이므로 S7 없이 목표 달성** |
+| **S7 (미커버 range 재배달)** | **NO-GO (범위 밖)** | 핫파일 접촉 불가피. [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) 경유 시 #4229 W7b 선행 필수(여유 2줄), `session_relay_sink.rs` 경유 시 #3016 직렬 단독. `relay_auto_heal.rs` redrive 재사용 가능성은 **미검증 [추정]**. **검출이 수용 기준이므로 S7 없이 목표 달성** |
 | **의무 원장의 PostgreSQL 승격** | **NO-GO (범위 밖)** | 계약 §Task-32의 canonical durable admission store는 별도 과제. 승격 시 `migrations/postgres/immutable-checksums.json` 등록이 동반 요구사항 (§8.5) |
-| **`#4081 fingerprint`의 배달 증거 승격** | **NO-GO** | 오판 이력 [확인 `turn_identity.rs:333`]. dedup 권한으로만 유지 (§2.3-3) |
+| **`#4081 fingerprint`의 배달 증거 승격** | **NO-GO** | 오판 이력 [확인 `turn_identity.rs`]. dedup 권한으로만 유지 (§2.3-3) |
 | **워치독의 in-band 흡수** | **NO-GO** | #4381의 핵심 성질(릴레이가 죽어도 알림이 도착)이 소멸. 단방향 sidecar 인테이크로 권위만 부여 (§5) |
 | **S1 시점의 임계값 하드코딩** | **NO-GO** | 근거 없는 값. 관측 후 확정 (§3.4, §A6) |

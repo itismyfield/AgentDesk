@@ -108,7 +108,7 @@ Seeded 요청에 B2a detached worker·결과 cache 메타데이터(`a*`)를 켜�
 | Discord 사람·봇 intake | `src/services/discord/router/intake_queue_transaction.rs:43` |
 | HTTP·루틴 시작 ingress | `src/services/discord/queue_io/input_owner/start.rs:59` |
 | 루틴 ingress | `src/services/discord/queue_io/input_owner/routine.rs:70` |
-| TUI 관측 턴 claim | `src/services/discord/tui_prompt_relay/synthetic_start/claim.rs:32` |
+| TUI 관측 턴 claim | [T3 이전 claim](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_prompt_relay/synthetic_start/claim.rs#L32) |
 
 ### 입력 출처 분류
 

@@ -31,7 +31,7 @@ Paths below are repository-relative. Function anchors remain the reference when 
 | active Bound busy queue | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:309` | existing composer path, second input remains one queue member |
 | idle wrapper/late busy discovery | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:831`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1065-1079` | same owner front and existing start/target fences |
 | wrapper refusal before reserve | `src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:124` | handoff_start_failed preserves Held and wakes |
-| exact close dispatch and retry | `src/services/claude/session_handoff/pinned_tmux.rs:end_with`; `src/services/discord/queue_io/input_owner/claude_handoff.rs:prepare` | Revalidate/Close/CloseFails/RetryClose; no old keys |
+| exact close dispatch and retry | `pinned_tmux (T3 이전):end_with`; `src/services/discord/queue_io/input_owner/claude_handoff.rs:prepare` | Revalidate/Close/CloseFails/RetryClose; no old keys |
 | Legacy/Retired new launch | `src/services/claude/herdr_turn/handoff.rs:launched_source` | Launch after old absence, re-read durable ID |
 | first new input/positive refusal | `src/services/claude/herdr_turn/first_input.rs:31`, `:85`, `:165` | Reserve/Refuse/WakeFirst and real proof |
 | transcript observation/early cancel | same file `:176`, `:210` | C132 cancellation never announces runtime success |
@@ -44,7 +44,7 @@ Paths below are repository-relative. Function anchors remain the reference when 
 | clear/clear_waiting | `src/services/turn_orchestrator/queued_head/v2/control.rs:284`; `src/services/turn_orchestrator/queued_head/v2/control.rs` `clear_waiting` (lines 411–418 at the implementation SHA) | clear journal with removed originals; stale callbacks fail |
 | stop/control ingress | `src/services/discord/commands/control.rs:617`, `:689`, `:715` | existing stop/cancel first-key fences; no new cleanup authority |
 | Terminate/root replacement preclaim | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:849-854`; existing `discord/herdr_terminate/` | existing target/first-key ownership fences; no broad kill helper reuse |
-| reverse Herdr return | `src/services/claude/herdr_return.rs`; `src/services/claude/session_handoff.rs:end_by_exit` | existing reverse `/exit` behavior unchanged |
+| reverse Herdr return | [T3 이전 herdr return](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/herdr_return.rs); `src/services/claude/session_handoff.rs:end_by_exit` | existing reverse `/exit` behavior unchanged |
 
 Person Discord inputs acquire their existing actor receipt/front grant. Bot and AgentDesk automatic inputs retain existing sender/admission classification; this lane adds no synthetic person front. The old input pane is owned by its nonce/context and pin; the new provider input is owned by the durable attempt/writer/first-key gate. Person draft contents are neither read for close nor submitted by the handoff. Existing new-composer Person rejection remains.
 

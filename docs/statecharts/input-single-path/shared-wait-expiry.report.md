@@ -19,7 +19,7 @@
 
 ## 전이와 코드 좌표
 
-아래 두 표는 #8081 수정 당시의 동작을 기록한다. #9284 이후에는 [tmux 제출](../../../src/services/claude_tui/input/submission.rs)과 [Herdr 후속 입력](../../../src/services/claude/herdr_turn/composer.rs)이 연결된 세션에서 `reserve_followup`으로 대상을 확인하고 턴 종료 증거를 기다리지 않는다.
+아래 두 표는 #8081 수정 당시의 동작을 기록한다. #9284 이후에는 [tmux 제출](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs)과 [Herdr 후속 입력](../../../src/services/claude/herdr_turn/composer.rs)이 연결된 세션에서 `reserve_followup`으로 대상을 확인하고 턴 종료 증거를 기다리지 않는다.
 
 | 전이 | 당시 코드 | 관찰 결과 |
 |---|---|---|

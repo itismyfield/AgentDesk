@@ -2509,15 +2509,4 @@ pub(super) mod tests {
     //   * exactly-once → no double-finalize when both a terminal and the
     //     backstop window apply.
     // ===================================================================
-
-    /// Window after which the #3277 fast path must have finalized a provably
-    /// terminal watcher-owned turn: two interval-spaced probes build the
-    /// streak, the pulled-in deadline elapses after `GATE_BACKSTOP`, plus
-    /// reconcile-tick slack. Far below the 1800s horizon.
-    const FAST_PATH_WINDOW: Duration = Duration::from_secs(
-        WATCHER_BACKSTOP_TERMINAL_PROBE_INTERVAL.as_secs() * 2
-            + GATE_BACKSTOP.as_secs()
-            + RECONCILE_INTERVAL.as_secs() * 3
-            + 3,
-    );
 }

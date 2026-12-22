@@ -14,6 +14,12 @@ use crate::services::tui_prompt_dedupe::binding_events::{self as p5, claude_fold
 use crate::services::{agent_protocol::RuntimeHandoffKind, session_host};
 
 #[cfg(unix)]
+pub fn cold_resume_unverified(channel: u64, native: &str) -> bool {
+    launch_policy(channel).is_some()
+        && matches!(claude_fold::names_session(channel, native), Ok(false))
+}
+
+#[cfg(unix)]
 pub fn launch_policy(channel: u64) -> Option<String> {
     use crate::services::tui_o::channel_policy::Adoption;
     super::test_override::with_channels(|snapshot| {

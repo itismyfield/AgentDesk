@@ -10,7 +10,3 @@ mod codex_herdr_first_input_pg;
 
 #[path = "services/observability/events/capture_stress_tests.rs"]
 mod capture_stress_tests;
-
-#[cfg(unix)]
-#[path = "high_risk_recovery.rs"]
-pub(crate) mod high_risk_recovery;

@@ -102,7 +102,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("cluster.semaphores.*.scope", Live, "`src/services/cluster/task_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim)"),
     row("kanban.relay_alert_threshold", SeededAtBoot, "`src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold"),
     row("placeholder", Restart, "`src/cli/dcserver.rs` handle_dcserver (UiFeatureFlags into SharedData)"),
-    row("runtime.execution_identity_mode", Live, "`src/services/discord/tmux_watcher_registry/fences.rs` execution_identity_mode (current())"),
+    row("runtime.execution_identity_mode", Live, "`src/config/runtime_settings.rs` ExecutionIdentityMode"),
     row("runtime.publication_permit_mode", Live, "`src/services/discord/delivery_lease_cell/source_epoch_observer.rs` marker_if_enabled (current())"),
     row("runtime.relay_verdict_source", Live, "`src/services/discord/health/reachability/composite.rs` relay_verdict_source (current())"),
     row("runtime.intake_delivery_sweep_dispatched_cutoff_secs", Live, "`src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick)"),

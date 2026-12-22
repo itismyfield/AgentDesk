@@ -35,7 +35,7 @@ relevant 99, sha256 약 300, pane_liveness 314+207, legacy-body-census-writer 73
 | 역할/진입점 | file:line | 읽거나 만드는 값·범위 / 경계 |
 |---|---|---|
 | Discord idle/turn 입력 프레임 | `src/services/discord/router/response_format.rs:161`; `src/services/tui_input/human_frame.rs:97`, `:109` | 일반 `[User: name (ID: digits)]`; idle과 plain inject가 같은 가시 bytes 사용 |
-| created execution의 첫 prompt 제출 | `src/services/claude_tui/hosting/fresh_lifecycle.rs:175`; `src/services/discord/queue_io/input_owner/cold.rs:31`, `:51`, `:116` | prepare_history → owner permit consume → with_attempt 안에서 physical submit; native JSONL user row는 provider가 기록 |
+| created execution의 첫 prompt 제출 | [T3 이전 fresh lifecycle](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/fresh_lifecycle.rs#L175); `src/services/discord/queue_io/input_owner/cold.rs:31`, `:51`, `:116` | prepare_history → owner permit consume → with_attempt 안에서 physical submit; native JSONL user row는 provider가 기록 |
 | owner 등록/재시작 동기화 | `src/services/turn_orchestrator/queued_head/v2/sources.rs:158`, `:214` | active/retained input을 Registry::prepare/project로 연결; restored registration도 같은 native attribution에 도달 |
 | busy 주입 등록·영수증 collector | 현재 진입점: `src/services/claude_tui/busy_inject.rs`의 `inject_locked`·`await_receipt`; [기준 SHA의 기존 busy 등록·`collect_receipt`](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/claude_tui/busy_inject.rs#L596-L646); `src/services/tui_input/human_frame/history/v2.rs:566` | enqueue 영수증과 native user/command UUID 영수증은 구별됨 |
 | durable 등록 생성/PreSource 해소/수동 이관 | `src/services/tui_input/human_frame/history/v2.rs:354`, `:395`, `:434` | namespace+전체 key, source target/provider/session/path/dev/ino/offset; live/planned/passive, abandoned 제외 |
@@ -50,7 +50,7 @@ relevant 99, sha256 약 300, pane_liveness 314+207, legacy-body-census-writer 73
 | evidence validate/merge | `src/services/tui_o/store/ledger/input_notices.rs:106`, `:166`, `:189`, `:217` | source/start/end/raw 일치, optional 단조 보강; complete는 prompt/digest/key/payload/origin 모두 Some |
 | ledger append/replay | `src/services/tui_o/store/mod.rs:483`; `src/services/tui_o/store/ledger.rs:447`, `:794`, `:839` | append 후 apply; complete unknown JSON variant는 damage 오류, truncate 대상 아님 |
 | notice format floor/handover | `src/services/tui_o/store/input_notice_floor.rs:13`, `:43`; `src/services/tui_o/writer/input_notices.rs:39` | `input_notice.floor=1`, migration_started durable 확인 뒤 relay→writer handover |
-| startup/incarnation deriver | `src/services/tui_o/writer/actor/fresh_resume.rs:24`, `:135` | rescope는 Codex만; Claude notice 만료 신호로 사용 불가. rebuild가 ledger를 지우지 않음 |
+| startup/incarnation deriver | `src/services/tui_o/writer/actor/fresh_resume.rs:24` | rescope는 Codex만; Claude notice 만료 신호로 사용 불가. rebuild가 ledger를 지우지 않음 |
 | boot/주기 재진입 | `src/services/tui_o/writer/actor/publishing.rs:208`, `:257`; `src/services/tui_o/writer/actor.rs:629`, `:656` | 한 actor loop에 prepare 두 번; follow/capture/tend 뒤 새 evidence persist |
 | pending 열거·origin 재시도 | `src/services/tui_o/writer/actor/notice_work.rs:238`, `:256`, `:268` | Posted/Excluded 외 전부 clone; 미완성은 binding log 재조회 |
 | Batch owner snapshot | `src/services/tui_input/human_frame/history/notice_owner.rs:67`, `:80`, `:100`, `:132` | history 읽기, source별 census, origin별 후보; stable history/context/native fingerprint 재확인 |

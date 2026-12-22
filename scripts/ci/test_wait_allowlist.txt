@@ -103,7 +103,6 @@ src/services/tui_o/writer/actor/notice_resume_tests.rs
 src/services/tui_o/writer/actor/notice_work_tests.rs
 src/services/tui_o/writer/executed_resume_tests.rs
 src/services/tui_o/writer/host_first_init_tests.rs
-src/services/tui_o/writer/s2a_actor_tests.rs
 src/services/tui_prompt_dedupe/binding_context.rs
 src/services/tui_prompt_dedupe/runtime_binding/adopt_skip.rs
 src/services/tui_prompt_dedupe/runtime_binding/codex_verified/provenance/admission_tests.rs

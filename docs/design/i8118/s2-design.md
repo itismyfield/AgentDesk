@@ -20,7 +20,7 @@
 | 2 | **확인.** exact retry는 `existing_retry`라 ingress가 owner를 건너뛰고, Claude driver는 `launch_hook` 없이 `first_input::submit`을 직접 부른다. owner hook에만 둔 예약은 우회된다 | 첫 키 전 출력 예약을 **공통 `first_input` write**(`submit`·`submit_owned`가 함께 지나는 자리)에서 강제한다. exact retry의 기존 receipt·미전송 정산을 그 예약 결과에 잇는다. 예약 실패는 키 0회, 원본·receipt 보존이다 | `discord/router/message_handler/intake_turn/worker_entry.rs`(`existing_retry(start)` ); `discord/queue_io/input_owner/ingress.rs:407-417`(`EXISTING_RETRY` → `None`); `claude/herdr_turn.rs:764-773` | S2c | T-S2-19(신규): 실제 `start_exact_retry`에서 예약 실패 → 키 0·같은 receipt 보존, 성공 → 예약 뒤 제출 1회. 뮤턴트 직접 `submit` 가드 제거(모델 `MutW1RetrySkipsReserve` → `KeyAfterReservation` RED) |
 | 3 | **확인.** implementation·review·rework 기본 전략은 `reset_provider_state=true`다. 새 자식이 Herdr로 판정되면 reset 가드가 거절하고, intake는 입력을 돌려준 뒤 `Executed`로 끝나 `for_turn`에 가지 않는다. I3 재사용 사전 판정은 counter-model provider 확정(`:788-797`) 전에 돈다 | I3 라우팅에서 **자식 ID·실행 provider·정규 owner를 먼저 고정**하고 원본 mailbox는 따로 유지한다. **확인된 vacant**(S2a 공통 관측의 확인된 실행 없음)에서 내부 provider reset은 fresh 의도로 처리하고 거절하지 않는다. 명시 tmux 재생성(`recreate_tmux`)과 live/미확인 대상은 기존 가드 또는 원본을 보존하는 typed 결과다. (수정 채택: vacant 판정은 S2a 공통 관측만 쓰고 Unknown은 Hold다) | `src/dispatch/dispatch_context.rs:205-212`; `discord/router/message_handler/intake_turn.rs:788-797,867-888`; `discord/admin_host_guard.rs:96-142`(`managed_reset_refusal` → `configured_refusal`); `intake_turn/adk_thread.rs` | S2c(관측 기반은 S2a-2) | T-S2-20(신규): 실제 I2/I3 기본 dispatch → tab 1·제출 1·tmux reset 0. 두 provider의 행이 다른 재사용 사례 포함. 뮤턴트 vacant reset 거절(모델 `MutW1ResetRefuses` → `NoInputRefused`·`FirstInputResolves` RED) |
 | 4 | **확인.** `create_checked`는 소유 기록 실패·cwd 불일치·두 번째 fence 거절·command 전송 결과(확정 미전송 포함)를 모두 `CreatedUnconfirmed`로 합친다. launch는 위치만 기록하고 실행 증거(`expected`)가 없다. 주기 복구는 unplaced만 다루고 `NeverStartedTerminate`는 `expected`를 요구한다 | `launch_host`가 command의 **확정 미전송**과 **전송 불명**을 구분해 보존한다. 확정 미전송: exact nonce·marker·root를 확인하고 잔재를 닫은 뒤 retire하고, 같은 원본을 재개한다(Q3 fresh successor 증거로 쓴다). 전송 불명: 기존 pane의 증거를 다시 확인한다. (수정 채택: 기존 채널 workspace 경로에도 생산 호출자가 있는 결함이라 **S2b**로 당긴다. S2c tab 경로는 같은 구분을 소비한다) | `session_host/herdr/launch_host.rs:625-655`(`unconfirmed(format!("command input: {other:?}"))` `:654`); `herdr_launch.rs:608-650`(위치 기록); `claude/herdr_turn/pending.rs:15-35`; `discord/herdr_terminate/never_started.rs:23-25` | S2b | T-S2-21(신규): create ACK → command 미전송 → 재시작, 그리고 명령은 실행됐지만 응답이 유실된 대조군. 생존 tab·최초 제출 각 1회. 뮤턴트 두 결과 합치기 |
-| 5 | **확인.** 사라진 pane retire와 root-replaced 정산은 relay가 시작한 rehydrate pass 안의 Herdr reconnect가 한다. w1 Q10은 relay spawn 앞에서 Bound 검증을 기다린다 | 부팅에서 **소비자 시작 전에 기존 종료 판정으로 끝난 행을 exact retire**하고, 남은 미확인은 그 owner에만 Hold를 게시한 뒤 소비자를 시작한다. 실제 Bound만 seed한다. 독립 부팅 복구를 새로 짓지 않고 기존 reconnect·종료 판정을 재사용한다 | `discord/runtime_bootstrap.rs:298-340`(native boot `:302` 뒤 relay spawn `:311`); `discord/tui_prompt_relay/rehydration.rs:270-274`; `discord/recovery_engine/herdr_reader.rs:273-304`(root replaced), `:436-470`(`retire::observed(.., Scope::Missing)`) | S2b | T-S2-9 개정: 옛 root 또는 사라진 pane을 가리키는 행과 정상 tmux 채널을 함께 부팅 → 정상 채널은 작업을 받고 미확인 자식에는 키·create 0. 뮤턴트 seed gate가 stale Bound를 기다림(모델 `MutW1BootGateBlocks` → `BootServesOthers` RED) |
+| 5 | **확인.** 사라진 pane retire와 root-replaced 정산은 relay가 시작한 rehydrate pass 안의 Herdr reconnect가 한다. w1 Q10은 relay spawn 앞에서 Bound 검증을 기다린다 | 부팅에서 **소비자 시작 전에 기존 종료 판정으로 끝난 행을 exact retire**하고, 남은 미확인은 그 owner에만 Hold를 게시한 뒤 소비자를 시작한다. 실제 Bound만 seed한다. 독립 부팅 복구를 새로 짓지 않고 기존 reconnect·종료 판정을 재사용한다 | `discord/runtime_bootstrap.rs:298-340`(native boot `:302` 뒤 relay spawn `:311`); `discord/tui_prompt_relay/rehydration.rs`; `discord/recovery_engine/herdr_reader.rs:273-304`(root replaced), `:436-470`(`retire::observed(.., Scope::Missing)`) | S2b | T-S2-9 개정: 옛 root 또는 사라진 pane을 가리키는 행과 정상 tmux 채널을 함께 부팅 → 정상 채널은 작업을 받고 미확인 자식에는 키·create 0. 뮤턴트 seed gate가 stale Bound를 기다림(모델 `MutW1BootGateBlocks` → `BootServesOthers` RED) |
 | 6 | **확인.** slot reset은 Discord archive(`:390`)를 DB 정산(`:391`)·map 해제보다 먼저 한다. 등록 runtime 경로의 `managed_reset_verdict`(`:511-519`)가 Retired를 거절한다. 종료 엔진은 `retire_confirmed`를 `settle_and_release`보다 먼저 기록한다. dispatch 재사용 실패·중복 스레드 archive는 슬롯 판정을 우회한다 | 슬롯 해제를 **하나의 해제 판정**으로 묶는다: exact 실행의 종료 + 정산 완료(`settle_and_release` 뒤 증거) + slot map 전이. archive는 그 판정이 확보된 뒤에만 한다. Herdr 해제 경로는 managed tmux·mailbox reset을 부르지 않는다. dispatch 재사용 실패·중복 archive 경로도 같은 판정을 거친다. `Retired` 상태만으로 정산 완료를 추정하지 않는다 | `auto_queue/runtime.rs:387-445`(archive `:390`), `:498-526`(`managed_reset_verdict`); `discord/herdr_terminate.rs:617-642`(`retire_confirmed` `:623`, `settle_and_release` `:630`); `dispatches/discord_delivery/orchestration.rs:847-904` | S2b | T-S2-8 개정: 자동·수동 reset과 dispatch 재사용 각각에 successor 설치, Retired CAS 직후 정산 지연, Discord 조회 실패를 넣어 기존 map·출력 보존과 archive 0회. 뮤턴트 archive를 판정 앞에 둠 / Herdr 해제에서 managed reset 호출 |
 | 7 | **확인.** restart는 mailbox를 가져오기만 하고, `Seed::of`는 V2 owner가 없으면 `"V2 not adopted"`로 실패한다. 기존 vacant 시험은 fixture에서 `install_owner`를 부른다. restart 경로에 `ingress::adopt` 호출이 없다 | restart gate 아래에서 **기존 local TUI `ingress::adopt`를 부른 뒤** 같은 deterministic seed를 접수한다 | `discord/commands/restart/herdr.rs:279-310`; `discord/queue_io/input_owner/restart_seed.rs:38-64`(`:56-58`); `discord/herdr_terminate/http_force_tests/restart_channel_tests.rs:838-866` | S2c | T-S2-22(신규): owner를 미리 설치하지 않은 rowless·FreshAfterKill 스레드에서 실제 `/restart`와 같은 명령 재생 → 원본·tab·제출 각 1. 뮤턴트 adopt 생략(모델 `MutW1RestartNoSeed` → `FirstInputResolves` RED). **T0 겹침**: 두 파일 모두 `refs/review/i8399-s3b2-w4` |
 | 8 | **확인.** `JUDGED`는 `BTreeMap<u64, bool>`, 곧 채널당 bool 하나다. 같은 스레드에 counter-model Codex 턴이 들어와 Tmux를 기록하면, watcher 없는 Claude prompt 경로(`owner_channel_for_tmux_session`의 `runs_herdr`)와 notice fence가 Claude Bound를 놓친다 | 현재 실행 캐시와 seed·무효화를 **(channel, provider, 정규 owner)**로 구분하고 해당 nonce의 변경만 반영한다. E80·E81·E85·E86(필요하면 E82·E83)에는 이미 가진 provider·source identity를 넘긴다 | `session_host/thread_host.rs:87-116`; `src/services/discord/tui_prompt_relay.rs`의 `owner_channel_for_tmux_session`; `tui_o/writer/input_notices/admission.rs:131-144` | **S2a**(S2a-2) | T-S2-23(신규): 같은 채널의 두 provider 행을 두 순서로 seed하고, Codex의 Tmux 판정·retire 뒤에도 Claude prompt·notice fence가 유지된다. 뮤턴트 채널 단위 bool 복원 |
@@ -153,12 +153,12 @@ Legacy의 selector: 기존 tmux 연속성. 있으면 Tmux.
 Herdr Retired의 native ID: 기존 Herdr 실행 계열의 연속성. Herdr 후속 실행에 사용한다.
 FreshSubstitution: 이미 Tmux로 선택된 실행의 transcript가 없어 새 UUID를 쓰는 처리. 호스트를 다시 선택하지 않는다.
 
-현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs). FreshSubstitution 자체는 claude/tui_session_launch/prepared.rs:119–151이다. 
+현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs). FreshSubstitution 자체는 claude/tui_session_launch/prepared.rs이다.
 
 S3를 다시 여는 두 경로도 닫는다.
 
 claude/herdr_turn/handoff.rs:83–118,175–264는 durable binding에서 session을 다시 고르고 기존 tmux를 종료할 수 있다. ChildFresh는 기존 force_fresh 분기로 보내 이 경로를 건너뛴다.
-discord/queue_io/input_owner/claude_handoff.rs:118–159,198,271–286는 다음 호스트가 Herdr이고 행이 Legacy/없음이면 handoff journal을 시작할 수 있다. ChildFresh는 journal 신규 개시 대상에서 제외하고 일반 cold owner start로 보낸다.
+discord/queue_io/input_owner/claude_handoff.rs,198,271–286는 다음 호스트가 Herdr이고 행이 Legacy/없음이면 handoff journal을 시작할 수 있다. ChildFresh는 journal 신규 개시 대상에서 제외하고 일반 cold owner start로 보낸다.
 
 두 giant 파일에는 조건·호출 교체만 넣는다. 판단 본체는 공통 child 판단 모듈이 소유한다.
 
@@ -284,7 +284,7 @@ session_idle_cleanup은 메시지 수신으로 기동하고 메모리 세션만 
 기존 주기 경로에 자식 해제를 붙인다.
 
 discord/tui_prompt_relay/source_tick.rs:28–49
-→ rehydration.rs:251–274
+→ rehydration.rs
 → herdr_reader::reconnect_pass.
 
 후보는 기존 thread GC의 1시간 idle 기준과 status·active dispatch·active children 조건을 재사용하되, 확인된 Bound Claude child로 한정한다(src/db/dispatched_sessions/thread_gc.rs:55–75).
@@ -342,7 +342,7 @@ Q8. C행 13곳은 각각 어떻게 처리하는가?
 
 | E행 | 판정 | 계약과 근거 |
 |---|---|---|
-| E20 | S4 | Codex absence 분류는 유지. 실제 생성 gate와 분류 predicate를 분리한다. discord/codex_absence.rs:28–48 |
+| E20 | S4 | Codex absence 분류는 유지. 실제 생성 gate와 분류 predicate를 분리한다. [T3 이전 codex absence](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence.rs#L28-L48) |
 | E32 | 남김 | thread: Some이면 own-boot 분기를 건너뛴다. src/server/routes/agents_turn_deliver/origin_admission.rs:17–26 |
 | E34 | 바꿈 | 공통 consent endpoint를 확인된 부모 정책으로 해석. user-default·local 조건 유지. herdr_consent.rs:31–42 |
 | E35 | 바꿈, 공통 함수 소비 | 자식 checkpoint도 실제 custody 수용을 기다린다. intake_dispatch.rs |
@@ -350,7 +350,7 @@ Q8. C행 13곳은 각각 어떻게 처리하는가?
 | E47 | 바꿈, 공통 함수 소비 | child clear가 지운 정확한 source/generation만 동의 정산. clear_report.rs:136–170 |
 | E56 | 바꿈, 공통 함수 소비 | 부모 endpoint의 server-replaced 증거를 자식 nonce에 적용. root_replaced/preclaim.rs:22–55 |
 | E59 | 첫 커밋에서 바꿈 | herdr_codex에 이미 읽은 herdr_now 전달. effort.rs:135–158,184–205 |
-| E60 | 첫 커밋에서 바꿈 | 저장·capability·restart가 동일 현재 호스트 판정을 사용. effort.rs:257–263, tui_passthrough.rs:94–98 |
+| E60 | 첫 커밋에서 바꿈 | 저장·capability·restart가 동일 현재 호스트 판정을 사용. effort.rs, tui_passthrough.rs:94–98 |
 | E73 | 바꿈 | 부모 endpoint로 Pending 복구. herdr_reader.rs:363–393 |
 | E74 | 바꿈, 공통 함수 소비 | demand/ensure/recover의 endpoint는 부모, canonical owner는 자식. herdr_server_replaced.rs:27–44,47–94 |
 | E84 | 남김 | 등록 binding 필터에서 동적 자식이 제외된다. 자식 Bound는 별도 소비자. unbound.rs:267–288,520–534 |
@@ -382,7 +382,7 @@ Q10. JUDGED boot seed는 어디에 두며 D행은 어떻게 기다리는가?
 
 provider runtime의 공통 시작 경계에서 seed를 끝낸다. 동기 조회 함수 안에서 기다리지 않는다.
 
-> **[w2-P1-5]** 이 절의 "Bound 검증 실패는 hold"를 고친다. 소비자 시작 전에 기존 종료 판정(`recovery_engine/herdr_reader.rs:273-304,436-470`)으로 **끝난 것이 확인된 행은 exact retire**하고, 남은 미확인은 **그 owner에만 Hold**를 게시한 뒤 소비자를 시작한다. 그 뒤 복구를 계속하고 실제 Bound만 seed한다. 사라진 pane의 retire는 지금 relay rehydrate 안에서 일어나므로(`tui_prompt_relay/rehydration.rs:270-274`), gate가 그것을 기다리면 순환이 된다.
+> **[w2-P1-5]** 이 절의 "Bound 검증 실패는 hold"를 고친다. 소비자 시작 전에 기존 종료 판정(`recovery_engine/herdr_reader.rs:273-304,436-470`)으로 **끝난 것이 확인된 행은 exact retire**하고, 남은 미확인은 **그 owner에만 Hold**를 게시한 뒤 소비자를 시작한다. 그 뒤 복구를 계속하고 실제 Bound만 seed한다. 사라진 pane의 retire는 지금 relay rehydrate 안에서 일어나므로(`tui_prompt_relay/rehydration.rs`), gate가 그것을 기다리면 순환이 된다.
 
 기존 runtime_bootstrap.rs:302–304의 native boot 준비 뒤, :309–311의 confirm·presence 등록·relay spawn 앞에 둔다. 단, 그 전에 다음 순서 변경이 필요하다.
 
@@ -579,22 +579,22 @@ E1~E31 — 판정·입력·생성
 | E9 | turn_host.rs:282–318 | 바꿈. 사전 eligibility·typed wait, first 소비 없음 |
 | E10 | turn_host.rs:412–463 | 바꿈. child plan·late first permit·복구 입장 구분 |
 | E11 | `host_decision.rs:187` | 부모 정책과 저장된 실행을 ThreadLaunch로 판정한다. |
-| E12 | discord/host_defer_gate.rs:109,298,309 | 남김. 공통 판정을 소비 |
+| E12 | discord/host_defer_gate.rs,298,309 | 남김. 공통 판정을 소비 |
 | E13 | intake_turn/host_refusal.rs:19 | 바꿈(공통). 새 자식 사전 허용·보류 |
-| E14 | intake_turn.rs:1643 | 바꿈(공통). 최종 child 판정. giant에 새 본체 없음 |
-| E15 | turn_teardown_clearance.rs:11 등 | 남김. keyed teardown 보호 유지 |
+| E14 | intake_turn.rs | 바꿈(공통). 최종 child 판정. giant에 새 본체 없음 |
+| E15 | [T3 이전 turn teardown clearance](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_teardown_clearance.rs#L11) 등 | 남김. keyed teardown 보호 유지 |
 | E16 | provider_dispatch.rs:360–371 | 바꿈, 전달만. child·first·fresh를 HerdrTurn에 전달 |
 | E17 | claude/tui_session_launch.rs:91–108 | 바꿈. provider-qualified 생성 gate; Herdr/Hold에서 tmux create 0 |
 | E18 | [`claude.rs`의 tmux 생성 가드](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/claude.rs#L2602) | 바꿈, 호출만. E17과 같은 생성 gate |
 | E19 | Codex 생성 경계 6곳 | 바꿈, 호출 정합. provider 명시. 신규 Codex child 정책은 S4 |
-| E20 | discord/codex_absence.rs:31 | 남김/S4. 분류와 생성 허가를 혼합하지 않음 |
+| E20 | [T3 이전 codex absence](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence.rs#L31) | 남김/S4. 분류와 생성 허가를 혼합하지 않음 |
 | E21 | headless_turn/admission.rs:48–51, headless_turn.rs:993 | 바꿈. checked 관계 선행, Standing 범위 유지 |
-| E22 | input_owner/claude_handoff.rs:261–286 | 바꿈 필수. ChildFresh journal 신규 개시 제외 |
+| E22 | input_owner/claude_handoff.rs | 바꿈 필수. ChildFresh journal 신규 개시 제외 |
 | E23 | 같은 파일 :64,290,530 | 남김. 기존 root handoff와 left_herdr 복구 |
 | E24 | intake_turn/owned_busy.rs:119,285,357 | 남김. Bound의 기존 owner busy 입력 |
 | E25 | provider_dispatch/owner_input.rs:417,639,1159 | 바꿈(공통). Pending wait·정확한 현재 실행; 본체 추가 없음 |
 | E26 | owner_input_start_wait.rs:50 | 바꿈(공통). 관측만 수행 |
-| E27 | tui_followup/nameless_gate.rs:79,180 | 남김. boot gate 뒤 current 판정 소비 |
+| E27 | tui_followup/nameless_gate.rs,180 | 남김. boot gate 뒤 current 판정 소비 |
 | E28 | unverified_thread_resume.rs:43–46 | 바꿈(공통). ChildFresh가 Tmux resume 보정에 진입하지 않음 |
 | E29 | health/thread_turn.rs:148 | 남김. HTTP live-only 계약 유지 |
 | E30 | turn_deliver/preflight.rs:20,29 | 바꿈(공통). authoritative host 판정 후 current 사용 |
@@ -632,7 +632,7 @@ E32~E64 — 동의·관계·명령
 | E57 | herdr_terminate.rs, restart_recovery.rs | 남김. exact 종료 엔진; idle 전용 요청은 child에서 추가 |
 | E58 | effort.rs:135–142 | 남김. 같은 판정을 E59·E60에 전달 |
 | E59 | effort.rs:146–205 | 첫 커밋에서 바꿈 |
-| E60 | effort.rs:257–262, tui_passthrough.rs:94,98 | 첫 커밋에서 바꿈 |
+| E60 | effort.rs, tui_passthrough.rs:94,98 | 첫 커밋에서 바꿈 |
 | E61 | tui_passthrough/herdr_settings.rs:20–80 | 남김. 실제 Bound target 확인 |
 | E62 | provider_settings.rs:194,237–263 | 남김. Tmux일 때만 기존 model relaunch |
 | E63 | provider_settings.rs:119–131 | 남김. 결정된 실행 노드/명령 대상 사용 |
@@ -644,9 +644,9 @@ E65~E93 — 정리·복구·출력·배치
 |---|---|---|
 | E65 | session_idle_cleanup.rs:75–87 | Herdr skip 유지. Herdr 자식 해제는 주기 thread_lifecycle이 소유 |
 | E66 | session_locator.rs:185 | 바꿈(공통). fresh child에서 old tmux 관측 생략 |
-| E67 | tmux_watcher/host_gate.rs:153 | 남김. Herdr/Hold kill 금지 |
-| E68 | watchers/lifecycle/watch_host.rs:30–77 | 남김. 행·marker 기준 |
-| E69 | watchers/lifecycle/restore.rs:692 | 남김. keyed startup teardown |
+| E67 | [T3 이전 host gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/host_gate.rs#L153) | 남김. Herdr/Hold kill 금지 |
+| E68 | [T3 이전 watch host](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/watch_host.rs#L30-L77) | 남김. 행·marker 기준 |
+| E69 | [T3 이전 restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/restore.rs#L692) | 남김. keyed startup teardown |
 | E70 | `tmux_reaper/host_guard.rs` (removed; former lines 75,92) | 남김. keyed 보호 |
 | E71 | session_resume.rs:406–413 | 남김. 기존 selector Tmux 보존, Herdr/Hold 차단 |
 | E72 | herdr_reader.rs:184–218 | 바꿈. 복구 후 최신 행, seed·주기 idle 진행 — [w2-P1-5] 소비자 앞 exact retire·owner 단위 Hold. |

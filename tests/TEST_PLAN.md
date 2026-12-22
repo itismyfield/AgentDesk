@@ -11,7 +11,7 @@
 | --- | --- | --- | --- |
 | `unit` | 직렬화, 저장, mailbox state 같은 로컬 불변식 검증 | `src/services/discord/*` 개별 테스트 모듈 | 모듈별 `cargo test --lib <module::path>` |
 | `state-transition integration` | DB + policy + dispatch 상태 전이 검증 | PostgreSQL이 필요한 lib 시험(`scripts/ci/pg_test_classifier.py`가 분류) | `just test-postgres` (lib 시험 전체를 PG 시험 서버에 대고 실행, `POSTGRES_TEST_DATABASE_URL_BASE` 필요) |
-| `failure-recovery` | restart / reconcile / outbox / delayed-worker 복구 경계 검증 | `src/high_risk_recovery.rs` | `cargo test --lib high_risk_recovery::` |
+| `failure-recovery` | restart / reconcile / outbox / delayed-worker 복구 경계 검증 | [T3 이전 high risk recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/high_risk_recovery.rs) | `cargo test --lib high_risk_recovery::` |
 
 ### 현재 고정 실행 경로
 
@@ -279,4 +279,4 @@ tests/
 └── test_*.py, test_*.sh  ← Python·셸 시험(주로 scripts/ 검사기의 자기 시험)
 ```
 
-단위·통합 Rust 시험은 `tests/`가 아니라 lib 안(`src/**`의 `#[cfg(test)]` 모듈과 `*_tests.rs`)에 있다. recovery lane 모듈 경계는 `src/high_risk_recovery.rs`다.
+단위·통합 Rust 시험은 `tests/`가 아니라 lib 안(`src/**`의 `#[cfg(test)]` 모듈과 `*_tests.rs`)에 있다. recovery lane 모듈 경계는 [T3 이전 high risk recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/high_risk_recovery.rs)다.

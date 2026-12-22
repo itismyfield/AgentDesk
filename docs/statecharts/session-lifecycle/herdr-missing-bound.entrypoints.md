@@ -33,7 +33,7 @@ The search covered the five hosted-record mutation APIs, their callers, direct S
 | 22 | `src/services/discord/herdr_terminate/root_replaced.rs:536` recovery | `Retire` projection | Existing RootReplaced/MarkerLost strict proof; not broadened to Unknown |
 | 23 | `src/services/discord/recovery_engine/herdr_row_end.rs:492` row end | `Boundary` / `Retire` projection | Existing terminal source proof |
 | 24 | `src/services/discord/recovery_engine/herdr_row_end_live.rs:67` live row end | `Boundary` / `Retire` projection | Existing managed-turn settlement |
-| 25 | `src/services/claude/herdr_return.rs:84` return retirement | `Retire` projection | Existing explicit return path, unchanged |
+| 25 | [T3 이전 herdr return](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/herdr_return.rs#L84) return retirement | `Retire` projection | Existing explicit return path, unchanged |
 | 26 | [`return_legacy_pg` at the frozen revision](https://github.com/itismyfield/AgentDesk/blob/1161162a18c87a0514f53dd7ae5dac3c830149cb/src/db/dispatched_sessions/hosted_execution/legacy_return.rs) removes the retired record | Outside model: legacy return | Retired proof plus exact owner/nonce SQL; no Missing fix changes this path |
 | 27 | `src/services/discord/runtime_bootstrap.rs:860` reconciliation latch | `Reconnect`, `Reboot` | Boot ordering, durable row survives process restart |
 | 28 | `src/services/discord/herdr_terminate/root_replaced/preclaim.rs:19` preclaim | `Input` / `Read` projection | Existing remembered/replaced-server candidates only; ordinary Missing is not recovered here |
@@ -42,7 +42,7 @@ The search covered the five hosted-record mutation APIs, their callers, direct S
 | 31 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:53` early | `Read`, proposed `Retire`, `Launch` or `Reject` | Claude origin classified as person, no managed active turn required by the early path |
 | 32 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:9` running | `active = TRUE`; `Boundary` | Existing working-turn temporary hold, retained until a real boundary |
 | 33 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:194` late | `Read` / `Boundary` projection | Pre-submit recheck after claim; must not silently fall back to the old pane |
-| 34 | `src/services/discord/queue_io/input_owner/claude_handoff.rs:566` observe | `Read` | Unknown record/foreign owner/unavailable target also yield Held; none proves Missing |
+| 34 | `src/services/discord/queue_io/input_owner/claude_handoff.rs` observe | `Read` | Unknown record/foreign owner/unavailable target also yield Held; none proves Missing |
 | 35 | `src/services/claude_tui/host_input/busy/herdr.rs:222` liveness read | `Read` / frozen `held` | False `execution_alive` is not itself Missing; transcript section is outside this lane |
 | 36 | `src/services/claude_tui/host_input/busy.rs:192` observation probe | `HeldWatch` | No context, or absent execution, reads Unknown; immutable None context is also possible |
 | 37 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:44` running fallback arm | `watching`; `Boundary` | Working-turn hold; preserve boundary wake, avoid inventing an idle retry |
@@ -53,7 +53,7 @@ The search covered the five hosted-record mutation APIs, their callers, direct S
 | 42 | `src/services/discord/queue_io/input_owner/effect.rs:166` cause watch | `watching`; cause projection | Lock/buffer/transcript cause; unchanged legacy path |
 | 43 | `src/services/discord/queue_io/input_owner/effect/claude.rs:103` actual busy transaction | `EarlyBusy` → `LosePane` → `BusyEffect` → `EffectWatch` | Capture can fail after Busy admission. Exact Missing rejudges the same idle front once; an active turn preserves it until `Boundary` |
 | 44 | `src/services/discord/queue_io/input_owner/effect/codex.rs:71` Codex cause | Outside model: legacy screen | Codex path, unchanged |
-| 45 | `src/services/discord/queue_io/input_owner/effect/codex.rs:182` Codex composer | Outside model: legacy screen | Codex path, unchanged |
+| 45 | `src/services/discord/queue_io/input_owner/effect/codex.rs` Codex composer | Outside model: legacy screen | Codex path, unchanged |
 | 46 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:187` writer boot hold | `Reconnect` / waiting projection | All origins; readiness probe, not a dead exact-pane probe |
 | 47 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:936` synthetic native wait | `active`; `Boundary` projection | Internal/command start; native turn must clear before its own start |
 | 48 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1032` writer refusal | `Reconnect` / waiting projection | Writer/bootstrap readiness probe |
@@ -97,7 +97,7 @@ The frozen 61 rows above remain the exhaustive pre-change census. These seven ro
 | # | Entry / current file:line | Model value / action | Scope and origin |
 |---|---|---|---|
 | 69 | `src/services/discord/router/message_handler/intake_turn/owned_busy/missing_watch.rs:11` exact view/current row/front/active proof | `EffectWatch` | Ready requests the existing drive; the probe never retires, disposes or writes. Active and foreign rows end watching without disposing the original; unreadable reads do not prove Missing. |
-| 70 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1719` BusyClaude probe guard field | `EarlyBusy` / `BusyEffect` | Passes the human front and captured host into the common guard; no added Legacy/internal-origin policy. |
+| 70 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs` BusyClaude probe guard field | `EarlyBusy` / `BusyEffect` | Passes the human front and captured host into the common guard; no added Legacy/internal-origin policy. |
 | 71 | `src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:89` notice debt | `Reject`, `FirstNoticeFails` | Same exact claim owns queue settlement; repeated Failure preserves first reason and never removes a later front. |
 | 72 | `src/services/discord/outbound/serenity_reference/recovery_notice.rs:15` persistent enqueue and delivery | `FirstNoticeFails`, `OutboxPost` | Internal outbound reason metadata only; same reference and nonce through the existing lifecycle sender, no retained input. |
 | 73 | `src/server/outbox_actionable_delivery.rs:144` refusal-notice delegate | `RestRecovers`, `OutboxPost` | Existing outbox retry worker calls the same sender; no new REST path or schema. |

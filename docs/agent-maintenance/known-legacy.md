@@ -46,7 +46,7 @@ Every entry uses the common §8 schema: `feature`, `canonical_modules`,
   invariant is preserved); no `new_feature` that introduces a parallel
   synthetic writer.
 - tests: PG-only high-risk recovery suite under
-  `src/high_risk_recovery.rs` and the inflight
+  [T3 이전 high risk recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/high_risk_recovery.rs) and the inflight
   cancel/recovery suites.
 - related_issues: #896 (origin), #1283 (cancel-induced death immediate
   re-attach), #1138 (lifecycle restructure).

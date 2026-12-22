@@ -240,7 +240,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E35 | 기존 src/services/discord/commands/control.rs:510, src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | 명시 clear로 제거된 원본은 종결. 단순 세션 교체는 현재 세션 해석, request pin 거부 아님 |
 | E36 | 기존 src/services/discord/commands/control.rs:619, src/services/turn_orchestrator/herdr_user_stop.rs:14 | Stop은 기존 실행기 intent. 실패 입력 재큐잉/선택 삭제/새 kill 권한 없음 |
 | E37 | 기존 API src/server/routes/queue_api.rs:209, src/server/routes/agents_stop.rs:4 | HTTP Cancel/stop 인접 경로. 기존 결과·receipt를 읽어 결정 상태 갱신 |
-| E38 | 기존 src/services/tui_input/target_epoch.rs:51, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
+| E38 | 기존 src/services/tui_input/target_epoch.rs, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
 | E39 | 기존 src/services/discord/router/message_handler/intake_turn/adk_thread.rs | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
 | E40 | 기존 src/config.rs:195, src/db/postgres.rs:25 | 새 설정 타입 연결·migration 부팅. 운영 설정 파일을 읽거나 바꾸지 않음 |
 | E41 | 기존 src/services/discord/queue_dispatch/kickoff.rs:116, :272, :280 | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
@@ -306,9 +306,9 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E65 | 기존 src/services/discord/runtime_bootstrap/queued_recovery_held.rs:159 settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
 | E66 | 기존 src/services/discord/queue_io/input_owner/notice.rs:68 → src/services/discord/queue_io/retained_notice.rs:32 | 원문 보관·재전송 전제 안내. decision 원본에는 내지 않음 |
 | E67 | 기존 src/services/claude_tui/input.rs:126 plan_prompt_submit | CRLF·단독 CR→LF. P2-2 보존 정책을 여기까지 전달 |
-| E68 | 기존 src/services/codex_tui/input.rs:474 plan_prompt_submit | 같은 정규화. P2-2 |
+| E68 | 기존 src/services/codex_tui/input.rs plan_prompt_submit | 같은 정규화. P2-2 |
 | E69 | 기존 src/services/codex_tui/input/submission.rs:10 owned_prompt_plan | 위 결과로 bracketed paste 구성. owner 경로도 같은 변형. P2-2 |
-| E70 | 기존 src/services/codex_tui/input.rs:1182 admit_owned_codex_prompt | owner admission 연결 지점. P2-2 transport 비교 경계 |
+| E70 | 기존 src/services/codex_tui/input.rs admit_owned_codex_prompt | owner admission 연결 지점. P2-2 transport 비교 경계 |
 
 ## 상태 모델
 

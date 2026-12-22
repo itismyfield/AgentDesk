@@ -59,7 +59,7 @@ summary를 읽은 token-root, 다른 episode/parent child, 근거 없는 restore
 
 | 단계 | 코드 대조 (기준 SHA) |
 |---|---|
-| 1 | `owned_input_stop.rs:103–144`가 InputFacts의 열린 opener를 찾는다. |
+| 1 | [T3 이전 owned input stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/owned_input_stop.rs#L103-L144)가 InputFacts의 열린 opener를 찾는다. |
 | 2 | `claude_tui/busy_inject.rs`의 `inject_locked`가 durable frame 등록과 실제 paste/Enter를 수행한다. 등록만으로 흡수를 가정하지 않는다. |
 | 3 | 기존 `input_facts/queued.rs:31–32,207–210`은 Command가 없거나 앞/뒤에 오는 `absorbed_mid_turn` 형식을 지원한다. `:147–168`은 같은 입력의 absorption을 대응시킨다. |
 | 4 | 기준 `claude_stop_identity.rs:214–230`은 attachment/queued_command가 아닌 행을 Neutral로 둔다. `owned_input_rows():168–175`는 owns=false가 되고, `history.rs:551–590`의 기존 taken_rows도 user/Command+UUID만 읽으므로 remove를 row_owner에 그대로 넘기는 것으로 해결되지 않는다. |
@@ -133,9 +133,9 @@ SourceBefore의 두 위반은 같은 3단계 shortest path다.
 
 | 단계 | 모델 사실 | 기준 CBC 코드 대조 |
 |---|---|---|
-| 1 | ExternalOpen | 기존 Claude 세션이 있다. prelaunch는 `router/message_handler/provider_isolation.rs:153–164`에서 ClaudeTui의 transcript path를 미기입으로 두며, intake는 `intake_turn.rs:1636–1656`에서 그 seed와 token birth를 저장한다. |
+| 1 | ExternalOpen | 기존 Claude 세션이 있다. prelaunch는 `router/message_handler/provider_isolation.rs:153–164`에서 ClaudeTui의 transcript path를 미기입으로 두며, intake는 `intake_turn.rs`에서 그 seed와 token birth를 저장한다. |
 | 2 | LiveRootBeforeRuntimeReady | 실제 정상 submit receipt가 live root를 얻는다. `turn_bridge/mod.rs:243–249`의 observer와 `inflight/native_stop_pin.rs:21–32,208–247`은 `matches_owner`인 같은 birth의 accepted pin을 source 기입 이전에도 저장한다. |
-| 3 | Stop(denied) | `native_stop_pin.rs:44–53,97–100`의 `matches_source`는 output_path Some을 요구하고 `claude_stop_identity.rs:115–122`가 restored 판독 전 Err로 거절한다. `pinned_still_current(:179–185)`가 false가 되어 `turn_stop/native_stop.rs:376–409`에서 Escape0·미확인으로 끝난다. fixed는 fresh의 미기입만 분리해 live accepted pin/current source 검증을 유지하면서 Escape1을 허용한다. |
+| 3 | Stop(denied) | `native_stop_pin.rs:44–53,97–100`의 `matches_source`는 output_path Some을 요구하고 `claude_stop_identity.rs:115–122`가 restored 판독 전 Err로 거절한다. `pinned_still_current(:179–185)`가 false가 되어 [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L376-L409)에서 Escape0·미확인으로 끝난다. fixed는 fresh의 미기입만 분리해 live accepted pin/current source 검증을 유지하면서 Escape1을 허용한다. |
 
 이 경로는 반례를 코드와 대조한 정적 매핑이다. 실제 idle submit→pin callback→실제 `!stop`의 수정 전 RED/후 GREEN, source 충돌·복원 H1의 거절 및 guard mutant는 parent 레인의 진입점 시험 증거로 별도 확인한다.
 

@@ -17,6 +17,6 @@ The model assumes that a turn lasts at least one presence tick, while an idle ga
 |---|---|
 | `Observe` | `discord/turn_presence/supervisor.rs` `apply`: the Idle `wake` call and the Busy `busy_woken` wake |
 | `Pass` | `discord/router/message_handler/intake_turn/owned_busy.rs` `OwnerTurn::early`: Busy runs `prepare` and `paste_busy`; Herdr Idle waits for readiness |
-| `StartTurn` | `discord/tui_prompt_relay/synthetic_start/claim.rs`: a self-started turn claims no mailbox lease |
+| `StartTurn` | [T3 이전 claim](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tui_prompt_relay/synthetic_start/claim.rs): a self-started turn claims no mailbox lease |
 
 Regression tests: `turn_presence::supervisor_tests::an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell` and `late_tests::a_front_held_behind_a_background_turn_joins_the_next_self_started_turn_pg`. The second test follows the actual path: `turn_completion_pending`, a background turn, then a busy-spell wake and paste.

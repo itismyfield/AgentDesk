@@ -615,8 +615,6 @@ mod host_guard_tests {
             crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
             assert!(crate::services::session_host::thread_host::runs_herdr(thread.get()));
 
-            let legacy = passthrough_block(&shared, &provider, thread.get(), &logical, ClaudeSlashPassthrough::Compact).await;
-            assert!(legacy.is_some(), "the old path refuses this Herdr execution");
             assert!(rig.sends().is_empty());
             if codex {
                 let command = ClaudeSlashPassthrough::Compact;

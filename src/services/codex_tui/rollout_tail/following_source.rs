@@ -489,11 +489,7 @@ fn tail_source_with_clock<L: Into<HostLiveness>>(
             }
             Some(Ok(n)) => {
                 #[cfg(all(any(test, feature = "test-support"), unix))]
-                crate::services::codex::actual_submit_tests::source_io::read(
-                    &file,
-                    "rollout_tail",
-                    n as u64,
-                );
+                crate::services::codex::source_io::read(&file, "rollout_tail", n as u64);
                 death.reset();
                 current_offset += n as u64;
                 partial_line.extend_from_slice(&buf[..n]);

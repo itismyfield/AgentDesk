@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::process::Command;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -8,9 +8,6 @@ use crate::db::session_status::{
     is_terminal_status, is_user_wait_status, normalize_session_status,
 };
 use crate::domain::session_identity::SessionIdentity;
-
-#[cfg(unix)]
-use crate::services::session_host::legacy_collapse::tmux_live_pane_bool;
 
 const REMOTE_HEARTBEAT_GRACE_SECS: i64 = 90;
 
@@ -24,8 +21,6 @@ pub struct EffectiveSessionState {
 #[derive(Default)]
 pub struct SessionActivityResolver {
     pub local_host_aliases: Option<HashSet<String>>,
-    tmux_live_cache: HashMap<String, bool>,
-    tmux_ready_cache: HashMap<String, bool>,
 }
 
 impl SessionActivityResolver {
@@ -53,114 +48,50 @@ impl SessionActivityResolver {
         active_dispatch_id: Option<&str>,
         last_heartbeat: Option<&str>,
     ) -> EffectiveSessionState {
-        let local_host_aliases = self.local_host_aliases().clone();
-        let now = Utc::now();
-        let live_cache = &mut self.tmux_live_cache;
-        let ready_cache = &mut self.tmux_ready_cache;
-        let mut probe_tmux_live = |tmux_name: &str| {
-            // Another host's session is never probed by name; its heartbeat decides instead.
-            let refusal = crate::services::session_host::operation_policy::marker_refusal;
-            if refusal(tmux_name).is_some() {
-                return None;
-            }
-            if let Some(cached) = live_cache.get(tmux_name) {
-                return Some(*cached);
-            }
-            #[cfg(unix)]
-            let live = tmux_live_pane_bool(tmux_name);
-            #[cfg(not(unix))]
-            let live = false; // tmux not available on Windows
-            live_cache.insert(tmux_name.to_string(), live);
-            Some(live)
-        };
-        let mut probe_tmux_ready = |tmux_name: &str| {
-            if let Some(cached) = ready_cache.get(tmux_name) {
-                return *cached;
-            }
-            #[cfg(unix)]
-            let ready = crate::services::provider::session_source::session_provider(
-                None,
-                session_key,
-                tmux_name,
-            )
-            .map(|provider| {
-                let binding =
-                    crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_name);
-                let runtime_kind = binding
-                    .as_ref()
-                    .map(|binding| binding.runtime_kind)
-                    .or_else(|| {
-                        crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux_name)
-                    });
-                if let Some(ready) = binding
-                    .as_ref()
-                    .and_then(|binding| {
-                        crate::services::tui_turn_state::runtime_binding_ready_for_input(
-                            &provider, binding, true,
-                        )
-                    })
-                    .map(crate::services::tui_turn_state::TuiReadyState::is_ready)
-                {
-                    return ready;
-                }
-                crate::services::provider::tmux_session_fallback_ready_for_input(
-                    tmux_name,
-                    &provider,
-                    runtime_kind,
-                )
-                .is_some_and(crate::services::pane_readiness::FallbackPaneReadiness::is_ready)
-            })
-            .unwrap_or(false);
-            #[cfg(not(unix))]
-            let ready = false; // tmux not available on Windows
-            ready_cache.insert(tmux_name.to_string(), ready);
-            ready
-        };
-
-        resolve_effective_state_with(
-            &local_host_aliases,
-            session_key,
-            raw_status,
-            active_dispatch_id,
-            last_heartbeat,
-            now,
-            &mut probe_tmux_live,
-            &mut probe_tmux_ready,
-        )
+        self.resolve_db_only(session_key, raw_status, active_dispatch_id, last_heartbeat)
     }
 
-    /// DB/heartbeat-only liveness resolution that NEVER spawns a tmux probe.
-    ///
-    /// Used by the read-only active-session audit on `/api/health/detail`, which
-    /// is contractually an off-hot-path DB/evidence pass: it must not block the
-    /// request on synchronous tmux (`has_live_pane` / pane-readiness) probes for
-    /// local session keys. Every host (local or remote) is resolved via
-    /// heartbeat recency only, so an unknown/stale heartbeat reads as not-live.
     pub fn resolve_db_only(
         &mut self,
-        session_key: Option<&str>,
+        _session_key: Option<&str>,
         raw_status: Option<&str>,
         active_dispatch_id: Option<&str>,
         last_heartbeat: Option<&str>,
     ) -> EffectiveSessionState {
         let now = Utc::now();
-        // Empty alias set ⇒ no key is treated as local ⇒ the local-host branch
-        // (the only tmux-probing branch) is never taken; heartbeat recency is the
-        // sole liveness signal. The closures are unreachable but required by the
-        // shared signature.
-        let no_local_aliases: HashSet<String> = HashSet::new();
-        let mut never_live = |_tmux_name: &str| Some(false);
-        let mut never_ready = |_tmux_name: &str| false;
-        resolve_effective_state_with(
-            &no_local_aliases,
-            session_key,
-            raw_status,
-            active_dispatch_id,
-            last_heartbeat,
-            now,
-            &mut never_live,
-            &mut never_ready,
-        )
+        let status = normalize_session_status(raw_status, 0);
+        if is_terminal_status(status) {
+            return EffectiveSessionState {
+                status,
+                active_dispatch_id: None,
+                is_working: false,
+            };
+        }
+
+        let has_work_signal = has_work_signal(status, active_dispatch_id);
+        let is_live = has_work_signal && heartbeat_is_recent(last_heartbeat, now);
+        let effective_status = if is_live && has_work_signal {
+            crate::db::session_status::TURN_ACTIVE
+        } else if is_bg_wait_status(status) {
+            AWAITING_BG
+        } else if is_user_wait_status(status) {
+            if status == IDLE { IDLE } else { AWAITING_USER }
+        } else if status == DISCONNECTED {
+            DISCONNECTED
+        } else {
+            IDLE
+        };
+
+        EffectiveSessionState {
+            status: effective_status,
+            active_dispatch_id: if is_live {
+                active_dispatch_id.map(str::to_string)
+            } else {
+                None
+            },
+            is_working: effective_status == crate::db::session_status::TURN_ACTIVE
+                || effective_status == AWAITING_BG,
+        }
     }
 
     fn local_host_aliases(&mut self) -> &HashSet<String> {
@@ -189,69 +120,6 @@ fn load_local_host_aliases() -> HashSet<String> {
         }
     }
     aliases
-}
-
-#[allow(clippy::too_many_arguments)]
-fn resolve_effective_state_with<LiveProbe, ReadyProbe>(
-    local_host_aliases: &HashSet<String>,
-    session_key: Option<&str>,
-    raw_status: Option<&str>,
-    active_dispatch_id: Option<&str>,
-    last_heartbeat: Option<&str>,
-    now: DateTime<Utc>,
-    probe_tmux_live: &mut LiveProbe,
-    probe_tmux_ready: &mut ReadyProbe,
-) -> EffectiveSessionState
-where
-    LiveProbe: FnMut(&str) -> Option<bool>,
-    ReadyProbe: FnMut(&str) -> bool,
-{
-    let status = normalize_session_status(raw_status, 0);
-    if is_terminal_status(status) {
-        return EffectiveSessionState {
-            status,
-            active_dispatch_id: None,
-            is_working: false,
-        };
-    }
-
-    let has_work_signal = has_work_signal(status, active_dispatch_id);
-    let is_live = if has_work_signal {
-        match session_key.and_then(parse_session_key) {
-            Some((host, tmux_name)) if local_host_aliases.contains(&host) => {
-                match probe_tmux_live(&tmux_name) {
-                    Some(tmux_live) => tmux_live && !probe_tmux_ready(&tmux_name),
-                    None => heartbeat_is_recent(last_heartbeat, now),
-                }
-            }
-            Some(_) => heartbeat_is_recent(last_heartbeat, now),
-            None => heartbeat_is_recent(last_heartbeat, now),
-        }
-    } else {
-        false
-    };
-    let effective_status = if is_live && has_work_signal {
-        crate::db::session_status::TURN_ACTIVE
-    } else if is_bg_wait_status(status) {
-        AWAITING_BG
-    } else if is_user_wait_status(status) {
-        if status == IDLE { IDLE } else { AWAITING_USER }
-    } else if status == DISCONNECTED {
-        DISCONNECTED
-    } else {
-        IDLE
-    };
-
-    EffectiveSessionState {
-        status: effective_status,
-        active_dispatch_id: if is_live {
-            active_dispatch_id.map(str::to_string)
-        } else {
-            None
-        },
-        is_working: effective_status == crate::db::session_status::TURN_ACTIVE
-            || effective_status == AWAITING_BG,
-    }
 }
 
 fn has_work_signal(status: &str, active_dispatch_id: Option<&str>) -> bool {
@@ -304,13 +172,9 @@ mod tests {
             .to_string()
     }
 
-    /// `resolve_db_only` must NOT take the local-host (tmux-probing) branch even
-    /// for a key whose host matches a local alias: it resolves via heartbeat
-    /// recency only, so a recent heartbeat reads as working without any tmux probe.
     #[test]
     fn resolve_db_only_uses_heartbeat_not_tmux_for_local_keys() {
         let mut resolver = SessionActivityResolver::new();
-        // Force a local alias so `resolve` (the non-db path) would tmux-probe.
         resolver.local_host_aliases = Some(HashSet::from(["localbox".to_string()]));
 
         let recent = resolver.resolve_db_only(
@@ -335,9 +199,7 @@ mod tests {
             "stale heartbeat ⇒ not working (db-only verdict)"
         );
 
-        // Crucially, no tmux probe cache entry was ever populated.
-        assert!(resolver.tmux_live_cache.is_empty());
-        assert!(resolver.tmux_ready_cache.is_empty());
+        assert_eq!(stale.active_dispatch_id, None);
     }
 
     /// An unknown heartbeat in db-only mode reads as not-live (cannot prove fresh).
@@ -351,7 +213,6 @@ mod tests {
             None,
         );
         assert!(!state.is_working);
-        assert!(resolver.tmux_live_cache.is_empty());
     }
 
     #[test]

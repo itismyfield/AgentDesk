@@ -54,7 +54,7 @@
 | `src/services/tui_input/human_frame/history.rs:185` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/tui_prompt_dedupe/handoff.rs:589` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs:280` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs:242` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
+| [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L242) | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 
 ## 규칙과 결과
 

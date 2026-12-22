@@ -83,9 +83,8 @@ pub(super) use activity_heartbeat::maybe_refresh_active_turn_activity_heartbeat;
 use bridge_latency_spans::BridgeLatencySpans;
 pub(super) use cancel_finalize_policy::sync_inflight_restart_mode_from_cancel;
 pub use cancel_finalize_policy::{
-    is_done_setting_terminal_frame, resolve_bridge_owner_channel,
-    should_finalize_cancel_after_recv, should_record_final_turn_transcript,
-    should_suppress_headless_delivery_for_cancel,
+    is_done_setting_terminal_frame, should_finalize_cancel_after_recv,
+    should_record_final_turn_transcript, should_suppress_headless_delivery_for_cancel,
 };
 pub use recovery_text::{
     auto_retry_with_history, release_retry_pending, take_session_retry_context_for_turn_with_audit,

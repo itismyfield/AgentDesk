@@ -208,8 +208,6 @@ pub(in crate::services::discord) use delivery_lease_cell::{
 pub(crate) use recovery_engine::herdr_reader::local_reconnect_health as herdr_reconnect_health;
 #[allow(unused_imports)]
 pub(in crate::services) use relay_coord::TmuxRelayCoord;
-#[cfg(all(test, unix))]
-pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
 pub(in crate::services::discord) use {
     crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
     relay_health::RelayFrontierToken,
@@ -378,8 +376,6 @@ pub(in crate::services::discord) use queue_io::{
 pub(crate) use router::try_intake_runtime_transition_after_redirect;
 #[cfg(test)]
 pub(crate) use session_runtime::resume_launch_state_for_tests;
-#[cfg(all(unix, test))]
-pub(crate) use tui_prompt_relay::rehydration::rehydrate_codex_tui_binding_for_tests;
 
 use session_runtime::{
     DiscordSession, RuntimeChannelBindingStatus, WorktreeInfo, auto_restore_session,

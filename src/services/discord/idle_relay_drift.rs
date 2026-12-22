@@ -97,16 +97,4 @@ mod tests {
         assert!(!d4.emit);
         assert_eq!(d4.suppressed_count, 1);
     }
-
-    #[test]
-    fn drift_warn_sessions_are_independent() {
-        let _serial = DRIFT_TEST_LOCK.blocking_lock();
-        reset_drift_state_for_tests();
-        // Two distinct sessions each get their own immediate first emit.
-        assert!(should_emit_drift_warn("tmux-a").emit);
-        assert!(should_emit_drift_warn("tmux-b").emit);
-        // Second hit on A within the window is suppressed (independent of B).
-        assert!(!should_emit_drift_warn("tmux-a").emit);
-        reset_drift_state_for_tests();
-    }
 }

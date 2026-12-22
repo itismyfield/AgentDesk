@@ -220,7 +220,6 @@ pub async fn running_session(
     if busy {
         busy_turn(shared, channel_id, tmux_name).await;
     }
-    crate::services::discord::register_resume_watcher_for_tests(shared, channel_id, tmux_name);
     let base = tmux_name
         .strip_prefix("AgentDesk-claude-")
         .expect("a claude name");

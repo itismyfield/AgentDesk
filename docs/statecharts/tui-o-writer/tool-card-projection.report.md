@@ -23,7 +23,7 @@ Claude와 Codex 모두 첫 호출이 2초 마감을 시작한다. 여덟 번째 
 | 진입점 | 코드 |
 | --- | --- |
 | 시작 | [publishing.rs:7](../../../src/services/tui_o/writer/actor/publishing.rs#L7)의 채널 actor가 캡처와 게시 루프를 연다. 1초 폴 계약은 [actor.rs:23](../../../src/services/tui_o/writer/actor.rs#L23)에 있다. |
-| 부팅 및 새 실행 범위 | [fresh_resume.rs:156](../../../src/services/tui_o/writer/actor/fresh_resume.rs#L156)의 공통 deriver가 원장 상태를 복구한다. |
+| 부팅 및 새 실행 범위 | [fresh_resume.rs](../../../src/services/tui_o/writer/actor/fresh_resume.rs)의 공통 deriver가 원장 상태를 복구한다. |
 | 전사 캡처 및 재생 | [retained_capture.rs:112](../../../src/services/tui_o/writer/rotation/retained_capture.rs#L112)와 [readers.rs:135](../../../src/services/tui_o/writer/rotation/readers.rs#L135)가 공통 파생 경로를 사용한다. |
 | 이벤트 없는 재개 | [publishing.rs:299](../../../src/services/tui_o/writer/actor/publishing.rs#L299)에서 기한이 지난 묶음을 기존 게시 대기열에 넣는다. |
 

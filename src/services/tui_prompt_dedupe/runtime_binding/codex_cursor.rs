@@ -364,7 +364,7 @@ fn persist_checkpoint(
     temp.as_file().sync_all()?;
     temp.persist(&path).map_err(|error| error.error)?;
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    crate::services::codex::actual_submit_tests::source_io::advance(
+    crate::services::codex::source_io::advance(
         Path::new(&binding.output_path),
         "durable_cursor_commit",
         previous_offset,
@@ -483,7 +483,7 @@ fn advance_cursor(
         entry.value = binding;
         entry.recorded_at = Instant::now();
         #[cfg(all(any(test, feature = "test-support"), unix))]
-        crate::services::codex::actual_submit_tests::source_io::advance(
+        crate::services::codex::source_io::advance(
             Path::new(output_path),
             "runtime_cursor_commit",
             start,

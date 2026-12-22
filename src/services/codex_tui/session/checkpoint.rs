@@ -52,7 +52,7 @@ impl Source {
         let observed_file = file.try_clone()?;
         file.take(end - start).read_to_end(&mut bytes)?;
         #[cfg(all(any(test, feature = "test-support"), unix))]
-        crate::services::codex::actual_submit_tests::source_io::read(
+        crate::services::codex::source_io::read(
             &observed_file,
             "checkpoint_record",
             bytes.len() as u64,
@@ -106,11 +106,7 @@ pub fn boundary(file: &mut File, offset: u64) -> io::Result<u64> {
         file.seek(SeekFrom::Start(start))?;
         file.read_exact(&mut chunk[..len])?;
         #[cfg(all(any(test, feature = "test-support"), unix))]
-        crate::services::codex::actual_submit_tests::source_io::read(
-            file,
-            "checkpoint_boundary",
-            len as u64,
-        );
+        crate::services::codex::source_io::read(file, "checkpoint_boundary", len as u64);
         if let Some(index) = chunk[..len].iter().rposition(|byte| *byte == b'\n') {
             return Ok(start + index as u64 + 1);
         }
@@ -267,11 +263,7 @@ pub(crate) fn first_user_record_created_since(
         line.clear();
         let read = reader.read_line(&mut line).ok()?;
         #[cfg(all(any(test, feature = "test-support"), unix))]
-        crate::services::codex::actual_submit_tests::source_io::read(
-            reader.get_ref(),
-            "checkpoint_scan",
-            read as u64,
-        );
+        crate::services::codex::source_io::read(reader.get_ref(), "checkpoint_scan", read as u64);
         if read == 0 || !line.ends_with('\n') {
             return None;
         }

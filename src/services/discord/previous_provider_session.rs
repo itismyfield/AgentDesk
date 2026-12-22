@@ -983,7 +983,7 @@ fn recorded_idle(
 ) -> bool {
     use crate::services::claude_tui::activity::{self, processes::Descendants};
     use crate::services::codex_tui::readiness::{self, Pane, Verdict};
-    use crate::services::platform::tmux::PaneLiveness;
+    use crate::services::session_host::HostLiveness;
     let observe_source = || {
         binding_context::current_transcript_pin(
             provider.as_str(),
@@ -1020,7 +1020,7 @@ fn recorded_idle(
         ProviderKind::Codex => matches!(
             readiness::decide(
                 Pane {
-                    liveness: PaneLiveness::Live,
+                    liveness: HostLiveness::Live,
                     nonce: Some(nonce.to_owned()),
                     floor: Some(context.created_at),
                     source: pin.path.clone(),

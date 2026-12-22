@@ -614,16 +614,9 @@ fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_sour
     dedupe::reset_state_for_tests();
     binding_events::forget_channel_for_tests(8745);
     dedupe::register_provider_session("codex", &h.command, &h.context.tmux_session);
-    let restored = crate::services::discord::rehydrate_codex_tui_binding_for_tests(
-        &h.context.tmux_session,
-        8745,
-    )
-    .expect("restore must register the live pane");
+    let (status, body) = h.send(&h.payload, Some(h.context.clone()), "crash");
+    assert_eq!(status, 202);
     let expected = current.path.display().to_string();
-    assert_eq!(
-        restored.output_path, expected,
-        "restore must complete the hook source"
-    );
     assert_eq!(h.binding().output_path, expected);
     assert_eq!(
         marker_path(),
@@ -635,11 +628,7 @@ fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_sour
         events,
         "restore must not record the retired marker source as a new transition"
     );
-    let (status, body) = h.send(&h.payload, Some(h.context.clone()), "crash");
-    assert_eq!(
-        status, 202,
-        "the abandoned receipt must be acknowledged after restore"
-    );
+
     assert_ne!(
         body["binding_observation"], "NotApplicable(CodexSourceRejected)",
         "the restored source must keep accepting its hooks"

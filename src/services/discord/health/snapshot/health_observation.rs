@@ -297,12 +297,10 @@ pub(super) async fn channel_entries<'s>(
             };
             #[cfg(unix)]
             let reachability = relay_verdict.report();
-            // Only a legacy relay-stall candidate needs a live pane observation.
             let can_be_desynced = session.desynced;
             if can_be_desynced
                 && !binding_stall::o_owns(channel.get())
                 && let Some(name) = relay_health.tmux_session.as_deref()
-                && crate::services::discord::host_liveness::local_tmux(name, None)
                 && Instant::now() < deadline
             {
                 relay_health.tmux_alive = timeout_at(

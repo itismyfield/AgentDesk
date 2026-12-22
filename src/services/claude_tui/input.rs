@@ -19,6 +19,9 @@ use crate::services::tui_input::literal_chunks::split_literal_chunks;
 
 pub(crate) const PASTE_STEP: &str = "paste-buffer";
 
+pub(super) const POST_LITERAL_SETTLE: Duration = Duration::from_millis(200);
+pub(super) const POST_PASTE_BUFFER_SETTLE: Duration = Duration::from_millis(200);
+
 const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 const PROMPT_READY_DEBUG_TAIL_LINES: usize =
     crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES;

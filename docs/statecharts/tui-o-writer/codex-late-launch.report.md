@@ -9,7 +9,7 @@ DESIGN_READY
 
 흐름: 첫 입력 admission에서 `(send-start, send-finish, bind-seq, turn-order)`를 고정 → 현재 incarnation이 입증한 fresh rollout 발견 시 **기존 source authority/retired/child 검사 그대로** 바인딩을 publish → 비동기 adoption actor가 첫 prompt와 이후의 완전한 기록을 분류 → 기존 intake fence 획득 → 같은 규칙으로 다시 읽고 source/binding/nonce/입력/전송 경계를 확인 → durable init을 offset 0으로 기록 → Committed 뒤 O가 기존 캡처/identity/ledger를 통해 재생한다. 첫 출력이 첫 판정 전이나 fence 대기 중 이미 쓰여도 이 첫 턴으로 입증되면 버리지 않는다. 출력이 증가한 경우 기존 `Taken::Again`처럼 최신 완전한 prefix로 다시 판정하며, 알려진 prefix 바이트가 바뀌면 거절한다.
 
-근거: `first_input.rs:45-55`는 prompt를 이미 argv에 싣는다. `rollout_tail/handoff.rs:67-83`의 discovery/marker는 binding event가 아니다. `session.rs:304-375`, `runtime_binding/codex_hook.rs:15`, `binding_events.rs:564-589`를 통과한 publication이 필요하다. `late_adopt/codex.rs:203-230`과 `:314-347`의 두 판정 모두 바꿔야 한다. `activation.rs:195-246`의 adoption lock, custody 검사, durable init 후 Committed 순서는 유지한다. 이 절의 생략 경로는 아래 전수표의 `src/services/` 접두사를 따른다.
+근거: `first_input.rs:45-55`는 prompt를 이미 argv에 싣는다. [T3 이전 handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/rollout_tail/handoff.rs#L67-L83)의 discovery/marker는 binding event가 아니다. `session.rs:304-375`, `runtime_binding/codex_hook.rs:15`, `binding_events.rs:564-589`를 통과한 publication이 필요하다. `late_adopt/codex.rs:203-230`과 `:314-347`의 두 판정 모두 바꿔야 한다. `activation.rs:195-246`의 adoption lock, custody 검사, durable init 후 Committed 순서는 유지한다. 이 절의 생략 경로는 아래 전수표의 `src/services/` 접두사를 따른다.
 
 구현 접점: `first_input::observe`가 가진 prepared BindingContext와 pinned provider home/source selection을 discovery observer에 전달해야 한다. cwd/mtime로 찾았다는 사실만 받아 publication하면 안 된다. 기존 post-tail 설치와 같은 source의 반복 publish는 idempotent해야 하며, 새 seq/rebind를 만들어 baseline을 이동시키지 않아야 한다.
 
@@ -48,7 +48,7 @@ lock 순서는 기존 activation의 intake fence→candidate를 따른다. lifec
 
 final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 것으로 끝내지 않는다. intake fence·gateway epoch·candidate lock 아래 현재 tmux source authority를 획득하고, 같은 guard를 source/binding/nonce 재확인부터 durable init write·settled 판정·Committed 메모리 표기까지 유지한다. STATE는 source authority 다음으로 읽는다. publisher/삭제 경로는 source authority를 잡은 채 candidate를 기다리지 않는다. lifecycle의 candidate 무효화는 source authority·DB·host I/O 이전에 끝내고 lock을 놓는다. 기존 callback이 역순을 만들지 않는지도 구현 시험으로 확인한다. 이 단락은 구현 요구이며 현재 activation이 이미 이 구간을 제공한다는 주장이 아니다.
 
-삭제도 같은 직렬화에 포함한다. Codex orphan pass `discord/tui_prompt_relay/rehydration.rs:217-236`, `:665-725` → `runtime_binding.rs:946-961`의 runtime/channel/provider-session mapping 제거는 `with_runtime_binding_authority`(`:147-153`) → `with_tmux_source_authority`를 사용한다. `session_resume.rs`의 `clear_resume_runtime_binding`에서 하는 명시적 binding 제거도 별도로 대조한다. adoption이 먼저 이기면 후속 변경은 기존 O 전이로 처리하고, 변경/eviction이 먼저 이기면 old attempt는 init을 발행하지 않는다. `BeforeWrite`에서 rebind/incarnation 변경/eviction을 각각 경쟁시키고 guard 수명을 final 검사까지 줄인 mutant를 검출한다.
+삭제도 같은 직렬화에 포함한다. Codex orphan pass `discord/tui_prompt_relay/rehydration.rs`,  → `runtime_binding.rs:946-961`의 runtime/channel/provider-session mapping 제거는 `with_runtime_binding_authority`(`:147-153`) → `with_tmux_source_authority`를 사용한다. `session_resume.rs`의 `clear_resume_runtime_binding`에서 하는 명시적 binding 제거도 별도로 대조한다. adoption이 먼저 이기면 후속 변경은 기존 O 전이로 처리하고, 변경/eviction이 먼저 이기면 old attempt는 init을 발행하지 않는다. `BeforeWrite`에서 rebind/incarnation 변경/eviction을 각각 경쟁시키고 guard 수명을 final 검사까지 줄인 mutant를 검출한다.
 
 ### 입력·출력 출처 분류 (최초 판정 = 최종 재판정)
 
@@ -81,7 +81,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | 경로 | 유지/추가할 판단 |
 |---|---|
 | cold fresh / !clear 뒤 첫 입력 | 현재 prepared execution의 spawn nonce, admitted prompt와 turn mark를 먼저 고정한다. discovery publish는 소유권 검사 후에만 한다. first output보다 actor가 늦어져도 위 분류로 재판정한다 |
-| warm / resume | 기존 resumed offset·selected native session·source path를 유지한다. fresh buffered prefix 정책을 offset 0이 아닌 임의 resume에 적용하지 않는다. executed resume proof는 tail 전(`tail_launch.rs:75-99`) 순서 유지 |
+| warm / resume | 기존 resumed offset·selected native session·source path를 유지한다. fresh buffered prefix 정책을 offset 0이 아닌 임의 resume에 적용하지 않는다. executed resume proof는 tail 전([T3 이전 tail launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/tail_launch.rs#L75-L99)) 순서 유지 |
 | daemon restart 전 commit 없음 | 메모리의 checked prefix/baseline을 복원 권한으로 쓰지 않는다. pane source를 기존 rehydration/verified proof로 복원한 뒤 새 admission/현재 turn evidence가 없으면 Deferred/Held. 예전 실행의 prefix만으로 commit 금지 |
 | durable init 뒤 crash (Committed 메모리 표기 전 포함) | `activation::settled`, `host/recover.rs:47-98`로 init·era·posted ledger를 복구한다. 두 번째 init/전송을 발행하지 않는다. offset0 재생은 기존 prepared/posted identity 중복제거 아래서만 실행 |
 | boot snapshot | `cutover.rs:24-30`, `channel_policy/adoption.rs:112-161`의 boot policy/init scope를 유지한다. boot의 init·damaged store·missing root 처리를 cold discovery로 대체하지 않는다 |
@@ -92,9 +92,9 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | 소비 경로 | 현재 코드 좌표 (`src/services/` 아래) | B가 지켜야 할 효과 |
 |---|---|---|
 | Cancel / user stop 진입 | `discord/commands/stop.rs:84-110`, `discord/turn_stop/judged_stop.rs:158-199`, `:320-420` | mailbox의 current token을 재확인. cancelled attempt의 checked prefix 재사용 금지 |
-| native preserve-stop | `discord/turn_stop/native_stop.rs:55-92`, `:195-281`, `codex_stop_delivery.rs:416` | source incarnation과 turn nonce를 함께 유지. buffered output이 있다고 legacy completion으로 강제 정리하지 않음 |
-| clear commit/retire | `discord/commands/control.rs:510-564`, `control/clear_teardown.rs:61-132`, `runtime_binding/codex_policy/clear_relaunch.rs:83-113`, `:205` | 기존 clear boundary/retirement commit 뒤 이전 prefix·baseline을 폐기; confirmed end가 없으면 retirement 권한 확대 금지 |
-| Terminate / teardown | `provider_teardown.rs:40-82`, `session_resume.rs` (`perform_resume_rebind`, `clear_resume_runtime_binding`), `discord/commands/control/clear_teardown.rs:139-201`, `discord/herdr_terminate.rs:223`, `:401` (HTTP 진입은 `src/server/routes/herdr_terminate.rs:40`) | 기존 clearance/execution exclusion만 사용. takeover용 오류가 새로운 kill/delete 허가가 되지 않음 |
+| native preserve-stop | [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L55-L92), `:195-281`, `codex_stop_delivery.rs:416` | source incarnation과 turn nonce를 함께 유지. buffered output이 있다고 legacy completion으로 강제 정리하지 않음 |
+| clear commit/retire | `discord/commands/control.rs:510-564`, `control/clear_teardown.rs:61-132`, [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L83-L113), `:205` | 기존 clear boundary/retirement commit 뒤 이전 prefix·baseline을 폐기; confirmed end가 없으면 retirement 권한 확대 금지 |
+| Terminate / teardown | [T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs#L40-L82), `session_resume.rs` (`perform_resume_rebind`, `clear_resume_runtime_binding`), `discord/commands/control/clear_teardown.rs:139-201`, `discord/herdr_terminate.rs:223`, `:401` (HTTP 진입은 `src/server/routes/herdr_terminate.rs:40`) | 기존 clearance/execution exclusion만 사용. takeover용 오류가 새로운 kill/delete 허가가 되지 않음 |
 | writer cleanup transition | `tui_o/writer/transition_port.rs:115-179`, `tui_o/store/spool/transition.rs:1`, `writer/rotation/codex_end.rs:22-103` | candidate source가 current execution과 겹치면 막는 기존 판단 유지. Codex native end만 확인하며 Claude clear end를 첫 턴 E 권한으로 확대하지 않음 |
 | next input / turn mode | `tui_o/cutover/intake_route.rs:117-122`, `cutover.rs:81-120`, `channel_policy/adoption.rs:196-238` | commit만으로 두 번째 입력을 자동 해제하지 않음. native first-turn confirmation이 기존 hold 해제 조건 |
 | headless/process/remote | `tui_o/cutover/channel_gate.rs:186-208`, `writer/late_adopt/codex.rs:86` | fresh local Codex 범위 밖. 기존 원격/다른 provider 입력·body gate 변경 없음 |
@@ -108,21 +108,21 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | 진입점 | `src/services/` 아래 file:line | 모델 사실/범위 |
 |---|---|---|
 | admission→turn mark | `discord/router/turn_start.rs:499`, `tui_o/cutover.rs:99-120`, `tui_o/channel_policy/adoption.rs:204-238` | first prompt/admission된 경계. clean과 secondInput 구분 |
-| argv create / observe | `codex/tui_session_launch/first_input.rs:45-55`, `:171`, `codex_tui/tail_launch.rs:104` | modal 유무; provider 출력과 actor는 독립 |
-| fresh discovery | `codex_tui/rollout_tail/handoff.rs:70-89` | binding absent/present; 발견 자체는 권한 아님 |
-| warm/resume discovery | `codex_tui/rollout_tail.rs:295`, `:420`, `:443`, `codex_tui/tail_launch.rs:75-99` | 기존 resume proof/offset 유지 |
+| argv create / observe | [T3 이전 first input](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/tui_session_launch/first_input.rs#L45-L55), `:171`, [T3 이전 tail launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/tail_launch.rs#L104) | modal 유무; provider 출력과 actor는 독립 |
+| fresh discovery | [T3 이전 handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/rollout_tail/handoff.rs#L70-L89) | binding absent/present; 발견 자체는 권한 아님 |
+| warm/resume discovery | `codex_tui/rollout_tail.rs:295`, `:420`, `:443`, [T3 이전 tail launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/tail_launch.rs#L75-L99) | 기존 resume proof/offset 유지 |
 | post-tail binding | `codex/tui_session_launch.rs:431`, `codex.rs:556`, `codex_tui/session.rs:304-375` | lateBefore 바인딩 순서 |
 | ordinary hook / launched publication | `tui_prompt_dedupe/runtime_binding/codex_hook.rs:15`, `:299-345`, `:441`, `runtime_binding.rs:257-273` | current incarnation authority 확인. shadow first proof(:93-192)는 publication이 아님 |
-| verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, `codex/absence_launch.rs:361` | verified proof는 별도. cold 변경으로 우회 금지 |
+| verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L361) | verified proof는 별도. cold 변경으로 우회 금지 |
 | durable event / wake | `tui_prompt_dedupe/binding_events.rs:564-589`, `tui_o/writer/late_adopt.rs:25-35` | bind와 check가 별도 전이 |
 | rehydrate / manual rebind | `runtime_binding.rs:350-428`, `runtime_binding/pane_registration.rs:88`, `:249`, `discord/recovery_engine/manual_rebind/episode_handoff.rs:135`, `discord/tui_prompt_relay/herdr_source.rs:314` | restarted→restore. init 복원과 새 commit 구분 |
-| Codex dead/orphan eviction / explicit remove | `discord/tui_prompt_relay/rehydration.rs:217`, `:236`, `:665`, `:721`, `runtime_binding.rs:927-961`, `:147-153`, `session_resume.rs` (`clear_resume_runtime_binding`) | `LateInvalidate`의 rebound/evicted; source authority와 init 직렬화 요구 |
+| Codex dead/orphan eviction / explicit remove | `discord/tui_prompt_relay/rehydration.rs` , , , `runtime_binding.rs:927-961`, `:147-153`, `session_resume.rs` (`clear_resume_runtime_binding`) | `LateInvalidate`의 rebound/evicted; source authority와 init 직렬화 요구 |
 | output classification / emission | `tui_o/shadow/identity.rs:268-337`, `codex_tui/rollout_tail/parser.rs:163-208`, `:714`, `:856-868`, `following_source.rs:297` | clean/announced/identified/unidentified/turnEnd/secondInput/otherTurn. native record와 send를 분리 |
 | first judge | `tui_o/writer/late_adopt/codex.rs:203-230`, `codex/prefix.rs:110-212` | waiting→checked/skipped |
 | fence / final recheck | `late_adopt/codex.rs:255-286`, `:314-347`, `writer/activation.rs:195-246` | checked 뒤 output 증가; 전송 0/1, unsafe commit 여부 |
 | body claim | `tui_o/channel_policy/adoption.rs:294-343` | Legacy sends 0/1. 1은 첫 send 시작 사실이며 무제한 운영 counter를 1로 제한했다는 뜻 아님 |
-| lifecycle 경로 (전 행은 위 표) | `judged_stop.rs:174`, `native_stop.rs:58`, `control.rs:510`, `clear_teardown.rs:61`, `provider_teardown.rs:75`, `host/recover.rs:47` | live/restarted/cancelled/terminated/cleared/stopped. 환경이 한 번 무효화. current/old nonce를 문자열 숫자로 invent하지 않음 |
-| startup reason | `codex_tui/rollout_tail/legacy_selection.rs:14-31`, `codex_tui/input.rs:1013-1041` | waiting/timeout/reasonedFailure |
+| lifecycle 경로 (전 행은 위 표) | `judged_stop.rs:174`, `native_stop.rs:58`, `control.rs:510`, `clear_teardown.rs:61`, [T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs#L75), `host/recover.rs:47` | live/restarted/cancelled/terminated/cleared/stopped. 환경이 한 번 무효화. current/old nonce를 문자열 숫자로 invent하지 않음 |
+| startup reason | `codex_tui/rollout_tail/legacy_selection.rs:14-31`, `codex_tui/input.rs` | waiting/timeout/reasonedFailure |
 
 `lateRevision`은 0(출력 없음), 1(첫 출력까지), 2(checked buffered prefix 뒤 한 번 더 기록이 추가됨)의 유한 ghost다. `lateCheckedRevision`은 initial judge가 읽은 revision이며, 둘이 다르면 eligible append도 Again→재판정해야 한다. `lateCheckedOutput`은 initial에서 buffered 출력을 봤는지 보존하여 그 경우에만 final 재분류를 생략하는 mutant를 표현한다. `LateAppend`는 최신 전체 prefix 분류를 eligible/식별 불가/두 번째 입력/다른 턴/rewrite 중 하나로 바꾼다. append를 무제한 기록열로 모델링하지 않는다.
 

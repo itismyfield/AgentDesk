@@ -49,10 +49,10 @@ impl World {
     }
 
     fn judge(&self, path: &Path) -> Verdict {
-        self.judge_with(path, PaneLiveness::Live, Descendants::NoneObserved)
+        self.judge_with(path, HostLiveness::Live, Descendants::NoneObserved)
     }
 
-    fn judge_with(&self, path: &Path, liveness: PaneLiveness, children: Descendants) -> Verdict {
+    fn judge_with(&self, path: &Path, liveness: HostLiveness, children: Descendants) -> Verdict {
         decide(
             Pane {
                 liveness,
@@ -199,9 +199,9 @@ fn what_proves_no_end_is_never_ready() {
 
     let path = write("ended.jsonl", &ended);
     assert_eq!(live(&path).label(), "idle");
-    let gone = world.judge_with(&path, PaneLiveness::DeadOrAbsent, Descendants::NoneObserved);
+    let gone = world.judge_with(&path, HostLiveness::DeadOrAbsent, Descendants::NoneObserved);
     assert_eq!(gone, Verdict::Gone);
-    let unread = world.judge_with(&path, PaneLiveness::ProbeError, Descendants::NoneObserved);
+    let unread = world.judge_with(&path, HostLiveness::ProbeError, Descendants::NoneObserved);
     assert_eq!(unread, Verdict::Unknown(Why::ProbeError));
 
     let missing = world.rollout("missing.jsonl");

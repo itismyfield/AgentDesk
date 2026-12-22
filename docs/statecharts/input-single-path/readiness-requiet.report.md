@@ -13,13 +13,13 @@ settlement, and `ClaudeReadiness.tla`'s `Unproven` reads no Stamp either. This m
 | Element | Meaning | Code it stands for |
 |---|---|---|
 | `restarted`, `proof = FALSE` | the daemon restarted; the ledger lost this source's evidence | `readiness/mod.rs:46-51` `Entry::restart` |
-| `StartWait`, `moved = FALSE` | the wait's first look keeps the Stamp | `readiness/watched.rs:19-30` `watched`, `readiness/wait.rs:30`, `claude/herdr_turn/composer.rs:145` |
+| `StartWait`, `moved = FALSE` | the wait's first look keeps the Stamp | `readiness/watched.rs:19-30` `watched`, [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L30), `claude/herdr_turn/composer.rs:145` |
 | `MetaMoves` (`neutral`) | the idle pane appends session metadata (`ai-title`); the turn state stays Idle | `tui_turn_state.rs:635` (`_ => None`, the walk goes back to the terminal) |
 | `MetaMoves` (`marker`) | a lone `permission-mode`; the turn state reads Unknown | `tui_turn_state.rs:630` |
 | `Timeout`, `Policy = "Before"` | base: `Watched::unproven` is false once the Stamp differs, so the hold waits | base `readiness/mod.rs:385-389`, `input.rs:391-399`, `composer.rs:192-193` |
 | `held`, `Wake` | the held watch wakes the drive only when its probe reads a proof; an owned channel has no timed wake | `held_watch.rs:62-68`, `watch()` in `readiness/mod.rs`, `herdr_turn/first_input.rs:204-231`, `turn_presence/supervisor.rs:688-695` |
 | `Retain`, `Notice` | the no-key settlement and its one notice: the unmoved end is the retained proven-unsent input, the end after windows is a refusal for good ([refused-disposition.report.md](refused-disposition.report.md)) | `input_owner/effect.rs` `run` and `held()`, `queued_head/v2/retained.rs` `retain_not_sent`, `queued_head/v2/refused.rs` `refuse_not_sent`, `input_owner/notice.rs` `owed` and `tell` |
-| `requiet`, `WindowEnds`, `Rounds` | the same wait again on a fresh Stamp, at most `Rounds` short windows | `readiness/watched.rs:9-10`, `:105-119` `Watched::expired`, `readiness/wait.rs:51-56`, `composer.rs:181-185` |
+| `requiet`, `WindowEnds`, `Rounds` | the same wait again on a fresh Stamp, at most `Rounds` short windows | `readiness/watched.rs:9-10`, `:105-119` `Watched::expired`, [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L51-L56), `composer.rs:181-185` |
 | `turn = "running"`, `"fenced"` | a turn the transcript shows; a pending, continuation or compact fence in the ledger | `readiness/watched.rs:71-104` |
 | `turn = "unrecorded"`, `PersonSubmits`, `LateRecord` | a person's Enter whose hook this run lost and whose record is not written yet: only the screen shows it | `ddf6590120`: `readiness/idle.rs` `shows_no_turn`, read at `readiness/watched.rs:116` |
 | `restorable` (Herdr) | the restart proof over an idle screen; neutral metadata keeps it, a marker ends it | `readiness/mod.rs:317-335`, `composer.rs:170` |

@@ -200,6 +200,18 @@ pub(super) async fn candidates_pg(
     Ok([primary, alternate])
 }
 
+pub fn headless_registration(
+    tmux_name: &mut Option<String>,
+    session_key: Option<&str>,
+    canonical: bool,
+) -> bool {
+    if !canonical || tmux_name.is_none() {
+        return false;
+    }
+    *tmux_name = session_key.and_then(super::session_identity::tmux_name_from_session_key);
+    true
+}
+
 pub async fn channel_key(
     shared: &SharedData,
     provider: &ProviderKind,

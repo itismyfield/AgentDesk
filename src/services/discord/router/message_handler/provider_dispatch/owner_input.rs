@@ -12,7 +12,7 @@ use crate::services::claude_tui::host_input::busy::BusyObservation;
 use crate::services::claude_tui::{busy_inject, owner_input as scope};
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::queue_io::decision_drain;
-use crate::services::discord::queue_io::input_owner::claude_handoff::{self, bound_herdr};
+use crate::services::discord::queue_io::input_owner::claude_handoff::bound_herdr;
 use crate::services::discord::queue_io::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
@@ -936,6 +936,17 @@ pub(super) use pending_attached::admits as admits_lineage;
 mod preclaim_wait;
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;
+
+#[cfg(test)]
+impl super::OwnerTurn {
+    pub(super) async fn recover_dead_for_test(
+        shared: &Shared,
+        channel: ChannelId,
+        context: &serde_json::Value,
+    ) {
+        let _ = start_wait::recover_dead(shared, channel, context, &Default::default()).await;
+    }
+}
 
 /// An idle channel's front: the owner claims it, then a queued start presenting that claim runs
 /// it; the drive hears the input's settlement, never the AI turn's.

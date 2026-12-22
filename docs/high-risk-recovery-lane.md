@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | `unit` | 파일 단위 직렬화/저장 규약, mailbox state | `src/services/discord/inflight.rs`, `src/services/turn_orchestrator.rs` | 모듈별 `cargo test --lib <module::path>` (예: `cargo test --lib services::discord::inflight::`) |
 | `state-transition integration` | DB + policy engine + dispatch 상태 전이 | PostgreSQL이 필요한 lib 시험(`scripts/ci/pg_test_classifier.py`가 분류) | `just test-postgres` (lib 시험 전체를 PG 시험 서버에 대고 실행, `POSTGRES_TEST_DATABASE_URL_BASE` 필요) |
-| `failure-recovery` | restart / reconcile / outbox delivery / delayed-worker recovery 경계 | `src/high_risk_recovery.rs` | `cargo test --lib high_risk_recovery::` |
+| `failure-recovery` | restart / reconcile / outbox delivery / delayed-worker recovery 경계 | [T3 이전 high risk recovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/high_risk_recovery.rs) | `cargo test --lib high_risk_recovery::` |
 
 ## Recovery Lane Commands
 

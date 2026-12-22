@@ -298,7 +298,7 @@ design and the recorded relay's separate entry points.
 | `UserStop`, `SendCancel` | `src/services/agy_acp/turn.rs:43` → `src/services/agy_acp/actor.rs:174` → `src/services/agy_acp/actor.rs:467` |
 | `CancelDeadline` | `src/services/agy_acp/actor.rs:53`, `src/services/agy_acp/actor.rs:131`, `src/services/agy_acp/actor.rs:150` |
 | `ZombieResponse` | `src/services/agy_acp/actor.rs:185` checks the incarnation, `src/services/agy_acp/actor.rs:281` pairs it with the request ID, and `src/services/agy_acp/actor.rs:493` clears the pending map when a child stops. |
-| `ForceStop`, `SendTerminate` | `src/services/discord/health/recovery/runtime_stop.rs:309` → `src/services/agy_acp/turn.rs:46` and `src/services/agy_acp/turn.rs:63` → `src/services/agy_acp/actor.rs:175` → `src/services/agy_acp/child.rs:31` |
+| `ForceStop`, `SendTerminate` | `src/services/discord/health/recovery/runtime_stop.rs` → `src/services/agy_acp/turn.rs:46` and `src/services/agy_acp/turn.rs:63` → `src/services/agy_acp/actor.rs:175` → `src/services/agy_acp/child.rs:31` |
 | `ForceIntent` | Model variant for a force intent published after the cancel. |
 | `ExitReported` | `src/services/agy_acp/actor.rs:164` |
 | `Clear`, `CloseAfterTurn` | Modelled session retirement and per-turn child lifetime alternatives. |

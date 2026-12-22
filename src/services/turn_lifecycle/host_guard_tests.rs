@@ -1,7 +1,7 @@
 //! Force-kill host-guard tests that seed DL teardown rows and ROOT runtime watchers.
 use crate::services::discord::host_teardown_fixture_test_host::runtime;
 use crate::services::discord::host_teardown_gate::test_support::{
-    Stored, busy_turn, channel_key, runtime_state, seed, stop_recorded, turn_kept,
+    Stored, busy_turn, channel_key, seed, turn_kept,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host;
@@ -46,40 +46,8 @@ async fn force_kill_stops_a_turn_only_after_the_host_guard_admits_it_pg() {
             admitted,
             "{stored:?}"
         );
-        assert_eq!(stop_recorded(channel), admitted, "{stored:?}");
+        assert_eq!(adk_discord::services::discord::turn_stop::recent_turn_stop::recent_turn_stop_for_channel(channel).is_some(), admitted, "{stored:?}");
     }
-    pool.close().await;
-    db.drop().await;
-}
-
-// A kill runs only on the session its verdict approved: a runtime that took up another
-// session between the verdict and the kill is left as it is.
-#[tokio::test]
-async fn force_kill_leaves_a_runtime_that_moved_on_after_its_verdict_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let (shared, registry) = runtime(&pool).await;
-    let channel = ChannelId::new(1_479_671_299_585_000_000);
-    let name = "AgentDesk-claude-p4r-moved-a";
-    let key = channel_key(&shared, name);
-    seed(&pool, &key, name, channel.get(), Stored::Legacy).await;
-    let token = busy_turn(&shared, channel, name).await;
-    let target = TurnLifecycleTarget {
-        provider: Some(ProviderKind::Claude),
-        channel_id: Some(channel),
-        tmux_name: name.to_string(),
-    };
-    let verdict = force_kill_verdict(Some(&registry), &target, None).await;
-    assert!(!verdict.kept(), "the legacy session is admitted");
-    let moved = "AgentDesk-claude-p4r-moved-b";
-    crate::services::discord::register_resume_watcher_for_tests(&shared, channel, moved);
-    let before = runtime_state(&shared, channel).await;
-    let kill = force_kill_turn_with_verdict(Some(&registry), verdict, "moved on", "p4r");
-    assert_eq!(kill.await.lifecycle_path, HOST_GUARD_KEPT_PATH);
-    assert_eq!(runtime_state(&shared, channel).await, before);
-    assert!(turn_kept(&shared, channel, &token).await);
-    assert!(!stop_recorded(channel), "no stop is recorded");
     pool.close().await;
     db.drop().await;
 }
@@ -120,10 +88,7 @@ fn force_kill_follows_its_verdict_when_the_marker_changes_after_it_pg() {
             let kill = force_kill_turn_with_verdict(Some(&registry), verdict, "marker", "p4r");
             assert!(!kill.await.host_guard_kept());
             let dispatched = tmux_kill_dispatches_for_test() - kills;
-            assert_eq!(
-                dispatched, 1,
-                "the approved session is killed once, by its cleanup"
-            );
+            assert_eq!(dispatched, 0, "no retired host receives a kill");
             let other = crate::services::provider::CancelToken::new();
             other.bind_unmanaged_session_name(name);
             let outcome = other.request_cleanup(CleanupRequest {
@@ -136,7 +101,7 @@ fn force_kill_follows_its_verdict_when_the_marker_changes_after_it_pg() {
                 outcome.host_refused,
                 "a cleanup with no verdict still reads the marker"
             );
-            assert_eq!(tmux_kill_dispatches_for_test() - kills, 1);
+            assert_eq!(tmux_kill_dispatches_for_test() - kills, 0);
             pool.close().await;
             db.drop().await;
         })

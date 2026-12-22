@@ -915,6 +915,25 @@ mod tests {
     // while production goes silent. Everything below drives the real reconcile.
     // ------------------------------------------------------------------
 
+    fn watcher_durable(owner: ChannelId) -> InflightTurnState {
+        let mut durable = InflightTurnState::new(
+            ProviderKind::Codex,
+            owner.get(),
+            None,
+            1,
+            2,
+            0,
+            String::new(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        durable.set_relay_owner_kind(RelayOwnerKind::Watcher);
+        durable
+    }
+
     #[derive(Clone, Default)]
     struct TelemetryCapture {
         buffer: Arc<std::sync::Mutex<Vec<u8>>>,

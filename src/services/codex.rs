@@ -1,6 +1,9 @@
 mod command_streaming;
 mod effort;
 pub(crate) mod fresh_start;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+#[path = "codex/source_io_tests.rs"]
+pub mod source_io;
 use crate::services::process::reaping::CommandReapExt;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use effort::from_env as codex_reasoning_effort_from_env;
@@ -97,6 +100,25 @@ pub struct CodexLaunchOptions {
     pub(crate) goals_enabled: Option<bool>,
     pub(crate) cwd: Option<String>,
     pub(crate) add_dirs: Vec<String>,
+}
+
+impl CodexLaunchOptions {
+    fn with_tui_settings(
+        self,
+        model: Option<&str>,
+        effort: Option<&str>,
+        compact_token_limit: Option<u64>,
+        fast_mode: Option<bool>,
+        goals: Option<bool>,
+        working_dir: &str,
+    ) -> Self {
+        self.with_model(model)
+            .with_reasoning_effort(effort::resolve(effort, None).as_deref())
+            .with_compact_token_limit(compact_token_limit)
+            .with_fast_mode_enabled(fast_mode)
+            .with_goals_enabled(goals)
+            .with_cwd(Some(working_dir))
+    }
 }
 
 impl CodexLaunchOptions {

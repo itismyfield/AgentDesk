@@ -21,13 +21,13 @@ from `Stopped`), committing the receipt or stamping it while PG is down.
 ## WatcherRetryReceipt
 
 A watcher stale-resume schedules a retry with the original message id, and the watcher-death
-cleanup (`tmux_restart_handoff.rs::start_restart_handoff_from_state`) removes the dead row.
+cleanup (`tmux_restart_handoff (T3 이전)::start_restart_handoff_from_state`) removes the dead row.
 Receipts keep the first terminal and merge origins (`db/turns.rs::record_turn_receipt`).
 
 | Config | Result |
 |---|---|
 | `WatcherRetryReceiptBefore` | RED as expected: `NoFailedAfterRetrySuccess` (cleanup commits failed before the retry runs) |
-| `WatcherRetryReceiptFixed` | GREEN: the stale-resume branch carries the origins onto the execution row first (`pre_emit_guard.rs`), cleanup leaves a carried execution's terminal to the retry, and a refused retry fails it once (`recovery_text.rs::auto_retry_with_history`) |
+| `WatcherRetryReceiptFixed` | GREEN: the stale-resume branch carries the origins onto the execution row first ([T3 이전 pre emit guard](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/pre_emit_guard.rs)), cleanup leaves a carried execution's terminal to the retry, and a refused retry fails it once (`recovery_text.rs::auto_retry_with_history`) |
 | `WatcherRetryReceiptFixedCarryLost` | RED, known gap: when the carry write itself fails, cleanup cannot see the retry owner and commits failed first |
 
 Rules: `NoBootHeld`, `NoRowLossWithoutReceipt`, `ReceiptEventuallySettled`,

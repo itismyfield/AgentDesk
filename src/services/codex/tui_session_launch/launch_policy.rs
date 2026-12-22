@@ -95,6 +95,11 @@ fn render_codex_tui_launch_script(env_lines: &str, codex_bin: &str, args: &[Stri
 }
 
 #[cfg(unix)]
+fn exact_codex_resume_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
+}
+
+#[cfg(unix)]
 fn validate_herdr_launch_args(
     prepared: &PreparedIncarnation,
     options: &CodexLaunchOptions,

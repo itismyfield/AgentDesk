@@ -198,7 +198,7 @@ async fn relay_claude_inputs(
                 } else {
                     false
                 };
-                super::super::tmux::reset_stale_relay_watermark_if_output_regressed(
+                super::super::relay_coord::watermark::reset_stale_relay_watermark_if_output_regressed(
                     shared.as_ref(),
                     channel_id,
                     &tmux_session_name,

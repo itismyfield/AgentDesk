@@ -546,3 +546,28 @@ impl SharedData {
         !matches!(self.native_episode(key).await, Ok(None))
     }
 }
+
+impl SharedData {
+    pub fn relay_settlement_clear(&self, channel: ChannelId) -> bool {
+        use super::delivery_lease_cell::LeaseSnapshot;
+
+        !self
+            .turn_finalizer
+            .guarded_finish_residues()
+            .contains_key(&channel)
+            && self
+                .tmux_relay_coords
+                .get(&channel)
+                .is_none_or(|coord| matches!(coord.delivery_lease.read(), LeaseSnapshot::Unleased))
+            && self
+                .restart
+                .native_channel_owners
+                .get()
+                .is_none_or(|owners| match owners.opened(channel.get()) {
+                    Some(owner) => owner
+                        .try_lock()
+                        .is_ok_and(|store| !store.settlement().native_retry_pending()),
+                    None => !owners.knows(channel.get()),
+                })
+    }
+}
