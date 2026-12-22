@@ -33,12 +33,9 @@ pub(in super::super) fn register(path: &Path, next: Entry) -> Result<(), String>
                         }
                         (entry.id.as_str(), entry.path.as_path())
                     }
-                    OwnedEntry::Unbound(registration) => (
-                        registration.key["attempt"]["nonce"]
-                            .as_str()
-                            .unwrap_or_default(),
-                        Path::new(""),
-                    ),
+                    OwnedEntry::Unbound(registration) => {
+                        (registration.key.nonce().unwrap_or_default(), Path::new(""))
+                    }
                 };
                 if !identities.insert(identity) {
                     return Err(AMBIGUOUS.into());

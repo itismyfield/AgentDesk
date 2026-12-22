@@ -127,10 +127,8 @@ mod work_dispatch {
         if observe {
             f.ticket.owning_episode = None;
         }
-        let original = f.ticket.key["identity"]["primary"].as_u64().unwrap();
-        let queued = f.ticket.key["identity"]["queued_generation"]
-            .as_u64()
-            .unwrap();
+        let original = f.ticket.key.primary().unwrap();
+        let queued = f.ticket.key.queued_generation().unwrap();
         let target = if reboot {
             let message = MessageId::new(key.user_msg_id);
             let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
@@ -1769,7 +1767,7 @@ fn durable(f: &Fixture, evidence: &Evidence) -> Settlement {
     let outcome = Outcome {
         disposition: evidence.disposition.clone(),
         range: Some([evidence.range.0, evidence.range.1]),
-        extra: serde_json::Map::from_iter([("native_proof".into(), json!(evidence))]),
+        extra: FromIterator::from_iter([("native_proof".into(), json!(evidence))]),
     };
     assert!(
         f.history

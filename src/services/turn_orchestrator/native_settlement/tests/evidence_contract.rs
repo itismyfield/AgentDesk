@@ -178,7 +178,9 @@ fn prepared(dir: &std::path::Path, channel: u64) -> (Registry, native::Ticket) {
     let identity = json!({"primary":42,"queued_generation":5,"sources":[
         {"message_id":42,"queued_generation":5},{"message_id":43,"queued_generation":6}]});
     f.input["identity"] = identity.clone();
-    f.ticket.key["identity"] = identity;
+    let mut key = f.ticket.key.to_value();
+    key["identity"] = identity;
+    f.ticket.key = key.into();
     let episode = f.ticket.owning_episode.as_mut().unwrap();
     episode.generation = 91;
     episode.extra.insert("origin".into(), json!({"id":17}));
@@ -249,7 +251,7 @@ fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], native::Shared) {
     let outcome = native::Outcome {
         disposition: proof.disposition.clone(),
         range: Some([proof.range.0, proof.range.1]),
-        extra: serde_json::Map::from_iter([("native_proof".into(), json!(proof))]),
+        extra: FromIterator::from_iter([("native_proof".into(), json!(proof))]),
     };
     assert!(
         history
@@ -270,7 +272,9 @@ fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], native::Shared) {
         ("/closer_range/0", json!(own + 1)),
     ] {
         let mut forged = outcome.clone();
-        *forged.extra["native_proof"].pointer_mut(path).unwrap() = value;
+        let mut proof = forged.extra.remove("native_proof").unwrap();
+        *proof.pointer_mut(path).unwrap() = value;
+        forged.extra.insert("native_proof".into(), proof);
         assert!(saved.admits_native(NS, &forged).is_err(), "{path}");
         let mut corrupt = saved.clone();
         corrupt.outcome = Some(forged);
@@ -284,9 +288,9 @@ fn receipted(
     [own, end]: [u64; 2],
 ) -> (ChannelSettlement, AttemptId, SourceId) {
     let file = handle_for(ticket, end).source;
-    let id = native_id(ticket.key["attempt"]["nonce"].as_str().unwrap());
+    let id = native_id(ticket.key.nonce().unwrap());
     let mut channel = ChannelSettlement::new(ticket.channel_id, 1, Budget::default());
-    let input = ticket.key["identity"]["primary"].as_u64().unwrap();
+    let input = ticket.key.primary().unwrap();
     record_member(&mut channel, &id, input, &file, [0, own], end, "run");
     (channel, id, file)
 }
@@ -344,8 +348,9 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let Barrier::Superseded(proof @ Supersession::ForeignInterrupt(_)) = &barrier else {
         panic!("stored interrupt must settle without a transcript")
     };
-    let mut original = saved.extra["foreign_prompt_barrier"].clone();
-    original["digest"] = outcome.extra["native_proof"]["supersedes"]["barrier_digest"].clone();
+    let mut original = saved.extra.get("foreign_prompt_barrier").unwrap();
+    original["digest"] =
+        outcome.extra.get("native_proof").unwrap()["supersedes"]["barrier_digest"].take();
     assert_eq!(json!(proof)["ForeignInterrupt"], original);
     let superseded = |range| CommitSuperseded {
         proof: proof.clone(),
@@ -355,7 +360,11 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
 
     let mut corrupt = pending.clone();
     corrupt.ticket.source.as_mut().unwrap().offset = 1;
-    corrupt.extra["foreign_prompt_barrier"]["ticket"] = json!(corrupt.ticket);
+    let mut forged = original.clone();
+    forged["ticket"] = json!(corrupt.ticket);
+    corrupt
+        .extra
+        .insert("foreign_prompt_barrier".into(), forged);
     assert!(Barrier::from_stored(NS, &corrupt).is_err());
     let mut unproven = saved.clone();
     let proof = unproven.outcome.as_mut().unwrap();
@@ -472,7 +481,7 @@ fn check_originals(store: &ChannelStore, id: &AttemptId, key: &AttemptRef) {
     assert_eq!(key.identity.sources[1].queued_generation, 6);
     let episode = attribution.owning_episode.as_ref().unwrap();
     assert_eq!(episode.generation, 91);
-    assert_eq!(episode.extra["origin"], json!({"id":17}));
+    assert_eq!(episode.extra.get("origin"), Some(json!({"id":17})));
     for input in [42, 43] {
         assert!(!store.settlement().input_not_sent(input));
     }
