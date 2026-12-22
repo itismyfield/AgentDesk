@@ -131,7 +131,7 @@ fn boot_retirement_keeps_binding_when_same_message_is_a_protected_subagent_card(
     let provider = ProviderKind::Claude;
     let binding = seed(&provider, "mine", 586_311, 111);
     let original = std::fs::read(&binding).unwrap();
-    orphans::record_subagent_card("mine", 586_311, 111);
+    orphans::record_subagent_card("mine", 586_311, 111, None);
     assert_eq!(orphans::subagent_cards("mine"), [(586_311, 111)]);
 
     assert_eq!(enqueue_completed_singletons(&provider, "mine"), 0);

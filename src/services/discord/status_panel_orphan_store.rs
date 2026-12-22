@@ -60,7 +60,17 @@ enum StatusPanelOrphanKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentSource {
+    pub parent: std::path::PathBuf,
+    pub agent: String,
+    pub native: String,
+    pub launched: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StatusPanelOrphanEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subagent: Option<SubagentSource>,
     id: u64,
     #[serde(default)]
     kind: StatusPanelOrphanKind,
@@ -77,6 +87,7 @@ impl StatusPanelOrphanEntry {
             kind: StatusPanelOrphanKind::Stranded,
             turn_identity: None,
             pending_bind_drain_cycles: 0,
+            subagent: None,
         }
     }
 
@@ -397,6 +408,7 @@ async fn reclaim_subagent_card(
     shared: &Arc<crate::services::discord::SharedData>,
     channel: serenity::ChannelId,
     id: serenity::MessageId,
+    source: Option<SubagentSource>,
 ) -> bool {
     let boot = adk_runtime::services::process_boot::initialize()
         .started_at_ms
@@ -415,35 +427,71 @@ async fn reclaim_subagent_card(
     {
         return false;
     }
-    if msg.content.lines().next() != Some(SUBAGENT_RUNNING_TITLE) {
-        return true;
-    }
-    if msg
-        .edited_timestamp
-        .unwrap_or(msg.timestamp)
-        .unix_timestamp()
-        >= boot
-    {
-        return false;
-    }
-    matches!(
-        super::gateway::edit_outbound_message_classified(
-            http.clone(),
-            shared.clone(),
-            channel,
-            id,
-            &msg.content.replacen("진행 중", "알 수 없음", 1),
-        )
-        .await,
-        Ok(()) | Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_))
+    let current = match msg.content.lines().next() {
+        Some(SUBAGENT_RUNNING_TITLE) => {
+            if msg
+                .edited_timestamp
+                .unwrap_or(msg.timestamp)
+                .unix_timestamp()
+                >= boot
+            {
+                return false;
+            }
+            "진행 중"
+        }
+        Some("**백그라운드 서브에이전트 · 알 수 없음**") if source.is_some() => {
+            "알 수 없음"
+        }
+        _ => return true,
+    };
+    let tracked = source.is_some();
+    let status = if let Some(source) = source {
+        tokio::task::spawn_blocking(move || {
+            adk_runtime::services::claude_tui::activity::ChildCompletion::replay(
+                &source.parent,
+                &source.native,
+                &source.agent,
+                source.launched,
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let target = match status {
+        Some(true) => "완료",
+        Some(false) => "실패",
+        None if current == "알 수 없음" => return false,
+        None => "알 수 없음",
+    };
+    match super::gateway::edit_outbound_message_classified(
+        http.clone(),
+        shared.clone(),
+        channel,
+        id,
+        &msg.content.replacen(current, target, 1),
     )
+    .await
+    {
+        Ok(()) => !tracked || status.is_some(),
+        Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_)) => true,
+        Err(_) => false,
+    }
 }
 
 /// Track a live status card for restart finalization through the orphan store.
-pub fn record_subagent_card(token_hash: &str, channel: u64, message: u64) {
+pub fn record_subagent_card(
+    token_hash: &str,
+    channel: u64,
+    message: u64,
+    source: Option<SubagentSource>,
+) {
     if let Some(root) = runtime_store::discord_status_panel_orphans_root() {
         let mut entry = StatusPanelOrphanEntry::stranded(message);
         entry.kind = StatusPanelOrphanKind::SubagentCard;
+        entry.subagent = source;
         let _ = upsert_entry_in_root(&root, &ProviderKind::Claude, token_hash, channel, entry);
     }
 }
@@ -733,7 +781,15 @@ async fn drain_with(
     for (channel_id, entry) in pending {
         let panel_msg_id = entry.id;
         if entry.kind == StatusPanelOrphanKind::SubagentCard {
-            if reclaim_subagent_card(http, shared, channel_id.into(), panel_msg_id.into()).await {
+            if reclaim_subagent_card(
+                http,
+                shared,
+                channel_id.into(),
+                panel_msg_id.into(),
+                entry.subagent,
+            )
+            .await
+            {
                 forget_subagent_card(token_hash, channel_id, panel_msg_id);
                 cleared += 1;
             }
