@@ -12,6 +12,40 @@ pub enum TuiInputAction {
     Right,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptReadinessSnapshot {
+    pub prompt_marker_detected: bool,
+    pub tmux_pane_alive: bool,
+    pub capture_available: bool,
+    pub pane_tail: String,
+}
+
+impl PromptReadinessSnapshot {
+    pub(crate) fn from_capture(
+        pane: Option<&str>,
+        tmux_pane_alive: bool,
+        read: impl FnOnce(&str) -> (bool, String),
+    ) -> Self {
+        let (prompt_marker_detected, pane_tail) = pane
+            .map(read)
+            .unwrap_or_else(|| (false, "<capture unavailable>".into()));
+        Self {
+            prompt_marker_detected,
+            tmux_pane_alive,
+            capture_available: pane.is_some(),
+            pane_tail,
+        }
+    }
+
+    pub(crate) fn live_capture(&self) -> bool {
+        self.tmux_pane_alive && self.capture_available
+    }
+
+    pub(crate) fn live_marker(&self) -> bool {
+        self.live_capture() && self.prompt_marker_detected
+    }
+}
+
 pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     validate_prompt_text(prompt)?;
     validate_prompt_not_empty(prompt)?;
