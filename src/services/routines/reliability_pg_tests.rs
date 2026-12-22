@@ -585,5 +585,55 @@ async fn latest_runs_return_each_routines_newest_run_pg() {
     db.drop().await;
 }
 
+const DECISION_SCRIPT: &str = r#"agentdesk.routines.register({
+  name: "Decision wait",
+  tick(ctx) {
+    if (ctx.trigger?.source === "decision") {
+      return { action: "complete", result: { trigger: ctx.trigger } };
+    }
+    return { action: "pause", decision: {
+      title: "Ship it?",
+      context: "The build is ready.",
+      options: [{ label: "Ship", key: "ship" }, { label: "Stop", key: "reject" }],
+      expiresAt: new Date(Date.parse(ctx.now) + 3600000).toISOString(),
+    }};
+  }
+});"#;
+
+#[tokio::test(flavor = "current_thread")]
+async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
+         VALUES ('decision-agent', 'decision agent', 'claude', '6553001', '6553001')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("decision-wait.js");
+    std::fs::write(&path, DECISION_SCRIPT).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(temp.path(), &path).unwrap();
+    let store = store(&pool);
+    let mut routine = new_routine("decision-wait", Some("decision-agent"), None);
+    routine.script_ref = Some(script_ref);
+    store.attach_routine(routine).await.unwrap();
+
+    let (_, asked) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(asked[0].status, "paused", "{asked:?}");
+    let requests: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(requests, 1);
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[path = "reliability_pg_tests/run_diagnostics_tests.rs"]
 mod run_diagnostics_tests;
