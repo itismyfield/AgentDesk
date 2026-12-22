@@ -15,6 +15,8 @@ use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Rel
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::shadow::THINKING_LABEL;
 use crate::services::tui_o::store::agy_delivery::{Journal, survey};
+use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+use crate::services::tui_o::writer::confirm::READ_TIMEOUT;
 use crate::test_support::wait::poll_within;
 
 const ENGLISH: &str = "Checking the status of the current request.";
@@ -423,6 +425,52 @@ fn korean() -> MethodRouter {
         let second = body["prompt"].as_str().unwrap().contains(SECOND);
         Json(json!({"content": if second { SECOND_KO } else { KOREAN }}))
     })
+}
+
+#[tokio::test]
+async fn resumed_turn_translates_already_posted_thought_after_display_is_disabled() {
+    let _live = translate_with(korean()).await;
+    let turn = Resumed::new().await;
+    let original = messages(&turn.port)[0].0;
+    ToolCardSwitch::Thinking
+        .set(turn.turn.root.path(), 7, false, 456)
+        .unwrap();
+    tokio::join!(turn.settle(), async {
+        turn.shows(KOREAN).await;
+        turn.write_second().await;
+        turn.proceed();
+    });
+    assert_eq!(turn.thoughts(), [KOREAN]);
+    assert_eq!(messages(&turn.port)[0].0, original);
+    turn.running.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn optional_translation_read_failure_is_consumed_before_terminal_delivery() {
+    let _live = translate_with(korean()).await;
+    for read_failure in [true, false] {
+        let turn = Resumed::new().await;
+        let message = messages(&turn.port)[0].0;
+        let mut live = turn.live();
+        live.apply_translation(0, 0, format!("{THINKING_LABEL}{KOREAN}"))
+            .unwrap();
+        if read_failure {
+            *turn.port.unavailable.lock().unwrap() = Some((message, false));
+        } else {
+            *turn.port.next.lock().unwrap() = Some(Post::NotSent("refused".into()));
+        }
+        live.drain_all(&turn.port, &Delivery).await.unwrap();
+        drop(live);
+        *turn.port.unavailable.lock().unwrap() = Some((message, true));
+        turn.write_second().await;
+        turn.proceed();
+        await_within(turn.settle(), READ_TIMEOUT).await;
+        let delivered = messages(&turn.port);
+        assert_eq!(delivered[0].1, format!("{THINKING_LABEL}{ENGLISH}"));
+        assert_eq!(delivered[2].1, "Part one. Part two.");
+        assert_eq!(turn.effects.releases.get(), 1);
+        turn.running.await.unwrap().unwrap();
+    }
 }
 
 #[tokio::test]
