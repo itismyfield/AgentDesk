@@ -1020,7 +1020,6 @@ pub(super) async fn handle_text_message(
             memory_scope_channel_id,
             token,
             role_binding.as_ref(),
-            reply_to_user_message,
             PromptProfiles::foreground(dispatch_profile),
             sak_for_system,
             None,

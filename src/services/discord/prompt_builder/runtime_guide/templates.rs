@@ -212,10 +212,6 @@ pub(super) fn section_template(section: PromptSection) -> (&'static str, Option<
             "longterm-memory.md",
             Some("prompt_builder.longterm_memory_contract"),
         ),
-        PromptSection::QueuedTurnRules => (
-            "queued-turn-rules.md",
-            Some("prompt_builder.queued_turn_rules"),
-        ),
         PromptSection::SecretaryDelegation => (
             "secretary-delegation.md",
             Some("settings.render_secretary_delegation"),

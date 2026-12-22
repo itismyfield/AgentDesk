@@ -360,6 +360,7 @@ enum HandoffError {
     NodeNotServing,
     WindowClosed,
     DirectOnly,
+    InputRefused,
 }
 
 impl IntoResponse for HandoffError {
@@ -372,6 +373,7 @@ impl IntoResponse for HandoffError {
             Self::NodeNotServing => (StatusCode::SERVICE_UNAVAILABLE, "handoff_node_not_serving"),
             Self::WindowClosed => (StatusCode::CONFLICT, "window_closed"),
             Self::DirectOnly => (StatusCode::FORBIDDEN, "direct_only"),
+            Self::InputRefused => (StatusCode::CONFLICT, "input_refused"),
         };
         let message = matches!(self, Self::Closed).then_some(CLOSED_MESSAGE);
         (status, Json(json!({"error": error, "message": message}))).into_response()

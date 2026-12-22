@@ -637,6 +637,11 @@ marker = Path(__file__).with_name(tool + ".slow")
 if marker.exists():
     marker.unlink()
     time.sleep(1)
+marker = Path(__file__).with_name(tool + ".refuse")
+if marker.exists():
+    marker.unlink()
+    print(json.dumps({"code": "background_unavailable"}))
+    sys.exit(1)
 if tool == "get_window_state":
     out = sys.argv[sys.argv.index("--screenshot-out-file") + 1]
     Path(out).write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAC0lEQVR4nGNggAAAAAgAAbdYc5UAAAAASUVORK5CYII="))
@@ -855,12 +860,27 @@ print(json.dumps({"ok": True}))
             .parse()
             .unwrap();
         let tap = json!({"u": 1.0, "v": 0.0, "frame_seq": latest});
-        assert_eq!(
-            send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone())
-                .await
-                .status(),
-            StatusCode::OK
-        );
+        let tapped = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
+        assert_eq!(tapped.status(), StatusCode::OK);
+        let latest: u64 = tapped.headers()["x-frame-seq"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        std::fs::write(root.path().join("click.refuse"), "").unwrap();
+        let refused = send(
+            &app,
+            "POST",
+            &at("input"),
+            TAILNET,
+            &viewer,
+            json!({"u": 1.0, "v": 0.0, "frame_seq": latest}),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(refused).await["error"], "input_refused");
+        let recovered = send(&app, "GET", &at("frame"), TAILNET, &viewer, Value::Null).await;
+        assert_eq!(recovered.status(), StatusCode::OK);
         for payload in [
             json!({"u": 0.0, "v": 0.0, "frame_seq": seq, "pid": 99}),
             json!({"text": "fixture", "window_id": 999}),
@@ -952,7 +972,7 @@ print(json.dumps({"ok": True}))
                 .collect::<Vec<_>>()
         };
         let clicks = named("click");
-        assert_eq!(clicks.len(), 1);
+        assert_eq!(clicks.len(), 2);
         assert_eq!(
             (clicks[0][1]["x"].as_u64(), clicks[0][1]["y"].as_u64()),
             (Some(2), Some(0))

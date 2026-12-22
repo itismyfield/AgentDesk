@@ -50,9 +50,14 @@ pub(super) async fn call(
                 | "secure_text_field"
                 | "synthetic_input_unsupported"
                 | "input_not_supported"
-                | "background_unavailable"
                 | "direct_input_required",
             ) => Err(HandoffError::DirectOnly),
+            Some(
+                "background_unavailable"
+                | "select_menu_would_raise_window"
+                | "target_focus_unconfirmed"
+                | "window_not_key",
+            ) => Err(HandoffError::InputRefused),
             _ if !finished.status.success()
                 || result["ok"] == false
                 || output["isError"] == true
