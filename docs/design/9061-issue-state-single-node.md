@@ -130,7 +130,7 @@ PATCH는 새 칸을 다른 칸과 똑같이 받는다(명시적 `null`은 비움
 ### 2.2 GET `stale` 맵
 
 `GET /api/campaigns`(view `full`·`summary`)와 `GET /api/campaigns/{id}`가 `stale`을 낸다.
-`view=digest`는 내지 않는다. 저장하지 않고 매 요청 계산한다(보고만 — `issue_drift`처럼 서버가 아무것도
+저장하지 않고 매 요청 계산한다(보고만 — `issue_drift`처럼 서버가 아무것도
 고치지 않는다). 본문 전체로 ETag를 만드는 기존 규칙(`revalidated_json`) 그대로라 stale이 바뀌면 ETag도 바뀐다.
 
 목록 형식:

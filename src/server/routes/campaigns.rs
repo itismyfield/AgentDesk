@@ -16,8 +16,8 @@ use crate::db::campaigns::stale::{open_issues_without_node, satisfied_waits, sta
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use dashboard_response::{
-    CampaignDetailResponse, CampaignDigestListResponse, CampaignListResponse, CampaignLive,
-    CampaignStaleResponse, CampaignSummaryListResponse,
+    CampaignDetailResponse, CampaignListResponse, CampaignLive, CampaignStaleResponse,
+    CampaignSummaryListResponse,
 };
 
 /// A ledger write carries the whole DAG, so campaign routes need far more than the
@@ -108,8 +108,6 @@ pub enum ListView {
     Full,
     /// Drops the node fields only the task details show; the detail GET stays full.
     Summary,
-    /// Returns home progress counts and pending approvals.
-    Digest,
 }
 
 /// Most of a ledger's bytes; a summary campaign carries `nodes_partial: true` instead.
@@ -145,13 +143,6 @@ pub async fn list(
     let pool = state.require_pg_pool()?;
     let owner = state.config.discord.owner_id;
     let body = match query.view {
-        ListView::Digest => serialized(&CampaignDigestListResponse {
-            campaigns: campaigns::list_digest(pool, limit, offset)
-                .await
-                .map_err(error)?,
-            limit,
-            offset,
-        }),
         ListView::Full => {
             let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
             let (live, issue_drift, stale) = list_annotations(pool, owner, &campaigns).await?;
@@ -836,142 +827,6 @@ mod tests {
             list_get("summary", Some(etag)).await.0,
             StatusCode::NOT_MODIFIED
         );
-        pool.close().await;
-        fixture.drop().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_campaign_list_digest_preserves_home_counts_and_approvals_pg() {
-        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let app = app(pool.clone());
-        let node = |id: &str, status: &str, stage: &str| {
-            let mut node =
-                json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1});
-            if status == "blocked" {
-                node["wait"] = json!({"kind": "human", "ref": "approver decides"});
-                node["due_at"] = json!("2999-01-01T00:00:00Z");
-            }
-            node
-        };
-        let mut current = node("current", "running", "리뷰 → 착지 승인 대기 -> → ");
-        current["title"] = json!("Ready for landing");
-        current["assignee"] = json!("worker");
-        current["issue_url"] = json!("https://github.com/example/project/issues/42");
-        current["details"] = json!("Long task notes");
-        let mut next_action = node("next-action", "failed", "review");
-        next_action["next_action"] = json!("review -> AWAITING\u{a0}USER APPROVAL");
-        let mut blocker = node("blocker", "pending", "review");
-        blocker["blocker"] = json!("리뷰 -> 결정 포럼 승인 대기");
-        let old = json!({"id": "older", "title": "Closed", "status": "cancelled", "round": 1,
-            "nodes": [node("closed-approval", "blocked", "awaiting human approval")]});
-        assert_eq!(
-            request(&app, Method::POST, "/campaigns", Some(old), true)
-                .await
-                .0,
-            StatusCode::CREATED
-        );
-        let input = json!({"id": "digest", "title": "Digest", "status": "paused", "round": 1,
-        "auto_queue": true, "nodes": [
-            current,
-            node("past", "blocked", "착지 승인 대기 → review -> done"),
-            node("completed", "completed", "awaiting landing approval"),
-            node("skipped", "skipped", "사용자 승인 대기"),
-            next_action,
-            blocker,
-            node("running", "running", "implement"),
-        ]});
-        let (status, created) = request(&app, Method::POST, "/campaigns", Some(input), true).await;
-        assert_eq!(status, StatusCode::CREATED);
-
-        let path = "/campaigns?view=digest&limit=1";
-        let get_page = |etag: Option<HeaderValue>| {
-            let app = app.clone();
-            async move {
-                let mut req = Request::builder()
-                    .uri(path)
-                    .header(header::AUTHORIZATION, "Bearer campaign-test-token");
-                if let Some(etag) = etag {
-                    req = req.header(header::IF_NONE_MATCH, etag);
-                }
-                app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap()
-            }
-        };
-        let response = get_page(None).await;
-        assert_eq!(
-            response.status(),
-            StatusCode::OK,
-            "authenticated digest GET"
-        );
-        let etag = response.headers()[header::ETAG].clone();
-        let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-        let page: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(page["limit"], 1);
-        assert_eq!(page["offset"], 0);
-        assert!(page.get("live").is_none());
-        assert!(page.get("issue_drift").is_none());
-        let listed = page["campaigns"].as_array().unwrap();
-        assert_eq!(listed.len(), 1);
-        let digest = &listed[0];
-        for field in [
-            "id",
-            "title",
-            "status",
-            "auto_queue",
-            "revision",
-            "round",
-            "updated_at",
-        ] {
-            assert_eq!(digest[field], created["campaign"][field], "{field}");
-        }
-        assert_eq!(digest["nodes_partial"], true);
-        assert!(digest.get("nodes").is_none());
-        assert_eq!(digest["node_total"], 7);
-        assert_eq!(
-            digest["node_counts"],
-            json!({"pending": 1, "running": 2, "blocked": 1,
-            "completed": 1, "failed": 1, "skipped": 1})
-        );
-        let approvals = digest["pending_approvals"].as_array().unwrap();
-        assert_eq!(
-            approvals
-                .iter()
-                .map(|node| node["id"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["current", "next-action", "blocker"]
-        );
-        assert_eq!(
-            approvals[0],
-            json!({"id": "current", "title": "Ready for landing",
-            "assignee": "worker", "issue_url": "https://github.com/example/project/issues/42",
-            "updated_at": created["campaign"]["nodes"][0]["updated_at"]})
-        );
-
-        assert_eq!(
-            get_page(Some(etag)).await.status(),
-            StatusCode::NOT_MODIFIED
-        );
-        let (status, second) = request(
-            &app,
-            Method::GET,
-            "/campaigns?view=digest&limit=1&offset=1",
-            None,
-            true,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(second["offset"], 1);
-        assert_eq!(second["campaigns"][0]["id"], "older");
-        assert_eq!(second["campaigns"][0]["pending_approvals"], json!([]));
-        assert_eq!(second["campaigns"][0]["node_counts"]["completed"], 0);
-
-        let mut resave = digest.clone();
-        resave["expected_revision"] = digest["revision"].clone();
-        let (status, _) = request(&app, Method::PUT, "/campaigns/digest", Some(resave), true).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (status, full) = request(&app, Method::GET, "/campaigns/digest", None, true).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(full["campaign"], created["campaign"]);
         pool.close().await;
         fixture.drop().await;
     }

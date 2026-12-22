@@ -96,12 +96,14 @@ does not grant admission, change capacity, or enable session controls.
 ## Adding a device
 
 In **Execution devices**, select **+ Add device**. The guide fetches the online
-hub's ID and validated Tailnet origin. The join command uses that origin's host
-for PostgreSQL and keeps the shared database's TCP port and name, even when the
-hub connects through loopback. PostgreSQL must accept connections from the
-authorized runners on the hub's tailnet interface. The guide returns no
-credentials. The registered hub advertisement must match the hub API origin
-(`cluster.api_base_url`, or
+hub's ID and validated Tailnet origin. The join command uses the hub's own
+PostgreSQL host and port when they are not loopback, unspecified or a socket.
+Otherwise it uses the first tailnet IP or `.ts.net` name listed in the shared
+database's `listen_addresses`, with that server's port. Without either, including
+for wildcards such as `*`, the guide reports `postgres_target_unavailable`
+instead of guessing. The database device must also accept the authorized runners
+in `pg_hba.conf`. The guide returns no credentials. The registered hub
+advertisement must match the hub API origin (`cluster.api_base_url`, or
 `AGENTDESK_CLUSTER_API_BASE_URL` if unset), or the operator's trusted origin when
 the guide is opened on another node.
 

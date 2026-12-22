@@ -881,8 +881,15 @@ mod thread_role_inheritance_tests {
     }
     #[test]
     fn thread_inherits_parent_role_workspace_and_memory_scope_by_default() {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
+        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root.path(),
+        );
+        let _config =
+            crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         let memory_prompt = "prompts/proactive-memory-guidance.md";
         std::fs::create_dir_all(root.path().join("prompts")).unwrap();
         std::fs::copy(
@@ -897,6 +904,8 @@ mod thread_role_inheritance_tests {
         let child = ChannelId::new(43_170_101);
         let parent = (ChannelId::new(43_170_102), Some("parent".to_string()));
         bind_parent(root.path(), parent.0, &prompt, &workspace, None);
+        let (config, _) = crate::config::config_path::load_runtime_config_file().unwrap();
+        crate::config_live_reload::install(config);
         let resolved = resolve_thread_role_binding(child, Some("thread"), Some(&parent));
         let binding = resolved.role_binding.as_ref().expect("parent role");
         assert_eq!(binding.role_id, "parent-role");
@@ -917,7 +926,6 @@ mod thread_role_inheritance_tests {
             parent.0,
             "token",
             Some(binding),
-            false,
             super::super::super::super::prompt_builder::PromptProfiles::foreground(
                 DispatchProfile::Full,
             ),

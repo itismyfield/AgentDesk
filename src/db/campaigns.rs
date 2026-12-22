@@ -991,8 +991,6 @@ async fn store_revision(
 }
 
 pub mod deploy_checks;
-mod digest;
-pub use digest::list_digest;
 pub mod issue_sync;
 pub mod land_prune;
 pub mod priority;
