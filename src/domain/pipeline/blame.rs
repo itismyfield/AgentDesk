@@ -21,8 +21,9 @@ impl Case {
                         continue;
                     };
                     let old = &self.runs[seen];
-                    let same = |made: &usize| current && self.runs[*made].outputs == old.outputs;
-                    let made = board.made(target, &old.instance_key).filter(same);
+                    let same = |made: &usize| self.runs[*made].products().eq(old.products());
+                    let made = board.made(target, &old.instance_key);
+                    let made = made.filter(|made| current && same(made));
                     if let Some(made) = made.filter(|made| self.runs[*made].accepted()) {
                         accepted.insert(self.runs[made].id);
                     } else {
@@ -66,7 +67,8 @@ impl Case {
 
     pub(super) fn repeated(&self, run: &Run) -> Option<Failure> {
         let twin = |old: &&Run| {
-            let same = old.input_digest == run.input_digest && old.outputs == run.outputs;
+            let same = old.products().eq(run.products());
+            let same = same && old.input_digest == run.input_digest;
             same && old.beside(run) && old.ended(Outcome::Rejected)
         };
         self.runs.iter().filter(twin).find_map(|twin| {

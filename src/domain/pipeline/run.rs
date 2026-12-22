@@ -254,6 +254,10 @@ impl Run {
         }
     }
 
+    pub(super) fn products(&self) -> impl Iterator<Item = &BTreeMap<String, Artifact>> {
+        self.outputs.iter().flatten().map(|draft| &draft.outputs)
+    }
+
     pub(super) fn refs(&self, draft: &Draft) -> impl Iterator<Item = Ref> {
         draft.outputs.iter().map(|(output, artifact)| Ref {
             stage: self.stage_id.clone(),

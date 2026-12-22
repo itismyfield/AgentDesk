@@ -575,6 +575,26 @@ fn a_judge_that_repeats_its_own_failure_asks_at_its_own_limit() {
 }
 
 #[test]
+fn the_same_pictures_with_new_previews_are_not_judged_again() {
+    let mut flow = until(Flow::new("concept_art", 0), "draw");
+    flow.case.cap_usd = Some(9.0);
+    for preview in ["c", "d"] {
+        let drafts = ["a", "b"].map(|image| {
+            let [image, preview] = [image, preview].map(|by| format!("sha256:{}", by.repeat(64)));
+            json!({"outputs": {"image": image}, "preview": preview})
+        });
+        let draw = flow.only("draw");
+        let report = json!({"status": "ok", "candidates": drafts});
+        flow.settle(draw, report).unwrap();
+        flow.plan();
+        if preview == "c" {
+            flow.miss("inspect", "default", &[]);
+        }
+    }
+    assert_eq!((flow.works("draw"), flow.works("inspect")), (3, 1));
+}
+
+#[test]
 fn an_earlier_draft_can_be_accepted_after_the_limit() {
     let mut flow = Flow::new("concept_art", 0);
     flow.case.paid_cap_usd = Some(9.0);

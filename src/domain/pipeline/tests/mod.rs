@@ -53,6 +53,12 @@ fn scene(key: &str, picture: &str) -> Value {
     json!({"key": key, "seconds": 8, "picture": picture, "line": "대사"})
 }
 
+fn hashes(run: &Run) -> Vec<&str> {
+    let drafts = run.outputs.iter().flatten();
+    let made = drafts.flat_map(|draft| draft.outputs.values());
+    made.map(|artifact| &*artifact.hash).collect()
+}
+
 type Load = fn(&Stage, &Candidate) -> Result<usize, &'static str>;
 
 struct Flow {
@@ -353,7 +359,7 @@ impl Flow {
                 let judge = from.map(|from| self.run(from));
                 if let Some(judge) = judge.filter(|judge| judge.kind == Kind::Work) {
                     let same = |seen: &Run| {
-                        seen.at(&run.stage_id, &run.instance_key) && seen.outputs == run.outputs
+                        seen.at(&run.stage_id, &run.instance_key) && hashes(seen) == hashes(run)
                     };
                     let seen = self.lineage(judge).into_iter().any(same);
                     assert!(same(judge) || seen, "I13 {trace:#?}");
