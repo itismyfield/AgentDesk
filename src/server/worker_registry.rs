@@ -343,8 +343,7 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         notes: "Worker-local because tmux is host-scoped — every node must enumerate its own \
                 sessions for the cluster registry. Reconcile is instance_id-scoped so peers \
                 cannot stomp each other's entries. Boot reconcile runs immediately; subsequent \
-                polls every 10s. External request_discovery_tick() nudges fire an immediate tick \
-                for E3 event hooks. Unexpected return/panic is restarted with a bounded local \
+                polls every 10s. Unexpected return/panic is restarted with a bounded local \
                 budget and capped exponential backoff.",
     },
     WorkerSpec {

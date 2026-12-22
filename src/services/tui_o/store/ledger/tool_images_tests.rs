@@ -31,7 +31,6 @@ fn unit(native_key: &str, kind: UnitKind) -> UnitKey {
     }
 }
 
-/// The writer's `image_native_key` shape: `img:{turn}:{sha256}`.
 fn image(turn: &str, sha256: &str) -> UnitKey {
     unit(&format!("img:{turn}:{sha256}"), UnitKind::ToolImage)
 }

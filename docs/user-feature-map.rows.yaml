@@ -801,7 +801,6 @@ host_parity:
     verdict: 다름
     owner: '#8705 자동 큐 폐지. #8595 루틴은 세션을 직접 초기화하지 않고 채널 입력을 적재한다.'
     evidence: '`src/services/routines/channel_input.rs` (enqueue), `src/services/discord/admin_host_guard.rs` (managed_reset_refusal),
-      `src/services/discord/health/recovery.rs` (clear_provider_channel_runtime),
       `src/server/routes/health_api/session_repair.rs` (with_session, host_refusal, tmux_present)'
   - feature_id: reset-clear
     scope: dcserver 부팅·재시작 뒤 실행 복원

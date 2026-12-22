@@ -37,10 +37,6 @@
 //! ## Polling cadence
 //!
 //! Default 10s; configurable per-test via [`DiscoveryConfig::poll_interval`].
-//! Event-driven hooks (Discord-message-on-managed-channel-without-watcher)
-//! land in E3 alongside the supervisor — discovery exposes
-//! [`request_discovery_tick`] for that purpose so future PRs can nudge the
-//! loop without changing this module.
 
 #[path = "session_directory.rs"]
 mod session_directory;
@@ -53,7 +49,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sqlx::{PgPool, Row as SqlxRow};
-use tokio::sync::Notify;
 
 use super::session_matcher::{
     ChannelBinding, ChannelDirectory, MatchOutcome, MatchRejection, MatchedChannel,
@@ -79,12 +74,6 @@ impl Default for DiscoveryConfig {
         }
     }
 }
-
-/// Notifier used to nudge the discovery loop into running a tick immediately
-/// (e.g. when a Discord message arrives on a managed channel without an
-/// active watcher). The handle is process-global so the dispatch path can
-/// import it without plumbing through state.
-static DISCOVERY_NOTIFY: OnceLock<Arc<Notify>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BindingObservation {
@@ -117,12 +106,6 @@ fn record_binding_observation(session_name: &str, observation: BindingObservatio
     let changed = observations.get(session_name).copied() != Some(observation);
     observations.insert(session_name.to_string(), observation);
     changed
-}
-
-fn discovery_notifier() -> Arc<Notify> {
-    DISCOVERY_NOTIFY
-        .get_or_init(|| Arc::new(Notify::new()))
-        .clone()
 }
 
 async fn build_channel_directory_from_pg_for_live_sessions(
@@ -612,7 +595,6 @@ pub async fn run_discovery_loop(
     shutdown: Arc<AtomicBool>,
 ) {
     let registry = global_session_registry();
-    let notifier = discovery_notifier();
     tracing::info!(
         instance_id = instance_id.as_deref().unwrap_or("<none>"),
         poll_interval_ms = config.poll_interval.as_millis() as u64,
@@ -629,16 +611,7 @@ pub async fn run_discovery_loop(
         if shutdown.load(Ordering::Acquire) {
             break;
         }
-        // Wait for either the polling interval to elapse or an external
-        // request_discovery_tick() to fire — whichever happens first.
-        let sleep = tokio::time::sleep(config.poll_interval);
-        tokio::pin!(sleep);
-        tokio::select! {
-            _ = &mut sleep => {}
-            _ = notifier.notified() => {
-                tracing::debug!("session-discovery: external tick request");
-            }
-        }
+        tokio::time::sleep(config.poll_interval).await;
         if shutdown.load(Ordering::Acquire) {
             break;
         }

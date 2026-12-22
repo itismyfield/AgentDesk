@@ -343,10 +343,6 @@ pub fn edit_fail_fallback_disposition() -> EditFailFallbackDisposition {
 }
 
 impl EditFailFallbackDisposition {
-    /// Must the original placeholder be deleted? (#2757: NEVER for the fallback
-    /// arm.) The committed/delivered status of the fallback is decided by
-    /// [`relay_outcome_is_committed`]; this disposition's sole job is the
-    /// preserve-vs-delete datum.
     pub fn deletes_original(self) -> bool {
         match self {
             Self::DeliveredPreserveOriginal => false,

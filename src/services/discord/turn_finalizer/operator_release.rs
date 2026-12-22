@@ -298,11 +298,6 @@ impl OperatorRelease {
         }
         let strict = self.mailbox.is_some();
         let row = matching_inflight_for_actor(provider, &self.request.expected, strict).ok()?;
-        // `MessageId::new(0)` panics and an unbound episode carries no CAS key.
-        // `release_on` already refuses id 0 before building the `TurnKey`, so
-        // this is unreachable from the HTTP lane; it is the guard for a direct
-        // `claim` caller, and `claim_refuses_unbound_message_id_without_panic`
-        // exercises exactly that entry.
         if key.user_msg_id == 0 {
             return None;
         }
