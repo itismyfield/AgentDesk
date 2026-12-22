@@ -18,7 +18,7 @@ async fn harness_with_announce() -> RelayE2eHarness {
     let harness = RelayE2eHarness::start_with_health_registry().await;
     let registry = harness.health_registry.clone().expect("a health registry");
     registry
-        .set_utility_bot_user_id_for_tests(UtilityBotRole::Announce, ANNOUNCE_ID)
+        .set_utility_bot_user_id_for_tests(UtilityBotRole::Command, ANNOUNCE_ID)
         .await;
     harness.register_channel_in_role_map();
     harness

@@ -671,6 +671,48 @@ fn agy_completed_footer_matches_shared_tui_format() {
 }
 
 #[test]
+fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
+    let options = |current: &str, level: Option<&str>| {
+        let mut options = vec![json!({
+            "id":"model","type":"select","currentValue":current,
+            "options":[
+                {"value":"gemini-4-neon","name":"Gemini Neon"},
+                {"value":"gemini-4-neon-lite","name":"Gemini Neon Lite"}
+            ]
+        })];
+        options.extend(level.map(
+            |level| json!({"id":"thought_level","type":"select","currentValue":level,"options":[]}),
+        ));
+        json!({"configOptions":options})
+    };
+    for (requested, current, level, footer) in [
+        ("-high", "-high", None, " (high)"),
+        ("-high", "", None, " (high)"),
+        ("-high", "", Some("low"), " (low)"),
+        ("-high", "-lite", None, " Lite"),
+        ("", "", None, ""),
+    ] {
+        let [requested, current] = [requested, current].map(|id| format!("gemini-4-neon{id}"));
+        let mut log = Recording::new();
+        let turn = log.append(&[
+            rpc::request(
+                1,
+                "session/set_config_option",
+                json!({"sessionId":"s","configId":"model","value":requested}),
+            ),
+            rpc::response(&json!(1), options(&current, level)),
+            prompt(2),
+            done(2),
+        ]);
+        assert_eq!(
+            turn.completed_footer(None, None, None),
+            format!("-# ✅ · Gemini Neon{footer}"),
+            "{requested} / {current} / {level:?}"
+        );
+    }
+}
+
+#[test]
 fn isolated_relay_addresses_resolve_to_the_same_owned_endpoint() {
     use super::journal::instance_socket_address;
     use std::path::Path;

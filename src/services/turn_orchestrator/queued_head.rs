@@ -127,8 +127,15 @@ impl SnapshotMeta {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct QueueEntry {
+    pub(crate) binds: Vec<v2_types::AdmissionBind>,
+    pub(crate) start_failures: u8,
+    pub(crate) retry: Option<Box<v2_types::FrontRetry>>,
+    pub(crate) readiness: Option<Box<v2_types::ReadinessHold>>,
+}
+
 pub mod compat;
-mod snapshot;
 pub mod v2;
 pub use v2::actor::v2_queue;
 #[cfg(unix)]
@@ -153,8 +160,23 @@ pub use v2_types::retry_wait::RetryCause as RetryWaitCause;
 pub mod v2_types;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use super::pending_queue_persistence::queued_recovery::read_catalog;
-pub(super) use snapshot::parse_snapshot;
-pub use snapshot::snapshot_json;
+pub(super) fn legacy(path: &Path) -> Result<(Vec<PendingQueueItem>, Option<SnapshotMeta>), String> {
+    Ok(
+        super::pending_queue_persistence::queue_store::read(path, parse_snapshot)?
+            .unwrap_or_default(),
+    )
+}
+
+pub(super) fn parse_snapshot(
+    content: &str,
+) -> Result<(Vec<PendingQueueItem>, Option<SnapshotMeta>), String> {
+    match compat::inspect(content)? {
+        compat::SnapshotRead::Legacy(items, meta) => Ok((items, meta.map(|m| *m))),
+        compat::SnapshotRead::ReadOnlyV2(_) => Err("read-only V2 queue".into()),
+    }
+}
+
+pub use compat::snapshot_json;
 
 /// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
 /// an error for a file that cannot be read or parsed, legacy or not.
@@ -162,21 +184,22 @@ fn read_snapshot_meta(
     path: &Path,
     writer: Option<&ProviderKind>,
 ) -> Result<Option<SnapshotMeta>, String> {
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(queue_unread(format!("read {}: {error}", path.display()))),
-    };
-    if writer.is_some_and(|provider| compat::ownerless_v2(provider, &content).is_some()) {
-        return Ok(None);
+    match compat::read(path).map_err(queue_unread)? {
+        None => Ok(None),
+        Some(compat::SnapshotRead::Legacy(_, meta)) => {
+            Ok(meta.map(|m| *m).filter(SnapshotMeta::is_set))
+        }
+        Some(compat::SnapshotRead::ReadOnlyV2(snapshot))
+            if writer
+                .is_some_and(|provider| compat::ownerless_v2_writable(provider, &snapshot)) =>
+        {
+            Ok(None)
+        }
+        Some(_) => Err(queue_unread(format!(
+            "{} is a read-only V2 queue",
+            path.display()
+        ))),
     }
-    if let Ok(compat::SnapshotRead::ReadOnlyV2(_)) = compat::inspect(&content) {
-        let held = format!("{} is a read-only V2 queue", path.display());
-        return Err(queue_unread(held));
-    }
-    let (_, meta) = parse_snapshot(&content)
-        .map_err(|e| queue_unread(format!("parse {}: {e}", path.display())))?;
-    Ok(meta.filter(SnapshotMeta::is_set))
 }
 
 /// Whether an actorless force purge must keep this namespace's files: its queue file holds a head
@@ -318,10 +341,12 @@ pub(super) fn meta_value(meta: &SnapshotMeta) -> Option<serde_json::Value> {
 }
 
 /// After a queue write landed: its metadata is what disk holds, and the namespace is trusted again.
-pub(super) fn record_write(state: &mut ChannelMailboxState) {
-    state.queued_head.persisted_meta = meta_value(&state.queued_head.meta);
-    if let Some(namespace) = &state.queued_head.adopted {
-        state.remint_fence.trust_queue(namespace);
+impl ChannelMailboxState {
+    pub(super) fn record_queue_write(&mut self) {
+        self.queued_head.persisted_meta = meta_value(&self.queued_head.meta);
+        if let Some(namespace) = &self.queued_head.adopted {
+            self.remint_fence.trust_queue(namespace);
+        }
     }
 }
 
@@ -439,7 +464,61 @@ fn same_queue_payload(a: PendingQueueItem, b: PendingQueueItem) -> bool {
     payload(a).is_some_and(|value| Some(value) == payload(b))
 }
 
-fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: ChannelId) -> bool {
+impl PersistedHeadInjection {
+    fn validate_original(&self, first: &PendingQueueItem) -> Result<(), String> {
+        for item in [first, &self.original] {
+            if item.message_id == 0
+                || item.author_id == 0
+                || item.channel_id.is_none_or(|channel| channel == 0)
+                || item.source_message_ids.contains(&0)
+                || item
+                    .source_text_segments
+                    .iter()
+                    .any(|segment| segment.message_id == 0)
+            {
+                return Err("reserved snapshot has an invalid zero identity".into());
+            }
+        }
+        let identity = |item: &PendingQueueItem| QueueIdentity {
+            primary: item.message_id,
+            queued_generation: item.queued_generation,
+            sources: (if item.source_message_ids.is_empty() {
+                vec![item.message_id]
+            } else {
+                item.source_message_ids.clone()
+            })
+            .into_iter()
+            .map(|message_id| SourceIdentity {
+                message_id,
+                queued_generation: item
+                    .source_message_queued_generations
+                    .iter()
+                    .find(|owner| owner.message_id == message_id)
+                    .map_or(item.queued_generation, |owner| owner.queued_generation),
+            })
+            .collect(),
+        };
+        if identity(first) != self.identity || identity(&self.original) != self.identity {
+            return Err("reserved snapshot source identity differs from its original".into());
+        }
+        let channel = first.channel_id.ok_or("reserved snapshot has no channel")?;
+        let item = super::pending_queue_persistence::pending_queue_item_to_intervention(
+            first.clone(),
+            std::time::SystemTime::now(),
+            Instant::now(),
+        );
+        if !is_head(self, &item, ChannelId::new(channel)) {
+            return Err("reserved snapshot payload differs from its original".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn is_head(
+    head: &PersistedHeadInjection,
+    item: &Intervention,
+    channel_id: ChannelId,
+) -> bool {
     QueueIdentity::of(item) == head.identity
         && same_queue_payload(canonical_item(item, channel_id), head.original.clone())
 }

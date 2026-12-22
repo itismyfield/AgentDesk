@@ -126,7 +126,10 @@ pub(super) async fn do_finalize_with_probe(
     // clear can erase it. Watcher submitters provide the pre-clear snapshot;
     // other paths may still have the matching row on disk here.
     let terminal_turn_nonce = submit_snapshot
-        .filter(|snapshot| snapshot.user_msg_id == key.user_msg_id)
+        .filter(|snapshot| {
+            snapshot.user_msg_id == key.user_msg_id
+                && key.matches_episode_nonce(snapshot.turn_nonce.as_deref())
+        })
         .and_then(|snapshot| snapshot.turn_nonce.clone())
         .or_else(|| {
             crate::services::discord::inflight::load_inflight_state(&provider, channel_id.get())
@@ -253,9 +256,8 @@ pub(super) async fn do_finalize_with_probe(
             shared.turn_finalizer.guarded_finish_residues().insert(
                 channel_id,
                 GuardedFinishResidue {
-                    expected_user_msg_id: key.user_msg_id,
+                    turn_key: key,
                     active_user_msg_id,
-                    generation: key.generation,
                     provider: provider.clone(),
                     terminal_turn_nonce: terminal_turn_nonce.clone(),
                     active_turn_nonce: active_snapshot.active_turn_nonce.clone(),
@@ -316,20 +318,6 @@ pub(super) async fn do_finalize_with_probe(
             super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
         }
 
-        // (E) Queue kickoff is owned by the #4048 completion-event listener. The
-        // actor publishes QueueEligible only after the declared terminal barriers
-        // settle. Independently arm the channel-coalesced slow backstop whenever
-        // mailbox release leaves backlog, so a lost or late admission edge cannot
-        // strand work. The backstop snapshots again before dispatch and therefore
-        // never bypasses a newer active turn or directly double-dequeues.
-        super::cleanup::rearm_queue_backstop_after_mailbox_release(
-            shared,
-            &provider,
-            channel_id,
-            finish.has_pending,
-            "turn_finalizer_mailbox_release",
-        )
-        .await;
         finish.has_pending
     };
 

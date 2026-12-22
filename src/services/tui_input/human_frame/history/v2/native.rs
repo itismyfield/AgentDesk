@@ -430,11 +430,7 @@ impl Registry {
         ticket: &Ticket,
         outcome: &Outcome,
     ) -> Result<bool, String> {
-        self.fixture_registration(namespace, &ticket.key, |registration| {
-            let current = registration
-                .native_settlement
-                .as_mut()
-                .ok_or("native ticket missing")?;
+        self.fixture_settlement_mut(namespace, ticket, "native ticket missing", |current| {
             if current.ticket != *ticket || !outcome.valid() {
                 return Err("native result ticket mismatch".into());
             }
@@ -455,11 +451,7 @@ impl Registry {
         namespace: &str,
         ticket: &Ticket,
     ) -> Result<bool, String> {
-        self.fixture_registration(namespace, &ticket.key, |registration| {
-            let current = registration
-                .native_settlement
-                .as_mut()
-                .ok_or("native ticket missing")?;
+        self.fixture_settlement_mut(namespace, ticket, "native ticket missing", |current| {
             if current.ticket != *ticket {
                 return Err("native notice ticket mismatch".into());
             }
@@ -474,7 +466,12 @@ impl Registry {
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub fn native_ticket(&self, namespace: &str, key: &Value) -> Result<Ticket, String> {
+    fn inspect_settlement<T>(
+        &self,
+        namespace: &str,
+        key: &Value,
+        op: impl FnOnce(&Settlement) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.inspect(|snapshot| {
             let (registration, _) = snapshot
                 .locate(namespace, key)
@@ -484,8 +481,24 @@ impl Registry {
                 .as_ref()
                 .ok_or("native ticket missing")?;
             current.validate(registration)?;
-            Ok(current.ticket.clone())
+            op(current)
         })
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn fixture_settlement_mut<T>(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        missing: &str,
+        op: impl FnOnce(&mut Settlement) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.fixture_registration(namespace, &ticket.key, |registration| {
+            op(registration.native_settlement.as_mut().ok_or(missing)?)
+        })
+    }
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn native_ticket(&self, namespace: &str, key: &Value) -> Result<Ticket, String> {
+        self.inspect_settlement(namespace, key, |current| Ok(current.ticket.clone()))
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -518,15 +531,7 @@ impl Registry {
         namespace: &str,
         ticket: &Ticket,
     ) -> Result<Settlement, String> {
-        self.inspect(|snapshot| {
-            let (registration, _) = snapshot
-                .locate(namespace, &ticket.key)
-                .ok_or("native registration missing")?;
-            let current = registration
-                .native_settlement
-                .as_ref()
-                .ok_or("native ticket missing")?;
-            current.validate(registration)?;
+        self.inspect_settlement(namespace, &ticket.key, |current| {
             if current.ticket != *ticket {
                 return Err("native settlement ticket mismatch".into());
             }
@@ -541,11 +546,7 @@ impl Registry {
         ticket: &Ticket,
         outcome: &Outcome,
     ) -> Result<bool, String> {
-        self.fixture_registration(namespace, &ticket.key, |registration| {
-            let current = registration
-                .native_settlement
-                .as_mut()
-                .ok_or("native ticket missing")?;
+        self.fixture_settlement_mut(namespace, ticket, "native ticket missing", |current| {
             if current.ticket != *ticket
                 || current.outcome.as_ref() != Some(outcome)
                 || (outcome.disposition == Disposition::WithdrawnNotExecuted

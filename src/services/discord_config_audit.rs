@@ -216,7 +216,7 @@ fn prepare_audit(
     };
 
     if !dry_run {
-        runtime_layout::migrate_provider_bots(root, &yaml_path, &mut config.discord);
+        runtime_layout::migrate_discord_bots(root, &yaml_path, &mut config.discord);
     }
     let config_changed = audit_bot_settings(root, &mut config, dry_run, &mut report);
     if config_changed && !dry_run {

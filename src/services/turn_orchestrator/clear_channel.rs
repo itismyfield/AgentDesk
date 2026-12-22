@@ -11,28 +11,26 @@ use super::pending_queue_persistence::{
 };
 use super::{
     ChannelMailboxState, ClearChannelResult, QueueExitEvent, QueueExitKind,
-    QueuePersistenceContext, clear_pending_user_dispatch, queued_head, release_active_turn_anchor,
+    QueuePersistenceContext, queued_head, release_active_turn_anchor,
 };
 use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ActivePolicy {
-    Release,
-    Preserve,
+use super::clear_pending_user_dispatch;
+
+impl ChannelMailboxState {
+    pub(super) fn discard_dispatch(&mut self) {
+        clear_pending_user_dispatch(self);
+        self.recently_valve_cleared_dispatch = None;
+    }
+
+    pub(super) fn begin_queue_clear(&mut self, persistence: &QueuePersistenceContext) {
+        self.discard_dispatch();
+        queued_head::release_for_clear(self, persistence);
+        self.remint_fence.begin_clear();
+    }
 }
 
-pub(super) fn dispatch(
-    state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
-    persistence: QueuePersistenceContext,
-    active: ActivePolicy,
-    reply: super::closed_verdict::VerdictReply<ClearChannelResult>,
-) {
-    let _ = reply.send(clear_and_signal(state, channel_id, persistence, active));
-}
-
-/// Clears the state and frees turn-finished waiters when the active turn is released.
-fn clear_and_signal(
+pub(super) fn clear_and_signal(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: QueuePersistenceContext,
@@ -46,6 +44,12 @@ fn clear_and_signal(
         super::mark_turn_finished_signal_done(channel_id);
     }
     result
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActivePolicy {
+    Release,
+    Preserve,
 }
 
 /// What a clear could not write: each write runs again once after a failure.
@@ -197,22 +201,11 @@ pub(super) fn clear_channel_state(
         (None, false)
     };
     discarded_message_ids.extend(injected);
-    let waiting: Vec<_> = discarded_message_ids
-        .iter()
-        .copied()
-        .filter(|id| !protected.contains(id))
-        .collect();
     if active == ActivePolicy::Preserve {
-        state.remint_fence.note_discarded(&waiting);
+        discarded_message_ids.retain(|id| !protected.contains(id));
+        state.remint_fence.note_discarded(&discarded_message_ids);
     }
-    if active == ActivePolicy::Preserve {
-        discarded_message_ids = waiting;
-    }
-    clear_pending_user_dispatch(state);
-    state.recently_valve_cleared_dispatch = None;
-    // An explicit clear discards the queued head too, whatever its phase.
-    queued_head::release_for_clear(state, &persistence);
-    state.remint_fence.begin_clear();
+    state.begin_queue_clear(&persistence);
     let mut persistence = write_cleared_files(state, channel_id, &persistence, disk_trusted);
     persistence.not_waiting = not_waiting;
     persistence.count_unknown = marker_unreadable || queue_unreadable || unknown_reservation;
@@ -354,7 +347,7 @@ fn write_cleared_files(
     });
     let namespace = super::remint_fence::namespace(persistence);
     if published {
-        queued_head::record_write(state);
+        state.record_queue_write();
     } else if unlinked {
         state.remint_fence.trust_queue(&namespace);
     }

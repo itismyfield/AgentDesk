@@ -219,8 +219,6 @@ mod remint_fence_tests {
     }
 
     fn forget_globals(channel: ChannelId) {
-        GLOBAL_CHANNEL_MAILBOXES.remove(&channel);
-        GLOBAL_RECOVERY_DONE_SIGNALS.remove(&channel);
         GLOBAL_TURN_FINISHED_SIGNALS.remove(&channel);
     }
 

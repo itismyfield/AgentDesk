@@ -64,12 +64,12 @@ fn operation(topic: &str, provider_bot: &str) -> Option<String> {
         "bots" => {
             return Some(format!(
                 "- `{}` sends actionable messages and can start a turn for an eligible target.\n- `{}` sends notifications only and cannot start a turn.\n- The primary provider bot is `{provider_bot}` on this installation; the channel guide shows the active bot. A provider bot's own messages are rejected as `SelfAuthored` so its output cannot trigger another turn.",
-                UtilityBotRole::Announce.alias(),
+                UtilityBotRole::Command.alias(),
                 UtilityBotRole::Notify.alias(),
             ));
         }
         "send-to-agent" => {
-            "Use `agentdesk send-to-agent --help` for the target and message options. Always set `--expect-reply <true|false>`: `true` requests a reply; `false` explicitly does not. Ordinary handoffs post an actionable announce message; `--start-turn` reserves a headless turn instead and can be refused when the mailbox is busy.\n\nExample: “회신이 필요한 요청으로 전달했습니다.”"
+            "Use `agentdesk send-to-agent --help` for the target and message options. Always set `--expect-reply <true|false>`: `true` requests a reply; `false` explicitly does not. Ordinary handoffs post an actionable command message; `--start-turn` reserves a headless turn instead and can be refused when the mailbox is busy.\n\nExample: “회신이 필요한 요청으로 전달했습니다.”"
         }
         "queue" => {
             "Queued input was accepted without starting immediately. A hold delays delivery while its prerequisite is unresolved, including during restart recovery. After a restart, rely on the recorded status; do not replay an accepted message just because it has not appeared yet. Check its delivery before resending.\n\nExample: “재시작 뒤 기존 요청의 처리 여부를 확인하겠습니다.”"

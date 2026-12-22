@@ -242,8 +242,6 @@ pub(super) async fn stop_judged_channel_runtime(
             termination_recorded = stop.stop(cleanup_policy, reason).await.termination_recorded;
         }
     }
-    // An owned queue is resumed only by this stop's notice below, never before its cleanup.
-    let owned = discord::queue_io::input_owner::closed::owned(&shared, channel_id).await;
     apply_runtime_hard_stop_cleanup(
         &shared,
         &provider,
@@ -251,7 +249,7 @@ pub(super) async fn stop_judged_channel_runtime(
         &finish,
         owned_role_override,
         "runtime_stop_fallback",
-        (cleanup_requested, !owned),
+        (cleanup_requested, false),
     )
     .await;
     let queue_depth = shared.mailbox(channel_id).snapshot().await.queue_depth();

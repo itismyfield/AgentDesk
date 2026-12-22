@@ -7,13 +7,13 @@ use sqlx::PgPool;
 use crate::db::discord_audit::{self, Event, PrePostIntent};
 
 #[derive(Clone, Copy, Debug)]
-pub enum AnnounceActor {
+pub enum CommandActor {
     ServerAdmin,
     Loopback,
     Unauthenticated,
 }
 
-impl From<AuthStrength> for AnnounceActor {
+impl From<AuthStrength> for CommandActor {
     fn from(strength: AuthStrength) -> Self {
         match strength {
             AuthStrength::ServerAdmin => Self::ServerAdmin,
@@ -23,7 +23,7 @@ impl From<AuthStrength> for AnnounceActor {
     }
 }
 
-pub struct AnnouncePostIntent<'a> {
+pub struct CommandPostIntent<'a> {
     pool: &'a PgPool,
     event_key: String,
     channel_id: String,
@@ -36,14 +36,14 @@ pub struct AnnouncePostIntent<'a> {
 /// cannot lose the verified actor and target channel.
 pub async fn begin_post<'a>(
     pool: &'a PgPool,
-    actor: AnnounceActor,
+    actor: CommandActor,
     channel_id: u64,
-) -> io::Result<AnnouncePostIntent<'a>> {
+) -> io::Result<CommandPostIntent<'a>> {
     let channel_id = channel_id.to_string();
     let (actor, unauthenticated) = match actor {
-        AnnounceActor::ServerAdmin => ("api:server-admin", false),
-        AnnounceActor::Loopback => ("api:loopback", false),
-        AnnounceActor::Unauthenticated => ("api:unauthenticated", true),
+        CommandActor::ServerAdmin => ("api:server-admin", false),
+        CommandActor::Loopback => ("api:loopback", false),
+        CommandActor::Unauthenticated => ("api:unauthenticated", true),
     };
     let event_key = format!("inject:{channel_id}:attempt:{}", uuid::Uuid::new_v4());
     let mut detail = json!({
@@ -62,7 +62,7 @@ pub async fn begin_post<'a>(
         detail,
     };
     let intent = discord_audit::record_intent(pool, event).await?;
-    Ok(AnnouncePostIntent {
+    Ok(CommandPostIntent {
         pool,
         event_key,
         channel_id,
@@ -72,13 +72,13 @@ pub async fn begin_post<'a>(
     })
 }
 
-impl AnnouncePostIntent<'_> {
+impl CommandPostIntent<'_> {
     pub async fn discard(self) {
         if let Err(error) = self.intent.retire().await {
             tracing::warn!(
                 channel_id = self.channel_id,
                 %error,
-                "could not retire discarded announce audit intent"
+                "could not retire discarded command audit intent"
             );
         }
     }
@@ -117,7 +117,7 @@ impl AnnouncePostIntent<'_> {
                 tracing::warn!(
                     channel_id = self.channel_id,
                     message_id,
-                    "announce audit spooled locally for deferred recovery"
+                    "command audit spooled locally for deferred recovery"
                 );
             }
             Err(error) => {
@@ -126,7 +126,7 @@ impl AnnouncePostIntent<'_> {
                     channel_id = self.channel_id,
                     message_id,
                     %error,
-                    "could not stage confirmed announce audit"
+                    "could not stage confirmed command audit"
                 );
                 return;
             }
@@ -136,7 +136,7 @@ impl AnnouncePostIntent<'_> {
                 channel_id = self.channel_id,
                 message_id,
                 %error,
-                "could not retire finalized announce audit intent"
+                "could not retire finalized command audit intent"
             );
         }
     }

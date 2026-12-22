@@ -29,9 +29,11 @@ use crate::services::discord::{
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
 };
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::turn_orchestrator::native_settlement::ChannelStore;
 use crate::services::turn_orchestrator::native_settlement::{
-    Attempt, AttemptId, ChannelStore, Command, Disposition, EffectCapture, EffectClaim,
-    EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
+    Attempt, AttemptId, Command, Disposition, EffectCapture, EffectClaim, EffectConfirmation,
+    EffectReason, EffectStep, OriginalGroup, Outcome,
 };
 
 #[cfg(any(test, feature = "test-support"))]

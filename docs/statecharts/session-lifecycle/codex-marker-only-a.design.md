@@ -126,8 +126,8 @@ V2 struct의 unknown 필드 무시를 이용해 v2에 journal 필드만 덧붙�
 | `turn_orchestrator/queued_head/v2/origin.rs:127` | 원문이 없고 notice/outbox만 남아도 owed 상태를 발견, 새 admission으로 재발행하지 않음 | outbox-only/NoSilentLoss |
 | `turn_orchestrator/queued_head.rs:108` | legacy reservation reader가 v3도 owned로 거절 | legacy reader 음성 대조 |
 | `turn_orchestrator/dispatch_reservation.rs:459` | shutdown restart_drain이 v3를 legacy empty/save로 덮지 않음 | v3 boot 보존 시험 |
-| `turn_orchestrator/queued_head/snapshot.rs:29`, `pending_queue_persistence/snapshot_io.rs:101` | legacy-only parser 유지: v3는 명시 오류. empty 성공으로 변환 금지 | 원시 bytes 동일 시험 |
-| `turn_orchestrator/checked_purge.rs:582` | actor-owned v3는 기존 owner capture 경로. actorless legacy parse는 오류로 보존. 새 purge 권한 없음 | cancel/purge 대조 |
+| `turn_orchestrator/queued_head.rs`의 `parse_snapshot`, `pending_queue_persistence/snapshot_io.rs:101` | legacy-only parser 유지: v3는 명시 오류. empty 성공으로 변환 금지 | 원시 bytes 동일 시험 |
+| `turn_orchestrator/checked_purge.rs` | actor-owned v3는 기존 owner capture 경로. actorless legacy parse는 오류로 보존. 새 purge 권한 없음 | cancel/purge 대조 |
 | `turn_orchestrator/queued_head/v2/projection.rs:162,220`, `discord/runtime_bootstrap/o_writer_host.rs:352` | 공통 holds_input은 outbox debt까지 true, ack 뒤 false. boot/host-ready와 순환 hold가 생기지 않는 통합 시험 | outbox-only boot→ack; 실제 boot 시험 필요 |
 | `turn_orchestrator/queued_head/compat.rs:49,62,69` | legacy clear/save guard는 non-v1 거절 유지. version3를 downgrade하지 않음 | clear/stop 읽기 실패·취소 회귀 |
 
@@ -352,7 +352,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `turn_orchestrator/policy_close.rs:285,341,362` | close / fence / reconcile | AChange(epoch); 기존 release fence 별도 |
 | `turn_orchestrator/queued_head.rs:84,108,112` | is_set / read_snapshot_meta | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/queued_head/compat.rs:7,12,13,20,38,42,44` | (module) / holds_input / inspect / v2_holds_input | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
-| `turn_orchestrator/queued_head/snapshot.rs:29` | parse_snapshot | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
+| `turn_orchestrator/queued_head.rs`의 `parse_snapshot` | parse_snapshot | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/queued_head/v2/origin.rs:3,127` | (module) / waiting_origin | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/queued_head/v2/projection.rs:162,220` | holds_input / v2_queue | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/queued_head/v2/source_admission.rs:468,662,749` | fresh_candidate / prune_binds | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |

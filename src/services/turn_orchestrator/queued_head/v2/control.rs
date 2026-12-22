@@ -34,8 +34,7 @@ pub(in crate::services::turn_orchestrator) fn route(
         | M::HasActiveTurn { .. }
         | M::HasBlockingActiveTurn { .. }
         | M::CancelToken { .. }
-        | M::CancelActiveTurnWithReason { .. }
-        | M::CancelActiveTurnIfCurrentWithReason { .. }
+        | M::CancelActiveTurn { .. }
         | M::CancelActiveTurnIfCurrentUnlessHerdr { .. }
         | M::CancelActiveBackgroundTurnIfCurrent { .. }
         | M::TryStartTurn { .. }
@@ -56,8 +55,6 @@ pub(in crate::services::turn_orchestrator) fn route(
         M::PurgeQueueIfUnchanged(request) => request.run_v2(state, channel_id),
         #[cfg(unix)]
         M::CaptureOwnQueue(request) => request.refuse_v2(),
-        #[cfg(any(test, feature = "test-support"))]
-        M::CancelActiveTurnIfUserMessageWithReason { .. } => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
         M::HardStop { .. } | M::TurnFixture(_) => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
@@ -261,7 +258,6 @@ impl SnapshotV2 {
             super::effort_continue::Dropped::Only(std::slice::from_ref(&item)),
         );
         self.handoff_input_left(&sources::identity(&item));
-        self.unbind_item(index);
         item
     }
 }
@@ -337,7 +333,7 @@ impl Owner {
             .snapshot
             .retained_inputs
             .iter()
-            .filter(|entry| super::retained::requeueable(entry, &self.snapshot.terminal_identities))
+            .filter(|entry| super::retained::requeueable(entry, &self.snapshot.closed))
             .flat_map(|entry| entry.input.members().map(|item| (item, true)));
         queued.chain(retained)
     }
@@ -393,7 +389,6 @@ impl Owner {
         next.owe_queued(0..taken, outcome, super::origin::now_ms());
         for _ in 0..taken {
             next.items.remove(0);
-            next.unbind_item(0);
         }
         self.commit(next)?;
         self.revoke_front();
