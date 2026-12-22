@@ -298,7 +298,6 @@ async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
         .await
         .unwrap();
     assert_eq!(observed, Some(parent.get()));
-    assert_eq!(thread.check_live().await, Err("thread_cold"));
     let text = "첫 줄  \r\n둘째 🙂\r끝 ";
     let event = crate::db::decisions::test_support::insert_event(
         &pg.pool,

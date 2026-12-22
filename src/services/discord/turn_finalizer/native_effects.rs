@@ -316,11 +316,6 @@ impl crate::services::discord::shared_state::ChannelOwners {
                 cancel: |owner, id, row| {
                     Box::pin(super::native_control::cancel_owned(owner, id, row))
                 },
-                release: |shared, key, row, notice| {
-                    Box::pin(super::native_control::operator_release(
-                        shared, key, row, notice,
-                    ))
-                },
             },
         )
     }

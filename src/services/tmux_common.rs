@@ -418,16 +418,6 @@ pub(crate) fn tmux_capture_indicates_generic_ready_banner(capture: &str) -> bool
         .any(|l| l.contains(CLAUDE_TUI_READY_BANNER))
 }
 
-/// Format a tmux session name as an exact-match target.
-///
-/// tmux `-t` flags perform prefix matching by default: `-t foo` matches
-/// both `foo` and `foo-bar`.  Prefixing with `=` forces exact matching,
-/// preventing the wrong session from being targeted when session names
-/// share a common prefix (e.g. main vs thread sessions).
-pub fn tmux_exact_target(session_name: &str) -> String {
-    format!("={}", session_name)
-}
-
 pub const CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT: &str = "claude-tui-settings.json";
 pub const CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT: &str = "claude-tui.sh";
 pub(crate) const CODEX_TUI_HOME_TEMP_EXT: &str = "codex-tui-home";
