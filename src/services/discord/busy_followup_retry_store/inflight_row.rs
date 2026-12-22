@@ -9,7 +9,6 @@ pub trait FollowupRetryRow: Sync {
     fn request_owner_user_id(&self) -> u64;
     fn source_message_ids(&self) -> &[u64];
     fn user_text(&self) -> &str;
-    fn followup_created_at(&self) -> Option<std::time::Instant>;
     fn followup_reply_context(&self) -> &Option<String>;
     fn followup_has_reply_boundary(&self) -> bool;
     fn followup_merge_consecutive(&self) -> bool;

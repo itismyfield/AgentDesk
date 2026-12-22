@@ -506,8 +506,6 @@ pub struct InflightTurnState {
     /// `None` for turns with a real `user_msg_id` or legacy rows.
     #[serde(default)]
     pub injected_prompt_message_id: Option<u64>,
-    #[serde(skip)]
-    pub followup_created_at: Option<std::time::Instant>,
     /// FIX #6 (Codex P2): originating `Intervention::reply_context` for this
     /// follow-up turn, persisted so a PRE-submit busy-timeout requeue can
     /// rebuild the retry Intervention without losing the quoted-reply context.
@@ -1145,7 +1143,6 @@ impl InflightTurnState {
             relay_owner_kind: RelayOwnerKind::None,
             turn_source: TurnSource::Managed,
             injected_prompt_message_id: None,
-            followup_created_at: None,
             followup_reply_context: None,
             followup_has_reply_boundary: false,
             followup_merge_consecutive: false,

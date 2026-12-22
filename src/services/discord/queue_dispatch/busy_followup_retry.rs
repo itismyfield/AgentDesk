@@ -20,15 +20,17 @@ pub async fn requeue_inflight_for_followup_retry(
         provider,
         channel_id,
         inflight_state,
+        std::time::Instant::now(),
     ))
     .await
 }
 
-async fn requeue_inflight(
+pub async fn requeue_inflight(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     inflight_state: &dyn FollowupRetryRow,
+    created_at: std::time::Instant,
 ) -> MailboxEnqueueOutcome {
     let user_msg_id = inflight_state.user_msg_id();
     let retry_user_msg_id = inflight_state.effective_busy_followup_retry_user_msg_id();
@@ -75,9 +77,7 @@ async fn requeue_inflight(
         source_text_segments: Vec::new(),
         text: inflight_state.user_text().to_owned(),
         mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-        created_at: inflight_state
-            .followup_created_at()
-            .unwrap_or_else(std::time::Instant::now),
+        created_at,
         reply_context: inflight_state.followup_reply_context().clone(),
         has_reply_boundary: inflight_state.followup_has_reply_boundary(),
         merge_consecutive: inflight_state.followup_merge_consecutive(),

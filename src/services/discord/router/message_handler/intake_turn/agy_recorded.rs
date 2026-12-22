@@ -1665,8 +1665,9 @@ mod tests {
         if !resend {
             enqueue(waiting[1]).await;
         }
-        let start = async |message: MessageId| {
-            let cancel = Arc::new(CancelToken::new());
+        let start = async |taken: &Intervention| {
+            let message = taken.message_id;
+            let cancel = Arc::new(CancelToken::for_input(taken.created_at));
             assert!(
                 mailbox_try_start_turn(
                     &shared,
@@ -1689,7 +1690,7 @@ mod tests {
             else {
                 break;
             };
-            let cancel = start(taken.message_id).await;
+            let cancel = start(&taken).await;
             let mut state = InflightTurnState::new(
                 provider.clone(),
                 channel.get(),
@@ -1705,7 +1706,6 @@ mod tests {
                 0,
             );
             state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
-            state.followup_created_at = Some(taken.created_at);
             state.set_followup_requeue_context(None, false, false, Vec::new(), true);
             super::super::intake_turn::replay_start::hand_back_setup(
                 &shared,
@@ -1747,7 +1747,7 @@ mod tests {
                     .into_intervention()
                     .expect("waiting input runs after the previous turn");
             assert_eq!(taken.message_id, message);
-            start(message).await;
+            start(&taken).await;
             let finished = mailbox_finish::mailbox_finish_turn(&shared, &provider, channel).await;
             assert!(finished.removed_token.is_some());
         }

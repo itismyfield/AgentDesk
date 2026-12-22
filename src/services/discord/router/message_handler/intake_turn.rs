@@ -619,7 +619,7 @@ pub(super) async fn handle_text_message(
         // Multiple messages can pass the initial cancel_tokens check (line 169) concurrently
         // because the async gap between check and insert allows interleaving.
         // If another message won the race, queue ourselves and clean up.
-        let cancel_token = Arc::new(CancelToken::new());
+        let cancel_token = Arc::new(CancelToken::for_input(created_at));
         cancel_token.native_stop.receipt_sink().arm_first_key();
         let claim_stage = crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim");
         let started = intake_runtime_transition
@@ -1476,7 +1476,6 @@ pub(super) async fn handle_text_message(
                 })
                 .unwrap_or((None, None, None))
         };
-        inflight_state.followup_created_at = Some(created_at);
         inflight_state.set_worktree_context(worktree_path, worktree_branch, base_commit);
         // FIX #6 (Codex P2): persist the originating Intervention's follow-up
         // requeue context so a PRE-submit busy-timeout requeue
