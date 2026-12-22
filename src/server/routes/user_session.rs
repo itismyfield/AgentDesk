@@ -9,10 +9,10 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::request_actor::{
-    cleared_session_cookie, cookie, same_origin, session_cookie, session_token, set_cookie,
-    signed_in,
+    cleared_session_cookie, cookie, dashboard_pool, same_origin, session_cookie, session_token,
+    set_cookie, signed_in,
 };
-use super::respond::{dashboard_pool, database_unavailable, refusal, strict_body};
+use super::respond::{database_unavailable, refusal, strict_body};
 use crate::db::user_sessions::{self, Opened, PairingState, Redemption, Secret, UserSession};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::dashboard_auth::DashboardAccess;

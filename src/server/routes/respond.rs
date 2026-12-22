@@ -45,12 +45,6 @@ pub(super) fn refusal(
     AppError::new(status, code, message).with_context("reason", reason)
 }
 
-pub(super) fn dashboard_pool(state: &super::AppState) -> AppResult<&PgPool> {
-    state
-        .pg_pool_ref()
-        .ok_or_else(|| database_unavailable(POOL_UNAVAILABLE))
-}
-
 pub(super) fn database_unavailable(error: impl std::fmt::Display) -> AppError {
     tracing::warn!(%error, "dashboard request could not use postgres");
     refusal(

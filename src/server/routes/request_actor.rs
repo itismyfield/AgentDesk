@@ -3,13 +3,19 @@ use axum::response::{IntoResponse, Response};
 use sqlx::PgPool;
 
 use super::AppState;
-use super::respond::{dashboard_pool, database_unavailable, refusal};
+use super::respond::{POOL_UNAVAILABLE, database_unavailable, refusal};
 use crate::db::user_sessions::{self, UserSession};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::dashboard_auth::DashboardAccess;
 
 const SESSION_COOKIE: &str = "adk_user_session";
 const SESSION_SECONDS: u32 = 7_776_000;
+
+pub(super) fn dashboard_pool(state: &AppState) -> AppResult<&PgPool> {
+    state
+        .pg_pool_ref()
+        .ok_or_else(|| database_unavailable(POOL_UNAVAILABLE))
+}
 
 pub(super) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
