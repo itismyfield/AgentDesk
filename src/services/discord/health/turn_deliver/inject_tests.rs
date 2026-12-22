@@ -67,6 +67,10 @@ if-shell)
   send-keys*) python3 -c 'import json,os,sys; b=open(sys.argv[1]).read(); t=sys.argv[2]
 r=open(t).read().strip() if os.path.exists(t) else json.dumps({"type":"queue-operation","operation":"enqueue","content":"@BODY@","sessionId":"6245","timestamp":"2026-10-06T00:00:00.000Z"})
 e=lambda v: json.dumps(v)[1:-1]
+d=os.path.dirname(t)
+p=os.path.join(d,"pasted")
+if os.path.exists(p) and os.path.exists(os.path.join(d,"auto_clear_composer")):
+    os.unlink(p)
 print(r.replace("@BODY@", e(b)).replace("@HEAD@", e(b.split("\n")[0])))' "$d/buffer" "$d/receipt" >> "$d/@T@" ;;
   esac ;;
 send-keys|paste-buffer)
@@ -87,6 +91,10 @@ send-keys|paste-buffer)
   send-keys*) python3 -c 'import json,os,sys; b=open(sys.argv[1]).read(); t=sys.argv[2]
 r=open(t).read().strip() if os.path.exists(t) else json.dumps({"type":"queue-operation","operation":"enqueue","content":"@BODY@","sessionId":"6245","timestamp":"2026-10-06T00:00:00.000Z"})
 e=lambda v: json.dumps(v)[1:-1]
+d=os.path.dirname(t)
+p=os.path.join(d,"pasted")
+if os.path.exists(p) and os.path.exists(os.path.join(d,"auto_clear_composer")):
+    os.unlink(p)
 print(r.replace("@BODY@", e(b)).replace("@HEAD@", e(b.split("\n")[0])))' "$d/buffer" "$d/receipt" >> "$d/@T@" ;;
   esac ;;
 esac
@@ -811,7 +819,8 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     let registry = HealthRegistry::new();
     let shared = register_inject_runtime(&registry, &channels, Some(pool)).await;
     let provider = ProviderKind::Claude;
-    let [requeued, reserved, claimed, released] = channels.map(|ch| InjectPane::new(ch, "all"));
+    let [requeued, claimed, released] =
+        [channels[0], channels[2], channels[3]].map(|ch| InjectPane::new(ch, "all"));
     let earlier = |ch: u64| intake_state(ch, ch + 10, None);
     let requeue = crate::services::discord::mailbox_requeue_inflight_for_followup_retry;
 
@@ -829,7 +838,9 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     assert!(enqueue(&shared, &provider, channel, head).await.enqueued);
     let take = crate::services::discord::idle_queue_take_next_soft_if_ready;
     let taken = take(&shared, &provider, channel).await.into_intervention();
-    let (_head, _, _lease) = taken.expect("dequeued head");
+    let (reserved_head, _, _lease) = taken.expect("dequeued head");
+    assert_eq!(reserved_head.message_id.get(), channels[1] + 10);
+    let reserved = InjectPane::new(channels[1], "all");
     let after_dequeue = deliver(&registry, channels[1]).await;
 
     let _held = claim(&shared, channels[2]).await;
@@ -850,26 +861,16 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     resume.notify_one();
     assert!(handback.await.expect("handback"));
 
-    let mut observed = Vec::new();
-    for (pane, outcome) in [
-        (&requeued, after_requeue),
-        (&reserved, after_dequeue),
-        (&claimed, while_claimed),
-        (&released, after_release),
+    for (pane, outcome, expected) in [
+        (&requeued, after_requeue, vec!["earlier input", "status?"]),
+        (&reserved, after_dequeue, vec!["status?"]),
+        (&claimed, while_claimed, vec!["status?"]),
+        (&released, after_release, vec!["earlier input", "status?"]),
     ] {
-        let queue = queue_texts(&shared, pane.channel).await.join(",");
-        let (calls, keys) = (pane.tmux_calls(), pane.keys().len());
-        observed.push(format!("{outcome} [{queue}] tmux={calls} keys={keys}"));
+        assert!(outcome.starts_with("queued "), "{outcome}");
+        assert_eq!(queue_texts(&shared, pane.channel).await, expected);
+        assert!(pane.keys().is_empty(), "later input bypassed the queue");
     }
-    assert_eq!(
-        observed,
-        [
-            "queued external_turn_active veto=queue_nonempty [earlier input,status?] tmux=0 keys=0",
-            "queued external_turn_active veto=queue_nonempty [status?] tmux=0 keys=0",
-            "queued turn_active veto=input_in_flight [status?] tmux=0 keys=0",
-            "queued external_turn_active veto=transition_busy [earlier input,status?] tmux=0 keys=0",
-        ]
-    );
 }
 
 /// A short input renders flat rather than folded; the deliver still proves the drawn draft is

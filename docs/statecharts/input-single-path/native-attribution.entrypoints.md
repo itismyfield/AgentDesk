@@ -187,7 +187,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/turn_orchestrator/policy_close.rs:302` | `close` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/turn_orchestrator/policy_close.rs:348` | `detach` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/turn_orchestrator/queued_head/v2/control.rs:111` | `route` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/turn_orchestrator/witnessed_release.rs:93` | `answer` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/turn_orchestrator/episode_identity.rs` | `finish_turn_if_token` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 
 ## inflight: 254행 (시험·주석 제외 1462행)
 
@@ -568,8 +568,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/queue_io/backstop.rs:371` | `arm_slow_idle_queue_backstop_if_queue_nonempty` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/backstop.rs:428` | `wake_coalesced` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/backstop.rs:669` | `reconcile_all_ready_idle_queues` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:786` | `schedule_deferred_idle_queue_kickoff_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:834` | `schedule_deferred_idle_queue_kickoff_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_io/backstop.rs` | `schedule_deferred_idle_queue_kickoff_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/claude_handoff.rs:303` | `schedule` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/closed.rs:28` | `closed` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/ingress.rs:453` | `admit_raw` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -652,10 +651,10 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_finalizer/finalize.rs:319` | `do_finalize_with_probe` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/finalize.rs:331` | `do_finalize_with_probe` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/guarded_finish_residue.rs:44` | `handle_idle_queue_guard_skip` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer/guarded_finish_residue.rs:184` | `release` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer/guarded_finish_residue.rs:191` | `release` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/turn_finalizer/guarded_finish_residue.rs` | `release` → `kick_thread_parents_after_turn_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/turn_finalizer/completion_admission.rs` | `publish_residual_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/policy_commit.rs:216` | `run_tail` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer/policy_commit.rs:227` | `run_tail` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/turn_finalizer/policy_commit.rs` | `run_tail` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/reconcile.rs:63` | `run_backstop_finalize` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/reconcile.rs:353` | `reconcile` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_presence/supervisor.rs:295` | `kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |

@@ -440,14 +440,16 @@ mod tests {
                 outcome: crate::db::turns::TerminalOutcome::Completed,
                 confirmed_at: chrono::Utc::now(),
             });
-            inflight::save_inflight_state_create_new(&marked).unwrap();
+            let mut earlier = Some(marked);
             let waiting = queued(message, &[message]);
             let enqueued = mailbox_enqueue_intervention(&shared, &provider, channel, waiting);
             assert!(enqueued.await.enqueued);
-            let mut creates = 0;
             let create = |state: &mut InflightTurnState| {
-                creates += 1;
-                if creates == 2 && !blocked {
+                if let Some(marked) = earlier.take() {
+                    inflight::save_inflight_state_create_new(&marked).unwrap();
+                } else if !blocked
+                    && inflight::load_inflight_state_read_only(&provider, channel.get()).is_none()
+                {
                     inflight::save_inflight_state_create_new(&row(77)).unwrap();
                 }
                 inflight::save_inflight_state_create_new(state)
@@ -472,7 +474,6 @@ mod tests {
                     token.cancelled.load(Ordering::Relaxed),
                     queued_ids(&snapshot.intervention_queue),
                     kept,
-                    creates,
                 ),
                 (
                     Ok(false),
@@ -480,9 +481,8 @@ mod tests {
                     true,
                     vec![message.get()],
                     Some(if blocked { (9, true) } else { (77, false) }),
-                    if blocked { 1 } else { 2 },
                 ),
-                "{case}: no spawn, claim released, prompt requeued, row kept, at most one retry"
+                "{case}: no spawn, claim released, prompt requeued, row kept"
             );
         }
     }

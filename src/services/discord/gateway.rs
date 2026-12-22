@@ -762,24 +762,8 @@ impl TurnGateway for DiscordGateway {
         dispatch_lease: Option<std::sync::Arc<crate::services::turn_orchestrator::DispatchLease>>,
     ) -> GatewayFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            // #4270 A — pre-drain hosted-TUI readiness gate: a busy TUI defers
-            // the promotion (front-requeue + slow backstop, zero view teardown)
-            // BEFORE the marker drain / merged-card deletion below. `Ok` keeps
-            // the epilogue from re-arming the fast ~2s kickoff (the #4270 spin).
-            if (self.shared.router_ports.defer_promoted_dispatch)(
-                &self.shared,
-                &self.provider,
-                channel_id,
-                intervention,
-                dispatch_lease
-                    .clone()
-                    .ok_or_else(|| "queued dispatch is missing its dispatch lease".to_string())?,
-            )
-            .await
-            {
-                return Ok(());
-            }
-
+            let dispatch_lease = dispatch_lease
+                .ok_or_else(|| "queued dispatch is missing its dispatch lease".to_string())?;
             let Some(live_turn) = self.live_turn.as_ref() else {
                 return Err("missing live Discord context".to_string());
             };
@@ -835,7 +819,7 @@ impl TurnGateway for DiscordGateway {
                 defer_watcher_resume: has_more_queued_turns,
                 wait_for_completion: true,
                 backstop_reason: "intake_admission_pre_drain_defer",
-                dispatch_lease: dispatch_lease.clone(),
+                dispatch_lease: Some(dispatch_lease),
             };
             let admit = self.shared.router_ports.admit_and_finish_queued;
             let result = match admit(&deps, admission, after_admission).await {
