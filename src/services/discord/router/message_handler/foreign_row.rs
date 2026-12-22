@@ -150,8 +150,8 @@ async fn defer_foreign(
 mod tests {
     use super::*;
     use crate::services::discord::{
-        inflight, mailbox_enqueue_intervention, mailbox_snapshot,
-        idle_queue_take_next_soft_if_ready, mailbox_try_start_turn,
+        idle_queue_take_next_soft_if_ready, inflight, mailbox_enqueue_intervention,
+        mailbox_snapshot, mailbox_try_start_turn,
     };
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, SourceMessageQueuedGeneration,
@@ -447,7 +447,8 @@ mod tests {
             let create = |state: &mut InflightTurnState| {
                 if let Some(marked) = earlier.take() {
                     inflight::save_inflight_state_create_new(&marked).unwrap();
-                } else if !blocked && inflight::load_inflight_state_read_only(&provider, channel.get()).is_none()
+                } else if !blocked
+                    && inflight::load_inflight_state_read_only(&provider, channel.get()).is_none()
                 {
                     inflight::save_inflight_state_create_new(&row(77)).unwrap();
                 }

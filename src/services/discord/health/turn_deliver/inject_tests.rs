@@ -819,7 +819,8 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     let registry = HealthRegistry::new();
     let shared = register_inject_runtime(&registry, &channels, Some(pool)).await;
     let provider = ProviderKind::Claude;
-    let [requeued, claimed, released] = [channels[0], channels[2], channels[3]].map(|ch| InjectPane::new(ch, "all"));
+    let [requeued, claimed, released] =
+        [channels[0], channels[2], channels[3]].map(|ch| InjectPane::new(ch, "all"));
     let earlier = |ch: u64| intake_state(ch, ch + 10, None);
     let requeue = crate::services::discord::mailbox_requeue_inflight_for_followup_retry;
 

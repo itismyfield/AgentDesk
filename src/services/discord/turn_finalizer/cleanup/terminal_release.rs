@@ -104,7 +104,10 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
     .await;
     if finish.has_pending {
         crate::services::discord::schedule_deferred_idle_queue_kickoff_immediate(
-            shared.clone(), provider.clone(), channel_id, "watcher_pre_panel_mailbox_release",
+            shared.clone(),
+            provider.clone(),
+            channel_id,
+            "watcher_pre_panel_mailbox_release",
         );
     } else {
         crate::services::discord::turn_finalizer::cleanup::remove_owned_role_override(

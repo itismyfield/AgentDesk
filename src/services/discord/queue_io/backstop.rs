@@ -22,7 +22,6 @@ enum Schedule {
 }
 
 impl BackstopSlot {
-
     pub(in crate::services) fn new() -> Self {
         Self::default()
     }
@@ -153,27 +152,27 @@ impl Drop for DeferredHookBacklogGuard {
 
 impl DeferredHookBacklogGuard {
     fn claim(shared: &Arc<SharedData>, channel_id: ChannelId, schedule: Schedule) -> Option<Self> {
-    let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
-        dashmap::mapref::entry::Entry::Occupied(entry) => {
-            entry.get().request(schedule, channel_id);
-            return None;
-        }
-        dashmap::mapref::entry::Entry::Vacant(entry) => {
-            let slot = Arc::new(BackstopSlot::new());
-            entry.insert(slot.clone());
-            slot
-        }
-    };
-    shared
-        .restart
-        .deferred_hook_backlog
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Some(Self {
-        shared: shared.clone(),
-        channel_id,
-        slot,
-        active: true,
-    })
+        let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
+            dashmap::mapref::entry::Entry::Occupied(entry) => {
+                entry.get().request(schedule, channel_id);
+                return None;
+            }
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                let slot = Arc::new(BackstopSlot::new());
+                entry.insert(slot.clone());
+                slot
+            }
+        };
+        shared
+            .restart
+            .deferred_hook_backlog
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(Self {
+            shared: shared.clone(),
+            channel_id,
+            slot,
+            active: true,
+        })
     }
 
     fn finish_task(&mut self) {
@@ -196,7 +195,10 @@ impl DeferredHookBacklogGuard {
                 .deferred_hook_channels
                 .remove_if(&self.channel_id, |_, slot| {
                     Arc::ptr_eq(slot, &self.slot)
-                        && slot.pending_request.load(std::sync::atomic::Ordering::Acquire) == 0
+                        && slot
+                            .pending_request
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            == 0
                 });
         let own_slot_remains = removed.is_none()
             && self
@@ -219,7 +221,13 @@ pub fn schedule_deferred_idle_queue_kickoff(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, Schedule::Deferred);
+    schedule_deferred_idle_queue_kickoff_inner(
+        shared,
+        provider,
+        channel_id,
+        reason,
+        Schedule::Deferred,
+    );
 }
 
 /// #3005/#4048: variant for already-confirmed non-finalizer paths. Turn
@@ -231,7 +239,13 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, Schedule::Immediate);
+    schedule_deferred_idle_queue_kickoff_inner(
+        shared,
+        provider,
+        channel_id,
+        reason,
+        Schedule::Immediate,
+    );
 }
 
 pub(in crate::services::discord) fn schedule_recovered_queue_kick(
@@ -675,7 +689,8 @@ fn schedule_deferred_idle_queue_kickoff_inner(
     reason: &'static str,
     schedule: Schedule,
 ) {
-    let Some(mut backlog_guard) = DeferredHookBacklogGuard::claim(&shared, channel_id, schedule) else {
+    let Some(mut backlog_guard) = DeferredHookBacklogGuard::claim(&shared, channel_id, schedule)
+    else {
         return;
     };
     let slot = backlog_guard.slot.clone();
@@ -714,7 +729,9 @@ fn schedule_deferred_idle_queue_kickoff_inner(
             if !owner {
                 let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
                 if idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
-                    && idle_queue_snapshot_has_raw_rearm_backlog(&shared, &provider, channel_id, &snapshot)
+                    && idle_queue_snapshot_has_raw_rearm_backlog(
+                        &shared, &provider, channel_id, &snapshot,
+                    )
                 {
                     break;
                 }
