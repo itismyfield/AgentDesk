@@ -101,16 +101,12 @@ pub(super) async fn stream(
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn native_size(w: f64, h: f64, factor: f64, scale: f64) -> Option<(u32, u32)> {
-    if ![w, h, factor, scale]
-        .iter()
-        .all(|v| v.is_finite() && *v > 0.0)
-    {
-        return None;
+#[cfg_attr(target_os = "macos", unsafe(no_mangle))]
+pub(super) extern "C" fn adk_capture_pixels(points: f64, factor: f64, scale: f64) -> u32 {
+    if ![points, factor, scale].iter().all(|v| v.is_finite() && *v > 0.0) {
+        return 0;
     }
-    let edge = |points: f64| (points * factor / scale).round() as u32;
-    let size = (edge(w), edge(h));
-    (size.0 > 0 && size.1 > 0).then_some(size)
+    (points * factor / scale).round() as u32
 }
 
 #[cfg(target_os = "macos")]
@@ -141,17 +137,13 @@ mod mac {
         sender: *const Sender,
         bytes: *const u8,
         len: usize,
-        w: f64,
-        h: f64,
-        factor: f64,
-        scale: f64,
+        target_w: u32,
+        target_h: u32,
     ) {
         let next = if bytes.is_null() {
             Err(HandoffError::WindowClosed)
         } else {
-            let Some(native) = native_size(w, h, factor, scale) else {
-                return;
-            };
+            let native = (target_w, target_h);
             let jpeg = Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(bytes, len) });
             Ok(Frame { jpeg, native })
         };

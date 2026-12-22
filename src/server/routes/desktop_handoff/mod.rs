@@ -281,9 +281,13 @@ async fn stream(
     Path(id): Path<String>,
 ) -> Result<Response, HandoffError> {
     if let Some(origin) = headers.get(header::ORIGIN) {
-        let host = headers.get(header::HOST).and_then(|value| value.to_str().ok());
+        let host = headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok());
         host.zip(origin.to_str().ok())
-            .and_then(|(host, origin)| crate::server::web_surface::host_allowlist::matching_origin(host, origin))
+            .and_then(|(host, origin)| {
+                crate::server::web_surface::host_allowlist::matching_origin(host, origin)
+            })
             .ok_or(HandoffError::Forbidden)?;
     }
     let (_, session) = open(&sessions, &id, &headers, peer, false).await?;
@@ -446,7 +450,9 @@ impl IntoResponse for HandoffError {
             Self::NodeNotServing => (StatusCode::SERVICE_UNAVAILABLE, "handoff_node_not_serving"),
             Self::WindowClosed => (StatusCode::CONFLICT, "window_closed"),
             Self::DirectOnly => (StatusCode::FORBIDDEN, "direct_only"),
-            Self::InputRefused | Self::BackgroundUnavailable => (StatusCode::CONFLICT, "input_refused"),
+            Self::InputRefused | Self::BackgroundUnavailable => {
+                (StatusCode::CONFLICT, "input_refused")
+            }
             Self::NoFocusedTextInput => (StatusCode::CONFLICT, "no_focused_text_input"),
         };
         let message = matches!(self, Self::Closed).then_some(CLOSED_MESSAGE);

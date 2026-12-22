@@ -858,7 +858,8 @@ print(json.dumps({"ok": True}))
         app: &Router,
         link: &str,
         cookie: &str,
-    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let service = app
@@ -910,6 +911,13 @@ print(json.dumps({"ok": True}))
             first_frame,
             Message::Binary(vec![0xff, 0xd8, 3, 0xff, 0xd9].into())
         );
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs_f64(1.0 / 30.0));
+        for width in 34..64 {
+            ticks.tick().await;
+            capture.resize(width);
+            let frame = await_within(stream.next(), WAIT_CAP).await.unwrap().unwrap();
+            assert_eq!(frame, Message::Binary(vec![0xff, 0xd8, width as u8, 0xff, 0xd9].into()));
+        }
         for width in 4..=33 {
             capture.resize(width);
         }
@@ -1233,11 +1241,24 @@ print(json.dumps({"ok": True}))
         assert_eq!(log.matches("get_window_state").count(), 1);
         assert_eq!(log.matches("foreground").count(), 1);
         let mut stream = connect(&app, &link, &cookie).await;
-        assert!(matches!(await_within(stream.next(),WAIT_CAP).await, Some(Ok(Message::Binary(_)))));
+        assert!(matches!(
+            await_within(stream.next(), WAIT_CAP).await,
+            Some(Ok(Message::Binary(_)))
+        ));
         std::fs::write(root.path().join("click.refuse"), "window_id_not_found").unwrap();
-        let lost = send(&app, "POST", &input, TAILNET, &viewer,json!({"u":0.0,"v":0.5})).await;
-        assert_eq!(json_body(lost).await["error"],"window_closed");
-        assert!(matches!(await_within(stream.next(),WAIT_CAP).await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4002));
+        let lost = send(
+            &app,
+            "POST",
+            &input,
+            TAILNET,
+            &viewer,
+            json!({"u":0.0,"v":0.5}),
+        )
+        .await;
+        assert_eq!(json_body(lost).await["error"], "window_closed");
+        assert!(
+            matches!(await_within(stream.next(),WAIT_CAP).await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4002)
+        );
         drop((app, guards));
         pool.close().await;
         db.drop().await;

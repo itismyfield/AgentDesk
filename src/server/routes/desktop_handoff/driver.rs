@@ -55,7 +55,10 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<(), Hand
                 Err(HandoffError::BackgroundUnavailable)
             }
             Some(
-                "foreground_unavailable" | "select_menu_would_raise_window" | "target_focus_unconfirmed" | "window_not_key",
+                "foreground_unavailable"
+                | "select_menu_would_raise_window"
+                | "target_focus_unconfirmed"
+                | "window_not_key",
             ) => Err(HandoffError::InputRefused),
             Some("no_focused_text_input") => Err(HandoffError::NoFocusedTextInput),
             _ if result["effect"] == "no_effect" => Err(HandoffError::BackgroundUnavailable),

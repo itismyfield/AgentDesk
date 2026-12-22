@@ -2,7 +2,8 @@
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
 
-extern void adk_capture_frame(void *, const void *, size_t, double, double, double, double);
+extern uint32_t adk_capture_pixels(double, double, double);
+extern void adk_capture_frame(void *, const void *, size_t, uint32_t, uint32_t);
 extern void adk_capture_release(void *);
 
 API_AVAILABLE(macos(12.3))
@@ -28,7 +29,7 @@ API_AVAILABLE(macos(12.3))
 }
 
 - (void)failed {
-    adk_capture_frame(_sender, NULL, 0, 0, 0, 0, 0);
+    adk_capture_frame(_sender, NULL, 0, 0, 0);
     [self stop];
 }
 
@@ -90,6 +91,9 @@ API_AVAILABLE(macos(12.3))
         double factor = [info[SCStreamFrameInfoScaleFactor] doubleValue];
         double scale = [info[SCStreamFrameInfoContentScale] doubleValue];
         if (!(scale > 0 && factor > 0) || CGRectIsEmpty(content)) return;
+        uint32_t target_w = adk_capture_pixels(content.size.width, factor, scale);
+        uint32_t target_h = adk_capture_pixels(content.size.height, factor, scale);
+        if (!target_w || !target_h) return;
         CIImage *image = [CIImage imageWithCVPixelBuffer:buffer];
         CGRect crop = CGRectApplyAffineTransform(content, CGAffineTransformMakeScale(factor, factor));
         crop.origin.y = image.extent.size.height - CGRectGetMaxY(crop);
@@ -99,8 +103,7 @@ API_AVAILABLE(macos(12.3))
         NSData *jpeg = [_context JPEGRepresentationOfImage:[image imageByCroppingToRect:crop]
             colorSpace:rgb options:@{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.72}];
         CGColorSpaceRelease(rgb);
-        if (jpeg.length) adk_capture_frame(_sender, jpeg.bytes, jpeg.length,
-            content.size.width, content.size.height, factor, scale);
+        if (jpeg.length) adk_capture_frame(_sender, jpeg.bytes, jpeg.length, target_w, target_h);
     }
 }
 @end

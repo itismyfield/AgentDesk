@@ -59,24 +59,24 @@ impl Sessions {
         Self::purge(&self.entries, &self.driver_bin)
     }
 
-    fn purge<'a>(entries: &'a Mutex<Entries>, bin: &Arc<PathBuf>) -> MutexGuard<'a,Entries> {
+    fn purge<'a>(entries: &'a Mutex<Entries>, bin: &Arc<PathBuf>) -> MutexGuard<'a, Entries> {
         let now = Instant::now();
         let mut entries = entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|_, (deadline, session)| {
-                if *deadline > now {
-                    return true;
+            if *deadline > now {
+                return true;
+            }
+            let bin = bin.clone();
+            let session = session.clone();
+            tokio::spawn(async move {
+                let mut session = session.lock().await;
+                if session.resume.take().is_some() {
+                    session.capture.stop(super::HandoffError::Closed);
+                    super::driver::close(&bin, &session.driver).await;
                 }
-                let bin = bin.clone();
-                let session = session.clone();
-                tokio::spawn(async move {
-                    let mut session = session.lock().await;
-                    if session.resume.take().is_some() {
-                        session.capture.stop(super::HandoffError::Closed);
-                        super::driver::close(&bin, &session.driver).await;
-                    }
-                });
-                false
             });
+            false
+        });
         entries
     }
 }

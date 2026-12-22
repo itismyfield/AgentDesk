@@ -1,5 +1,5 @@
 use super::*;
-use capture::{Capture, Frame, native_size};
+use capture::{Capture, Frame, adk_capture_pixels};
 
 fn drag(ms: u64) -> Input {
     Input::Drag {
@@ -19,7 +19,7 @@ fn native_retina_drag_and_resize() {
         (2., 1., 1280, 640),
         (1., 1., 640, 320),
     ] {
-        let size = native_size(640., 320., factor, scale).unwrap();
+        let size = (adk_capture_pixels(640., factor, scale), adk_capture_pixels(320., factor, scale));
         assert_eq!(size, (width, height));
         let (name, args) = drag(175).command(size).unwrap();
         assert_eq!(name, "drag");
@@ -29,8 +29,8 @@ fn native_retina_drag_and_resize() {
             "to_x": width * 4 / 5, "to_y": height / 2, "duration_ms": 175})
         );
     }
-    assert_eq!(native_size(640., 320., 2., 0.), None);
-    let resized = native_size(800., 600., 1., 1.).unwrap();
+    assert_eq!(adk_capture_pixels(640., 2., 0.), 0);
+    let resized = (adk_capture_pixels(800., 1., 1.),adk_capture_pixels(600., 1., 1.));
     assert_eq!(drag(0).command(resized).unwrap().1["duration_ms"], 50);
     assert_eq!(drag(10000).command(resized).unwrap().1["duration_ms"], 2000);
     assert_eq!(drag(100).command(resized).unwrap().1["to_x"], 640);
@@ -72,7 +72,8 @@ pub(in crate::server::routes) mod fixture {
         }
 
         pub fn resize(&self, width: u32) {
-            let _ = self.0
+            let _ = self
+                .0
                 .lock()
                 .unwrap()
                 .as_ref()
