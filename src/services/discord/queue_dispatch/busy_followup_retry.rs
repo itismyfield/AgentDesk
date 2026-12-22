@@ -75,7 +75,9 @@ async fn requeue_inflight(
         source_text_segments: Vec::new(),
         text: inflight_state.user_text().to_owned(),
         mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-        created_at: inflight_state.followup_created_at().unwrap_or_else(std::time::Instant::now),
+        created_at: inflight_state
+            .followup_created_at()
+            .unwrap_or_else(std::time::Instant::now),
         reply_context: inflight_state.followup_reply_context().clone(),
         has_reply_boundary: inflight_state.followup_has_reply_boundary(),
         merge_consecutive: inflight_state.followup_merge_consecutive(),

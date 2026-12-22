@@ -214,12 +214,15 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
     let id = state.effective_busy_followup_retry_user_msg_id();
     let (decision, reason) = match &error {
         SetupError::PreviousTurnOpen => (None, "앞 턴이 아직 끝나지 않음"),
-        SetupError::Failed(detail) => (Some(retry::record_attempt(
-            &provider,
-            (channel, id, 0),
-            &state.source_message_ids,
-            elapsed,
-        )), setup_failure_reason(detail)),
+        SetupError::Failed(detail) => (
+            Some(retry::record_attempt(
+                &provider,
+                (channel, id, 0),
+                &state.source_message_ids,
+                elapsed,
+            )),
+            setup_failure_reason(detail),
+        ),
     };
     tracing::warn!(channel, %error, reason, charged = decision.is_some(), "agy setup unsettled; input returns to mailbox retry");
     let defer = crate::services::discord::live_bridge::defer_unstarted_turn;

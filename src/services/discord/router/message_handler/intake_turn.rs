@@ -36,7 +36,11 @@ pub(super) async fn handle_text_message(
     deps: &IntakeDeps<'_>,
     preserve_on_cancel: bool,
     request: IntakeRequest,
-    (queued_at, queued, owner): (Option<std::time::Instant>, Option<adk_thread::Route>, Option<super::OwnerTurn>),
+    (queued_at, queued, owner): (
+        Option<std::time::Instant>,
+        Option<adk_thread::Route>,
+        Option<super::OwnerTurn>,
+    ),
     preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     (durable_reply_context, discord_message): (bool, Option<MessageId>),
 ) -> Result<IntakeExecution, Error> {

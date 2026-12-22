@@ -19,8 +19,8 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, Placement, ProduceFailure, TranscriptSource, TurnLease, unfinished,
-        finish_recorded, finish_unreserved, idle_scan_complete, prepare_recorded, produce_recorded,
+        ApprovedTurn, Placement, ProduceFailure, TranscriptSource, TurnLease, finish_recorded,
+        finish_unreserved, idle_scan_complete, prepare_recorded, produce_recorded, unfinished,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -241,10 +241,12 @@ impl Candidate {
         let gate = self.channel.gate.clone();
         let target = self.channel.target;
         let admitted = tokio::task::spawn_blocking(move || {
-            let settled = unfinished(&root, channel).map_err(|error| {
-                tracing::warn!(channel, ?error, "agy delivery journal read failed");
-                std::io::Error::other("agy delivery journal unavailable")
-            })?.is_empty();
+            let settled = unfinished(&root, channel)
+                .map_err(|error| {
+                    tracing::warn!(channel, ?error, "agy delivery journal read failed");
+                    std::io::Error::other("agy delivery journal unavailable")
+                })?
+                .is_empty();
             AgyShadowHost::start(root, target, gate)?
                 .ok_or_else(|| std::io::Error::other("agy shadow reader lost custody"))?
                 .adopt(&Default::default(), settled)
@@ -433,7 +435,12 @@ impl Start {
             return Err(HeadlessTurnStartError::Conflict(error));
         }
         super::intake_turn::replay_start::defer_unsettled_setup(
-            http, shared, state, cancel, elapsed, error.into(),
+            http,
+            shared,
+            state,
+            cancel,
+            elapsed,
+            error.into(),
         )
         .await
         .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))
