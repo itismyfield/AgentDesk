@@ -185,28 +185,28 @@ class PromptEvalTests(unittest.TestCase):
                                            "--state-file", str(self.root / "state")])
 
     def test_registered_rule_templates_reuse_framed_audit_and_opaque_bindings(self):
-        queued, shared = "prompts/queued-turn-rules.md", "prompts/shared-agent-rules.md"
-        before = {queued: "[Old queued]\nOld rule\n", shared: "[Old shared]\n{{rules}}\n"}
+        longterm, shared = "prompts/longterm-memory.md", "prompts/shared-agent-rules.md"
+        before = {longterm: "[Old longterm]\nOld rule\n", shared: "[Old shared]\n{{rules}}\n"}
         value = "Korean 예시 <&> {{never_expand}}"
         audit = dict(origin="current_session", sections=[
-            dict(name="queued_turn_rules", text="<adk:queued-turn-rules>\n[Old queued]\nOld rule\n</adk:queued-turn-rules>"),
+            dict(name="longterm_memory_contract", text="<adk:longterm-memory>\n[Old longterm]\nOld rule\n</adk:longterm-memory>"),
             dict(name="shared_agent_rules", text=f"<adk:shared-agent-rules>\n[Old shared]\n{value}\n</adk:shared-agent-rules>"),
         ])
         self.assertEqual(assembler.changes([dict(filename=p, status="modified") for p in before]),
                          {p: (True, True) for p in before})
         self.assertEqual(assembler.assemble(audit, before, before),
                          "\n\n".join(section["text"] for section in audit["sections"]))
-        after = {queued: "[New queued]\nNew rule\n", shared: "[New shared]\n{{rules}}\n"}
+        after = {longterm: "[New longterm]\nNew rule\n", shared: "[New shared]\n{{rules}}\n"}
         rendered = assembler.assemble(audit, after, before)
-        self.assertIn("<adk:queued-turn-rules>\n[New queued]\nNew rule\n</adk:queued-turn-rules>", rendered)
+        self.assertIn("<adk:longterm-memory>\n[New longterm]\nNew rule\n</adk:longterm-memory>", rendered)
         self.assertIn(f"<adk:shared-agent-rules>\n[New shared]\n{value}\n</adk:shared-agent-rules>", rendered)
         with self.assertRaisesRegex(assembler.PullRequestError, "unsupported binding"):
             assembler.assemble(audit, {shared: "{{#if rules}}x{{/if}}"}, before)
         with self.assertRaisesRegex(assembler.PullRequestError, "does not match"):
             assembler.assemble(audit, {shared: after[shared]}, {shared: "[Different]\n{{rules}}"})
-        self.assertEqual(assembler.assemble(audit, {queued: None}, before), audit["sections"][1]["text"])
+        self.assertEqual(assembler.assemble(audit, {longterm: None}, before), audit["sections"][1]["text"])
         with self.assertRaisesRegex(assembler.PullRequestError, "does not match"):
-            assembler.assemble(audit, {queued: after[queued]}, {queued: "[Stale queued]\nDifferent rule"})
+            assembler.assemble(audit, {longterm: after[longterm]}, {longterm: "[Stale longterm]\nDifferent rule"})
         shared_capture = audit["sections"][1]
         shared_capture["text"] = "\n\n" + shared_capture["text"]
         self.assertEqual(assembler.assemble(audit | {"sections": [shared_capture]}, {shared: after[shared]}, before),

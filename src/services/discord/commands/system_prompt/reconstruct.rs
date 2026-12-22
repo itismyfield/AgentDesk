@@ -57,7 +57,6 @@ pub(super) async fn build(
         role_channel,
         &ctx.data().token,
         role.as_ref(),
-        false,
         PromptProfiles::inspection(profile),
         shared_knowledge.as_deref(),
         None,

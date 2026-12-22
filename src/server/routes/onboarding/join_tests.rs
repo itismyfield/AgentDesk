@@ -11,6 +11,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use serde_json::json;
+use sqlx::postgres::PgConnectOptions;
 use std::{
     net::{Ipv6Addr, SocketAddr},
     sync::Arc,
@@ -72,48 +73,64 @@ async fn reply(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, 
 }
 
 #[test]
-fn add_device_advertises_the_tailnet_host_with_the_loopback_databases_port_and_name() {
-    let db = PgConnectOptions::new_without_pgpass()
+fn add_device_advertises_the_tailnet_address_the_shared_database_listens_on() {
+    let tunnel = PgConnectOptions::new_without_pgpass()
         .host("127.0.0.1")
-        .port(5544)
+        .port(15432)
         .username("local_user")
         .password(PASSWORD)
         .database("cluster_data");
-    let v6_origin = format!("https://[{TAILNET_V6}]:8443");
+    let direct = tunnel.clone().host("100.64.0.8").port(5544);
+    let socket = tunnel.clone().socket("/tmp/fixture");
+    let unusable_name = tunnel.clone().database("invalid database");
     let v6_host = TAILNET_V6.to_string();
-    for (origin, host) in [
-        (HUB_ORIGIN, "node-a.tail1234.ts.net"),
-        ("http://100.64.0.7:8791", "100.64.0.7"),
-        (v6_origin.as_str(), v6_host.as_str()),
+    let v6_listen = format!("::1, {v6_host}");
+    let mut config = Config::default();
+    config.cluster.api_base_url = Some(HUB_ORIGIN.into());
+    let state = state(config, None, Some("hub"));
+    let nodes = [json!({
+        "instance_id": "hub", "status": "online", "effective_role": "leader",
+        "api_base_url": HUB_ORIGIN,
+    })];
+    for (options, listen_addresses, target) in [
+        (&tunnel, "localhost, 100.64.0.9", Some(("100.64.0.9", 5432))),
+        (&tunnel, v6_listen.as_str(), Some((v6_host.as_str(), 5432))),
+        (
+            &socket,
+            "db-a.tail1234.ts.net",
+            Some(("db-a.tail1234.ts.net", 5432)),
+        ),
+        (&direct, "*", Some(("100.64.0.8", 5544))),
+        (&unusable_name, "100.64.0.9", None),
+        (&tunnel, "*", None),
+        (&tunnel, "0.0.0.0, ::", None),
+        (&tunnel, "localhost, 192.0.2.10", None),
+        (&tunnel, "", None),
     ] {
-        let mut config = Config::default();
-        config.cluster.api_base_url = Some(origin.into());
-        let nodes = [json!({
-            "instance_id": "hub", "status": "online", "effective_role": "leader",
-            "api_base_url": origin,
-        })];
-        let instructions = guide(&state(config, None, Some("hub")), &nodes, &db);
-        assert_eq!(
-            json!(instructions),
-            json!({
+        let postgres = PostgresTarget::shared(options, listen_addresses, 5432);
+        let expected = match target {
+            Some((host, port)) => json!({
                 "status": "ready", "hub_instance_id": "hub",
-                "hub_tailnet_origin": origin, "trusted_forward_origin": origin,
-                "postgres": {"host": host, "port": 5544, "database": "cluster_data"},
-            })
+                "hub_tailnet_origin": HUB_ORIGIN, "trusted_forward_origin": HUB_ORIGIN,
+                "postgres": {"host": host, "port": port, "database": "cluster_data"},
+            }),
+            None => json!({"status": "postgres_target_unavailable"}),
+        };
+        assert_eq!(
+            json!(guide(&state, &nodes, postgres)),
+            expected,
+            "{listen_addresses}"
         );
     }
 }
 
 #[test]
 fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
-    let db = PgConnectOptions::new_without_pgpass()
-        .host("db.example.test")
-        .port(5432)
-        .database("agentdesk");
+    let postgres = PostgresTarget::new("db.example.test", 5432, "agentdesk");
     let guide = |config: &ClusterConfig, local: Option<&str>, nodes: &[Value]| {
         let mut settings = Config::default();
         settings.cluster = config.clone();
-        super::guide(&state(settings, None, local), nodes, &db)
+        super::guide(&state(settings, None, local), nodes, postgres.clone())
     };
     let mut config = ClusterConfig::default();
     let advertise = |url: &str| {
@@ -138,28 +155,6 @@ fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
         guide(&config, Some("elsewhere"), &hub),
         JoinInstructions::Ready { .. }
     ));
-    let mut settings = Config::default();
-    settings.cluster = config.clone();
-    let remote = state(settings, None, Some("elsewhere"));
-    for host in ["127.0.0.1", "::"] {
-        let options = db.clone().host(host);
-        assert!(PostgresTarget::from_options(&options).is_none());
-        assert_eq!(
-            json!(super::guide(&remote, &hub, &options))["postgres"],
-            json!({"host": "node-a.tail1234.ts.net", "port": 5432, "database": "agentdesk"})
-        );
-    }
-    for options in [
-        db.clone().socket("/tmp/fixture"),
-        db.clone().host("/tmp/fixture"),
-        db.clone().database("invalid database"),
-        db.clone().port(0),
-    ] {
-        assert!(matches!(
-            super::guide(&remote, &hub, &options),
-            JoinInstructions::PostgresTargetUnavailable
-        ));
-    }
     let env = crate::config::TestEnvVarGuard::set_path(
         "AGENTDESK_CLUSTER_API_BASE_URL",
         std::path::Path::new(HUB_ORIGIN),
@@ -350,7 +345,6 @@ async fn runner_join_prepares_trusted_http_tailnet_hub() {
 async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let db = pool.connect_options();
     let mut config = Config::default();
     config.server.auth_token = Some(TOKEN.into());
     config.database.password = Some(PASSWORD.into());
@@ -388,19 +382,7 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
     let (status, headers, body) = reply(&router, admin(GUIDE)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    let postgres = PostgresTarget::new(
-        "node-a.tail1234.ts.net",
-        db.get_port(),
-        db.get_database().unwrap(),
-    )
-    .unwrap();
-    let expected = if db.get_socket().is_some() || db.get_host().starts_with('/') {
-        json!({"status":"postgres_target_unavailable"})
-    } else {
-        json!({"status":"ready","hub_instance_id":"hub","hub_tailnet_origin":HUB_ORIGIN,
-            "postgres":postgres,"trusted_forward_origin":HUB_ORIGIN})
-    };
-    assert_eq!(body, expected);
+    assert_eq!(body, json!({"status":"postgres_target_unavailable"}));
     assert!(!body.to_string().contains(TOKEN));
     assert!(!body.to_string().contains(PASSWORD));
 
@@ -412,7 +394,7 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
         hub_origin: HUB_ORIGIN.into(),
         runner_id: "runner-a".into(),
         runner_origin: "https://100.64.0.11".into(),
-        postgres,
+        postgres: PostgresTarget::new("100.64.0.8", 5432, "agentdesk").unwrap(),
     };
     runner
         .verify_registry(old["nodes"].as_array().unwrap())
