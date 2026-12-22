@@ -178,11 +178,7 @@ fn write(
     })?;
     crate::services::tui_prompt_dedupe::register_provider_session("codex", logical, logical);
     crate::services::tui_prompt_dedupe::register_codex_herdr_placeholder(logical, channel);
-    hold(nonce).inspect_err(|_| {
-        if owned {
-            crate::services::claude_tui::owner_input::vetoed("hold_unavailable");
-        }
-    })?;
+    record_hold(logical, nonce, prompt, None)?;
     #[cfg(any(test, feature = "test-support"))]
     crate::services::provider::herdr_before_start::test_input_boundary(cancel);
     let mut denied = false;

@@ -162,7 +162,7 @@ fn claude_hold_receipt_expiry_requires_one_retention_notice() {
     let fake = Fake::default();
     let mut seen = None;
     assert_eq!(
-        judge("hold-session", "fresh", &fake, &mut seen),
+        judge("hold-session", "fresh", &fake, &mut seen, delivered),
         Ok(Verdict::Kept)
     );
     assert!(fake.notices.borrow().is_empty());

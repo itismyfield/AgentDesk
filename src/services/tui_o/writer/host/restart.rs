@@ -256,9 +256,10 @@ impl<I: HostIo> Hosted<'_, I> {
     }
 
     async fn quarantine(&self) {
-        self.mark_unavailable();
-        // Keep refresh from claiming a second writer even when new evidence arrives.
-        stopped(self.stopping.clone()).await;
+        self.allow_fresh(None, None);
+        self.claim
+            .quarantine_boot(self.io, &self.stopping, "writer recovery exhausted")
+            .await;
     }
 
     fn replay(&self, cause: &StopCause) -> Option<ChannelStore> {
