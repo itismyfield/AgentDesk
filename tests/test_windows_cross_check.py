@@ -59,15 +59,20 @@ class WindowsCrossCheck(unittest.TestCase):
             self.assertIn("hashFiles('scripts/ci/windows_cross_check.py')", cache["with"]["key"])
             with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as temp:
                 export = next((step for step in job["steps"][:job["steps"].index(cache)]
-                               if "ImageVersion" in step.get("run", "")), None)
+                               if step.get("uses") == "./.github/actions/runner-image"), None)
                 self.assertIsNotNone(export)
+                self.assertEqual(export["if"], cache["if"])
+                action = yaml.safe_load((ROOT / export["uses"] / "action.yml").read_text())
+                step, = action["runs"]["steps"]
                 keys = set()
                 for version in ("20261201.1", "20261208.1"):
                     output = Path(temp) / version
-                    subprocess.run(["bash", "-ec", export["run"]], check=True,
+                    subprocess.run([step["shell"], "-ec", step["run"]], check=True,
                                    env={**os.environ, "ImageVersion": version, "GITHUB_OUTPUT": str(output)})
                     name, value = output.read_text().strip().split("=", 1)
-                    keys.add(cache["with"]["key"].replace("${{ steps." + export["id"] + ".outputs." + name + " }}", value))
+                    self.assertEqual(action["outputs"]["version"]["value"],
+                                     "${{ steps." + step["id"] + ".outputs." + name + " }}")
+                    keys.add(cache["with"]["key"].replace("${{ steps." + export["id"] + ".outputs.version }}", value))
                 self.assertEqual(len(keys), 2)
 
     def test_hosted_install_reuses_cached_debs_for_one_mingw_variant(self):
