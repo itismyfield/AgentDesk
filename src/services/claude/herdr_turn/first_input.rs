@@ -453,19 +453,39 @@ fn held_record(
     before: u64,
     started_at: chrono::DateTime<chrono::Utc>,
 ) -> hold_record::HoldRecord {
-    let file = std::fs::metadata(&attached.transcript).ok();
+    input_record(
+        "claude",
+        logical,
+        &attached.nonce,
+        prompt,
+        Some((&attached.transcript, before)),
+        started_at,
+    )
+}
+
+pub(crate) fn input_record(
+    provider: &str,
+    logical: &str,
+    nonce: &str,
+    prompt: &str,
+    source: Option<(&Path, u64)>,
+    started_at: chrono::DateTime<chrono::Utc>,
+) -> hold_record::HoldRecord {
+    let file = source.and_then(|(path, _)| std::fs::metadata(path).ok());
     hold_record::HoldRecord {
         schema: 2,
         recorded_at: chrono::Utc::now().to_rfc3339(),
-        provider: "claude".into(),
+        provider: provider.into(),
         logical_key: logical.into(),
-        execution_nonce: attached.nonce.clone(),
+        execution_nonce: nonce.into(),
         hold_id: uuid::Uuid::new_v4().simple().to_string(),
         frame_sha256: hold_record::sha256_hex(prompt.as_bytes()),
         screen_exact: hold_record::screen_exact(prompt),
-        transcript: attached.transcript.display().to_string(),
+        transcript: source
+            .map(|(path, _)| path.display().to_string())
+            .unwrap_or_default(),
         file: file.as_ref().map(file_identity),
-        offset_before: before,
+        offset_before: source.map_or(0, |(_, offset)| offset),
         started_at: started_at.to_rfc3339(),
         send_outcome: hold_record::SendOutcome::InFlight,
         outcome_at: None,
