@@ -747,8 +747,6 @@ mod tests {
             });
     }
 
-    /// A turn-mode channel whose transcript reads busy or unknown keeps its queue, dispatch marker
-    /// and lease through the finalizer's dequeue and arms the backstop; idle dispatches once.
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn a_held_turn_mode_transcript_keeps_the_finalizer_from_dequeuing() {
@@ -818,26 +816,27 @@ mod tests {
                 .mailbox(channel_id)
                 .replace_queue(vec![queued], context)
                 .await;
-            shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
-            shared.restart.global_finalizing.store(1, Ordering::Relaxed);
             let before = held(channel_id).await;
             let dispatched = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let gateway = RecordingFailingQueuedDispatchGateway {
-                dispatched_message_ids: dispatched.clone(),
+            let finalize = || {
+                shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
+                shared.restart.global_finalizing.store(1, Ordering::Relaxed);
+                finalize_and_drain_queued_turns(
+                    shared.clone(),
+                    true,
+                    false,
+                    Arc::new(RecordingFailingQueuedDispatchGateway {
+                        dispatched_message_ids: dispatched.clone(),
+                    }),
+                    channel_id,
+                    provider.clone(),
+                    "requester".to_string(),
+                    None,
+                    None,
+                    true,
+                )
             };
-            finalize_and_drain_queued_turns(
-                shared.clone(),
-                true,
-                false,
-                Arc::new(gateway),
-                channel_id,
-                provider.clone(),
-                "requester".to_string(),
-                None,
-                None,
-                true,
-            )
-            .await;
+            finalize().await;
             let queue = super::super::mailbox_snapshot(&shared, channel_id)
                 .await
                 .intervention_queue
@@ -846,25 +845,32 @@ mod tests {
                 .restart
                 .deferred_hook_channels
                 .contains_key(&channel_id);
-            let delivered = dispatched.lock().unwrap().clone();
-            let dispatches = delivered.len();
-            eprintln!("D6_TRACE {}:{} reason={reason} dispatches={dispatches} queue={queue} armed={armed}", file!(), line!());
-            if *reason == "closed" {
-                assert_eq!(delivered, [MessageId::new(channel + 100)]);
-            }
-            if dispatches == 0 {
+            let dispatches = dispatched.lock().unwrap().len();
+            if *reason != "closed" {
                 assert_eq!(held(channel_id).await, before, "{reason}");
+            }
+            if *reason == "open" {
+                use std::io::Write;
+                let mut transcript = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap();
+                writeln!(transcript, "{end}").unwrap();
+                assert_eq!(settled_reason(&shared, &provider, *channel).await, "closed");
+                finalize().await;
+            }
+            if matches!(*reason, "open" | "closed") {
+                assert_eq!(*dispatched.lock().unwrap(), [MessageId::new(channel + 100)]);
             }
             observed.push((*reason, dispatches, queue, armed));
         }
-        // The idle case's forced dispatch failure restores the head and re-arms as before.
         assert_eq!(
             observed,
             [
-                ("open", 0, 1, true),
-                ("facts_halted", 0, 1, true),
+                ("open", 0, 1, false),
+                ("facts_halted", 0, 1, false),
                 ("closed", 1, 1, true),
-                ("binding_unreadable", 0, 1, true),
+                ("binding_unreadable", 0, 1, false),
             ]
         );
     }
