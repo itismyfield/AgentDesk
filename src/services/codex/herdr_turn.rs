@@ -35,6 +35,7 @@ use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, Stream
 use crate::services::claude::herdr_turn::{
     HoldRelease, composer, gate, hold, launched, load, not_held, release_hold,
 };
+use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
 use crate::services::codex_tui::host_input::{InputRun, PlanRun, legacy_result, run_herdr};
@@ -562,31 +563,44 @@ fn current_record(
         |_| true,
     )
 }
-/// Polls the pane until Codex's composer is ready and returns that screen. A modal waits on a
-/// person, so it stops the turn at once; a cancel or the deadline stops it too, nothing written.
+enum ComposerStop {
+    Modal,
+    Wait(composer::WaitStop),
+}
+
+impl From<ComposerStop> for String {
+    fn from(stop: ComposerStop) -> Self {
+        match stop {
+            ComposerStop::Modal => "herdr turn: a codex modal holds the composer",
+            ComposerStop::Wait(composer::WaitStop::Cancelled) => PROMPT_READY_CANCELLED_ERROR,
+            ComposerStop::Wait(composer::WaitStop::TimedOut) => {
+                "herdr turn: the codex composer did not become ready"
+            }
+        }
+        .into()
+    }
+}
+
+fn composer_screen(target: &HerdrTarget) -> Screen {
+    match target.capture(-80) {
+        Some(screen) if pane_looks_ready_for_codex_prompt(&screen) => Screen::Ready,
+        Some(screen) if pane_shows_codex_interactive_modal(&screen) => Screen::Blocked,
+        _ => Screen::Unknown,
+    }
+}
+
 fn composer_ready(
     target: &HerdrTarget,
     cancel: Option<&CancelToken>,
     wait: Duration,
-) -> Result<String, String> {
+) -> Result<(), ComposerStop> {
     use std::ops::ControlFlow;
-    composer::wait_for(cancel, wait, || match target.capture(-80) {
-        Some(screen) if pane_looks_ready_for_codex_prompt(&screen) => {
-            ControlFlow::Break(Ok(screen))
-        }
-        Some(screen) if pane_shows_codex_interactive_modal(&screen) => {
-            ControlFlow::Break(Err("herdr turn: a codex modal holds the composer".into()))
-        }
+    composer::wait_for(cancel, wait, || match composer_screen(target) {
+        Screen::Ready => ControlFlow::Break(Ok(())),
+        Screen::Blocked => ControlFlow::Break(Err(ComposerStop::Modal)),
         _ => ControlFlow::Continue(()),
     })
-    .unwrap_or_else(|stop| {
-        Err(match stop {
-            composer::WaitStop::Cancelled => PROMPT_READY_CANCELLED_ERROR.to_string(),
-            composer::WaitStop::TimedOut => {
-                "herdr turn: the codex composer did not become ready".into()
-            }
-        })
-    })
+    .unwrap_or_else(|stop| Err(ComposerStop::Wait(stop)))
 }
 
 fn owned_hold(reason: &'static str) -> SubmissionError {
@@ -594,7 +608,18 @@ fn owned_hold(reason: &'static str) -> SubmissionError {
     SubmissionError::Legacy(format!("herdr turn: {reason}"))
 }
 
+fn modal_hold(logical: &str, probe: impl FnMut() -> Screen + Send + 'static) -> SubmissionError {
+    use crate::services::claude_tui::{input::PreparationHold, owner_input};
+    owner_input::record_preparation_watch(Box::new(probe));
+    owner_input::vetoed("Modal");
+    SubmissionError::Held(PreparationHold {
+        modal: true,
+        ..PreparationHold::before(logical, "Modal", "herdr turn: Modal".into())
+    })
+}
+
 fn owned_composer(
+    logical: &str,
     target: &HerdrTarget,
     cancel: Option<&CancelToken>,
 ) -> Result<(), SubmissionError> {
@@ -606,14 +631,10 @@ fn owned_composer(
     let capture = target
         .capture_ansi(-80)
         .ok_or_else(|| owned_hold("capture_unavailable"))?;
-    admit(&capture, true).map_err(|veto| {
-        owned_hold(if veto == Veto::Modal {
-            "Modal"
-        } else {
-            "capture_unavailable"
-        })
-    })?;
-    Ok(())
+    admit(&capture, true).map_err(|veto| match veto {
+        Veto::Modal => modal_hold(logical, busy::composer_probe(target.clone())),
+        _ => owned_hold("capture_unavailable"),
+    })
 }
 
 /// The launch of `turn`, for tests outside this module.
@@ -824,7 +845,7 @@ fn followup(
                 Some(format!("{socket}#{pane}")),
                 Box::new(clear_epoch::scoped_effect(move |frame| {
                     let written = with_composer_mutation_lock(&logical, || {
-                        owned_composer(&target, cancel.as_deref())?;
+                        owned_composer(&logical, &target, cancel.as_deref())?;
                         if crate::services::tui_input::human_frame::history::v2::scoped_source()
                             .is_some_and(|source| source.is_err())
                         {

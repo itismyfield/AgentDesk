@@ -2,6 +2,7 @@ use super::claude_herdr_first_input::owned_launch;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
 use crate::services::claude::herdr_turn::not_held;
+use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::codex::herdr_turn::pending_lookup_probe;
 use crate::services::codex::herdr_turn::{
     CodexHerdrTurn, logged_source_for_test as logged_source, submit_for_test as submit,
@@ -43,9 +44,27 @@ fn clear_between_codex_submit_check_and_effect_sends_no_keys_pg() {
     run_case(Case::ClearChecked);
 }
 
+#[test]
+fn cold_codex_herdr_submit_sends_no_key_before_the_composer_shows_pg() {
+    run_case(Case::Starting);
+}
+
+#[test]
+fn cold_codex_herdr_submit_sends_no_key_when_the_composer_never_shows_pg() {
+    run_case(Case::NeverReady);
+}
+
+#[test]
+fn cold_codex_herdr_startup_modal_holds_the_input_until_the_composer_shows_pg() {
+    run_case(Case::StartupModal);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Submitted,
+    Starting,
+    NeverReady,
+    StartupModal,
     PendingLookup,
     CommitRefused,
     RestoreRefused,
@@ -111,8 +130,20 @@ fn run_case(case: Case) {
     };
     rt.block_on(sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)")
         .bind(format!("codex/cold-token/{NODE}:{}", owner.logical_key)).bind("cold-token").bind("7272392").bind(serde_json::to_value(&record).unwrap()).execute(&pool)).unwrap();
-    rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
-        "text":"earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace","revision":1,"truncated":false}}));
+    let screen = |text: &str| {
+        json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
+        "text":text,"revision":1,"truncated":false}})
+    };
+    let ready = screen("earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace");
+    let screens = match case {
+        Case::Starting => vec![screen("$ exec codex"), ready.clone()],
+        Case::NeverReady => vec![screen("$ exec codex")],
+        Case::StartupModal => vec![screen(
+            "Do you trust this folder?\n1. Yes, proceed\n2. No, exit",
+        )],
+        _ => vec![ready.clone()],
+    };
+    rig.answer_sequence("pane.read", screens);
     let turn = CodexHerdrTurn {
         pool: &pool,
         owner,
@@ -302,6 +333,30 @@ fn run_case(case: Case) {
         );
         return;
     }
+    if matches!(case, Case::NeverReady | Case::StartupModal) {
+        assert!(rig.sends().is_empty(), "{:?}", rig.sends());
+        assert!(result.is_err());
+        assert!(not_held(nonce).is_ok(), "the next input may start");
+        assert_eq!(
+            owner_snapshot["head_injection"]["original"]["text"],
+            turn.prompt
+        );
+        let mut proof = outcome.not_sent.expect("no key reached the pane");
+        let watch = proof.take_preparation_watch();
+        let reason = proof.into_reason(&attempt).unwrap();
+        if case == Case::NeverReady {
+            assert_eq!(reason, "vetoed: composer_not_ready");
+            return;
+        }
+        assert_eq!(reason, "vetoed: Modal");
+        let (_, mut look) = watch.expect("a modal leaves its look");
+        assert_ne!(look(), Screen::Ready);
+        rig.answer("pane.read", screen("$ exec codex"));
+        assert_ne!(look(), Screen::Ready);
+        rig.answer("pane.read", ready);
+        assert_eq!(look(), Screen::Ready);
+        return;
+    }
     if refuse_commit {
         owned_launch::refused(
             &owner_snapshot,
@@ -327,6 +382,13 @@ fn run_case(case: Case) {
         not_held(nonce).is_err(),
         "Codex hold stays until observer binds its Source"
     );
+    let requests = rig.requests();
+    let methods = requests.iter().filter_map(|r| r["method"].as_str());
+    let looks = methods
+        .take_while(|method| !method.starts_with("pane.send"))
+        .filter(|method| *method == "pane.read")
+        .count();
+    assert!(looks > usize::from(case == Case::Starting), "{looks}");
     let sends = rig.sends();
     assert_eq!(
         sends.len(),
