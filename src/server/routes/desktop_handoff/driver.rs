@@ -5,13 +5,24 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::watch;
 
 use super::error::HandoffError;
 
-pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<(), HandoffError> {
+const REPAINT_WINDOW: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Effect {
+    Reported,
+    Unverifiable,
+    Missing,
+}
+
+pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Effect, HandoffError> {
     fn unavailable<E>(_: E) -> HandoffError {
         HandoffError::Unavailable
     }
+    let limit = Duration::from_millis(3000 + args["duration_ms"].as_u64().unwrap_or(0));
     let run = async {
         let mut command = Command::new(bin);
         command
@@ -51,9 +62,8 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<(), Hand
                 | "input_not_supported"
                 | "direct_input_required",
             ) => Err(HandoffError::DirectOnly),
-            Some("background_unavailable" | "no_effect") => {
-                Err(HandoffError::BackgroundUnavailable)
-            }
+            Some("background_unavailable") => Err(HandoffError::BackgroundUnavailable),
+            Some("no_effect") => Ok(Effect::Missing),
             Some(
                 "foreground_unavailable"
                 | "select_menu_would_raise_window"
@@ -61,7 +71,7 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<(), Hand
                 | "window_not_key",
             ) => Err(HandoffError::InputRefused),
             Some("no_focused_text_input") => Err(HandoffError::NoFocusedTextInput),
-            _ if result["effect"] == "no_effect" => Err(HandoffError::BackgroundUnavailable),
+            _ if result["effect"] == "no_effect" => Ok(Effect::Missing),
             _ if !finished.status.success()
                 || result["ok"] == false
                 || output["isError"] == true
@@ -69,23 +79,38 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<(), Hand
             {
                 Err(HandoffError::Unavailable)
             }
-            _ => Ok(()),
+            _ if result["effect"] == "unverifiable" => Ok(Effect::Unverifiable),
+            _ => Ok(Effect::Reported),
         }
     };
-    tokio::time::timeout(Duration::from_secs(3), run)
+    tokio::time::timeout(limit, run)
         .await
         .unwrap_or(Err(HandoffError::Unavailable))
 }
 
-pub(super) async fn input(bin: &Path, tool: &str, mut args: Value) -> Result<(), HandoffError> {
+pub(super) async fn input<T>(
+    bin: &Path,
+    tool: &str,
+    mut args: Value,
+    mut frames: watch::Receiver<T>,
+) -> Result<(), HandoffError> {
     if matches!(tool, "click" | "drag") {
         args["delivery_mode"] = json!("background");
-        match call(bin, tool, args.clone()).await {
-            Err(HandoffError::BackgroundUnavailable) => args["delivery_mode"] = json!("foreground"),
-            result => return result,
+        let retry = match call(bin, tool, args.clone()).await {
+            Err(HandoffError::BackgroundUnavailable) | Ok(Effect::Missing) => true,
+            Ok(Effect::Unverifiable) if tool == "drag" => {
+                tokio::time::timeout(REPAINT_WINDOW, frames.changed())
+                    .await
+                    .is_err()
+            }
+            result => return result.map(drop),
+        };
+        if !retry {
+            return Ok(());
         }
+        args["delivery_mode"] = json!("foreground");
     }
-    call(bin, tool, args).await
+    call(bin, tool, args).await.map(drop)
 }
 
 pub(super) async fn close(bin: &Path, driver: &str) {

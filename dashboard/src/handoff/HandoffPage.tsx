@@ -10,7 +10,9 @@ type Action = { input: Input; tappedAt?: number } | "done";
 type Marker = { left: string; top: string };
 const encoder = new TextEncoder();
 
-function tapPoint(event: PointerEvent<HTMLImageElement>, frame: Display) {
+const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
+
+function tapPoint(event: PointerEvent<HTMLImageElement>, frame: Display, release = false) {
   const { naturalWidth, naturalHeight } = event.currentTarget;
   const width = naturalWidth || frame.width;
   const height = naturalHeight || frame.height;
@@ -21,11 +23,11 @@ function tapPoint(event: PointerEvent<HTMLImageElement>, frame: Display) {
   const y = event.clientY - rect.top;
   const u = (x - rect.width / 2) / (width * scale) + 0.5;
   const v = (y - rect.height / 2) / (height * scale) + 0.5;
-  if (u < 0 || u > 1 || v < 0 || v > 1) return;
+  if (!release && (u < 0 || u > 1 || v < 0 || v > 1)) return;
   return {
-    input: { u, v },
+    input: { u: clamp(u, 0, 1), v: clamp(v, 0, 1) },
     id: event.pointerId, x, y, time: performance.now(),
-    marker: { left: `${100 * x / rect.width}%`, top: `${100 * y / rect.height}%` },
+    marker: { left: `${clamp(100 * x / rect.width, 0, 100)}%`, top: `${clamp(100 * y / rect.height, 0, 100)}%` },
   };
 }
 
@@ -181,7 +183,8 @@ function useHandoff(id: string, finish: (end: End) => void) {
       if (action === "done") disconnect();
       const request = new AbortController();
       controller = request;
-      const timeout = window.setTimeout(() => request.abort(), 15000);
+      const dragging = action !== "done" && "duration_ms" in action.input ? Math.min(action.input.duration_ms, 10000) : 0;
+      const timeout = window.setTimeout(() => request.abort(), 15000 + 2 * dragging);
       try {
         const result = await requestHandoff(id, action === "done" ? action : action.input, request.signal);
         if (stopped) return;
@@ -280,7 +283,7 @@ function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
               const from = start.current;
               if (!from || from.id !== event.pointerId) return;
               start.current = undefined;
-              const to = tapPoint(event, frame);
+              const to = tapPoint(event, frame, true);
               if (!tappable || !to) return;
               const input = Math.hypot(to.x - from.x, to.y - from.y) < 10 ? from.input : {
                 start_x: from.input.u, start_y: from.input.v, end_x: to.input.u, end_y: to.input.v,

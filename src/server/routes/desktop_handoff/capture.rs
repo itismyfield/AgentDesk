@@ -1,7 +1,11 @@
 use super::error::HandoffError;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use tokio::sync::watch;
+use std::time::Duration;
+use tokio::sync::{oneshot, watch};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
+
+const PING_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub(super) struct Frame {
@@ -61,14 +65,33 @@ pub(super) async fn stream(
     mut socket: WebSocket,
     mut frames: watch::Receiver<Latest>,
     displayed: watch::Sender<(u32, u32)>,
+    mut replaced: oneshot::Receiver<()>,
 ) {
     frames.mark_changed();
+    let mut pings = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+    pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut answered = true;
     loop {
         tokio::select! {
+            _ = &mut replaced => break,
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+                    answered = true;
+                    continue;
+                }
                 _ => break,
             },
+            _ = pings.tick() => {
+                if !std::mem::take(&mut answered)
+                    || !matches!(
+                        timeout(Duration::from_secs(3), socket.send(Message::Ping(Bytes::new()))).await,
+                        Ok(Ok(()))
+                    )
+                {
+                    break;
+                }
+                continue;
+            }
             _ = frames.changed() => {}
         }
         let latest = frames.borrow_and_update().clone();
@@ -89,11 +112,14 @@ pub(super) async fn stream(
                 )
             }
         };
-        if !matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(3), socket.send(message)).await,
-            Ok(Ok(()))
-        ) {
-            break;
+        tokio::select! {
+            biased;
+            _ = &mut replaced => break,
+            sent = timeout(Duration::from_secs(3), socket.send(message)) => {
+                if !matches!(sent, Ok(Ok(()))) {
+                    break;
+                }
+            }
         }
         let Some(size) = size else { break };
         displayed.send_replace(size);
@@ -143,14 +169,23 @@ mod mac {
         target_w: u32,
         target_h: u32,
     ) {
-        let next = if bytes.is_null() {
-            Err(HandoffError::WindowClosed)
+        let native = (target_w, target_h);
+        let jpeg = Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(bytes, len) });
+        publish(unsafe { &*sender }, Ok(Frame { jpeg, native }));
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn adk_capture_failed(sender: *const Sender, window_closed: bool) {
+        let reason = if window_closed {
+            HandoffError::WindowClosed
         } else {
-            let native = (target_w, target_h);
-            let jpeg = Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(bytes, len) });
-            Ok(Frame { jpeg, native })
+            HandoffError::Unavailable
         };
-        unsafe { &*sender }.send_if_modified(|slot| {
+        publish(unsafe { &*sender }, Err(reason));
+    }
+
+    fn publish(sender: &Sender, next: Latest) {
+        sender.send_if_modified(|slot| {
             if matches!(slot, Err(HandoffError::Closed | HandoffError::WindowClosed)) {
                 return false;
             }
@@ -171,7 +206,7 @@ mod mac {
                 return Err(HandoffError::Unavailable);
             }
             capture.owner = Some(Handle(handle));
-            tokio::time::timeout(std::time::Duration::from_secs(3), ready.changed())
+            timeout(Duration::from_secs(3), ready.changed())
                 .await
                 .map_err(|_| HandoffError::Unavailable)?
                 .map_err(|_| HandoffError::Unavailable)?;

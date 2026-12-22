@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, OriginalUri, Path, State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -29,7 +29,7 @@ use crate::services::cluster::session_routing::resolve_worker_api_base_url;
 use crate::services::discord::health::HumanInputRequest;
 use error::HandoffError;
 use store::{Session, Sessions};
-use tokio::sync::OwnedMutexGuard;
+use tokio::sync::{OwnedMutexGuard, oneshot};
 
 const KEYS: [&str; 8] = [
     "Return", "Delete", "Tab", "Escape", "Up", "Down", "Left", "Right",
@@ -53,11 +53,7 @@ fn router_with_capture(
             .route("/handoff/{id}/screen", get(frame))
             .route("/handoff/{id}/stream", get(stream))
             .route("/handoff/{id}/input", post(input))
-            .route("/handoff/{id}/done", post(done))
-            .route("/handoffs/{id}/frame", get(frame))
-            .route("/handoffs/{id}/stream", get(stream))
-            .route("/handoffs/{id}/input", post(input))
-            .route("/handoffs/{id}/done", post(done)),
+            .route("/handoff/{id}/done", post(done)),
     )
     .layer(Extension(Sessions {
         driver_bin: Arc::new(driver_bin),
@@ -199,6 +195,7 @@ async fn create(
         window_id: body.window_id,
         viewer: None,
         capture,
+        active_stream: None,
         resume: Some((request, target.thread)),
     };
     tokio::spawn(async move {
@@ -237,7 +234,6 @@ fn link_origin(state: &AppState) -> Option<reqwest::Url> {
 }
 
 async fn frame(
-    OriginalUri(uri): OriginalUri,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Extension(sessions): Extension<Sessions>,
@@ -263,13 +259,8 @@ async fn frame(
     let Some((token, _)) = claimed else {
         return Ok(response);
     };
-    let path = if uri.path().ends_with("/screen") {
-        "handoff"
-    } else {
-        "handoffs"
-    };
     let cookie =
-        format!("handoff_viewer={token}; HttpOnly; SameSite=Strict; Path=/api/{path}/{id}");
+        format!("handoff_viewer={token}; HttpOnly; SameSite=Strict; Path=/api/handoff/{id}");
     Ok(([(header::SET_COOKIE, cookie)], response).into_response())
 }
 
@@ -280,6 +271,12 @@ async fn stream(
     Extension(sessions): Extension<Sessions>,
     Path(id): Path<String>,
 ) -> Result<Response, HandoffError> {
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|site| !site.as_bytes().eq_ignore_ascii_case(b"same-origin"))
+    {
+        return Err(HandoffError::Forbidden);
+    }
     if let Some(origin) = headers.get(header::ORIGIN) {
         let host = headers
             .get(header::HOST)
@@ -290,12 +287,14 @@ async fn stream(
             })
             .ok_or(HandoffError::Forbidden)?;
     }
-    let (_, session) = open(&sessions, &id, &headers, peer, false).await?;
+    let (_, mut session) = open(&sessions, &id, &headers, peer, false).await?;
     let frames = session.capture.frames.subscribe();
     let displayed = session.capture.displayed.clone();
+    let (active, replaced) = oneshot::channel();
+    session.active_stream = Some(active);
     Ok(ws
         .max_message_size(1024)
-        .on_upgrade(move |socket| capture::stream(socket, frames, displayed)))
+        .on_upgrade(move |socket| capture::stream(socket, frames, displayed, replaced)))
 }
 
 #[derive(Deserialize)]
@@ -339,14 +338,15 @@ impl Input {
                 end_x,
                 end_y,
                 duration_ms,
-            } => (
-                "drag",
-                json!({
+            } => {
+                let duration_ms = duration_ms.clamp(50, 10_000);
+                let args = json!({
                     "from_x": pixel(start_x, width)?, "from_y": pixel(start_y, height)?,
                     "to_x": pixel(end_x, width)?, "to_y": pixel(end_y, height)?,
-                    "duration_ms": duration_ms.clamp(50, 2000),
-                }),
-            ),
+                    "duration_ms": duration_ms, "steps": (duration_ms / 16).clamp(20, 200),
+                });
+                ("drag", args)
+            }
             Self::Text { text } if !text.is_empty() && text.len() <= 4096 => {
                 ("type_text", json!({"text": text}))
             }
@@ -375,7 +375,8 @@ async fn input(
     args["session"] = json!(session.driver);
     args["pid"] = json!(session.pid);
     args["window_id"] = json!(session.window_id);
-    let result = driver::input(&sessions.driver_bin, tool, args).await;
+    let frames = session.capture.frames.subscribe();
+    let result = driver::input(&sessions.driver_bin, tool, args, frames).await;
     if matches!(result, Err(HandoffError::WindowClosed)) {
         session.capture.stop(HandoffError::WindowClosed);
     }

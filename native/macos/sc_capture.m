@@ -4,6 +4,7 @@
 
 extern uint32_t adk_capture_pixels(double, double, double);
 extern void adk_capture_frame(void *, const void *, size_t, uint32_t, uint32_t);
+extern void adk_capture_failed(void *, bool);
 extern void adk_capture_release(void *);
 
 API_AVAILABLE(macos(12.3))
@@ -28,16 +29,23 @@ API_AVAILABLE(macos(12.3))
     }
 }
 
-- (void)failed {
-    adk_capture_frame(_sender, NULL, 0, 0, 0);
-    [self stop];
+- (void)failed:(BOOL)windowClosed {
+    @synchronized (self) {
+        if (_stopped) return;
+        adk_capture_failed(_sender, windowClosed);
+        [self stop];
+    }
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    [self failed];
+    [self failed:YES];
 }
 
 - (void)start:(pid_t)pid windowID:(CGWindowID)windowID {
+    if (!CGPreflightScreenCaptureAccess()) {
+        [self failed:NO];
+        return;
+    }
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO
         completionHandler:^(SCShareableContent *content, NSError *error) {
         for (SCWindow *window in content.windows) {
@@ -59,16 +67,16 @@ API_AVAILABLE(macos(12.3))
                 dispatch_queue_t queue = dispatch_queue_create("adk.handoff.capture", DISPATCH_QUEUE_SERIAL);
                 if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen
                                sampleHandlerQueue:queue error:NULL]) {
-                    [self failed];
+                    [self failed:NO];
                     return;
                 }
                 [self.stream startCaptureWithCompletionHandler:^(NSError *failure) {
-                    if (failure) [self failed];
+                    if (failure) [self failed:NO];
                 }];
                 return;
             }
         }
-        [self failed];
+        [self failed:content != nil];
     }];
 }
 
@@ -80,7 +88,7 @@ API_AVAILABLE(macos(12.3))
         NSDictionary *info = attachments.firstObject;
         SCFrameStatus status = [info[SCStreamFrameInfoStatus] integerValue];
         if (status == SCFrameStatusStopped) {
-            [self failed];
+            [self failed:YES];
             return;
         }
         CVPixelBufferRef buffer = CMSampleBufferGetImageBuffer(sample);

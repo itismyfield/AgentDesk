@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{Mutex as SessionLock, OwnedMutexGuard};
+use tokio::sync::{Mutex as SessionLock, OwnedMutexGuard, oneshot};
 use tokio::time::Instant;
 
 use crate::services::discord::health::{HumanInputRequest, ThreadTurnRuntime};
@@ -18,6 +18,7 @@ pub(super) struct Session {
     pub window_id: u64,
     pub viewer: Option<String>,
     pub capture: Capture,
+    pub active_stream: Option<oneshot::Sender<()>>,
     pub resume: Option<(HumanInputRequest, Option<ThreadTurnRuntime>)>,
 }
 
