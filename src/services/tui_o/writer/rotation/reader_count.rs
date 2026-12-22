@@ -20,14 +20,16 @@ impl<B: BindingEvents> Sources<B> {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) {
-        let (mut raw, mut count) = (0, 0);
+        let (mut raw, mut count, mut uncertain) = (0, 0, 0);
         let (claude, now) = (self.provider == ShadowProvider::Claude, SystemTime::now());
         let current = self.replacement_current();
+        let limited_history = !current && self.checkpoint.is_some() && !self.replacement_complete;
         let mut stalled = Vec::new();
         for reader in self.readers.iter_mut().filter(|reader| reader.reading()) {
             raw += 1;
-            if !current
-                || !replaced(&self.rotation, reader)
+            let may_be_replaced = limited_history && self.rotation.successors.contains_key(&reader.key)
+                || replaced(&self.rotation, reader);
+            if self.checkpoint.is_none() || !may_be_replaced
                 || reader.pending.is_some()
                 || reader.drain_to.is_some()
                 || !reader
@@ -36,6 +38,10 @@ impl<B: BindingEvents> Sources<B> {
                     .is_some_and(|c| c.file_len().ok() == Some(c.captured_through()))
             {
                 count += 1;
+                continue;
+            }
+            if !current {
+                uncertain += 1;
                 continue;
             }
             let reason = if claude {
@@ -47,19 +53,23 @@ impl<B: BindingEvents> Sources<B> {
                 stalled.push((reader.key.clone(), reason));
             }
         }
-        if count > MAX_READERS && !self.readers_alarmed {
-            writer.alarm(WriterAlarm::TooManyReaders { count });
+        if count > MAX_READERS || count + uncertain <= MAX_READERS {
+            if count > MAX_READERS && !self.readers_alarmed {
+                writer.alarm(WriterAlarm::TooManyReaders { count, open: raw, uncertain });
+            }
+            self.readers_alarmed = count > MAX_READERS;
+            writer.reconcile_reader_count(count);
         }
-        self.readers_alarmed = count > MAX_READERS;
-        writer.reconcile_reader_count(count);
-        writer.reconcile_retained_readers(raw, &stalled);
+        if uncertain == 0 {
+            writer.reconcile_retained_readers(raw, &stalled);
+        }
     }
 
     pub(super) fn read_replacements(
         &self,
         writer: &mut ChannelWriter<impl DiscordPort, impl DeliveryLease, impl AlarmSink>,
         through: Option<u64>,
-    ) -> Option<Vec<BindingEvent>> {
+    ) -> Option<ReplacementHistory> {
         through
             .map(|seq| self.replacement_history(writer.store(), seq))
             .transpose()
@@ -74,21 +84,40 @@ impl<B: BindingEvents> Sources<B> {
         &self,
         store: &ChannelStore,
         through: u64,
-    ) -> Result<Option<Vec<BindingEvent>>, String> {
-        let mut events = self.bindings.binding_history(self.channel)?;
+    ) -> Result<Option<ReplacementHistory>, String> {
+        let mut history = ReplacementHistory::new(self.bindings.binding_history(self.channel)?);
+        let events = &mut history.events;
         if events.last().map_or(0, |event| event.seq) < through {
             return Err(format!("binding history ends before checkpoint {through}"));
         }
         let mut whole = (events.iter().zip(1..))
             .all(|(event, seq)| event.seq == seq && event.channel_id == self.channel);
-        for event in &mut events {
+        for event in events {
             renumbered::map_sources(event, |source| {
                 let named = self.names.stored_name(store, source);
                 whole &= named.is_some();
                 named.unwrap_or_else(|| source.clone())
             });
         }
-        Ok(whole.then_some(events))
+        Ok(whole.then_some(history))
+    }
+
+    pub(super) fn restore_reader_projection(&mut self, logged: Option<&Logged>) {
+        let Some((checkpoint, (raw, named))) = self.checkpoint.zip(logged) else {
+            return;
+        };
+        if self.provider == ShadowProvider::Claude
+            && self.rotation.successors.values().any(|next| next.replaced_by.is_none())
+            && raw.last().is_some_and(|row| row.seq >= checkpoint)
+            && raw.iter().zip(1..).all(|(row, seq)| {
+                row.seq == seq && row.channel_id == self.channel && row.provider == self.provider
+            })
+        {
+            let dropped = superseded_pending(raw);
+            let (complete, changed) = project_replacements(&mut self.rotation, named, checkpoint, &dropped);
+            self.replacement_complete = complete;
+            self.dirty |= changed;
+        }
     }
 
     pub(super) fn replaced_source(&self, reader: &Reader) -> bool {
@@ -197,24 +226,61 @@ fn retained_reason(
     reason
 }
 
-pub(in crate::services::tui_o::writer) fn project_replacements(
+#[derive(Default)]
+pub(in crate::services::tui_o::writer) struct ReplacementHistory {
+    pub(super) events: Vec<BindingEvent>,
+    dropped: HashMap<u64, u64>,
+}
+
+fn superseded_pending(events: &[BindingEvent]) -> HashMap<u64, u64> {
+    let (mut pending, mut dropped) = (HashMap::new(), HashMap::new());
+    for row in events {
+        let pane = row.tmux_session.as_str();
+        if let Some(waiting) = pending.get(pane).copied()
+            && super::super::adoption::supersedes(waiting, row)
+        {
+            dropped.insert(waiting.seq, row.seq);
+            pending.remove(pane);
+        }
+        if matches!(row.record, BindingRecord::Bound { new: BindingTarget::Pending { .. }, .. }) {
+            pending.insert(pane, row);
+        }
+    }
+    dropped
+}
+
+impl ReplacementHistory {
+    pub(in crate::services::tui_o::writer) fn new(events: Vec<BindingEvent>) -> Self {
+        Self { dropped: superseded_pending(&events), events }
+    }
+
+    pub(in crate::services::tui_o::writer) fn project(&self, rotation: &mut Rotation, checkpoint: u64) -> bool {
+        project_replacements(rotation, &self.events, checkpoint, &self.dropped).0
+    }
+}
+
+fn project_replacements(
     rotation: &mut Rotation,
     history: &[BindingEvent],
     checkpoint: u64,
-) {
+    dropped: &HashMap<u64, u64>,
+) -> (bool, bool) {
     if rotation.successors.is_empty() {
-        return;
+        return (true, false);
     }
     let applied = &history[..history.partition_point(|event| event.seq <= checkpoint)];
     let mut index = applied
         .last()
         .filter(|event| event.seq == checkpoint)
-        .and_then(|_| ReplacementIndex::new(applied, rotation.successors.len()));
+        .and_then(|_| ReplacementIndex::new(applied, rotation.successors.len(), dropped, checkpoint));
+    let complete = index.is_some();
+    let mut changed = false;
     for (key, next) in &mut rotation.successors {
-        next.replaced_by = index
-            .as_mut()
-            .and_then(|index| index.replacement(key, next.seq?, next.tmux_session.as_deref()?));
+        let proof = index.as_mut().and_then(|index| index.replacement(key, next.seq?, next.tmux_session.as_deref()?));
+        changed |= next.replaced_by != proof;
+        next.replaced_by = proof;
     }
+    (complete, changed)
 }
 
 struct ReplacementIndex<'a> {
@@ -223,7 +289,7 @@ struct ReplacementIndex<'a> {
 }
 
 impl<'a> ReplacementIndex<'a> {
-    fn new(events: &'a [BindingEvent], successors: usize) -> Option<Self> {
+    fn new(events: &'a [BindingEvent], successors: usize, dropped: &HashMap<u64, u64>, checkpoint: u64) -> Option<Self> {
         let mut settlements = HashMap::new();
         let mut latest = HashMap::new();
         for event in events {
@@ -250,7 +316,10 @@ impl<'a> ReplacementIndex<'a> {
                 BindingRecord::Bound {
                     new: BindingTarget::Pending { .. },
                     ..
-                } => std::slice::from_ref((*settlements.get(&event.seq)?)?),
+                } => match settlements.get(&event.seq) {
+                    None if dropped.get(&event.seq).is_some_and(|seq| *seq <= checkpoint) => continue,
+                    settled => std::slice::from_ref((*settled?)?),
+                },
                 _ => &[],
             };
             if let Some((source, binder_seq)) = event.resolved_source(matches).ok()? {

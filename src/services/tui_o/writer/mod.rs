@@ -321,6 +321,8 @@ pub enum WriterAlarm {
     },
     TooManyReaders {
         count: usize,
+        open: usize,
+        uncertain: usize,
     },
     /// Replaced, fully read sources still hold enough readers to require retention attention.
     ReaderRetentionStalled {
