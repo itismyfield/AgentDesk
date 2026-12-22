@@ -2,8 +2,8 @@
 
 use super::ExecutionProofRef;
 use crate::services::codex_tui::rollout_index::strict_parent_session;
+use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::{SourceCapture, same_file};
-use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, MAX_READ_BYTES, SourceId};
 use crate::services::tui_o::store::spool::Cursor;
 
 #[derive(Clone, Debug)]
@@ -31,27 +31,20 @@ impl NativeSubmitFloor {
         verify_checkpoint(&cursor.source, cursor.captured_through, &cursor.prefix_hash)?;
         strict_parent_session(&cursor.source.path, &cursor.source.session_id)
             .map_err(|_| "native_identity_session_mismatch")?;
-        let empty_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-        let mut capture = SourceCapture::reopen(cursor.source.clone(), 0, empty_hash)
+        let mut capture = SourceCapture::reopen_native(&cursor.source)
             .map_err(|_| "native_floor_source_unavailable")?;
         let through = capture
             .file_len()
             .map_err(|_| "native_floor_source_unavailable")?;
-        while capture.read_through() < through {
-            let before = capture.read_through();
-            if matches!(
-                capture.poll((through - before).min(MAX_READ_BYTES)),
-                CaptureOutcome::Anomaly(_)
-            ) {
-                return Err("native_floor_prefix_changed");
-            }
-            if capture.read_through() == before {
-                return Err("native_floor_source_unavailable");
-            }
-        }
-        if capture.captured_through() != through {
-            return Err("incomplete_native_floor_record");
-        }
+        capture.scan_verified_prefix(
+            through,
+            drop,
+            [
+                "native_floor_prefix_changed",
+                "native_floor_source_unavailable",
+                "incomplete_native_floor_record",
+            ],
+        )?;
         let prefix_hash = capture.prefix_hash();
         verify_checkpoint(&cursor.source, cursor.captured_through, &cursor.prefix_hash)?;
         verify_checkpoint(&cursor.source, through, &prefix_hash)?;
@@ -89,12 +82,8 @@ fn verify_checkpoint(
 ) -> Result<(), &'static str> {
     let mut capture = SourceCapture::reopen(source.clone(), through, prefix_hash)
         .map_err(|_| "native_floor_prefix_changed")?;
-    if !capture
-        .verify_prefix()
-        .map_err(|_| "native_floor_source_unavailable")?
-        || matches!(capture.poll(0), CaptureOutcome::Anomaly(_))
-    {
-        return Err("native_floor_prefix_changed");
-    }
-    Ok(())
+    capture.check_prefix(
+        "native_floor_source_unavailable",
+        "native_floor_prefix_changed",
+    )
 }

@@ -573,18 +573,19 @@ pub(super) fn check_credential_permissions(cfg: &config::Config) -> Check {
             crate::runtime_layout::credential_dir(&root),
             true,
         ));
-        let mut bot_names = cfg.discord.bots.keys().cloned().collect::<Vec<_>>();
-        bot_names.sort();
-        for bot_name in bot_names {
+        let mut bots = cfg.discord.bots.iter().collect::<Vec<_>>();
+        bots.sort_by_key(|(name, _)| *name);
+        for (bot_name, bot) in bots {
             let label = match bot_name.as_str() {
-                "provider" | "provider_2" | "command" | "command_2" => "discord_provider_token",
-                "announce" => "discord_announce_token",
+                "provider" | "provider_2" => "discord_provider_token",
+                name if bot.is_unmigrated_provider_slot(name) => "discord_provider_token",
+                "command" | "announce" => "discord_command_token",
                 "notify" => "discord_notify_token",
                 _ => "discord_bot_token",
             };
             candidates.push((
                 label,
-                crate::runtime_layout::credential_token_path(&root, &bot_name),
+                crate::runtime_layout::credential_token_path(&root, bot_name),
                 true,
             ));
         }

@@ -735,7 +735,7 @@ pub fn handle_dcserver(
         };
         let mut ad_config = loaded.config;
         if let Some(root) = runtime_root.as_deref() {
-            crate::runtime_layout::migrate_provider_bots(root, &loaded.path, &mut ad_config.discord);
+            crate::runtime_layout::migrate_discord_bots(root, &loaded.path, &mut ad_config.discord);
         }
 
         startup::recover_worktree_branch_workspaces();

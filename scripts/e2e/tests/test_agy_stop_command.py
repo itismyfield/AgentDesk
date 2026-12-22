@@ -31,7 +31,7 @@ class StopServer(AcpServer):
         self.profile = {**MANIFEST["profile"], "name": "agy-acp", "human_user": "42"}
         self.frames, self.restarted, self.steer_id = [], False, None
         self.session = "00000000-0000-4000-8000-000000000001"
-        self.send_announce = mock.Mock(side_effect=self.stop)
+        self.send_command = mock.Mock(side_effect=self.stop)
         self.stop_id = None
 
     def deliver(self, base, agent, text, author, guid, deadline):
@@ -62,7 +62,7 @@ class StopServer(AcpServer):
         key = "foreground-prompt:" + self.key["nonce"]
         self.action(key, {"kind": "foreground_prompt", **self.key}, "session/prompt", 3)
         if name == "input_while_busy":
-            self.send_announce.side_effect = self.steer
+            self.send_command.side_effect = self.steer
             self.anchor = scenario.snowflake_at(self.wall())
         if self.failure == "already_cancelled":
             self.cancel_frames()
@@ -417,9 +417,9 @@ class StopCommand(CellFixture):
                     self.assertTrue(result["stop_command"]["consumed"])
                     self.assertIn("stop_followup", result["inputs"])
                 if mode in ("foreign", "already_cancelled", "budget", "cancelled_during_lease"):
-                    server.send_announce.assert_not_called()
+                    server.send_command.assert_not_called()
                 else:
-                    self.assertEqual(server.send_announce.call_args_list.count(mock.call(CHANNEL, "!stop")), 1)
+                    self.assertEqual(server.send_command.call_args_list.count(mock.call(CHANNEL, "!stop")), 1)
                 self.assertEqual(any(guid.endswith("-stop_followup") for _, _, guid in server.delivered),
                                  mode in (None, "escalated", "followup", "no_followup_start"))
 

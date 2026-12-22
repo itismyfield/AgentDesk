@@ -572,7 +572,10 @@ fn shell_text(raw: &str, cwd: Option<&str>) -> Option<String> {
     if let Some(description) = comment.and_then(|c| description_text(c, true)) {
         return Some(description);
     }
-    let masked = shell_masked(body.unwrap_or(raw), 0)?;
+    let command = body.unwrap_or(raw);
+    let Some(masked) = shell_masked(command, 0) else {
+        return code_mode::first_executable(command);
+    };
     compact_long_shell(masked.lines().next()?.trim(), cwd).or_else(|| text_masked(&masked, 80))
 }
 
@@ -626,6 +629,13 @@ fn credential_assignment(input: &str) -> bool {
             credential_env_key(&key).is_some() || KEY.is_match(&key)
         })
     })
+}
+
+fn sensitive_shell(input: &str) -> bool {
+    let probe = input.replace(['\'', '"'], "");
+    credential_command(input)
+        || credential_assignment(&probe)
+        || redact_token_prefixes(&probe) != probe
 }
 
 fn shell_masked(raw: &str, depth: usize) -> Option<String> {
@@ -699,11 +709,7 @@ fn shell_masked(raw: &str, depth: usize) -> Option<String> {
         masked.push(ch);
         cursor += ch.len_utf8();
     }
-    let probe = masked.replace(['\'', '"'], "");
-    if credential_command(&masked)
-        || credential_assignment(&probe)
-        || redact_token_prefixes(&probe) != probe
-    {
+    if sensitive_shell(&masked) {
         return None;
     }
     let masked = mask_shell_assignments(&masked)?;
