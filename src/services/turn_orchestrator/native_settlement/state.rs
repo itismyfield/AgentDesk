@@ -11,6 +11,9 @@ use super::*;
 use crate::domain::human_input::native_source::{Episode, Source};
 use crate::services::tui_input::human_frame::history::v2::native;
 
+#[cfg(unix)]
+pub type EvidenceList = std::sync::Arc<[native::Shared]>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceBinding {
     pub namespace: String,
@@ -2209,7 +2212,21 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    pub fn native_evidence_registrations(&self) -> Vec<native::Shared> {
+    pub fn native_evidence_registrations(&self) -> EvidenceList {
+        let revision = self.settlement().revision();
+        let mut kept = self.evidence.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, list)) = &*kept
+            && *at == revision
+        {
+            return list.clone();
+        }
+        let list = self.build_evidence_registrations();
+        *kept = Some((revision, list.clone()));
+        list
+    }
+
+    #[cfg(unix)]
+    fn build_evidence_registrations(&self) -> EvidenceList {
         self.settlement()
             .committed
             .attempts
