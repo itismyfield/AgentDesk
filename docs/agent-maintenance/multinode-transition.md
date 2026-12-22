@@ -1812,6 +1812,8 @@ new binary runs there. The canonical redeploy regenerates the plist from
   these APIs until S3b adds the final worker delivery fence, so no circuit alert
   is exposed to an unfenced external send. Classification:
   **generation-fenced PG-lease authority**; no leader-only singleton is added.
+  Retired by #9307: no code writes the authority or runs a delivery fence, and
+  only the migration 0096 schema remains.
 
 - #4527 (safe-restart standby drain + standby health visibility): `runtime_bootstrap.rs`
   now registers a **confirmed-standby** node's provider `SharedData` into the
