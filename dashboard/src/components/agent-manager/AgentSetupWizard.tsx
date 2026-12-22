@@ -2,6 +2,8 @@ import { Check, X } from "lucide-react";
 import type { CliProvider } from "../../types";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
 import { useEffect, useState, type ReactNode } from "react";
+import { useDraftLeaveGuard } from "../../lib/useDraftLeaveGuard";
+import { DiscardEditsDialog } from "./DiscardEditsDialog";
 import { StatusDot, cn } from "../common/KitPrimitives";
 import { Button } from "../../kit/free/button-clean";
 import { Checkbox } from "../../kit/free/checkbox-clean";
@@ -15,6 +17,7 @@ import {
   parseSkills,
 } from "./setupWizardHelpers";
 import {
+  buildDefaultDraft,
   labelForStep,
   steps,
   useAgentSetupWizardState,
@@ -84,6 +87,11 @@ export default function AgentSetupWizard({
     runConfirm,
   } = useAgentSetupWizardState({ open: open && !pending, mode, sourceAgent, onDone });
   const providerCatalog = useProviderCatalog(draft.provider);
+  const initial = buildDefaultDraft(sourceAgent);
+  const dirty = open && !pending && (Object.keys(initial) as Array<keyof typeof initial>)
+    .some((key) => (key === "provider" ? providerTouchedRef.current : true) && draft[key] !== initial[key]);
+  const guard = useDraftLeaveGuard(dirty);
+  const close = () => guard.confirmLeave(onClose);
   const [roleTouched, setRoleTouched] = useState(false);
   const [channelTouched, setChannelTouched] = useState(false);
 
@@ -121,10 +129,11 @@ export default function AgentSetupWizard({
         : undefined;
 
   return (
+    <>
     <AgentOverlay
       variant="sheet"
       ariaLabel={tr("에이전트 설정 마법사", "Agent setup wizard")}
-      onClose={onClose}
+      onClose={close}
       widthClassName="sm:max-w-4xl"
       flushBody
       testId="agent-setup-wizard"
@@ -138,13 +147,13 @@ export default function AgentSetupWizard({
             </div>
             <h2 className="m-0 mt-0.5 text-[15px] font-semibold leading-6 text-(--fg)">{title}</h2>
           </div>
-          <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={onClose} />
+          <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={close} />
         </div>
       }
       footer={
         <div className="flex items-center justify-end">
           <div className="flex flex-wrap justify-end gap-2">
-            <Button variant="ghost" size="md" onClick={onClose} disabled={busy}>
+            <Button variant="ghost" size="md" onClick={close} disabled={busy}>
               {tr("취소", "Cancel")}
             </Button>
             <Button
@@ -464,5 +473,7 @@ export default function AgentSetupWizard({
           </div>
         </div>
     </AgentOverlay>
+    <DiscardEditsDialog guard={guard} tr={tr} />
+    </>
   );
 }

@@ -97,3 +97,24 @@ it("lists a create dry-run conflict instead of failing to render", async () => {
   await click("미리 보기");
   expect([...wizard().querySelectorAll("li")].map((li) => li.textContent)).toContain("template not found");
 });
+
+it("asks before closing a new-agent draft that has something in it", async () => {
+  const onClose = vi.fn();
+  await act(async () => root.render(<AgentSetupWizard open mode="create" locale="ko" tr={ko} onClose={onClose} onDone={() => undefined} />));
+  const click = (label: string) =>
+    act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!.click());
+  await click("취소");
+  expect(onClose).toHaveBeenCalledTimes(1);
+  const input = document.querySelector<HTMLInputElement>('[data-testid="agent-setup-wizard"] input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "demo");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("취소");
+  expect(onClose).toHaveBeenCalledTimes(1);
+  await click("계속 편집");
+  expect(input.value).toBe("demo");
+  await click("취소");
+  await click("버리고 닫기");
+  expect(onClose).toHaveBeenCalledTimes(2);
+});

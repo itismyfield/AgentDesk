@@ -43,7 +43,7 @@ it("closes at once when nothing changed and asks first when something did", asyn
   });
   await act(async () => button("취소").click());
   expect(onClose).toHaveBeenCalledTimes(1);
-  expect(document.body.textContent).toContain("저장하지 않은 수정 내용이 있어요.");
+  expect(document.body.textContent).toContain("저장하지 않은 내용이 있어요.");
   await act(async () => button("버리고 닫기").click());
   expect(onClose).toHaveBeenCalledTimes(2);
 });

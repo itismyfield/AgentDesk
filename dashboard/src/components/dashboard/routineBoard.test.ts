@@ -99,10 +99,12 @@ describe("routine board", () => {
   it("draws interval and named-weekday schedules and nothing before the next run or after the end", () => {
     expect(today({ schedule: "@every 30m", next_due_at: "2026-12-01T01:30:00Z" })).toMatchObject([{ label: "10:30–23:30", repeat: "30분마다" }]);
     expect(today({ schedule: "every 6 h", next_due_at: "2026-12-01T03:00:00Z" }).map((bar) => bar.label)).toEqual(["12:00", "18:00"]);
+    expect(today({ schedule: "@every 90s", next_due_at: "2026-12-01T01:30:20Z" })).toMatchObject([{ label: "10:30–23:58", repeat: "90초마다" }]);
     const labels = (patch: Partial<RoutineRecord>) => board([routineFixture({ id: "r", name: "r", ...patch })]).rows[0]?.days.map((bars) => bars.length);
     expect(labels({ schedule: "0 9 * * MON-FRI" })).toEqual([1, 1, 1, 1, 0, 0, 1]);
     expect(labels({ schedule: "0 12 * * *", next_due_at: "2026-12-03T03:00:00Z" })).toEqual([0, 0, 1, 1, 1, 1, 1]);
     expect(labels({ schedule: "0 12 * * *", next_due_at: "2026-12-01T03:00:00Z", expires_at: "2026-12-02T00:00:00Z" })).toEqual([1, 0, 0, 0, 0, 0, 0]);
+    expect(today({ schedule: null, next_due_at: "2026-12-01T06:00:00Z", expires_at: "2026-12-01T05:00:00Z" })).toEqual([]);
   });
 
   it("gives each agent its own mark and tells same-purpose routines apart", () => {

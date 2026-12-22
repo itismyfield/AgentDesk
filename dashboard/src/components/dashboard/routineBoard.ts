@@ -104,12 +104,12 @@ function cronSlots(schedule: string | null | undefined, dayStarts: number[]): nu
 function everySlots(schedule: string | null | undefined, due: number | null, dayStarts: number[]): number[][] | null {
   const match = (schedule ?? "").trim().match(/^@?every\s+(\d+)\s*(ms|s|m|h|d)$/i);
   if (!match || due == null) return null;
-  const unit = { ms: 1 / 60_000, s: 1 / 60, m: 1, h: 60, d: DAY_MINUTES }[match[2].toLowerCase() as "ms" | "s" | "m" | "h" | "d"];
-  const step = Math.max(1, Math.round(Number(match[1]) * unit));
-  const first = Math.floor((due - dayStarts[0]) / 60_000);
+  const unit = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS }[match[2].toLowerCase() as "ms" | "s" | "m" | "h" | "d"];
+  const step = Math.max(1_000, Number(match[1]) * unit);
+  const first = due - dayStarts[0];
   const slots = dayStarts.map((): number[] => []);
-  for (let at = first < 0 ? first + Math.ceil(-first / step) * step : first; at < dayStarts.length * DAY_MINUTES; at += step) {
-    slots[Math.floor(at / DAY_MINUTES)].push(at % DAY_MINUTES);
+  for (let at = first < 0 ? first + Math.ceil(-first / step) * step : first; at < dayStarts.length * DAY_MS; at += step) {
+    slots[Math.floor(at / DAY_MS)].push((at % DAY_MS) / 60_000);
   }
   return slots;
 }
@@ -117,9 +117,13 @@ function everySlots(schedule: string | null | undefined, due: number | null, day
 function repeatLabel(slots: number[], t: TFunction): string | null {
   if (slots.length < 2) return null;
   const gap = slots[1] - slots[0];
-  const even = slots.length > 2 && slots.every((slot, index) => index === 0 || slot - slots[index - 1] === gap);
+  const even = slots.length > 2 && slots.every((slot, index) => index === 0 || Math.abs(slot - slots[index - 1] - gap) < 0.001);
   if (!even) return t({ ko: `${slots.length}회`, en: `${slots.length} runs`, ja: `${slots.length}回`, zh: `${slots.length}次` });
   if (gap % 60 === 0) return t({ ko: `${gap / 60}시간마다`, en: `every ${gap / 60}h`, ja: `${gap / 60}時間ごと`, zh: `每${gap / 60}小时` });
+  if (Math.abs(gap - Math.round(gap)) > 0.001 || gap < 1) {
+    const seconds = Math.round(gap * 60);
+    return t({ ko: `${seconds}초마다`, en: `every ${seconds}s`, ja: `${seconds}秒ごと`, zh: `每${seconds}秒` });
+  }
   return t({ ko: `${gap}분마다`, en: `every ${gap}m`, ja: `${gap}分ごと`, zh: `每${gap}分钟` });
 }
 
@@ -147,8 +151,8 @@ function dayBars(routine: RoutineRecord, slots: number[], dayStart: number, now:
     groups.sort((a, b) => a[0] - b[0]);
   }
   return groups.map((group) => {
-    const startMin = group[0];
-    const endMin = group[group.length - 1];
+    const startMin = Math.floor(group[0]);
+    const endMin = Math.floor(group[group.length - 1]);
     const marked = marks != null && (group === owner || (!owner && startMin === marks));
     const outcome = running ? "running" : "failed";
     return {
@@ -230,12 +234,12 @@ export function buildRoutineBoard(
     const planned = cronSlots(routine.schedule, dayStarts) ?? everySlots(routine.schedule, due, dayStarts) ?? dayStarts.map(() => []);
     const slots = planned.map((minutes, day) => minutes.filter((minute) => {
       const at = dayStarts[day] + minute * 60_000;
-      return at <= now || ((due == null || at + 60_000 > due) && (expires == null || at < expires));
+      return (expires == null || at < expires) && (at <= now || due == null || at + 60_000 > due);
     }));
     const dueDay = due == null ? -1 : Math.floor((due - todayStart) / DAY_MS);
-    if (due != null && dueDay >= 0 && dueDay < BOARD_DAYS) {
+    if (due != null && (expires == null || due < expires) && dueDay >= 0 && dueDay < BOARD_DAYS) {
       const dueMin = Math.floor((due - dayStarts[dueDay]) / 60_000);
-      if (!slots[dueDay].includes(dueMin)) slots[dueDay] = [...slots[dueDay], dueMin].sort((a, b) => a - b);
+      if (!slots[dueDay].some((slot) => Math.floor(slot) === dueMin)) slots[dueDay] = [...slots[dueDay], dueMin].sort((a, b) => a - b);
     }
     const agent = routine.agent_id ? resolveRoutineAgent(routine.agent_id, language, workspaceAgents, roster) : null;
     return {

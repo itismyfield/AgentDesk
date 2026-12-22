@@ -7,7 +7,6 @@ import { z } from "zod";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
 import { Button } from "../../kit/free/button-clean";
 import { Checkbox } from "../../kit/free/checkbox-clean";
-import { AlertDialog } from "../../kit/free/dialog-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { Select } from "../../kit/free/select-clean";
 import { TextField } from "../../kit/free/text-field-clean";
@@ -16,6 +15,7 @@ import EmojiPicker from "./EmojiPicker";
 import AgentPromptEditor, { hasMaskedPromptValue } from "./AgentPromptEditor";
 import { AgentDetailGate, AgentOverlay, type DetailPending } from "./AgentOverlay";
 import { useDraftLeaveGuard } from "../../lib/useDraftLeaveGuard";
+import { DiscardEditsDialog } from "./DiscardEditsDialog";
 import type { FormData } from "./types";
 
 const agentFormSchema = z.object({
@@ -43,7 +43,7 @@ export default function AgentFormModal({
   const formValues = watch();
   const providerCatalog = useProviderCatalog(formValues.cli_provider);
   const [confirmMaskedSave, setConfirmMaskedSave] = useState(false);
-  const guard = useDraftLeaveGuard(isDirty && !saving);
+  const guard = useDraftLeaveGuard(isDirty);
   const close = () => guard.confirmLeave(onClose);
 
   useEffect(() => { reset(form); setConfirmMaskedSave(false); }, [form, reset]);
@@ -147,16 +147,7 @@ export default function AgentFormModal({
           )}
         </div>
       </AgentOverlay>
-      <AlertDialog
-        open={guard.confirmOpen}
-        onOpenChange={(open) => { if (!open) guard.cancelLeave(); }}
-        danger
-        title={tr("저장하지 않은 수정 내용이 있어요.", "Discard unsaved changes?")}
-        description={tr("닫으면 고친 내용이 사라져요.", "Closing discards your edits.")}
-        confirmLabel={tr("버리고 닫기", "Discard")}
-        cancelLabel={tr("계속 편집", "Keep editing")}
-        onConfirm={guard.acceptLeave}
-      />
+      <DiscardEditsDialog guard={guard} tr={tr} />
     </>
   );
 }

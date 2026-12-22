@@ -349,41 +349,43 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
 
   it("defers /api/skills/* calls on StatsPageView mount and isolates skill errors from top-level stats banner", async () => {
     let failSkillRanking = true;
-    serve({
-      "GET /api/token-analytics?period=7d": () => ({
-        body: {
-          period: "7d",
-          period_label: "최근 7일",
-          days: 7,
-          generated_at: "2026-11-26T00:00:00Z",
-          summary: {
-            total_tokens: 12000,
-            total_cost: 2.5,
-            cache_discount: 0.4,
-            total_messages: 10,
-            total_sessions: 2,
-            active_days: 3,
-            average_daily_tokens: 4000,
-            peak_day: { date: "2026-11-26", total_tokens: 6000, cost: 1.2 },
-          },
-          receipt: {
-            period_label: "최근 7일",
-            period_start: "2026-11-20",
-            period_end: "2026-11-26",
-            models: [],
-            subtotal: 2.9,
-            cache_discount: 0.4,
-            total: 2.5,
-            stats: { total_messages: 10, total_sessions: 2 },
-            providers: [],
-            agents: [{ agent: "adk-cc", tokens: 12000, cost: 2.5, percentage: 100 }],
-          },
-          daily: [
-            { date: "2026-11-26", input_tokens: 3000, output_tokens: 1000, cache_read_tokens: 7000, cache_creation_tokens: 1000, total_tokens: 12000, cost: 2.5 },
-          ],
-          heatmap: [],
+    const analytics = () => ({
+      body: {
+        period: "7d",
+        period_label: "최근 7일",
+        days: 7,
+        generated_at: "2026-11-26T00:00:00Z",
+        summary: {
+          total_tokens: 12000,
+          total_cost: 2.5,
+          cache_discount: 0.4,
+          total_messages: 10,
+          total_sessions: 2,
+          active_days: 3,
+          average_daily_tokens: 4000,
+          peak_day: { date: "2026-11-26", total_tokens: 6000, cost: 1.2 },
         },
-      }),
+        receipt: {
+          period_label: "최근 7일",
+          period_start: "2026-11-20",
+          period_end: "2026-11-26",
+          models: [],
+          subtotal: 2.9,
+          cache_discount: 0.4,
+          total: 2.5,
+          stats: { total_messages: 10, total_sessions: 2 },
+          providers: [],
+          agents: [{ agent: "adk-cc", tokens: 12000, cost: 2.5, percentage: 100 }],
+        },
+        daily: [
+          { date: "2026-11-26", input_tokens: 3000, output_tokens: 1000, cache_read_tokens: 7000, cache_creation_tokens: 1000, total_tokens: 12000, cost: 2.5 },
+        ],
+        heatmap: [],
+      },
+    });
+    serve({
+      "GET /api/token-analytics?period=7d": analytics,
+      "GET /api/token-analytics?period=30d": analytics,
       "GET /api/claude-accounts": () => ({ body: { accounts: [] } }),
       "GET /api/settings/runtime-config": () => ({ body: { current: {}, defaults: {} } }),
       "GET /api/skills/catalog": () => ({
@@ -393,6 +395,9 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
         failSkillRanking
           ? { status: 400, body: { error: "skill query rejected" } }
           : { body: { window: "7d", overall: [{ skill_name: "agent-browser", skill_desc_ko: "브라우저 자동화", calls: 9, last_used_at: 0 }], byAgent: [] } },
+      "GET /api/skills/ranking?window=30d&limit=500": () => ({
+        body: { window: "30d", overall: [{ skill_name: "agent-browser", skill_desc_ko: "브라우저 자동화", calls: 41, last_used_at: 0 }], byAgent: [] },
+      }),
     });
 
     const view = await render(
@@ -424,5 +429,17 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
     const skillCard = view.querySelector("[data-testid='stats-skill-usage']")!;
     expect(skillCard.querySelector("[data-share-row='agent-browser']")!.getAttribute("aria-label")).toBe("agent-browser, 9회, 100%");
     expect(skillCard.querySelector("header")!.textContent).toContain("9회");
+
+    await act(async () => root!.unmount());
+    root = createRoot(container!);
+    await act(async () => root!.render(
+      <MemoryRouter>
+        <StatsPageView settings={{ companyName: "ADK", ceoName: "CEO", language: "ko", theme: "dark" }} />
+      </MemoryRouter>,
+    ));
+    await settle();
+    await act(async () => [...container!.querySelectorAll("button")].find((button) => button.textContent === "30일")!.click());
+    await settle();
+    expect(container!.querySelector("[data-testid='stats-skill-usage'] header")!.textContent).toContain("41회");
   });
 });

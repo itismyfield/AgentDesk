@@ -384,7 +384,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(warnBox!.className).toContain("text-[var(--warn-fg)]");
   });
 
-  it("renders valid color-mix border styles, z-[110] narrow containment, 44px dismiss target, and 4-locale i18n in ToastProvider", async () => {
+  it("renders an opaque card, z-[110] narrow containment, 44px dismiss target, and 4-locale i18n in ToastProvider", async () => {
     function ToastTrigger() {
       const { show } = useToast();
       return (
@@ -406,19 +406,10 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
       </I18nProvider>,
     );
 
-    const setPropertySpy = vi.spyOn(window.CSSStyleDeclaration.prototype, "setProperty");
     const trigger = container.querySelector<HTMLButtonElement>('[data-testid="fire-toast"]')!;
     await act(async () => {
       trigger.click();
     });
-
-    const borderColorCalls = setPropertySpy.mock.calls
-      .filter(([prop]) => prop === "border-color")
-      .map(([, val]) => String(val));
-    expect(borderColorCalls).toContain("color-mix(in oklch, var(--err) 45%, var(--line))");
-    for (const val of borderColorCalls) {
-      expect(val).not.toMatch(/\)\s*55/);
-    }
 
     const region = document.querySelector<HTMLElement>('[role="region"][aria-label="通知"]')!;
     expect(region).not.toBeNull();
@@ -427,7 +418,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(region.className).toContain("sm:left-auto");
 
     const statusCard = region.querySelector<HTMLElement>('[role="status"]')!;
-    expect(statusCard.style.color).toBe("var(--fg)");
+    expect(statusCard.className).toContain("bg-[var(--bg-2)]");
     const dot = statusCard.querySelector<HTMLElement>('span[aria-hidden="true"]')!;
     expect(dot.getAttribute("style")).toContain("var(--err)");
 

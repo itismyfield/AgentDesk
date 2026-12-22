@@ -428,9 +428,9 @@ body {
 }
 
 .agentdesk-toast-close {
-  border-color: color-mix(in srgb, var(--th-border) 64%, transparent) !important;
-  background: color-mix(in srgb, var(--th-card-bg) 92%, transparent) !important;
-  color: var(--th-text-muted) !important;
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--fg-muted) !important;
 }
 
 /* ── Shared status/freshness animations ── */

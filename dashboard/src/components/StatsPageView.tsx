@@ -67,6 +67,7 @@ interface StatsPageViewProps {
 
 const PERIOD_OPTIONS: Period[] = ["7d", "30d", "90d"];
 const DEFAULT_PERIOD: Period = "7d";
+const SKILL_LIMIT = 500;
 
 
 export default function StatsPageView({ settings }: StatsPageViewProps) {
@@ -85,11 +86,6 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
   const [reloadKey, setReloadKey] = useState(0);
   const [skillReloadKey, setSkillReloadKey] = useState(0);
   const [catalogReloadKey, setCatalogReloadKey] = useState(0);
-  const [skillsRequested, setSkillsRequested] = useState(
-    () =>
-      getCachedSkillRanking(DEFAULT_PERIOD, 16) !== null &&
-      getCachedSkillCatalog() !== null,
-  );
   const [analytics, setAnalytics] = useState<TokenAnalyticsResponse | null>(
     () =>
       getCachedTokenAnalytics(DEFAULT_PERIOD)?.data ??
@@ -97,9 +93,10 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
   );
   const [skillRanking, setSkillRanking] = useState<SkillRankingResponse | null>(
     () =>
-      getCachedSkillRanking(DEFAULT_PERIOD, 16)?.data ??
+      getCachedSkillRanking(DEFAULT_PERIOD, SKILL_LIMIT)?.data ??
       readPersistedSkillRanking(DEFAULT_PERIOD),
   );
+  const [skillsRequested, setSkillsRequested] = useState(skillRanking !== null);
   const [catalog, setCatalog] = useState<SkillCatalogEntry[]>(
     () => getCachedSkillCatalog()?.data ?? [],
   );
@@ -194,14 +191,14 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
     let active = true;
 
     const load = async () => {
-      const cachedRanking = getCachedSkillRanking(period, 16);
+      const cachedRanking = getCachedSkillRanking(period, SKILL_LIMIT);
       const persistedRanking = cachedRanking ? null : readPersistedSkillRanking(period);
       setSkillRanking(cachedRanking?.data ?? persistedRanking);
       setSkillLoading(!cachedRanking && persistedRanking === null);
       setSkillError(null);
 
       try {
-        const next = await getSkillRanking(period, 500, { suppressErrorToast: true });
+        const next = await getSkillRanking(period, SKILL_LIMIT, { suppressErrorToast: true });
         if (!active) return;
         setSkillRanking(next);
         writePersistedSkillRanking(period, next);
