@@ -344,10 +344,20 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for event in (dependabot, bot_actor):
             self.assertEqual(eval_expression(mode, {**event, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
 
-    def test_main_push_requires_fake_discord_even_with_reused_sweep(self) -> None:
+    def test_main_push_runs_fake_discord_unless_a_sweep_was_reused(self) -> None:
         main = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))
         self.assertIn("main", main[True]["push"]["branches"])
-        self.assertEqual(main["jobs"].get("fake_e2e"), {"uses": "./.github/workflows/fake-e2e.yml"})
+        call = main["jobs"]["fake_e2e"]
+        self.assertEqual(call, {
+            "needs": "reuse_pr_sweep",
+            "if": "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}",
+            "uses": "./.github/workflows/fake-e2e.yml",
+        })
+        for reused in ("true", "false", ""):
+            with self.subTest(reused=reused):
+                self.assertEqual(eval_step_if(call["if"], {
+                    "cancelled()": False, "needs.reuse_pr_sweep.outputs.reused": reused,
+                }), reused != "true")
         jobs = yaml.safe_load(FAKE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         self.assertEqual(list(jobs), ["test"])
         job = jobs["test"]
@@ -632,6 +642,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("test_evidence", "    needs: [changes, rust_build, rust_scope, rust_tests]\n", "    needs: [changes, rust_build, rust_tests]\n", "exact needs"),
             ("base_compare", step_block(job_block(workflow, "base_compare"), "Compare tests with the comparison base"), "", 'exactly one "Compare tests with the comparison base"'),
             ("base_compare", " && needs.changes.outputs.rust_tests == 'true'", "", "required needs closure"),
+            ("base_compare", step_block(job_block(workflow, "base_compare"), "Verify compiled Rust test inventory"), "", 'exactly one "Verify compiled Rust test inventory"'),
+            ("base_compare", '          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"\n', "", "exact cargo/test command list"),
             # The workers start at the plan upload; waiting for the base comparison again is red.
             ("rust_scope", "    needs: [changes, rust_build]\n", "    needs: [changes, rust_build, base_compare]\n", "exact needs"),
             ("rust_build", "--retry-mode all-once", "--retry-mode policy", "exact cargo/test command list"),

@@ -99,8 +99,8 @@ Session watchers retain turn ownership, host reconciliation and mailbox wakeups.
 ### CI lib-test identity
 
 There is no checked-in lib-test manifest. Adding or renaming a Rust lib test needs only the
-standard test attribute and a reachable `mod`: `rust_build` lists the compiled tests with nextest and
-`scripts/ci/rust_test_sources.py compare` fails when the source walk and the list disagree. Deleting a
+standard test attribute and a reachable `mod`: `rust_build` lists the compiled tests with nextest and,
+in the PR `base_compare` job, `scripts/ci/rust_test_sources.py compare` fails when the source walk and the list disagree. Deleting a
 test or turning it `#[ignore]` needs an exact ID and kind row in
 `scripts/ci/test-removal-justifications.txt`; `test_evidence` then audits that every planned test ran.
 
@@ -1648,6 +1648,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/receipt.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/claude.rs`
+- `src/services/claude/herdr_turn.rs`
 - `src/services/claude/herdr_turn/handoff.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`

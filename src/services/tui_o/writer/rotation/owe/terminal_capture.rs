@@ -55,8 +55,8 @@ impl<B: BindingEvents> Sources<B> {
             .native_origin(log, source, record, Lookup::First)
             .ok()?;
         let snapshot = port.inner.snapshot(origin).await.ok()?;
-        for ticket in snapshot.registrations {
-            let ticket = with_devices(ticket, &observed.devices);
+        for ticket in snapshot.registrations.iter() {
+            let ticket = with_devices(ticket.clone(), &observed.devices);
             let receipted = ticket.candidate && !ticket.receipts.is_empty();
             let Some(held) = ticket.ticket.source.clone().filter(|_| receipted) else {
                 continue;
