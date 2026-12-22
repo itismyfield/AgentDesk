@@ -1299,7 +1299,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.until("attachment turn closed", || closed(3)).await;
                 t.assert_injection_delay(&upload, "upload9284");
                 assert!(
-                    t.receipts("inputs")[2]["current"]
+                    t.receipts("inputs")[2]["prompt"]
                         .as_str()
                         .unwrap()
                         .contains("one.txt")
