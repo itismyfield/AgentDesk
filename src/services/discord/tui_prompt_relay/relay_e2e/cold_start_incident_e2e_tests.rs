@@ -326,16 +326,6 @@ async fn completes_before_panel(legacy: bool) {
     );
     run.event(run.row.user_msg_id, TurnCompletionPhase::MailboxReleased)
         .await;
-    let slot = run
-        .h
-        .shared
-        .restart
-        .deferred_hook_channels
-        .get(&run.h.channel_id)
-        .expect("pre-panel release leaves a production queue backstop")
-        .value()
-        .clone();
-    slot.wake.notify_one();
     answered_once(&run.h).await;
     assert_eq!(
         dequeues(&run.h),

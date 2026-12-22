@@ -419,7 +419,7 @@ async fn kept(node: &Node, claim: &FrontClaim) -> (bool, bool) {
         let owner = slot.as_ref().ok_or("no owner")?;
         assert_original_and_ticket_kept(owner, &front);
         let current = owner.claim_number() == number && owner.claimed(front.1.message_id, &front);
-        Ok((current, owner.snapshot.retry.wait.is_some()))
+        Ok((current, owner.snapshot.retry_wait().is_some()))
     });
     read.await.unwrap()
 }
@@ -547,7 +547,7 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
         let read = mailbox.v2_request(move |slot| {
             let owner = slot.as_ref().ok_or("no owner")?;
             assert_original_and_ticket_kept(owner, &front);
-            Ok(owner.snapshot.retry.wait.is_none())
+            Ok(owner.snapshot.retry_wait().is_none())
         });
         assert!(read.await.unwrap(), "the wait ended with the close");
     });

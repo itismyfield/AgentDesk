@@ -52,7 +52,7 @@ fn unstarted(nonce: &str) -> RetryCause {
 }
 
 fn wait(owner: &Owner) -> RetryWait {
-    owner.snapshot.retry.wait.clone().expect("a retry wait")
+    owner.snapshot.retry_wait().cloned().expect("a retry wait")
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
                 Some(nonce.as_str())
             );
             assert!(owner.end_never_started_wait(&front, &nonce).unwrap());
-            assert!(owner.snapshot.retry.wait.is_none());
+            assert!(owner.snapshot.retry_wait().is_none());
             assert_eq!(owner.never_started_close_claimed((&front, number)), None);
             assert!(!owner.end_never_started_wait(&front, &nonce).unwrap());
             drop(owner);
@@ -166,9 +166,8 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
             assert_eq!(
                 owner
                     .snapshot
-                    .retry
-                    .host_retries
-                    .as_ref()
+                    .front_retry()
+                    .and_then(|retry| retry.host_retries.as_ref())
                     .map(|budget| u64::from(budget.issued)),
                 Some(i + 1)
             );
@@ -188,8 +187,8 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
         let (next, next_number) = claim(&mut owner);
         assert_eq!(next.1.message_id, 32);
         assert!(owner.claimed(32, &next) && next_number != number);
-        assert!(owner.snapshot.retry.wait.is_none());
-        assert!(owner.snapshot.retry.host_retries.is_none());
+        assert!(owner.snapshot.retry_wait().is_none());
+        assert!(owner.snapshot.front_retry().is_none());
         assert!(
             owner
                 .enter_retry_wait_claimed(
@@ -252,6 +251,6 @@ fn a_pending_unproven_front_gets_one_follow_up_after_a_same_execution_max_delay(
             41
         );
         assert_eq!(owner.front().unwrap().1.message_id, 42);
-        assert!(owner.snapshot.retry.host_retries.is_none());
+        assert!(owner.snapshot.front_retry().is_none());
     }
 }

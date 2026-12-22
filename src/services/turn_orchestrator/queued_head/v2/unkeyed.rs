@@ -10,23 +10,24 @@ fn original(key: &AttemptRef) -> (u64, u64) {
 
 impl SnapshotV2 {
     pub(super) fn remember_unkeyed_attempt(&mut self, key: &AttemptRef) {
-        self.unkeyed_attempts
-            .push(UnkeyedAttempt { key: key.clone() });
-        let mut remaining = PER_ORIGINAL;
-        self.unkeyed_attempts.reverse();
-        self.unkeyed_attempts.retain(|entry| {
-            if original(&entry.key) != original(key) {
-                return true;
+        let same = |entry: &UnkeyedAttempt| original(&entry.key) == original(key);
+        let mut count = self.closed.unkeyed().filter(|entry| same(entry)).count();
+        self.closed.0.retain(|entry| {
+            if count >= PER_ORIGINAL && matches!(entry, ClosedEntry::Unkeyed(u) if same(u)) {
+                count -= 1;
+                return false;
             }
-            let keep = remaining > 0;
-            remaining = remaining.saturating_sub(1);
-            keep
+            true
         });
-        self.unkeyed_attempts.reverse();
+        self.closed
+            .0
+            .push(ClosedEntry::Unkeyed(Box::new(UnkeyedAttempt {
+                key: key.clone(),
+            })));
     }
 
     pub(super) fn forget_departed_unkeyed_attempts(&mut self) {
-        if self.unkeyed_attempts.is_empty() {
+        if self.closed.unkeyed().next().is_none() {
             return;
         }
         let waiting: HashSet<_> = self
@@ -34,7 +35,6 @@ impl SnapshotV2 {
             .iter()
             .map(|item| (item.message_id, item.queued_generation))
             .collect();
-        self.unkeyed_attempts
-            .retain(|entry| waiting.contains(&original(&entry.key)));
+        self.closed.0.retain(|entry| !matches!(entry, ClosedEntry::Unkeyed(u) if !waiting.contains(&original(&u.key))));
     }
 }

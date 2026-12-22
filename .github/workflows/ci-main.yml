@@ -52,6 +52,8 @@ permissions:
 
 jobs:
   fake_e2e:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     uses: ./.github/workflows/fake-e2e.yml
 
   reuse_pr_sweep:
