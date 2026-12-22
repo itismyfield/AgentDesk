@@ -23,6 +23,7 @@ pub(crate) struct HeadlessTurnReservation {
     /// How the start claims the mailbox: at once, or behind input queued or reserved before it.
     admission: TurnAdmissionOrder,
     pub(super) http_input: bool,
+    pub(super) preserve_prompt_whitespace: bool,
 }
 
 impl HeadlessTurnReservation {
@@ -30,6 +31,13 @@ impl HeadlessTurnReservation {
         Self {
             http_input: true,
             ..self.behind_queue()
+        }
+    }
+
+    pub(in crate::services::discord) fn preserving_prompt_whitespace(self) -> Self {
+        Self {
+            preserve_prompt_whitespace: true,
+            ..self
         }
     }
 
@@ -133,6 +141,7 @@ pub(in crate::services::discord) fn owner_headless_turn(
         placeholder_msg_id,
         admission,
         http_input: false,
+        preserve_prompt_whitespace: false,
     }
 }
 
@@ -142,6 +151,7 @@ pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReser
         placeholder_msg_id: next_headless_turn_message_id(),
         admission: TurnAdmissionOrder::Immediate,
         http_input: false,
+        preserve_prompt_whitespace: false,
     }
 }
 

@@ -12,7 +12,8 @@ use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_log::routine_thread_delivery_bot;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget,
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
+    RoutineTurnStartRequest,
 };
 use crate::services::routines::store::{NewRoutine, RoutineStore};
 use crate::services::routines::{
@@ -39,6 +40,7 @@ fn new_routine(name: &str, agent_id: Option<&str>, thread: Option<&str>) -> NewR
         name: name.to_string(),
         status: None,
         execution_strategy: "persistent".to_string(),
+        post_prompt: None,
         schedule: Some("0 3 * * *".to_string()),
         next_due_at: Some(Utc::now() - Duration::minutes(5)),
         checkpoint: None,
@@ -53,6 +55,38 @@ async fn run_row(pool: &PgPool, run_id: &str) -> (String, i32, Option<Value>) {
         .fetch_one(pool)
         .await
         .expect("routine run row")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn paused_routine_queries_preserve_post_prompt_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let mut definition = new_routine("quiet-failure", None, None);
+    definition.post_prompt = Some(false);
+    let routine = store.attach_routine(definition).await.unwrap();
+    let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+    assert!(
+        store
+            .fail_run_and_pause_routine(&claimed.run_id, "fixture failure", None)
+            .await
+            .unwrap()
+    );
+
+    let cutoff = Utc::now() + Duration::minutes(1);
+    for rows in [
+        store.list_stale_paused_routines(cutoff).await.unwrap(),
+        store.list_failure_paused_routines(cutoff).await.unwrap(),
+    ] {
+        let [row] = rows.as_slice() else {
+            panic!("expected one paused routine, found {}", rows.len());
+        };
+        assert_eq!(row.id, routine.id);
+        assert!(!row.post_prompt);
+    }
+
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -250,12 +284,24 @@ impl RoutineBotHttpPort for BotHttp {
         _: u64,
         _: bool,
     ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
-        Box::pin(async {
-            Ok(RoutineInputTarget {
-                mention: None,
-                thread_http: None,
-            })
-        })
+        panic!("failure attention must not resolve a routine input target")
+    }
+
+    fn post_notice<'a>(
+        &'a self,
+        _: &'a RoutineInputTarget,
+        _: u64,
+        _: String,
+    ) -> BoxFuture<'a, anyhow::Result<u64>> {
+        panic!("failure attention must not post a routine input notice")
+    }
+
+    fn start_agent_turn<'a>(
+        &'a self,
+        _: &'a RoutineInputTarget,
+        _: RoutineTurnStartRequest,
+    ) -> BoxFuture<'a, anyhow::Result<RoutineTurnStartOutcome>> {
+        panic!("failure attention must not start an agent turn")
     }
 
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {

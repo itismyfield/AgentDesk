@@ -2,12 +2,14 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::claude_tui::owner_input;
+use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::effect::{
     Completion, Leaf, MODAL, PreparedPayload,
 };
 use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
+use crate::services::tui_input::human_frame::history::v2::native::Intent;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -88,14 +90,31 @@ fn handoff(
     before: impl Fn(&Front) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
     answer: impl Fn(&str) -> Completion + Send + Sync + 'static,
 ) -> Handoff {
+    handoff_through(None, mailbox, channel, before, answer)
+}
+
+fn handoff_through(
+    native: Option<Arc<ChannelOwner>>,
+    mailbox: ChannelMailboxHandle,
+    channel: u64,
+    before: impl Fn(&Front) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
+    answer: impl Fn(&str) -> Completion + Send + Sync + 'static,
+) -> Handoff {
     let (before, answer) = (Arc::new(before), Arc::new(answer));
     Arc::new(move |front: Front| {
         let (mailbox, before, answer) = (mailbox.clone(), before.clone(), answer.clone());
+        let native = native.clone();
         Box::pin(async move {
             before(&front).await;
             let text = front.1.text.clone();
+            let keys = native.is_some();
             let leaf: Leaf = Box::new(move |frame| {
                 let completion = answer(&frame);
+                if keys && completion == Completion::Submitted {
+                    owner_input::ready_payload().map_err(|error| format!("{error:?}"))?;
+                    owner_input::start_payload()?;
+                    owner_input::keyed();
+                }
                 if let Completion::NotSent(reason)
                 | Completion::Held(reason)
                 | Completion::ReadinessHeld(reason) = &completion
@@ -110,9 +129,23 @@ fn handoff(
             let claim = claim.ok_or_else(|| {
                 Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))
             })?;
-            pump::submit_front(&mailbox, Some(claim), prepared, clock, leaf)
-                .await?
-                .for_handoff()
+            let completion = match native {
+                Some(owner) => {
+                    let intent = Intent::Follower;
+                    pump::submit_channel_front(
+                        &mailbox,
+                        Some(claim),
+                        prepared,
+                        intent,
+                        clock,
+                        leaf,
+                        owner,
+                    )
+                    .await?
+                }
+                None => pump::submit_front(&mailbox, Some(claim), prepared, clock, leaf).await?,
+            };
+            completion.for_handoff()
         })
     })
 }

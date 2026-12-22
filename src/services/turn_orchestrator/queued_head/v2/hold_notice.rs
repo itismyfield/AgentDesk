@@ -1,6 +1,7 @@
 //! Delay notices of a person's pre-key held original: posted at 30 s, edited at 2 min. A claim
 //! commits its retry time; only that request's own answer ends the stage.
 use super::*;
+use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -20,6 +21,8 @@ const CLAIM_RETRY_MS: u64 = 15_000;
 const MODAL_NOTICE_MS: u64 = 60_000;
 const RETRY_STEP_MS: u64 = 5_000;
 const RETRY_CAP_MS: u64 = 60_000;
+const DELIVERED_STAGE: u8 = HOLD_NOTICE_MS.len() as u8 + 1;
+const DELIVERED_TRY_CAP: u32 = 12;
 
 /// One claimed notice request; its nonce is fixed by the original, its episode and the stage.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +36,7 @@ pub struct HoldNoticeRequest {
     pub reply_to: Option<u64>,
     pub cause: String,
     pub modal: Option<(&'static str, &'static str)>,
+    pub delivered: bool,
 }
 
 impl HoldNoticeRequest {
@@ -164,9 +168,17 @@ impl Owner {
         })
     }
 
+    pub fn hold_notice_due(&self) -> Option<u64> {
+        let delivered = self.snapshot.hold_notices.iter();
+        delivered
+            .filter_map(HoldNotice::delivered_due)
+            .chain(self.front_notice_due())
+            .min()
+    }
+
     /// When the held original's next notice falls due: its open request's retry, else its next
     /// unclaimed stage (already past once a finished stage left a later one unclaimed).
-    pub fn hold_notice_due(&self) -> Option<u64> {
+    fn front_notice_due(&self) -> Option<u64> {
         let target = self.notice_target()?;
         let notice = self.snapshot.hold_notice(&target.member);
         if let Some(notice) = notice.filter(|notice| notice.pending.is_some()) {
@@ -177,9 +189,61 @@ impl Owner {
         Some(target.started.saturating_add(at))
     }
 
+    fn claim_delivered_notice(&mut self, now: u64) -> Result<Option<HoldNoticeRequest>, String> {
+        let due = |notice: &HoldNotice| notice.delivered_due().is_some_and(|due| due <= now);
+        let Some(at) = self.snapshot.hold_notices.iter().position(due) else {
+            return Ok(None);
+        };
+        let mut next = self.snapshot.clone();
+        let notice = &mut next.hold_notices[at];
+        if notice.message_id.is_some() && notice.pending != Some(DELIVERED_STAGE) {
+            notice.stage = DELIVERED_STAGE;
+            notice.pending = Some(DELIVERED_STAGE);
+            notice.tries = 0;
+        } else {
+            notice.tries = notice.tries.saturating_add(1);
+        }
+        let budget = RetryBudget::Attempts {
+            used: notice.tries.into(),
+            cap: DELIVERED_TRY_CAP,
+        };
+        let retry = resolve(Failure::Transient(budget), |alarm| {
+            tracing::warn!(
+                input_message_id = notice.identity.primary,
+                notice_message_id = ?notice.message_id,
+                ?alarm,
+                "delivered input's delay notice left unedited"
+            );
+        });
+        if retry != Disposition::RetryWithCap {
+            next.hold_notices.remove(at);
+            self.commit(next)?;
+            return Ok(None);
+        }
+        notice.next_try_ms = Some(now.saturating_add(backoff(notice.tries)));
+        let request = HoldNoticeRequest {
+            member: RefusedMember {
+                identity: notice.identity.clone(),
+                fingerprint: notice.fingerprint.clone(),
+            },
+            started_at_ms: *notice.started_at_ms.get_or_insert(now),
+            stage: notice.stage,
+            edit: notice.message_id,
+            reply_to: notice.reply_to,
+            cause: String::new(),
+            modal: None,
+            delivered: true,
+        };
+        self.commit(next)?;
+        Ok(Some(request))
+    }
+
     /// Claims the notice request due at `now`, in one commit: a due retry of the open request, or
     /// the latest stage whose time came. `None` when nothing is due; a clock gone back skips.
     pub fn claim_hold_notice(&mut self, now: u64) -> Result<Option<HoldNoticeRequest>, String> {
+        if let Some(request) = self.claim_delivered_notice(now)? {
+            return Ok(Some(request));
+        }
         let Some(target) = self.notice_target() else {
             return Ok(None);
         };
@@ -193,6 +257,7 @@ impl Owner {
             |at| next.hold_notices[at].clone(),
         );
         notice.started_at_ms = Some(target.started);
+        notice.reply_to = target.reply_to;
         let stage = match notice.pending {
             Some(stage) if notice.next_try_ms.is_some_and(|at| at <= now) => {
                 notice.tries = notice.tries.saturating_add(1);
@@ -220,6 +285,7 @@ impl Owner {
             reply_to: target.reply_to,
             cause: target.cause,
             modal: target.modal.map(|wait| (wait.branch, wait.matched_line)),
+            delivered: false,
         };
         match at {
             Some(at) => next.hold_notices[at] = notice,
@@ -229,23 +295,16 @@ impl Owner {
         Ok(Some(request))
     }
 
-    /// Ends `request`'s stage with the message it posted; `false` when the original, its episode
-    /// or its open stage moved on, so a late answer changes nothing.
     pub fn finish_hold_notice(
         &mut self,
         request: &HoldNoticeRequest,
         posted: Option<u64>,
     ) -> Result<bool, String> {
-        if !self
-            .notice_original()
-            .is_some_and(|original| refused::refused_member(original) == request.member)
-        {
-            return Ok(false);
-        }
         let mut next = self.snapshot.clone();
-        let Some(notice) = (next.hold_notices.iter_mut()).find(|n| n.names(&request.member)) else {
+        let Some(at) = (next.hold_notices.iter()).position(|n| n.names(&request.member)) else {
             return Ok(false);
         };
+        let notice = &mut next.hold_notices[at];
         if notice.started_at_ms != Some(request.started_at_ms)
             || notice.pending != Some(request.stage)
         {
@@ -258,6 +317,9 @@ impl Owner {
         notice.pending = None;
         notice.next_try_ms = None;
         notice.tries = 0;
+        if request.stage == DELIVERED_STAGE {
+            next.hold_notices.remove(at);
+        }
         self.commit(next)?;
         Ok(true)
     }
@@ -275,7 +337,13 @@ impl HoldNotice {
             next_try_ms: None,
             tries: 0,
             message_id: None,
+            reply_to: None,
+            delivered: false,
         }
+    }
+
+    fn delivered_due(&self) -> Option<u64> {
+        self.delivered.then(|| self.next_try_ms.unwrap_or(0))
     }
 
     pub(super) fn names(&self, member: &RefusedMember) -> bool {
@@ -292,17 +360,27 @@ impl SnapshotV2 {
         self.hold_notices.iter().find(|notice| notice.names(member))
     }
 
-    /// Drops the notices of originals the owner no longer queues or attempts.
+    pub(super) fn deliver_hold_notices(&mut self, originals: &[QueueIdentity]) {
+        self.hold_notices.retain_mut(|notice| {
+            notice.delivered |= originals.contains(&notice.identity);
+            !notice.delivered || notice.pending.is_some() || notice.message_id.is_some()
+        });
+    }
+
     pub(super) fn prune_hold_notices(&mut self) {
         if self.hold_notices.is_empty() {
             return;
         }
         let head = self.head_injection.iter().flat_map(InputAttempt::members);
+        let native = (self.retained_inputs.iter())
+            .filter(|entry| entry.native_held())
+            .flat_map(|entry| entry.input.members());
         let live: Vec<RefusedMember> = (self.items.iter())
             .chain(head)
+            .chain(native)
             .map(refused::refused_member)
             .collect();
         self.hold_notices
-            .retain(|notice| live.iter().any(|member| notice.names(member)));
+            .retain(|notice| notice.delivered || live.iter().any(|member| notice.names(member)));
     }
 }

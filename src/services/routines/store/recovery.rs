@@ -1,6 +1,5 @@
 use super::*;
 use crate::db::decisions::requests;
-use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_on_tx};
 use crate::services::routines::action::checkpoint;
 
 #[derive(sqlx::FromRow)]
@@ -20,7 +19,7 @@ impl RoutineStore {
         &self,
         run_id: &str,
         close: CloseRun<'_>,
-        input: Option<OutboxMessage<'_>>,
+        expected_claim: Option<bool>,
         only_if_expired: bool,
     ) -> Result<CloseOutcome> {
         let agent_completion = close
@@ -64,15 +63,14 @@ impl RoutineStore {
             WHERE rr.id = $1
               AND rr.status = 'running'
               AND r.in_flight_run_id = rr.id
-              AND (NOT $2 OR (rr.action = 'agent' AND rr.lease_expires_at > clock_timestamp()))
-              AND (NOT $3 OR rr.lease_expires_at > clock_timestamp())
+              AND ($2::boolean IS NULL OR (rr.lease_expires_at > clock_timestamp()
+                   AND CASE WHEN $2 THEN rr.action = 'agent' ELSE rr.action IS NULL END))
             FOR UPDATE OF rr, r)
             SELECT locked.*, COALESCE(expires_at <= clock_timestamp(), FALSE) AS expired FROM locked
             "#,
         )
         .bind(run_id)
-        .bind(input.is_some())
-        .bind(only_if_expired)
+        .bind(expected_claim)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| anyhow!("close run {run_id}: lock running run: {e}"))?;
@@ -94,10 +92,8 @@ impl RoutineStore {
         if only_if_expired && !expired {
             return Ok(CloseOutcome::Unchanged);
         }
-        let accepting_input = !expired && run_status == "succeeded" && input.is_some();
-        if accepting_input && let Some(input) = input {
-            enqueue_outbox_pg_on_tx(&mut tx, input).await?;
-        }
+        let accepting_input = expected_claim == Some(true) && run_status == "succeeded";
+        let expired = expired && !accepting_input;
         let asked = match close.decision {
             Some(new) if !expired && run_status == "paused" => {
                 let asked = requests::create_on_tx(&mut tx, new).await?;
@@ -106,7 +102,14 @@ impl RoutineStore {
             _ => None,
         };
         let terminal = if expired {
-            result_json = Some(json!({"reason": "expired"}));
+            if let Some(result) = result_json
+                .as_mut()
+                .filter(|v| v.get("prompt_post").is_some())
+            {
+                result["reason"] = json!("expired");
+            } else {
+                result_json = Some(json!({"reason": "expired"}));
+            }
             Some("expired")
         } else if one_shot && accepting_input {
             Some("completed")
@@ -197,6 +200,7 @@ impl RoutineStore {
             UPDATE routine_runs
             SET status = $2,
                 action = $3,
+                turn_id = COALESCE($6::text, turn_id),
                 result_json = $4,
                 error = $5,
                 attempts = CASE
@@ -215,7 +219,7 @@ impl RoutineStore {
                 finished_at = NOW(),
                 lease_expires_at = NULL,
                 next_retry_at = NULL,
-                decision_request_id = $6,
+                decision_request_id = $7,
                 updated_at = NOW()
             WHERE id = $1
               AND status = 'running'
@@ -226,6 +230,7 @@ impl RoutineStore {
         .bind(if expired { Some("skip") } else { close.action })
         .bind(&result_json)
         .bind(if expired { None } else { error })
+        .bind(result_json.as_ref().filter(|_| accepting_input).and_then(|result| result["turn_id"].as_str()))
         .bind(asked)
         .execute(&mut *tx)
         .await
@@ -278,6 +283,7 @@ mod tests {
             name: name.into(),
             status: None,
             execution_strategy: "fresh".into(),
+            post_prompt: None,
             schedule: Some("@every 60s".into()),
             next_due_at: Some(Utc::now() - chrono::Duration::minutes(1)),
             checkpoint: None,
@@ -313,23 +319,10 @@ mod tests {
             waiting.in_flight_run_id.as_deref(),
             Some(claim.run_id.as_str())
         );
-        let input = crate::services::message_outbox::OutboxMessage {
-            target: "channel:6551001",
-            content: "input must not be enqueued",
-            bot: "announce",
-            source: "routine-runtime",
-            reason_code: Some("routine_input"),
-            session_key: None,
-        };
+        assert!(!store.input_admission_live(&claim.run_id).await.unwrap());
         assert!(matches!(
             store
-                .enqueue_agent_input(
-                    &claim.run_id,
-                    input,
-                    json!({"reason":"input_enqueued"}),
-                    Some(json!({"discard":true})),
-                    None
-                )
+                .fail_agent_run(&claim.run_id, "expired before admission", None, false, true)
                 .await
                 .unwrap(),
             CloseOutcome::Expired
@@ -342,6 +335,60 @@ mod tests {
         let runs = store.list_runs(&live.id, 5).await.unwrap();
         assert_eq!(runs[0].status, "skipped");
         assert_eq!(runs[0].result_json.as_ref().unwrap()["reason"], "expired");
+        let admitted = store.attach_routine(routine("accepted")).await.unwrap();
+        let admitted_claim = store.claim_run_now(&admitted.id).await.unwrap().unwrap();
+        assert!(
+            store
+                .claim_agent_input(&admitted_claim.run_id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .input_admission_live(&admitted_claim.run_id)
+                .await
+                .unwrap()
+        );
+        let receipt = json!({
+            "reason": "input_enqueued",
+            "completion_evidence": "input_enqueued",
+            "delivery": "turn_start",
+            "start_status": "accepted",
+            "turn_id": "accepted-before-expiry",
+        });
+        sqlx::query("UPDATE routines SET expires_at = clock_timestamp() WHERE id = $1")
+            .bind(&admitted.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !store
+                .input_admission_live(&admitted_claim.run_id)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            store
+                .complete_agent_input(
+                    &admitted_claim.run_id,
+                    receipt.clone(),
+                    Some(json!({"checkpointAfterDelivery": {"cursor": "advanced"}})),
+                    None,
+                )
+                .await
+                .unwrap(),
+            CloseOutcome::Closed
+        ));
+        let finalized = store.get_routine(&admitted.id).await.unwrap().unwrap();
+        assert!(finalized.in_flight_run_id.is_none());
+        assert_eq!(finalized.checkpoint, Some(json!({"cursor": "advanced"})));
+        let runs = store.list_runs(&admitted.id, 5).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, admitted_claim.run_id);
+        assert_eq!(runs[0].status, "succeeded");
+        assert_eq!(runs[0].turn_id.as_deref(), Some("accepted-before-expiry"));
+        assert_eq!(runs[0].result_json.as_ref(), Some(&receipt));
+
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
             .fetch_one(&pool)
             .await
