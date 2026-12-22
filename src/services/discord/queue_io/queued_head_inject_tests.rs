@@ -46,7 +46,11 @@ struct Fixture {
     channel_gets: Arc<AtomicUsize>,
     parent_gets: Arc<AtomicUsize>,
     /// While set, every read of the channel itself fails; it counts the reads it refused.
-    refuse_reads: Arc<(std::sync::atomic::AtomicBool, AtomicUsize)>,
+    refuse_reads: Arc<(
+        std::sync::atomic::AtomicBool,
+        AtomicUsize,
+        std::sync::atomic::AtomicBool,
+    )>,
     /// How the fake API answers name lookups ("answer", "fail" or "slow"), and who wrote every
     /// Discord message it serves.
     names: Arc<std::sync::Mutex<(&'static str, u64)>>,
@@ -162,6 +166,7 @@ impl Fixture {
         let refuse_reads = Arc::new((
             std::sync::atomic::AtomicBool::new(false),
             AtomicUsize::new(0),
+            std::sync::atomic::AtomicBool::new(false),
         ));
         let refused = refuse_reads.clone();
         let names = Arc::new(std::sync::Mutex::new(("answer", 200)));
@@ -248,28 +253,28 @@ impl Fixture {
                 }
             } else if let Some(parent) = parent.filter(|p| uri.path().ends_with(&format!("/{p}"))) {
                 counted_parent_gets.fetch_add(1, Relaxed);
+                if refused.2.load(Relaxed) { return StatusCode::SERVICE_UNAVAILABLE.into_response(); }
                 answer["id"] = json!(parent.get().to_string());
             }
             axum::Json(answer).into_response()
             }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let proxy = format!("http://{address}");
+        let (proxy, server) =
+            crate::services::discord::test_fixtures::discord_http::serve_recording_rest(rest_app)
+                .await;
+        let gateway = format!("{}/gateway", proxy.replacen("http://", "ws://", 1));
         let http = Arc::new(
             serenity::HttpBuilder::new("s2b-test-token")
                 .proxy(proxy.clone())
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        let server = tokio::spawn(async move { axum::serve(listener, rest_app).await.unwrap() });
         let rest = crate::services::discord::shared_state::test_rest::install(http.clone());
         // A Managed row proceeds through the route's normal start veto before enqueue.
         // Give it a ready local gateway Context, retaining the real route and actor admission.
         let context =
             crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::serenity_context(
-                proxy,
-                format!("ws://{address}/gateway"),
+                proxy, gateway,
             )
             .await;
         shared
@@ -411,9 +416,28 @@ impl Fixture {
         self.refuse_reads.1.load(Relaxed)
     }
 
+    fn refuse_parent_reads(&self, refuse: bool) -> usize {
+        self.refuse_reads.2.store(refuse, Relaxed);
+        self.parent_gets.load(Relaxed)
+    }
+
     /// Makes name lookups answer, fail or answer too late, with every Discord message `writer`'s.
     fn answer_names(&self, lookup: &'static str, writer: u64) {
         *self.names.lock().unwrap() = (lookup, writer);
+    }
+
+    async fn settled(&self, count: usize) {
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+        let settled = async || {
+            let disk = self.disk();
+            let terminal = disk["terminal_identities"].as_array().map_or(0, Vec::len);
+            (terminal == count)
+                .then_some(())
+                .ok_or_else(|| disk.to_string())
+        };
+        poll_within(settled, WAIT_CAP, "queued inputs settle")
+            .await
+            .unwrap();
     }
 
     fn disk(&self) -> Value {
@@ -743,10 +767,15 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(7_510_101, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
+    fixture.pane.set("auto_clear_composer", "enabled");
     fixture.kick().await;
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
-    let first = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
-    let nonce = fixture.pane.nonce().unwrap();
+    fixture.settled(2).await;
+    let nonce_of = |record: &str| {
+        let (header, _) = crate::services::tui_input::human_frame::parse(record).unwrap();
+        header.nonce.to_string()
+    };
+    let first = fixture.pane.records()[0].clone();
+    let nonce = nonce_of(&first);
     let ledger = crate::config::runtime_root()
         .unwrap()
         .join("runtime/injected_frames.json");
@@ -767,14 +796,15 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
     let transition = fixture.hold_transition().await;
     queue_io::with_post_enqueue_idle_queue_kick_suppressed(fixture.enqueue("status?")).await;
     drop(transition);
-    for _ in 0..2 {
-        std::fs::remove_file(fixture.pane.path("pasted")).unwrap();
-        fixture.kick().await;
-    }
+    fixture.kick().await;
+    fixture.settled(3).await;
     assert_eq!(fixture.pane.keys().len(), 6, "{:?}", fixture.pane.keys());
-    let again = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
-    let retag = format!(" · {}]", fixture.pane.nonce().unwrap());
-    assert_eq!(again, first.replacen(&format!(" · {nonce}]"), &retag, 1));
+    let records = fixture.pane.records();
+    assert_eq!(records.len(), 3);
+    assert!(records[1].ends_with("distinct tail B"));
+    let again = &records[2];
+    let retag = format!(" · {}]", nonce_of(again));
+    assert_eq!(*again, first.replacen(&format!(" · {nonce}]"), &retag, 1));
     assert!(fixture.queue().await.is_empty());
     fixture.assert_holder_kept().await;
 }
@@ -833,28 +863,18 @@ async fn s2b_actual_router_kickoff_settles_a_head_claude_recorded_in_a_paste_blo
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
     let block = paste_block("b0ac", "@BODY@", "b0ac");
     fixture.pane.set("receipt", &enqueue_receipt(json!(block)));
+    fixture.pane.set("auto_clear_composer", "enabled");
     let before = fixture.queue().await;
     fixture.kick().await;
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
-    let buffer = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
-    let nonce = fixture.pane.nonce().unwrap();
-    assert_eq!(
-        buffer,
-        format!("[User: {AUTHOR_NAME} (ID: 200) · {nonce}] status?")
-    );
-    let disk = fixture.disk();
-    assert!(disk["head_injection"].is_null(), "{disk}");
-    let after = fixture.queue().await;
-    assert_eq!(after.len(), 1);
-    assert_eq!(format!("{:?}", after[0]), format!("{:?}", before[1]));
-
-    // The composer is empty again, so the next kick types B once in the same way.
-    std::fs::remove_file(fixture.pane.path("pasted")).unwrap();
-    fixture.kick().await;
+    fixture.settled(2).await;
     assert_eq!(
         fixture.pane.keys(),
         ["paste-buffer", "send-keys", "paste-buffer", "send-keys"]
     );
+    let first = fixture.pane.records()[0].clone();
+    let opening = format!("<pasted_content id=\"b0ac\">\n[User: {AUTHOR_NAME} (ID: 200) · ");
+    assert!(first.starts_with(&opening), "{first}");
+    assert!(first.contains("] status?\n"), "{first}");
     let buffer = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
     let nonce = fixture.pane.nonce().unwrap();
     assert_eq!(

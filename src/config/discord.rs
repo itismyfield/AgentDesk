@@ -52,10 +52,17 @@ impl DiscordConfig {
     pub(crate) const PROVIDER_SLOTS: [(&str, &str); 2] =
         [("provider", "command"), ("provider_2", "command_2")];
 
+    pub fn has_unmigrated_provider_slot(&self, name: &str) -> bool {
+        self.bots
+            .get(name)
+            .is_some_and(|bot| bot.is_unmigrated_provider_slot(name))
+    }
+
     pub fn provider_bot(&self, secondary: bool) -> Option<(&'static str, &BotConfig)> {
         let (key, legacy) = Self::PROVIDER_SLOTS[usize::from(secondary)];
         [key, legacy]
             .into_iter()
+            .filter(|name| *name == key || self.has_unmigrated_provider_slot(name))
             .find_map(|name| self.bots.get(name).map(|bot| (name, bot)))
     }
 
@@ -67,6 +74,7 @@ impl DiscordConfig {
     ) -> &mut BotConfig {
         let (key, legacy) = Self::PROVIDER_SLOTS[usize::from(secondary)];
         if !self.bots.contains_key(key)
+            && self.has_unmigrated_provider_slot(legacy)
             && let Some(bot) = self.bots.remove(legacy)
         {
             self.bots.insert(key.to_owned(), bot);
@@ -94,6 +102,19 @@ pub struct BotConfig {
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "super::is_default")]
     pub auth: DiscordBotAuthConfig,
+}
+
+impl BotConfig {
+    pub fn runs_provider(&self) -> bool {
+        self.provider
+            .as_deref()
+            .is_some_and(|provider| !provider.trim().is_empty())
+    }
+
+    pub fn is_unmigrated_provider_slot(&self, name: &str) -> bool {
+        let name = name.trim().to_ascii_lowercase();
+        (name == "command" || name.starts_with("command_")) && self.runs_provider()
+    }
 }
 
 impl std::fmt::Debug for BotConfig {

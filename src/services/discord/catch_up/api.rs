@@ -130,7 +130,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         };
         (
             registry
-                .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Announce)
+                .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Command)
                 .await,
             registry
                 .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Notify)
