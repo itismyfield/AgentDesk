@@ -1,17 +1,15 @@
 //! Selects the next host from a thread's checked policy and execution observations.
 
-use super::host_decision::{HoldReason, tmux_presence};
+use super::host_decision::HoldReason;
 use super::thread_host::{PolicyHost, parent_policy};
 use super::{HostPresence, herdr_endpoints};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
-use crate::domain::session_identity::tmux_name_from_session_key;
-use crate::services::herdr_launch::TmuxCreatePermit;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::{
-    expected_owner, is_live_thread_endpoint, returned, thread_location_matches,
+    expected_owner, is_live_thread_endpoint, thread_location_matches,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,46 +31,7 @@ pub enum ThreadLaunch {
     Hold(HoldReason),
 }
 
-impl ThreadLaunch {
-    fn tmux_create_permit(self, channel: u64, provider: &ProviderKind) -> Option<TmuxCreatePermit> {
-        match self {
-            Self::Tmux => Some(TmuxCreatePermit::issued(Some(channel), provider.clone())),
-            Self::Herdr { .. } | Self::Hold(_) => None,
-        }
-    }
-}
-
-pub async fn turn_tmux_create_permit(
-    pool: Option<&sqlx::PgPool>,
-    provider: &ProviderKind,
-    channel: u64,
-    session_key: Option<&str>,
-) -> Option<TmuxCreatePermit> {
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        return None;
-    }
-    let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn);
-    let launch = match facts.preflight(Some(provider)) {
-        Some(launch) => launch,
-        None => {
-            let row = crate::services::turn_host::read_row(pool, session_key).await;
-            facts.with_observation(session_key, &row).judge(provider)
-        }
-    };
-    launch.tmux_create_permit(channel, provider)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ThreadLaunchQuery {
-    Turn,
-    Command,
-    Input,
-    Bootstrap,
-    ChildPlan,
-}
-
 pub struct ThreadLaunchFacts<'a> {
-    query: ThreadLaunchQuery,
     policy: PolicyHost,
     channel: u64,
     session_key: Option<&'a str>,
@@ -80,9 +39,8 @@ pub struct ThreadLaunchFacts<'a> {
 }
 
 impl<'a> ThreadLaunchFacts<'a> {
-    pub(crate) fn new(channel: u64, query: ThreadLaunchQuery) -> Self {
+    pub(crate) fn new(channel: u64) -> Self {
         Self {
-            query,
             policy: parent_policy(channel),
             channel,
             session_key: None,
@@ -108,7 +66,7 @@ impl<'a> ThreadLaunchFacts<'a> {
         self.judge_policy(provider).ok()
     }
 
-    fn judge_policy(
+    pub(super) fn judge_policy(
         &self,
         provider: Option<&ProviderKind>,
     ) -> Result<ThreadLaunch, &ChannelEndpoint> {
@@ -141,67 +99,36 @@ impl<'a> ThreadLaunchFacts<'a> {
             Some(Err(detail)) => return hold(detail.clone()),
             None => return hold("no hosted execution observation"),
         };
-        let selector_is_tmux = match observed.map(|row| &row.record) {
-            None if self.query == ThreadLaunchQuery::Bootstrap => return ThreadLaunch::Tmux,
-            None => false,
-            Some(HostedRecord::Legacy) => true,
+        match observed.map(|row| &row.record) {
+            None | Some(HostedRecord::Legacy) => {}
             Some(HostedRecord::Unknown(_)) => return hold("hosted execution record is unreadable"),
-            Some(HostedRecord::Known(record)) => match record.state {
-                HostedState::Pending
-                    if expected_owner(provider, self.channel, self.session_key).as_ref()
-                        == Some(&record.owner)
-                        && record
-                            .location
-                            .as_ref()
-                            .is_none_or(|at| thread_location_matches(at, endpoint)) =>
+            Some(HostedRecord::Known(record)) => {
+                if record.state == HostedState::Bound {
+                    return if self.matches_bound(provider, endpoint) {
+                        observe_bound(endpoint, record)
+                    } else {
+                        hold("hosted row is not this thread's pane")
+                    };
+                }
+                if expected_owner(provider, self.channel, self.session_key).as_ref()
+                    != Some(&record.owner)
+                    || record
+                        .location
+                        .as_ref()
+                        .is_some_and(|at| !thread_location_matches(at, endpoint))
                 {
+                    return hold("hosted row is not this thread's execution");
+                }
+                if record.state == HostedState::Pending {
                     return herdr(endpoint, HerdrLaunchKind::Fresh);
                 }
-                HostedState::Pending => return hold("hosted row is not this thread's pane"),
-                HostedState::Bound => {
-                    if !self.matches_bound(provider, endpoint) {
-                        return hold("hosted row is not this thread's pane");
-                    }
-                    return observe_bound(endpoint, record);
-                }
-                HostedState::Retired => {
-                    if expected_owner(provider, self.channel, self.session_key).as_ref()
-                        != Some(&record.owner)
-                        || record
-                            .location
-                            .as_ref()
-                            .is_some_and(|location| !thread_location_matches(location, endpoint))
-                    {
-                        return hold("Retired row is not this thread's execution");
-                    }
-                    // A completed return can leave the Retired row with a tmux selector.
-                    cfg!(unix) && returned(&record.owner.logical_key, &record.execution_nonce)
-                }
-            },
-        };
-        let has_tmux_selector = if selector_is_tmux {
-            let Some(selector) = observed.and_then(HostedObservation::claude_session_id) else {
-                return hold("tmux selector was not queried");
-            };
-            selector.is_some_and(|id| !id.trim().is_empty())
-        } else {
-            false
-        };
-
-        let Some(key) = self.session_key else {
-            return hold("no planned session key");
-        };
-        let Some(name) = tmux_name_from_session_key(key) else {
-            return hold("session key names no tmux session");
-        };
-        match tmux_presence(&name) {
-            HostPresence::ProbeFailed => hold("tmux probe failed"),
-            HostPresence::Missing
-                if self.query == ThreadLaunchQuery::ChildPlan && !has_tmux_selector =>
-            {
+            }
+        }
+        match provider {
+            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity => {
                 herdr(endpoint, HerdrLaunchKind::ChildFresh)
             }
-            HostPresence::Present | HostPresence::Missing => ThreadLaunch::Tmux,
+            ProviderKind::Unsupported(_) => hold("unsupported thread provider"),
         }
     }
 
@@ -284,8 +211,7 @@ impl crate::services::turn_host::HerdrTurnPlan {
         ) -> Result<crate::services::herdr_launch::ChildLaunchPlan, String>,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
         let read = Ok(self.row.clone());
-        let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::ChildPlan)
-            .with_observation(key, &read);
+        let facts = ThreadLaunchFacts::new(channel).with_observation(key, &read);
         let parent = match &facts.policy {
             PolicyHost::Herdr {
                 endpoint,

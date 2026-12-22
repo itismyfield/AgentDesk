@@ -154,6 +154,7 @@ pub async fn rebind_session_provider_by_id_pg(
 
 #[derive(sqlx::FromRow)]
 pub struct SelectorClear {
+    pub cleared_id: i64,
     pub identity_kind: Option<String>,
     pub provider: String,
     pub channel: Option<String>,

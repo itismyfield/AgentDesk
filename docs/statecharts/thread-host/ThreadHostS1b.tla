@@ -122,19 +122,19 @@ SyncOutcome == CASE cache = "Herdr" -> "HerdrPath"
                  [] OTHER -> "TmuxPath"
 
 \* ---- S2 placement section: definitions used by Init ----
-S2Entries == {"NewThread", "FreshAfterKill", "ResumeTmux", "TmuxParentThread",
+S2Entries == {"NewThread", "UnboundParent", "FreshAfterKill", "ResumeTmux", "TmuxParentThread",
               "LiveTmuxNoSel", "SelUnknown", "RetiredNative",
               "RetryNew", "DispatchNew", "StaleBound", "RestartVacant"}
 HerdrParentS2 == S2Entries \ {"TmuxParentThread"}
 Q14Cases == {"Q14Selected", "Q14Unselected", "Q14NonThread", "Q14Reserved", "Q14Configured"}
 S2Init == /\ exec = CASE entry \in {"FreshAfterKill", "ResumeTmux"} -> "LegacyDead"
-                      [] entry = "LiveTmuxNoSel" -> "Tmux"
+                      [] entry = "LiveTmuxNoSel" -> IF Mode = "S2" THEN "LegacyDead" ELSE "Tmux"
                       [] entry = "SelUnknown" -> "Unread"
                       [] entry = "RetiredNative" -> "Retired"
                       [] entry = "StaleBound" -> "Bound"
                       [] OTHER -> "None"
-          /\ made = FALSE /\ tabs = 0 /\ tmuxs = 0
-          /\ inq = IF entry \in S2Entries \ {"StaleBound", "RestartVacant"} THEN "Queued" ELSE "None"
+          /\ made = "None" /\ tabs = 0 /\ tmuxs = 0
+          /\ inq = IF Mode = "S2" /\ entry = "TmuxParentThread" THEN "Held" ELSE IF entry \in S2Entries \ {"StaleBound", "RestartVacant"} THEN "Queued" ELSE "None"
           /\ submits = 0
           \* turn_host.rs:446 o_writer_ready(child, kind) at the first judgement; a child that
           \* already ran on Herdr (RetiredNative) has its writer.
@@ -282,9 +282,8 @@ Selector == entry = "ResumeTmux"
 HerdrExec == {"Pending", "Placed", "Bound"}
 FreshStart == {"None", "LegacyDead", "Retired", "Gone"}
 
-\* turn_host.rs resolve: own Retired Herdr goes back to configured_turn; main answers Tmux for every
-\* thread without a Bound row at the parent's endpoint (:239-242); delta 4: a selector keeps tmux.
-LaunchHost == CASE entry = "TmuxParentThread" -> "Tmux"
+LaunchHost == CASE Mode = "S2" -> IF entry = "TmuxParentThread" THEN "Hold" ELSE "Herdr"
+                [] entry = "TmuxParentThread" -> "Tmux"
                 [] Mode = "Main" -> "Tmux"
                 [] exec = "Retired" -> "Herdr"
                 [] Selector /\ Mode # "MutS2SelectorIgnored" -> "Tmux"
@@ -315,6 +314,7 @@ Released == {"LegacyDead", "Retired", "Gone"}
 \* Herdr: Pending row first. An ordinary fresh adoption whose writer is not ready waits in the
 \* owner's WRITER_HELD hold (provider_dispatch/owner_input.rs:192-224) in every mode.
 Launch == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry \in S2Entries /\ inq = "Queued"
+          /\ LaunchHost # "Hold"
           /\ (exec \in FreshStart \/ LiveTmuxSeenDead) /\ ~rst
           /\ ~(LaunchHost = "Herdr" /\ ~oready /\ ~late)
           /\ ~(LaunchHost = "Herdr" /\ ~oready /\ late /\ SuccessorWithoutPermit)
@@ -326,7 +326,7 @@ Launch == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry \in S2Entries /\ inq = 
                   \* turn_host.rs:171-187 records the gate refusal as a current Herdr.
                   THEN /\ inq' = "Refused" /\ judged' = "Herdr"
                        /\ UNCHANGED <<exec, made, tmuxs, submits, epoch, receipt>>
-                  ELSE /\ exec' = "Pending" /\ made' = FALSE /\ epoch' = restarts2
+                  ELSE /\ exec' = "Pending" /\ made' = "None" /\ epoch' = restarts2
                        \* MutS2PlanSeeds: a fresh plan recorded as the current execution.
                        /\ judged' = IF Mode = "MutS2PlanSeeds" THEN "Herdr" ELSE judged
                        /\ UNCHANGED <<tmuxs, inq, submits, receipt>>
@@ -354,8 +354,8 @@ ReadRefused == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Unread" /\ inq =
 \* At most two panes per thread keep the model finite (only MutS2TabNoMarker reaches two).
 \* session_host/herdr/launch_host.rs:594-655 create in this process: answered (location recorded,
 \* Placed) or answer lost (Pending).
-Create == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Pending" /\ epoch = restarts2 /\ ~made /\ tabs < 2
-          /\ made' = TRUE /\ tabs' = tabs + 1
+Create == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Pending" /\ epoch = restarts2 /\ made = "None" /\ tabs < 2
+          /\ made' = (IF entry = "UnboundParent" THEN "Workspace" ELSE "ParentTab") /\ tabs' = tabs + 1
           /\ exec' \in {"Placed", "Pending"}
           /\ UNCHANGED <<tmuxs, inq, submits, oready, late, epoch, restarts2, idle, slot, judged,
                          unsent, receipt>>
@@ -363,10 +363,10 @@ Create == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Pending" /\ epoch = r
 \* pane is adopted with its location, not bound (Resolution::Adopted); none retires the row with
 \* no create sent. MutS2TabNoMarker cannot find a tab. MutS2SeedOnAdopt seeds the adoption.
 Resolve == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ exec = "Pending"
-           /\ IF epoch = restarts2 THEN made ELSE BootResolves
-           /\ exec' = IF made /\ Mode # "MutS2TabNoMarker" THEN "Placed" ELSE "Retired"
-           /\ unsent' = ~made
-           /\ judged' = IF made /\ Mode = "MutS2SeedOnAdopt" THEN "Herdr" ELSE judged
+           /\ IF epoch = restarts2 THEN made # "None" ELSE BootResolves
+           /\ exec' = IF made # "None" /\ Mode # "MutS2TabNoMarker" THEN "Placed" ELSE "Retired"
+           /\ unsent' = (made = "None")
+           /\ judged' = IF made # "None" /\ Mode = "MutS2SeedOnAdopt" THEN "Herdr" ELSE judged
            /\ UNCHANGED <<made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2, idle,
                           slot, receipt>>
 \* A cold Claude start binds only after its first prompt made the transcript: the first record is
@@ -522,14 +522,14 @@ Q14Relation == CASE relationState.status = "Child" -> "Child"
                    [] OTHER -> "Unresolved"
 \* thread_host::parent_policy, followed by host_decision::thread_endpoint on a vacant tmux channel.
 Q14CommandHost == CASE Q14Relation = "Unresolved" -> "Hold"
-                       [] Q14Relation = "Child" /\ entry = "Q14Unselected" -> "HerdrPolicy"
+                       [] Q14Relation = "Child" -> "HerdrPolicy"
                        [] OTHER -> "Tmux"
 Q14RelationshipIndependent == entry \in Q14Cases =>
     /\ (relationState.status = "Reserved" => Q14CommandHost = "Tmux")
     /\ (entry = "Q14Configured" /\ relationState.status = "Unchecked" => Q14CommandHost = "Tmux")
     /\ (relationState.status = "NotChild" => Q14CommandHost = "Tmux")
     /\ (relationState.status \in {"ReadFailed", "Conflict"} => Q14CommandHost = "Hold")
-    /\ (entry = "Q14Unselected" /\ relationState.status = "Child" => Q14CommandHost = "HerdrPolicy")
+    /\ (relationState.status = "Child" => Q14CommandHost = "HerdrPolicy")
     /\ (relationState.writerCandidate <=> entry \in {"Q14Selected", "Q14Reserved"}
         /\ relationState.status = "Child")
 
@@ -560,6 +560,13 @@ RetiredFollowsHerdr == entry = "RetiredNative" => tmuxs = 0
 SeedMatchesBound == judged = "Herdr" => exec = "Bound"
 \* Liveness: the first input is placed and submitted; an idle execution and its slot are released.
 FirstInputResolves == <>(submits >= 1)
+EligibleInputResolves == <>(submits >= 1 \/ inq = "Held")
+ThreadHostOnly == /\ tmuxs = 0 /\ exec # "Tmux"
+                  /\ (inq = "Held" <=> entry = "TmuxParentThread")
+                  /\ (inq = "Held" => tabs = 0 /\ submits = 0 /\ exec = "None")
+ChildPlacement == /\ (tabs > 0 => made # "None")
+                  /\ (made = "Workspace" => entry = "UnboundParent")
+                  /\ (made = "ParentTab" => entry \in HerdrParentS2 \ {"UnboundParent"})
 EventuallyReleased == [](idle => <>(exec \in Released))
 SlotRotates == [](idle => <>(slot = "Reset"))
 \* Replay: a sent input ends settled or kept Unconfirmed; success is not claimed without its

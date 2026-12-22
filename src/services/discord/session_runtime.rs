@@ -404,6 +404,13 @@ pub async fn bootstrap_thread_session(
     let deadline = crate::utils::bridge_deadline::current();
     let restore = Span::current("restore_thread");
     let eligibility = Span::current("restore_thread_eligibility");
+    let Some((parent_id, parent_name)) =
+        resolve_thread_parent_and_record(http, thread_channel_id).await
+    else {
+        eligibility.finish("refused");
+        restore.finish("refused");
+        return false;
+    };
     if !crate::services::session_host::host_decision::admits_thread_bootstrap(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
@@ -417,17 +424,10 @@ pub async fn bootstrap_thread_session(
         return false;
     }
     eligibility.finish("eligible");
-    let (thread_title, cat_name) = resolve_channel_category(http, cache, thread_channel_id).await;
+    let (_, cat_name) = resolve_channel_category(http, cache, thread_channel_id).await;
     let provider_kind = shared.settings.read().await.provider.clone();
-    // Build a short, stable channel_name: "{parent_channel}-t{thread_id}"
-    let parent_info = resolve_thread_parent_and_record(http, thread_channel_id).await;
-    let ch_name = if let Some((parent_id, parent_name)) = parent_info {
-        let parent = parent_name.unwrap_or_else(|| format!("{parent_id}"));
-        Some(synthetic_thread_channel_name(&parent, thread_channel_id))
-    } else {
-        // Not a thread (shouldn't happen here) — fall back to resolved name
-        thread_title
-    };
+    let parent = parent_name.unwrap_or_else(|| format!("{parent_id}"));
+    let ch = synthetic_thread_channel_name(&parent, thread_channel_id);
     let exists = {
         let data = intake_stage::lock_wait("restore_thread_lock", shared.core.lock()).await;
         data.sessions.contains_key(&thread_channel_id)
@@ -443,7 +443,6 @@ pub async fn bootstrap_thread_session(
     // previous worktree path (#3011). Mirror the DB cwd lookup used by
     // `auto_restore_session_force`, and only create a fresh worktree when the
     // stored path is absent or no longer a usable git worktree on disk.
-    let ch = ch_name.clone().unwrap_or_else(|| "unknown".to_string());
     let lookup = Span::current("restore_thread_worktree_lookup");
     let restored_worktree = resolve_reusable_worktree(
         shared.pg_pool.as_ref(),
@@ -465,7 +464,7 @@ pub async fn bootstrap_thread_session(
         thread_channel_id,
         parent_path,
         provider_kind,
-        (ch_name, cat_name, ch),
+        (Some(ch.clone()), cat_name, ch),
         restored_worktree,
         restore,
     ))

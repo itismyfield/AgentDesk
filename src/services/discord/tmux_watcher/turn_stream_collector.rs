@@ -57,7 +57,6 @@ async fn collect_turn_stream_body(
     let tmux_session_name = ctx.tmux_session_name.clone();
     let output_path = ctx.output_path.clone();
     let input_fifo_path = ctx.input_fifo_path.clone();
-    let watcher_thread_channel_id = ctx.watcher_thread_channel_id;
     let cancel = ctx.cancel.clone();
     let paused = ctx.paused.clone();
     let pause_epoch = ctx.pause_epoch.clone();
@@ -574,7 +573,7 @@ async fn collect_turn_stream_body(
                         &shared.token_hash,
                         &watcher_provider,
                         &tmux_session_name,
-                        watcher_thread_channel_id,
+                        None,
                         &mut last_activity_heartbeat_at,
                     )
                     .await;

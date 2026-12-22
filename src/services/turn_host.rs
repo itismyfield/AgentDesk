@@ -15,7 +15,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::thread_host;
 use crate::services::session_host::thread_launch::{
-    HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts, ThreadLaunchQuery,
+    HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
 };
 use crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap;
 
@@ -23,6 +23,7 @@ use crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap;
 pub enum TurnHost {
     /// The existing path, unchanged.
     Tmux,
+    StreamJson,
     Herdr(Box<HerdrTurnPlan>),
     /// The channel left Herdr while its local Claude execution still holds the row, or has not
     /// finished moving back: that execution ends and its session returns to tmux first.
@@ -214,7 +215,7 @@ pub async fn for_key(
 fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     match host {
         TurnHost::Herdr(_) => verified_bound.then_some(true),
-        TurnHost::Tmux => Some(false),
+        TurnHost::Tmux | TurnHost::StreamJson => None,
         TurnHost::Refused(
             HerdrRefusal::ProviderUnsupported { .. }
             | HerdrRefusal::EndpointNotLocal { .. }
@@ -280,6 +281,7 @@ pub async fn session_start_is_cold(
     (session_key, session_name): (Option<&str>, Option<&str>),
 ) -> bool {
     match for_observation(Some(pool), provider, channel_id, session_key).await {
+        TurnHost::StreamJson => true,
         TurnHost::Tmux | TurnHost::Return(_) => {
             let Some(name) = session_name.filter(|name| !name.trim().is_empty()) else {
                 return true;
@@ -361,9 +363,8 @@ async fn resolve(
             false,
         );
     }
-    let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
+    let facts = ThreadLaunchFacts::new(channel_id);
     let preflight = facts.preflight(Some(provider));
-    let unconfigured = matches!(preflight, Some(ThreadLaunch::Tmux));
     let (launch, observed) = match preflight {
         Some(launch @ ThreadLaunch::Herdr { .. }) => (launch, None),
         initial => {
@@ -381,6 +382,31 @@ async fn resolve(
                     || !crate::services::agy_acp::ENABLED
                         .load(std::sync::atomic::Ordering::Relaxed))
             {
+                if let Some(read) = &row {
+                    if execution
+                        && channel_key
+                        && session_key.is_some()
+                        && kind == HerdrLaunchKind::ChildFresh
+                        && session_hosts::local_node().as_deref()
+                            == Some(endpoint.execution_node.as_str())
+                        && matches!(
+                            read,
+                            Ok(None)
+                                | Ok(Some(HostedObservation {
+                                    record: HostedRecord::Legacy,
+                                    ..
+                                }))
+                        )
+                    {
+                        return (TurnHost::StreamJson, false);
+                    }
+                    return (
+                        TurnHost::Refused(HerdrRefusal::RecordedPlanHeld {
+                            detail: "thread ACP",
+                        }),
+                        false,
+                    );
+                }
                 return (TurnHost::Tmux, false);
             }
             let verified_bound = row.is_some() && kind == HerdrLaunchKind::Bound;
@@ -408,7 +434,7 @@ async fn resolve(
             };
             (TurnHost::Refused(refusal), false)
         }
-        (ThreadLaunch::Tmux, Some(row)) if unconfigured => {
+        (ThreadLaunch::Tmux, Some(row)) => {
             if let Some(plan) = return_plan(provider, &row) {
                 return (TurnHost::Return(Box::new(plan)), false);
             }
@@ -417,7 +443,7 @@ async fn resolve(
             });
             (host, false)
         }
-        (ThreadLaunch::Tmux, _) => (TurnHost::Tmux, false),
+        (ThreadLaunch::Tmux, None) => unreachable!(),
     }
 }
 
@@ -467,12 +493,12 @@ pub async fn refusal_before_turn<F>(
 where
     F: std::future::Future<Output = Option<String>>,
 {
-    if !ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn).needs_turn_key() {
+    if !ThreadLaunchFacts::new(channel_id).needs_turn_key() {
         return None;
     }
     let key = session_key().await;
     match for_key(pool, provider, channel_id, key.as_deref(), channel_key).await {
-        TurnHost::Tmux => None,
+        TurnHost::Tmux | TurnHost::StreamJson => None,
         TurnHost::Refused(refusal) => Some(refusal),
         TurnHost::Herdr(_) => Some(HerdrRefusal::ExecutorNotWired),
         TurnHost::Return(_) => None,
@@ -884,7 +910,7 @@ pub fn permits_cold_dispatch(host: &TurnHost, tmux_missing: bool) -> bool {
             HostedRecord::Known(record) => record.state == HostedState::Retired,
             HostedRecord::Unknown(_) => false,
         }),
-        TurnHost::Tmux => true,
+        TurnHost::Tmux | TurnHost::StreamJson => true,
         TurnHost::Return(plan) => plan.record.state == HostedState::Retired,
         TurnHost::Refused(_) => false,
     }
