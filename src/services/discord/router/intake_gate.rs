@@ -200,7 +200,7 @@ pub(in crate::services::discord) async fn handle_event(
             });
             #[cfg(unix)]
             if let Some(parent) = forum
-                && super::super::subagent_card::has_output_starter(&ctx.http, parent, new_message.channel_id).await
+                && super::super::subagent_card::has_output_starter(ctx, parent, new_message.channel_id).await
             {
                 return Ok(());
             }

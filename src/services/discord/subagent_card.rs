@@ -15,6 +15,7 @@ use serenity::{ChannelId, ChannelType, MessageId};
 use tokio::sync::Mutex;
 
 use super::placeholder_live_events::render_subagent_done_summary;
+use super::session_runtime::timed_channel_read;
 use super::status_panel_orphan_store::{self, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::claude_tui::activity::{ChildCompletion, child_description};
@@ -143,18 +144,19 @@ pub(super) fn is_output_thread(channel: ChannelId) -> bool {
 }
 
 pub(super) async fn has_output_starter(
-    http: &serenity::Http,
+    ctx: &serenity::Context,
     parent: ChannelId,
     thread: ChannelId,
 ) -> bool {
-    let id = MessageId::new(thread.get());
-    let Ok(msg) = parent.message(http, id).await else {
-        return false;
-    };
-    if msg.id != id || msg.channel_id != parent || !msg.author.bot {
+    let bot = ctx.cache.current_user().id;
+    let read = timed_channel_read(&ctx.http, thread, "output_thread_owner").await;
+    if read.ok().and_then(|read| read.guild()?.owner_id) != Some(bot) {
         return false;
     }
-    msg.components.iter().flat_map(|row| &row.components).any(|component| {
+    let Ok(msg) = parent.message(&ctx.http, thread.get()).await else {
+        return false;
+    };
+    msg.author.id == bot && msg.components.iter().flat_map(|row| &row.components).any(|component| {
         matches!(component, serenity::ActionRowComponent::Button(button)
             if matches!(&button.data, serenity::ButtonKind::NonLink {custom_id,..} if custom_id == CONNECT))
     })
