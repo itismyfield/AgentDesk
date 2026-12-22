@@ -255,13 +255,37 @@ sync does not complete a `deploy_check` node when its issue closes.
 `GET /campaigns` adds `stale`, computed on every read and never written back,
 like `issue_drift`. `stale.nodes` maps campaign id to the non-finished nodes of
 active campaigns with `reasons`: `overdue` (past `due_at`), `wait_satisfied`
-(blocked while its `node` wait is completed, its `time` wait has passed, or its
+(blocked while its `node` wait is completed, its `time` wait has passed, its
 `issue` wait names an issue missing from a complete open-issue list that
-github-sync read after the node was last written; `deploy`, `decision` and
-`human` are not judged yet and surface only through `due_at`) and
+github-sync read after the node was last written, or its `decision` wait is
+approved as described below; `human` is not judged and surfaces only through
+`due_at`) and
 `blocked_without_wait` (blocked without `wait` or `due_at`, from documents
 written before the fields existed). Each entry carries `node_id`, `issue_url`,
 `status`, `phase`, `due_at`, `wait` and `reasons`.
+
+A `decision` wait is approved only through the Decision request its `ref`
+names. Ask the request first with `campaign_wait`
+`{campaign_id, node_id, phase, head_sha, attempt, approve}` in
+`POST /api/decisions`, then block the node on the returned `request_id`.
+`approve` is the `key` of the option that approves; the binding is stored with
+the request and never changes. The node reads `wait_satisfied` only while all
+of these hold on that read:
+
+- the campaign is active, the node is `blocked` and `wait.ref` is the request;
+- the request's `campaign_id`, `node_id`, `phase`, `head_sha` (compared in
+  lowercase) and `attempt` equal the node's current values, a null `attempts`
+  counting as 0;
+- the request's one final choice is the `approve` option; opinions and any
+  other option do not count;
+- the choice was made by the current `discord.owner_id`; with none configured
+  no `decision` wait is satisfied.
+
+A request without `campaign_wait`, a node without `phase` or `head_sha`, a
+candidate or attempt that moved after the approval and an owner replaced since
+all leave the node waiting on `due_at`. The ledger reports only the reason and
+never the question or the choice, and it neither changes the node nor launches
+anything.
 
 Each github-sync cycle also reads up to 1000 open issues per repo into
 `github_open_issues` and records the read time in `kv_meta` under
