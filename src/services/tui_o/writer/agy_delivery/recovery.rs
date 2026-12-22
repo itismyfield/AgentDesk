@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use uuid::Uuid;
 
-use super::live::{VisibleCard, visible_cards};
+use super::live::{CardChanges, VisibleCard, visible_cards};
 use super::translate::{ThoughtPiece, Translations};
 use super::{
     Effect, Error, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease,
@@ -137,7 +137,7 @@ pub async fn recover_custody(
                     .and_then(|nonce| Uuid::parse_str(nonce).ok())
                     == Some(key.nonce)
             });
-            let mut translations = Translations::resume(activity.translated());
+            let mut translations = Translations::new();
             if same_turn
                 && host == Some(HostRecovery::SameExecution)
                 && let Some(open) = prompt.as_ref().filter(|prompt| prompt.terminal.is_none())
@@ -147,6 +147,7 @@ pub async fn recover_custody(
                 let mut resumed = ResumedTurn {
                     root,
                     channel,
+                    changes: activity.changes(),
                     translations: &mut translations,
                     steps,
                 };
@@ -237,6 +238,7 @@ enum ResumedStep {
 struct ResumedTurn<'a> {
     root: &'a Path,
     channel: u64,
+    changes: CardChanges,
     translations: &'a mut Translations,
     steps: tokio::sync::mpsc::UnboundedSender<ResumedStep>,
 }
@@ -271,12 +273,15 @@ impl RecordedObserver for ResumedTurn<'_> {
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
         let terminal = prompt.terminal.as_ref();
-        let cards = visible_cards(self.root, self.channel, &prompt.output, terminal);
+        let mut cards = visible_cards(self.root, self.channel, &prompt.output, terminal);
+        cards.retain_mut(|card| self.changes.retain(card));
+        if cards.is_empty() {
+            return Ok(());
+        }
         let thoughts = cards
             .iter()
             .filter(|card| card.thought && card.show)
             .map(|card| &card.activity)
-            .filter(|card| self.translations.unrequested(card.ordinal, card.piece))
             .map(|card| (card.ordinal, card.piece, card.payload.clone()))
             .collect();
         self.translations.start(thoughts);

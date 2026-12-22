@@ -136,11 +136,26 @@ impl<'a> LiveReplay<'a> {
         Ok(added)
     }
 
-    pub(super) fn translated(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.cards()
-            .iter()
-            .filter(|card| card.translated_payload.is_some())
-            .map(|card| (card.ordinal, card.piece))
+    pub(super) fn changes(&self) -> CardChanges {
+        let live = self
+            .journal
+            .state()
+            .live
+            .as_ref()
+            .expect("open live journal");
+        CardChanges {
+            hidden_through: live.hidden_through,
+            seen: live
+                .cards
+                .iter()
+                .map(|card| {
+                    (
+                        (card.ordinal, card.piece),
+                        card.translated_payload.is_none().then(String::new),
+                    )
+                })
+                .collect(),
+        }
     }
 
     fn cards(&self) -> &[Card] {
@@ -202,14 +217,9 @@ impl<'a> LiveReplay<'a> {
             .cards
             .iter()
             .position(|card| card.ordinal == activity.ordinal && card.piece == activity.piece);
-        if card.is_none() {
-            if live
-                .hidden_through
-                .is_some_and(|end| activity.ordinal <= end)
-            {
-                return Ok(Progress::Complete);
-            }
-            if !show {
+        match publication(card.is_some(), live.hidden_through, activity.ordinal, show) {
+            Publication::Skip => return Ok(Progress::Complete),
+            Publication::Hide => {
                 return self.commit(|state| {
                     state
                         .live
@@ -218,6 +228,7 @@ impl<'a> LiveReplay<'a> {
                         .hidden_through = Some(activity.ordinal);
                 });
             }
+            Publication::Show => {}
         }
         let write = CardWrite {
             payload: activity.payload,
@@ -496,7 +507,7 @@ impl<'a> LiveReplay<'a> {
                 .is_none_or(|receipt| receipt.bot == *bot)
         }) else {
             if !required {
-                return Ok(Progress::Complete);
+                return self.discard_translation(index);
             }
             if card.receipt.is_none() && pending.attempt != Attempt::Prepared {
                 return held(false, "attempt_bot_unverified");
@@ -514,11 +525,11 @@ impl<'a> LiveReplay<'a> {
             let edited = self
                 .edit(index, port, receipt.message, bot, (&previous, &next))
                 .await;
-            let required = self.cards()[index].pending.is_some();
             match edited {
                 Ok(Some(message)) => message,
-                Ok(None) | Err(Error::Unconfirmed(_)) if !required => {
-                    return Ok(Progress::Complete);
+                Err(Error::Unconfirmed(_)) if !required => return self.discard_translation(index),
+                Ok(None) if self.cards()[index].pending.is_none() => {
+                    return self.discard_translation(index);
                 }
                 Ok(None) => {
                     return Ok(Progress::Held(
@@ -610,6 +621,15 @@ impl<'a> LiveReplay<'a> {
         result
     }
 
+    fn discard_translation(&mut self, index: usize) -> Result<Progress, Error> {
+        self.commit(|state| {
+            let card = activity_card(state, index);
+            card.pending = None;
+            card.translated_payload = Some(card.payload.clone());
+        })?;
+        Ok(Progress::Complete)
+    }
+
     async fn edit(
         &mut self,
         index: usize,
@@ -632,12 +652,6 @@ impl<'a> LiveReplay<'a> {
         }
         let prior = self.cards()[index].pending.clone();
         if current != Some(hash_echo(&previous.payload)) {
-            if prior.is_none() {
-                self.commit(|state| {
-                    let card = activity_card(state, index);
-                    card.translated_payload = Some(card.payload.clone());
-                })?;
-            }
             return Ok(None);
         }
         if prior
@@ -667,6 +681,7 @@ impl<'a> LiveReplay<'a> {
         .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
         {
             Post::Created(id) if id == message => Ok(Some(message)),
+            Post::NotSent(reason) if prior.is_none() => Err(Error::Unconfirmed(reason)),
             Post::NotSent(_) => {
                 self.commit(|state| activity_card(state, index).pending = prior)?;
                 Ok(None)
@@ -697,6 +712,60 @@ impl<'a> LiveReplay<'a> {
             .flatten()
             .ok_or(Error::Authority)??;
         Ok(Progress::More)
+    }
+}
+
+enum Publication {
+    Show,
+    Hide,
+    Skip,
+}
+
+fn publication(existing: bool, hidden: Option<usize>, ordinal: usize, show: bool) -> Publication {
+    if existing {
+        Publication::Show
+    } else if hidden.is_some_and(|end| ordinal <= end) {
+        Publication::Skip
+    } else if show {
+        Publication::Show
+    } else {
+        Publication::Hide
+    }
+}
+
+pub(super) struct CardChanges {
+    hidden_through: Option<usize>,
+    seen: std::collections::HashMap<(usize, usize), Option<String>>,
+}
+
+impl CardChanges {
+    pub(super) fn retain(&mut self, card: &mut VisibleCard) -> bool {
+        let activity = &card.activity;
+        let key = (activity.ordinal, activity.piece);
+        match publication(
+            self.seen.contains_key(&key),
+            self.hidden_through,
+            activity.ordinal,
+            card.show,
+        ) {
+            Publication::Skip => false,
+            Publication::Hide => {
+                self.hidden_through = Some(activity.ordinal);
+                true
+            }
+            Publication::Show => {
+                let Some(previous) = self.seen.entry(key).or_insert_with(|| Some(String::new()))
+                else {
+                    return false;
+                };
+                if *previous == activity.payload {
+                    return false;
+                }
+                previous.clone_from(&activity.payload);
+                card.show = true;
+                true
+            }
+        }
     }
 }
 
