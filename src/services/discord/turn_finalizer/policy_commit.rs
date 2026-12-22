@@ -213,14 +213,6 @@ async fn run_tail(
         );
     }
     let has_pending = finish.as_ref().is_some_and(|f| f.has_pending);
-    super::super::cleanup::rearm_queue_backstop_after_mailbox_release(
-        shared,
-        provider,
-        channel,
-        has_pending,
-        "turn_finalizer_mailbox_release",
-    )
-    .await;
     Some(FinalizeOutcome::Finalized {
         removed_token,
         has_pending,

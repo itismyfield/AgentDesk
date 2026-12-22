@@ -20,7 +20,7 @@ from scripts.dev_instance import files, lifecycle
 from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID
 from tests import test_dev_instance_lifecycle as fixtures
 
-NAMES = ('announce_bot_token', 'claude_bot_token', 'codex_bot_token', 'notify_bot_token')
+NAMES = ('command_bot_token', 'claude_bot_token', 'codex_bot_token', 'notify_bot_token')
 
 
 class IdentityAdmissionTests(unittest.TestCase):
@@ -233,7 +233,7 @@ class SharedWriterTests(unittest.TestCase):
         from tests.test_dev_instance_credential import InstanceCredentialCliTests
         fixture = InstanceCredentialCliTests(methodName='runTest')
         fixture.setUp(); self.addCleanup(fixture.doCleanups)
-        for index, name in enumerate(('announce_bot_token', 'notify_bot_token', 'antigravity_bot_token', 'gemini_api_key')):
+        for index, name in enumerate(('command_bot_token', 'notify_bot_token', 'antigravity_bot_token', 'gemini_api_key')):
             token = ('SYNTHETIC_UTILITY_STDIN_ONLY_'+str(index)).encode()
             result = fixture.credential(name, token+b'\n')
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -241,7 +241,7 @@ class SharedWriterTests(unittest.TestCase):
             self.assertNotIn(token, result.stdout+result.stderr)
 
 
-AGY_IDS = {'antigravity_bot_token': TEST_ANTIGRAVITY_APP_ID, 'announce_bot_token': '900006',
+AGY_IDS = {'antigravity_bot_token': TEST_ANTIGRAVITY_APP_ID, 'command_bot_token': '900006',
            'notify_bot_token': '900003'}
 
 
@@ -738,17 +738,17 @@ class ControlProtocolTests(unittest.TestCase):
 
     def test_cross_rust_public_synthetic_key_and_request_vector(self):
         derive = self.api('_control_key'); mac = self.api('_control_mac')
-        for name, value in zip(sorted(NAMES), (b'fixture-announce', b'fixture-claude', b'fixture-codex', b'fixture-notify')):
+        for name, value in zip(sorted(NAMES), (b'fixture-claude', b'fixture-codex', b'fixture-command', b'fixture-notify')):
             (self.root/'credential'/name).write_bytes(value)
         observed = [{**item, **self.identity._credential(self.root, item['name'])[0]} for item in self.observed]
         key = derive(self.root, observed)
-        self.assertEqual(key.hex(), 'b5608c372adc5486f387dfa64c820fb55585348284b575a6d206e6de12293d8a')
+        self.assertEqual(key.hex(), 'e0bf0a1013ffd6679d34ba18dcce158cf31839136c6c05bfab6fe70dce35a684')
         request = {'schema':1, 'action':'stop', 'root':'/tmp/adk-control-vector',
                    'instance_id':'12345678-1234-4234-8234-123456789abc',
                    'nonce':'22345678-1234-4234-8234-123456789abc',
                    'challenge':'32345678-1234-4234-8234-123456789abc'}
         self.assertEqual(mac(key, b'request', request),
-                         'ab2729a91124a68241bd4ddd2ee230cc3c6291238b957c382512951fba238249')
+                         '9f91a55cdb20671dc4e64e1517a5f84e80555c37caa32743fedd2dfb5fc038df')
 
     def test_key_derivation_uses_exact_raw_file_bytes_including_final_newline(self):
         derive = self.api('_control_key')

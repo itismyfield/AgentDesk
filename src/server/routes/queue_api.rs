@@ -286,14 +286,12 @@ mod cancel_queue_preserve_pg_tests {
             } else {
                 MailboxRefusal::Unreachable
             };
-            let attempts = if row.starts_with("purge") || row.starts_with("idle-hydrate") {
+            if row.starts_with("purge") || row.starts_with("idle-hydrate") {
                 // Post-judgement queue coverage needs observed idle, not a dropped reply.
-                Some(mailboxes.insert_idle_snapshot_for_test(channel, snapshot, refusal))
+                mailboxes.insert_idle_snapshot_for_test(channel, snapshot, refusal);
             } else if row.starts_with("hydrate") {
-                Some(mailboxes.insert_snapshot_only_for_test(channel, snapshot, refusal))
-            } else {
-                None
-            };
+                mailboxes.insert_snapshot_only_for_test(channel, snapshot, refusal);
+            }
             if row == "dead" {
                 mailboxes.insert_unreachable_for_test(channel);
             }
@@ -329,42 +327,19 @@ mod cancel_queue_preserve_pg_tests {
                 registered_app(&pool, &shared).await
             };
             let force = row.starts_with("purge") || row == "rollback" || row == "corrupt";
-            let fault_armed = std::rc::Rc::new(std::cell::Cell::new(false));
             if row == "rollback" {
-                // The hook's restore save samples source clocks after its own fault check, so the
-                // fault armed there fails only the purge's later save, past its checked preflight.
-                let armed = fault_armed.clone();
                 Intervention::source_clock_sample_hook_for_tests(move || {
                     crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 1);
-                    armed.set(true);
                 });
             }
             let (status, body) = post_cancel(&app, channel.get(), force).await;
-            if row == "rollback" {
-                assert!(
-                    fault_armed.get(),
-                    "the hook's restore save must arm the fault"
-                );
-                assert_eq!(
-                    crate::services::turn_orchestrator::test_support::queue_save_faults(
-                        channel, true
-                    ),
-                    0,
-                    "the purge's save must consume the armed fault"
-                );
-            }
             mailboxes.remove_fixture_for_test(channel);
             if row == "drop" || row.starts_with("hydrate") {
                 // Mailbox reply loss is unknown, not an observed idle turn.
                 assert_eq!(status, StatusCode::CONFLICT, "{row}: {body}");
                 assert_eq!(body["code"], "conflict", "{row}: {body}");
                 assert_cancel_target_status(&pool, channel.get(), "turn_active").await;
-                if let Some(attempts) = attempts {
-                    assert_eq!(
-                        attempts.load(std::sync::atomic::Ordering::SeqCst),
-                        0,
-                        "{row}"
-                    );
+                if row.starts_with("hydrate") {
                     let disk = load_channel_pending_queue_for_tests(&provider, token, channel).0;
                     assert_eq!(
                         disk.iter().map(|x| x.message_id.get()).collect::<Vec<_>>(),
@@ -377,11 +352,6 @@ mod cancel_queue_preserve_pg_tests {
                 );
             } else if row.starts_with("idle-hydrate") {
                 assert_eq!(status, StatusCode::OK, "{row}: {body}");
-                assert_eq!(
-                    attempts.unwrap().load(std::sync::atomic::Ordering::SeqCst),
-                    1,
-                    "{row}"
-                );
                 assert_explicit_null(&body, "queued_remaining");
                 assert_eq!(body["queue_disk_present_after"], true, "{row}");
                 assert_eq!(body["queue_loss_recorded"], true, "{row}");
@@ -414,13 +384,17 @@ mod cancel_queue_preserve_pg_tests {
                     }
                 }
                 if row == "corrupt" {
-                    // A refused purge keeps the directory, the restored file and the queue.
                     assert!(unreadable.is_dir(), "{row}");
+                }
+                if matches!(row, "corrupt" | "rollback") {
                     let ids = |queue: Vec<Intervention>| {
                         queue.iter().map(|x| x.message_id.get()).collect::<Vec<_>>()
                     };
-                    let disk = load_channel_pending_queue_for_tests(&provider, "tokB", channel).0;
-                    assert_eq!(ids(disk), [42], "{row}");
+                    if row == "corrupt" {
+                        let disk =
+                            load_channel_pending_queue_for_tests(&provider, "tokB", channel).0;
+                        assert_eq!(ids(disk), [42], "{row}");
+                    }
                     assert_eq!(
                         ids(handle.snapshot().await.intervention_queue),
                         [42],

@@ -228,7 +228,6 @@ pub fn execute_command_simple_cancellable(
     prompt: &str,
     cancel_token_arc: Option<std::sync::Arc<CancelToken>>,
 ) -> Result<String, String> {
-    let cancel_token = cancel_token_arc.as_deref();
     let session_selection =
         crate::services::provider_hosting::resolve_provider_session_selection_with_capability(
             &ProviderKind::Claude,
@@ -248,40 +247,14 @@ pub fn execute_command_simple_cancellable(
 
     let mut builder = ClaudeCommandBuilder::for_simple(&claude_bin, &resolution);
     configure_execute_command_simple(builder.command_mut(), &args);
-    let mut command = builder.into_command()?;
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("Failed to start Claude: {}", e))?;
-
-    let child_pid = child.id();
-    register_child_pid(cancel_token, child_pid);
-    if cancel_requested(cancel_token) {
-        kill_child_tree(&mut child);
-        return Err("Claude request cancelled".to_string());
-    }
-
-    // Issue #2335 (d): arm the mid-flight cancel watcher BEFORE writing to
-    // stdin. Previously the watcher was spawned after the (potentially
-    // blocking) `stdin.write_all`, leaving a short window where an
-    // immediate cancel arriving between `spawn` and stdin completion would
-    // not be honoured. The Codex counterpart has no stdin so it is not
-    // affected. ADR #2175.
-    let cancel_watcher =
-        crate::services::process::spawn_simple_cancel_watcher(cancel_token_arc.clone(), child_pid);
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt.as_bytes());
-    }
-
-    let output_result = child.wait_with_output();
-    cancel_watcher.disarm();
-    let was_cancelled = cancel_requested(cancel_token);
-    let output = output_result.map_err(|e| format!("Failed to read output: {}", e))?;
-
-    if was_cancelled {
-        return Err("Claude request cancelled".to_string());
-    }
-
+    let command = builder.into_command()?;
+    let output = crate::services::process::run_simple_cancellable_command(
+        command,
+        cancel_token_arc,
+        Some(prompt),
+        "Claude",
+        "Failed to read output",
+    )?;
     if output.status.success() {
         let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if text.is_empty() {
@@ -1671,15 +1644,11 @@ fn handoff_claude_tui_watcher(
         .unwrap_or(0);
     crate::services::tui_prompt_dedupe::pending::handoff_claude_pane(
         tmux_session_name,
-        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            output_path: transcript_path_string.to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
+        crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(
+            transcript_path_string.to_string(),
+            None,
             last_offset,
-            relay_last_offset: None,
-        },
+        ),
     );
     let _ = sender.send(StreamMessage::RuntimeReady {
         handoff: RuntimeHandoff::ClaudeTui {
@@ -1783,7 +1752,7 @@ fn wait_for_claude_tui_transcript_file_inner<Exists, Alive, Snapshot>(
     tmux_session_name: &str,
     timeout: Duration,
     mut exists: Exists,
-    mut alive: Alive,
+    alive: Alive,
     mut snapshot: Snapshot,
 ) -> Result<Option<ReadOutputResult>, String>
 where
@@ -1795,23 +1764,26 @@ where
         return Ok(None);
     }
 
-    let started_at = std::time::Instant::now();
-    let mut wait_interval = Duration::from_millis(10);
-    loop {
-        if cancel_requested(cancel_token) {
-            return Ok(Some(ReadOutputResult::Cancelled {
-                offset: start_offset,
-            }));
-        }
-        if exists() {
-            return Ok(None);
-        }
-        if !alive() {
-            return Ok(Some(ReadOutputResult::SessionDied {
-                offset: start_offset,
-            }));
-        }
-        if started_at.elapsed() >= timeout {
+    use crate::services::tui_input::poll::{WaitStop, wait_for_source};
+    match wait_for_source(
+        || cancel_requested(cancel_token),
+        || exists().then_some(()),
+        alive,
+        |elapsed| elapsed >= timeout,
+        Duration::from_millis(10),
+        |interval| {
+            Duration::from_millis((interval.as_millis() as f64 * 1.5) as u64)
+                .min(CLAUDE_TUI_TRANSCRIPT_INITIAL_WAIT_MAX_INTERVAL)
+        },
+    ) {
+        Ok(()) => Ok(None),
+        Err(WaitStop::Cancelled) => Ok(Some(ReadOutputResult::Cancelled {
+            offset: start_offset,
+        })),
+        Err(WaitStop::Exited) => Ok(Some(ReadOutputResult::SessionDied {
+            offset: start_offset,
+        })),
+        Err(WaitStop::TimedOut) => {
             let snapshot = snapshot();
             tracing::warn!(
                 tmux_session_name = %tmux_session_name,
@@ -1823,18 +1795,13 @@ where
                 pane_tail = %snapshot.pane_tail,
                 "claude_tui transcript file did not appear after prompt submission"
             );
-            return Err(format!(
+            Err(format!(
                 "timeout waiting for claude tui transcript file after {}s; capture_available={}; prompt_marker_detected={}",
                 timeout.as_secs(),
                 snapshot.capture_available,
                 snapshot.prompt_marker_detected,
-            ));
+            ))
         }
-        std::thread::sleep(wait_interval);
-        wait_interval = std::cmp::min(
-            Duration::from_millis((wait_interval.as_millis() as f64 * 1.5) as u64),
-            CLAUDE_TUI_TRANSCRIPT_INITIAL_WAIT_MAX_INTERVAL,
-        );
     }
 }
 
@@ -1874,23 +1841,18 @@ fn claude_tui_stop_hook_seen_or_ready_with_probe(
         // receiver should not let a tmux prompt alone become a Stop signal.
         return false;
     };
-    loop {
-        match rx.try_recv() {
-            Ok(event)
-                if event.provider == "claude"
-                    && event.session_id == expected_session_id
-                    && event.received_at >= hook_events_after
-                    && event.kind
-                        == crate::services::claude_tui::hook_server::HookEventKind::Stop =>
-            {
-                stop_seen.store(true, std::sync::atomic::Ordering::Relaxed);
-                return true;
-            }
-            Ok(_) => continue,
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-            | Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
-        }
+    if crate::services::claude_tui::hook_server::drain_matching_hooks(
+        &mut rx,
+        |event| {
+            event.provider == "claude"
+                && event.session_id == expected_session_id
+                && event.received_at >= hook_events_after
+                && event.kind == crate::services::claude_tui::hook_server::HookEventKind::Stop
+        },
+        |_| {},
+    ) {
+        stop_seen.store(true, std::sync::atomic::Ordering::Relaxed);
+        return true;
     }
     drop(rx);
     ready_for_input()
@@ -1991,15 +1953,11 @@ mod local_tmux_lifecycle_tests {
         let session_id = uuid::Uuid::new_v4().to_string();
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &tmux_session_name,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: transcript.path().display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(session_id.clone()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(
+                transcript.path().display().to_string(),
+                Some(session_id.clone()),
+                0,
+            ),
         );
 
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
@@ -2024,15 +1982,11 @@ mod local_tmux_lifecycle_tests {
         let tmux_session_name = format!("AgentDesk-claude-reject-{}", uuid::Uuid::new_v4());
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &tmux_session_name,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: transcript.path().display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(uuid::Uuid::new_v4().to_string()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(
+                transcript.path().display().to_string(),
+                Some(uuid::Uuid::new_v4().to_string()),
+                0,
+            ),
         );
 
         let requested_session_id = uuid::Uuid::new_v4().to_string();
@@ -2071,15 +2025,11 @@ mod local_tmux_lifecycle_tests {
         let live_transcript = tempfile::NamedTempFile::new().unwrap();
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &tmux_session_name,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: live_transcript.path().display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(adopted.clone()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(
+                live_transcript.path().display().to_string(),
+                Some(adopted.clone()),
+                0,
+            ),
         );
         crate::services::tui_prompt_dedupe::record_hook_adopted_claude_session_id(
             &tmux_session_name,
@@ -2145,15 +2095,11 @@ mod local_tmux_lifecycle_tests {
         assert_ne!(canonical_tmux, routine_tmux);
 
         let binding = |path: &std::path::Path, session_id: &str| {
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: path.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(session_id.to_string()),
-                last_offset: 0,
-                relay_last_offset: None,
-            }
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(
+                path.display().to_string(),
+                Some(session_id.to_string()),
+                0,
+            )
         };
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &canonical_tmux,

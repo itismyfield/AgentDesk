@@ -31,7 +31,7 @@ impl EvidencePort for Unregistered {
         self.snapshots.fetch_add(1, Ordering::SeqCst);
         self.snapshot_seen.notify_one();
         let revision = self.registry_revision.load(Ordering::SeqCst);
-        let (generation, registrations) = (1, Vec::new());
+        let (generation, registrations) = (1, Default::default());
         Box::pin(async move {
             Ok(Snapshot {
                 generation,

@@ -25,7 +25,7 @@ CI_PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
 TUI_RELAY_TESTS = REPO_ROOT / "scripts/e2e/tui_relay"
 CENSUS_TARGET = "services::discord::tui_prompt_relay::tests::scenario_census_e2e"
 RELAY_MANIFEST = REPO_ROOT / "scripts/relay_authority_contract_targets.json"
-# The census runs in the single nextest run; the build job proves its floor on that run's list.
+# The census runs in the single nextest run; base_compare proves its floor on that run's list.
 FLOOR_COMMAND = 'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"'
 
 
@@ -73,7 +73,7 @@ class E2eScenarioLaneWiring(unittest.TestCase):
 
     def assert_floor(self, path: Path) -> None:
         jobs = workflow_jobs(path)
-        floor_steps = [step for step in jobs["rust_build"]["steps"] if FLOOR_COMMAND in str(step.get("run", "")).splitlines()]
+        floor_steps = [step for step in jobs["base_compare"]["steps"] if FLOOR_COMMAND in str(step.get("run", "")).splitlines()]
         self.assertEqual(len(floor_steps), 1)
         self.assertNotIn("if", floor_steps[0])
         self.assertNotIn("continue-on-error", floor_steps[0])
@@ -84,7 +84,7 @@ class E2eScenarioLaneWiring(unittest.TestCase):
     def assert_required(self, path: Path) -> None:
         judge = workflow_jobs(path)["required_contexts"]
         self.assertEqual(judge["if"], JUDGE_IF)
-        self.assertLessEqual({"rust_build", "rust_tests", "test_evidence"}, set(judge["needs"]))
+        self.assertLessEqual({"rust_build", "base_compare", "rust_tests", "test_evidence"}, set(judge["needs"]))
         sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
         import nextest_required
         sys.path.pop(0)
@@ -93,7 +93,7 @@ class E2eScenarioLaneWiring(unittest.TestCase):
 
     def test_shared_workflow_rejects_a_missing_census_dependency(self) -> None:
         jobs = {
-            "rust_build": {"steps": [{"run": FLOOR_COMMAND}]},
+            "base_compare": {"steps": [{"run": FLOOR_COMMAND}]},
             "required_contexts": {
                 "name": JUDGE_NAME, "if": JUDGE_IF, "needs": ["rust_tests", "test_evidence"],
             },
