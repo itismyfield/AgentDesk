@@ -594,9 +594,20 @@ fn owned_hold(reason: &'static str) -> SubmissionError {
     SubmissionError::Legacy(format!("herdr turn: {reason}"))
 }
 
+fn modal_hold(logical: &str, target: &HerdrTarget) -> SubmissionError {
+    use crate::services::claude_tui::{input::PreparationHold, owner_input};
+    owner_input::record_preparation_watch(Box::new(busy::composer_probe(target.clone())));
+    owner_input::vetoed("Modal");
+    SubmissionError::Held(PreparationHold {
+        modal: true,
+        ..PreparationHold::before(logical, "Modal", "herdr turn: Modal".into())
+    })
+}
+
 fn owned_composer(
     target: &HerdrTarget,
     cancel: Option<&CancelToken>,
+    modal: impl FnOnce() -> SubmissionError,
 ) -> Result<(), SubmissionError> {
     if cancel_requested(cancel) {
         return Err(owned_hold("cancelled"));
@@ -606,14 +617,10 @@ fn owned_composer(
     let capture = target
         .capture_ansi(-80)
         .ok_or_else(|| owned_hold("capture_unavailable"))?;
-    admit(&capture, true).map_err(|veto| {
-        owned_hold(if veto == Veto::Modal {
-            "Modal"
-        } else {
-            "capture_unavailable"
-        })
-    })?;
-    Ok(())
+    admit(&capture, true).map_err(|veto| match veto {
+        Veto::Modal => modal(),
+        _ => owned_hold("capture_unavailable"),
+    })
 }
 
 /// The launch of `turn`, for tests outside this module.
@@ -824,7 +831,9 @@ fn followup(
                 Some(format!("{socket}#{pane}")),
                 Box::new(clear_epoch::scoped_effect(move |frame| {
                     let written = with_composer_mutation_lock(&logical, || {
-                        owned_composer(&target, cancel.as_deref())?;
+                        owned_composer(&target, cancel.as_deref(), || {
+                            modal_hold(&logical, &target)
+                        })?;
                         if crate::services::tui_input::human_frame::history::v2::scoped_source()
                             .is_some_and(|source| source.is_err())
                         {
