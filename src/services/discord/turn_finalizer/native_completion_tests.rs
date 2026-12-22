@@ -820,17 +820,11 @@ mod work_dispatch {
                 super::Disposition::Executed,
             );
             let (row, end) = proof.membership_range.unwrap();
+            let source = entry.ticket.source.as_ref().unwrap();
             let receipt = settlement::Receipt {
                 source: settlement::SourceId {
-                    path: entry
-                        .ticket
-                        .source
-                        .as_ref()
-                        .unwrap()
-                        .transcript
-                        .display()
-                        .to_string(),
-                    ino,
+                    path: source.transcript.display().to_string(),
+                    ino: source.file[1],
                 },
                 generation: shared.restart.current_generation,
                 kind: settlement::ReceiptKind::User,
