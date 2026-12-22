@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 from scripts.ci.check_action_pins import action_pin, audit_pins, pinned_action
-from scripts.ci.nextest_required import SCRIPT_JOBS, gate_verdict
+from scripts.ci.nextest_required import SCRIPT_JOBS
 from scripts.ci.script_check_registry import registry_text
 
 
@@ -1580,17 +1580,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
                         self.assertIn(check, jobs[worker]["needs"])
 
     def test_required_gate_rejects_failed_fast_check_with_skipped_workers(self) -> None:
-        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        needs = {job: {"result": "success"} for job in jobs["required_contexts"]["needs"]}
-        needs["changes"]["outputs"] = dict.fromkeys(
-            ("rust_build", "rust_tests", "rust_or_policy", "relay_contract", "high_risk_recovery",
-             "dashboard", "cross_os_rust", "relay_authority_mutations"), "true")
-        needs["changes"]["outputs"]["dashboard"] = "false"
-        needs["dashboard"]["result"] = "skipped"
-        self.assertTrue(gate_verdict(needs, "success")[0])
-        needs["lint"]["result"] = "failure"
-        needs["rust_tests"]["result"] = "skipped"
-        self.assertFalse(gate_verdict(needs, "success")[0])
+        from tests.test_comment_only_ci_gate import HEAVY_RAW, WorkflowSimulation
+
+        baseline = WorkflowSimulation(HEAVY_RAW, "false", scope_workers="[0]")
+        self.assertEqual(baseline.gate(), "success")
+        failed = WorkflowSimulation(HEAVY_RAW, "false", scope_workers="[0]", forced={"lint": "failure"})
+        for worker in ("rust_scope", "rust_tests"):
+            self.assertEqual(baseline.results[worker], "success")
+            self.assertEqual(failed.results[worker], "skipped")
+        self.assertFalse(failed.verdicts()["Library test sweep (ubuntu-latest)"][0])
+        self.assertEqual(failed.gate(), "failure")
 
     def test_required_job_needs_closure_has_role_specific_scheduling_policy(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
