@@ -158,6 +158,7 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
     },
 ];
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProviderCatalogEntry {
     pub id: String,
