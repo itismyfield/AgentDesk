@@ -10,7 +10,7 @@ pub struct NativePort {
 #[cfg(unix)]
 pub struct Snapshot {
     pub generation: u64,
-    pub registrations: Vec<super::super::input_facts::native::Registration>,
+    pub registrations: Arc<[super::super::input_facts::native::Registration]>,
     pub registry_revisions: Vec<u64>,
     pub has_open_barrier: bool,
 }
