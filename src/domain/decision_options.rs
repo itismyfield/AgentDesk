@@ -56,7 +56,6 @@ pub fn fits(texts: [&str; 4], asked: &[AskOption]) -> bool {
     options.chain(texts).map(units).sum::<usize>() <= ASKED_LIMIT
 }
 
-/// One option of a request, in the order it was asked.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct OptionRow {
     pub label: String,
