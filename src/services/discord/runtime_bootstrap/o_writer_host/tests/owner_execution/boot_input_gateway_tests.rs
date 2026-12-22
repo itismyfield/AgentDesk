@@ -1008,6 +1008,9 @@ async fn history_response(
                 "avatar":null,"bot":true}))
             .into_response();
         }
+        if let Some(guilds) = discord_mock::current_user_guilds(&path) {
+            return axum::Json(guilds).into_response();
+        }
         if path == format!("/api/v10/channels/{}", state.channel) {
             return axum::Json(discord_mock::guild_channel_json(
                 state.channel,
