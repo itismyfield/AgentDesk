@@ -1,5 +1,17 @@
 use super::*;
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct AgentTurnStopResponse {
+    #[cfg_attr(test, ts(skip))]
+    #[serde(flatten)]
+    details: Value,
+    ok: bool,
+    agent_id: String,
+    session_key: String,
+    status: &'static str,
+}
+
 /// POST /api/agents/:id/turn/stop
 pub async fn stop_agent_turn(
     State(state): State<AppState>,
@@ -48,10 +60,6 @@ pub async fn stop_agent_turn(
                 body["intent"].as_str(),
                 Some("recorded" | "already_recorded")
             );
-            body["ok"] = json!(accepted);
-            body["agent_id"] = json!(id);
-            body["session_key"] = json!(session.session_key);
-            body["status"] = json!(if accepted { "stopping" } else { "refused" });
             body["queue_preserved"] = json!(true);
             body["turn_completed_at"] = serde_json::Value::Null;
             return (
@@ -60,7 +68,13 @@ pub async fn stop_agent_turn(
                 } else {
                     StatusCode::CONFLICT
                 },
-                Json(body),
+                Json(json!(AgentTurnStopResponse {
+                    details: body,
+                    ok: accepted,
+                    agent_id: id,
+                    session_key: session.session_key.clone(),
+                    status: if accepted { "stopping" } else { "refused" },
+                })),
             );
         }
     }
@@ -133,23 +147,19 @@ pub async fn stop_agent_turn(
 
         mark_session_disconnected_pg(pool, &session_key).await;
 
-        let status = StatusCode::OK;
-        let Json(mut body) = Json(json!({
-            "ok": true,
-            "session_key": session_key,
-            "tmux_session": tmux_name,
-            "tmux_killed": lifecycle.tmux_killed,
-            "lifecycle_path": lifecycle.lifecycle_path,
-            "queued_remaining": lifecycle.queue_depth,
-            "queue_preserved": lifecycle.queue_preserved,
-        }));
-        body["agent_id"] = json!(id);
-        body["session_key"] = json!(session_key);
-        body["status"] = json!(if status == StatusCode::OK {
-            "stopped"
-        } else {
-            "error"
-        });
-        (status, Json(body))
+        let body = AgentTurnStopResponse {
+            details: json!({
+                "tmux_session": tmux_name,
+                "tmux_killed": lifecycle.tmux_killed,
+                "lifecycle_path": lifecycle.lifecycle_path,
+                "queued_remaining": lifecycle.queue_depth,
+                "queue_preserved": lifecycle.queue_preserved,
+            }),
+            ok: true,
+            agent_id: id,
+            session_key,
+            status: "stopped",
+        };
+        (StatusCode::OK, Json(json!(body)))
     }
 }
