@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { TokenAnalyticsResponse } from "../../types";
-import { StatsBreakdown, breakdownLabels, shareLabel } from "./StatsBreakdown";
+import { StatsBreakdown } from "./StatsBreakdown";
 import { buildAgentItems, buildAgentSkillRows, buildModelItems, dailySeries, msg } from "./statsModel";
 
 let container: HTMLDivElement;
@@ -12,10 +12,6 @@ const t = (messages: ReturnType<typeof msg>) => messages.ko;
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const dialog = HTMLDialogElement.prototype as HTMLDialogElement & { showModal?: () => void };
-  if (typeof dialog.showModal !== "function") {
-    dialog.showModal = function showModal(this: HTMLDialogElement) { this.setAttribute("open", ""); };
-  }
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -67,33 +63,44 @@ async function render(overrides: Partial<Parameters<typeof StatsBreakdown>[0]> =
     />,
   ));
 }
-const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>(".aui-compact-breakdown-row"));
+const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>("[data-share-row]"));
 
-it("lists models by tokens with their share in the kit list, and switches to agents with the overall cache hit", async () => {
+it("lists models by tokens with share and cost, and switches to agents with the overall cache hit", async () => {
   await render();
-  expect(rows().map((row) => row.dataset.itemId)).toEqual(["claude-big-0", "codex-small-1"]);
+  expect(rows().map((row) => row.dataset.shareRow)).toEqual(["claude-big-0", "codex-small-1"]);
   expect(rows()[0].getAttribute("aria-label")).toBe("Big Model, 800, 전체의 80%");
+  expect(rows()[0].textContent).toContain("$2.50");
   expect(container.querySelector('[data-testid="stats-model-share"]')).not.toBeNull();
 
   const agentsTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent?.includes("에이전트"))!;
   await act(async () => agentsTab.click());
-  expect(container.querySelector('[data-testid="stats-agent-cache"]')?.textContent).toContain("전체 캐시 히트 42.0%");
-  expect(rows().map((row) => row.dataset.itemId)).toEqual(["pm", "qa"]);
+  expect(container.querySelector('[data-testid="stats-agent-cache"]')?.textContent).toContain("전체 캐시 적중률 42.0%");
+  expect(rows().map((row) => row.dataset.shareRow)).toEqual(["pm", "qa"]);
 });
 
-it("opens the selected row's detail with its facts and the agent's top skills", async () => {
+it("opens the selected row's detail in a drawer with its facts and the agent's top skills", async () => {
   await render();
   const agentsTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent?.includes("에이전트"))!;
   await act(async () => agentsTab.click());
-  // A real button takes Tab, Enter and Space; the kit hands its id over and marks the open row.
   expect(rows().map((row) => [row.tagName, row.getAttribute("aria-current")])).toEqual([["BUTTON", null], ["BUTTON", null]]);
   await act(async () => rows()[0].click());
   expect(rows().map((row) => row.getAttribute("aria-current"))).toEqual(["true", null]);
-  const detail = document.querySelector<HTMLElement>('[data-testid="stats-detail-body"]')!;
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const detail = dialog.querySelector<HTMLElement>('[data-testid="stats-detail-body"]')!;
   expect(detail.dataset.item).toBe("pm");
   expect(detail.textContent).toContain("캐시 절감$0.50");
   expect(detail.textContent).toContain("plan-review");
-  expect(detail.textContent).toContain("9 회");
+  expect(detail.textContent).toContain("9회");
+
+  await act(async () => dialog.querySelector<HTMLButtonElement>('button[aria-label="닫기"]')!.click());
+  expect(document.querySelector('[data-testid="stats-detail-body"]')).toBeNull();
+});
+
+it("says so when the open item drops out of the range", async () => {
+  await render();
+  await act(async () => rows()[0].click());
+  await render({ models: [] });
+  expect(document.querySelector('[data-testid="stats-detail-missing"]')?.textContent).toContain("이 기간에는 선택한 항목이 없어요");
 });
 
 it("keeps empty, loading and failed lists distinct", async () => {
@@ -103,15 +110,4 @@ it("keeps empty, loading and failed lists distinct", async () => {
   expect(container.textContent).toContain("분류를 불러오지 못했어요");
   await render({ models: [], agents: [], loading: false, failed: false });
   expect(container.textContent).toContain("표시할 모델 데이터가 없습니다.");
-});
-
-it("speaks a change in the list summary when the kit has one", () => {
-  const summary = breakdownLabels(t).summary!;
-  expect([summary("토큰", "1", { percent: "5%", decrease: true }), summary("토큰", "1", null)]).toEqual(["토큰: 1. 이전 기간보다 5% 줄었어요.", "토큰: 1."]);
-});
-
-it("rounds list shares and marks tiny ones", () => {
-  expect(shareLabel(0)).toBe("0");
-  expect(shareLabel(0.4)).toBe("<1");
-  expect(shareLabel(62.6)).toBe("63");
 });

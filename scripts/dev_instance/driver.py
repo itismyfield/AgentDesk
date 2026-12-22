@@ -56,13 +56,16 @@ def open_instance_log(root):
         os.close(parent)
 
 
-def instance_log(manifest):
+def instance_log(manifest, *, tail=False):
     limit = 8*1024*1024
     with open_instance_log(Path(manifest['root'])) as source:
-        data = source.read(limit+1)
-    if len(data) > limit:
-        raise InstanceError('instance diagnostic snapshot exceeds its bound')
-    return data
+        size = os.fstat(source.fileno()).st_size
+        if size <= limit:
+            return source.read(size)
+        if not tail:
+            raise InstanceError('instance diagnostic snapshot exceeds its bound')
+        source.seek(size-limit-1)
+        return source.read(limit+1).partition(b'\n')[2]
 
 
 def preserve_instance_log(manifest, provider='claude'):
@@ -77,6 +80,11 @@ def preserve_instance_log(manifest, provider='claude'):
     content = re.sub(r"(?im)((?:token|password|authorization|api[_-]?key|(?:client[_-]?)?secret|(?:set[-_])?cookie|private[_-]?key)[\"']?\s*[=:]\s*)[^\r\n]+", r'\1<redacted>', content)
     content = re.sub(r"(?im)^.*\b(?:account|organization|subscription)\w*[\"']?\s*[:=].*$", '<redacted>', content)
     relative = f'outputs/{provider}-instance-startup-{uuid.uuid4().hex}.log'
+    save_attempt_text(root, relative, content)
+    return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
+
+
+def save_attempt_text(root, relative, content):
     parent, name = _open_parent(root, relative, private=True)
     try:
         descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
@@ -84,7 +92,77 @@ def preserve_instance_log(manifest, provider='claude'):
             output.write(content)
     finally:
         os.close(parent)
-    return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
+
+
+def intake_evidence(manifest, inputs):
+    facts = []
+    records = (r'^(?:[0-9]{4}-[^ \n]+[ \t]+)?[ \t]*INFO[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
+               r'(?:\w+::)+(?:intake_stage: (intake_stage)|intake_dispatch::notice: (intake_notice_posted))\s+(.*)$')
+    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', instance_log(manifest, tail=True).decode(errors='replace'))
+    for line in text.splitlines():
+        header = re.match(records, line)
+        if not header:
+            continue
+        fields = dict(re.findall(r'(?:^|\s)(\w+)="?([A-Za-z0-9_]+)"?(?=\s|$)', header[3].split(' placement=', 1)[0]))
+        message = fields.get('input_id') if header[2] else fields.get('msg_id')
+        pair = (fields.get('channel_id'), message)
+        if pair not in inputs and not (header[1] and 'channel_id' not in fields and any(msg == message for _, msg in inputs)):
+            continue
+        if header[1] and fields.get('stage') != 'route':
+            continue
+        keys = ('channel_id', 'input_id', 'provider', 'notice_id', 'notice_kind', 'reason', 'reason_class') if header[2] else (
+            'channel_id', 'msg_id', 'stage', 'result', 'reason')
+        facts.append({k: fields[k] for k in keys if k in fields and len(fields[k]) <= 48})
+    return facts
+
+
+def observe_messages(client, manifest, provider, target, message):
+    rows = client.messages(target, message)
+    posted = {row.get('id') for row in rows if row.get('channel_id') == target
+              and isinstance(row.get('author'), dict) and row['author'].get('bot') is True
+              and row['author'].get('id') == manifest['profile']['bots'][provider]
+              and isinstance(row.get('content'), str) and row['content'].startswith('⛔')}
+    if not posted:
+        return rows, None
+    facts = intake_evidence(manifest, {(target, message)})
+    for row in facts:
+        if (row.get('provider') == provider and row.get('notice_id') in posted
+                and row.get('reason_class') == 'permanent' and row.get('notice_kind') == 'blocked'):
+            return rows, {'status':'UNEVALUABLE(intake_blocked)', 'blocked_reason':row.get('reason', 'permanent_intake_refusal'), 'notice_id':row['notice_id']}
+    return rows, None
+
+
+def save_attempt(manifest, provider, summary):
+    root = Path(manifest['root'])
+    prefix = f'outputs/{provider}-driver-{uuid.uuid4().hex}'
+    if f'{provider}_login' in manifest:
+        try:
+            summary['log_capture'] = preserve_instance_log(manifest, provider)
+        except (InstanceError, OSError, ValueError, TypeError) as error:
+            summary['log_capture'] = {'status':'REFUSED', 'observation_error':type(error).__name__}
+    try:
+        observations = summary.get('observations', {'input':summary}).values()
+        inputs = set()
+        for row in observations:
+            target = row.get('thread_id') or row.get('channel_id')
+            steps = row.get('lifecycle_steps', {}).values()
+            messages = (step['in'] for step in steps) if steps else (row.get('message_id'),)
+            inputs.update((target, message) for message in messages if message)
+        facts = intake_evidence(manifest, inputs) if inputs else []
+        save_attempt_text(root, prefix + '.jsonl', ''.join(json.dumps(row, sort_keys=True)+'\n' for row in facts))
+        summary['attempt_log'] = prefix + '.jsonl'
+    except (InstanceError, OSError, ValueError, TypeError) as error:
+        summary['attempt_log_error'] = type(error).__name__
+    try:
+        def safe(value):
+            if isinstance(value, dict):
+                return {k: '<redacted>' if k == 'observation_error' else safe(v) for k, v in value.items()}
+            return value
+        path = prefix + '.json'
+        save_attempt_text(root, path, json.dumps(safe({**summary, 'attempt_file':path}), sort_keys=True, ensure_ascii=False)+'\n')
+        summary['attempt_file'] = path
+    except (InstanceError, OSError, ValueError, TypeError) as error:
+        summary['attempt_file_error'] = type(error).__name__
 
 
 def active_request(witness, marker):
@@ -309,7 +387,9 @@ def finish_thread_lifecycle(summary, client, assertions, manifest, provider, tar
         message = step['in'] = client.send_prompt(target, prompt)
         summary['transmissions'] = summary['transmission_attempts']
         while time.monotonic() < deadline:
-            rows = client.messages(target, message)
+            rows, refusal = observe_messages(client, manifest, provider, target, message)
+            if refusal:
+                return {**summary, **refusal}
             if verdict:
                 replies = command_replies(rows, target, message, bot)
                 if replies:
@@ -368,8 +448,13 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
 
     if input_target == 'both':
         channel = observe('channel')
-        thread = observe('thread') if time.monotonic() < deadline else {
-            'status':'UNEVALUABLE(timeout)', 'transmissions':0, 'transmission_attempts':0}
+        if channel['status'] == 'UNEVALUABLE(intake_blocked)':
+            thread = {'status':'NOT_RUN(intake_blocked)', 'transmissions':0, 'transmission_attempts':0}
+        elif time.monotonic() < deadline:
+            thread = observe('thread')
+        else:
+            thread = {
+                'status':'UNEVALUABLE(timeout)', 'transmissions':0, 'transmission_attempts':0}
         counts = channel['transmissions'], thread['transmissions']
         summary.update(observations={'channel':channel, 'thread':thread},
                        status=thread['status'] if channel['status'] == 'OBSERVED' else channel['status'],
@@ -377,10 +462,7 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
                        transmission_attempts=channel['transmission_attempts'] + thread['transmission_attempts'])
     else:
         summary.update(observe(input_target))
-    if f'{provider}_login' in manifest:
-        try:summary['log_capture'] = preserve_instance_log(manifest, provider)
-        except (InstanceError, OSError, ValueError, TypeError) as error:
-            summary['log_capture'] = {'status': 'REFUSED', 'observation_error': repr(error)}
+    save_attempt(manifest, provider, summary)
     return summary
 
 
@@ -424,7 +506,9 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
             witness = turn = wake = None
             window = assertions.Window(setup_marker_id=message)
             while time.monotonic()<first_deadline:
-                rows = client.messages(target, message)
+                rows, refusal = observe_messages(client, manifest, provider, target, message)
+                if refusal:
+                    return {**summary, **refusal}
                 original = client.message(target, message) if rows and (not direct or provider == 'codex') else None
                 if original and not direct and not witness:
                     with suppress(OSError, ValueError):
@@ -485,6 +569,14 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                         summary['observation_error'] = repr(error)
                 time.sleep(min(1.0,max(0,first_deadline-time.monotonic())))
             else:
+                if not direct and not witness:
+                    summary['reason'] = 'missing_owned_input_witness'
+                elif not turn and not busy_wake:
+                    summary['reason'] = 'missing_terminal_transcript'
+                elif require_launch and not summary.get('herdr_launch_log'):
+                    summary['reason'] = 'missing_herdr_launch'
+                else:
+                    summary['reason'] = 'missing_completion_evidence'
                 return summary
             return finish_thread_lifecycle(summary, client, assertions, manifest, provider, target, deadline)
     except (InstanceError,OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,http.client.HTTPException) as error:

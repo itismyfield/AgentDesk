@@ -8,23 +8,18 @@ import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import type { Agent } from "../../types";
 import { copyText } from "../agent-manager/TurnTranscriptModel";
 import { formatTranscriptTimestamp } from "../agent-manager/turn-transcript-utils";
-import { Cap, KitCard, Num, Well } from "../common/KitPrimitives";
+import { Cap, KitCard, Num } from "../common/KitPrimitives";
 import { auditProviders, defaultAuditProvider } from "./auditModel";
 import { AuditDetailHeader } from "./AuditWorkspace";
 
 type Tr = (ko: string, en: string) => string;
 
-/** Full-width 44px touch button style used for phone fold footers inside cards. */
 export const FULL_TOUCH_BUTTON_STYLE = {
   "--aui-button-clean-h": "44px",
   "--aui-button-clean-muted": "var(--fg-dim)",
   width: "100%",
 } as CSSProperties;
 
-/** Raw prompt or anchor text inside a `Well`: line breaks kept, long lines wrapped cleanly. */
-export const AUDIT_PRE_CLASS = "m-0 overflow-x-hidden font-mono text-xs leading-5 whitespace-pre-wrap text-[var(--fg-dim)] [overflow-wrap:anywhere]";
-
-/** What every tab's detail gets from the page: the open agent, its provider choice and the layout. */
 export interface AuditDetailProps {
   agent: Agent;
   provider: AuditProvider;
@@ -38,7 +33,6 @@ export interface AuditDetailProps {
 
 export const counter = (isKo: boolean) => (value: number) => value.toLocaleString(isKo ? "ko-KR" : "en-US");
 
-/** Reads already cached in this visit; observers stay disabled so the agent list never triggers extra requests. */
 export function useCachedReads<T, K extends readonly unknown[]>(
   list: Agent[],
   read: (agentId: string, provider: AuditProvider) => UseQueryOptions<T, Error, T, K>,
@@ -47,7 +41,6 @@ export function useCachedReads<T, K extends readonly unknown[]>(
   return (agent) => reads[list.indexOf(agent)]?.data as T | undefined;
 }
 
-/** List captions from reads already cached in this visit, falling back to bound provider labels. */
 export function useCachedCaptions<T, K extends readonly unknown[]>(
   list: Agent[],
   read: (agentId: string, provider: AuditProvider) => UseQueryOptions<T, Error, T, K>,
@@ -60,7 +53,6 @@ export function useCachedCaptions<T, K extends readonly unknown[]>(
   };
 }
 
-/** Provider, session start (KST) and where the copy came from; `saved` names the copy when no session is live. */
 export function sessionMeta({ provider, providers, phone, isKo, tr }: AuditDetailProps, startedAt: string | null | undefined, origin: AuditOrigin | undefined, saved: string): string {
   const started = startedAt ? formatTranscriptTimestamp(startedAt, isKo) : null;
   return [
@@ -70,7 +62,6 @@ export function sessionMeta({ provider, providers, phone, isKo, tr }: AuditDetai
   ].filter(Boolean).join(" · ");
 }
 
-/** Copies text and reports the outcome for two seconds, per key when several buttons copy. */
 export function useCopyFeedback<K>(tr: Tr) {
   const [copied, setCopied] = useState<{ key: K; ok: boolean } | null>(null);
   const copy = (key: K, text: string) => {
@@ -90,7 +81,6 @@ export interface ShareSegment {
   label?: string;
 }
 
-/** Multi-segment proportional bar (`10px` on desktop, `8px` on phone) with optional swatch legend; candidate for `KitPrimitives`. */
 export function ShareBar({
   segments,
   ariaLabel,
@@ -109,7 +99,7 @@ export function ShareBar({
         role="img"
         aria-label={ariaLabel}
         data-testid={testId}
-        className={`flex gap-0.5 overflow-hidden rounded-full bg-[var(--bg-3)] ${compact ? "h-2" : "h-2.5"}`}
+        className={`flex gap-0.5 overflow-hidden rounded-full bg-[var(--bg-3)] ${compact ? "h-1.5" : "h-2"}`}
       >
         {segments.map((segment) => (
           <i key={segment.key} className="block h-full" style={{ flex: `${segment.value} 1 0`, background: segment.color }} />
@@ -136,7 +126,6 @@ export interface FilterChipOption<T extends string> {
   disabled?: boolean;
 }
 
-/** Pill radiogroup filter bar (`--accent-soft` active, `--bg-3` idle, 44px touch targets); candidate for `KitPrimitives`. */
 export function FilterChipGroup<T extends string>({
   value,
   onChange,
@@ -163,7 +152,7 @@ export function FilterChipGroup<T extends string>({
     onChange(next.opt.value);
   };
   return (
-    <div role="radiogroup" aria-label={ariaLabel} onKeyDown={onKeyDown} className="flex flex-wrap gap-2">
+    <div role="radiogroup" aria-label={ariaLabel} onKeyDown={onKeyDown} className="flex flex-wrap gap-1.5">
       {options.map((option, index) => {
         const active = option.value === value;
         return (
@@ -176,11 +165,11 @@ export function FilterChipGroup<T extends string>({
             disabled={option.disabled}
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(option.value)}
-            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-xs leading-none font-medium whitespace-nowrap transition-colors min-[900px]:pointer-fine:min-h-[30px] pointer-coarse:min-h-11 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--r-sm)] border px-2.5 text-xs leading-none font-medium whitespace-nowrap transition-colors min-[900px]:pointer-fine:min-h-[30px] pointer-coarse:min-h-11 disabled:cursor-not-allowed disabled:opacity-40"
             style={
               active
-                ? { background: "var(--accent-soft)", color: "var(--accent-fg)" }
-                : { background: "var(--bg-3)", color: "var(--fg-dim)" }
+                ? { background: "var(--accent-soft)", borderColor: "transparent", color: "var(--accent-fg)" }
+                : { background: "transparent", borderColor: "var(--line-soft)", color: "var(--fg-dim)" }
             }
           >
             <span>{option.label}</span>
@@ -198,7 +187,6 @@ export interface AuditStat {
   warn?: boolean;
 }
 
-/** Detail head card: sticky top bar + summary section on phones, unified `KitCard` on desktop. */
 export function AuditSummaryCard({ detail, label, meta, fetching, onRefresh, actions, stats, children }: {
   detail: AuditDetailProps;
   label: string;
@@ -211,7 +199,6 @@ export function AuditSummaryCard({ detail, label, meta, fetching, onRefresh, act
 }) {
   const { agent, provider, providers, onProvider, onBack, phone, isKo, tr } = detail;
   const count = counter(isKo);
-  const tone = (warn?: boolean) => (warn ? "text-[var(--warn)]" : "text-[var(--fg)]");
   const header = (
     <AuditDetailHeader
       agent={agent}
@@ -248,24 +235,25 @@ export function AuditSummaryCard({ detail, label, meta, fetching, onRefresh, act
     </div>
   ) : null;
 
+  const summary = stats ? (
+    <div data-testid="audit-summary" className="flex flex-wrap gap-x-5 gap-y-1 text-[13px] leading-5">
+      {stats.map((stat) => (
+        <span key={stat.label}>
+          <Num className={`font-semibold ${stat.warn ? "text-[var(--warn-fg)]" : "text-[var(--fg)]"}`}>{count(stat.value)}</Num>{" "}
+          <span className="text-[var(--fg-muted)]">{stat.label}</span>
+        </span>
+      ))}
+    </div>
+  ) : null;
+
   if (phone) {
-    const hasBody = Boolean(providerSwitch || stats || children);
     return (
       <>
         {header}
-        {hasBody ? (
+        {providerSwitch || summary || children ? (
           <section aria-label={label} className="flex min-w-0 flex-col gap-3">
             {providerSwitch}
-            {stats ? (
-              <div data-testid="audit-summary" className="grid grid-cols-3 gap-2">
-                {stats.map((stat) => (
-                  <Well key={stat.label} className="px-2.5 py-2">
-                    <Num className={`block text-sm leading-5 font-semibold ${tone(stat.warn)}`}>{count(stat.value)}</Num>
-                    <Cap className="block">{stat.label}</Cap>
-                  </Well>
-                ))}
-              </div>
-            ) : null}
+            {summary}
             {children}
           </section>
         ) : null}
@@ -274,20 +262,10 @@ export function AuditSummaryCard({ detail, label, meta, fetching, onRefresh, act
   }
 
   return (
-    // card-clean's unlayered padding beats Tailwind px/py on the root, so the card's own variable sets it.
-    <KitCard as="section" aria-label={label} style={{ gap: 10, "--ui-crdc-pad": "14px 16px" } as CSSProperties}>
+    <KitCard as="section" aria-label={label} style={{ gap: 12, "--ui-crdc-pad": "14px 16px" } as CSSProperties}>
       {header}
       {providerSwitch}
-      {stats ? (
-        <div data-testid="audit-summary" className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
-          {stats.map((stat) => (
-            <span key={stat.label}>
-              <Num className={`font-semibold ${tone(stat.warn)}`}>{count(stat.value)}</Num>{" "}
-              <span className="text-[var(--fg-muted)]">{stat.label}</span>
-            </span>
-          ))}
-        </div>
-      ) : null}
+      {summary}
       {children}
     </KitCard>
   );

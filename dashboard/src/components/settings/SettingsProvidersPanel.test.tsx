@@ -1,14 +1,10 @@
 // @vitest-environment happy-dom
 
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { payloadContainsSecrets, type ProviderAuthProvider } from "./SettingsProvidersModel";
-import {
-  SettingsProvidersPanel,
-  buildSettingsProviderSlots,
-  buildSettingsProviderStatusItems,
-} from "./SettingsProvidersPanel";
+import type { ProviderAuthProvider } from "./SettingsProvidersModel";
+import { SettingsProvidersPanel } from "./SettingsProvidersPanel";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -53,141 +49,102 @@ const SAMPLE_PROVIDERS: ProviderAuthProvider[] = [
   },
 ];
 
+async function mount(tr: typeof ko, extra: Partial<ComponentProps<typeof SettingsProvidersPanel>["accounts"]> = {}) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const accounts = {
+    providers: SAMPLE_PROVIDERS,
+    loading: false,
+    error: null,
+    pendingLogin: null,
+    startingProviderId: null,
+    removingAccountKey: null,
+    reload: vi.fn(),
+    addAccount: vi.fn(async () => undefined),
+    completeLogin: vi.fn(async () => undefined),
+    removeAccount: vi.fn(async () => undefined),
+    setPrimary: vi.fn(async () => undefined),
+    ...extra,
+  };
+  await act(async () => {
+    root.render(<SettingsProvidersPanel accounts={accounts} warningPct={75} dangerPct={90} tr={tr} />);
+  });
+  const row = (id: string) => container.querySelector<HTMLElement>(`[data-testid="settings-provider-${id}"]`)!;
+  const button = (scope: ParentNode, text: string) => [...scope.querySelectorAll("button")].find((item) => item.textContent?.trim() === text);
+  return { container, accounts, row, button, unmount: () => act(async () => root.unmount()) };
+}
+
 describe("SettingsProvidersPanel", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     vi.useRealTimers();
   });
 
-  it("derives ProviderStatus and read-only auth slots without holding raw secrets", () => {
-    const statusItems = buildSettingsProviderStatusItems(
-      SAMPLE_PROVIDERS,
-      75,
-      90,
-      ko,
-    );
-    expect(statusItems.map((s) => ({ id: s.id, status: s.status, latencyMs: s.latencyMs, days: s.days }))).toEqual([
-      { id: "claude", status: "operational", latencyMs: undefined, days: [] },
-      { id: "codex", status: "degraded", latencyMs: undefined, days: [] },
-    ]);
-
-    const unreadable: ProviderAuthProvider[] = [
-      { id: "claude", default_home: "~/.claude", primary_profile_id: "default", accounts: [account({ id: "default", home: "~/.claude", usage: usage({ unsupported: true }) })] },
-      { id: "codex", default_home: "~/.codex", primary_profile_id: "default", accounts: [account({ id: "default", home: "~/.codex" })] },
-      { id: "codex", default_home: "~/.codex", primary_profile_id: "default", accounts: [account({ id: "default", home: "~/.codex", usage: usage({ buckets: [{ name: "7d", utilization: null }] }) })] },
-      { id: "claude", default_home: "~/.claude", primary_profile_id: "default", accounts: [account({ id: "default", home: "~/.claude", usage: usage({ stale: true }) })] },
-    ];
-    const unreadableItems = buildSettingsProviderStatusItems(unreadable, 75, 90, ko);
-    expect(unreadableItems.map((i) => i.status)).toEqual(["unknown", "unknown", "unknown", "degraded"]);
-    expect(unreadableItems[0].incident?.title).toBe("Claude 사용량 확인 불가");
-
-    const slots = buildSettingsProviderSlots(SAMPLE_PROVIDERS, ko);
-    expect(slots).toEqual([
-      { providerId: "claude", connected: true, detail: "프로필 1개 · 기본 슬롯" },
-      { providerId: "codex", connected: true, detail: "프로필 2개 · 기본: work" },
-    ]);
-    expect(buildSettingsProviderSlots([{ ...SAMPLE_PROVIDERS[0], accounts: [] }], en)).toEqual([
-      { providerId: "claude", connected: false, detail: "No profiles yet" },
-    ]);
-    expect(payloadContainsSecrets(slots)).toBe(false);
-  });
-
-  it("renders ProviderStatus and a read-only slot list with no key controls and zero auto-polling timers", async () => {
+  it("shows one line per provider, opens details on demand and never polls", async () => {
     vi.useFakeTimers();
-    const reload = vi.fn(() => undefined);
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
+    const { container, accounts, row, button, unmount } = await mount(ko);
+    expect(row("claude").textContent).toContain("35% 사용");
+    expect(row("codex").textContent).toContain("82% 사용");
+    expect(container.querySelector('[data-testid^="settings-provider-account-"]')).toBeNull();
+    expect(container.textContent).not.toMatch(/sk-|••••/);
+    expect(container.querySelector("input")).toBeNull();
 
-    await act(async () => {
-      root.render(
-        <SettingsProvidersPanel
-          accounts={{
-            providers: SAMPLE_PROVIDERS,
-            loading: false,
-            error: null,
-            pendingLogin: null,
-            startingProviderId: null,
-            removingAccountKey: null,
-            reload,
-            addAccount: async () => undefined,
-            completeLogin: async () => undefined,
-            removeAccount: async () => undefined,
-            setPrimary: async () => undefined,
-          }}
-          warningPct={75}
-          dangerPct={90}
-          tr={ko}
-        />,
-      );
-    });
+    const toggle = row("codex").querySelector("button")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(row("codex").textContent).toContain("주의 기준 75%");
+    const [first, second] = [...row("codex").querySelectorAll<HTMLElement>('[data-testid^="settings-provider-account-"]')];
+    expect(first.textContent).toContain("기본 로그인");
+    expect(second.textContent).toContain("~/.adk/profiles/codex/work");
+    expect(second.textContent).toContain("reviewer");
+    expect(second.querySelector('[data-testid="settings-provider-usage-bar"]')?.getAttribute("data-level")).toBe("warning");
 
-    const summary = container.querySelector<HTMLElement>('[data-testid="settings-providers-summary"]');
-    expect(summary).not.toBeNull();
+    await act(async () => button(first, "먼저 쓰기")!.click());
+    expect(accounts.setPrimary).toHaveBeenCalledWith("codex", "default");
+    expect(button(second, "먼저 쓰기")).toBeUndefined();
+    await act(async () => button(row("codex"), "계정 추가")!.click());
+    expect(accounts.addAccount).toHaveBeenCalledWith("codex");
 
-    const statusKit = container.querySelector<HTMLElement>('[data-testid="settings-provider-status-kit"]');
-    expect(statusKit?.textContent).toContain("프로바이더 가용 상태");
-    statusKit!.querySelectorAll("style").forEach((el) => el.remove());
-    expect(statusKit!.textContent).toContain("주의 1 · 사용 가능 1");
-    expect(statusKit!.textContent).not.toMatch(/Refresh in|Operational|Degraded|Outage|uptime|\d ms|%/i);
-    expect(statusKit!.querySelector(".aui-provider-status-bar")).toBeNull();
-
-    const slotList = container.querySelector<HTMLElement>('[data-testid="settings-provider-slots"]')!;
-    expect(slotList.textContent).toContain("인증 슬롯 연결 현황 (읽기 전용)");
-    expect(slotList.textContent).toContain("프로필 2개 · 기본: work");
-    expect(slotList.textContent).not.toMatch(/sk-|••••/);
-    expect(slotList.querySelectorAll("button, input")).toHaveLength(0);
-
-    // No background polling interval fires reload
-    await act(async () => {
-      vi.advanceTimersByTime(60_000);
-    });
-    expect(reload).not.toHaveBeenCalled();
-
-    // Collapsible toggle works and meets 44px touch target class (`min-h-11`)
-    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="settings-providers-summary-toggle"]');
-    expect(toggle?.className).toContain("min-h-11");
-    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    await act(async () => {
-      toggle!.click();
-    });
-    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector('[data-testid="settings-provider-status-kit"]')).toBeNull();
-
-    await act(async () => root.unmount());
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(accounts.reload).not.toHaveBeenCalled();
+    await act(async () => toggle.click());
+    expect(container.querySelector('[data-testid^="settings-provider-account-"]')).toBeNull();
+    await unmount();
   });
 
-  it("supports English localization via tr(ko, en)", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
+  it("asks before unlinking an extra account and never offers it for the default sign-in", async () => {
+    const { accounts, row, unmount } = await mount(ko);
+    await act(async () => row("codex").querySelector("button")!.click());
+    const menus = row("codex").querySelectorAll<HTMLButtonElement>('[aria-haspopup="menu"]');
+    expect([...menus].map((menu) => menu.getAttribute("aria-label"))).toEqual(["work 계정 메뉴"]);
+    await act(async () => menus[0].click());
+    await act(async () => document.querySelector<HTMLElement>('[role="menuitem"]')!.click());
+    expect(accounts.removeAccount).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("계정 연결을 해제할까요?");
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button, [role="alertdialog"] button')].find((item) => item.textContent?.trim() === "연결 해제")!;
+    await act(async () => confirm.click());
+    expect(accounts.removeAccount).toHaveBeenCalledWith("codex", "work");
+    await unmount();
+  });
 
-    await act(async () => {
-      root.render(
-        <SettingsProvidersPanel
-          accounts={{
-            providers: SAMPLE_PROVIDERS,
-            loading: false,
-            error: null,
-            pendingLogin: null,
-            startingProviderId: null,
-            removingAccountKey: null,
-            reload: () => undefined,
-            addAccount: async () => undefined,
-            completeLogin: async () => undefined,
-            removeAccount: async () => undefined,
-            setPrimary: async () => undefined,
-          }}
-          warningPct={75}
-          dangerPct={90}
-          tr={en}
-        />,
-      );
-    });
+  it("explains a pending sign-in, an error and an empty list, in English too", async () => {
+    const pending = await mount(en, { pendingLogin: { providerId: "codex", profileId: "work", session: "s", attach: "tmux attach -t s" } as never });
+    const login = pending.container.querySelector('[data-testid="settings-providers-login-pending"]')!;
+    expect(login.textContent).toContain("tmux attach -t s");
+    await act(async () => login.querySelector<HTMLButtonElement>('[data-testid="settings-providers-login-complete"]')!.click());
+    expect(pending.accounts.completeLogin).toHaveBeenCalledTimes(1);
+    expect(pending.row("codex").textContent).toContain("82% used");
+    await pending.unmount();
 
-    expect(container.textContent).toContain("Provider availability & auth readiness");
-    expect(container.textContent).toContain("Auth slot readiness (read-only)");
+    const failed = await mount(en, { providers: [], error: "Could not load accounts" });
+    expect(failed.container.querySelector('[role="alert"]')?.textContent).toContain("Could not load accounts");
+    expect(failed.container.textContent).not.toContain("No accounts to show");
+    await failed.unmount();
 
-    await act(async () => root.unmount());
+    const empty = await mount(en, { providers: [] });
+    expect(empty.container.textContent).toContain("No accounts to show");
+    await empty.unmount();
   });
 });

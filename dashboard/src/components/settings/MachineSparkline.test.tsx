@@ -4,7 +4,7 @@ import { MachineSparkline, recentResources } from "./MachineSparkline";
 import type { MachineResources } from "../../api/machineResources";
 
 it("keeps missing network readings as gaps instead of inventing a connected trend", () => {
-  const html = renderToStaticMarkup(<MachineSparkline color="network" label="Ethernet" stale={false}
+  const html = renderToStaticMarkup(<MachineSparkline kind="network" label="Ethernet" stale={false}
     tr={(_ko, en) => en} now={5} values={[
       { at: 1, value: 10 }, { at: 2, value: 20 }, { at: 3, value: null },
       { at: 4, value: 30 }, { at: 5, value: 40 },
@@ -14,7 +14,7 @@ it("keeps missing network readings as gaps instead of inventing a connected tren
 });
 
 it("leaves a gap after expired samples and preserves a fixed fifteen-minute time axis", () => {
-  const html = renderToStaticMarkup(<MachineSparkline color="cpu" label="CPU" stale={false}
+  const html = renderToStaticMarkup(<MachineSparkline kind="cpu" label="CPU" stale={false}
     tr={(_ko, en) => en} now={900_000} values={[
       { at: 0, expiresAt: 30_000, value: 10 }, { at: 10_000, expiresAt: 40_000, value: 20 },
       { at: 890_000, expiresAt: 920_000, value: 30 }, { at: 900_000, expiresAt: 930_000, value: 40 },

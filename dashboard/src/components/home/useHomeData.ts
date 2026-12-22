@@ -12,6 +12,7 @@ import { isTestAgent } from "../../lib/agentHelpers";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { Agent } from "../../types";
 import {
+  summarizeCampaign,
   type HomeHealth,
   type HomeLegacySummary,
   type HomeMementoStatus,
@@ -62,7 +63,8 @@ export interface HomeCampaigns {
 }
 
 export async function loadHomeCampaigns(): Promise<HomeCampaigns> {
-  return { legacy: (await getCampaigns({ view: "home" })).campaigns };
+  const { campaigns } = await getCampaigns();
+  return { legacy: campaigns.map(summarizeCampaign) };
 }
 
 export function campaignTodoSource({ data, failed }: Loaded<HomeCampaigns>): SourceState {

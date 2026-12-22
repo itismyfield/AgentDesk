@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from check_reachability_row_independence import expand_use_tree
 from generate_inventory_docs import (
@@ -360,23 +361,31 @@ def admitted(root, ref, current):
     return Counter({key: len(lines) for key, lines in measured.items()})
 
 
+def format_counts(counts):
+    data = defaultdict(dict)
+    for (path, kind), n in counts.items():
+        data[path][kind] = n
+    return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-ref", default=os.environ.get("TEST_LANE_BASELINE_REF"))
-    parser.add_argument("--measure", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--measure", action="store_true")
+    mode.add_argument("--prune", action="store_true")
     args = parser.parse_args()
     try:
         paths = sorted((ROOT / "src").rglob("*.rs"))
         if not paths:
             raise ValueError("missing Rust source")
         actual = collect(ROOT, {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in paths})
+        counts = Counter({key: len(lines) for key, lines in actual.items()})
         if args.measure:
-            data = defaultdict(dict)
-            for (path, kind), lines in actual.items():
-                data[path][kind] = len(lines)
-            print(json.dumps(data, indent=2, sort_keys=True))
+            print(format_counts(counts), end="")
             return 0
-        baseline = parse_baseline((ROOT / BASELINE).read_text(encoding="utf-8"))
+        baseline_path = ROOT / BASELINE
+        baseline = parse_baseline(baseline_path.read_text(encoding="utf-8"))
         failures = []
         for key in sorted(actual.keys() | baseline.keys()):
             path, kind = key
@@ -384,18 +393,25 @@ def main():
             if len(lines) > baseline[key]:
                 failures.append(f"{path}:{','.join(map(str, lines))} {kind} exceeds baseline {baseline[key]}")
             elif len(lines) < baseline[key]:
-                failures.append(f"{path} {kind} stale baseline {baseline[key]}, measured {len(lines)}")
+                print(f"NOTE: {path} {kind} stale baseline {baseline[key]}, measured {len(lines)}")
         if args.base_ref is not None:
             previous = admitted(ROOT, args.base_ref, baseline)
             for key in sorted(baseline - previous):
                 failures.append(f"{key[0]} {key[1]} baseline increase over {args.base_ref}: {previous[key]} -> {baseline[key]}")
+        if args.prune and baseline - counts:
+            with TemporaryDirectory(dir=baseline_path.parent) as directory:
+                temporary = Path(directory) / baseline_path.name
+                temporary.write_text(format_counts(baseline & counts), encoding="utf-8")
+                temporary.chmod(baseline_path.stat().st_mode)
+                temporary.replace(baseline_path)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"error string ratchet ERROR: {error}")
         return 1
-    print(f"error string ratchet {'FAIL' if failures else 'PASS'}: {sum(map(len, actual.values()))}/{baseline.total()}")
+    print(f"error string ratchet {'FAIL' if failures else 'PASS'}: {counts.total()}/{baseline.total()}")
     if failures:
         print(*failures, sep="\n")
-        print(f"After removing calls, lower counts with python3 scripts/check_error_string_ratchet.py --measure > {BASELINE}")
+    if baseline - counts and not args.prune:
+        print("After removing calls, lower counts with python3 scripts/check_error_string_ratchet.py --prune")
     return int(bool(failures))
 
 

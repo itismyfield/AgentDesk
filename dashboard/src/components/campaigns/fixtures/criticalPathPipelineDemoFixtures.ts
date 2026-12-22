@@ -40,8 +40,8 @@ function makeDemoNode(
 
 export const adkCriticalPathDemoCampaign: Campaign = {
   id: "adk-critical-path-demo",
-  title: "대시보드 크리티컬 패스 & 파이프라인 통합 캠페인",
-  description: "DAG 병목 경로, 슬랙 여유 단계, What-if 지연 시뮬레이션 및 FSM 재작업 루프 검증용 캠페인",
+  title: "대시보드 크리티컬 패스 & 파이프라인 통합 프로젝트",
+  description: "DAG 병목 경로, 슬랙 여유 단계, What-if 지연 시뮬레이션 및 FSM 재작업 루프 검증용 프로젝트",
   status: "active",
   round: 2,
   revision: 12,
