@@ -504,7 +504,10 @@ pub fn encode_project_path(path: &Path) -> String {
 /// transcript through the same resolver the readers here use, instead of
 /// matching a hardcoded `~/.claude` the override would walk away from.
 pub fn default_claude_home() -> Option<PathBuf> {
-    crate::config::test_instance::environment::default_provider_home("claude", "CLAUDE_CONFIG_DIR")
+    crate::config::test_instance::environment::default_provider_home(
+        "claude",
+        std::env::var_os("CLAUDE_CONFIG_DIR"),
+    )
 }
 
 #[cfg(test)]
