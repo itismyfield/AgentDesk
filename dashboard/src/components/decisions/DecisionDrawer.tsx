@@ -1,0 +1,259 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ExternalLink } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { getUserSession, refusalReason, selectOption, sendOpinion, type Decision } from "../../api/decisions";
+import { formatRelativeTime } from "../../app/shellFormatting";
+import { Button } from "../../kit/free/button-clean";
+import { TextArea } from "../../kit/free/text-area-clean";
+import { randomHex } from "../../lib/randomHex";
+import type { Agent } from "../../types";
+import { SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
+import AgentPersona from "../AgentPersona";
+import { Cap, StatusDot, cn } from "../common/KitPrimitives";
+import MarkdownContent from "../common/MarkdownContent";
+import { Drawer } from "../common/overlay/Drawer";
+import { agentName } from "../home/homeModel";
+import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
+import { DECISIONS_KEY, decisionStatus, refusalText, useDecision } from "./decisionModel";
+
+type Tr = (ko: string, en: string) => string;
+type Answer = { ordinal: number } | { text: string; key: string };
+
+const OPINION_LIMIT = 1_800;
+const SESSION_KEY = ["user-session"];
+const HEADING = "m-0 text-[13.5px] leading-5 font-semibold";
+
+function DiscordText({ children, className }: { children: string; className?: string }) {
+  return <MarkdownContent content={children.replace(/\n/g, "  \n")} allowImages={false} className={className} />;
+}
+
+function Options({ decision, picked, onPick, busy, tr }: {
+  decision: Decision;
+  picked: number | null;
+  onPick: (ordinal: number) => void;
+  busy: boolean;
+  tr: Tr;
+}) {
+  const id = useId();
+  const chosen = decision.selection?.ordinal;
+  return (
+    <div role={decision.selectable ? "radiogroup" : "list"} aria-label={tr("선택지", "Options")} className="min-w-0 overflow-hidden rounded-[var(--r-lg)] border border-[var(--line-soft)]">
+      {decision.options.map(({ ordinal, label, detail, recommendation_percent: percent }) => {
+        const on = decision.selectable ? picked === ordinal : chosen === ordinal;
+        const Row = decision.selectable ? "label" : "div";
+        return (
+          <Row
+            key={ordinal}
+            role={decision.selectable ? undefined : "listitem"}
+            className={cn("flex min-w-0 items-start gap-3 border-t border-[var(--line-soft)] px-3 py-3 first:border-t-0 sm:px-4", decision.selectable && "cursor-pointer", on && "bg-[var(--accent-soft)]")}
+          >
+            {decision.selectable ? (
+              <input
+                type="radio"
+                name={id}
+                checked={on}
+                disabled={busy}
+                onChange={() => onPick(ordinal)}
+                aria-labelledby={`${id}-${ordinal}`}
+                aria-describedby={`${id}-${ordinal}-detail`}
+                className="mt-0.5 size-4 shrink-0 accent-[var(--accent)]"
+              />
+            ) : (
+              <span className="grid size-4 shrink-0 translate-y-0.5 place-items-center text-[var(--accent-fg)]">
+                {on ? <Check size={15} strokeWidth={2.5} role="img" aria-label={tr("고른 답", "Chosen")} /> : null}
+              </span>
+            )}
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-baseline justify-between gap-3">
+                <strong id={`${id}-${ordinal}`} className="min-w-0 text-[13.5px] leading-5 font-semibold [overflow-wrap:anywhere]">{label}</strong>
+                {percent === null ? null : <Cap className="shrink-0 tabular-nums">{tr(`추천 ${percent}%`, `${percent}% recommended`)}</Cap>}
+              </span>
+              <span id={`${id}-${ordinal}-detail`} className="mt-1 block text-[13px] leading-5 text-[var(--fg-dim)]">
+                <DiscordText className="[&_ul]:m-0! [&_ul]:p-0!">{detail}</DiscordText>
+              </span>
+            </span>
+          </Row>
+        );
+      })}
+    </div>
+  );
+}
+
+function Opinions({ decision, tr, isKo }: { decision: Decision; tr: Tr; isKo: boolean }) {
+  if (decision.opinion_count === 0) return null;
+  const readable = decision.opinions?.filter((opinion) => opinion.text) ?? [];
+  return (
+    <div className="grid gap-1.5 text-[13px] leading-5">
+      <Cap>
+        {readable.length
+          ? tr(`남긴 의견 ${decision.opinion_count}개`, `${decision.opinion_count} opinions`)
+          : tr(`의견 ${decision.opinion_count}개를 에이전트에게 보냈어요.`, `${decision.opinion_count} opinions were sent to the agent.`)}
+      </Cap>
+      {readable.map((opinion) => (
+        <p key={opinion.event_id} className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {opinion.text} <Cap>{formatRelativeTime(Date.parse(opinion.created_at), isKo)}</Cap>
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent?: Agent; isKo: boolean; tr: Tr }) {
+  const client = useQueryClient();
+  const session = useQuery({
+    queryKey: SESSION_KEY,
+    queryFn: ({ signal }) => getUserSession(signal),
+    refetchOnWindowFocus: true,
+    retry: false,
+  });
+  const [picked, setPicked] = useState<number | null>(null);
+  const [opinion, setOpinion] = useState("");
+  const [connecting, setConnecting] = useState<Answer | null>(null);
+  const opinionKey = useRef({ text: "", key: "" });
+
+  const send = useMutation({
+    mutationFn: (answer: Answer) => "ordinal" in answer
+      ? selectOption(decision.request_id, answer.ordinal)
+      : sendOpinion(decision.request_id, answer.text, answer.key),
+    onSuccess: (_, answer) => { if ("text" in answer) setOpinion(""); },
+    onError: (error, answer) => { if (refusalReason(error) === "user_session_required") setConnecting(answer); },
+    onSettled: () => client.invalidateQueries({ queryKey: DECISIONS_KEY }),
+  });
+  const answer = (next: Answer) => {
+    if (session.data?.authenticated === false) setConnecting(next);
+    else send.mutate(next);
+  };
+  const say = () => {
+    const text = opinion.trim();
+    if (!text) return;
+    if (opinionKey.current.text !== text) opinionKey.current = { text, key: randomHex(16) };
+    answer(opinionKey.current);
+  };
+
+  const status = decisionStatus(decision, tr);
+  const reason = refusalReason(send.error);
+  const problem = send.isError && reason !== "user_session_required" ? refusalText(reason, tr) : null;
+  const sentOpinion = send.isSuccess && "text" in send.variables;
+  const url = decision.discord.thread_url;
+
+  return (
+    <div data-testid="decision-detail" className="grid min-w-0 gap-5 text-[13.5px] leading-[22px] [overflow-wrap:anywhere]">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-[var(--fg-dim)]">
+        <span className="flex min-w-0 items-center gap-2">
+          {agent ? <AgentPersona agent={agent} size={20} /> : null}
+          <span className="min-w-0 truncate">{agent ? agentName(agent, isKo) : decision.agent_id}</span>
+          <Cap>{formatRelativeTime(Date.parse(decision.created_at), isKo)}</Cap>
+        </span>
+        <span className="flex items-center gap-2"><StatusDot tone={status.tone} />{status.label}</span>
+      </div>
+
+      <DiscordText>{decision.context}</DiscordText>
+
+      {decision.images.length ? (
+        <div className="grid gap-1 text-[13px] leading-5 text-[var(--fg-dim)]">
+          <span>{tr(`그림 ${decision.images.length}장은 Discord 글에서 볼 수 있어요.`, `${decision.images.length} images are in the Discord post.`)}</span>
+          {decision.images.map((image) => image.caption ? <Cap key={image.filename}>{image.caption}</Cap> : null)}
+        </div>
+      ) : null}
+
+      <section className="grid min-w-0 gap-3">
+        <h3 className={HEADING}>{decision.selectable ? tr("무엇으로 할까요?", "Which one?") : tr("선택지", "Options")}</h3>
+        <Options decision={decision} picked={picked} onPick={setPicked} busy={send.isPending} tr={tr} />
+        {decision.selectable ? (
+          <Button
+            size="lg"
+            className="justify-self-start"
+            disabled={picked === null}
+            loading={send.isPending && "ordinal" in send.variables}
+            onClick={() => { if (picked !== null) answer({ ordinal: picked }); }}
+          >
+            {tr("이걸로 정하기", "Choose this")}
+          </Button>
+        ) : null}
+        {problem ? <p role="alert" className="m-0 text-[13px] leading-5 text-[var(--err-fg)]">{problem}</p> : null}
+      </section>
+
+      {decision.conclusion ? (
+        <section className="grid gap-1">
+          <h3 className={HEADING}>{tr("결론", "Conclusion")}</h3>
+          <DiscordText>{decision.conclusion}</DiscordText>
+        </section>
+      ) : null}
+
+      {decision.selectable ? (
+        <section className="grid min-w-0 gap-2">
+          <TextArea
+            label={tr("고르기 전에 할 말이 있으면", "Something to say first")}
+            hint={tr("의견을 보내도 결정은 열려 있어요.", "The decision stays open after an opinion.")}
+            value={opinion}
+            maxLength={OPINION_LIMIT}
+            minRows={2}
+            disabled={send.isPending}
+            onChange={(event) => setOpinion(event.target.value)}
+            onSubmitShortcut={say}
+          />
+          <Button
+            variant="secondary"
+            size="lg"
+            className="justify-self-start"
+            disabled={!opinion.trim()}
+            loading={send.isPending && "text" in send.variables}
+            onClick={say}
+          >
+            {tr("의견 보내기", "Send opinion")}
+          </Button>
+          {sentOpinion ? <p role="status" className="m-0 text-[13px] leading-5 text-[var(--fg-dim)]">{tr("의견을 보냈어요.", "Opinion sent.")}</p> : null}
+        </section>
+      ) : null}
+      <Opinions decision={decision} tr={tr} isKo={isKo} />
+
+      {url ? (
+        <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-1.5 justify-self-start text-[13px] font-medium text-[var(--accent-fg)] hover:underline">
+          {tr("Discord 글 보기", "Open the Discord post")}
+          <ExternalLink size={13} aria-hidden />
+        </a>
+      ) : null}
+
+      {connecting ? (
+        <ConnectDeviceDialog
+          tr={tr}
+          onClose={() => setConnecting(null)}
+          onConnected={() => {
+            setConnecting(null);
+            client.setQueryData(SESSION_KEY, { authenticated: true });
+            send.mutate(connecting);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export function DecisionDrawer({ id, listed, agents, isKo, tr, onClose }: {
+  id: string | null;
+  listed?: Decision;
+  agents: ReadonlyMap<string, Agent>;
+  isKo: boolean;
+  tr: Tr;
+  onClose: () => void;
+}) {
+  const query = useDecision(id, listed);
+  const decision = query.data ?? listed;
+  const missing = refusalReason(query.error) === "decision_not_found";
+  const name = tr("결정", "Decision");
+  return (
+    <Drawer open={Boolean(id)} onClose={onClose} title={decision?.title ?? name} ariaLabel={decision?.title ?? name} width="min(560px, 100vw)">
+      {query.isError ? (
+        <div className={cn(decision && "mb-4")}>
+          <SectionErrorRetry
+            message={missing ? tr("이 결정을 찾지 못했어요.", "This decision was not found.") : tr("최신 내용을 불러오지 못했어요.", "Could not load the latest.")}
+            retryLabel={tr("다시 시도", "Retry")}
+            onRetry={missing ? undefined : () => void query.refetch()}
+          />
+        </div>
+      ) : null}
+      {decision ? <DecisionBody key={decision.request_id} decision={decision} agent={agents.get(decision.agent_id)} isKo={isKo} tr={tr} />
+        : query.isError ? null : <SectionLoading label={tr("결정을 불러오는 중", "Loading the decision")} />}
+    </Drawer>
+  );
+}
