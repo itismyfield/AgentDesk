@@ -4,6 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::restart_end::VerifiedEnd;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
@@ -14,7 +15,6 @@ use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
 };
 use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
-use crate::services::tui_turn_state::TuiTurnState;
 
 pub mod native;
 mod queued;
@@ -821,8 +821,7 @@ fn scoped_facts(binding: &SourceBinding, state: &TurnState, value: &Value) -> Ve
         && let TurnState::Open {
             native_turn_id: Some(open),
         } = state
-        && TuiTurnState::claude_classifier_target(value, Some(&binding.source.session_id))
-            == Some(open.as_str())
+        && ClaudeRecord::new(value).refuses(open, Some(&binding.source.session_id))
     {
         return vec![RecordFact::Idle(Some(open.clone()))];
     }
@@ -831,9 +830,7 @@ fn scoped_facts(binding: &SourceBinding, state: &TurnState, value: &Value) -> Ve
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
     match provider {
-        ShadowProvider::Claude => {
-            value["type"] == "user" || TuiTurnState::claude_classifier_target(value, None).is_some()
-        }
+        ShadowProvider::Claude => value["type"] == "user" || ClaudeRecord::new(value).refusal(),
         ShadowProvider::Codex => {
             value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
         }

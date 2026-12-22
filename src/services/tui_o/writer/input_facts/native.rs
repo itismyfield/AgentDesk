@@ -192,6 +192,7 @@ mod projection {
     mod fold;
     mod membership;
     use super::*;
+    use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
@@ -225,6 +226,7 @@ mod projection {
         Closed {
             range: (u64, u64),
             aborted: bool,
+            keyed_refusal: bool,
         },
     }
     struct Fact {
@@ -531,6 +533,7 @@ mod projection {
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
                     aborted: raw.aborted,
+                    keyed_refusal: false,
                 }],
                 receipt: None,
                 notice_absorption: None,
@@ -731,6 +734,7 @@ mod projection {
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, value),
+                                keyed_refusal: ClaudeRecord::new(value).kind == ClaudeKind::Refusal,
                             })
                         }
                         _ => {}

@@ -106,6 +106,8 @@ mod gateway_holder;
 pub(crate) mod restart_report;
 mod router;
 mod runtime_bootstrap;
+mod safety_refusal;
+use adk_discord::services::discord::safety_refusal_card;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
 #[cfg(all(test, unix))]

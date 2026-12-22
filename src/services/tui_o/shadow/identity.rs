@@ -4,6 +4,7 @@
 use serde_json::Value;
 
 use super::{ShadowProvider, THINKING_LABEL_VERSION, UnitKind};
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::discord::response_sanitizer::is_standalone_tui_response_chrome;
 // Variant values only: the write-zero allowlist audits these two, not ProviderKind's methods.
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
@@ -83,6 +84,12 @@ fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
         return vec![RecordFact::Idle(None)];
     }
     match str_at(record, "type") {
+        Some("assistant")
+            if identity_version >= super::SAFETY_REFUSAL_VERSION
+                && ClaudeRecord::new(record).api_refusal() =>
+        {
+            Vec::new()
+        }
         Some("assistant") => std::iter::once(RecordFact::Assistant)
             .chain(claude_blocks(record, identity_version))
             .collect(),

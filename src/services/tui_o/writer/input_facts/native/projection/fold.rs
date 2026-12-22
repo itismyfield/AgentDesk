@@ -64,6 +64,10 @@ struct Member {
 }
 
 impl Member {
+    fn outlives_refusal(&self) -> bool {
+        self.absorbed_range.is_none() && self.row.is_some() && self.row != self.run.native_id
+    }
+
     fn close(
         &self,
         registration: &Registration,
@@ -149,6 +153,7 @@ pub(super) fn reduce(
     let mut fifo_head = 0;
     let mut inputs: Vec<Input> = vec![];
     let mut run: Option<Run> = None;
+    let mut refused_run: Option<Run> = None;
     let mut last_boundary = 0;
     let mut member: Vec<Option<Member>> = vec![None; registered.len()];
     let mut results: Vec<Option<Evidence>> = vec![None; registered.len()];
@@ -205,6 +210,16 @@ pub(super) fn reduce(
                         start: range.0,
                         native_id: native_turn_id.clone(),
                     };
+                    if let Some(refused) = refused_run.take() {
+                        for (owned, result) in member.iter_mut().zip(&results) {
+                            if let Some(owned) = owned
+                                && owned.run == refused
+                                && result.is_none()
+                            {
+                                owned.run = opened.clone();
+                            }
+                        }
+                    }
                     run = Some(opened.clone());
                     for input in &mut inputs {
                         if input.stage != Stage::Attached {
@@ -255,12 +270,17 @@ pub(super) fn reduce(
                         opened_members.push(owner);
                     }
                 }
-                Edge::Closed { range, aborted, .. } => {
+                Edge::Closed {
+                    range,
+                    aborted,
+                    keyed_refusal,
+                } => {
                     last_boundary = range.1;
                     if let Some(closing) = run.take() {
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
                                 && owned.run == closing
+                                && !(*keyed_refusal && owned.outlives_refusal())
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
@@ -275,6 +295,7 @@ pub(super) fn reduce(
                                 ));
                             }
                         }
+                        refused_run = keyed_refusal.then_some(closing);
                     }
                 }
             }
