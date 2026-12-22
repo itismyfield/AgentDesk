@@ -85,6 +85,10 @@ export function useLegacyCampaigns() {
     setCampaigns((current) => current.map((value) => value.id === updated.id && updated.revision >= value.revision ? updated : value));
   }, []);
 
+  const forget = useCallback((campaignId: string) => {
+    setCampaigns((current) => current.filter((value) => value.id !== campaignId));
+  }, []);
+
   const onDeleted = useCallback((campaignId: string) => {
     listRequest.current++; detailRequest.current++;
     setLoading(false); setDetailError(null);
@@ -97,5 +101,5 @@ export function useLegacyCampaigns() {
     setCampaigns((current) => current.filter((value) => value.id !== campaignId));
   }, []);
 
-  return { campaigns, live, loading, error, detailError, refreshedAt, refresh, refreshCampaign, onSaved, onDeleted };
+  return { campaigns, live, loading, error, detailError, refreshedAt, refresh, refreshCampaign, forget, onSaved, onDeleted };
 }

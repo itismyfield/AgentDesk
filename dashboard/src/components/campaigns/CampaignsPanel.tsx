@@ -53,7 +53,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
     return next;
   });
   const [selectedId, setSelectedId] = useState<string | null>(() => linked?.campaign ?? null);
-  const { refresh, refreshCampaign } = legacy;
+  const { refresh, refreshCampaign, forget } = legacy;
   const [node, setNode] = useState<string | null>(linked?.node ?? null);
   const [detailView, setDetailView] = useState<CampaignDetailView>(() => linked?.view ?? "overview");
   const [edit, setEdit] = useState<{ campaign: string; scope: EditScope } | null>(() =>
@@ -89,6 +89,8 @@ export default function CampaignsPanel({ language }: { language: string }) {
   }, [selectedId, listSettled, heldInFull, readDetail]);
   const failedDetail = detailError && detailError.id === selectedId ? detailError : null;
   const missing = failedDetail?.notFound === true && !(campaign && editing);
+  const goneId = missing && campaign ? campaign.id : null;
+  useEffect(() => { if (goneId) forget(goneId); }, [goneId, forget]);
   const error = missing ? null : failedDetail?.message ?? (campaign && selectedId ? null : legacy.error);
 
   const effectiveView: CampaignDetailView =

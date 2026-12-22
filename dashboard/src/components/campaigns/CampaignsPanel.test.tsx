@@ -193,6 +193,14 @@ it("treats an open project as gone once the server says it was deleted", async (
   await poll(new ApiRequestError("Not found", { status: 404 }));
   expect(page()).toContain("This project was not found.");
   expect(container.querySelector("[data-testid=campaign-delete-trigger]")).toBeNull();
+  vi.mocked(getCampaignDetail).mockImplementation(async (id) => {
+    if (id === "ongoing") throw new ApiRequestError("Not found", { status: 404 });
+    return { campaign: { ...campaign, id, title: "Another project" }, live: {} };
+  });
+  await go(at("fresh"));
+  expect(page()).toContain("Another project");
+  await go(at("ongoing"));
+  expect(page()).toContain("This project was not found.");
 });
 
 it("brings the workspace back with the browser history", async () => {
