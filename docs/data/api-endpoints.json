@@ -1356,13 +1356,13 @@
       },
       "delegation": {
         "default": false,
-        "description": "Delegation: returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
+        "description": "Delegation: returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in requester_channel_id or the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
         "location": "body",
         "required": false,
         "type": "boolean"
       },
       "expect_reply": {
-        "description": "Reply-expectation contract appended to the prompt: true → 회신 필수, false → 회신 불필요, omitted → no contract",
+        "description": "Reply-expectation contract appended to the prompt: true → 회신 필수, false → 회신 불필요, omitted → no contract. A delegation sets it from report_by: worker_direct → true, otherwise false; an explicit true with server_card or secretary is 400 expect_reply_conflicts_with_report_by.",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -1379,6 +1379,29 @@
         "required": true,
         "type": "string"
       },
+      "interrupt_policy": {
+        "default": "next_turn",
+        "description": "next_turn waits for the running turn to end; same_turn may join it.",
+        "enum": [
+          "next_turn",
+          "same_turn"
+        ],
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "message_kind": {
+        "description": "Marks the prompt with its message kind; omitted → no mark",
+        "enum": [
+          "request",
+          "proposal",
+          "user_decision",
+          "reply"
+        ],
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "metadata": {
         "description": "Optional trigger metadata injected into the turn context",
         "location": "body",
@@ -1386,7 +1409,7 @@
         "type": "object"
       },
       "next_check_at": {
-        "description": "Delegation only. Future RFC 3339 time; if the delegation has not ended by then the requester channel is woken once. 400 next_check_at_invalid.",
+        "description": "Delegation only. Future RFC 3339 time; if the delegation has not ended by then a turn is started once in the requester channel, or one notice is posted there if it cannot start. 400 next_check_at_invalid.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -1418,12 +1441,18 @@
       },
       "report_by": {
         "default": "server_card",
-        "description": "Delegation only. Who reports the result details: server_card (the result card carries them), secretary (a command-bot message wakes the requester channel once) or worker_direct (the worker reports; a run that left no verified answer falls back to the card). The result card itself is always staged once.",
+        "description": "Delegation only. Who reports the result details: server_card (the result card carries them), secretary (a turn is started once in the requester channel; if it cannot start, the card carries the details) or worker_direct (the worker reports; a run that did not succeed falls back to the card). The result card itself is always staged once.",
         "enum": [
           "server_card",
           "secretary",
           "worker_direct"
         ],
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "requester_channel_id": {
+        "description": "Delegation only. Channel or thread of the requester that receives the cards, notices and wakes instead of its primary channel. Must resolve to from_agent_id. 400 delegation_required.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -1435,7 +1464,7 @@
         "type": "string"
       },
       "supersedes_origin_id": {
-        "description": "Delegation only. Origin of the delegation this one replaces. The start is refused unless that execution is confirmed ended: 404 superseded_delegation_not_found, 403 superseded_requester_mismatch, 409 superseded_delegation_not_stopped or superseded_stop_unconfirmed, 503 superseded_stop_unconfirmed.",
+        "description": "Delegation only. Origin of the delegation this one replaces. The start is refused unless that execution is confirmed ended: 404 superseded_delegation_not_found, 403 superseded_requester_mismatch, 409 superseded_delegation_not_stopped or superseded_stop_unconfirmed, 503 superseded_stop_unconfirmed. An unconfirmed stop is announced once in the requester channel.",
         "location": "body",
         "required": false,
         "type": "string"

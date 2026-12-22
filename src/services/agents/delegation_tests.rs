@@ -17,7 +17,7 @@ async fn admit_origin(
         delegation,
         route,
         ..
-    } = handoff_origin(pool, from, to, delegation, origin, metadata).await?;
+    } = handoff_origin(pool, from, to, delegation, origin, metadata, None).await?;
     if let Some(route) = route {
         route.commit().await.unwrap();
     }
@@ -78,9 +78,17 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         metadata,
         mut route,
         ..
-    } = handoff_origin(&pool, "requester", "worker-a", true, Some(&caller_id), None)
-        .await
-        .unwrap();
+    } = handoff_origin(
+        &pool,
+        "requester",
+        "worker-a",
+        true,
+        Some(&caller_id),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     record_target(
         &pool,
         metadata.as_ref(),
@@ -222,7 +230,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         sqlx::query(moved).execute(&pool).await.unwrap();
     }
 
-    assert_eq!(publish_result_cards(&pool).await.unwrap(), 6);
+    assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 6);
     let refused = [not_its_worker.clone(), stray, unrecorded, caller_id.clone()];
     assert_eq!(withheld().await, refused);
     let cards = || async {
@@ -276,12 +284,12 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         TerminalOutcome::Completed,
     )
     .await;
-    assert_eq!(publish_result_cards(&pool).await.unwrap(), 0);
+    assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 0);
     sqlx::query("UPDATE message_outbox SET status = 'sent', sent_at = NOW()")
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(publish_result_cards(&pool).await.unwrap(), 0);
+    assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 0);
     assert_eq!(cards().await, staged);
     assert_eq!(withheld().await, refused);
 
@@ -457,7 +465,7 @@ async fn delegation_reserved_origins_do_not_block_result_cards_pg() {
     )
     .await;
 
-    let staged = publish_result_cards(&pool).await.unwrap();
+    let staged = publish_result_cards(&pool, None).await.unwrap();
     let cards: Vec<(String, String)> = sqlx::query_as(
         "SELECT target, dedupe_key FROM message_outbox WHERE reason_code = 'delegation.result'",
     )
@@ -694,6 +702,115 @@ async fn staged(pool: &PgPool, origin: &str, reason: &str) -> Vec<(String, Strin
     .unwrap()
 }
 
+#[derive(Default)]
+struct FakeWaker {
+    refuses: bool,
+    wakes: Mutex<Vec<(String, u64, String)>>,
+}
+
+#[async_trait::async_trait]
+impl RequesterWaker for FakeWaker {
+    async fn wake(&self, _pool: &PgPool, wake: RequesterWake) -> Result<(), String> {
+        let seen = (wake.requester_agent, wake.channel, wake.prompt);
+        self.wakes.lock().unwrap().push(seen);
+        if self.refuses {
+            return Err("no runtime".into());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_requester_that_cannot_be_woken_still_gets_the_result_and_the_check_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_agent(&pool, "requester", Some("7000001"), None).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    let refusing = FakeWaker {
+        refuses: true,
+        ..Default::default()
+    };
+    let wakers: [Option<&dyn RequesterWaker>; 2] = [Some(&refusing), None];
+    for (index, waker) in wakers.into_iter().enumerate() {
+        let secretary = Some(ReportBy::Secretary);
+        let mut terms =
+            DelegationTerms::from_request(true, "requester", secretary, None, None).unwrap();
+        terms.next_check_at_ms = Some(chrono::Utc::now().timestamp_millis() - 1_000);
+        let origin = delegated(&pool, &terms).await;
+        assert_eq!(wake_overdue_delegations(&pool, waker).await.unwrap(), 1);
+        assert_eq!(wake_overdue_delegations(&pool, waker).await.unwrap(), 0);
+        let checks = staged(&pool, &origin, "delegation.check").await;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].0, "notify");
+
+        let turn = format!("discord:7340901:{}", 301 + index);
+        let events = json!([{"kind": "result", "status": "success", "content": "Final: 42"}]);
+        sqlx::query(
+            "INSERT INTO session_transcripts (turn_id, channel_id, provider, events_json)
+             VALUES ($1, '7340901', 'antigravity', $2)",
+        )
+        .bind(&turn)
+        .bind(events)
+        .execute(&pool)
+        .await
+        .unwrap();
+        end_turn(&pool, &turn, &[&origin], TerminalOutcome::Completed).await;
+        assert_eq!(publish_result_cards(&pool, waker).await.unwrap(), 1);
+        let cards = staged(&pool, &origin, "delegation.result").await;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].0, "notify");
+        assert!(cards[0].1.contains("Final: 42"), "{}", cards[0].1);
+    }
+    assert_eq!(refusing.wakes.lock().unwrap().len(), 2);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[test]
+fn only_the_report_owner_owes_the_requester_a_reply() {
+    let terms = |delegation, report_by| {
+        DelegationTerms::from_request(delegation, "sec", report_by, None, None).unwrap()
+    };
+    for report_by in [None, Some(ReportBy::ServerCard), Some(ReportBy::Secretary)] {
+        let terms = terms(true, report_by);
+        assert_eq!(terms.expect_reply(None), Ok(Some(false)));
+        assert_eq!(terms.expect_reply(Some(false)), Ok(Some(false)));
+        assert!(terms.expect_reply(Some(true)).is_err());
+    }
+    let direct = terms(true, Some(ReportBy::WorkerDirect));
+    assert_eq!(direct.expect_reply(Some(false)), Ok(Some(true)));
+    for requested in [None, Some(true), Some(false)] {
+        assert_eq!(terms(false, None).expect_reply(requested), Ok(requested));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_delegation_answers_where_it_was_asked_and_keeps_its_first_accept_card_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "sec", Some("7100001"), None).await;
+    let ask = |reply_to: Option<(u64, ProviderKind)>| {
+        handoff_origin(&pool, "sec", "worker-a", true, Some("G-1"), None, reply_to)
+    };
+    let first = ask(Some((7_100_009, ProviderKind::Codex))).await.unwrap();
+    first.route.unwrap().commit().await.unwrap();
+    assert_eq!(first.accept_card_message_id, None);
+    let delegation = first.delegation.unwrap();
+    assert_eq!(delegation.origin.requester_channel, 7_100_009);
+    assert_eq!(delegation.requester_provider, ProviderKind::Codex);
+    keep_accept_card(&pool, &delegation.origin, "88")
+        .await
+        .unwrap();
+
+    let retry = ask(None).await.unwrap();
+    retry.route.unwrap().commit().await.unwrap();
+    assert_eq!(retry.accept_card_message_id.as_deref(), Some("88"));
+    assert_eq!(retry.delegation, Some(delegation));
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn every_ended_delegation_posts_one_card_and_one_detail_owner_pg() {
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
@@ -734,6 +851,7 @@ async fn every_ended_delegation_posts_one_card_and_one_detail_owner_pg() {
         ),
         (TerminalOutcome::Empty, None, "∅ 빈 응답"),
     ];
+    let waker = FakeWaker::default();
     let mut message = 100;
     for report_by in [
         ReportBy::ServerCard,
@@ -758,8 +876,9 @@ async fn every_ended_delegation_posts_one_card_and_one_detail_owner_pg() {
                 .unwrap();
             }
             end_turn(&pool, &turn, &[&origin], *outcome).await;
-            assert_eq!(publish_result_cards(&pool).await.unwrap(), 1);
-            assert_eq!(publish_result_cards(&pool).await.unwrap(), 0);
+            waker.wakes.lock().unwrap().clear();
+            assert_eq!(publish_result_cards(&pool, Some(&waker)).await.unwrap(), 1);
+            assert_eq!(publish_result_cards(&pool, Some(&waker)).await.unwrap(), 0);
 
             let case = format!("{report_by:?} {label}");
             let cards = staged(&pool, &origin, "delegation.result").await;
@@ -785,15 +904,13 @@ async fn every_ended_delegation_posts_one_card_and_one_detail_owner_pg() {
             for part in ["다음 조치: Sign in once", "시도한 방법: saved login"] {
                 assert_eq!(card.contains(part), card_owns && declares, "{case}: {card}");
             }
-            let wakes = staged(&pool, &origin, "delegation.report").await;
-            assert_eq!(
-                wakes.len(),
-                usize::from(report_by == ReportBy::Secretary),
-                "{case}"
-            );
-            for (bot, wake) in wakes {
-                assert_eq!(bot, "command", "{case}");
-                assert!(!wake.contains(DETAIL), "{case}: {wake}");
+            let wakes = waker.wakes.lock().unwrap();
+            let secretary = report_by == ReportBy::Secretary;
+            assert_eq!(wakes.len(), usize::from(secretary), "{case}");
+            for (agent, channel, prompt) in wakes.iter() {
+                assert_eq!((agent.as_str(), *channel), ("requester", 7_000_001));
+                assert!(prompt.contains(&origin), "{case}: {prompt}");
+                assert!(!prompt.contains(DETAIL), "{case}: {prompt}");
             }
         }
     }
@@ -824,12 +941,16 @@ async fn an_unfinished_delegation_wakes_its_requester_once_when_its_check_is_due
     )
     .await;
 
-    assert_eq!(wake_overdue_delegations(&pool).await.unwrap(), 1);
-    assert_eq!(wake_overdue_delegations(&pool).await.unwrap(), 0);
-    for (origin, expected) in [(&overdue, 1), (&later, 0), (&ended, 0)] {
-        let wakes = staged(&pool, origin, "delegation.check").await;
-        assert_eq!(wakes.len(), expected, "{wakes:?}");
-        assert!(wakes.iter().all(|(bot, _)| bot == "command"));
+    let waker = FakeWaker::default();
+    for expected in [1, 0] {
+        let woken = wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
+        assert_eq!(woken, expected);
+    }
+    let wakes = std::mem::take(&mut *waker.wakes.lock().unwrap());
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes[0].2.contains(&overdue));
+    for origin in [&overdue, &later, &ended] {
+        assert!(staged(&pool, origin, "delegation.check").await.is_empty());
     }
     pool.close().await;
     db.drop().await;

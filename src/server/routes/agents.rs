@@ -98,6 +98,12 @@ pub struct AgentHandoffBody {
     #[serde(default)]
     pub report_by: Option<crate::services::agents::delegation::ReportBy>,
     #[serde(default)]
+    pub message_kind: Option<crate::domain::agent_handoff::HandoffMessageKind>,
+    #[serde(default)]
+    pub interrupt_policy: Option<crate::domain::agent_handoff::InterruptPolicy>,
+    #[serde(default)]
+    pub requester_channel_id: Option<String>,
+    #[serde(default)]
     pub next_check_at: Option<String>,
     #[serde(default)]
     pub supersedes_origin_id: Option<String>,
@@ -838,7 +844,7 @@ pub async fn agent_handoff(
     };
 
     use crate::services::agents::delegation::{
-        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin,
+        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin, keep_accept_card,
         require_superseded_stopped,
     };
     let delegation_error =
@@ -866,10 +872,36 @@ pub async fn agent_handoff(
             return delegation_error(status, error);
         }
     };
+    let reply_to = match body.requester_channel_id.as_deref().map(str::trim) {
+        None => None,
+        Some(_) if body.delegation != Some(true) => {
+            return delegation_error(StatusCode::BAD_REQUEST, "delegation_required");
+        }
+        Some(raw) => {
+            let from = body.from_agent_id.trim();
+            let resolve = super::agents_turn_target::resolve_agent_turn_target;
+            match resolve(pool, Some(registry), from, None, Some(raw)).await {
+                Ok(target) => Some((target.channel_id, target.provider)),
+                Err(refused) => return refused,
+            }
+        }
+    };
+    let metadata = match body.interrupt_policy {
+        Some(policy) => match policy.place(body.metadata) {
+            Ok(metadata) => Some(metadata),
+            Err(error) => return delegation_error(StatusCode::BAD_REQUEST, error),
+        },
+        None => body.metadata,
+    };
+    let prompt = match body.message_kind {
+        Some(kind) => kind.quoted(body.prompt),
+        None => body.prompt,
+    };
     let HandoffOrigin {
         requester_bindings,
         metadata,
         delegation,
+        accept_card_message_id,
         mut route,
     } = match handoff_origin(
         pool,
@@ -877,7 +909,8 @@ pub async fn agent_handoff(
         &to_agent_id,
         body.delegation == Some(true),
         body.origin_id.as_deref(),
-        body.metadata,
+        metadata,
+        reply_to,
     )
     .await
     {
@@ -902,7 +935,7 @@ pub async fn agent_handoff(
         pool,
         &body.from_agent_id,
         &to_agent_id,
-        &body.prompt,
+        &prompt,
         channel_kind,
         body.prefix.unwrap_or(true),
         body.expect_reply,
@@ -943,10 +976,20 @@ pub async fn agent_handoff(
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
                 use crate::services::discord::delegation_card::post_accept_card;
-                let card = post_accept_card(registry, &delegation, response.channel_id_num).await;
+                let card = match accept_card_message_id {
+                    Some(message_id) => Ok(message_id),
+                    None => post_accept_card(registry, &delegation, response.channel_id_num)
+                        .await
+                        .map(|message_id| message_id.to_string()),
+                };
+                if let Ok(message_id) = &card
+                    && let Err(error) = keep_accept_card(pool, &delegation.origin, message_id).await
+                {
+                    tracing::warn!(%error, "a retried handoff may repeat its accept card");
+                }
                 value["origin_id"] = json!(delegation.origin.id());
                 value["accept_card"] = match card {
-                    Ok(message_id) => json!({"message_id": message_id.to_string()}),
+                    Ok(message_id) => json!({"message_id": message_id}),
                     Err(error) => json!({"error": error}),
                 };
             }

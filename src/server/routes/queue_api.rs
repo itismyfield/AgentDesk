@@ -495,7 +495,7 @@ mod cancel_queue_preserve_pg_tests {
         let seed = crate::db::agents::insert_agent_channels_for_tests;
         seed(&pool, "requester", Some("7340940"), None).await;
         seed(&pool, "worker", Some(&channel.get().to_string()), None).await;
-        let handoff = handoff_origin(&pool, "requester", "worker", true, None, None);
+        let handoff = handoff_origin(&pool, "requester", "worker", true, None, None, None);
         let handoff = handoff.await.unwrap();
         let origin = handoff.delegation.unwrap().origin.id();
         let terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();

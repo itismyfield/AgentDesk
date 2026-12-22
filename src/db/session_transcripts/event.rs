@@ -110,6 +110,7 @@ pub enum AnswerAbsenceReason {
     ResultMissing,
     ResultAmbiguous,
     ResultUnverified,
+    ErrorResultEvent,
     NoReply,
 }
 
@@ -117,7 +118,9 @@ pub fn headless_final_message<'a>(
     provider: &str,
     events: &'a Value,
 ) -> Result<FinalMessage<'a>, AnswerAbsenceReason> {
-    use AnswerAbsenceReason::{NoReply, ResultAmbiguous, ResultMissing, ResultUnverified};
+    use AnswerAbsenceReason::{
+        ErrorResultEvent, NoReply, ResultAmbiguous, ResultMissing, ResultUnverified,
+    };
     let events = events.as_array().ok_or(ResultMissing)?;
     let is = |event: &Value, kind: &str| event.get("kind").and_then(Value::as_str) == Some(kind);
     let mut results = events
@@ -142,6 +145,9 @@ pub fn headless_final_message<'a>(
     };
     if result.get("status").and_then(Value::as_str) == Some("no_reply") {
         return Err(NoReply);
+    }
+    if result.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return Err(ErrorResultEvent);
     }
     if !valid_status || !nonerror(result) {
         return Err(ResultUnverified);

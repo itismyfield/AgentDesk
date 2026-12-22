@@ -6,10 +6,10 @@ use sqlx::{PgPool, Postgres, Transaction};
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 use crate::db::agents::AgentChannelBindings;
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
+use crate::domain::agent_handoff::{AgentHandoffChannelKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
-use crate::services::agents::delegation::{DelegationTerms, ReportBy};
+use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, send_message_with_backends_and_delivery_options,
@@ -400,8 +400,12 @@ pub(crate) async fn start_agent_handoff_turn(
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
     super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
         .map_err(AgentHandoffError::bad_request)?;
-    let expect_reply =
-        expect_reply.or_else(|| (terms.report_by == ReportBy::WorkerDirect).then_some(true));
+    let expect_reply = terms
+        .expect_reply(expect_reply)
+        .map_err(AgentHandoffError::bad_request)?;
+    let metadata = InterruptPolicy::next_turn_unless_set(metadata)
+        .map(Some)
+        .map_err(AgentHandoffError::bad_request)?;
     let to_agent_id_trimmed = to_agent_id.trim();
     let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
         .await
@@ -1099,7 +1103,7 @@ mod tests {
             metadata,
             delegation,
             ..
-        } = handoff_origin(&pool, "sec", "worker", true, None, None)
+        } = handoff_origin(&pool, "sec", "worker", true, None, None, None)
             .await
             .unwrap();
         let origin = delegation.unwrap().origin.id();

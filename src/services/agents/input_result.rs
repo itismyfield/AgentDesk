@@ -79,16 +79,23 @@ pub struct OriginChannel {
     pub channel_id: u64,
 }
 
+pub(super) fn resolve_channel(channel: &str) -> Option<u64> {
+    crate::config::resolve_channel_alias(channel)
+        .or_else(|| channel.trim().parse().ok())
+        .filter(|id| *id > 0)
+}
+
 pub fn origin_channels(
     bindings: &AgentChannelBindings,
     delegated: Option<u64>,
 ) -> Vec<OriginChannel> {
-    let resolve = |channel: &str| {
-        crate::config::resolve_channel_alias(channel).or_else(|| channel.trim().parse().ok())
-    };
     let mut ids: Vec<u64> = Vec::new();
     let bound = bindings.all_channels();
-    for id in bound.iter().filter_map(|c| resolve(c)).chain(delegated) {
+    for id in bound
+        .iter()
+        .filter_map(|c| resolve_channel(c))
+        .chain(delegated)
+    {
         if !ids.contains(&id) {
             ids.push(id);
         }
@@ -100,7 +107,7 @@ pub fn origin_channels(
     ];
     ids.into_iter()
         .flat_map(|channel_id| {
-            let named = bindings.provider_for_channel(|c| resolve(c) == Some(channel_id));
+            let named = bindings.provider_for_channel(|c| resolve_channel(c) == Some(channel_id));
             let providers = named.map_or_else(|| unnamed.to_vec(), |provider| vec![provider]);
             providers.into_iter().map(move |provider| OriginChannel {
                 provider: provider.as_str().to_string(),
@@ -344,7 +351,9 @@ pub async fn terminal_details(
     };
     let declaration = match &answer {
         Ok(answer) => declaration(&answer.text),
-        Err(AnswerAbsenceReason::NotCompleted) => events.as_ref().ok().and_then(last_declaration),
+        Err(AnswerAbsenceReason::NotCompleted | AnswerAbsenceReason::ErrorResultEvent) => {
+            events.as_ref().ok().and_then(last_declaration)
+        }
         Err(_) => None,
     };
     let answer_absence = answer.as_ref().err().copied();
@@ -375,6 +384,7 @@ pub async fn terminal_details(
     let next_human_action = field("next_human_action").and_then(text);
     let status = match (receipt.terminal_outcome.as_str(), declared_status) {
         ("failed", _) | ("completed", Some("failed")) => "failed",
+        _ if answer_absence == Some(AnswerAbsenceReason::ErrorResultEvent) => "failed",
         ("cancelled", _) | ("completed", Some("cancelled")) => "cancelled",
         ("completed", None | Some("success"))
             if answer.is_some() && blocked != Some(true) && unresolved_items.is_empty() =>

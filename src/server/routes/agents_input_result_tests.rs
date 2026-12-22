@@ -789,7 +789,7 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let delegation = handoff_origin(&pool, "usage-agent", "worker", true, None, None)
+    let delegation = handoff_origin(&pool, "usage-agent", "worker", true, None, None, None)
         .await
         .unwrap();
     let registry = crate::services::discord::health::HealthRegistry::new();
@@ -1043,7 +1043,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "requester", Some("7340920"), None).await;
     seed(&pool, "threaded", Some(&bound.to_string()), None).await;
-    let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None);
+    let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
     let handoff = handoff.await.unwrap();
     let origin = handoff.delegation.unwrap().origin.id();
     let terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();

@@ -4,6 +4,8 @@ use super::super::compat::{SnapshotRead, inspect};
 use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
 use super::Owner;
 use crate::db::turns::TerminalOutcome;
+#[cfg(unix)]
+use crate::domain::agent_handoff::InterruptPolicy;
 use crate::services::agents::origin_metadata::metadata_receipt_origins;
 
 /// Wall-clock milliseconds, the instant a removal owes its receipt at.
@@ -83,15 +85,25 @@ impl Owner {
             .find(|at| snapshot.queued_binds(*at).any(named))
             .map(|at| snapshot.items[at].message_id)
             .or_else(|| {
-                let retained = snapshot.retained_inputs.iter().find(|entry| {
-                    snapshot.admission_binds.iter().any(|bind| {
-                        matches!(&bind.at, BindAt::Attempt { attempt, .. }
-                            if Some(attempt) == entry.input.attempt.as_ref())
-                            && named(bind)
-                    })
-                });
-                retained.map(|entry| entry.input.original.message_id)
+                let mut binds = snapshot.admission_binds.iter().filter(|bind| named(bind));
+                binds.find_map(|bind| {
+                    let BindAt::Attempt { identity, attempt } = &bind.at else {
+                        return None;
+                    };
+                    let mut retained = snapshot.retained_inputs.iter();
+                    let entry =
+                        retained.find(|entry| entry.input.attempt.as_ref() == Some(attempt))?;
+                    entry.input.member_named(identity)
+                })
             })
+    }
+
+    #[cfg(unix)]
+    pub fn front_waits_for_turn(&self) -> bool {
+        self.snapshot.queued_binds(0).any(|bind| {
+            let context = bind.context.as_ref().and_then(|c| c.execution.as_ref());
+            InterruptPolicy::waits_for_turn(context.and_then(|kept| kept.get("metadata")))
+        })
     }
 
     /// The owed receipts as committed; reading leaves them owed.
