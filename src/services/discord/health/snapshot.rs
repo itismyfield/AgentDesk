@@ -14,6 +14,7 @@ mod relay_probe;
 // The per-channel assembly lives in a child so this registered giant does not grow.
 pub(super) mod health_observation;
 
+use super::HealthRegistry;
 use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
@@ -27,7 +28,6 @@ use super::redaction;
 use super::relay_snapshot::{RelayHealthBuildInput, build_relay_health_snapshot};
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
-use super::{BotTokenReloadScopes, HealthRegistry, bot_token_reload_scopes};
 use crate::services::discord::relay_health::{
     RelayActiveTurn, RelayHealthSnapshot, RelayStallState,
 };
@@ -151,8 +151,6 @@ pub struct DiscordHealthSnapshot {
     queue_depth: usize,
     watcher_count: usize,
     recovery_duration: f64,
-    #[cfg_attr(test, ts(skip))]
-    bot_token_reload_scopes: BotTokenReloadScopes,
     degraded_reasons: Vec<String>,
     #[serde(skip_serializing_if = "super::e2e_cells::E2eCells::is_empty")]
     #[cfg_attr(test, ts(skip))]
@@ -682,7 +680,6 @@ async fn build_health_snapshot_inner(
         queue_depth,
         watcher_count,
         recovery_duration,
-        bot_token_reload_scopes: bot_token_reload_scopes(),
         degraded_reasons,
         e2e_cells,
         expired_relay_ledgers,
@@ -861,10 +858,6 @@ mod tests {
     /// `AGENTDESK_ROOT_DIR` for the whole fixture, so it cannot be dropped
     /// before the two snapshot builds, and holding it across their `.await`s
     /// inside an `async fn` is exactly what `clippy::await_holding_lock` names.
-    /// Owning the guard OUTSIDE the async block keeps the env pinned without an
-    /// `#[allow]` — the same shape `health_api.rs`'s
-    /// `discord_bot_token_reload_router_reports_success_without_exposing_tokens`
-    /// uses for its env-guarded router test.
     #[cfg(unix)]
     #[test]
     fn summary_and_detail_agree_on_the_composite_relay_verdict_polarity() {

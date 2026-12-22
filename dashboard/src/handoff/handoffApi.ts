@@ -1,14 +1,12 @@
 export const keys = ["Return", "Delete", "Tab", "Escape", "Up", "Down"] as const;
 export type Input =
-  | { u: number; v: number; frame_seq: number }
+  | { u: number; v: number }
   | { text: string }
   | { key: typeof keys[number] };
 
 export type Frame = {
-  seq: number;
   width: number;
   height: number;
-  stale: boolean;
   blob: Blob;
 };
 
@@ -55,13 +53,11 @@ export async function requestHandoff(
     }),
   });
   const { status, headers } = response;
-  if (action !== "done" && (status === 200 || status === 409)
+  if (action !== "done" && status === 200
     && headers.get("content-type")?.split(";")[0] === "image/png") {
     return {
-      seq: dimension(response, "x-frame-seq"),
       width: dimension(response, "x-px-w"),
       height: dimension(response, "x-px-h"),
-      stale: status === 409,
       blob: await response.blob(),
     };
   }
@@ -79,6 +75,9 @@ export async function requestHandoff(
   }
   if (status === 409 && body?.error === "input_refused") {
     return { refused: "이 부분은 맥에서 직접 해야 해요. 맥에서 해당 창을 열어 누르거나, 여기서 다른 곳을 눌러 주세요." };
+  }
+  if (status === 409 && body?.error === "no_focused_text_input") {
+    return { refused: "글자를 넣을 칸을 먼저 탭해 주세요." };
   }
   if (action === "done" && response.ok) {
     switch (body?.resume_status) {

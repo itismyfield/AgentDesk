@@ -137,7 +137,6 @@ fn write_cached_token_analytics(
     }
 }
 
-/// Cache-or-collect shared by `/api/token-analytics` and `/api/home/kpi-trends`.
 /// Only a period with no entry at all waits for a scan; a stale entry is
 /// returned at once and refreshed by one detached, single-flight collect.
 /// Misses and `fresh=1` refreshes run detached under the period lock too, so an

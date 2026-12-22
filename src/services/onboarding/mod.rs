@@ -2,8 +2,8 @@ mod channel;
 mod provider;
 
 pub use channel::{
-    ChannelsBody, ChannelsQuery, OnboardingChannelsResponse, OnboardingValidateTokenResponse,
-    ValidateTokenBody, channels, channels_post, validate_token,
+    ChannelsBody, OnboardingChannelsResponse, OnboardingValidateTokenResponse, ValidateTokenBody,
+    channels_post, validate_token,
 };
 pub use provider::{
     CheckProviderBody, GeneratePromptBody, OnboardingPromptResponse,
