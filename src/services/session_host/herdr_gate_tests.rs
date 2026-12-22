@@ -223,6 +223,22 @@ fn herdr_plan_pastes_once_bracketed_then_enter_each_on_its_own_connection() {
     );
 }
 
+#[test]
+fn a_foreground_child_gone_since_its_listing_does_not_refuse_the_prompt() {
+    const CHILD: u32 = 30;
+    let rig = rig();
+    let gone = IdleCleanupOs::new(&rig.context, SHELL, PROVIDER);
+    let mut unreadable =
+        IdleCleanupOs::new(&rig.context, SHELL, PROVIDER).child(CHILD, PROVIDER, "node", &[]);
+    unreadable.tree.as_mut().unwrap().remove(&CHILD);
+    for (os, applied) in [(unreadable, false), (gone, true)] {
+        let target = hosted_target(&rig, vec![SERVER], off_where_dialled, Arc::new(os));
+        let run = run(&target, &[TuiInputAction::PasteBuffer("다음 입력".into())]);
+        assert_eq!(run == InputRun::Applied, applied, "{run:?}");
+        assert_eq!(rig.server.sends().len(), usize::from(applied));
+    }
+}
+
 // The server behind the socket changed between the gate and the write: that connection
 // carries 0 bytes and nothing follows.
 #[test]

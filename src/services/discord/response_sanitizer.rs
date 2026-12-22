@@ -24,6 +24,7 @@ const HIDDEN_HEADERS: &[&str] = &[
     "[Secretary Delegation]",
     "[Memory Recall Ownership]",
     "[Queued Turn Rules]",
+    "[Tool Output Efficiency]",
     "[User Request]",
 ];
 
@@ -70,6 +71,7 @@ pub enum PromptSection {
     RoleBinding,
     LongtermMemory,
     SecretaryDelegation,
+    ToolOutputEfficiency,
 }
 
 impl PromptSection {
@@ -90,6 +92,10 @@ impl PromptSection {
             Self::SecretaryDelegation => {
                 ("<adk:secretary-delegation>", "</adk:secretary-delegation>")
             }
+            Self::ToolOutputEfficiency => (
+                "<adk:tool-output-efficiency>",
+                "</adk:tool-output-efficiency>",
+            ),
         }
     }
 
@@ -98,7 +104,7 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Base,
         Self::Compression,
         Self::Rules,
@@ -112,6 +118,7 @@ impl PromptSection {
         Self::RoleBinding,
         Self::LongtermMemory,
         Self::SecretaryDelegation,
+        Self::ToolOutputEfficiency,
     ];
 
     fn closing_marker(line: &str) -> Option<&'static str> {
@@ -348,6 +355,7 @@ mod tests {
             PromptSection::SharedAgentRules,
             PromptSection::RoleBinding,
             PromptSection::LongtermMemory,
+            PromptSection::ToolOutputEfficiency,
         ] {
             let framed = section.frame(body);
             assert_eq!(
@@ -389,6 +397,19 @@ mod tests {
                       검증을 마쳤습니다.";
 
         assert_eq!(sanitize_hidden_context(echoed), "검증을 마쳤습니다.");
+    }
+
+    #[test]
+    fn strips_unframed_tool_output_efficiency_echo_from_existing_sessions() {
+        let block = "[Tool Output Efficiency]\n\
+                     Constrain output before invoking a tool.\n\
+                     - Keep only task-relevant output.";
+        assert_eq!(
+            sanitize_hidden_context(&format!("{block}\n\n실제 답변")),
+            "실제 답변"
+        );
+        let quoted = format!("```text\n{block}\n```");
+        assert_eq!(sanitize_hidden_context(&quoted), quoted);
     }
 
     #[test]
