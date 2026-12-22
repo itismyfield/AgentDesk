@@ -1,0 +1,5 @@
+[
+  "column:intake_outbox.routing_state",
+  "constraint:intake_routing_custody_shape",
+  "function:intake_routing_bundle_pinned"
+]
