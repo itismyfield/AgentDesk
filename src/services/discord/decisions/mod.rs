@@ -31,6 +31,8 @@ pub(crate) struct Ask {
     pub record_only: bool,
     #[serde(default)]
     pub provider_hint: Option<String>,
+    #[serde(default)]
+    recipient: Option<String>,
     #[serde(rename = "ref")]
     request_ref: String,
     #[serde(default)]
@@ -46,6 +48,11 @@ pub(crate) struct Ask {
 }
 
 impl Ask {
+    pub(crate) fn recipient(&self) -> Option<&str> {
+        let recipient = self.recipient.as_deref().map(str::trim);
+        recipient.filter(|id| !id.is_empty())
+    }
+
     fn fits(&self) -> bool {
         let texts = [
             self.title.as_str(),
@@ -70,6 +77,7 @@ impl Ask {
         };
         CampaignWait::deserialize(asked)
             .ok()
+            .filter(|_| self.recipient().is_none())
             .filter(|wait| {
                 validate_id(&wait.campaign_id).is_ok()
                     && validate_id(&wait.node_id).is_ok()
@@ -130,6 +138,9 @@ pub(crate) async fn store(
     if let (Some(wait), Some(items)) = (&campaign_wait, payload.as_array_mut()) {
         items.push(serde_json::json!(wait));
     }
+    if let (Some(id), Some(items)) = (ask.recipient(), payload.as_array_mut()) {
+        items.push(serde_json::json!({ "recipient": id }));
+    }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let new = NewRequest {
         agent_id: &ask.agent_id,
@@ -147,6 +158,7 @@ pub(crate) async fn store(
         record_only: ask.record_only,
         expires_at: None,
         campaign_wait: campaign_wait.as_ref(),
+        recipient: ask.recipient(),
     };
     match requests::create_once(pool, &new).await {
         Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),

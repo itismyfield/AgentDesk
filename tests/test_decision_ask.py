@@ -98,6 +98,10 @@ class DecisionAsk(unittest.TestCase):
         self.assertNotIn("target", sent)
         self.asked("raise AssertionError()", request, reject=("DECISION_SPEC_MISSING", "target.channel_id"))
 
+    def test_recipient_reaches_cli_only_when_given(self):
+        sent = self.asked("print('{}')", dict(REQUEST, recipient="102"))
+        self.assertEqual(sent.get("recipient"), "102")
+
     def test_images_reach_cli_unchanged(self):
         images = [{"file": "current.png", "place": "context"},
                   {"file": "preview.png", "caption": "시안", "place": "option:part"}]
