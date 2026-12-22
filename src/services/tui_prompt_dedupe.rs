@@ -206,13 +206,53 @@ impl TuiRuntimeBinding {
         session_id: Option<String>,
         last_offset: u64,
     ) -> Self {
-        Self {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+        Self::new(
+            RuntimeHandoffKind::ClaudeTui,
             output_path,
             session_id,
             last_offset,
-            relay_output_path: None,
-            relay_last_offset: None,
+            (None, None),
+        )
+    }
+
+    pub fn codex(
+        rollout_path: impl AsRef<std::path::Path>,
+        session_id: Option<String>,
+        last_offset: u64,
+        relay: (Option<String>, Option<u64>),
+    ) -> Self {
+        Self::new(
+            RuntimeHandoffKind::CodexTui,
+            rollout_path.as_ref().display().to_string(),
+            session_id,
+            last_offset,
+            relay,
+        )
+    }
+
+    fn codex_claim(rollout_path: impl AsRef<std::path::Path>, session_id: Option<&str>) -> Self {
+        Self::codex(
+            rollout_path,
+            session_id.map(str::to_owned),
+            0,
+            (None, Some(0)),
+        )
+    }
+
+    fn new(
+        runtime_kind: RuntimeHandoffKind,
+        output_path: String,
+        session_id: Option<String>,
+        last_offset: u64,
+        (relay_output_path, relay_last_offset): (Option<String>, Option<u64>),
+    ) -> Self {
+        Self {
+            runtime_kind,
+            output_path,
+            session_id,
+            last_offset,
+            relay_output_path,
+            relay_last_offset,
             input_fifo_path: None,
         }
     }
