@@ -30,14 +30,14 @@ function analytics(): TokenAnalyticsResponse {
     period: "7d", period_label: "7d", days: 7, generated_at: "2026-11-18T00:00:00Z",
     summary: { total_tokens: 1000, total_cost: 3, cache_discount: 1, total_messages: 1, total_sessions: 1, active_days: 1, average_daily_tokens: 1000, peak_day: null },
     receipt: {
-      period_label: "7d", period_start: "2026-11-12", period_end: "2026-11-18", subtotal: 4, cache_discount: 1, total: 3,
+      generated_at: "2026-11-18T00:00:00Z", period_label: "7d", period_start: "2026-11-12", period_end: "2026-11-18", subtotal: 4, cache_discount: 1, total: 3,
       stats: { total_messages: 1, total_sessions: 1 }, providers: [],
       models: [
         { model: "small", display_name: "Small Model", provider: "codex", input_tokens: 100, output_tokens: 100, cache_read_tokens: 0, cache_creation_tokens: 0, total_tokens: 200, cost: 0.5, cost_without_cache: 0.5 },
         { model: "big", display_name: "Big Model", provider: "claude", input_tokens: 200, output_tokens: 200, cache_read_tokens: 300, cache_creation_tokens: 100, total_tokens: 800, cost: 2.5, cost_without_cache: 3 },
       ],
       agents: [
-        { agent: "qa", tokens: 250, cost: 1, percentage: 25 },
+        { agent: "qa", tokens: 250, cost: 1, percentage: 25 } as TokenAnalyticsResponse["receipt"]["agents"][number],
         { agent: "pm", tokens: 750, cost: 2, cost_without_cache: 2.5, input_tokens: 200, cache_read_tokens: 300, cache_creation_tokens: 100, percentage: 75 },
       ],
     },

@@ -20,17 +20,20 @@ pub async fn status(
     service::status(&state).await
 }
 
-pub async fn draft_get(state: State<AppState>) -> AppResult<(StatusCode, Json<Value>)> {
+pub async fn draft_get(
+    state: State<AppState>,
+) -> AppResult<(StatusCode, Json<service::OnboardingDraftResponse>)> {
     service::draft_get(&state).await
 }
 
 pub async fn draft_put(
     body: Json<service::OnboardingDraft>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<service::OnboardingDraftSavedResponse>)> {
     service::draft_put(body.0).await
 }
 
-pub async fn draft_delete() -> AppResult<(StatusCode, Json<Value>)> {
+pub async fn draft_delete() -> AppResult<(StatusCode, Json<service::OnboardingDraftDeletedResponse>)>
+{
     service::draft_delete().await
 }
 

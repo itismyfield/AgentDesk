@@ -1,21 +1,12 @@
-import { z } from "zod";
 import { useEffect, useMemo, useState } from "react";
 import { onCredentialChange } from "../../api/authState";
+import type { ReceiptData } from "../../api/generated/dashboardResponses";
 import { request, SLOW_AGGREGATE_GET } from "../../api/httpClient";
 import { Button } from "../../kit/free/button-clean";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import { Cap, CardNote, Chip, InspSection, KeyValue, Num, Row, SectionCard } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
 
-const receipt = z.object({
-  period_label: z.string(), period_start: z.string(), period_end: z.string(),
-  models: z.array(z.object({ model: z.string(), display_name: z.string(), total_tokens: z.number(), cost: z.number(), provider: z.string() })),
-  subtotal: z.number(), cache_discount: z.number(), total: z.number(),
-  stats: z.object({ total_messages: z.number(), total_sessions: z.number() }),
-  providers: z.array(z.object({ provider: z.string(), tokens: z.number(), percentage: z.number() })),
-  agents: z.array(z.object({ agent: z.string(), tokens: z.number(), cost: z.number(), percentage: z.number() })),
-});
-type ReceiptData = z.infer<typeof receipt>;
 type Period = "today" | "week" | "month" | "all";
 
 const receiptCache = new Map<Period, { data: ReceiptData; fetchedAt: number }>();
@@ -88,7 +79,7 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
         setLoading(true);
       }
       try {
-        const json = await request(`/api/receipt?period=${period}`, { ...SLOW_AGGREGATE_GET, suppressErrorToast: true }, receipt);
+        const json = await request(`/api/receipt?period=${period}`, { ...SLOW_AGGREGATE_GET, suppressErrorToast: true }, "ReceiptData");
         if (!mounted || requestId !== generation) return;
         receiptCache.set(period, { data: json, fetchedAt: Date.now() });
         receiptFailedAt.delete(period);

@@ -484,7 +484,7 @@ function AccountRow({
           ) : null}
           {buckets.map((bucket, index) => (
             <UsageBar
-              key={`${account.id}:${bucket.name ?? bucket.label ?? index}`}
+              key={`${account.id}:${bucket.name ?? index}`}
               bucket={bucket}
               warningPct={warningPct}
               dangerPct={dangerPct}
@@ -497,7 +497,7 @@ function AccountRow({
   );
 }
 
-function formatReset(reset: number | undefined, tr: Tr): string | null {
+function formatReset(reset: number | null | undefined, tr: Tr): string | null {
   if (!reset || reset <= 0) return null;
   const date = new Date(reset < 1e12 ? reset * 1000 : reset);
   if (!Number.isFinite(date.getTime())) return null;
@@ -517,7 +517,7 @@ function UsageBar({
   tr: Tr;
 }) {
   const percent = usageBarPercent(bucket);
-  const label = usageBucketLabel(bucket.label ?? bucket.name ?? "", tr) || tr("사용량", "Usage");
+  const label = usageBucketLabel(bucket.name ?? "", tr) || tr("사용량", "Usage");
   const level = percent !== null && percent >= dangerPct ? "danger" : percent !== null && percent >= warningPct ? "warning" : "normal";
   const tone = level === "danger" ? "err" : level === "warning" ? "warn" : "accent";
   const reset = formatReset(bucket.reset, tr);
