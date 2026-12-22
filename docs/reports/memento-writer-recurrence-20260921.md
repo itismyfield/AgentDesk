@@ -1,5 +1,6 @@
 <!-- doc-path-refs: removed policies/kanban-rules.js src/services/retrospectives.rs -->
 # Memento writer recurrence prevention
+<!-- doc-path-refs: removed memento_throttle.rs src/services/memory/memento_throttle.rs -->
 
 Historical initial-phase notes. The reviewed follow-up changes and release status
 are in [memento-writer-followup-20260921.md](memento-writer-followup-20260921.md);

@@ -1,17 +1,16 @@
 # Recovery Paths Contract
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_paths/restart.rs src/services/discord/recovery_paths/shared.rs -->
 
-Source-of-truth for the three recovery paths that resurrect an inflight turn
+Source-of-truth for the two recovery paths that resurrect an inflight turn
 after tmux, watcher, or dcserver disruption. Tracks issue **#1074** (905-5)
 and absorbs issue #917.
 
 `src/services/discord/recovery_engine.rs` is now a facade for the recovery
 paths. The restart scan body lives in
-`src/services/discord/recovery_engine/restore_inflight.rs`; runtime and manual
-rebind bodies live in `recovery_engine/runtime.rs` and
-`recovery_engine/manual_rebind/mod.rs`. This document is the contract for those
-paths and their shared helpers.
+`src/services/discord/recovery_engine/restore_inflight.rs`; the runtime body lives
+in `recovery_engine/runtime.rs`. This document is the contract for those paths and
+their shared helpers.
 
 ## Path Inventory
 
@@ -19,14 +18,12 @@ paths and their shared helpers.
 |------------------|-----------------------------------------------------|-----------------------------------------------------------|--------------|
 | restart          | `recovery_engine::restore_inflight_turns`           | dcserver startup, after DB/runtime init                   | async        |
 | runtime          | `recovery_engine::reregister_active_turn_from_inflight` | mid-execution: mailbox rediscovers inflight file it does not own | async |
-| manual_rebind    | `recovery_engine::rebind_inflight_for_channel`      | operator POST `/api/inflight/rebind` or `/rebind` slash    | async        |
 
 Current split layout:
 
 - `recovery_engine/restore_inflight.rs` — restart scan, watcher reattach, and
   session-died retry handoff.
 - `recovery_engine/runtime.rs` — runtime rediscovery / active turn re-register.
-- `recovery_engine/manual_rebind/` — operator-driven rebind/adoption path.
 - `recovery_paths/restart.rs` and `recovery_paths/shared.rs` — restart-path
   subroutines and shared relay-outcome helpers already consumed by the facade.
 
@@ -51,22 +48,17 @@ Current split layout:
   generation (hot-swap, rebind-in-progress, late restart cleanup).
 - The caller holds the mailbox handle for the target channel.
 
-### manual_rebind
-- HTTP 200 after auth/authorization check.
-- JSON body contains a valid `channel_id` + target `tmux_session_name`.
-- The channel mailbox exists and is not in `Shutdown` state.
-
 ## Side Effects (per path)
 
-| Effect                         | restart | runtime | manual_rebind |
-|--------------------------------|---------|---------|---------------|
-| Deletes inflight file          | yes (on recovery terminal) | yes (on replace) | yes (on rebind success) |
-| Kills tmux session             | no      | no      | no            |
-| Writes handoff file            | yes (interrupted path)     | yes (interrupted path)   | no            |
-| Inserts DB turn row            | yes (completion or handoff)| yes (completion)         | no            |
-| Emits `recovery_fired` metric  | yes     | yes     | yes           |
-| Mutates channel mailbox state  | yes     | yes     | yes           |
-| Spawns new watcher             | yes     | yes     | yes           |
+| Effect                         | restart | runtime |
+|--------------------------------|---------|---------|
+| Deletes inflight file          | yes (on recovery terminal) | yes (on replace) |
+| Kills tmux session             | no      | no      |
+| Writes handoff file            | yes (interrupted path)     | yes (interrupted path)   |
+| Inserts DB turn row            | yes (completion or handoff)| yes (completion)         |
+| Emits `recovery_fired` metric  | yes     | yes     |
+| Mutates channel mailbox state  | yes     | yes     |
+| Spawns new watcher             | yes     | yes     |
 
 ## Watcher Ownership
 
@@ -90,8 +82,8 @@ watcher is spawned only when no live watcher owns the tmux session.
 
 Watcher lifetime follows the tmux session, not the Discord route that most
 recently noticed it. The route that wins the watcher claim becomes the owner
-channel for that `tmux_session_name`; later start/attach, restart recovery, or
-manual rebind calls for the same live tmux session must reuse that owner slot.
+channel for that `tmux_session_name`; later start/attach, or restart
+recovery calls for the same live tmux session must reuse that owner slot.
 Those callers must apply turn rotation state (`paused`, `pause_epoch`,
 `resume_offset`, and `turn_delivered`) to the returned owner channel. Applying
 the state to the requested channel can strand the live relayer and recreate
@@ -107,13 +99,9 @@ lifecycle authority. Force-kill and hard-stop paths are different: they remove
 the watcher slot, clear inflight state, and raise the watcher's cancel flag so
 the loop exits without issuing session-ended relay noise.
 
-Manual rebind is route adoption, not relay multiplication. If a live watcher
-already owns the target tmux session, `rebind_inflight_for_channel` returns a
-non-spawning reuse result and leaves delivery with the incumbent watcher.
-
 ## Common Finalizer Shape
 
-All three paths funnel into the mailbox "finish turn" sequence. The common
+Both paths funnel into the mailbox "finish turn" sequence. The common
 contract for the finalizer:
 
 1. Transition mailbox state to `FinishingTurn` (exclusive).
@@ -179,7 +167,7 @@ mutate lifecycle state (mailbox state, inflight files, watcher registry
 slots) directly. Those mutations belong to:
 
 - the orchestrator/health layer, and
-- the recovery paths (restart / runtime / manual_rebind).
+- the recovery paths (restart / runtime).
 
 Adapter callers invoke those layers via public `pub(super)` / `pub(crate)`
 entry points. This boundary is tested indirectly by the high-risk recovery

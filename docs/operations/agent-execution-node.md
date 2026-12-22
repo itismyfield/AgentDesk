@@ -22,7 +22,7 @@ Content-Type: application/json
 ```
 
 `{"default_node_id":null}`은 기본값을 해제하고 기존 배정 정책을 사용한다. 필수
-OS·도구·저장소 조건은 별도의 `execution-requirements` API에 유지한다. 기본 노드를
+OS·도구·저장소 조건은 별도의 [필수 실행 조건](execution-requirements.md)에 유지한다. 기본 노드를
 변경해도 필수 조건을 삭제하거나 기존 세션을 강제 종료하지 않는다.
 
 배정 우선순위는 다음과 같다.

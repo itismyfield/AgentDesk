@@ -33,11 +33,6 @@
       "count": 1
     },
     {
-      "path": "src/server/routes/message_outbox.rs",
-      "lint": "result_large_err",
-      "count": 1
-    },
-    {
       "path": "src/services/claude.rs",
       "lint": "too_many_arguments",
       "count": 5

@@ -198,118 +198,24 @@ fn default_intake_retry_authorization_secs() -> u64 {
     300
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct ClusterSemaphoreConfig {
-    #[serde(default = "default_cluster_semaphore_capacity")]
-    pub capacity: u32,
-    #[serde(default)]
-    pub scope: ClusterSemaphoreScope,
-}
-
-impl Default for ClusterSemaphoreConfig {
-    fn default() -> Self {
-        Self {
-            capacity: default_cluster_semaphore_capacity(),
-            scope: ClusterSemaphoreScope::default(),
-        }
-    }
-}
-
-impl ClusterSemaphoreConfig {
-    pub fn effective_capacity(&self) -> i32 {
-        self.capacity.clamp(1, 1024) as i32
-    }
-}
-
-fn default_cluster_semaphore_capacity() -> u32 {
-    1
-}
-
-enum_labels!(
-    #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-    #[serde(rename_all = "kebab-case")]
-    pub enum ClusterSemaphoreScope {
-        #[serde(alias = "per_node")]
-        PerNode => "per-node",
-        #[serde(alias = "per_cluster")]
-        PerCluster => "per-cluster",
-    }
-    pub fn as_str(self) -> &'static str
-);
-
-impl Default for ClusterSemaphoreScope {
-    fn default() -> Self {
-        Self::PerNode
-    }
-}
-
-impl ClusterSemaphoreScope {
-    pub fn scope_key(self, instance_id: &str) -> String {
-        match self {
-            Self::PerNode => instance_id.to_string(),
-            Self::PerCluster => "cluster".to_string(),
-        }
-    }
-}
-
 #[cfg(test)]
-mod cluster_semaphore_config_tests {
-    use super::{ClusterConfig, ClusterIntakeRoutingMode, ClusterSemaphoreScope};
+mod cluster_config_tests {
+    use super::{ClusterConfig, ClusterIntakeRoutingMode};
 
     #[test]
-    fn cluster_semaphores_parse_kebab_scope_and_default_capacity() {
-        let config: ClusterConfig = serde_yaml::from_str(
-            r#"
-enabled: true
-semaphores:
-  ue_editor:
-    capacity: 1
-    scope: per-node
-  gpu:
-    scope: per-cluster
-"#,
-        )
-        .expect("cluster semaphore config parses");
-
-        assert_eq!(
-            config.semaphores["ue_editor"].scope,
-            ClusterSemaphoreScope::PerNode
-        );
-        assert_eq!(config.semaphores["ue_editor"].effective_capacity(), 1);
-        assert_eq!(
-            config.semaphores["gpu"].scope,
-            ClusterSemaphoreScope::PerCluster
-        );
-        assert_eq!(config.semaphores["gpu"].effective_capacity(), 1);
-    }
-
-    #[test]
-    fn cluster_nodes_parse_max_concurrent_dispatches() {
+    fn cluster_nodes_parse_forwarding_consent() {
         let config: ClusterConfig = serde_yaml::from_str(
             r#"
 enabled: true
 nodes:
   worker-a-release:
-    max_concurrent_dispatches: 4
     trusted_forward_origin: "http://worker-a.example:8791"
     allow_private_forwarding: true
     allow_insecure_http_forwarding: true
-blackout_windows:
-  worker-a-release:
-    - start: "23:00"
-      end: "23:30"
-      reason: maintenance
-dispatch_routing:
-  constraints: [blackout]
 "#,
         )
         .expect("cluster node config parses");
 
-        assert_eq!(
-            config.nodes["worker-a-release"].max_concurrent_dispatches,
-            Some(4)
-        );
         assert_eq!(
             config.nodes["worker-a-release"]
                 .trusted_forward_origin
@@ -324,13 +230,6 @@ dispatch_routing:
         .expect("new forwarding flags preserve config compatibility");
         assert!(!defaults.nodes["worker-default"].allow_private_forwarding);
         assert!(!defaults.nodes["worker-default"].allow_insecure_http_forwarding);
-        assert_eq!(
-            config.blackout_windows["worker-a-release"][0]
-                .reason
-                .as_deref(),
-            Some("maintenance")
-        );
-        assert_eq!(config.dispatch_routing.constraints, vec!["blackout"]);
     }
 
     #[test]

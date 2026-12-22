@@ -93,7 +93,6 @@ impl Forwarding {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some(AUTH.into());
         let trusted = ClusterNodeConfig {
-            max_concurrent_dispatches: None,
             trusted_forward_origin: Some(format!("http://{address}/")),
             allow_private_forwarding: true,
             allow_insecure_http_forwarding: true,
