@@ -500,8 +500,6 @@ mod runtime_hook_registry_config_tests {
                 "escalation: {mode: scheduled, schedule: {timezone: Mars/Olympus}}\n",
                 "providers:\n  codex: {remote_ssh_enabled: true, remoteSshEnabled: true}\n",
                 "runtime:\n  relay_authority_mode: enforce\n  relay_authority_cohort_percent: 100\n",
-                "  delivery_journal_mode: authority\n  delivery_journal_cohort_percent: 100\n",
-                "  delivery_journal_internal_channel_ids: ['123']\n",
                 "  intake_delivery_settlement: enforce\n  active_session_audit_enabled: true\n",
                 "  active_session_audit_stale_secs: invalid\n  active_session_audit_max_candidates: invalid\n",
                 "  native_clear_enabled: true\n  native_clear_channels: [42]\n",

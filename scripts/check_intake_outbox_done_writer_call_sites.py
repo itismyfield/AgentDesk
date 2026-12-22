@@ -8,15 +8,13 @@ with no gate underneath it protects nothing. This script changes no production
 behaviour; it records the production call sites that exist before the move.
 
 WHAT IS PINNED. The scope is deliberately the legacy
-`crate::db::intake_outbox::mark_done` writer, the delivery-proof
-`crate::db::intake_outbox_delivery_proof::mark_done_from_delivery_proof`
-writer.
+`crate::db::intake_outbox::mark_done` writer.
 EPIC #5071 says the worker's `Ok` stamp becomes `dispatched` and that only the
 terminal-receipt holder drives `done`; it does not move `claimed`, `accepted`,
 or `spawned`. Pinning those other lifecycle transitions here would block T2-
 unrelated work. `EXPECTED_CALL_SITES` names the writer symbol and the owning
-function's file, never a line number. The proof writer expects zero sites until
-its exact future owner exists, then exactly one there. Every regular `.rs` file
+function's file, never a line number.
+Every regular `.rs` file
 under `src/` is scanned: within the bounds below, a protected direct import or
 call added, deleted, moved within the scanned `src/` tree, aliased, or found in
 an unlisted file fails closed.
@@ -73,10 +71,8 @@ except ModuleNotFoundError:  # imported from a repo-root unittest
     from scripts.rust_lex import StripState, strip_line
 
 SCAN_ROOT = Path("src")
-PROOF_OWNER = "src/services/discord/runtime_bootstrap/intake_delivery_reconciler.rs"
 SYMBOL_MODULES = {
     "mark_done": "intake_outbox",
-    "mark_done_from_delivery_proof": "intake_outbox_delivery_proof",
 }
 
 
@@ -200,13 +196,9 @@ def production_call_sites(
     return found, violations, scanned, len(whole_file_skips)
 
 
-def expected_call_sites(root: Path) -> dict[str, dict[str, int]]:
-    """Activate the proof-writer pin only when its exact future module exists."""
+def expected_call_sites() -> dict[str, dict[str, int]]:
     return {
         "mark_done": {"src/services/cluster/intake_worker.rs": 1},
-        "mark_done_from_delivery_proof": (
-            {PROOF_OWNER: 1} if (root / PROOF_OWNER).is_file() else {}
-        ),
     }
 
 
@@ -236,7 +228,7 @@ def check(
     *,
     pinned_test_only_files: Iterable[str] = PINNED_TEST_ONLY_MODULE_FILES,
 ) -> tuple[bool, str]:
-    expected = expected if expected is not None else expected_call_sites(root)
+    expected = expected if expected is not None else expected_call_sites()
     try:
         found, import_problems, scanned, skipped = production_call_sites(
             root, expected, pinned_test_only_files=pinned_test_only_files

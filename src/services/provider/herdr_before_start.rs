@@ -4,7 +4,6 @@ use super::cancel_token_claude_interrupt::{
     HerdrInterruptState, HerdrSubmission, HerdrTurnStart, OwnStart, herdr_stop_settlement_available,
 };
 use crate::services::claude_tui::host_input::{InputRun as HostRun, StopCause};
-use crate::services::tui_o::exact_submission;
 use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +135,7 @@ impl HerdrInterruptState {
 
 /// Runs only on the blocking executor thread, after all Result exits converge; `failed` is an `Err`.
 pub fn finish_execution(token: Option<&CancelToken>, failed: bool) {
-    if !herdr_stop_settlement_available() && exact_submission::logical_key().is_none() {
+    if !herdr_stop_settlement_available() {
         return;
     }
     let Some(state) = token.and_then(CancelToken::herdr_interrupt_state) else {
@@ -298,10 +297,9 @@ fn observed_input<T>(
     observe: impl FnOnce(&T) -> (HerdrSubmission, bool),
 ) -> Result<InputRun<T>, String> {
     let state = cancel
-        .filter(|_| herdr_stop_settlement_available() || exact_submission::logical_key().is_some())
+        .filter(|_| herdr_stop_settlement_available())
         .and_then(CancelToken::herdr_interrupt_state);
     let Some(state) = state else {
-        exact_submission::begin_input()?;
         return Ok(InputRun::Ran(write()));
     };
     let mut input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
@@ -312,7 +310,6 @@ fn observed_input<T>(
     if let Some(nonce) = nonce {
         input.execution = Some(nonce.to_owned());
     }
-    exact_submission::begin_input()?;
     if let Some(start) = start() {
         if nonce.is_none() {
             input.execution = Some(start.execution_nonce.clone());
@@ -370,11 +367,7 @@ pub(crate) fn codex_observed_input(
         Some(nonce),
         start,
         || {},
-        || {
-            let run = write();
-            exact_submission::observe_untouched(run.composer_untouched());
-            run
-        },
+        write,
         |run| {
             let submission = match &run.run {
                 HostRun::Applied => HerdrSubmission::Submitted,
@@ -392,7 +385,7 @@ pub(crate) fn prepare_interrupt(
     cancel: Option<&CancelToken>,
     cancelled: &str,
 ) -> Result<(), String> {
-    if (herdr_stop_settlement_available() || exact_submission::logical_key().is_some())
+    if herdr_stop_settlement_available()
         && let Some(token) = cancel
         && token.try_prepare_herdr_interrupt(provider, owner).is_none()
     {

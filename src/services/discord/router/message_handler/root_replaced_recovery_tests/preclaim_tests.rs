@@ -238,8 +238,7 @@ fn claimed_turn(
         });
         let _launch = crate::services::claude_tui::owner_input::install_launch(launch);
         let (sender, receiver) = std::sync::mpsc::channel();
-        let result = crate::services::tui_o::exact_submission::dispatch(|| {
-            herdr_turn::dispatch::execute(
+        let result = herdr_turn::dispatch::execute(
                 HerdrTurn {
                     pool: &fx.pool,
                     owner: fx.owner.clone(),
@@ -258,8 +257,7 @@ fn claimed_turn(
                 },
                 &ports,
                 sender,
-            )
-        });
+            );
         fx.finished.store(true, Ordering::SeqCst);
         let _: Vec<_> = receiver.try_iter().collect();
         player.join().unwrap();
