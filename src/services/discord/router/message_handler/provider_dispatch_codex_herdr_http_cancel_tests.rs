@@ -50,7 +50,7 @@ fn cancelled_turn() -> (
     PathBuf,
 ) {
     let fx = Fixture::admitted("activation-http");
-    let _switch = ConfiguredSwitch::on();
+    let _switch = configured_switch_on();
     let launcher = fx.launcher(None);
     let shared = stop_runtime(&fx);
     let seen = Mutex::new(None);
