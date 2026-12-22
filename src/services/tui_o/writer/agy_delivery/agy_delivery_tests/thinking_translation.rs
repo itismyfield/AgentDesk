@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::super::translate::tests::serve;
 use super::*;
+use crate::services::agy_acp::relay::launch::{RecordedObserver, recover_prompt};
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, StopReason, TurnOutput,
 };
@@ -478,29 +479,80 @@ async fn resumed_turn_settles_without_waiting_for_translation_or_reediting() {
 }
 
 #[tokio::test]
-async fn recovery_window_closes_only_after_the_edit_in_flight() {
-    let _live = translate_with(korean()).await;
+async fn resumed_turn_keeps_observing_while_translation_edit_is_blocked() {
+    let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel::<bool>();
+    let _live = translate_with(post(async move |Json(body): Json<Value>| {
+        let second = body["prompt"].as_str().unwrap().contains(SECOND);
+        requested.send(second).unwrap();
+        Json(json!({"content": if second { SECOND_KO } else { KOREAN }}))
+    }))
+    .await;
     let resume = async {
         let turn = Resumed::new().await;
         let (finish, blocked) = tokio::sync::oneshot::channel();
         *turn.port.blocked.lock().unwrap() = Some(blocked);
-        let window = async {
-            while turn.edits() == 0 {
-                assert!(!turn.recover().await);
-            }
-        };
-        tokio::join!(window, async {
+        let recovered = async { while !turn.recover().await {} };
+        tokio::join!(recovered, async {
             let sent = async || (turn.edits() > 0).then_some(()).ok_or_else(String::new);
             poll_within(sent, WAIT_CAP, "edit").await.unwrap();
+            turn.write_second().await;
+            while !await_within(requests.recv(), WAIT_CAP).await.unwrap() {}
+            assert_eq!(turn.thoughts(), [ENGLISH]);
             tokio::time::pause();
             tokio::time::advance(std::time::Duration::from_secs(10)).await;
             tokio::time::resume();
             tokio::task::yield_now().await;
             finish.send(()).unwrap();
+            turn.shows(SECOND_KO).await;
+            turn.proceed();
         });
-        let drained = turn.live().drain_all(&turn.port, &Delivery).await;
-        assert_eq!(drained.unwrap(), Progress::Complete);
-        assert_eq!(turn.thoughts(), [KOREAN]);
+        turn.assert_delivered([KOREAN, SECOND_KO], 2).await;
+    };
+    await_within(resume, WAIT_CAP * 2).await;
+}
+
+#[tokio::test]
+async fn resumed_turn_finishes_when_posted_thought_was_deleted() {
+    let _live = translate_with(korean()).await;
+    let resume = async {
+        let turn = Resumed::new().await;
+        turn.port.messages.lock().unwrap()[0].channel = 0;
+        tokio::join!(turn.settle(), async {
+            turn.write_second().await;
+            turn.shows(SECOND_KO).await;
+            turn.proceed();
+        });
+        turn.assert_delivered([ENGLISH, SECOND_KO], 1).await;
     };
     await_within(resume, WAIT_CAP).await;
+}
+
+struct FirstObserved(Option<String>);
+
+impl RecordedObserver for FirstObserved {
+    async fn discard(&mut self, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+
+    async fn bind(&mut self, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+
+    async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+        self.0 = Some(prompt.output.body.clone());
+        Err("first observation recorded".into())
+    }
+}
+
+#[tokio::test]
+async fn resumed_turn_observes_output_between_snapshot_and_attach() {
+    let turn = Resumed::new().await;
+    let open = turn.recorded("Part one. ").await;
+    turn.write_second().await;
+    let relay = (turn.relay_dir.as_path(), &turn.header, turn.turn.key);
+    let authority = (&turn.turn.gate, turn.turn.epoch());
+    let mut first = FirstObserved(None);
+    let recovered = recover_prompt(relay, &open, None, authority, &mut first);
+    assert!(await_within(recovered, WAIT_CAP).await.is_err());
+    assert_eq!(first.0.as_deref(), Some("Part one. Part two."));
 }
