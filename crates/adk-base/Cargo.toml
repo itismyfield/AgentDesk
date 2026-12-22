@@ -15,8 +15,10 @@ workspace = true
 # Opens the test-only provider methods that parent tests call; the parent enables
 # this only through its dev-dependency, so release builds never carry it.
 test-support = []
+dashboard-ts = ["dep:ts-rs"]
 
 [dependencies]
+ts-rs = { version = "=12.0.1", optional = true, features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
 dirs = "6.0.0"
 hex = "0.4"
 regex = "1"
