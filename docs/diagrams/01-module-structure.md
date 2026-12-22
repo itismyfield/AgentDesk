@@ -1,4 +1,5 @@
 # AgentDesk Module Structure
+<!-- doc-path-refs: removed github_dashboard.rs messages.rs -->
 
 ```plantuml
 @startuml AgentDesk Module Structure

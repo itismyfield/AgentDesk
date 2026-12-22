@@ -85,10 +85,6 @@ fn control_request(peer: &str) -> Request<Body> {
     control_request_for("/discord/send", peer, r#"{"content":"hello"}"#)
 }
 
-fn reload_bot_tokens_request(peer: &str) -> Request<Body> {
-    control_request_for("/discord/bot-tokens/reload", peer, "")
-}
-
 fn control_request_for(uri: &str, peer: &str, body: &str) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
@@ -129,13 +125,6 @@ impl Drop for EnvVarGuard {
             None => unsafe { std::env::remove_var(&self.key) },
         }
     }
-}
-
-fn write_test_bot_token(root: &Path, bot_name: &str, token: &str) {
-    crate::runtime_layout::ensure_credential_layout(root).unwrap();
-    let path = crate::runtime_layout::credential_token_path(root, bot_name);
-    crate::utils::secret_file::write_secret_file(&path, format!("{token}\n"))
-        .expect("write test bot token");
 }
 
 #[tokio::test]
@@ -233,173 +222,6 @@ async fn discord_control_router_rejects_non_loopback_without_auth_token() {
     let response = app.oneshot(control_request("10.0.0.5:8791")).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn discord_bot_token_reload_router_rejects_non_loopback_auth_token_without_bearer() {
-    let mut config = crate::config::Config::default();
-    config.server.host = "0.0.0.0".to_string();
-    config.server.auth_token = Some("secret".to_string());
-    let app = test_api_router_with_config(config);
-
-    let response = app
-        .oneshot(reload_bot_tokens_request("10.0.0.5:8791"))
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn discord_bot_token_reload_router_rejects_non_loopback_without_auth_token() {
-    let mut config = crate::config::Config::default();
-    config.server.host = "0.0.0.0".to_string();
-    let app = test_api_router_with_config(config);
-
-    let response = app
-        .oneshot(reload_bot_tokens_request("10.0.0.5:8791"))
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-
-#[test]
-fn discord_bot_token_reload_router_reports_success_without_exposing_tokens() {
-    let runtime_root = tempfile::tempdir().expect("temp runtime root");
-    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime_root.path());
-    write_test_bot_token(runtime_root.path(), "announce", "announce-token");
-    write_test_bot_token(runtime_root.path(), "notify", "notify-token");
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    runtime.block_on(async {
-        let mut config = crate::config::Config::default();
-        config.server.host = "0.0.0.0".to_string();
-        let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-        let app = test_api_router_with_config_and_registry(config, Some(registry));
-
-        let response = app
-            .oneshot(reload_bot_tokens_request("127.0.0.1:8791"))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-
-        assert_eq!(body["ok"], true);
-        assert_eq!(body["status"], "reloaded");
-        assert_eq!(body["report"]["announce"]["status"], "reloaded");
-        assert_eq!(body["report"]["notify"]["status"], "reloaded");
-        assert_eq!(
-            body["report"]["scopes"]["utility_rest_clients"]["status"],
-            "reload_supported"
-        );
-        assert_eq!(
-            body["report"]["scopes"]["utility_rest_clients"]["restart_required"],
-            false
-        );
-        assert_eq!(
-            body["report"]["scopes"]["provider_runtime_cached_token"]["status"],
-            "restart_required"
-        );
-        assert_eq!(
-            body["report"]["scopes"]["provider_runtime_cached_token"]["restart_required"],
-            true
-        );
-        assert_eq!(
-            body["report"]["scopes"]["provider_gateway_session"]["status"],
-            "restart_required"
-        );
-        assert_eq!(
-            body["report"]["scopes"]["provider_gateway_session"]["restart_required"],
-            true
-        );
-        assert_eq!(
-            body["report"]["provider_cached_bot_token_scope"],
-            "announce/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only"
-        );
-        assert!(!String::from_utf8_lossy(&bytes).contains("announce-token"));
-        assert!(!String::from_utf8_lossy(&bytes).contains("notify-token"));
-    });
-}
-
-#[test]
-fn discord_bot_token_reload_router_reports_missing_or_invalid_credentials() {
-    let runtime_root = tempfile::tempdir().expect("temp runtime root");
-    let _env = EnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime_root.path());
-    crate::runtime_layout::ensure_credential_layout(runtime_root.path()).unwrap();
-    let notify_path = crate::runtime_layout::credential_token_path(runtime_root.path(), "notify");
-    crate::utils::secret_file::write_secret_file(&notify_path, "   \n")
-        .expect("write invalid notify token");
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    runtime.block_on(async {
-        let mut config = crate::config::Config::default();
-        config.server.host = "0.0.0.0".to_string();
-        let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-        let app = test_api_router_with_config_and_registry(config, Some(registry));
-
-        let response = app
-            .oneshot(reload_bot_tokens_request("127.0.0.1:8791"))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-
-        assert_eq!(body["ok"], false);
-        assert_eq!(body["status"], "no_valid_credentials_loaded");
-        assert_eq!(body["report"]["announce"]["status"], "missing_or_invalid");
-        assert_eq!(body["report"]["announce"]["previous_client_kept"], false);
-        assert_eq!(body["report"]["notify"]["status"], "missing_or_invalid");
-        assert_eq!(body["report"]["notify"]["previous_client_kept"], false);
-        assert_eq!(
-            body["report"]["scopes"]["provider_runtime_cached_token"]["restart_required"],
-            true
-        );
-        let response_text = String::from_utf8_lossy(&bytes);
-        assert!(!response_text.contains("announce-token"));
-        assert!(!response_text.contains("notify-token"));
-    });
-}
-
-#[tokio::test]
-async fn health_detail_reports_provider_runtime_bot_token_restart_required() {
-    let mut config = crate::config::Config::default();
-    config.server.host = "0.0.0.0".to_string();
-    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-    let app = test_api_router_with_config_and_registry(config, Some(registry));
-
-    let mut request = Request::builder()
-        .method("GET")
-        .uri("/health/detail")
-        .body(Body::empty())
-        .unwrap();
-    request.extensions_mut().insert(axum::extract::ConnectInfo(
-        "127.0.0.1:8791".parse::<std::net::SocketAddr>().unwrap(),
-    ));
-    let response = app.oneshot(request).await.unwrap();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-
-    assert_eq!(
-        body["bot_token_reload_scopes"]["provider_runtime_cached_token"]["status"],
-        "restart_required"
-    );
-    assert_eq!(
-        body["bot_token_reload_scopes"]["provider_runtime_cached_token"]["restart_required"],
-        true
-    );
-    assert_eq!(
-        body["bot_token_reload_scopes"]["provider_gateway_session"]["restart_required"],
-        true
-    );
 }
 
 pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {

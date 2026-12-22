@@ -36,7 +36,6 @@ PRODUCTION_PREFIXES = (
     "src/engine/",
     "src/kanban/",
     "src/server/routes/dispatches/",
-    "src/services/cluster/task_claims/claim.rs",
     "src/services/auto_queue/",
     "src/services/dispatches/",
     "src/services/discord/outbound/",

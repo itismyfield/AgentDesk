@@ -135,8 +135,6 @@ impl PatchRoutineBody {
     }
 }
 
-#[path = "routines/audit.rs"]
-mod audit;
 #[cfg(test)]
 #[path = "routines/execution_mode_http_tests.rs"]
 mod execution_mode_http_tests;
@@ -150,9 +148,9 @@ mod helpers;
 mod responses;
 
 pub use self::handlers::{
-    attach_routine, delete_routine, detach_routine, get_routine, list_routine_runs, list_routines,
-    patch_routine, pause_routine, resume_routine, routine_metrics, routine_run_archive,
-    run_routine_now, search_routine_run_results,
+    attach_routine, detach_routine, list_routine_runs, list_routines, patch_routine, pause_routine,
+    resume_routine, routine_metrics, routine_run_archive, run_routine_now,
+    search_routine_run_results,
 };
 
 #[cfg(test)]

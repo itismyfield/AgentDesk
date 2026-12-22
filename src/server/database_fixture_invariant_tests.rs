@@ -1,12 +1,3 @@
-//! Source-level contract for the cluster test fixtures that build their own
-//! database URL (#5218).
-//!
-//! Four fixtures used to end with `format!("postgres://{user}@<loopback>")`
-//! when `POSTGRES_TEST_DATABASE_URL_BASE` was unset. That fallback made a test
-//! run connect to whatever database server happened to be listening on the
-//! developer's loopback — an operational one, on the machines where these lanes
-//! actually run — and create, migrate, and drop databases on it.
-//!
 //! These assertions exist because the behavioural version of this check cannot
 //! be written honestly: proving "the fixture does not connect anywhere" needs a
 //! server to be absent, and a test that requires a server to be absent is not
@@ -20,27 +11,6 @@
 mod tests {
     use crate::test_support::{rust_code_mask, strip_rust_comments};
 
-    /// The fixture sources under contract, paired with the module path a
-    /// reviewer would grep for.
-    const FIXTURE_SOURCES: &[(&str, &str)] = &[
-        (
-            "server::multinode_regression",
-            include_str!("multinode_regression.rs"),
-        ),
-        ("server::issue_specs", include_str!("issue_specs.rs")),
-        ("server::resource_locks", include_str!("resource_locks.rs")),
-        (
-            "services::cluster::task_claims",
-            include_str!("../services/cluster/task_claims/mod.rs"),
-        ),
-    ];
-
-    /// Fixture sources that select the shared base directly, beyond the four
-    /// cluster fixtures above. The bounded constructor inventory below checks
-    /// both lists against direct calls in `src/**/*.rs`, including the fixture
-    /// in `db::postgres::tests`.
-    /// Its source still participates in the address/environment token checks. Target-parser and tunnel contract
-    /// tests have no direct constructor calls and need no inventory exception.
     const PG_FIXTURE_SOURCES: &[(&str, &str)] = &[
         (
             "db::test_postgres_db",
@@ -150,18 +120,6 @@ mod tests {
     }
 
     #[test]
-    fn cluster_fixtures_never_hardcode_a_database_server_address() {
-        let needle = forbidden_address();
-        for (module, source) in FIXTURE_SOURCES {
-            assert!(
-                !names_forbidden_address(source),
-                "{module} hardcodes {needle}; a fixture must never name a server \
-                 the lane did not configure (#5218)"
-            );
-        }
-    }
-
-    #[test]
     fn fixture_sources_never_hardcode_a_database_server_address() {
         let needle = forbidden_address();
         for (module, source) in shared_base_checked_sources() {
@@ -240,9 +198,8 @@ mod tests {
         // Assemble the name so the lane classifier does not mark this audit
         // as database-dependent from a seed identifier in its own source.
         let constructor = ["create", "test", "database"].join("_");
-        let expected: std::collections::BTreeSet<_> = FIXTURE_SOURCES
+        let expected: std::collections::BTreeSet<_> = PG_FIXTURE_SOURCES
             .iter()
-            .chain(PG_FIXTURE_SOURCES)
             .map(|(module, _)| module.to_string())
             .collect();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -269,9 +226,7 @@ mod tests {
                         .map(|part| part.to_str().expect("UTF-8 module"))
                         .collect::<Vec<_>>()
                         .join("::");
-                    for (label, included) in
-                        FIXTURE_SOURCES.iter().chain(shared_base_checked_sources())
-                    {
+                    for (label, included) in shared_base_checked_sources() {
                         if *label == module {
                             assert!(
                                 *included == source,
@@ -322,64 +277,5 @@ mod tests {
                 "{module} no longer calls the shared fixture-base authority (#5229)"
             );
         }
-    }
-
-    #[test]
-    fn cluster_fixtures_have_no_private_base_url_builder() {
-        for (module, source) in FIXTURE_SOURCES {
-            assert!(
-                !code_text(source).contains("fn postgres_base_database_url"),
-                "{module} reintroduced a private base-URL builder; the shared \
-                 helper is the only sanctioned source and it is the one that \
-                 honours AGENTDESK_REQUIRE_PG (#5218)"
-            );
-        }
-    }
-
-    #[test]
-    fn cluster_fixtures_read_the_shared_base_url_helper() {
-        for (module, source) in FIXTURE_SOURCES {
-            assert!(
-                calls_shared_base(source),
-                "{module} no longer reads the shared fixture base; without it a \
-                 missing base cannot be turned into a hard failure under \
-                 AGENTDESK_REQUIRE_PG=1 (#5218)"
-            );
-        }
-    }
-
-    /// A missing base must fail the fixture and never widen into a
-    /// silently invented value. `unwrap_or_else` on the helper would restore
-    /// the defect with different syntax.
-    #[test]
-    fn cluster_fixtures_do_not_substitute_a_value_for_a_missing_base() {
-        for (module, source) in FIXTURE_SOURCES {
-            let found = base_substitutions(source);
-            assert!(
-                found.is_empty(),
-                "{module} contains {found:?}; a missing fixture base must \
-                 stay missing, not be substituted for (#5218)"
-            );
-        }
-    }
-
-    fn base_substitutions(source: &str) -> Vec<&'static str> {
-        // Match against whitespace-stripped source: rustfmt puts a method
-        // chain on its own line as soon as it grows, and an assertion that
-        // only sees the single-line spelling would miss the reformatted one.
-        let dense: String = code_text(source)
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        [
-            "postgres_test_database_url_base().unwrap",
-            "postgres_test_database_url_base().unwrap_or",
-            "postgres_test_database_url_base().unwrap_or_else",
-            "postgres_test_database_url_base().unwrap_or_default",
-            "PGUSER",
-        ]
-        .into_iter()
-        .filter(|banned| dense.contains(banned))
-        .collect()
     }
 }

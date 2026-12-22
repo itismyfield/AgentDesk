@@ -567,11 +567,6 @@ fn bind_transcript(
         .bind(entry.channel_context)
 }
 
-/// #4307: per-turn memento recall/feedback stats surfaced by the `/api/stats`
-/// reader (`load_memento_feedback_counts`). Restores the writer a1492c05 dropped
-/// when it removed the SQLite twin without porting the PG path — the
-/// `memento_feedback_turn_stats` table has shipped in the PG schema all along
-/// (migrations/postgres/0001_initial_schema.sql) but nothing wrote to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MementoFeedbackTurnStat {
     pub turn_id: String,

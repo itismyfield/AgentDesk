@@ -1,6 +1,7 @@
 <!-- doc-path-refs: removed src/db/dispatched_sessions/rebind_override.rs -->
 <!-- doc-path-refs: removed src/engine/ops/exec_ops.rs -->
 # #8472 세션 회전 구현 조각
+<!-- doc-path-refs: removed tui_relay.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs -->
 
 <!-- doc-path-refs: proposed services/transcript_rotation/request.rs services/transcript_rotation/machine.rs services/transcript_rotation/admission.rs services/transcript_rotation/recovery.rs -->

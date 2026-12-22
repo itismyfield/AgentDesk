@@ -342,9 +342,9 @@ async fn a_lost_lease_never_posts_and_only_an_aged_posting_row_is_swept_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_pg() {
+async fn a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg() {
     let (db, pool) = setup().await;
-    let row = incident(&pool, "redriven").await;
+    let row = incident(&pool, "refused").await;
     // An unresolvable target is refused before any post: the same row retries, then fails.
     assert_eq!(
         drain(&pool, "404 Not Found", "unknown target", false).await,
@@ -381,27 +381,8 @@ async fn a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_p
             )
     );
 
-    // An operator redrive gives the row a finite fence; its next post may have been sent.
-    let ids = [row];
-    crate::services::message_outbox_recovery::redrive_failed_rows(&pool, &ids, "k1", "test", false)
-        .await
-        .unwrap();
-    let finite: bool = sqlx::query_scalar(
-        "SELECT dedupe_expires_at IS NOT NULL FROM message_outbox WHERE id = $1",
-    )
-    .bind(row)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(finite);
-    assert_eq!(
-        drain(&pool, "500 Internal Server Error", "timeout", false).await,
-        posting()
-    );
-    assert_eq!(state(&pool, row).await, held("unknown"));
-
     let target = "agent:boot-agent";
-    let session = "redriven";
+    let session = "refused";
     let again = message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
         &pool,
         OutboxMessage {
@@ -415,18 +396,14 @@ async fn a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_p
     )
     .await
     .unwrap();
-    assert_eq!(again, row);
-    // The re-reservation made the fence permanent and reopened nothing.
-    message_outbox::gc_stale_outbox_rows(&pool).await.unwrap();
-    assert_eq!(state(&pool, row).await, held("unknown"));
-    assert_eq!(drain(&pool, "200 OK", "{}", false).await, []);
-    let rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE session_key = $1")
-            .bind(session)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(rows, 1);
+    assert_ne!(again, row);
+    let ack = r#"{"ok":true,"message_id":"1900"}"#;
+    assert_eq!(drain(&pool, "200 OK", ack, false).await, posting());
+    assert_eq!(state(&pool, row).await, ("failed".into(), None, None));
+    assert_eq!(
+        state(&pool, again).await,
+        ("sent".into(), Some("acked".into()), Some("1900".into()))
+    );
 
     pool.close().await;
     db.drop().await;

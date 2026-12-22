@@ -12,7 +12,6 @@ pub mod run_diagnostics;
 pub mod runtime;
 pub mod runtime_config;
 pub mod script_refs;
-mod search;
 pub mod store;
 mod text;
 
@@ -28,9 +27,8 @@ pub use runtime::{
 };
 pub use runtime_config::validate_routine_runtime_config;
 pub use script_refs::registered_routine_script_refs;
-pub use search::search_routines;
 pub use store::{
-    DeleteRoutineResult, HookClaim, NewRoutine, RoutinePatch, RoutineStore, hook_token_hash,
+    HookClaim, NewRoutine, RoutinePatch, RoutineStore, hook_token_hash,
     is_resume_routine_requires_next_due_at, validate_routine_schedule,
 };
 

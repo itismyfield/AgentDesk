@@ -339,7 +339,7 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         ),
         shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
         execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "SessionRegistry contents and /api/cluster/sessions diagnostic",
+        health_owner: "SessionRegistry contents",
         notes: "Worker-local because tmux is host-scoped — every node must enumerate its own \
                 sessions for the cluster registry. Reconcile is instance_id-scoped so peers \
                 cannot stomp each other's entries. Boot reconcile runs immediately; subsequent \

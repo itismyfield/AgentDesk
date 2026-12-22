@@ -11,6 +11,7 @@
 <!-- doc-path-refs: removed src/services/auto_queue/transactions/retry.rs src/services/auto_queue/view_admin_routes.rs src/services/discord/turn_bridge/completion_guard/completion_postgres.rs -->
 <!-- doc-path-refs: removed src/services/dispatch_watchdog.rs src/services/dispatched_sessions/termination/task_effects.rs src/services/kanban_cards/entry_transactions.rs -->
 # Outbox 진입점 전수표
+<!-- doc-path-refs: removed src/server/routes/message_outbox.rs src/services/message_outbox_recovery.rs src/services/message_outbox_recovery_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/stall_alert.rs src/services/discord/inflight/removal/custody_notice.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/adoption.rs -->
 
