@@ -419,9 +419,8 @@ fn codex_tui_idle_relay_binding(
     tail_result: &crate::services::codex_tui::rollout_tail::CodexTuiTailResult,
 ) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
     let relay_output_path = session_host::session_temp_path(tmux_session_name, "jsonl");
-    let relay_last_offset = std::fs::metadata(&relay_output_path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
+    let relay_last_offset =
+        std::fs::metadata(&relay_output_path).map_or(0, |metadata| metadata.len());
     crate::services::tui_prompt_dedupe::TuiRuntimeBinding::codex(
         &tail_result.rollout_path,
         tail_result.session_id.clone(),

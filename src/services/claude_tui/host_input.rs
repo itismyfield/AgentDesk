@@ -512,15 +512,10 @@ impl LegacyInput {
     }
 
     pub(crate) fn refusal(self, run: &InputRun) -> String {
-        let (provider, detail): (_, &dyn std::fmt::Debug) = match self {
-            Self::Claude => (
-                "claude",
-                match run.gate_refusal() {
-                    Some(reason) => reason,
-                    None => run,
-                },
-            ),
-            Self::Codex => ("codex", run),
+        let (provider, detail): (_, &dyn std::fmt::Debug) = match (self, run.gate_refusal()) {
+            (Self::Claude, Some(reason)) => ("claude", reason),
+            (Self::Claude, None) => ("claude", run),
+            (Self::Codex, _) => ("codex", run),
         };
         let stage = if matches!((self, run), (Self::Codex, InputRun::Indeterminate { .. })) {
             "held after mutation"
@@ -538,7 +533,7 @@ impl LegacyInput {
                 cause: StopCause::Send(error),
                 ..
             } => Err(error),
-            other => Err(self.refusal(&other)),
+            InputRun::Refused(_) | InputRun::Indeterminate { .. } => Err(self.refusal(&run)),
         }
     }
 }

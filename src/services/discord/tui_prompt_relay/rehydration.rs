@@ -1198,6 +1198,7 @@ pub(in crate::services::discord) fn codex_tui_rehydrated_binding_from_rollout_pa
     rollout_path: &Path,
     session_id: Option<String>,
 ) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
+    use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
     if !rollout_path.exists()
         || crate::services::codex_tui::rollout_index::rollout_is_subagent(rollout_path)
     {
@@ -1206,14 +1207,12 @@ pub(in crate::services::discord) fn codex_tui_rehydrated_binding_from_rollout_pa
     let relay = codex_marker::relay_checkpoint(tmux_session_name, rollout_path);
     let session_id = session_id.or_else(|| codex_rollout_session_id(rollout_path));
     let input_start = codex_marker::bootstrap(tmux_session_name, rollout_path, session_id.clone())?;
-    Some(
-        crate::services::tui_prompt_dedupe::TuiRuntimeBinding::codex(
-            rollout_path,
-            session_id,
-            input_start,
-            relay,
-        ),
-    )
+    Some(TuiRuntimeBinding::codex(
+        rollout_path,
+        session_id,
+        input_start,
+        relay,
+    ))
 }
 
 #[cfg(unix)]

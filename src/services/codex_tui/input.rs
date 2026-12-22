@@ -276,16 +276,10 @@ fn decide_rollout_ready_snapshot(
     snapshot: &PromptReadinessSnapshot,
     warm_followup_enabled: bool,
 ) -> RolloutReadySnapshotDecision {
-    if !warm_followup_enabled {
-        if snapshot.capture_available && !snapshot.tmux_pane_alive {
-            return RolloutReadySnapshotDecision::SessionDead;
-        }
-        return RolloutReadySnapshotDecision::Accept;
-    }
     if snapshot.capture_available && !snapshot.tmux_pane_alive {
         return RolloutReadySnapshotDecision::SessionDead;
     }
-    if snapshot.capture_available && !snapshot.prompt_marker_detected {
+    if warm_followup_enabled && snapshot.capture_available && !snapshot.prompt_marker_detected {
         return RolloutReadySnapshotDecision::Ignore;
     }
     RolloutReadySnapshotDecision::Accept
@@ -907,25 +901,19 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
         && !submit.enter_attempted
         && matches!(
             &submit.run,
-            crate::services::claude_tui::host_input::InputRun::Refused(
-                crate::services::claude_tui::host_input::InputRefusal::Composer(
-                    crate::services::tui_input::submission::Refusal::UnpredictableRender
-                )
-            )
+            host_input::InputRun::Refused(host_input::InputRefusal::Composer(
+                crate::services::tui_input::submission::Refusal::UnpredictableRender
+            ))
         )
     {
         return CodexFollowupPromptSubmitOutcome::NotSubmitted {
             error: "Codex TUI prompt cannot be rendered predictably before submission".to_string(),
         };
     }
-    if submit.run.gate_refusal().is_some() {
-        return CodexFollowupPromptSubmitOutcome::Refused { run: submit.run };
-    }
-    if matches!(
-        submit.run,
-        crate::services::claude_tui::host_input::InputRun::Indeterminate { .. }
-    ) && submit.composer_mutated
-        && !submit.enter_attempted
+    if submit.run.gate_refusal().is_some()
+        || (matches!(submit.run, host_input::InputRun::Indeterminate { .. })
+            && submit.composer_mutated
+            && !submit.enter_attempted)
     {
         return CodexFollowupPromptSubmitOutcome::Refused { run: submit.run };
     }
