@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, types::Json};
 
-use super::search::{SearchRow, search_rows};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
 use crate::utils::github_links::{normalize_github_issue_url, normalize_github_repo_id};
 
@@ -582,20 +581,6 @@ fn checkpoint_with_deploy_plan(
         created_at: previous.map_or(now, |p| p.created_at),
         updated_at: now,
     }
-}
-
-pub async fn search_legacy_campaigns(
-    pool: &PgPool,
-    term: &str,
-) -> Result<Vec<SearchRow>, sqlx::Error> {
-    search_rows(
-        pool,
-        term,
-        "SELECT id, COALESCE(document->>'title', id) AS title, document->>'status' AS status,
-                NULL::text AS alternate_title, NULL::text AS repo, NULL::bigint AS number
-         FROM campaigns",
-    )
-    .await
 }
 
 macro_rules! campaign_page_sql {

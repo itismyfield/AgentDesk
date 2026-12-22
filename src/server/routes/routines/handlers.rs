@@ -1,14 +1,13 @@
 use axum::{
     Json,
     body::Bytes,
-    extract::{Extension, Path, Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
 
 use super::super::AppState;
-use super::audit::audit_routine_delete;
 use super::helpers::{
     ensure_routine_runtime_runnable, fallback_name, load_run_now_scripts,
     normalize_routine_run_limit, normalize_script_ref, routine_bot_http, routine_discord_logger,
@@ -17,14 +16,12 @@ use super::helpers::{
 };
 use super::hook::issue_hook_token;
 use super::responses::{
-    definition_store_error, delete_routine_response, public_record, routine_view, store_error,
-    unprocessable,
+    definition_store_error, public_record, routine_view, store_error, unprocessable,
 };
 use super::{
     AttachRoutineBody, ListRoutinesQuery, ListRunsQuery, PatchRoutineBody, ResumeRoutineBody,
     RoutineMetricsQuery, RoutineRunArchiveQuery, SearchRoutineRunResultsQuery,
 };
-use crate::api_caller_observability::RequestPrincipal;
 use crate::error::{AppError, AppResult};
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::execution_mode::{
@@ -237,18 +234,6 @@ pub async fn search_routine_run_results(
             "since": query.since,
             "limit": limit,
         },
-    })))
-}
-
-pub async fn get_routine(
-    State(state): State<AppState>,
-    Path(routine_id): Path<String>,
-) -> AppResult<Json<Value>> {
-    let store = routine_store(&state)?;
-    let routine = require_routine(&store, &routine_id).await?;
-    let routine = routine_view(&store, routine).await?;
-    Ok(Json(json!({
-        "routine": routine,
     })))
 }
 
@@ -466,28 +451,6 @@ async fn lifecycle_reply(
         routine_id,
         discord_log,
     }))
-}
-
-pub async fn delete_routine(
-    State(state): State<AppState>,
-    Path(routine_id): Path<String>,
-    headers: HeaderMap,
-    principal: Option<Extension<RequestPrincipal>>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    let store = routine_store(&state)?;
-    let caller_agent_id =
-        crate::services::agents::query::resolve_requesting_agent_id_with_pg(store.pool(), &headers)
-            .await;
-    let result = store
-        .delete_detached_routine(
-            &routine_id,
-            caller_agent_id.as_deref(),
-            principal.as_ref().map(|Extension(principal)| principal),
-        )
-        .await
-        .map_err(store_error)?;
-    audit_routine_delete(&routine_id, &result);
-    delete_routine_response(&routine_id, result)
 }
 
 pub(super) async fn forward_run(

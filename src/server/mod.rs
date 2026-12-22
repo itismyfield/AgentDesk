@@ -5,10 +5,8 @@ mod dashboard_provision;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
 mod github_sync;
-pub(crate) mod issue_specs;
 pub(crate) mod maintenance;
 mod maintenance_tick;
-pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
 pub(crate) mod outbox_worker;
@@ -19,11 +17,9 @@ use outbox_worker::settle::{
 mod rate_limit_profiles;
 mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
-pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_runtime;
 mod startup_preflight;
-pub(crate) mod test_phase_runs;
 mod web_surface;
 mod worker_recovery;
 mod worker_registry;
@@ -812,18 +808,15 @@ where
     pending.len()
 }
 
-/// Auth-boundary tests for the root-mounted control-plane routers (`/tui/*`, `/hooks/*`).
-/// They live here because composing a router with `auth_middleware` is a server-layer job.
 #[cfg(test)]
 mod control_plane_auth_tests {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
     use axum::Router;
-    use axum::body::{Body, to_bytes};
+    use axum::body::Body;
     use axum::extract::ConnectInfo;
     use axum::http::{Method, Request, StatusCode, header::AUTHORIZATION};
-    use serde_json::{Value, json};
     use tower::ServiceExt;
 
     use crate::server::routes::AppState;
@@ -831,7 +824,6 @@ mod control_plane_auth_tests {
     use crate::services::claude_tui::hook_server::{
         HookServerState, hook_receiver_router_with_state,
     };
-    use crate::services::claude_tui::tui_relay::router_for_test;
 
     fn test_app_state(auth_token: Option<&str>) -> AppState {
         let mut config = crate::config::Config::default();
@@ -851,41 +843,10 @@ mod control_plane_auth_tests {
         }
     }
 
-    fn protected_tui_router(auth_token: Option<&str>) -> Router {
-        router_for_test().layer(axum::middleware::from_fn_with_state(
-            test_app_state(auth_token),
-            auth_middleware,
-        ))
-    }
-
     fn protected_hook_router(auth_token: Option<&str>) -> Router {
         hook_receiver_router_with_state(HookServerState::new()).layer(
             axum::middleware::from_fn_with_state(test_app_state(auth_token), auth_middleware),
         )
-    }
-
-    fn tui_send_request(peer: &str, token: Option<&str>, text: &str) -> Request<Body> {
-        let body = json!({
-            "session_name": "test-session",
-            "text": text,
-            "submit": true,
-        });
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri("/tui/send")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .expect("build request");
-        request.extensions_mut().insert(ConnectInfo(
-            peer.parse::<SocketAddr>().expect("valid socket addr"),
-        ));
-        if let Some(token) = token {
-            request.headers_mut().insert(
-                AUTHORIZATION,
-                format!("Bearer {token}").parse().expect("valid bearer"),
-            );
-        }
-        request
     }
 
     fn hook_request(peer: &str, token: Option<&str>) -> Request<Body> {
@@ -905,73 +866,6 @@ mod control_plane_auth_tests {
             );
         }
         request
-    }
-
-    async fn response_json(response: axum::response::Response) -> Value {
-        let bytes = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("read response body");
-        serde_json::from_slice(&bytes).expect("json response")
-    }
-
-    #[tokio::test]
-    async fn tui_send_rejects_unauthenticated_non_loopback_when_protected() {
-        let app = protected_tui_router(Some("secret"));
-
-        let response = app
-            .oneshot(tui_send_request("10.0.0.5:8791", None, "hello"))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn tui_send_rejects_unauthenticated_non_loopback_when_unconfigured() {
-        // Defense in depth: even with no auth_token configured ("local-only
-        // mode"), a non-loopback caller must NOT reach the control plane.
-        let app = protected_tui_router(None);
-
-        let response = app
-            .oneshot(tui_send_request("10.0.0.5:8791", None, "hello"))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn tui_send_valid_input_with_valid_auth_returns_success() {
-        let app = protected_tui_router(Some("secret"));
-
-        let response = app
-            .oneshot(tui_send_request(
-                "10.0.0.5:8791",
-                Some("secret"),
-                "hello\nworld",
-            ))
-            .await
-            .expect("response");
-        let status = response.status();
-        let body = response_json(response).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["ok"], true);
-        assert_eq!(body["session_name"], "test-session");
-        assert_eq!(body["bytes"].as_u64(), Some("hello\nworld".len() as u64));
-        assert_eq!(body["submitted"], true);
-    }
-
-    #[tokio::test]
-    async fn tui_send_allows_loopback_without_bearer_when_protected() {
-        let app = protected_tui_router(Some("secret"));
-
-        let response = app
-            .oneshot(tui_send_request("127.0.0.1:8791", None, "hello"))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
