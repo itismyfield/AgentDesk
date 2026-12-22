@@ -1005,6 +1005,7 @@ mod tests {
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::shadow::capture::SourceCapture;
     use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource};
+    use crate::services::tui_o::store::ledger::SettledCoord;
 
     struct Fixture {
         runtime: tempfile::TempDir,
@@ -1294,19 +1295,10 @@ mod tests {
         drop(alias);
     }
 
-    #[test]
-    fn settled_replay_gc_after_uncertified_exclusion() {
+    fn exclude(coord: SettledCoord) -> LedgerEntry {
         use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
-        use crate::services::tui_o::store::ledger::SettledCoord;
 
-        let fixture = Fixture::new(b"L1\n", None);
-        let mut channel = fixture.open().unwrap();
-        two_batches(&fixture, &mut channel);
-        let source = &fixture.source;
-        channel
-            .backfill_replay(source, (0, 0, 0), &[0..3, 3..6])
-            .unwrap();
-        let exclude = |coord: SettledCoord| LedgerEntry::Excluded {
+        LedgerEntry::Excluded {
             unit_key: UnitKey {
                 channel_id: 7,
                 provider: ShadowProvider::Claude,
@@ -1315,7 +1307,18 @@ mod tests {
             },
             reason: "fixture settled".into(),
             settled_coord: Some(coord),
-        };
+        }
+    }
+
+    #[test]
+    fn settled_replay_gc_after_uncertified_exclusion() {
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        two_batches(&fixture, &mut channel);
+        let source = &fixture.source;
+        channel
+            .backfill_replay(source, (0, 0, 0), &[0..3, 3..6])
+            .unwrap();
         channel
             .append_ledger(exclude(SettledCoord::new(source.clone(), 0..3)))
             .unwrap();
@@ -1332,29 +1335,19 @@ mod tests {
 
     #[test]
     fn an_ended_source_certifies_holes_settled_without_a_proof_and_reopens_empty() {
-        use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
-        use crate::services::tui_o::store::ledger::SettledCoord;
-
         let fixture = Fixture::new(b"L1\n", None);
         let mut channel = fixture.open().unwrap();
         two_batches(&fixture, &mut channel);
         let source = &fixture.source;
-        let mut coord = SettledCoord::new(source.clone(), 3..6);
+        let mut last = SettledCoord::new(source.clone(), 3..6);
         channel
-            .certify_settlement(&mut coord, (0, 0, 0), std::slice::from_ref(&(0..3)))
+            .certify_settlement(&mut last, (0, 0, 0), std::slice::from_ref(&(0..3)))
             .unwrap();
-        channel
-            .append_ledger(LedgerEntry::Excluded {
-                unit_key: UnitKey {
-                    channel_id: 7,
-                    provider: ShadowProvider::Claude,
-                    native_key: "fixture".into(),
-                    kind: UnitKind::Body,
-                },
-                reason: "fixture settled".into(),
-                settled_coord: Some(coord),
-            })
-            .unwrap();
+        channel.append_ledger(exclude(last)).unwrap();
+        channel.set_retired(source, true).unwrap();
+        assert!(!channel.settled_replay_allows_gc(source), "0..3 unsettled");
+        let first = SettledCoord::new(source.clone(), 0..3);
+        channel.append_ledger(exclude(first)).unwrap();
         for retired in [false, true] {
             channel.set_retired(source, retired).unwrap();
             channel.backfill_replay(source, (0, 0, 0), &[]).unwrap();
@@ -1372,7 +1365,6 @@ mod tests {
     #[test]
     fn active_segment_replay_seeks_past_proof_but_never_blesses_a_rewritten_prefix() {
         use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
-        use crate::services::tui_o::store::ledger::SettledCoord;
 
         for rewrite in [false, true] {
             let fixture = Fixture::new(b"L1\n", None);

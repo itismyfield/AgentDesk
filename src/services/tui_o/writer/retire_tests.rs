@@ -449,14 +449,53 @@ async fn reader_cleanup_25h(restart: bool) {
     assert_eq!(harness.port.posts(), ["latest continues"]);
 }
 
+fn turn_end() -> Vec<u8> {
+    codex_line(
+        serde_json::json!({"type": "system", "subtype": "stop_hook_summary",
+        "timestamp": Utc::now().to_rfc3339()}),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open() {
+    let fixture =
+        include_str!("../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
+    let rows: Vec<_> = fixture
+        .lines()
+        .map(|line| {
+            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+            row["timestamp"] = Utc::now().to_rfc3339().into();
+            codex_line(row)
+        })
+        .collect();
+    let (harness, a_path, a, bindings) = started(b"");
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings.clone());
+    append(&a_path, &rows[0]);
+    polls(3).await;
+    let meta = serde_json::json!({"type": "event_msg", "payload": {"type": "token_count"}});
+    let (_, b) = transcript(&a_path, "b.jsonl", "s2", &codex_line(meta));
+    bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
+    polls(14).await;
+    halt(stop, task).await;
+    assert!(retired(&harness, &a), "[setup] ended");
+
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings);
+    polls(3).await;
+    append(&a_path, &rows[2]);
+    polls(4).await;
+    let posts = harness.port.posts();
+    assert_eq!(posts.len(), 1, "[i10217:open-turn] {posts:?}");
+    assert!(posts[0].contains("Codex 계정 사용량 한도"));
+    polls(14).await;
+    halt(stop, task).await;
+    assert_eq!(harness.port.posts(), posts, "[i10217:open-turn] once");
+    assert_eq!(harness.channel().retained_segments(&a), 0, "turn closed");
+}
+
 #[tokio::test(start_paused = true)]
 async fn ended_sources_at_the_cap_are_collected_and_stay_settled_across_a_restart() {
     let body = |id: &str| format!("{id} {}", "x".repeat(1500));
-    let turn = |id: &str| {
-        let end = serde_json::json!({"type": "system", "subtype": "stop_hook_summary",
-            "timestamp": Utc::now().to_rfc3339()});
-        [row(id, &body(id)), codex_line(end)].concat()
-    };
+    let turn = |id: &str| [row(id, &body(id)), turn_end()].concat();
     let trailing = codex_line(serde_json::json!({"type": "file-history-snapshot"}));
     let (harness, a_path, a, bindings) = started(b"");
     let last_post = || harness.port.posts().pop().unwrap();
@@ -583,12 +622,12 @@ async fn a_codex_channel_full_in_mid_sentence_frees_only_settled_ended_sources()
 
 #[tokio::test(start_paused = true)]
 async fn an_ended_fork_without_a_settled_proof_and_its_parent_keep_their_spool() {
-    let shared = row("a1", "shared");
+    let shared = [row("a1", "shared"), turn_end()].concat();
     let (harness, a_path, a, bindings) = started(b"");
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
     append(&a_path, &shared);
     polls(3).await;
-    let copied = [shared, row("b1", "fork answer")].concat();
+    let copied = [shared, row("b1", "fork answer"), turn_end()].concat();
     let (_, b) = transcript(&a_path, "b.jsonl", "s2", &copied);
     bindings.commit(rotate(2, &a, &b, BindingCause::Fork));
     polls(4).await;
@@ -596,8 +635,9 @@ async fn an_ended_fork_without_a_settled_proof_and_its_parent_keep_their_spool()
     bindings.commit(rotate(3, &b, &c, BindingCause::Clear));
     polls(14).await;
     halt(stop, task).await;
-    let posts = ["shared", "fork answer", "new session"];
-    assert_eq!(harness.port.posts(), posts);
+    let mut posts = harness.port.posts();
+    posts.retain(|post| !post.starts_with("-# "));
+    assert_eq!(posts, ["shared", "fork answer", "new session"]);
     assert_eq!([&a, &b].map(|ended| retired(&harness, ended)), [true; 2]);
     let retained = [&a, &b].map(|ended| harness.channel().retained_segments(ended));
     assert_eq!(retained, [1, 1], "[i10217:fork] the child still needs them");
@@ -614,7 +654,7 @@ async fn an_ended_source_with_an_unpublished_notice_keeps_its_spool_until_it_set
         "message": {"role": "user", "content": prompt}}));
     let (harness, a_path, a, bindings) = started(b"");
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-    append(&a_path, &typed);
+    append(&a_path, &[typed.clone(), turn_end()].concat());
     polls(3).await;
     let (_, b) = transcript(&a_path, "b.jsonl", "s2", &row("b1", "b first"));
     bindings.commit(rotate(2, &a, &b, BindingCause::Clear));
