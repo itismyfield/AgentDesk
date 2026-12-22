@@ -15,8 +15,8 @@ use super::{
 };
 use crate::config::WorkspaceConfig;
 use crate::domain::pipeline::{
-    Candidate, Case, Definition, Desk, Executor, ItemStatus, Outcome, Owner, Plan, Run, Stage,
-    StageView, State, digest,
+    Candidate, Case, Definition, Desk, Executor, ItemStatus, Owner, Plan, Run, Stage, StageView,
+    State, digest,
 };
 use crate::error::AppResult;
 
@@ -487,19 +487,6 @@ pub async fn submit(
     .await
 }
 
-pub async fn end(
-    pool: &PgPool,
-    workspaces: &Workspaces,
-    id: Uuid,
-    outcome: Outcome,
-    reason: &str,
-    actor: &str,
-) -> AppResult<(bool, Plan)> {
-    let uid = item_of(pool, id).await?;
-    let end = |open: &mut Open| Ok(open.case.end(id, outcome, reason)?);
-    change(pool, workspaces, uid, false, actor, end).await
-}
-
 pub async fn choose(
     pool: &PgPool,
     workspaces: &Workspaces,
@@ -511,41 +498,6 @@ pub async fn choose(
     let uid = item_of(pool, id).await?;
     let choose = |open: &mut Open| Ok(open.case.choose(id, choice, note)?);
     change(pool, workspaces, uid, true, actor, choose).await
-}
-
-pub struct Mark {
-    pub state: State,
-    pub evidence: Map<String, Value>,
-    pub handle: Option<Value>,
-}
-
-pub async fn mark(
-    pool: &PgPool,
-    workspaces: &Workspaces,
-    id: Uuid,
-    mark: Mark,
-    actor: &str,
-) -> AppResult<(bool, Plan)> {
-    let uid = item_of(pool, id).await?;
-    change(pool, workspaces, uid, false, actor, |open| {
-        let now = open.case.now;
-        let run = open.case.runs.iter_mut().find(|run| run.id == id);
-        let run = run.ok_or_else(|| missing("run", id))?;
-        let begun = matches!(run.state, State::Consumed | State::Started | State::Unknown);
-        if !begun || !matches!(mark.state, State::Started | State::Unknown) {
-            return Ok(false);
-        }
-        run.state = mark.state;
-        if mark.state == State::Started {
-            run.started_at.get_or_insert(now);
-        }
-        for (name, value) in mark.evidence {
-            run.evidence[name] = value;
-        }
-        run.handle = mark.handle.or(run.handle.take());
-        Ok(true)
-    })
-    .await
 }
 
 #[derive(sqlx::FromRow)]
