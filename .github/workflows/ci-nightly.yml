@@ -31,6 +31,7 @@ jobs:
   dashboard:
     name: Dashboard (Node 22) nightly
     runs-on: ubuntu-24.04
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -266,6 +267,7 @@ jobs:
   win32_build_token:
     name: Win32 build token
     runs-on: windows-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -660,6 +662,7 @@ jobs:
   scripts:
     name: Script checks nightly
     runs-on: ubuntu-24.04
+    timeout-minutes: 78
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -667,6 +670,12 @@ jobs:
           fetch-depth: 0
 
       # Self-tests include the credential CLI bundle owned by PR CI's cargo shard.
+      - name: Cache MinGW packages
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/mingw-apt/*.deb
+          key: mingw-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}
       - name: Install Rust toolchain for script tests
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -759,6 +768,7 @@ jobs:
   cli_smoke:
     name: CLI smoke
     runs-on: ubuntu-24.04
+    timeout-minutes: 26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

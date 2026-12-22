@@ -75,7 +75,7 @@ is_positive_integer() {
 # shellcheck disable=SC2016
 FAILED_JOB_ROWS_JQ='
     .jobs[]
-    | select(.conclusion == "failure" or .conclusion == "cancelled")
+    | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
     | [
         (.id | tostring),
         (if (.steps | type) == "array" and ((.steps | length) > 0)
@@ -117,6 +117,7 @@ INFRA_TERMINATION_REGEX='signal[: ]+(9|15)([^0-9]|$)|sig(term|kill)|terminated o
 
 # Deliberately narrow: GitHub's step-level action timeout, not arbitrary
 # timeout text from tests, dependencies, or cache statistics.
+INFRA_JOB_TIMEOUT_REGEX='exceeded the maximum execution time of [0-9]+ minutes([^[:alnum:]_]|$)'
 INFRA_ACTION_TIMEOUT_REGEX="the action '.+' has timed out after [0-9]+ minutes"
 
 # #5207 (R1): the 2026-08-07 Actions outage emitted
@@ -317,7 +318,7 @@ log_has_infra_failure() {
   local log_path="$1"
   [[ -s "$log_path" ]] || return 1
   grep -a -E -i -q -- \
-    "$INFRA_TERMINATION_REGEX|$INFRA_ACTION_TIMEOUT_REGEX|$INFRA_ACTION_DOWNLOAD_REGEX|$INFRA_HERDR_DOWNLOAD_REGEX" \
+    "$INFRA_TERMINATION_REGEX|$INFRA_JOB_TIMEOUT_REGEX|$INFRA_ACTION_TIMEOUT_REGEX|$INFRA_ACTION_DOWNLOAD_REGEX|$INFRA_HERDR_DOWNLOAD_REGEX" \
     "$log_path"
 }
 
@@ -378,24 +379,6 @@ job_ran_no_repo_steps() {
   (( executed_steps == 0 ))
 }
 
-# #5207 (F1, correcting R3): zero executed repo steps is a NECESSARY condition
-# for the structural signal, not a sufficient one. The claim R3 used to make —
-# "a job that reached none of the repo's own steps cannot have failed because of
-# this repo's code" — is false, refuted by the repo faults enumerated at
-# REPO_CONFIG_FAULT_REGEX, which die before any repo step runs. A true
-# enumeration replaces the false universal: what survives is "zero repo steps
-# AND no known repo-configuration fault". The conjunction is no longer spelled
-# here — as of r3 the repo-fault half is a single hoisted guard (P2-1 below),
-# so it now covers the R1 path as well as this one.
-#
-# #5207 (r3, P2-1): the repo-fault guard is hoisted so it covers the R1 path
-# too. r2 applied it only to the zero-step path, arguing that R1 demands a
-# positive outage fingerprint. That argument does not cover ONE LOG CARRYING
-# BOTH, which is exactly a configuration regression deployed during an outage:
-#   Failed to resolve action download info. Error: Service Unavailable
-#   Failed to resolve action download info. Error: Unable to resolve action …
-# R1 matched line 1, the guard never ran, and the job was auto-rerun.
-#
 # The cost of the fix is real and accepted: during a genuine outage a log that
 # also happens to contain an enumerated phrase loses its automatic rerun. That
 # is fail-closed — a human reruns it — whereas the other direction auto-retries
@@ -440,6 +423,8 @@ classify_job() {
     # outage fingerprint, so a log carrying both cannot be labelled — or rerun —
     # as pure infrastructure. See job_is_infra_failure.
     printf 'unrelated-failure'
+  elif [[ ${4:-} == timed_out ]] || grep -aiEq -- "$INFRA_JOB_TIMEOUT_REGEX" "$log_path"; then
+    printf 'infra-timeout'
   elif log_has_infra_failure "$log_path"; then
     printf 'infra-unrelated'
   elif log_has_upstream_abandoned "$log_path"; then
@@ -492,11 +477,14 @@ decide_retry() {
   local worker_classified_count="$2"
   local regression_count="$3"
   local unknown_count="$4"
+  local retry_count="${5:-0}"
 
   if (( unknown_count > 0 )); then
     printf 'no-op:unknown'
   elif (( regression_count > 0 )); then
     printf 'no-op:regression'
+  elif (( worker_failed_count == 0 && retry_count > 0 )); then
+    printf 'would-rerun:infra'
   elif (( worker_failed_count == 0 )); then
     printf 'no-op:no-worker-failure'
   elif (( worker_classified_count == 0 )); then
@@ -534,7 +522,7 @@ validate_attempt_payload() {
   local expected_attempt="$2"
   jq -e \
     --argjson attempt "$expected_attempt" \
-    '.name == "CI PR" and .event == "pull_request" and .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled") and .run_attempt == $attempt' \
+    '.name == "CI PR" and .event == "pull_request" and .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") and .run_attempt == $attempt' \
     "$payload" >/dev/null
 }
 
@@ -547,7 +535,7 @@ latest_attempt_is_still_failed() {
   gh api "repos/$repo/actions/runs/$run_id" >"$payload" 2>/dev/null || return 1
   jq -e \
     --argjson attempt "$expected_attempt" \
-    '.status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled") and .run_attempt == $attempt' \
+    '.status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") and .run_attempt == $attempt' \
     "$payload" >/dev/null
 }
 
@@ -617,7 +605,7 @@ run_classifier() {
   local -a worker_job_ids=() worker_entries=()
   # Newline-delimited name set: bash 3.2 (macOS prepush) has no associative arrays.
   local seen_worker_names=$'\n'
-  local job_id job_name log_path job_class executed_steps worker_index
+  local job_id job_name log_path job_class executed_steps worker_index conclusion
 
   while IFS=$'\t' read -r job_id executed_steps job_name; do
     [[ -n "$job_id" ]] || continue
@@ -631,12 +619,17 @@ run_classifier() {
       continue
     fi
 
-    job_class="$(classify_job "$job_name" "$log_path" "$executed_steps")"
+    conclusion="$(jq -r --argjson id "$job_id" '.jobs[] | select(.id == $id) | .conclusion' "$jobs_payload")"
+    if [[ "$conclusion" == *$'\n'* ]]; then
+      unknown_count=$((unknown_count + 1))
+      continue
+    fi
+    job_class="$(classify_job "$job_name" "$log_path" "$executed_steps" "$conclusion")"
     if [[ "$job_class" == "regression" ]]; then
       regression_count=$((regression_count + 1))
     fi
 
-    if jq -e --argjson id "$job_id" '.jobs[] | select(.id == $id) | .conclusion == "cancelled"' "$jobs_payload" >/dev/null; then
+    if [[ "$conclusion" == cancelled && "$job_class" != infra-timeout ]]; then
       if [[ "$job_class" != "regression" ]]; then
         unknown_count=$((unknown_count + 1))
         if [[ "$job_name" == "Script checks runner (guards)" || "$job_name" == "Script checks runner (census)" ]] &&
@@ -658,12 +651,12 @@ run_classifier() {
       worker_failed_count=$((worker_failed_count + 1))
       if worker_log_has_test_failure "$log_path"; then
         regression_count=$((regression_count + 1)) job_class="nextest-test-failure"
-      elif job_is_infra_failure "$log_path" "$executed_steps"; then
+      elif [[ "$job_class" == infra-timeout ]] || job_is_infra_failure "$log_path" "$executed_steps"; then
         worker_classified_count=$((worker_classified_count + 1))
         worker_job_ids+=("$job_id")
         worker_index+=":infra"
         if [[ "$job_class" != "regression" ]]; then
-          if grep -a -E -i -q -- "$INFRA_ACTION_TIMEOUT_REGEX" "$log_path"; then
+          if [[ "$job_class" == infra-timeout ]] || grep -a -E -i -q -- "$INFRA_ACTION_TIMEOUT_REGEX" "$log_path"; then
             job_class="infra-timeout"
           elif log_has_infra_failure "$log_path"; then
             job_class="infra-shutdown"
@@ -681,12 +674,14 @@ run_classifier() {
         job_class="unclassified-worker-failure"
       fi
       worker_entries+=("$worker_index")
+    elif [[ "$job_class" == infra-timeout ]]; then
+      worker_job_ids+=("$job_id")
     fi
 
     append_summary_row "$job_id" "$job_class"
   done < <(failed_job_rows "$jobs_payload")
 
-  decision="$(decide_retry "$worker_failed_count" "$worker_classified_count" "$regression_count" "$unknown_count")"
+  decision="$(decide_retry "$worker_failed_count" "$worker_classified_count" "$regression_count" "$unknown_count" "${#worker_job_ids[@]}")"
   if [[ "$decision" == "would-rerun:infra" ]] && (( worker_failed_count > 0 )) &&
     ! worker_artifacts_allow_retry "$repo" "$run_id" "$run_attempt" "${worker_entries[@]}"; then
     decision="no-op:worker-artifact-veto"
@@ -766,6 +761,9 @@ run_self_test() {
 
   log_has_infra_failure "$infra_log" || { echo "assertion failed: shutdown must be infrastructure" >&2; exit 1; }
   log_has_infra_failure "$timeout_log" || { echo "assertion failed: action timeout must be infrastructure" >&2; exit 1; }
+  printf '%s\n' 'The job exceeded the maximum execution time of 12 minutes.' >"$timeout_log"
+  log_has_infra_failure "$timeout_log" || { echo "assertion failed: job timeout must be infrastructure" >&2; exit 1; }
+  assert_equal $'7\tunknown\twindows' "$(failed_job_rows /dev/stdin <<< '{"jobs":[{"id":7,"name":"windows","conclusion":"timed_out"}]}')" "timed_out job"
   log_has_real_failure "$regression_log" || { echo "assertion failed: regression markers must be detected" >&2; exit 1; }
   log_has_infra_failure "$mixed_log" || { echo "assertion failed: mixed log must contain infrastructure" >&2; exit 1; }
   log_has_real_failure "$mixed_log" || { echo "assertion failed: mixed log must contain regression" >&2; exit 1; }

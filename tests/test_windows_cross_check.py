@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import yaml
+
 from scripts.ci import windows_cross_check as check
 from scripts.ci.script_check_registry import check_files
 
@@ -37,6 +39,32 @@ class WindowsCrossCheck(unittest.TestCase):
             self.assertEqual(env["CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER"], env["CC_x86_64_pc_windows_gnu"])
             self.assertEqual(shlex.split(env["BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu"]),
                              ["-DFIXTURE", "-I", str(include.resolve())])
+
+    def test_windows_jobs_cache_hosted_debs_and_bound_cross_checks(self):
+        for workflow in ("ci-main", "ci-pr", "ci-nightly"):
+            jobs = yaml.safe_load((ROOT / ".github/workflows" / f"{workflow}.yml").read_text())["jobs"]
+            job = jobs["scripts" if workflow == "ci-nightly" else "scripts_windows"]
+            if workflow != "ci-nightly":
+                self.assertEqual(job["timeout-minutes"], 12)
+            if workflow == "ci-pr":
+                for name in ("check_fast_cross_os", "check_fast_cross_os_targets"):
+                    self.assertEqual(jobs[name]["timeout-minutes"], 12)
+            cache = next(step for step in job["steps"] if step.get("name") == "Cache MinGW packages")
+            self.assertTrue(cache["uses"].startswith("actions/cache@"))
+            self.assertEqual(cache["if"], "runner.environment == 'github-hosted'")
+            self.assertEqual(cache["with"]["path"], "${{ runner.temp }}/mingw-apt/*.deb")
+            self.assertIn("hashFiles('scripts/ci/windows_cross_check.py')", cache["with"]["key"])
+
+    def test_hosted_install_reuses_cached_debs_for_one_mingw_variant(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              mock.patch.dict(os.environ, {"RUNNER_TEMP": temp}),
+              mock.patch.object(check.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")) as run):
+            check.prepare_hosted_runner()
+            archives = Path(temp) / "mingw-apt"
+            self.assertTrue(archives.is_dir())
+            install = run.call_args.args[0]
+            self.assertIn(f"Dir::Cache::archives={archives}", install)
+            self.assertEqual([arg for arg in install if "mingw-w64" in arg], ["g++-mingw-w64-x86-64-win32"])
 
     def test_missing_compiler_or_headers_report_failure_before_cargo(self):
         for compiler, evidence in ((None, None), ("/mock/bin/gcc", "libmingw32.a")):
