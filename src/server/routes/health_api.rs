@@ -705,3 +705,36 @@ fn parse_status_code(s: &str) -> StatusCode {
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
+
+pub async fn card_handler(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let registry = match discord_control_registry(&state, peer, &headers) {
+        Ok(registry) => registry,
+        Err(response) => return *response,
+    };
+    let Some(pool) = state.pg_pool_ref() else {
+        return standalone_rejection();
+    };
+    let channel = &body["channel_id"];
+    let Some(id) = channel
+        .as_u64()
+        .or_else(|| channel.as_str()?.parse().ok())
+        .filter(|id| *id > 0 && *id <= i64::MAX as u64)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"invalid_channel"})),
+        )
+            .into_response();
+    };
+    match crate::services::discord::chat_cards::post(registry,pool,ChannelId::new(id),&body["card"]).await{
+        Ok(receipt)=>Json(receipt).into_response(),
+        Err(status)=>(status,Json(serde_json::json!({"ok":false,"error":match status{
+            StatusCode::FORBIDDEN=>"card_channel_disabled",StatusCode::BAD_REQUEST=>"invalid_card",_=>"card_post_failed"
+        }}))).into_response()
+    }
+}

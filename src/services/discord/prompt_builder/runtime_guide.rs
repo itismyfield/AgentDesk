@@ -136,6 +136,15 @@ pub(super) fn append(
     let Some(mut guide) = profile_template(&root, GUIDE_FILE, profile, &values) else {
         return;
     };
+    let logical =
+        crate::services::discord::session_runtime::known_thread_parent(view_model.channel_id)
+            .map(ChannelId::new)
+            .unwrap_or(view_model.channel_id);
+    if crate::services::discord::agentdesk_config::channel_a2ui_enabled(logical, None) {
+        guide
+            .text
+            .push_str("\nInteractive Discord cards are enabled here. See `agentdesk guide cards`.");
+    }
     guide.text.insert(0, '\n');
     guide.text.insert_str(
         0,

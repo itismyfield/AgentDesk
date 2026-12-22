@@ -46,6 +46,11 @@ pub(super) async fn run_bot_framework_setup(
         .http
         .cached_bot_token
         .set(token_for_ready.clone());
+    super::super::chat_cards::recover(
+        &shared_for_migrate,
+        &health_registry_for_setup,
+        provider_for_setup.clone(),
+    );
     super::super::decisions::worker::spawn(&shared_for_migrate, health_registry_for_setup.clone());
     super::spawn_turn_completion_idle_queue_listener(
         shared_for_migrate.clone(),

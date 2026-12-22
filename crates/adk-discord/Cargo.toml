@@ -69,6 +69,7 @@ tower = { version = "0.5", features = ["util"], optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 url = { version = "2", optional = true }
+unicode-width = "0.2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 zstd = { version = "=0.13.4", default-features = false, optional = true }
 

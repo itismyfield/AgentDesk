@@ -77,7 +77,7 @@ impl HealthRegistry {
         let logical_channel = thread.map_or(channel, ThreadTurnRuntime::parent_id);
         let verified_recorded = if let Some(writer) = writer {
             let actual = agy_input::ready(&request.provider, channel, logical_channel);
-            if request.source != "imessage"
+            if !matches!(request.source.as_str(), "imessage" | "a2ui_card")
                 || actual.as_ref() != Some(writer)
                 || thread.is_some_and(|thread| {
                     !thread.parent_consistent() || thread.parent_id() != writer.logical_channel
@@ -117,7 +117,7 @@ impl HealthRegistry {
                 Some(thread) => {
                     let unavailable =
                         |detail: &str| HumanInputError::RuntimeUnavailable(detail.to_owned());
-                    let starts_cold = request.source == crate::db::decisions::SOURCE;
+                    let starts_cold = request.source == crate::db::decisions::SOURCE || request.source=="a2ui_card";
                     match thread.host().await.map_err(unavailable)? {
                         ThreadHost::Live => true,
                         ThreadHost::Cold { channel_name } if starts_cold => {

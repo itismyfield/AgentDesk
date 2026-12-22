@@ -1073,6 +1073,85 @@
   },
   {
     "category": "integrations",
+    "curl_example": "curl -X POST http://localhost:8791/api/discord/card -H 'Content-Type: application/json' -d '{\"channel_id\":\"42\",\"card\":{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"report\",\"catalogId\":\"https://openui.com/catalogs/channels\",\"components\":[{\"component\":\"Header\",\"id\":\"root\",\"text\":\"Summary\"}]}}}'",
+    "description": "Publish a Discord card in an enabled channel or thread",
+    "error_example": {
+      "request": {
+        "body": {
+          "card": {
+            "createSurface": {
+              "catalogId": "https://openui.com/catalogs/channels",
+              "components": [
+                {
+                  "component": "Header",
+                  "id": "root",
+                  "text": "Summary"
+                }
+              ],
+              "surfaceId": "report"
+            },
+            "version": "1.0"
+          },
+          "channel_id": "42"
+        }
+      },
+      "response": {
+        "error": "card_channel_disabled",
+        "ok": false
+      },
+      "scenario": "error",
+      "status": 403
+    },
+    "example": {
+      "request": {
+        "body": {
+          "card": {
+            "createSurface": {
+              "catalogId": "https://openui.com/catalogs/channels",
+              "components": [
+                {
+                  "component": "Header",
+                  "id": "root",
+                  "text": "Summary"
+                }
+              ],
+              "surfaceId": "report"
+            },
+            "version": "1.0"
+          },
+          "channel_id": "42"
+        }
+      },
+      "response": {
+        "fallback": false,
+        "message_ids": [
+          "43"
+        ],
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "card": {
+        "description": "A2UI 1.0 createSurface with the basic or OpenUI catalog",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      },
+      "channel_id": {
+        "description": "Destination Discord snowflake",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/discord/card",
+    "subcategory": "discord"
+  },
+  {
+    "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/discord/send -H 'Content-Type: application/json' -H 'X-AgentDesk-Source: cli' -d '{\"target\":\"channel:example-id-19d-03\",\"content\":\"hello\",\"source\":\"operator\",\"bot\":\"notify\"}'",
     "description": "Send a Discord channel message",
     "error_example": {

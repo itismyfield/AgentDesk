@@ -17,6 +17,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/message-outbox/failed/redrive",
                 post(message_outbox::redrive_failed),
             )
+            .route("/discord/card", post(health_api::card_handler))
             .route("/discord/send", post(health_api::send_handler))
             .route(
                 "/discord/bot-tokens/reload",

@@ -434,6 +434,25 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     .await
     .unwrap();
     assert_schema_objects(&pool, kakao_index_checks.0, kakao_index_checks.1).await;
+    let old_cards = (
+        208,
+        &[
+            "table:a2ui_unit_projection",
+            "table:discord_a2ui_cards",
+            "table:a2ui_fallback_parts",
+        ][..],
+    );
+    Migrator::with_migrations(
+        embedded
+            .iter()
+            .filter(|m| m.version <= old_cards.0)
+            .cloned()
+            .collect(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
+    assert_schema_objects(&pool, old_cards.0, old_cards.1).await;
 
     postgres::migrate(&pool).await.unwrap();
     let after = sqlx::query_as::<_, MigrationRow>(RECORDS)
@@ -663,14 +682,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (207, &["index:idx_session_transcripts_dispatch_id"]),
-        (
-            208,
-            &[
-                "table:a2ui_unit_projection",
-                "table:discord_a2ui_cards",
-                "table:a2ui_fallback_parts",
-            ],
-        ),
+        old_cards,
         (209, &["table:decision_publications"]),
         (
             210,
@@ -919,9 +931,20 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "trigger:decision_input_events:adk_decision_selected_wakeup",
             ],
         ),
+        (
+            255,
+            &[
+                "!table:a2ui_unit_projection",
+                "!table:discord_a2ui_cards",
+                "!table:a2ui_fallback_parts",
+                "table:discord_chat_cards",
+                "not_null_column:discord_chat_cards.displayed_revision",
+                "not_null_column:discord_chat_cards.delivery_state",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
-        if version != kakao_index_checks.0 {
+        if version != kakao_index_checks.0 && version != old_cards.0 {
             assert_schema_objects(&pool, version, objects).await;
         }
     }

@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> Active
+    Active --> Pending: authorized live revision wins CAS
+    Pending --> Pending: restart before dispatch
+    Pending --> Unknown: issue origin once
+    Unknown --> Unknown: missing receipt or restart
+    Unknown --> Confirmed: started / queued / injected
+    Confirmed --> Active: edit displays new revision
+    Confirmed --> Closed: oneShot disables controls
+    Closed --> [*]

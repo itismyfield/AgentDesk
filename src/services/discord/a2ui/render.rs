@@ -23,7 +23,7 @@ static IMAGE_URL: LazyLock<Regex> = LazyLock::new(|| {
 pub struct DiscordMessage {
     flags: u16,
     allowed_mentions: Value,
-    components: [Value; 1],
+    pub(super) components: [Value; 1],
 }
 
 impl DiscordMessage {
@@ -62,6 +62,7 @@ impl Control {
 enum Part {
     Display(Value),
     Row(Vec<RowControl>),
+    Section(String, RowControl),
 }
 
 struct RowControl {
@@ -71,48 +72,54 @@ struct RowControl {
 }
 
 pub(super) fn validate(surface: &Surface) -> Result<(), SurfaceError> {
-    parts(surface).map(|_| ())
+    parts(surface, true).map(|_| ())
 }
 
 pub(super) fn message(
     surface: &Surface,
     mut custom_id: impl FnMut(&str) -> String,
+    strict: bool,
 ) -> Result<RenderedSurface, SurfaceError> {
     let mut components = Vec::new();
     let mut controls = HashMap::new();
-    for part in parts(surface)? {
-        let payload = match part {
-            Part::Display(payload) => payload,
-            Part::Row(row) => {
-                let mut children = Vec::with_capacity(row.len());
-                for RowControl {
-                    id,
-                    mut payload,
-                    control,
-                } in row
-                {
-                    let id = custom_id(&id);
-                    if id.is_empty() || discord_message_units(&id) > 100 {
-                        return Err(SurfaceError("custom ID must have 1–100 UTF-16 units"));
-                    }
-                    payload["custom_id"] = json!(id);
-                    if controls.insert(id, control).is_some() {
-                        return Err(SurfaceError("duplicate custom ID"));
-                    }
-                    children.push(payload);
-                }
-                json!({"type": 1, "components": children})
-            }
-        };
-        components.push(payload);
+    let mut mount = |RowControl {
+                         id,
+                         mut payload,
+                         control,
+                     }: RowControl| {
+        let id = custom_id(&id);
+        if id.is_empty() || discord_message_units(&id) > 100 {
+            return Err(SurfaceError("custom ID must have 1–100 UTF-16 units"));
+        }
+        payload["custom_id"] = json!(id);
+        if controls.insert(id, control).is_some() {
+            return Err(SurfaceError("duplicate custom ID"));
+        }
+        Ok(payload)
+    };
+    for part in parts(surface, strict)? {
+        components.push(match part {
+            Part::Display(payload)=>payload,
+            Part::Row(row)=>json!({"type":1,"components":row.into_iter().map(&mut mount).collect::<Result<Vec<_>,_>>()?}),
+            Part::Section(content,button)=>json!({"type":9,"components":[{"type":10,"content":content}],"accessory":mount(button)?}),
+        });
     }
-    Ok(RenderedSurface {
-        message: DiscordMessage::container(components, json!({"parse": []})),
-        controls,
-    })
+    let mut message = DiscordMessage::container(components, json!({"parse":[]}));
+    if let Some(root) = surface
+        .nodes
+        .iter()
+        .find(|n| n["id"] == "root" && n["component"] == "Card")
+        && let Some(accent) = root.get("accent_color")
+    {
+        if !accent.as_u64().is_some_and(|v| v <= 0xffffff) {
+            return Err(SurfaceError("invalid accent color"));
+        }
+        message.components[0]["accent_color"] = accent.clone();
+    }
+    Ok(RenderedSurface { message, controls })
 }
 
-fn parts(surface: &Surface) -> Result<Vec<Part>, SurfaceError> {
+fn parts(surface: &Surface, strict: bool) -> Result<Vec<Part>, SurfaceError> {
     if !surface.model.is_object() {
         return Err(SurfaceError("data model must be an object"));
     }
@@ -129,11 +136,45 @@ fn parts(surface: &Surface) -> Result<Vec<Part>, SurfaceError> {
     };
     let mut pending = vec!["root"];
     let mut parts = Vec::new();
-    let mut characters = 0;
-    let mut count = 1;
+    let open = surface.catalog == super::OPENUI;
     while let Some(id) = pending.pop() {
         let node = take(id)?;
         let part = match node["component"].as_str() {
+            Some("Card") if open => {
+                if id != "root" {
+                    parts.push(Part::Display(json!({"type":14})));
+                }
+                if let Some(title) = node.get("title") {
+                    parts.push(display(format!("### {}", text(surface.resolve(title)?)?))?);
+                }
+                for child in components(&node["children"])?.iter().rev() {
+                    pending.push(text(child)?);
+                }
+                continue;
+            }
+            Some("List") if open => {
+                let mut lines = Vec::new();
+                for item in components(&node["items"])? {
+                    let line = text(surface.resolve(item.get("text").unwrap_or(item))?)?;
+                    if let Some(action) = item.get("action") {
+                        if !lines.is_empty() {
+                            parts.push(display(lines.join("\n"))?);
+                            lines.clear();
+                        }
+                        let button = control(surface, take(text(action)?)?, &mut take, strict)?;
+                        if !matches!(button.control, Control::Button { .. }) {
+                            return Err(SurfaceError("expected list button"));
+                        }
+                        parts.push(Part::Section(line.to_owned(), button));
+                    } else {
+                        lines.push(format!("- {line}"));
+                    }
+                }
+                if !lines.is_empty() {
+                    parts.push(display(lines.join("\n"))?);
+                }
+                continue;
+            }
             Some("Column") => {
                 fields(node, &["id", "component", "children"], &[])?;
                 for child in components(&node["children"])?.iter().rev() {
@@ -150,7 +191,7 @@ fn parts(surface: &Surface) -> Result<Vec<Part>, SurfaceError> {
                 let mut row = Vec::with_capacity(children.len());
                 for child in children {
                     let node = take(text(child)?)?;
-                    row.push(control(surface, node, &mut take)?);
+                    row.push(control(surface, node, &mut take, strict)?);
                 }
                 if row.len() > 1
                     && row
@@ -169,22 +210,42 @@ fn parts(surface: &Surface) -> Result<Vec<Part>, SurfaceError> {
                 Part::Display(json!({"type": 14}))
             }
             Some("Text") => {
-                let content = label(surface, node, TEXT_LIMIT)?;
-                characters += discord_message_units(content);
+                let content = label(surface, node, if strict { TEXT_LIMIT } else { usize::MAX })?;
                 Part::Display(json!({"type": 10, "content": content}))
             }
             Some("Image") => Part::Display(image(surface, node)?),
-            Some("Button" | "ChoicePicker") => Part::Row(vec![control(surface, node, &mut take)?]),
+            Some("Button" | "ChoicePicker") => {
+                Part::Row(vec![control(surface, node, &mut take, strict)?])
+            }
+            Some("Select") if open => Part::Row(vec![control(surface, node, &mut take, strict)?]),
+            _ if open => {
+                parts.push(display(super::openui::display(surface, node)?)?);
+                if node["component"] == "Header" && node["separator"] == true {
+                    parts.push(Part::Display(json!({"type":14})));
+                }
+                continue;
+            }
             _ => return Err(SurfaceError("unsupported component")),
         };
-        count += 1 + match &part {
-            Part::Display(_) => 0,
-            Part::Row(row) => row.len(),
-        };
-        if count > COMPONENT_LIMIT || characters > TEXT_LIMIT {
-            return Err(SurfaceError("oversized Discord message"));
-        }
         parts.push(part);
+    }
+    let mut count = 1;
+    let mut characters = 0;
+    for part in &parts {
+        count += 1;
+        match part {
+            Part::Display(payload) => {
+                characters += discord_message_units(payload["content"].as_str().unwrap_or(""))
+            }
+            Part::Row(row) => count += row.len(),
+            Part::Section(line, _) => {
+                count += 2;
+                characters += discord_message_units(line);
+            }
+        }
+    }
+    if strict && (count > COMPONENT_LIMIT || characters > TEXT_LIMIT) {
+        return Err(SurfaceError("oversized Discord message"));
     }
     if parts.is_empty() {
         return Err(SurfaceError("empty Discord message"));
@@ -192,15 +253,38 @@ fn parts(surface: &Surface) -> Result<Vec<Part>, SurfaceError> {
     Ok(parts)
 }
 
+fn display(content: String) -> Result<Part, SurfaceError> {
+    if content.is_empty() {
+        return Err(SurfaceError("empty display"));
+    }
+    Ok(Part::Display(json!({"type":10,"content":content})))
+}
+
 fn control<'a>(
     surface: &Surface,
     node: &Value,
     take: &mut impl FnMut(&str) -> Result<&'a Value, SurfaceError>,
+    strict: bool,
 ) -> Result<RowControl, SurfaceError> {
+    if ["oneShot", "submitOnSelect"]
+        .iter()
+        .any(|key| node.get(*key).is_some_and(|v| !v.is_boolean()))
+    {
+        return Err(SurfaceError("invalid control flag"));
+    }
     let (payload, control) = match node["component"].as_str() {
-        Some("ChoicePicker") => picker(surface, node)?,
+        Some("ChoicePicker") => picker(surface, node, strict)?,
+        Some("Select") if surface.catalog == super::OPENUI => picker(surface, node, strict)?,
         Some("Button") => {
-            let data = fields(node, &["id", "component", "action", "child"], &["variant"])?;
+            let data = fields(
+                node,
+                &["id", "component", "action", "child"],
+                if surface.publication {
+                    &["variant", "oneShot"]
+                } else {
+                    &["variant"]
+                },
+            )?;
             let style = if variant(data.get("variant"), "default", "primary")? {
                 1
             } else {
@@ -246,11 +330,15 @@ fn image(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
     Ok(json!({"type": 12, "items": [item]}))
 }
 
-fn picker(surface: &Surface, node: &Value) -> Result<(Value, Control), SurfaceError> {
+fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Control), SurfaceError> {
     let node = fields(
         node,
         &["id", "component", "options", "value"],
-        &["variant", "label"],
+        if surface.publication {
+            &["variant", "label", "submitOnSelect", "oneShot"]
+        } else {
+            &["variant", "label"]
+        },
     )?;
     let multi = variant(
         node.get("variant"),
@@ -259,7 +347,7 @@ fn picker(surface: &Surface, node: &Value) -> Result<(Value, Control), SurfaceEr
     )?;
     let options = node["options"]
         .as_array()
-        .filter(|options| (1..=25).contains(&options.len()))
+        .filter(|options| !options.is_empty() && (!strict || options.len() <= 25))
         .ok_or(SurfaceError("expected 1–25 picker options"))?;
     let maximum = if multi { options.len() } else { 1 };
     let path = text(&fields(&node["value"], &["@path"], &[])?["@path"])?;
