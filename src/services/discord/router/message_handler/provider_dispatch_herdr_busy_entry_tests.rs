@@ -35,16 +35,6 @@ thread_local! {
     static WORKER_GUARDS: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-// Restore PATH before discarding this fixture's process-wide probe answer.
-struct ScopedTmuxPath(Option<Guard>);
-
-impl Drop for ScopedTmuxPath {
-    fn drop(&mut self) {
-        drop(self.0.take());
-        crate::services::platform::tmux::invalidate_availability_cache();
-    }
-}
-
 struct SourceHost {
     io: Arc<TestHost>,
     shared: Arc<SharedData>,
@@ -125,7 +115,7 @@ struct Intake {
         crate::config_live_reload::TestLiveGuard,
     ),
     _routing: Guard,
-    _tmux: ScopedTmuxPath,
+    _tmux: Guard,
     _boot: test_override::ChannelsGuard,
 }
 
@@ -356,10 +346,7 @@ impl Intake {
         )
         .unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let no_tmux = ScopedTmuxPath(Some(Guard::prepend_path_after_shared_test_env_lock(
-            fx.cwd.path(),
-        )));
-        crate::services::platform::tmux::invalidate_availability_cache();
+        let no_tmux = Guard::prepend_path_after_shared_test_env_lock(fx.cwd.path());
         let session_hosts_guard = crate::config::session_hosts::force_config_for_test(&config);
         crate::config_live_reload::install(config.clone());
         let boot = BootChannels::validate(&config)

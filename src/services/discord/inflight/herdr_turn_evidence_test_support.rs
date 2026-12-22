@@ -37,27 +37,6 @@ const fn case(start: bool, nonce: &'static str, state: HostedState, terminal: bo
     }
 }
 
-/// Makes `row` a Claude Herdr turn of `EXEC` read from `path`, with the channel's hosted record.
-pub async fn mark_herdr(
-    pool: &sqlx::PgPool,
-    token_hash: &str,
-    row: &mut InflightTurnState,
-    path: &Path,
-    case: HerdrCase,
-) {
-    let at = chrono::Utc::now();
-    let turn = claude_turn(at + chrono::Duration::seconds(1));
-    let prompt = turn.lines().next().unwrap().to_owned() + "\n";
-    std::fs::write(path, if case.terminal { turn } else { prompt }).unwrap();
-    row.host_locator = Some(herdr_locator());
-    row.hosted_execution_nonce = Some(EXEC.into());
-    row.herdr_turn_start = case.start.then(|| PersistedHerdrTurnStart {
-        turn_nonce: row.turn_nonce.clone().unwrap(),
-        start: HerdrTurnStart::at_end_of(EXEC, path, Some(at)),
-    });
-    hosted(pool, token_hash, row, case.hosted).await;
-}
-
 /// The channel's current hosted record for `row`'s provider.
 pub(super) async fn hosted(
     pool: &sqlx::PgPool,

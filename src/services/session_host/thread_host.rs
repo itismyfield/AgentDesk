@@ -65,23 +65,6 @@ pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
     }
 }
 
-/// Whether boot policy routes neither `channel` nor its parent to Herdr. An unresolved child has
-/// not left: its policy is unknown, so what it holds for a Herdr host is kept.
-pub fn left_herdr(channel: u64) -> bool {
-    match parent_policy(channel) {
-        PolicyHost::Unconfigured => true,
-        PolicyHost::Herdr { .. } => false,
-        PolicyHost::Unknown(reason) => {
-            tracing::debug!(
-                channel_id = channel,
-                reason,
-                "host policy unknown: not left"
-            );
-            false
-        }
-    }
-}
-
 /// The host of the execution a synchronous reader acts on now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Execution {

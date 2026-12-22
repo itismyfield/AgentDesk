@@ -26,7 +26,7 @@ use crate::services::claude_tui::busy_inject;
 use crate::services::codex_tui::busy_inject as codex_inject;
 use crate::services::discord::SharedData;
 use crate::services::discord::inflight::{InflightTurnState, TurnSource};
-use crate::services::discord::inject_disposition::{self, InjectionOutcome, SourceGuard};
+use crate::services::discord::inject_disposition::{self, InjectionOutcome};
 pub(crate) use crate::services::discord::queue_io::human_input::InjectAttempt;
 use crate::services::discord::queue_io::queued_head_inject::{
     BindingKey, binding_key, persistence_failed,
@@ -86,13 +86,6 @@ pub(crate) enum Origin {
         expected: QueueIdentity,
         parent: Option<ChannelId>,
         gate: fn(ChannelId, Option<ChannelId>) -> bool,
-    },
-    Discord {
-        message: MessageId,
-        handback: Box<(Intervention, String)>,
-        guard: SourceGuard,
-        /// The author's name as Discord shows it for this message.
-        name: String,
     },
 }
 
@@ -296,44 +289,6 @@ fn busy_turn(
     }
 }
 
-/// Checks the holder or bound transcript without preparing uploads or touching the pane.
-pub(in crate::services::discord) async fn has_inject_turn(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> bool {
-    if crate::services::discord::mailbox_snapshot(shared, channel)
-        .await
-        .cancel_token
-        .is_some()
-    {
-        return true;
-    }
-    let declined = |reason: &'static str| {
-        tracing::info!(
-            provider = provider.as_str(),
-            channel_id = channel.get(),
-            phase = "has_inject_turn",
-            reason,
-            "human input cannot join native turn"
-        );
-        false
-    };
-    let runtime = match provider {
-        ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-        ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
-        _ => return declined("provider_unsupported"),
-    };
-    let row = crate::services::discord::inflight::legacy_channel_state(provider, channel.get());
-    match live_tui_session(shared, channel, provider, runtime, row.as_ref()).await {
-        Some((_, transcript, _)) => match busy_turn(runtime, &transcript) {
-            Ok(_) => true,
-            Err(reason) => declined(reason),
-        },
-        None => declined(SESSION_UNRESOLVED),
-    }
-}
-
 /// Every veto that needs no pane call, in the documented order.
 async fn resolve(
     shared: &Arc<SharedData>,
@@ -431,10 +386,6 @@ pub(crate) async fn attempt(
     request: &HumanInputRequest,
     origin: Origin,
 ) -> InjectAttempt {
-    let origin = match catch_up_race::own_queued_head(shared, request, origin).await {
-        Ok(attempt) => return attempt,
-        Err(origin) => origin,
-    };
     if let Origin::QueuedHead {
         expected,
         parent,
@@ -444,7 +395,7 @@ pub(crate) async fn attempt(
         if !Origin::queued_head_gate_enabled(&request.provider, request.channel_id, parent, gate) {
             return InjectAttempt::NotSent("queued_gate_off");
         }
-        return queued_owner::queued_attempt(shared, request, expected, parent, gate, None).await;
+        return queued_owner::queued_attempt(shared, request, expected, parent, gate).await;
     }
     let target = match resolve(shared, request, false).await {
         Ok(target) => target,
@@ -462,11 +413,7 @@ pub(crate) async fn attempt(
         Some((reply, _)) => reply.frame(&request.text),
         None => request.text.clone(),
     };
-    // An external input names its author as its idle header does: the source and the id.
-    let name = match &origin {
-        Origin::Discord { name, .. } => name.clone(),
-        _ => format!("{}:{}", request.source, request.author_id),
-    };
+    let name = format!("{}:{}", request.source, request.author_id);
     let input = Arc::new(Input {
         channel,
         provider: request.provider.as_str().to_string(),
@@ -477,24 +424,16 @@ pub(crate) async fn attempt(
         nonce: busy_inject::fresh_nonce(),
     });
     let (session, turn_id) = (target.session.clone(), target.turn_id.clone());
-    let (message, handback, guard) = match origin {
-        Origin::External => (None, queue_entry(request, None), None),
-        Origin::Obligated(reply) => (None, queue_entry(request, Some(&reply)), None),
-        Origin::Discord {
-            message,
-            handback,
-            guard,
-            ..
-        } => (Some(message), *handback, Some(guard)),
+    let handback = match origin {
+        Origin::External => queue_entry(request, None),
+        Origin::Obligated(reply) => queue_entry(request, Some(&reply)),
         Origin::QueuedHead { .. } => unreachable!("queued origin has its own owner"),
     };
     let owner = Owner {
         shared: shared.clone(),
         provider: request.provider.clone(),
         channel_id: request.channel_id,
-        message,
         handback,
-        guard,
         reply,
     };
     // The owner outlives a cancelled request: it settles the reservation and any handback itself.
@@ -525,13 +464,8 @@ struct Owner {
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel_id: ChannelId,
-    /// The Discord message the input is, whose injection is recorded so it never replays.
-    message: Option<MessageId>,
     /// The queue entry a vetoed paste becomes, and the turn id that names it.
     handback: (Intervention, String),
-    /// Dropped before the result returns, so a caller that falls back to its own intake is not
-    /// refused by this claim.
-    guard: Option<SourceGuard>,
     /// An admitted iMessage's obligation and the holder episode its paste joins.
     reply: Option<(ReplyObligation, String)>,
 }
@@ -559,9 +493,7 @@ impl Owner {
             shared,
             provider,
             channel_id,
-            message,
             handback: (handback, queued_turn),
-            guard,
             reply,
         } = self;
         let Target {
@@ -579,7 +511,7 @@ impl Owner {
         let persistence = discord(&shared, &provider, channel_id);
         #[cfg(test)]
         test_hook::before_reserve(input.channel).await;
-        let reserve = mailbox.reserve_injection(message, claim, persistence.clone());
+        let reserve = mailbox.reserve_injection(None, claim, persistence.clone());
         let ticket = match reserve.await {
             ReserveOutcome::Reserved(ticket) => ticket,
             ReserveOutcome::Owned | ReserveOutcome::Consumed => {
@@ -606,7 +538,7 @@ impl Owner {
                         &herdr,
                         (&session, &transcript, &native),
                         turn_id,
-                        message,
+                        None,
                         &input,
                     )
                 } else {
@@ -670,25 +602,10 @@ impl Owner {
                 let _ = mailbox
                     .settle_injected_input(ticket, settle, persistence)
                     .await;
-                // Recorded whatever the settle answered, so a restart still finds it.
-                if let Some(message) = message {
-                    if outcome == InjectionOutcome::Observed {
-                        catch_up_race::confirmed(
-                            &shared,
-                            &provider,
-                            channel_id,
-                            &handback.source_message_queued_generations(),
-                        )
-                        .await;
-                    } else {
-                        record_terminal(&provider, channel_id, message, outcome).await;
-                    }
-                }
                 delivered
             }
         };
-        // A handed-back message now waits in the queue, so the drain must not see it claimed.
-        drop((guard, transition));
+        drop(transition);
         // Ending the reservation may release a drain it withheld.
         let kick = crate::services::discord::queue_io::schedule_post_enqueue_idle_queue_kick;
         kick(shared, provider, channel_id);

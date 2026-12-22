@@ -35,7 +35,6 @@ pub struct ChannelStop {
     token: Arc<CancelToken>,
     mailbox: ChannelMailboxHandle,
     target: StopTarget,
-    tombstone_name: Option<String>,
 }
 
 impl ChannelStop {
@@ -67,16 +66,13 @@ impl ChannelStop {
             true => inflight_name(provider, channel).map_err(|error| unobserved(channel, error))?,
             false => bound,
         };
-        let mut stop = Self::judge_token(shared, provider, channel, handle, token, approved, name);
+        let stop = Self::judge_token(shared, provider, channel, handle, token, approved, name);
         #[cfg(all(any(test, feature = "test-support"), unix))]
-        if let Some(target) =
-            super::judged_stop_test_support::NEXT_TARGET.with_borrow_mut(Option::take)
+        let stop = match super::judged_stop_test_support::NEXT_TARGET.with_borrow_mut(Option::take)
         {
-            stop.target = target;
-        }
-        stop.tombstone_name = [ProviderKind::Claude, ProviderKind::Codex]
-            .iter()
-            .find_map(|provider| inflight_name(provider, channel).ok().flatten());
+            Some(target) => Self { target, ..stop },
+            None => stop,
+        };
         Ok(Some(stop))
     }
 
@@ -103,7 +99,6 @@ impl ChannelStop {
             token,
             mailbox,
             target: StopTarget::judge(name, approved),
-            tombstone_name: None,
         }
     }
 
@@ -133,11 +128,9 @@ impl ChannelStop {
         let mailbox = self.shared.mailbox(self.channel);
         let expected = self.token.clone();
         let reason = CANCEL_REASON.to_string();
-        let result = mailbox
+        mailbox
             .cancel_active_turn_if_current_with_reason(expected, reason)
-            .await;
-        self.record(&decision_of(&result)).await;
-        result
+            .await
     }
 
     pub async fn cancel_user(&self) -> StopCancel {
@@ -147,25 +140,9 @@ impl ChannelStop {
         let mailbox = &self.mailbox;
         let reason = CANCEL_REASON.to_string();
         let expected = self.token.clone();
-        let decision = mailbox
+        mailbox
             .cancel_active_turn_if_current_unless_herdr(expected, reason)
-            .await;
-        self.record(&decision).await;
-        decision
-    }
-
-    async fn record(&self, decision: &StopCancel) {
-        if matches!(
-            decision,
-            StopCancel::Published(_) | StopCancel::AlreadyStopping(_)
-        ) {
-            crate::services::discord::record_turn_stop_tombstone(
-                self.channel,
-                self.tombstone_name.as_deref(),
-                CANCEL_REASON,
-            )
-            .await;
-        }
+            .await
     }
 
     fn same_actor(&self) -> bool {
@@ -190,14 +167,6 @@ impl ChannelStop {
             termination_recorded: false,
             settlement: self.target.settlement(false),
         }
-    }
-}
-
-fn decision_of(result: &CancelActiveTurnResult) -> StopCancel {
-    match (result.token.clone(), result.already_stopping) {
-        (None, _) => StopCancel::NotCurrent,
-        (Some(token), true) => StopCancel::AlreadyStopping(token),
-        (Some(token), false) => StopCancel::Published(token),
     }
 }
 

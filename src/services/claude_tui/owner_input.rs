@@ -126,21 +126,6 @@ pub fn stop_took_gate() {
     }
 }
 
-/// The text never became a tmux buffer, so no key followed.
-pub(crate) fn load_failed() {
-    if let Some(scope) = current() {
-        scope.refuse("load_failed".into());
-    }
-}
-
-/// Whether this scope's leaf was refused because its text never became a tmux buffer.
-pub(crate) fn buffer_failed() -> bool {
-    current().is_some_and(|scope| {
-        let refused = scope.refused.lock().unwrap_or_else(|e| e.into_inner());
-        refused.as_ref().is_some_and(|r| r.reason == "load_failed")
-    })
-}
-
 /// The leaf's typed veto came before any key; a key already sent keeps it from proving unsent,
 /// and a refusal the scope already recorded keeps its own reason.
 #[cfg(unix)]
@@ -265,37 +250,7 @@ pub type LaunchHook = Box<
         CreatedSubmit,
     ) -> Result<(), String>,
 >;
-#[cfg(unix)]
-mod owned_launch {
-    use super::*;
 
-    /// A driver's first prompt either failed before the owner took it, as any launch failure, or was
-    /// settled by the owner, which leaves no observer, resend or teardown to the driver.
-    #[derive(Debug)]
-    pub enum OwnedLaunch {
-        Before(guarded_outcome::SubmissionError),
-        Settled(String),
-    }
-}
-
-#[cfg(unix)]
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use owned_launch::OwnedLaunch;
-#[cfg(unix)]
-#[cfg(any(test, feature = "test-support"))]
-pub use owned_launch::OwnedLaunch;
-#[cfg(unix)]
-impl From<guarded_outcome::SubmissionError> for OwnedLaunch {
-    fn from(error: guarded_outcome::SubmissionError) -> Self {
-        Self::Before(error)
-    }
-}
-#[cfg(unix)]
-impl From<String> for OwnedLaunch {
-    fn from(error: String) -> Self {
-        Self::Before(error.into())
-    }
-}
 #[cfg(unix)]
 thread_local! { static LAUNCH: RefCell<Option<LaunchHook>> = const { RefCell::new(None) }; }
 

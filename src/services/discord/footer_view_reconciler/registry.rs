@@ -305,15 +305,6 @@ pub fn completion_footer_registered_failure_count(channel_id: ChannelId) -> Opti
         .map(|target| target.consecutive_edit_failures)
 }
 
-pub(in crate::services::discord) fn completion_footer_has_registered_target(
-    channel_id: ChannelId,
-) -> bool {
-    completion_footer_registry()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains_key(&channel_id.get())
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub fn completion_footer_edit_for_registered_target_at(
     shared: &SharedData,

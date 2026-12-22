@@ -457,12 +457,47 @@ where
     G: TurnGateway + ?Sized,
     L: DeliveryLease + ?Sized,
 {
-    match deliver_turn_output_with_fallback_revalidation(gateway, ctx, None).await {
-        RevalidatedDeliveryOutcome::Delivery(outcome) => outcome,
-        RevalidatedDeliveryOutcome::AlreadyCommittedAfterEditFailure { .. } => {
-            unreachable!("suppression requires a fallback revalidation callback")
-        }
+    if matches!(&ctx.plan, OutputPlan::NoOp) || ctx.body.is_empty() {
+        return DeliveryOutcome::Skipped;
     }
+    use crate::services::cluster::intake_router_hook::owner_record::output;
+    let (scope, origin) = if let Some(pool) = gateway.output_pool() {
+        let Some(provider) = gateway.output_provider() else {
+            return DeliveryOutcome::Unknown { fell_back: false };
+        };
+        let origin = match output::source_artifact(
+            Some(pool),
+            provider.as_str(),
+            &ctx.channel_id.get().to_string(),
+            &ctx.turn.user_msg_id.to_string(),
+            None,
+            ctx.body,
+        )
+        .await
+        {
+            Ok(origin) => origin,
+            Err(error) => {
+                tracing::warn!(%error,"original controller output held");
+                return DeliveryOutcome::Unknown { fell_back: false };
+            }
+        };
+        (
+            Some(output::Scope {
+                pool: pool.clone(),
+                provider: provider.as_str().into(),
+            }),
+            origin,
+        )
+    } else {
+        (None, None)
+    };
+    let guarded = transport::OriginGateway {
+        inner: gateway,
+        scope,
+        origin: origin.as_ref(),
+        body: ctx.body,
+    };
+    deliver_turn_output_inner(&guarded, ctx).await
 }
 
 pub(in crate::services::discord) async fn deliver_turn_output_with_origin<G, L>(
@@ -487,94 +522,25 @@ where
         origin,
         body: ctx.body,
     };
-    match deliver_turn_output_inner(&guarded, ctx, None).await {
-        RevalidatedDeliveryOutcome::Delivery(outcome) => outcome,
-        RevalidatedDeliveryOutcome::AlreadyCommittedAfterEditFailure { .. } => {
-            unreachable!("no fallback callback")
-        }
-    }
-}
-
-pub(in crate::services::discord) enum RevalidatedDeliveryOutcome {
-    Delivery(DeliveryOutcome),
-    AlreadyCommittedAfterEditFailure { edit_error: String },
-}
-
-/// Range-owner variant of [`deliver_turn_output`] that performs a fresh
-/// authority check after an edit failure while the acquired lease is still held.
-pub(in crate::services::discord) async fn deliver_turn_output_with_fallback_revalidation<G, L>(
-    gateway: &G,
-    ctx: TurnOutputCtx<'_, L>,
-    fallback_revalidation: Option<&(dyn Fn() -> bool + Send + Sync)>,
-) -> RevalidatedDeliveryOutcome
-where
-    G: TurnGateway + ?Sized,
-    L: DeliveryLease + ?Sized,
-{
-    if matches!(&ctx.plan, OutputPlan::NoOp) || ctx.body.is_empty() {
-        return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Skipped);
-    }
-    use crate::services::cluster::intake_router_hook::owner_record::output;
-    let (scope, origin) = if let Some(pool) = gateway.output_pool() {
-        let Some(provider) = gateway.output_provider() else {
-            return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Unknown {
-                fell_back: false,
-            });
-        };
-        let origin = match output::source_artifact(
-            Some(pool),
-            provider.as_str(),
-            &ctx.channel_id.get().to_string(),
-            &ctx.turn.user_msg_id.to_string(),
-            None,
-            ctx.body,
-        )
-        .await
-        {
-            Ok(origin) => origin,
-            Err(error) => {
-                tracing::warn!(%error,"original controller output held");
-                return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Unknown {
-                    fell_back: false,
-                });
-            }
-        };
-        (
-            Some(output::Scope {
-                pool: pool.clone(),
-                provider: provider.as_str().into(),
-            }),
-            origin,
-        )
-    } else {
-        (None, None)
-    };
-    let guarded = transport::OriginGateway {
-        inner: gateway,
-        scope,
-        origin: origin.as_ref(),
-        body: ctx.body,
-    };
-    deliver_turn_output_inner(&guarded, ctx, fallback_revalidation).await
+    deliver_turn_output_inner(&guarded, ctx).await
 }
 
 async fn deliver_turn_output_inner<L: DeliveryLease + ?Sized>(
     gateway: &dyn TurnGateway,
     ctx: TurnOutputCtx<'_, L>,
-    fallback_revalidation: Option<&(dyn Fn() -> bool + Send + Sync)>,
-) -> RevalidatedDeliveryOutcome {
+) -> DeliveryOutcome {
     let (start, end) = ctx.send_range;
 
     // NoOp short-circuits before touching the lease — nothing to deliver.
     let chunk_count = match &ctx.plan {
         OutputPlan::NoOp => {
-            return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Skipped);
+            return DeliveryOutcome::Skipped;
         }
         OutputPlan::Replace { .. } => 1usize,
         OutputPlan::SendNewChunks { chunk_count, .. } => *chunk_count,
     };
     if ctx.body.is_empty() {
-        return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Skipped);
+        return DeliveryOutcome::Skipped;
     }
 
     let deadline_ms = lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS);
@@ -585,9 +551,9 @@ async fn deliver_turn_output_inner<L: DeliveryLease + ?Sized>(
     if epoch.is_none()
         && (ctx.lease_key.is_some() || ctx.acquire_failure_mode == AcquireFailureMode::Transient)
     {
-        return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Transient {
+        return DeliveryOutcome::Transient {
             retry_from_offset: start,
-        });
+        };
     }
     let mut lease_guard = epoch.map(|epoch| ControllerLeaseGuard {
         lease: ctx.lease,
@@ -598,14 +564,14 @@ async fn deliver_turn_output_inner<L: DeliveryLease + ?Sized>(
     // ---- send (transport) ------------------------------------------------
     // Any post-send work (placeholder terminal transition, fallback cleanup,
     // release) happens AFTER the inline commit below (I1).
-    let send = || drive_transport(gateway, &ctx, chunk_count, fallback_revalidation);
+    let send = || drive_transport(gateway, &ctx, chunk_count);
     let transport = match claim_then_send_at(BodySite::OutputController, ctx.body_claim, send).await
     {
         Ok(BodySend::Sent(transport)) => transport,
         Ok(BodySend::OwnedByO) | Err(_) => TransportResult::Transient,
     };
 
-    let outcome = match transport {
+    match transport {
         TransportResult::Delivered {
             replace_kind,
             new_chunks,
@@ -668,20 +634,7 @@ async fn deliver_turn_output_inner<L: DeliveryLease + ?Sized>(
             }
             DeliveryOutcome::Unknown { fell_back }
         }
-        TransportResult::AlreadyCommittedAfterEditFailure { edit_error } => {
-            tracing::info!(
-                channel_id = ctx.channel_id.get(),
-                error = %edit_error,
-                "turn-output controller suppressed fallback POST after fresh committed-range proof"
-            );
-            drop(heartbeat_guard);
-            if let Some(guard) = lease_guard.as_mut() {
-                guard.release_and_disarm();
-            }
-            return RevalidatedDeliveryOutcome::AlreadyCommittedAfterEditFailure { edit_error };
-        }
-    };
-    RevalidatedDeliveryOutcome::Delivery(outcome)
+    }
 }
 
 async fn commit_and_finalize<G, L>(
@@ -1104,8 +1057,6 @@ mod tests {
         first_commit_was_delivered: AtomicBool,
         /// when false, the transport send returns Err (drives the I2 path).
         transport_ok: bool,
-        /// Makes the edit-only replace phase return a typed Unknown Message failure.
-        deferred_edit_fails: bool,
         /// Fresh POST attempts after the deferred edit phase.
         post_count: AtomicUsize,
         /// When true, `edit_message` returns a PERMANENT error so the
@@ -1134,7 +1085,6 @@ mod tests {
                 first_commit_step: AtomicUsize::new(0),
                 first_commit_was_delivered: AtomicBool::new(false),
                 transport_ok,
-                deferred_edit_fails: false,
                 post_count: AtomicUsize::new(0),
                 edit_fails: AtomicBool::new(false),
                 delete_calls: AtomicUsize::new(0),
@@ -1155,11 +1105,6 @@ mod tests {
         /// against the transport send and post-send await observations.
         fn clock_handle(&self) -> Arc<AtomicUsize> {
             self.clock.clone()
-        }
-
-        fn with_deferred_edit_failure(mut self) -> Self {
-            self.deferred_edit_fails = true;
-            self
         }
 
         /// Clear all observation counters. Used after a `prime_active`
@@ -1317,11 +1262,7 @@ mod tests {
                     .store(self.clock.fetch_add(1, Ordering::SeqCst), Ordering::SeqCst);
                 self.committed_at_send
                     .store(self.lease_is_committed_delivered(), Ordering::SeqCst);
-                if self.deferred_edit_fails {
-                    Ok(crate::services::discord::formatting::DeferredReplaceLongMessageOutcome::EditFailed {
-                        edit_error: "Unknown Message".to_string(),
-                    })
-                } else if self.transport_ok {
+                if self.transport_ok {
                     Ok(crate::services::discord::formatting::DeferredReplaceLongMessageOutcome::Edited(
                         ReplaceLongMessageOutcome::EditedOriginal,
                     ))
@@ -1381,78 +1322,6 @@ mod tests {
         }
         fn bot_owner_provider(&self) -> Option<ProviderKind> {
             None
-        }
-    }
-
-    #[tokio::test]
-    async fn edit_failure_fresh_committed_proof_suppresses_fallback_post() {
-        for (channel, proven_committed, instance_id, body) in [
-            (4508, true, 1, "already delivered"),
-            (4509, false, 2, "not yet delivered"),
-        ] {
-            let channel = ChannelId::new(channel);
-            let lease = Arc::new(RecordingLease::new(channel));
-            let gateway = ObservingGateway::new(lease.clone(), true).with_deferred_edit_failure();
-            let controller = PlaceholderController::default();
-            let placeholder_msg = MessageId::new(channel.get());
-            let revalidation_calls = AtomicUsize::new(0);
-            let revalidate = || {
-                revalidation_calls.fetch_add(1, Ordering::SeqCst);
-                proven_committed
-            };
-            let outcome = deliver_turn_output_with_fallback_revalidation(
-                &gateway,
-                TurnOutputCtx {
-                    turn: turn_key(channel),
-                    lease_key: Some(lease_key(channel)),
-                    owner: RelayOwnerKind::Watcher,
-                    holder: LeaseHolder::Watcher { instance_id },
-                    lease: lease.as_ref(),
-                    channel_id: channel,
-                    placeholder_controller: &controller,
-                    placeholder: PlaceholderSlot::Active {
-                        message_id: placeholder_msg,
-                        key: placeholder_key(channel, placeholder_msg),
-                    },
-                    body,
-                    send_range: (0, 17),
-                    plan: OutputPlan::Replace {
-                        lifecycle: PlaceholderLifecycle::Active,
-                    },
-                    edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
-                    fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-                    acquire_failure_mode: AcquireFailureMode::Transient,
-                    advance: None,
-                    heartbeat: None,
-                    body_claim: None,
-                },
-                Some(&revalidate),
-            )
-            .await;
-            if proven_committed {
-                assert!(matches!(
-                    outcome,
-                    RevalidatedDeliveryOutcome::AlreadyCommittedAfterEditFailure { .. }
-                ));
-                assert_eq!(lease.commit_calls.load(Ordering::SeqCst), 0);
-            } else {
-                assert!(matches!(
-                    outcome,
-                    RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Delivered {
-                        replace_kind: Some(
-                            ReplaceDeliveryKind::FreshFallbackAfterEditFailure { .. }
-                        ),
-                        ..
-                    })
-                ));
-                assert_eq!(lease.delivered_commit_calls.load(Ordering::SeqCst), 1);
-            }
-            assert_eq!(revalidation_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(
-                gateway.post_count.load(Ordering::SeqCst),
-                usize::from(!proven_committed)
-            );
-            assert_eq!(lease.release_calls.load(Ordering::SeqCst), 1);
         }
     }
 

@@ -506,7 +506,7 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                 let Some(msg) = maybe_msg else { break };
                 match msg {
                     msg @ FinalizeMsg::Start { .. } => {
-                        actor_state::handle_start(msg, &mut ledger, &mut pending_admission, &mut cached_shared);
+                        actor_state::handle_start(msg, &mut ledger, &mut pending_admission);
                     }
                     msg @ (FinalizeMsg::MailboxReleased { .. }
                     | FinalizeMsg::TerminalProjectionSettled { .. }

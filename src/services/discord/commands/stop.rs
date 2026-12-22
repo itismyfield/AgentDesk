@@ -297,10 +297,6 @@ mod tests {
                         .as_ref()
                         .is_some_and(|owner| Arc::ptr_eq(owner, &active))
                 );
-                #[cfg(unix)]
-                assert!(
-                    turn_stop::recent_turn_stop::recent_turn_stop_for_channel(channel).is_none()
-                );
             } else {
                 assert!(matches!(stop, CommandStop::Stop(_)));
                 assert!(active.cancelled.load(Ordering::Acquire));

@@ -33,7 +33,6 @@ mod reaction_set;
 mod resolution;
 mod store;
 // The TUI-direct prompt anchor `⏳ → ✅` completers the relay and the watcher call.
-pub mod anchor_completion;
 pub use orphan_sweep::sweep_orphan_tui_anchor_reactions;
 
 const CONSUMED: &str = "native_consumed";
@@ -676,6 +675,7 @@ impl TurnViewReconciler {
         TurnViewDelivery::Delivered
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) async fn note_turn_completed(
         &self,
         shared: &SharedData,

@@ -452,15 +452,6 @@ pub(super) fn silent_turn_skip_marks_committed(acquire: &BridgeLeaseAcquire) -> 
 /// live holder (the watcher) owns delivery of this range, so the bridge must be a
 /// TRUE no-op on completion side-effects.
 ///
-/// These two pure predicates mirror the downstream epilogue gates so the
-/// "a Skip preserves retry state" contract is unit-testable without driving the
-/// whole 5000-line turn loop:
-///   * [`bridge_epilogue_clears_inflight`] — the `~9017` clear-vs-preserve fork:
-///     a preserved turn is SAVED (re-deliverable), never cleared.
-///   * [`bridge_epilogue_marks_watcher_delivered`] — the `~8422` gate that signs
-///     the watcher off as already-delivered: a preserved turn must NOT mark the
-///     watcher delivered (it never delivered the range).
-///
 /// `~9017`: the bridge clears inflight ONLY when neither preserving for retry nor
 /// delegating output to another owner. A preserved turn is saved, not cleared.
 pub(super) fn bridge_epilogue_clears_inflight(
@@ -492,16 +483,6 @@ pub(super) fn bridge_epilogue_skip_save_is_identity_guarded(
     bridge_skip_holder_owns_inflight: bool,
 ) -> bool {
     bridge_skip_holder_owns_inflight
-}
-
-/// `~8422`: the bridge signs the watcher off as already-delivered ONLY when not
-/// preserving for retry and not delegating relay to the watcher. A preserved turn
-/// must NOT mark the watcher delivered.
-pub(super) fn bridge_epilogue_marks_watcher_delivered(
-    preserve_inflight_for_cleanup_retry: bool,
-    bridge_relay_delegated_to_watcher: bool,
-) -> bool {
-    !preserve_inflight_for_cleanup_retry && !bridge_relay_delegated_to_watcher
 }
 
 pub(super) fn bridge_delivery_lease_key_for_inflight(
@@ -807,11 +788,11 @@ impl Drop for BridgeDeliveryLease {
 mod tests {
 
     use super::{
-        bridge_epilogue_clears_inflight, bridge_epilogue_marks_watcher_delivered,
-        bridge_epilogue_skip_save_is_identity_guarded, empty_sink_commits_fully_consumed_response,
-        empty_sink_preserves_retry, mirror_frozen_prefix_ids,
-        record_stopped_turn_terminal_replace_delivery, send_ordered_long_terminal_chunks,
-        terminal_delivery_should_send_new_chunks, turn_bridge_replace_outcome_committed,
+        bridge_epilogue_clears_inflight, bridge_epilogue_skip_save_is_identity_guarded,
+        empty_sink_commits_fully_consumed_response, empty_sink_preserves_retry,
+        mirror_frozen_prefix_ids, record_stopped_turn_terminal_replace_delivery,
+        send_ordered_long_terminal_chunks, terminal_delivery_should_send_new_chunks,
+        turn_bridge_replace_outcome_committed,
     };
     use crate::services::discord::formatting;
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
@@ -989,23 +970,12 @@ mod tests {
         }
     }
 
-    // #3041 P1-2 (codex P1-c): every bridge skip arm sets
-    // `preserve_inflight_for_cleanup_retry = true`. These predicates encode the two
-    // downstream epilogue gates the production loop now routes through; the
-    // assertions prove a Skip (preserve = true) is a TRUE no-op on completion
-    // side-effects — inflight is NOT cleared and the watcher is NOT marked
-    // delivered — so the turn stays fully retry-able if the holder later fails.
     #[test]
     fn bridge_skip_preserves_inflight_and_does_not_mark_watcher_delivered() {
         // A B2 Skip sets preserve = true → the epilogue must NOT clear inflight…
         assert!(
             !bridge_epilogue_clears_inflight(true, false, false),
             "a preserved (skipped) turn must NOT clear inflight — it stays retry-able"
-        );
-        // …and must NOT mark the watcher delivered (the bridge never delivered it).
-        assert!(
-            !bridge_epilogue_marks_watcher_delivered(true, false),
-            "a preserved (skipped) turn must NOT mark the watcher delivered"
         );
     }
 
@@ -1084,10 +1054,7 @@ mod tests {
 
     #[test]
     fn bridge_non_skip_normal_completion_clears_and_marks_delivered() {
-        // A normal committed turn (preserve = false, no delegation, not a
-        // restart-cancel) DOES clear inflight and DOES mark the watcher delivered.
         assert!(bridge_epilogue_clears_inflight(false, false, false));
-        assert!(bridge_epilogue_marks_watcher_delivered(false, false));
     }
 
     #[test]
@@ -1096,9 +1063,6 @@ mod tests {
         assert!(!bridge_epilogue_clears_inflight(false, true, false));
         // A restart-mode cancel saves inflight on its own branch → never clear here.
         assert!(!bridge_epilogue_clears_inflight(false, false, true));
-        // Relay delegated to the watcher → the watcher relays itself; the bridge
-        // must not also sign it off as delivered.
-        assert!(!bridge_epilogue_marks_watcher_delivered(false, true));
     }
 
     fn replace_committed(outcome: ReplaceLongMessageOutcome) -> bool {

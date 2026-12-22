@@ -1,19 +1,13 @@
-use crate::services::provider::ProviderRuntimeExt;
 use std::path::Path;
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 
 use super::SharedData;
-use crate::services::observability::turn_lifecycle::{
-    ContextCompactionDetails, TurnEvent, TurnLifecycleEmit, emit_turn_lifecycle,
-    provider_session_fingerprint,
-};
+use crate::services::observability::turn_lifecycle::provider_session_fingerprint;
 use crate::services::provider::ProviderKind;
 
 const SESSION_INFO_MAX_CHARS: usize = 60;
-pub(super) const CONTEXT_COMPACTION_PRESERVED_SECTIONS: [&str; 5] =
-    ["Goal", "Progress", "Decisions", "Files", "Next"];
 
 /// Parse `DISPATCH:<uuid> - <title>` format and return the dispatch_id (uuid part).
 pub fn parse_dispatch_id(text: &str) -> Option<String> {
@@ -247,74 +241,6 @@ pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
     }
     let percent = ((u128::from(tokens) * 100) / u128::from(context_window)) as u64;
     percent.min(100)
-}
-
-pub(super) fn context_compaction_details(
-    before_pct: u64,
-    after_pct: Option<u64>,
-) -> ContextCompactionDetails {
-    ContextCompactionDetails {
-        before_pct,
-        after_pct,
-        preserved_sections: CONTEXT_COMPACTION_PRESERVED_SECTIONS
-            .iter()
-            .map(|section| (*section).to_string())
-            .collect(),
-    }
-}
-
-pub(super) async fn emit_context_compacted_lifecycle_for_inflight(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-    before_pct: u64,
-    after_pct: Option<u64>,
-) -> bool {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return false;
-    };
-    let Some(inflight) = super::inflight::legacy_channel_state(provider, channel_id.get()) else {
-        return false;
-    };
-    if inflight.rebind_origin || inflight.user_msg_id == 0 {
-        return false;
-    }
-
-    let turn_id = format!("discord:{}:{}", channel_id.get(), inflight.user_msg_id);
-    let mut emit = TurnLifecycleEmit::new(
-        turn_id.clone(),
-        channel_id.get().to_string(),
-        TurnEvent::ContextCompacted(context_compaction_details(before_pct, after_pct)),
-        "automatic context compaction completed",
-    );
-    if let Some(session_key) = inflight
-        .session_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        emit = emit.session_key(session_key.to_string());
-    }
-    if let Some(dispatch_id) = inflight
-        .dispatch_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        emit = emit.dispatch_id(dispatch_id.to_string());
-    }
-
-    match emit_turn_lifecycle(pool, emit).await {
-        Ok(Some(_)) => true,
-        Ok(None) => false,
-        Err(error) => {
-            tracing::warn!(
-                "failed to emit context compacted lifecycle event for turn {}: {error}",
-                turn_id
-            );
-            false
-        }
-    }
 }
 
 /// Fetch the stored executable provider session selector from DB for a given session_key.

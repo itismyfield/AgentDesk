@@ -30,13 +30,13 @@ use crate::services::session_host::herdr_host::{
 };
 use crate::services::session_host::operation_policy::terminate_enabled;
 
-use super::{now_unix_nanos, resolve_forwarded_session};
+use super::{error_reply, found_session, now_unix_nanos, resolve_forwarded_session};
 
 const PAGE_KEYS: usize = 64;
 const ENDPOINT: &str = "/api/sessions/idle-cleanup-candidates";
 type DecisionMap = BTreeMap<String, Decision>;
 type PageRows = Vec<(CleanupRow, Option<String>)>;
-type Error = (StatusCode, Json<serde_json::Value>);
+type Error = super::Reply;
 
 #[derive(Serialize, Deserialize)]
 pub struct CandidatePage {
@@ -83,9 +83,9 @@ pub async fn idle_cleanup_candidates<R>(
     Json(page): Json<CandidatePage>,
 ) -> Result<Json<CandidateReply>, Error> {
     if page.keys.len() > PAGE_KEYS || page.keys.iter().any(|key| key.trim().is_empty()) {
-        return Err((
+        return Err(error_reply(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid candidate page"})),
+            "invalid candidate page",
         ));
     }
     let Some(pool) = state.pg_pool_ref() else {
@@ -226,10 +226,7 @@ async fn remote_decisions(
 }
 
 fn unavailable(message: &str) -> Error {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(serde_json::json!({"error": message})),
-    )
+    error_reply(StatusCode::SERVICE_UNAVAILABLE, message)
 }
 
 const HOSTED_IDLE_POLICY: HostedIdlePolicy = HostedIdlePolicy {
@@ -267,35 +264,22 @@ async fn cleanup_with_context(
     minimum_idle_minutes: Option<u64>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = forward_context.pg_pool.as_ref() else {
-        return (
+        return error_reply(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "postgres pool unavailable"})),
+            "postgres pool unavailable",
         );
     };
-    let (current_key, session) =
-        match dispatched_sessions_db::termination::load_force_kill_session_pg(pool, session_key)
-            .await
-        {
-            Ok(Some(selected)) => selected,
-            Ok(None) => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"error": "session not found"})),
-                );
-            }
-            Err(error) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": error})),
-                );
-            }
-        };
+    let loaded =
+        dispatched_sessions_db::termination::load_force_kill_session_pg(pool, session_key).await;
+    let (current_key, session) = match found_session(loaded) {
+        Ok(found) => found,
+        Err(reply) => return reply,
+    };
     let primary = current_key == session_key;
     let session_key = current_key.as_str();
     let (active_dispatch_id, _, runtime_channel_id, _, owner_instance_id) = session;
-    match resolve_forwarded_session(forward_context, headers, owner_instance_id.as_deref(), pool)
-        .await
-    {
+    let owner = owner_instance_id.as_deref();
+    match resolve_forwarded_session(forward_context, headers, owner, pool).await {
         Ok(ForwardResolution::Forward(target)) => {
             return crate::services::session_forwarding::forward_idle_cleanup(
                 forward_context,
@@ -634,29 +618,6 @@ fn count_kill_attempt(key: &str, status: StatusCode, body: &serde_json::Value) -
         return true;
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::runtime_activity_age_minutes;
-
-    #[test]
-    fn runtime_activity_age_minutes_uses_observed_last_seen() {
-        let minute = 60_000_000_000i64;
-        assert_eq!(
-            runtime_activity_age_minutes(100 * minute, 465 * minute),
-            Some(365)
-        );
-        assert_eq!(runtime_activity_age_minutes(0, 465 * minute), None);
-        assert_eq!(
-            runtime_activity_age_minutes(465 * minute, 465 * minute),
-            Some(0)
-        );
-        assert_eq!(
-            runtime_activity_age_minutes(466 * minute, 465 * minute),
-            Some(0)
-        );
-    }
 }
 
 #[cfg(test)]

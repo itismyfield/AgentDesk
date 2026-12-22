@@ -35,7 +35,7 @@ pub(in crate::services::discord) async fn verified_codex_reset_refusal_for_targe
             && (tmux == Some(canary)
                 || (tmux.is_none()
                     && crate::services::discord::tui_prompt_relay::resolve_known_tmux_channel_id(
-                        shared, canary,
+                        canary,
                     ) == Some(canary_channel)))
         {
             return Some(VERIFIED_CODEX_RESET_REFUSAL);
@@ -52,22 +52,6 @@ pub(in crate::services::discord) async fn verified_codex_reset_refusal_for_targe
     #[cfg(not(unix))]
     let _ = (shared, provider, channel_id, approved_tmux);
     None
-}
-
-pub(in crate::services::discord) fn reset_managed_process_session(session_name: &str) -> bool {
-    #[cfg(unix)]
-    if crate::services::tui_prompt_dedupe::codex_verified_requires_proof(session_name) {
-        return false;
-    }
-    end_managed_process_session(session_name).unwrap_or(false)
-}
-
-pub(super) fn end_managed_process_session(session_name: &str) -> Result<bool, ()> {
-    #[cfg(unix)]
-    let _fence =
-        crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire(session_name)
-            .map_err(|_| ())?;
-    Ok(end_process(session_name))
 }
 
 pub(super) fn end_process(session_name: &str) -> bool {

@@ -1168,15 +1168,19 @@ async fn durable_response_fence_is_exact_and_survives_stale_ownership_pg() {
     assert_eq!(watcher_existing.card_message_id, confirmed.message_id);
     assert_eq!(watcher_existing.event_key, delivered_event.event_key());
     assert_eq!(watcher_existing.card_bot_key, "notify");
-    let recovered_event = TaskCardEvent::from_recovered_terminal(
-        delivered_event.scope.channel_id,
-        &delivered_event.scope.provider,
-        &delivered_event.scope.session_key,
-        TaskNotificationKind::Background,
-        &turn_key,
-    );
-    assert_ne!(recovered_event.event_key(), delivered_event.event_key());
-    let recovered_event = recovered_event.with_persisted_event_key(&watcher_existing.event_key);
+    let mut recovered_scope = delivered_event.scope.clone();
+    recovered_scope.event_key = watcher_existing.event_key.clone();
+    let recovered_event = TaskCardEvent {
+        scope: recovered_scope,
+        task_id: None,
+        tool_use_id: None,
+        kind: TaskNotificationKind::Background.as_str().to_string(),
+        payload: TaskCardPayload::Task(TaskNotification {
+            status: Some("completed".to_string()),
+            summary: Some("Recovered task completion".to_string()),
+            ..Default::default()
+        }),
+    };
     let ResponseDeliveryClaimOutcome::Owned(watcher_claim) = watcher_existing.outcome else {
         panic!("watcher must own the expired response claim")
     };
@@ -1186,9 +1190,6 @@ async fn durable_response_fence_is_exact_and_survives_stale_ownership_pg() {
             .is_err(),
         "the stale sink token must not commit the watcher-owned response"
     );
-    // Model the production UnknownReference branch after restart: repair must
-    // address the rich sink event row and use its persisted notify-bot pin,
-    // never the synthetic `turn:<response>` scope.
     let replacement = replace_confirmed_missing_card(
         Some(&pool),
         &clients,

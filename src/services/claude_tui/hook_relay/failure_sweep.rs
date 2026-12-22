@@ -88,29 +88,6 @@ pub fn sweep_due(
     }))
 }
 
-pub(super) fn forget_logged(path: &Path, marker: Option<&HookRelayFailureMarker>, why: &str) {
-    tracing::warn!(
-        path = %path.display(),
-        provider = marker.map(|marker| marker.provider.as_str()),
-        event = marker.map(|marker| marker.event.as_str()),
-        session_id = marker.map(|marker| marker.session_id.as_str()),
-        why,
-        "discarding tui hook relay failure marker"
-    );
-    remove_reported_marker(path);
-}
-
-pub(super) fn remove_drained_marker(path: &Path, marker: &HookRelayFailureMarker) {
-    tracing::info!(
-        filename = ?path.file_name().unwrap_or(path.as_os_str()),
-        provider = %marker.provider,
-        event = %marker.event,
-        session_id = %marker.session_id,
-        "draining tui hook relay failure marker"
-    );
-    remove_reported_marker(path);
-}
-
 fn remove_reported_marker(path: &Path) {
     if let Err(error) = unlink_failure_marker(path)
         && error.kind() != ErrorKind::NotFound

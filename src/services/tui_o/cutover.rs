@@ -16,7 +16,6 @@ pub use channel_gate::{
     BodyClaim, BodySend, BodySite, BodyTransport, IdentityError, claim_then_send,
     claim_then_send_at, claim_then_send_held_at, legacy_sends_report, o_keeps_body,
     o_owns_tui_output_for_channel_reserving, peek_o_owns_tui_output_for_channel,
-    peek_o_owns_tui_output_for_channel_tmux,
 };
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
@@ -358,21 +357,6 @@ pub fn admit_codex_first(
             })
         })
         .flatten()
-}
-
-pub(crate) fn attach_codex_first(
-    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    prompt: &str,
-    nonce: Option<&str>,
-) {
-    test_override::with_channels(|boot| {
-        if let Some(candidate) = context
-            .channel_id
-            .and_then(|channel| boot?.output_candidate(channel))
-        {
-            candidate.attach_first_execution(context, prompt, nonce);
-        }
-    });
 }
 
 pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {

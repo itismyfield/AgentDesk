@@ -100,9 +100,6 @@ fn each_finalize_event_names_the_terminal_of_the_row_it_removes() {
         clear && plain.outcome.is_none(),
         "a plain claim records nothing"
     );
-    assert_eq!(watcher_outcome(true, true), TerminalOutcome::Cancelled);
-    assert_eq!(watcher_outcome(false, true), TerminalOutcome::Completed);
-    assert_eq!(watcher_outcome(false, false), TerminalOutcome::Empty);
 }
 
 /// A blocked commit marks only a row that owes an origin its receipt; a row without one is left
@@ -336,7 +333,13 @@ async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn
     carried.started_at = "2026-12-15T08:40:00Z".into();
     carried.input_origin_ids = vec!["A-carried".into()];
     carry_retry_origins(Some(&pool), &carried).await;
-    assert!(retry_owns(Some(&pool), &carried).await);
+    let (turn_id, _) = execution_key(&carried);
+    let origins = &carried.input_origin_ids;
+    assert!(
+        crate::db::turns::turn_origins_carried(&pool, &turn_id, origins)
+            .await
+            .unwrap()
+    );
     let retry_time = confirmed + chrono::Duration::seconds(5);
     commit_native_receipt(
         &pool,

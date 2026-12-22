@@ -94,14 +94,6 @@ impl InflightTurnState {
 }
 
 impl InflightTurnState {
-    pub fn has_confirmed_tui_runtime(&self) -> bool {
-        !self.runtime_kind_unknown_on_disk
-            && matches!(
-                self.runtime_kind,
-                Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
-            )
-    }
-
     pub fn is_confirmed_claude_or_codex_tui(&self, destination: u64) -> bool {
         use {ProviderKind as P, RuntimeHandoffKind as K};
         matches!(

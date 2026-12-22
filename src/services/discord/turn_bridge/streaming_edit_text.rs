@@ -141,32 +141,6 @@ pub(in crate::services::discord) fn classify_raw_tui_error(
     }
 }
 
-pub(in crate::services::discord) fn bridge_pre_submission_tui_prompt_error(
-    provider: &ProviderKind,
-    full_response: &str,
-    classification: TuiErrorClassification,
-) -> bool {
-    if classification.pre_submission_prompt_error {
-        return true;
-    }
-    let Some(error_text) = full_response
-        .trim_start()
-        .strip_prefix("Error:")
-        .map(str::trim_start)
-    else {
-        return false;
-    };
-    match provider {
-        ProviderKind::Claude => {
-            crate::services::claude_tui::input::is_prompt_ready_timeout_error(error_text)
-        }
-        ProviderKind::Codex => {
-            crate::services::codex_tui::input::is_prompt_ready_timeout_error(error_text)
-        }
-        _ => false,
-    }
-}
-
 pub(in crate::services::discord) const CLAUDE_TUI_FOLLOWUP_REQUEUE_DELIVERY_NOTICE: &str = "";
 
 pub(in crate::services::discord) fn bridge_claude_tui_followup_busy_readiness_timeout(
@@ -273,45 +247,6 @@ pub(in crate::services::discord) fn claude_tui_followup_same_input_occupies_pane
     inflight_user_msg_id != 0 && anchor_message_id == Some(inflight_user_msg_id)
 }
 
-pub(in crate::services::discord) fn bridge_tui_transport_error_should_skip_quiescence(
-    provider: &ProviderKind,
-    runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
-    full_response: &str,
-    classification: TuiErrorClassification,
-) -> bool {
-    let legacy_error_text = full_response
-        .trim_start()
-        .strip_prefix("Error:")
-        .map(str::trim_start);
-
-    match (provider, runtime_kind) {
-        (
-            ProviderKind::Claude,
-            Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui),
-        ) => {
-            bridge_pre_submission_tui_prompt_error(provider, full_response, classification)
-                || classification.transport_error_should_skip_quiescence
-                || legacy_error_text.is_some_and(|error_text| {
-                    error_text == "Timeout waiting for output file"
-                        || error_text.starts_with("timeout waiting for claude tui transcript file")
-                        || error_text.contains("claude tui session died")
-                })
-        }
-        (
-            ProviderKind::Codex,
-            Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui),
-        ) => {
-            bridge_pre_submission_tui_prompt_error(provider, full_response, classification)
-                || classification.transport_error_should_skip_quiescence
-                || legacy_error_text.is_some_and(|error_text| {
-                    error_text == "Timeout waiting for output file"
-                        || error_text.contains("codex tui session died")
-                })
-        }
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod streaming_edit_text_tests {
     use super::*;
@@ -406,30 +341,6 @@ mod pre_submission_tui_prompt_error_tests {
     use crate::services::agent_protocol::RuntimeHandoffKind;
 
     #[test]
-    fn classifier_matches_wrapped_readiness_errors() {
-        assert!(bridge_pre_submission_tui_prompt_error(
-            &ProviderKind::Claude,
-            "Error: timeout waiting for claude tui follow-up prompt input readiness after 45s; reason=prompt_marker_not_detected; previous_tui_turn_still_running=true; capture_available=true",
-            TuiErrorClassification::default(),
-        ));
-        assert!(bridge_pre_submission_tui_prompt_error(
-            &ProviderKind::Codex,
-            "Error: timeout waiting for codex tui follow-up prompt input readiness after 45s; reason=composer_not_detected; previous_tui_turn_still_running=true; capture_available=true",
-            TuiErrorClassification::default(),
-        ));
-        assert!(!bridge_pre_submission_tui_prompt_error(
-            &ProviderKind::Claude,
-            "Error: claude tui session died during follow-up output reading",
-            TuiErrorClassification::default(),
-        ));
-        assert!(!bridge_pre_submission_tui_prompt_error(
-            &ProviderKind::Claude,
-            "timeout waiting for claude tui follow-up prompt input readiness after 45s",
-            TuiErrorClassification::default(),
-        ));
-    }
-
-    #[test]
     fn followup_requeue_classifier_only_accepts_claude_tui_followup_readiness_timeouts() {
         let followup = "Error: timeout waiting for claude tui follow-up prompt input readiness after 45s; reason=prompt_marker_not_detected; previous_tui_turn_still_running=true; prompt_marker_detected=false; capture_available=true";
         assert!(bridge_claude_tui_followup_requeue_prompt_error(
@@ -465,58 +376,6 @@ mod pre_submission_tui_prompt_error_tests {
             &ProviderKind::Claude,
             None,
             followup,
-            TuiErrorClassification::default(),
-        ));
-    }
-
-    #[test]
-    fn classifier_rejects_post_submit_and_ambiguous_tui_errors() {
-        for response in [
-            "Error: claude tui session died after prompt submit",
-            "Error: claude tui prompt submit confirmation unavailable after 3 retries; capture_available=false",
-            "Error: Timeout waiting for output file",
-        ] {
-            assert!(
-                !bridge_pre_submission_tui_prompt_error(
-                    &ProviderKind::Claude,
-                    response,
-                    TuiErrorClassification::default(),
-                ),
-                "{response} must not be retried as a fresh prompt"
-            );
-        }
-    }
-
-    #[test]
-    fn tui_transport_errors_skip_quiescence_only_for_matching_tui_runtime() {
-        assert!(bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            "Error: Timeout waiting for output file",
-            TuiErrorClassification::default(),
-        ));
-        assert!(bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            "Error: timeout waiting for claude tui transcript file after 120s; capture_available=true; prompt_marker_detected=true",
-            TuiErrorClassification::default(),
-        ));
-        assert!(bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Codex,
-            Some(RuntimeHandoffKind::CodexTui),
-            "Error: timeout waiting for codex tui follow-up prompt input readiness after 45s; reason=composer_not_detected; previous_tui_turn_still_running=true; capture_available=true",
-            TuiErrorClassification::default(),
-        ));
-        assert!(!bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::LegacyTmuxWrapper),
-            "Error: Timeout waiting for output file",
-            TuiErrorClassification::default(),
-        ));
-        assert!(!bridge_tui_transport_error_should_skip_quiescence(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            "Error: upstream API returned 500",
             TuiErrorClassification::default(),
         ));
     }

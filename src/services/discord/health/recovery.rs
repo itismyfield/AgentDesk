@@ -15,9 +15,6 @@ pub(crate) mod self_watchdog;
 
 pub use self_watchdog::spawn_watchdog;
 
-mod zombie_reclaim;
-pub(crate) use zombie_reclaim::release_zombie_foreground_turn_by_tmux_name;
-
 mod stop_judgement;
 mod stop_result;
 use stop_judgement::host_guard_preserved;
@@ -35,11 +32,9 @@ mod runtime_stop;
 
 use channel_runtime::shared_for_provider;
 pub use channel_runtime::{
-    ProviderMailboxState, resolve_tmux_session_for_cancel,
-    schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state,
+    ProviderMailboxState, schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state,
 };
 pub(crate) use channel_runtime::{channel_has_active_turn, resume_runtime_for_channel};
-use runtime_lookup::find_runtime_channel_match;
 pub use runtime_lookup::{
     HardStopRuntimeResult, finish_cancelled_provider_channel_mailbox,
     provider_channel_mailbox_state,
@@ -199,13 +194,6 @@ pub async fn clear_provider_channel_runtime(
             session.history.clear();
             session.pending_uploads.clear();
             session.cleared = true;
-        }
-    }
-
-    #[cfg(unix)]
-    if let Some(name) = tmux_name.as_deref() {
-        if provider.supports_tui_hosting() {
-            discord::commands::reset_managed_process_session(name);
         }
     }
 

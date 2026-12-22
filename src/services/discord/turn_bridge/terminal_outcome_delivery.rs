@@ -119,7 +119,6 @@ pub async fn run_terminal_outcome_delivery(
     let (recovery_retry, rx_disconnected) = (ctx.recovery_retry, ctx.rx_disconnected);
     let tmux_last_offset = ctx.tmux_last_offset;
     let watcher_owner_channel_id = ctx.watcher_owner_channel_id;
-    let bridge_relay_delegated_to_watcher = ctx.bridge_relay_delegated_to_watcher;
     let bridge_output_owner = ctx.bridge_output_owner;
     let can_deliver_directly = state.gateway.can_deliver_directly();
     let single_message_panel_footer_mode = ctx.single_message_panel_footer_mode;
@@ -923,18 +922,14 @@ pub async fn run_terminal_outcome_delivery(
                 turn_id: &turn_id,
                 full_response: &full_response,
                 delivery_response: &delivery_response,
-                transport_error,
                 provider_failure,
                 busy_attempt_cost,
                 claude_tui_followup_pre_submit_requeue_candidate,
                 claude_tui_busy_requeue_pending,
-                tui_error_classification,
                 terminal_delivery_committed,
                 already_receipted,
                 terminal_body_visible,
                 preserve_inflight_for_cleanup_retry,
-                bridge_relay_delegated_to_watcher,
-
                 inflight_generation,
             },
             DeliveryEpilogueState {

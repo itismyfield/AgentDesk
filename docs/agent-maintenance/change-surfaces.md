@@ -462,10 +462,6 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
   success→commit crash window looks like a loss and is not one (4987 §-1.3b).
   `ReachabilityVerdict != Reachable` denies GREEN whatever the structural
   signals say (4987 §4.1); the converse does not hold.
-- companion edits: changing the obligation rule requires reviewing the golden
-  fixture corpus in `tests/fixtures/relay_obligation/` and running
-  `just reachability-mutation-runner`. Rust framing and cursor rules remain
-  pinned by `services::discord::health::reachability::obligation::tests`.
 - non_guarantees: `scripts/check_reachability_row_independence.py` (run by
   `scripts/ci-script-checks.sh`) enforces I14 as a source **lint, not a type
   proof** — `InflightTurnState` is `pub(in crate::services::discord)`, so the
@@ -497,12 +493,10 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
   I15 is likewise a convention plus a lint: 4987 §-1.5 records the decision not
   to move the destructive `RelayRecoveryActionKind` variants behind a private
   constructor.
-- do_not_edit_without_migration_plan: n/a (new surface, no giant file; the tick
-  must not be added to `health/recovery.rs`, which is registry-tracked — 4987
-  §9.4 puts the future reachability tick in `runtime_bootstrap/spawns.rs` as an
-  independent task).
-- active_callsite_coverage: n/a (no consumer exists yet, by design). Since
-  #5071 T4-B2a that "by design" is machine-checked: exactly one file outside the
+- do_not_edit_without_migration_plan: n/a (no giant file). The transcript
+  observation task that wrote the ledger went away with the tmux host (#7651 T3);
+  composition reads whatever ledger file is already there.
+- active_callsite_coverage: machine-checked since #5071 T4-B2a: exactly one file outside the
   tree may name the module — `src/services/discord/health.rs`, and only in the
   `mod` declaration. Naming it anywhere else there would re-export it under an
   alias the consumer scan cannot recognise, which is also why the scan reads the
@@ -516,14 +510,10 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
   fragments or a `#[path]` redirection still passes. The destructive half is not
   duplicated there: a destructive call site added to this tree moves
   `scripts/check_destructive_call_site_ratchet.py`, whose four categories are
-  exactly 4987's destructive surfaces. The observation task's spawn joins the
-  allowlist in T4-B2c, and widening it means widening the declaration-only rule
-  in the same change.
-- tests: `services::discord::health::reachability::{verdict,discovery,tail,obligation}::tests`
-  in the nextest lib run; `tests/test_reachability_row_independence.py` and
-  `tests/test_reachability_canonical_equivalence.py` for the gates themselves;
-  `just reachability-mutation-runner` for the Rust half of the mutation runner,
-  which needs a compiler and is therefore out of the fast lane.
+  exactly 4987's destructive surfaces.
+- tests: `services::discord::health::reachability::composite::tests` in the
+  nextest lib run; `tests/test_reachability_row_independence.py` and
+  `tests/test_reachability_canonical_equivalence.py` for the gates themselves.
 - related_issues: #5071, #4987, #4986, #4974.
 
 ### `dashboard_routes`
@@ -576,7 +566,7 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
   `src/services/cluster/node_registry.rs`
   (cluster role/leader-failover coordination), `src/server/worker_registry.rs`
   (supervised-worker registry / leader-only lifecycle), and
-  `src/server/worker_recovery.rs` (worker-local restart budget/backoff execution).
+  `src/server/worker_recovery.rs` (worker-local terminal observation and shutdown grace).
 - legacy_modules: none — these are shared runtime coordination surfaces.
 - do_not_edit_without_migration_plan (giant-file):
   - `src/receipt.rs` (giant review surface).

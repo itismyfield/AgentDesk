@@ -120,7 +120,6 @@ pub mod services {
     pub mod monitoring_store;
     pub mod observability;
     pub mod org_catalog;
-    pub mod pane_readiness;
     pub mod platform;
     pub mod process;
     pub mod process_boot;
@@ -198,7 +197,5 @@ pub mod services {
     }
 }
 
-#[cfg(test)]
-use crate::config::test_env::panic_probe as test_env_panic_probe;
 #[cfg(any(test, feature = "test-support"))]
 use adk_test_support::test_support;

@@ -58,6 +58,7 @@ pub(super) fn check_saved_model(
     Ok(())
 }
 
+#[cfg(test)]
 pub(in crate::services::discord) async fn channel_model_and_effort(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

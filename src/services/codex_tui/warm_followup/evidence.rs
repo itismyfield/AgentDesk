@@ -270,18 +270,6 @@ fn stored_launch_options_snapshot(
     Ok(snapshot)
 }
 
-pub(crate) fn judge(
-    tmux_session_name: &str,
-    options: &CodexLaunchOptions,
-    nonce: Option<&str>,
-) -> Result<(), LaunchOptionsMismatch> {
-    judge_snapshot(
-        tmux_session_name,
-        &LaunchOptionsSnapshot::of(options),
-        nonce,
-    )
-}
-
 pub(crate) fn judge_snapshot(
     tmux_session_name: &str,
     current: &LaunchOptionsSnapshot,

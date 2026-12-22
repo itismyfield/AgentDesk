@@ -5,8 +5,6 @@ use crate::services::session_host::{self, TmuxSourceAuthority};
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext, SpawnNonceMarker};
 
 mod disposition_cache;
-mod hold_detail;
-pub use hold_detail::codex_verified_hold_detail;
 
 #[derive(Clone)]
 pub(super) struct PinnedIncarnation(Box<BindingContext>);
@@ -153,38 +151,6 @@ pub fn codex_verified_input_blocked(tmux: &str) -> bool {
             });
             !binding.is_some_and(|binding| codex_verified::consumer_allowed(authority, &binding))
         }
-    })
-}
-
-pub fn codex_verified_hold_reason(tmux: &str) -> &'static str {
-    session_host::with_tmux_source_authority(tmux, |authority| {
-        let SpawnNonceMarker::Known(nonce) =
-            binding_context::observe_spawn_nonce_marker(authority.session())
-        else {
-            return "verified_unavailable";
-        };
-        let Ok(context) = binding_context::execution_context("codex", &nonce) else {
-            return "verified_unavailable";
-        };
-        if context.execution_nonce != nonce
-            || context.tmux_session != authority.session()
-            || context.owner_runtime_root != session_host::current_tmux_owner_marker()
-        {
-            return "verified_unavailable";
-        }
-        if context.source_policy.as_deref() != Some("verified") {
-            return "binding_missing";
-        }
-        if !binding_events::codex::read_ownership(&context)
-            .is_ok_and(|fold| fold.verified.is_some() && fold.pending.is_empty())
-        {
-            return "verified_unavailable";
-        }
-        let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-        if !state.runtime_by_tmux.contains_key(tmux) {
-            return "binding_missing";
-        }
-        "source_identity_mismatch"
     })
 }
 

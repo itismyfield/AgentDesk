@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
 use tokio::time::Instant;
@@ -85,315 +85,6 @@ pub(super) fn build_from_spool(
     build_with_fallback(root, query, None, deadline)
 }
 
-/// Cover the entire retained slice using the single layout selected from its spool.
-pub(in crate::services::discord) fn build_replay(
-    query: Query<'_>,
-    cursor: spool::Cursor,
-    version: u32,
-    deadline: Instant,
-) -> Option<Manifest> {
-    build_for_source(query, cursor, version, deadline, true)
-}
-
-/// Frame and fixed guards are read afresh; receipt readback proves the delivered body.
-pub(super) fn build_terminal(root: &Path, query: Query<'_>, deadline: Instant) -> Option<Manifest> {
-    build_live_terminal(root, query, deadline, false)
-}
-
-pub(super) fn build_closed_episode(
-    root: &Path,
-    query: Query<'_>,
-    deadline: Instant,
-) -> Option<Manifest> {
-    if query.provider != &ProviderKind::Claude {
-        return None;
-    }
-    build_live_terminal(root, query, deadline, true)
-}
-
-fn build_live_terminal(
-    root: &Path,
-    query: Query<'_>,
-    deadline: Instant,
-    allow_merged_prompts_and_empty: bool,
-) -> Option<Manifest> {
-    const GUARD: u64 = 4096;
-    let (start, end) = query.range;
-    if start >= end || Instant::now() >= deadline {
-        return None;
-    }
-    let (cursor, version) = delivery_evidence::source_for_turn(
-        root,
-        query.channel,
-        query.path,
-        query.file,
-        query.range,
-        Some(shadow::IDENTITY_VERSION),
-        deadline,
-    )?;
-    let path = query.path;
-    let file_identity = query.file;
-    let mut file = File::open(path).ok()?;
-    let matches = |meta: std::fs::Metadata| {
-        shadow::capture::file_identity(&meta) == file_identity && meta.len() >= end
-    };
-    if !matches(file.metadata().ok()?) {
-        return None;
-    }
-    let window_start = start.saturating_sub(GUARD);
-    let mut digest = Sha256::new();
-    digest.update(b"terminal-frame-v1");
-    let mut preceding = None;
-    for (index, (from, through)) in [(0, start.min(GUARD)), (window_start, end)]
-        .into_iter()
-        .enumerate()
-    {
-        digest.update(from.to_le_bytes());
-        digest.update(through.to_le_bytes());
-        file.seek(SeekFrom::Start(from)).ok()?;
-        let mut position = from;
-        let guard_end = if index == 1 { start } else { through };
-        let mut chunk = [0; 8192];
-        while position < guard_end {
-            if Instant::now() >= deadline {
-                return None;
-            }
-            let remaining = (guard_end - position).min(chunk.len() as u64);
-            let read = file.read(&mut chunk[..remaining as usize]).ok()?;
-            if read == 0 {
-                return None;
-            }
-            digest.update(&chunk[..read]);
-            if index == 1 {
-                preceding = chunk.get(read - 1).copied();
-            }
-            position += read as u64;
-        }
-    }
-    if start > 0 && preceding != Some(b'\n') {
-        return None;
-    }
-    // Tool output can make a short answer span a large frame; bound each record and the
-    // derived body instead of rejecting the whole frame before consulting its receipts.
-    let mut reader = BufReader::new((&mut file).take(end - start));
-    let mut consumed = 0;
-    let lines = std::iter::from_fn(|| {
-        if consumed == end - start {
-            return None;
-        }
-        if Instant::now() >= deadline {
-            return Some(None);
-        }
-        let mut line = Vec::new();
-        let read = reader
-            .by_ref()
-            .take(SOURCE_CAP as u64 + 1)
-            .read_until(b'\n', &mut line)
-            .ok()?;
-        if read == 0 || read > SOURCE_CAP || line.last() != Some(&b'\n') {
-            return Some(None);
-        }
-        consumed += read as u64;
-        digest.update(&line);
-        Some(Some(line))
-    });
-    let mut plan = derive_lines(
-        query,
-        cursor.source,
-        version,
-        String::new(),
-        lines,
-        deadline,
-        (true, allow_merged_prompts_and_empty),
-    )?;
-    if consumed != end - start
-        || !matches(file.metadata().ok()?)
-        || !matches(std::fs::metadata(path).ok()?)
-        || Instant::now() >= deadline
-    {
-        return None;
-    }
-    plan.prefix = format!("terminal-frame-v1:{}", hex::encode(digest.finalize()));
-    Some(plan)
-}
-
-/// Which producer composed a body, so a re-read joins its records by that producer's rules.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum BodyProducer {
-    /// The watcher joins transcript body units across semantic chunk boundaries.
-    Watcher,
-    /// The headless bridge joins its producer's `Text` messages around `ToolUse` separators.
-    Bridge,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    /// Runs after each record `body_written` reads, so a test can change the file mid-read.
-    pub(super) static AFTER_BODY_RECORD: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// One range's body as its producer composed it. The bridge's tool separator form depends on its
-/// stream ownership at each `ToolUse`, so both uniform forms are kept and either may match.
-struct BodyComposer {
-    producer: BodyProducer,
-    kind: ShadowProvider,
-    stream: crate::services::session_backend::StreamLineState,
-    messages: (
-        std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
-        std::sync::mpsc::Receiver<crate::services::agent_protocol::StreamMessage>,
-    ),
-    bodies: [String; 2],
-}
-
-impl BodyComposer {
-    /// Whether the record wrote body text; None when the bridge's reader could not take it.
-    fn record(&mut self, line: &[u8], value: &serde_json::Value) -> Option<bool> {
-        use crate::services::agent_protocol::StreamMessage;
-        use crate::services::discord::turn_bridge::chunk_compose;
-        let mut wrote = false;
-        if self.producer == BodyProducer::Watcher {
-            for fact in identity::classify(self.kind, value) {
-                let RecordFact::Unit(
-                    _,
-                    UnitKind::Body,
-                    Payload(text) | Progress(text) | Thinking(text),
-                ) = fact
-                else {
-                    continue;
-                };
-                let composed = &mut self.bodies[0];
-                if !composed.is_empty()
-                    && super::super::semantic_boundaries::semantic_chunk_separator_needed(
-                        composed, &text,
-                    )
-                {
-                    composed.push_str("\n\n");
-                }
-                composed.push_str(&text);
-                wrote = true;
-            }
-            return Some(wrote);
-        }
-        let line = std::str::from_utf8(line).ok()?.trim_end_matches('\n');
-        // Bridge reader `read_claude_tui_output_file_until_result_with_harvest` uses this parser.
-        crate::services::session_backend::process_claude_transcript_line(
-            line,
-            &self.messages.0,
-            &mut self.stream,
-        );
-        for message in self.messages.1.try_iter() {
-            match message {
-                StreamMessage::Text { content } if !content.is_empty() => {
-                    for body in &mut self.bodies {
-                        chunk_compose::compose_streamed_text_chunk(body, &content);
-                    }
-                    wrote = true;
-                }
-                StreamMessage::ToolUse { .. } => {
-                    for (body, preserve) in self.bodies.iter_mut().zip([true, false]) {
-                        chunk_compose::compose_tool_boundary_separator(body, preserve);
-                    }
-                }
-                _ => {}
-            }
-        }
-        Some(wrote)
-    }
-
-    fn composes(&self, body: &str) -> bool {
-        match self.producer {
-            BodyProducer::Watcher => self.bodies[0] == body,
-            BodyProducer::Bridge => self.bodies.iter().any(|composed| composed == body),
-        }
-    }
-}
-
-/// When a range's body was last written, and the file offset where its last body record ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct BodyWritten {
-    pub(super) at_ms: i64,
-    pub(super) records_end: u64,
-}
-
-/// When the range's last body record was written and where it ends, only if the whole range,
-/// still that file at that path, composes `body` the way `producer` did.
-pub(super) fn body_written(
-    query: Query<'_>,
-    body: &str,
-    producer: BodyProducer,
-    deadline: Instant,
-) -> Option<BodyWritten> {
-    let (start, end) = query.range;
-    let kind = provider(query.provider)?;
-    if start >= end || Instant::now() >= deadline {
-        return None;
-    }
-    let matches = |meta: std::fs::Metadata| {
-        shadow::capture::file_identity(&meta) == query.file && meta.len() >= end
-    };
-    let mut file = File::open(query.path).ok()?;
-    if !matches(file.metadata().ok()?) {
-        return None;
-    }
-    if start > 0 {
-        let mut preceding = [0];
-        file.seek(SeekFrom::Start(start - 1)).ok()?;
-        file.read_exact(&mut preceding).ok()?;
-        if preceding != [b'\n'] {
-            return None;
-        }
-    }
-    let mut composer = BodyComposer {
-        producer,
-        kind,
-        stream: Default::default(),
-        messages: std::sync::mpsc::channel(),
-        bodies: Default::default(),
-    };
-    let mut reader = BufReader::new((&mut file).take(end - start));
-    let mut line = Vec::new();
-    let mut written = None;
-    let mut records_end = start;
-    let mut consumed = 0;
-    loop {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        line.clear();
-        let read = reader
-            .by_ref()
-            .take(SOURCE_CAP as u64 + 1)
-            .read_until(b'\n', &mut line)
-            .ok()?;
-        if read == 0 {
-            break;
-        }
-        if read > SOURCE_CAP || line.last() != Some(&b'\n') {
-            return None;
-        }
-        consumed += read as u64;
-        let value: serde_json::Value = serde_json::from_slice(&line).ok()?;
-        if composer.record(&line, &value)? {
-            let at = chrono::DateTime::parse_from_rfc3339(value["timestamp"].as_str()?).ok()?;
-            written = written.max(Some(at.timestamp_millis()));
-            records_end = start + consumed;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        AFTER_BODY_RECORD.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
-    }
-    drop(reader);
-    if consumed != end - start
-        || !matches(file.metadata().ok()?)
-        || !matches(std::fs::metadata(query.path).ok()?)
-    {
-        return None;
-    }
-    written
-        .filter(|_| composer.composes(body))
-        .map(|at_ms| BodyWritten { at_ms, records_end })
-}
-
 fn build_with_fallback(
     root: &Path,
     query: Query<'_>,
@@ -409,7 +100,7 @@ fn build_with_fallback(
         unspooled_version,
         deadline,
     )?;
-    build_for_source(query, cursor, version, deadline, false)
+    build_for_source(query, cursor, version, deadline)
 }
 
 fn build_for_source(
@@ -417,7 +108,6 @@ fn build_for_source(
     cursor: spool::Cursor,
     version: u32,
     deadline: Instant,
-    through_frame_end: bool,
 ) -> Option<Manifest> {
     let prefix_limit = PREFIX_CAP as u64;
     let (start, end) = query.range;
@@ -495,11 +185,8 @@ fn build_for_source(
         cursor.source,
         version,
         cursor.prefix_hash,
-        selected
-            .split_inclusive(|byte| *byte == b'\n')
-            .map(|line| Some(line.to_vec())),
+        selected,
         deadline,
-        (through_frame_end, false),
     )
 }
 
@@ -508,9 +195,8 @@ fn derive_lines(
     source: SourceId,
     version: u32,
     prefix: String,
-    lines: impl IntoIterator<Item = Option<Vec<u8>>>,
+    selected: &[u8],
     deadline: Instant,
-    (through_frame_end, allow_merged_prompts_and_empty): (bool, bool),
 ) -> Option<Manifest> {
     let interrupted = |value: &serde_json::Value| {
         value["type"] == "user"
@@ -534,75 +220,25 @@ fn derive_lines(
     };
     let mut offset = query.range.0;
     let mut saw_body = false;
-    let mut end_turn = false;
     let mut unit_spans = HashMap::new();
     let mut consumed = HashMap::new();
-    for line in lines {
-        let line = line?;
+    for line in selected.split_inclusive(|byte| *byte == b'\n') {
         if Instant::now() >= deadline {
             return None;
         }
-        let value: serde_json::Value = serde_json::from_slice(&line).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(line).ok()?;
         if value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted" {
             return None;
         }
-        let duration = value["type"] == "system" && value["subtype"] == "turn_duration";
-        let closed_reply = value["type"] == "assistant"
-            && value["message"]["stop_reason"] == "end_turn"
-            && !value["message"]["content"]
-                .as_array()
-                .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_use"));
-        let mut facts = identity::classify_with_version(provider, &value, version);
-        if allow_merged_prompts_and_empty {
-            let tool_image = value["type"] == "user"
-                && value["message"]["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|block| block["type"] == "tool_result")
-                    .flat_map(|block| block["content"].as_array().into_iter().flatten())
-                    .any(|part| part["type"] == "image");
-            if tool_image
-                || manifest.completed && duration
-                || value["isApiErrorMessage"] == true
-                || value["preventedContinuation"] == true
-                || (!duration
-                    && value["type"] == "user"
-                    && facts.iter().any(|f| matches!(f, RecordFact::Idle(_))))
-            {
-                return None;
-            }
-            if closed_reply
-                && value["message"]["content"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
-            {
-                facts = vec![RecordFact::Assistant];
-            }
-        }
-        if manifest.completed {
-            // A terminal frame may run past the turn end (turn_duration, attachments, session
-            // metadata); it stays provable only while those records carry nothing to deliver.
-            if interrupted(&value) || !facts.iter().all(|f| matches!(f, RecordFact::Idle(_))) {
-                return None;
-            }
-            offset += line.len() as u64;
-            continue;
-        }
+        let facts = identity::classify_with_version(provider, &value, version);
         for fact in &facts {
             match fact {
-                RecordFact::TurnStart(_)
-                    if allow_merged_prompts_and_empty || saw_body || manifest.input.is_some() =>
-                {
-                    return None;
-                }
+                RecordFact::TurnStart(_) if saw_body || manifest.input.is_some() => return None,
                 RecordFact::Prompt(_, text) => {
-                    if !allow_merged_prompts_and_empty && (saw_body || manifest.input.is_some()) {
+                    if saw_body || manifest.input.is_some() {
                         return None;
                     }
-                    if manifest.input.is_none() {
-                        manifest.input = Some(text.clone());
-                    }
+                    manifest.input = Some(text.clone());
                 }
                 RecordFact::Blocked(_) | RecordFact::UnplacedResumeChrome => return None,
                 RecordFact::Unit(
@@ -641,15 +277,7 @@ fn derive_lines(
         };
         for work in deriver.derive_with_version(&record, version) {
             match work {
-                Derived::Blocked { .. }
-                    if !allow_merged_prompts_and_empty
-                        || !closed_reply
-                        || !value["message"]["content"]
-                            .as_array()
-                            .is_some_and(Vec::is_empty) =>
-                {
-                    return None;
-                }
+                Derived::Blocked { .. } => return None,
                 Derived::Piece(piece) if piece.unit_key.kind == UnitKind::Body => {
                     let (unit_start, text) = unit_spans.get(&piece.unit_key)?;
                     let through = consumed.entry(piece.unit_key.clone()).or_insert(0);
@@ -666,55 +294,18 @@ fn derive_lines(
                         thinking_label,
                     });
                 }
-                Derived::Piece(piece)
-                    if allow_merged_prompts_and_empty
-                        && piece.unit_key.kind != UnitKind::InputNotice =>
-                {
-                    manifest.pieces.push(Piece {
-                        key: piece.unit_key,
-                        index: piece.index,
-                        payload: piece.payload,
-                        body_end: manifest.body.len(),
-                        thinking_label: false,
-                    });
-                }
                 _ => {}
             }
         }
-        if value["type"] == "assistant"
-            || facts
-                .iter()
-                .any(|fact| matches!(fact, RecordFact::Prompt(_, _)))
-        {
-            end_turn = closed_reply;
-        }
         let native_complete =
             value["type"] == "event_msg" && value["payload"]["type"] == "task_complete";
-        // A Stop hook can precede late assistant text and injected notifications. Terminal
-        // coverage follows the whole frame; input settlement still uses the first boundary.
-        let soft_stop = through_frame_end
-            && matches!(query.provider, ProviderKind::Claude)
-            && value["type"] == "system"
-            && matches!(
-                value["subtype"].as_str(),
-                Some("stop_hook_summary" | "turn_duration")
-            );
-        let completed = if allow_merged_prompts_and_empty {
-            if duration && (!end_turn || value["durationMs"].as_u64().is_none()) {
-                return None;
-            }
-            duration
-        } else {
-            native_complete
-                || (!soft_stop
-                    && crate::services::tui_turn_state::envelope_is_turn_end_terminator(
-                        query.provider,
-                        &value,
-                    ))
-        };
-        if completed {
-            manifest.completed =
-                !interrupted(&value) && (saw_body || allow_merged_prompts_and_empty);
+        if native_complete
+            || crate::services::tui_turn_state::envelope_is_turn_end_terminator(
+                query.provider,
+                &value,
+            )
+        {
+            manifest.completed = !interrupted(&value) && saw_body;
             if !manifest.completed {
                 return None;
             }
@@ -723,16 +314,12 @@ fn derive_lines(
             return None;
         }
         offset = record.end;
-        if manifest.completed && !through_frame_end {
+        if manifest.completed {
             manifest.range.1 = offset;
             break;
         }
     }
-    if allow_merged_prompts_and_empty {
-        (manifest.completed && !deriver.has_unsealed()).then_some(manifest)
-    } else {
-        (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()).then_some(manifest)
-    }
+    (!manifest.body.trim().is_empty() && !manifest.pieces.is_empty()).then_some(manifest)
 }
 
 /// Recover raw coverage only when the canonical piece consists of that raw prefix and fence

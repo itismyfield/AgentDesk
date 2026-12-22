@@ -1,6 +1,6 @@
 use crate::services::discord::SharedData;
 use crate::services::discord::outbound::delivery_record::{self as dr, WatcherDeliveryTarget};
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::ChannelId;
 
 #[derive(Clone, Copy)]
 pub struct WatcherDeliveryIdentity {
@@ -34,11 +34,6 @@ pub enum GuardedWatcherDeliveryResult {
     AdvancedWithoutProof,
     LandedStale,
     LandedUnrecorded,
-}
-
-pub(in crate::services::discord) struct WatcherTerminalDeliveryProof {
-    pub(in crate::services::discord) anchor_msg_id: Option<MessageId>,
-    pub(in crate::services::discord) raw_body: String,
 }
 
 pub fn begin_watcher_delivery_mutation(
@@ -107,30 +102,6 @@ impl WatcherDeliveryMutation {
     }
 }
 
-pub(in crate::services::discord) fn advance_watcher_terminal_delivery(
-    target: WatcherDeliveryTarget<'_>,
-    identity: WatcherDeliveryIdentity,
-    end: u64,
-) -> GuardedWatcherDeliveryResult {
-    let Some(mutation) = begin_watcher_delivery_mutation(
-        target.shared,
-        target.channel_id,
-        target.tmux_session_name,
-        identity,
-    ) else {
-        return GuardedWatcherDeliveryResult::LandedStale;
-    };
-    if mutation.advance(
-        target,
-        end,
-        "src/services/discord/tmux_watcher/terminal_long_chunks.rs:guarded_watcher_advance_without_proof",
-    ) {
-        GuardedWatcherDeliveryResult::AdvancedWithoutProof
-    } else {
-        GuardedWatcherDeliveryResult::LandedStale
-    }
-}
-
 pub fn record_watcher_terminal_delivery(
     target: WatcherDeliveryTarget<'_>,
     identity: WatcherDeliveryIdentity,
@@ -170,34 +141,4 @@ pub fn record_watcher_terminal_delivery(
     } else {
         GuardedWatcherDeliveryResult::LandedUnrecorded
     }
-}
-
-pub(in crate::services::discord) fn commit_legacy_watcher_delivery(
-    target: WatcherDeliveryTarget<'_>,
-    identity: WatcherDeliveryIdentity,
-    range: (u64, u64),
-    proof: Option<&WatcherTerminalDeliveryProof>,
-) -> GuardedWatcherDeliveryResult {
-    proof.map_or_else(
-        || advance_watcher_terminal_delivery(target, identity, range.1),
-        |proof| {
-            record_watcher_terminal_delivery(
-                target,
-                identity,
-                range,
-                proof.anchor_msg_id.map(|anchor| anchor.get()),
-                &proof.raw_body,
-            )
-        },
-    )
-}
-
-pub(in crate::services::discord) fn legacy_watcher_delivery_committed(
-    result: GuardedWatcherDeliveryResult,
-) -> bool {
-    matches!(
-        result,
-        GuardedWatcherDeliveryResult::Persisted
-            | GuardedWatcherDeliveryResult::AdvancedWithoutProof
-    )
 }

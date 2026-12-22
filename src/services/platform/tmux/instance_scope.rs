@@ -4,13 +4,6 @@ use std::process::Command;
 
 use crate::config::test_instance;
 
-pub fn input_command(command: &mut Command, args: &[&str]) -> io::Result<()> {
-    test_instance::configure_tmux_command(command)?;
-    validate_args(args.iter().map(OsStr::new))?;
-    command.arg("-u").args(args);
-    Ok(())
-}
-
 pub fn validate_target(target: &str) -> io::Result<()> {
     if test_instance::current()
         .map_err(io::Error::other)?
@@ -79,37 +72,4 @@ fn validate_args<'a>(args: impl Iterator<Item = &'a OsStr>) -> io::Result<()> {
         }
     }
     Ok(())
-}
-
-pub(super) fn hook_tmux_prefix() -> io::Result<String> {
-    let mut command = Command::new("tmux");
-    test_instance::configure_tmux_command(&mut command)?;
-    if test_instance::current()
-        .map_err(io::Error::other)?
-        .is_none()
-    {
-        return Ok("tmux".into());
-    }
-    let mut words = vec!["env".into()];
-    for (key, value) in command.get_envs() {
-        if value.is_none() {
-            words.extend(["-u".into(), super::sh_single_quote(&key.to_string_lossy())]);
-        }
-    }
-    for (key, value) in command.get_envs() {
-        if let Some(value) = value {
-            words.push(super::sh_single_quote(&format!(
-                "{}={}",
-                key.to_string_lossy(),
-                value.to_string_lossy()
-            )));
-        }
-    }
-    words.push("tmux".into());
-    words.extend(
-        command
-            .get_args()
-            .map(|arg| super::sh_single_quote(&arg.to_string_lossy())),
-    );
-    Ok(words.join(" "))
 }

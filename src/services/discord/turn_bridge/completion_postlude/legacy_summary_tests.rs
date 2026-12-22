@@ -84,7 +84,6 @@ async fn bridge(
         final_session_status: "idle",
         status_panel_started_at: 0,
         has_queued_turns: false,
-        can_chain_locally: false,
         single_message_panel_footer_mode:
             crate::services::discord::single_message_panel::footer_mode_enabled(case.single),
         is_external_input_tui_direct: false,
@@ -117,7 +116,6 @@ async fn bridge(
         status_panel_generation: 0,
         preserve_inflight_for_cleanup_retry: true,
         body_held_for_child_writer: false,
-        tmux_last_offset: None,
         watcher_owner_channel_id: channel,
         bridge_relay_delegated_to_watcher: false,
         is_prompt_too_long: false,

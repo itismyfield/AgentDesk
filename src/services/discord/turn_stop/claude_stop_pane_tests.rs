@@ -7,10 +7,6 @@ const STREAMING_FOOTER: &str =
 fn claude_tui_token_stop_spares_a_modal_before_the_first_reply() {
     let modal = format!("  1. Allow once\n  2. Deny\n{STREAMING_FOOTER}");
     assert!(!claude_tui_stop_pane_evidence(&modal).1);
-    assert_ne!(
-        decide_claimed_claude_stop_delivery(ClaudeTuiInterruptPhase::Ambiguous),
-        ClaudeStopDeliveryDecision::Deliver,
-    );
 }
 
 fn with_bound_turn(session: &str, check: impl FnOnce(&std::path::Path, &str, &mut std::fs::File)) {

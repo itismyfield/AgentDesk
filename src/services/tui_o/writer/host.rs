@@ -463,15 +463,7 @@ pub(in crate::services::tui_o) fn install_fresh_start_checks() {
         has_claude_missing_claim,
         admits_claude_missing,
     );
-    crate::services::codex::fresh_start::install(initial_fresh_refusal, |channel| {
-        if cutover::intake_route::selected_codex_input("codex", channel)
-            && !channel_accepts(channel)
-        {
-            initial_fresh_refusal(channel)
-        } else {
-            None
-        }
-    });
+    crate::services::codex::fresh_start::install(initial_fresh_refusal);
 }
 
 pub fn process_readiness() -> Arc<Readiness> {

@@ -26,7 +26,6 @@ mod managed_reset;
 mod model_catalog_observation_tests;
 #[cfg(all(test, unix))]
 use managed_reset::VERIFIED_CODEX_RESET_REFUSAL;
-pub(in crate::services::discord) use managed_reset::reset_managed_process_session;
 pub(in crate::services::discord) use managed_reset::{
     verified_codex_reset_refusal, verified_codex_reset_refusal_for_target,
 };

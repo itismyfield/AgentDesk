@@ -12,7 +12,6 @@ mod inline_delivery;
 mod response_chunks;
 mod retired_metadata;
 mod store;
-pub(in crate::services::discord) use store::settle_existing_task_response_delivery;
 mod terminal_identity;
 // Background-child completions from transcript task notifications, re-imported by `tui_prompt_relay`.
 #[cfg(unix)]
@@ -359,19 +358,6 @@ impl TaskNotificationContext {
         &self.event_key
     }
 
-    pub(super) fn summary(&self) -> Option<&str> {
-        (!self.summary.is_empty()).then_some(self.summary.as_str())
-    }
-
-    /// Mirrors the footer-only eligibility used by the card policy: background
-    /// notifications need a stable task or tool identity to own a footer slot.
-    /// All other terminal notifications remain card-owned.
-    pub(super) fn footer_only_marker_event_key(&self) -> Option<&str> {
-        (matches!(self.routing_kind(), TaskNotificationKind::Background)
-            && (self.task_id.is_some() || self.tool_use_id.is_some()))
-        .then_some(self.event_key())
-    }
-
     pub fn to_event(&self, channel_id: u64, provider: &str, session_key: &str) -> TaskCardEvent {
         let note = super::tui_task_card::TaskNotification {
             task_id: self.task_id.clone(),
@@ -487,35 +473,6 @@ pub struct TaskCardEvent {
 }
 
 impl TaskCardEvent {
-    /// A restored watcher can observe terminal task output without the original
-    /// provider envelope. Give that turn a deterministic, sanitized card rather
-    /// than waiting forever for context that can no longer arrive.
-    pub(super) fn from_recovered_terminal(
-        channel_id: u64,
-        provider: &str,
-        session_key: &str,
-        kind: TaskNotificationKind,
-        response_turn_key: &str,
-    ) -> Self {
-        let note = super::tui_task_card::TaskNotification {
-            status: Some("completed".to_string()),
-            summary: Some("Recovered task completion".to_string()),
-            ..Default::default()
-        };
-        Self {
-            scope: TaskCardScope::new(
-                channel_id,
-                provider,
-                session_key,
-                format!("turn:{response_turn_key}"),
-            ),
-            task_id: None,
-            tool_use_id: None,
-            kind: kind.as_str().to_string(),
-            payload: TaskCardPayload::Task(note),
-        }
-    }
-
     pub fn supports_footer_deferral(&self) -> bool {
         self.task_id.is_some() || self.tool_use_id.is_some()
     }
@@ -530,14 +487,6 @@ impl TaskCardEvent {
 
     pub(super) fn event_key(&self) -> &str {
         &self.scope.event_key
-    }
-
-    pub(in crate::services::discord) fn with_persisted_event_key(
-        mut self,
-        event_key: impl Into<String>,
-    ) -> Self {
-        self.scope.event_key = event_key.into();
-        self
     }
 }
 

@@ -171,10 +171,6 @@ fn codex_verified_managed_reset_refuses_history_reset_and_recreation() {
 #[test]
 fn codex_verified_low_level_reset_and_unavailable_context_preserve_evidence() {
     let fixture = Fixture::new("verified");
-    assert!(!reset_managed_process_session(
-        &fixture.context.tmux_session
-    ));
-    fixture.assert_files_and_process_unchanged();
     fs::write(&fixture.canonical, b"unreadable canonical context").unwrap();
     let marker = session_host::session_temp_path(
         &fixture.context.tmux_session,
@@ -190,8 +186,5 @@ fn codex_verified_low_level_reset_and_unavailable_context_preserve_evidence() {
             Some(VERIFIED_CODEX_RESET_REFUSAL)
         );
     });
-    assert!(!reset_managed_process_session(
-        &fixture.context.tmux_session
-    ));
     assert!(fixture.alive.load(Ordering::SeqCst));
 }

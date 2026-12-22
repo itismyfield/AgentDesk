@@ -153,16 +153,6 @@ fn source_snapshot(
     (&cursor.source == source).then_some((dir, publication, cursor))
 }
 
-pub fn stamp(root: &Path, channel: u64) -> Option<std::time::SystemTime> {
-    let store = OStore::existing(root)?;
-    let dir = store.channel_dir(channel);
-    let _publication = super::source_refresh::snapshot(&dir).ok()??;
-    std::fs::metadata(dir.join(LEDGER_FILE))
-        .ok()?
-        .modified()
-        .ok()
-}
-
 // Candidates are scoped to one manifest; they never authorize a writer or replace ledger replay.
 #[derive(Clone, Default)]
 pub struct LocalEvidence {

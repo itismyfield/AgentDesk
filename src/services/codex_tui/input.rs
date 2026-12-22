@@ -9,9 +9,7 @@ pub mod compact;
 pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
-pub use submission::{
-    owned_prompt_plan, prompt_submission_fits_pane, submission_readiness_from_ansi_pane,
-};
+pub use submission::{owned_prompt_plan, submission_readiness_from_ansi_pane};
 mod composer_status;
 mod herdr_cancel;
 pub(crate) mod modal;
@@ -171,7 +169,9 @@ mod tests {
     }
 
     fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
-        submission::prompt_readiness_from_ansi_pane(pane).0
+        pane_looks_ready_for_codex_prompt(
+            &crate::services::tui_input::ansi::strip_ansi_escape_sequences(pane),
+        )
     }
 
     // ------------------------------------------------------------------
@@ -290,9 +290,7 @@ The documentation example ends with:
     #[test]
     fn current_codex_idle_pane_accepts_dim_text() {
         let pane = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
-        let (marker, _) = submission::prompt_readiness_from_ansi_pane(pane);
 
-        assert!(marker);
         assert!(pane_looks_ready_for_codex_prompt_with_ansi(pane));
     }
 

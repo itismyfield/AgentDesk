@@ -52,29 +52,6 @@ impl<'a> FooterViewWriter<'a> {
         Self::Bridge { shared }
     }
 
-    pub(in crate::services::discord) fn watcher(
-        shared: &'a Arc<SharedData>,
-        http: &'a Arc<serenity::Http>,
-    ) -> Self {
-        Self::Watcher {
-            shared,
-            http,
-            body: None,
-        }
-    }
-
-    /// An edit carrying the assistant body claims `claim`'s channel just before it is sent.
-    pub(in crate::services::discord) fn claiming(self, claim: BodyClaim<'a>) -> Self {
-        match self {
-            Self::Watcher { shared, http, .. } => Self::Watcher {
-                shared,
-                http,
-                body: Some(claim),
-            },
-            other => other,
-        }
-    }
-
     async fn edit_body_message(
         self,
         channel_id: ChannelId,
@@ -511,19 +488,6 @@ pub(in crate::services::discord) async fn note_footer_suppressed_for_tui_mirror(
     }
 }
 
-pub fn note_footer_suppressed_for_message_takeover(
-    channel_id: ChannelId,
-    message_id: MessageId,
-) -> bool {
-    registry::completion_footer_forget_registered_target_if_message(channel_id, message_id)
-}
-
-pub(in crate::services::discord) fn completion_footer_has_registered_target(
-    channel_id: ChannelId,
-) -> bool {
-    registry::completion_footer_has_registered_target(channel_id)
-}
-
 #[cfg(test)]
 pub(in crate::services::discord) fn register_completion_footer_target_for_test(
     channel_id: ChannelId,
@@ -882,7 +846,7 @@ mod tests {
             .await
         );
         assert!(sink.edits().is_empty());
-        assert!(!completion_footer_has_registered_target(channel_id));
+        assert!(completion_footer_registered_failure_count(channel_id).is_none());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     self as session_actor, HookSessionActorPin,
 };
-use crate::services::discord::inflight::{GuardedSaveOutcome, InflightEpisodePin};
+use crate::services::discord::inflight::InflightEpisodePin;
 
 #[cfg(unix)]
 use crate::services::discord::inflight::synthetic_claim::{DormantSyntheticClaim, TuiDirectExternalInputLeaseGuard};
@@ -41,20 +41,6 @@ pub(in crate::services::discord::tui_prompt_relay) async fn pause_for_test(
         entered.notify_one();
         resume.notified().await;
     }
-}
-
-pub(super) async fn actor_is_current(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    anchor: MessageId,
-    actor: &Arc<CancelToken>,
-) -> bool {
-    let current = super::super::super::mailbox_snapshot(shared, channel).await;
-    current.active_user_message_id == Some(anchor)
-        && current
-            .cancel_token
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, actor))
 }
 
 pub(super) async fn capture_session_pin(

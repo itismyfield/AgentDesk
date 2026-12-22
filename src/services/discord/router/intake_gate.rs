@@ -659,7 +659,6 @@ pub(in crate::services::discord) async fn handle_event(
             // A busy Claude TUI pane takes any admitted text before intake queues or starts it.
             let live = busy_inject::LiveText {
                 channel_id,
-                parent,
                 message: new_message,
                 text,
                 reply_context: reply_context.as_deref(),
@@ -677,7 +676,7 @@ pub(in crate::services::discord) async fn handle_event(
                 Err(_) => "unreadable",
             });
             let owner_custody = adoption != Ok(false);
-            if busy_inject::offered(ctx, data, &live, owner_custody).await {
+            if busy_inject::offered(ctx, data, &live).await {
                 return Ok(());
             }
 

@@ -37,54 +37,6 @@ async fn resolve_session_locator_pg(
         .map_err(|error| format!("resolve {operation} locator: {error:?}"))
 }
 
-/// Reads the `sessions.channel_id` column (the dispatch-time owner channel a
-/// session's own hook upsert records via
-/// `channel_id = COALESCE(EXCLUDED.channel_id, sessions.channel_id)`) plus the
-/// owning `instance_id`, so a registry-drifted ROUTINE tmux session — which has
-/// no settings channel binding and whose `agent_id`/`thread_channel_id` are NULL
-/// (so `load_force_kill_session_pg` cannot resolve it) — can re-derive its
-/// authoritative owner channel. The drift self-heal still gates this value
-/// behind a live-pane check, an instance-id guard, and a dedupe-mirror agreement
-/// check before promoting it; this function is read-only and never authoritative
-/// on its own.
-pub async fn load_session_channel_id_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Result<Option<(u64, Option<String>)>, String> {
-    let resolved_key =
-        crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(pool, session_key)
-            .await
-            .map_err(|error| format!("resolve session locator {session_key}: {error:?}"))?;
-    let Some(resolved_key) = resolved_key else {
-        return Ok(None);
-    };
-    let row: Option<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT channel_id, instance_id FROM sessions WHERE session_key = $1")
-            .bind(&resolved_key)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| {
-                format!(
-                    "load session channel_id {session_key}: {}",
-                    crate::utils::redact::redact_known_secrets(&error.to_string())
-                )
-            })?;
-
-    let Some((channel_id, instance_id)) = row else {
-        return Ok(None);
-    };
-    let Some(channel_id) = channel_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value != 0)
-    else {
-        return Ok(None);
-    };
-    Ok(Some((channel_id, instance_id)))
-}
-
 /// Current provider-binding context for a session row, used by the
 /// `/resume` rebind path. Returns the row's `active_dispatch_id` (so the caller
 /// can refuse to rebind a channel with in-flight dispatch work), plus the
@@ -880,56 +832,6 @@ pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -
     .ok()
     .flatten();
     last_seen.map(|value| value.timestamp_nanos_opt().unwrap_or(0))
-}
-
-/// Refresh `sessions.last_heartbeat` to the exact runtime activity timestamp.
-/// This keeps idle cleanup anchored to "last output" rather than the later
-/// cleanup tick that noticed the missed heartbeat.
-pub async fn refresh_session_heartbeat_by_key_to_unix_nanos_pg(
-    pool: &PgPool,
-    session_key: &str,
-    unix_nanos: i64,
-) -> bool {
-    let resolved_session_key =
-        match resolve_session_locator_pg(pool, session_key, "heartbeat session").await {
-            Ok(Some(resolved_session_key)) => resolved_session_key,
-            Ok(None) => return false,
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::utils::redact::redact_known_secrets(&error),
-                    "[dispatched-sessions] heartbeat locator resolution failed"
-                );
-                return false;
-            }
-        };
-    let secs = unix_nanos.div_euclid(1_000_000_000);
-    let nanos = unix_nanos.rem_euclid(1_000_000_000) as u32;
-    let Some(activity_at) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos) else {
-        return false;
-    };
-    match sqlx::query(
-        "UPDATE sessions
-         SET last_heartbeat = GREATEST(
-             COALESCE(last_heartbeat, TIMESTAMPTZ 'epoch'),
-             $2
-         )
-         WHERE session_key = $1",
-    )
-    .bind(&resolved_session_key)
-    .bind(activity_at)
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() > 0,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] refresh_session_heartbeat_by_key_to_unix_nanos_pg: failed for {}: {}",
-                session_key,
-                error
-            );
-            false
-        }
-    }
 }
 
 pub async fn load_session_by_id_pg(

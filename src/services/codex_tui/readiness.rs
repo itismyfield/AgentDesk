@@ -40,23 +40,17 @@ pub enum Busy {
     PromptSubmitted(String),
 }
 
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Why {
-        ProbeError => "probe_error",
-        /// The source is being replaced under a verified hold.
-        SourceChanging => "source_changing",
-        NoSource => "no_source",
-        NoRollout => "no_rollout",
-        /// The rollout was archived to `.zst`.
-        SourceArchived => "source_archived",
-        /// A torn line, an unnamed end or an unidentified start.
-        Unreadable => "unreadable",
-        /// This execution has started no turn; its first input belongs to the launch path.
-        NoTurn => "no_turn",
-    }
-    pub(crate) fn as_str(self) -> &'static str
-);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    ProbeError,
+    NoRollout,
+    /// The rollout was archived to `.zst`.
+    SourceArchived,
+    /// A torn line, an unnamed end or an unidentified start.
+    Unreadable,
+    /// This execution has started no turn; its first input belongs to the launch path.
+    NoTurn,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tier {
@@ -92,31 +86,6 @@ impl Proof {
             self.started_at
         } else {
             None
-        }
-    }
-}
-
-impl Verdict {
-    pub(crate) fn label(&self) -> &'static str {
-        match self {
-            Self::Idle(proof) => match proof.tier {
-                Tier::Record => "idle",
-                Tier::StopHook => "idle_stop_hook",
-            },
-            Self::Busy(Busy::OpenTurn(_)) => "busy_open_turn",
-            Self::Busy(Busy::PromptSubmitted(_)) => "busy_prompt_submitted",
-            Self::Unknown(why) => why.as_str(),
-            Self::Gone => "gone",
-        }
-    }
-
-    /// The turn the judgment stands on, when it names one.
-    pub(crate) fn turn(&self) -> Option<&str> {
-        match self {
-            Self::Idle(proof) => proof.turn.as_deref(),
-            Self::Busy(Busy::OpenTurn(turn)) => turn.as_deref(),
-            Self::Busy(Busy::PromptSubmitted(turn)) => Some(turn),
-            Self::Unknown(_) | Self::Gone => None,
         }
     }
 }

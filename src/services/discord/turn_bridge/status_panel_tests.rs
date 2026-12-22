@@ -370,7 +370,7 @@ async fn refresh_sequence_keeps_wip_warning(worktree: &Path) {
         );
         assert!(crate::services::discord::http::discord_content_or_zwsp(wire).is_ok());
         assert_eq!(
-            fvr::completion_footer_has_registered_target(channel_id),
+            fvr::completion_footer_registered_failure_count(channel_id).is_some(),
             registered
         );
         wire.clone()

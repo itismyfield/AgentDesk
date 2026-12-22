@@ -3,132 +3,6 @@ use super::*;
 use crate::services::session_host::resolve_session_temp_path;
 
 #[cfg(unix)]
-const CLAUDE_CONTINUATION_BOUND_STALE_SECS: u64 = 10 * 60;
-
-#[cfg(unix)]
-#[derive(Clone, Debug)]
-struct ClaudeContinuationGrowthObservation {
-    candidate_path: PathBuf,
-    length: u64,
-    observed_at: std::time::Instant,
-}
-
-#[cfg(unix)]
-const CLAUDE_CONTINUATION_GROWTH_WINDOW: Duration = Duration::from_secs(30);
-
-#[cfg(unix)]
-static CLAUDE_CONTINUATION_GROWTH: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, ClaudeContinuationGrowthObservation>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ClaudeContinuationAdoptionFacts {
-    pub(super) bound_stale_for_threshold: bool,
-    pub(super) pane_alive: bool,
-    pub(super) candidate_newer_than_bound: bool,
-    pub(super) candidate_grew_across_samples: bool,
-    pub(super) candidate_starts_after_bound_activity: bool,
-}
-
-#[cfg(unix)]
-pub(super) fn should_adopt_newer_claude_transcript(facts: ClaudeContinuationAdoptionFacts) -> bool {
-    facts.bound_stale_for_threshold
-        && facts.pane_alive
-        && facts.candidate_newer_than_bound
-        && facts.candidate_grew_across_samples
-        && facts.candidate_starts_after_bound_activity
-}
-
-#[cfg(unix)]
-fn observe_claude_continuation_candidate_growth(
-    tmux_session_name: &str,
-    candidate_path: &Path,
-) -> bool {
-    let Ok(length) = std::fs::metadata(candidate_path).map(|metadata| metadata.len()) else {
-        return false;
-    };
-    let mut observations = CLAUDE_CONTINUATION_GROWTH
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let now = std::time::Instant::now();
-    observations.retain(|_, observation| {
-        now.duration_since(observation.observed_at)
-            <= CLAUDE_CONTINUATION_GROWTH_WINDOW.saturating_mul(2)
-    });
-    let grew = observations.get(tmux_session_name).is_some_and(|previous| {
-        previous.candidate_path == candidate_path
-            && length > previous.length
-            && now.duration_since(previous.observed_at) <= CLAUDE_CONTINUATION_GROWTH_WINDOW
-    });
-    observations.insert(
-        tmux_session_name.to_string(),
-        ClaudeContinuationGrowthObservation {
-            candidate_path: candidate_path.to_path_buf(),
-            length,
-            observed_at: now,
-        },
-    );
-    grew
-}
-
-#[cfg(unix)]
-fn clear_claude_continuation_candidate_growth(tmux_session_name: &str) {
-    CLAUDE_CONTINUATION_GROWTH
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(tmux_session_name);
-}
-
-#[cfg(unix)]
-pub(super) fn claude_tui_runtime_binding_matches_launch(
-    existing: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    fresh: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-) -> bool {
-    existing.runtime_kind == RuntimeHandoffKind::ClaudeTui
-        && existing.output_path == fresh.output_path
-        && existing.session_id == fresh.session_id
-}
-
-#[cfg(unix)]
-pub(super) fn claude_continuation_binding_supersedes_launch(
-    existing: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    launch: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-) -> bool {
-    if existing.runtime_kind != RuntimeHandoffKind::ClaudeTui
-        || launch.runtime_kind != RuntimeHandoffKind::ClaudeTui
-        || existing.session_id.is_none()
-        || launch.session_id.is_none()
-        || existing.session_id == launch.session_id
-    {
-        return false;
-    }
-    let existing_path = Path::new(&existing.output_path);
-    let launch_path = Path::new(&launch.output_path);
-    if !existing_path.is_file()
-        || !launch_path.is_file()
-        || transcript_mtime(existing_path) <= transcript_mtime(launch_path)
-    {
-        return false;
-    }
-    let Ok(Some((existing_first, _))) =
-        crate::services::claude_tui::transcript_tail::claude_transcript_timestamp_bounds(
-            existing_path,
-        )
-    else {
-        return false;
-    };
-    let Ok(Some((_, launch_last))) =
-        crate::services::claude_tui::transcript_tail::claude_transcript_timestamp_bounds(
-            launch_path,
-        )
-    else {
-        return false;
-    };
-    existing_first > launch_last
-}
-
-#[cfg(unix)]
 pub(super) fn transcript_mtime(path: &Path) -> std::time::SystemTime {
     std::fs::metadata(path)
         .and_then(|meta| meta.modified())
@@ -229,22 +103,6 @@ pub(super) fn refresh_claude_runtime_binding(
 }
 
 #[cfg(unix)]
-pub(super) fn resolved_claude_idle_relay_transcript_path(
-    shared: &Arc<SharedData>,
-    tmux_session_name: &str,
-    channel_id: ChannelId,
-    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-) -> Option<PathBuf> {
-    resolved_claude_idle_relay_transcript_with_scan_offset(
-        shared,
-        tmux_session_name,
-        channel_id,
-        binding,
-        |path| Some(claude_tui_rehydrate_start_offset(path)),
-    )
-}
-
-#[cfg(unix)]
 pub(super) fn resolved_claude_idle_relay_transcript_with_scan_offset(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
@@ -295,7 +153,3 @@ fn transcript_recent_enough_for_binding_refresh(path: &Path) -> bool {
         < u64::try_from(crate::services::tui_turn_state::STALE_USER_SUBMITTED_RECLAIM_SECS)
             .unwrap_or(0)
 }
-
-#[cfg(all(test, unix))]
-#[path = "claude_source_tests.rs"]
-mod tests;

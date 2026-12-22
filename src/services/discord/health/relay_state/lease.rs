@@ -1,9 +1,6 @@
 use poise::serenity_prelude::ChannelId;
 use std::num::NonZeroU64;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct DeliveryLeaseKey {
@@ -220,7 +217,6 @@ pub struct DeliveryLeaseCell {
 #[derive(Debug)]
 struct DeliveryLeasePayload {
     lease: Option<LeaseState>,
-    watcher_reservation: Option<Arc<AtomicBool>>,
 }
 
 struct PayloadLockMarker;
@@ -275,25 +271,11 @@ impl Drop for PayloadLockMarker {
     }
 }
 
-impl LeaseSnapshot {
-    pub fn end_for(&self, expected: &DeliveryLeaseKey) -> Option<u64> {
-        match self {
-            Self::Leased { key, end, .. } | Self::Committed { key, end, .. } if key == expected => {
-                Some(*end)
-            }
-            _ => None,
-        }
-    }
-}
-
 impl DeliveryLeaseCell {
     pub fn new(channel_id: ChannelId) -> Self {
         Self {
             channel_id,
-            payload: std::sync::Mutex::new(DeliveryLeasePayload {
-                lease: None,
-                watcher_reservation: None,
-            }),
+            payload: std::sync::Mutex::new(DeliveryLeasePayload { lease: None }),
             #[cfg(any(test, feature = "test-support"))]
             clock: None,
         }
@@ -343,43 +325,6 @@ impl DeliveryLeaseCell {
                 .filter(|lease| !lease.expired(self.now_ms()))
                 .map_or(LeaseSnapshot::Unleased, LeaseState::snapshot);
             act(snapshot)
-        })
-    }
-
-    pub(in crate::services) fn install_watcher_reservation(
-        &self,
-        _registry_guard: &std::sync::MutexGuard<'static, ()>,
-        cancel: Arc<AtomicBool>,
-    ) {
-        assert_payload_not_held();
-        self.with_payload(|payload| payload.watcher_reservation = Some(cancel));
-    }
-
-    pub(in crate::services) fn clear_watcher_reservation(
-        &self,
-        _registry_guard: &std::sync::MutexGuard<'static, ()>,
-        expected_cancel: &Arc<AtomicBool>,
-    ) -> bool {
-        assert_payload_not_held();
-        self.with_payload(|payload| {
-            let matches = payload
-                .watcher_reservation
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, expected_cancel));
-            if matches {
-                payload.watcher_reservation = None;
-            }
-            matches
-        })
-    }
-
-    pub fn watcher_reservation_matches(&self, expected_cancel: &Arc<AtomicBool>) -> bool {
-        assert_payload_not_held();
-        self.with_payload(|payload| {
-            payload
-                .watcher_reservation
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, expected_cancel))
         })
     }
 

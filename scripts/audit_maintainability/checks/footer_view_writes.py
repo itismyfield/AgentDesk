@@ -40,8 +40,7 @@ REGISTRY_PATTERN = re.compile(
 )
 
 LIVE_FOOTER_MARKER_PATTERN = re.compile(
-    r"\bbuild_(?:bridge|watcher)_single_message_panel_status_block\s*\("
-    r"|\breanchor_watcher_two_message_status_panel_below_answer\s*\("
+    r"\bbuild_bridge_single_message_panel_status_block\s*\("
 )
 
 DISCORD_WRITE_CALL_PATTERN = re.compile(
@@ -62,7 +61,6 @@ CFG_TEST_MOD_PATTERN = re.compile(r"#\s*\[cfg\s*\(\s*test\s*\)\s*\]\s*mod\s+\w+\
 CANDIDATE_CALL_NAMES = (
     "completion_footer_",
     "single_message_panel_status_block",
-    "reanchor_watcher_two_message_status_panel_below_answer",
     "_channel_message",
     "edit_message",
     "send_message",
@@ -141,26 +139,6 @@ def _live_footer_write_call_allowed_for_path(rel: str, text: str, offset: int) -
     call = _call_window(text, offset)
     context = _window(text, offset)
 
-    if rel == "src/services/discord/tmux_watcher.rs":
-        if _has_any(call, ("&display_text", "display_text")) and _has_any(
-            context, ("build_watcher_streaming_edit_text", "streaming_footer_text_changed")
-        ):
-            return True
-        if _has_any(call, ("&panel_text", "panel_text")) and "render_status_panel" in context:
-            return True
-        if (
-            _has_any(call, ("&panel_seed", "panel_seed"))
-            and "build_processing_status_block" in context
-        ):
-            return True
-        if (
-            _has_any(call, ("&status_block", "status_block"))
-            and "plan_streaming_rollover" in context
-        ):
-            return True
-        if "plan.display_snapshot" in call:
-            return True
-
     if rel == "src/services/discord/turn_bridge/mod.rs":
         if _has_any(call, ("&stable_display_text", "stable_display_text")) and _has_any(
             context, ("build_turn_bridge_streaming_edit_text", "streaming_footer_text_changed")
@@ -176,9 +154,6 @@ def _live_footer_write_call_allowed_for_path(rel: str, text: str, offset: int) -
         if "plan.display_snapshot" in call:
             return True
 
-    if rel == "src/services/discord/tmux_watcher/two_message_panel.rs":
-        return _has_any(call, ("&panel_text", "panel_text"))
-
     if rel == "src/services/discord/turn_bridge/two_message_panel.rs":
         return _has_any(call, ("&panel_block", "panel_block", "&panel_text", "panel_text"))
 
@@ -192,10 +167,6 @@ def _live_footer_match_allowed_for_path(
         return _live_footer_write_call_allowed_for_path(rel, text, offset)
     if match_text.startswith("build_bridge_single_message_panel_status_block"):
         return rel == "src/services/discord/turn_bridge/mod.rs"
-    if match_text.startswith("build_watcher_single_message_panel_status_block"):
-        return rel == "src/services/discord/tmux_watcher.rs"
-    if match_text.startswith("reanchor_watcher_two_message_status_panel_below_answer"):
-        return rel == "src/services/discord/tmux_watcher.rs"
     return False
 
 

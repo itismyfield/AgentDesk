@@ -109,7 +109,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
     pub(crate) use adk_runtime::services::observability;
-    pub(crate) use adk_runtime::services::pane_readiness;
     pub(crate) use adk_runtime::services::platform;
     pub(crate) use adk_runtime::services::process;
     pub(crate) use adk_runtime::services::process_boot;
@@ -117,13 +116,10 @@ pub mod services {
     pub(crate) use adk_runtime::services::provider_auth_profile;
     pub(crate) use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_usage;
-    pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_forwarding;
     pub(crate) use adk_runtime::services::session_host;
     pub(crate) use adk_runtime::services::settings;
     pub(crate) use adk_runtime::services::stream_json_cli;
-    pub(crate) use adk_runtime::services::termination_audit;
-    pub(crate) use adk_runtime::services::tmux_common;
 
     pub(crate) use adk_runtime::services::tui_input;
     pub(crate) use adk_runtime::services::tui_o;

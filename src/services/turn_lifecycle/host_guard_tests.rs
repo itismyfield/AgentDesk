@@ -46,7 +46,6 @@ async fn force_kill_stops_a_turn_only_after_the_host_guard_admits_it_pg() {
             admitted,
             "{stored:?}"
         );
-        assert_eq!(adk_discord::services::discord::turn_stop::recent_turn_stop::recent_turn_stop_for_channel(channel).is_some(), admitted, "{stored:?}");
     }
     pool.close().await;
     db.drop().await;

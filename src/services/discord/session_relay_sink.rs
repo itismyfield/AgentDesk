@@ -33,9 +33,7 @@ use crate::services::provider::ProviderKind;
 use tracing::Instrument;
 
 mod routing;
-pub(in crate::services::discord) use super::relay_coord::{
-    session_bound_discord_delivery_enabled, session_bound_discord_relay_can_own_terminal_delivery,
-};
+pub(in crate::services::discord) use super::relay_coord::session_bound_discord_relay_can_own_terminal_delivery;
 #[cfg(test)]
 use routing::session_bound_terminal_delivery_route;
 use routing::{

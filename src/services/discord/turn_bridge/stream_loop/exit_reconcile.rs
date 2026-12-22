@@ -91,12 +91,10 @@ pub(in crate::services::discord::turn_bridge) struct SavedExitCandidateProjectio
 }
 
 pub(in crate::services::discord::turn_bridge) fn reconcile_saved_exit_candidate(
-    shared: &SharedData,
     state: &mut SavedExitCandidateProjection<'_>,
     current_msg_id_before_settle: MessageId,
 ) {
     super::super::bridge_entry_persist::reconcile_runtime_locals_from_inflight_state(
-        shared,
         &mut state.runtime,
     );
     super::super::bridge_entry_persist::clear_last_edit_text_if_current_message_changed(
@@ -138,7 +136,6 @@ fn saved_exit_candidate_projection<'a>(
 }
 
 pub(super) struct StreamLoopExitCandidateContext<'context, 'state, G: TurnGateway + ?Sized> {
-    pub(super) shared: &'context SharedData,
     pub(super) gateway: &'context G,
     pub(super) provider: &'context ProviderKind,
     pub(super) token_hash: &'context str,
@@ -174,10 +171,6 @@ pub(super) async fn settle_and_reconcile_exit_candidate<G: TurnGateway + ?Sized>
     .await
     {
         let mut projection = saved_exit_candidate_projection(&mut context.state);
-        reconcile_saved_exit_candidate(
-            context.shared,
-            &mut projection,
-            current_msg_id_before_exit_settle,
-        );
+        reconcile_saved_exit_candidate(&mut projection, current_msg_id_before_exit_settle);
     }
 }

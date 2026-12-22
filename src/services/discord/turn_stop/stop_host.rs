@@ -1,52 +1,22 @@
-use super::{Arc, CancelToken, ProviderKind, ProviderTurnInterruptOutcome, TmuxCleanupPolicy};
+use super::{CancelToken, ProviderTurnInterruptOutcome, TmuxCleanupPolicy};
 use crate::services::provider::cancel_token_cleanup::executor::ExpectedBinding;
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::{
-    claude_tui::host_input::MutationGate,
-    session_host::{HostKind, InteractiveSessionHost, ResolvedSessionTarget, TargetHost},
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopRefusal {
     Marker,
     NotApproved,
-    #[cfg(any(test, feature = "test-support"))]
-    Unknown,
-    #[cfg(any(test, feature = "test-support"))]
-    Conflict,
-    #[cfg(any(test, feature = "test-support"))]
-    Unsupported {
-        kind: HostKind,
-        op: &'static str,
-    },
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone)]
-pub struct HerdrStopTarget {
-    pub(super) session: String,
-    pub(super) pane: String,
-    pub(super) host: Arc<dyn InteractiveSessionHost>,
-    pub(super) gate: Arc<dyn MutationGate + Send + Sync>,
 }
 
 #[derive(Clone)]
 pub enum StopTarget {
     Process,
-    #[cfg(any(test, feature = "test-support"))]
-    Herdr(HerdrStopTarget),
-    Refused {
-        name: String,
-        refusal: StopRefusal,
-    },
+    Refused { name: String, refusal: StopRefusal },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum StopSettlement {
     Legacy,
     Refused,
-    #[cfg(any(test, feature = "test-support"))]
-    HostOwned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,13 +29,6 @@ impl StopOutcome {
     pub fn may_clear_inflight(&self) -> bool {
         matches!(self.settlement, StopSettlement::Legacy)
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum HerdrStopWrite {
-    Confirmed,
-    Indeterminate(String),
 }
 
 impl StopTarget {
@@ -84,38 +47,6 @@ impl StopTarget {
         Self::Refused { name, refusal }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn from_session_target(
-        provider: &ProviderKind,
-        session: &str,
-        target: &ResolvedSessionTarget,
-        host: Arc<dyn InteractiveSessionHost>,
-        gate: Arc<dyn MutationGate + Send + Sync>,
-    ) -> Self {
-        let refused = |refusal| Self::Refused {
-            name: session.to_string(),
-            refusal,
-        };
-        match &target.host {
-            TargetHost::Known {
-                kind: HostKind::Herdr,
-                name,
-                ..
-            } if matches!(provider, ProviderKind::Claude) => Self::Herdr(HerdrStopTarget {
-                session: session.to_string(),
-                pane: name.clone(),
-                host,
-                gate,
-            }),
-            TargetHost::Known { kind, .. } => refused(StopRefusal::Unsupported {
-                kind: *kind,
-                op: "interrupt_until_p10",
-            }),
-            TargetHost::Unknown(_) => refused(StopRefusal::Unknown),
-            TargetHost::Conflict { .. } => refused(StopRefusal::Conflict),
-        }
-    }
-
     pub fn reaches_legacy_host(&self) -> bool {
         matches!(self, Self::Process)
     }
@@ -123,8 +54,6 @@ impl StopTarget {
     pub(super) fn expected_binding(&self) -> ExpectedBinding<'_> {
         match self {
             Self::Process => ExpectedBinding::Decided(None),
-            #[cfg(any(test, feature = "test-support"))]
-            Self::Herdr(target) => ExpectedBinding::Decided(Some(&target.session)),
             Self::Refused { name, .. } => ExpectedBinding::Decided(Some(name)),
         }
     }
@@ -132,8 +61,6 @@ impl StopTarget {
     pub(super) fn settlement(&self, host_refused: bool) -> StopSettlement {
         match self {
             Self::Process if !host_refused => StopSettlement::Legacy,
-            #[cfg(any(test, feature = "test-support"))]
-            Self::Herdr(_) => StopSettlement::HostOwned,
             _ => StopSettlement::Refused,
         }
     }
@@ -147,37 +74,6 @@ impl StopTarget {
                 TmuxCleanupPolicy::PreserveSession
             }
             policy => policy,
-        }
-    }
-}
-
-pub async fn interrupt_unhosted(
-    target: &StopTarget,
-    provider: &ProviderKind,
-    token: &Arc<CancelToken>,
-    reason: &str,
-) -> ProviderTurnInterruptOutcome {
-    #[cfg(not(any(test, feature = "test-support")))]
-    let _ = token;
-    match target {
-        #[cfg(any(test, feature = "test-support"))]
-        StopTarget::Herdr(herdr) if matches!(provider, ProviderKind::Claude) => {
-            super::claude_stop_delivery::herdr::interrupt_claude_turn_on_herdr(token, herdr, reason)
-                .await
-        }
-        StopTarget::Refused { name, refusal } => {
-            let provider = provider.as_str();
-            let message = "stop interrupt refused: no owned execution target";
-            tracing::warn!(%name, ?refusal, provider, reason, "{message}");
-            not_sent()
-        }
-        _ => {
-            tracing::warn!(
-                provider = provider.as_str(),
-                reason,
-                "stop interrupt unsupported on this host"
-            );
-            not_sent()
         }
     }
 }

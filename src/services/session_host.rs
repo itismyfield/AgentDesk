@@ -18,7 +18,6 @@ pub mod herdr {
     pub mod transport;
     pub mod wire;
 }
-mod consumer_guard;
 mod create;
 pub use create::HostCreate;
 #[cfg(any(test, feature = "test-support"))]
@@ -134,11 +133,6 @@ pub use traits::InteractiveSessionHost;
 // Only the keyed teardown gate consumes the resolver and guard so far.
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use {
-    consumer_guard::{
-        AutomaticEffect, ChannelTeardown, ClearedHostSession, DeferReason, GuardRefusal,
-        GuardVerdict, PolicyProbe, StateChange, clear_legacy_session, guard_first_state_change,
-        probe_for_policy,
-    },
     resolve::{
         ResolvedSessionTarget, SessionTargetEvidenceSource, SessionTargetInput, TargetHost,
         TargetSource, UnknownHost, resolve_session_target,

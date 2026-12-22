@@ -2,47 +2,8 @@
 
 use serenity::all::{ChannelId, MessageId};
 
-use super::{GuardedSaveOutcome, WatcherTerminalCommitOutcome};
+use super::GuardedSaveOutcome;
 use crate::services::provider::ProviderKind;
-
-pub(in crate::services::discord) struct WatcherEvidenceLossContext<'a> {
-    pub(in crate::services::discord) provider: &'a ProviderKind,
-    pub(in crate::services::discord) channel_id: ChannelId,
-    pub(in crate::services::discord) tmux_session_name: &'a str,
-    pub(in crate::services::discord) expected_user_msg_id: u64,
-    pub(in crate::services::discord) last_offset: u64,
-    pub(in crate::services::discord) turn_data_start_offset: u64,
-}
-
-pub(in crate::services::discord) fn warn_for_watcher_terminal_commit_outcome(
-    outcome: WatcherTerminalCommitOutcome,
-    ctx: WatcherEvidenceLossContext<'_>,
-) -> bool {
-    match outcome {
-        WatcherTerminalCommitOutcome::Committed => true,
-        WatcherTerminalCommitOutcome::Skipped => {
-            tracing::warn!(
-                provider = %ctx.provider.as_str(),
-                channel_id = ctx.channel_id.get(),
-                tmux_session = %ctx.tmux_session_name,
-                expected_user_msg_id = ctx.expected_user_msg_id,
-                last_offset = ctx.last_offset,
-                turn_data_start_offset = ctx.turn_data_start_offset,
-                "watcher relayed a terminal answer but the inflight identity guard refused the commit; this turn's delivery evidence is lost (row will read as undelivered)"
-            );
-            false
-        }
-        WatcherTerminalCommitOutcome::IoError => {
-            tracing::warn!(
-                provider = %ctx.provider.as_str(),
-                channel_id = ctx.channel_id.get(),
-                tmux_session = %ctx.tmux_session_name,
-                "watcher failed to mirror committed terminal delivery into inflight state"
-            );
-            false
-        }
-    }
-}
 
 pub(in crate::services::discord) struct BridgeEvidenceLossContext<'a> {
     pub(in crate::services::discord) provider: &'a ProviderKind,
@@ -121,28 +82,6 @@ mod tests {
         crate::logging::test_capture::pin_callsite_interest();
         tracing::subscriber::with_default(subscriber, run);
         String::from_utf8(buffer.lock().unwrap().clone()).unwrap()
-    }
-
-    #[test]
-    fn skipped_watcher_outcome_emits_lost_evidence_warn() {
-        let logs = capture_warn(|| {
-            assert!(!warn_for_watcher_terminal_commit_outcome(
-                WatcherTerminalCommitOutcome::Skipped,
-                WatcherEvidenceLossContext {
-                    provider: &ProviderKind::Claude,
-                    channel_id: ChannelId::new(5025),
-                    tmux_session_name: "AgentDesk-claude-5025",
-                    expected_user_msg_id: 77,
-                    last_offset: 128,
-                    turn_data_start_offset: 64,
-                },
-            ));
-        });
-
-        assert!(
-            logs.contains("watcher relayed a terminal answer but the inflight identity guard refused the commit"),
-            "logs={logs}"
-        );
     }
 
     #[test]

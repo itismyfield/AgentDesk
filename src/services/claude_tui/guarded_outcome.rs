@@ -2,7 +2,6 @@
 
 use super::host_input::InputRun;
 use super::input::{PreparationHold, UserReceipt};
-use crate::services::provider::CancelToken;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -20,12 +19,6 @@ impl From<String> for SubmissionError {
 }
 
 impl SubmissionError {
-    pub(crate) fn from_run(run: InputRun) -> Result<(), Self> {
-        match run {
-            InputRun::Applied => Ok(()),
-            stopped => Err(Self::Guarded(stopped)),
-        }
-    }
     pub fn into_legacy(self) -> String {
         match self {
             Self::Legacy(error) => error,
@@ -66,13 +59,6 @@ impl Drop for ReceiptEnd {
         }
     }
 }
-#[cfg(unix)]
-pub fn seal_on_exit(session: &str) -> ReceiptEnd {
-    ReceiptEnd {
-        owner: OWNER.with(|slot| slot.borrow().as_ref().and_then(|scope| scope.owner.clone())),
-        session: session.into(),
-    }
-}
 
 struct Scope {
     owner: Option<Arc<dyn Owner>>,
@@ -86,27 +72,6 @@ thread_local! {
     static RECEIPT_SINK: RefCell<Option<Arc<crate::services::provider::native_stop::ReceiptSink>>> = const { RefCell::new(None) };
 }
 
-pub fn with_receipt_sink<R>(cancel: Option<&CancelToken>, run: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Arc<crate::services::provider::native_stop::ReceiptSink>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            RECEIPT_SINK.with(|slot| *slot.borrow_mut() = self.0.take());
-        }
-    }
-    let _restore = Restore(
-        RECEIPT_SINK
-            .with(|slot| slot.replace(cancel.map(|token| token.native_stop.receipt_sink()))),
-    );
-    run()
-}
-/// The installed writer token's first payload key; refused once a stop took its gate first.
-pub(crate) fn first_key() -> bool {
-    RECEIPT_SINK.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_none_or(|sink| sink.writer_first_key())
-    })
-}
 struct Restore(Option<Scope>);
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -206,15 +171,6 @@ pub(crate) fn preparation_held(hold: &PreparationHold) {
         owner.preparation_held(hold);
     }
 }
-/// The provider's resolved SID stays authoritative through nested submission adapters.
-#[cfg(unix)]
-pub(crate) fn set_receipt_session_id(sid: &str) {
-    OWNER.with(|slot| {
-        if let Some(scope) = slot.borrow_mut().as_mut() {
-            scope.receipt_sid = Some(sid.into());
-        }
-    });
-}
 pub fn receipt(session: &str, prompt: &str) {
     let (owner, sid, fresh_path) = OWNER.with(|slot| {
         let scope = slot.borrow();
@@ -246,26 +202,6 @@ pub fn receipt(session: &str, prompt: &str) {
     }
 }
 
-#[cfg(unix)]
-pub fn fresh_receipt(session: &str, prompt: &str, path: &str, sid: &str) {
-    set_fresh_receipt_source(path, sid);
-    let owner = OWNER.with(|slot| slot.borrow().as_ref().and_then(|scope| scope.owner.clone()));
-    if let Some(owner) = owner
-        && let Some(receipt) = UserReceipt::before_fresh(session, prompt, path, sid)
-    {
-        owner.receipt(receipt);
-    }
-}
-
-#[cfg(unix)]
-pub(crate) fn set_fresh_receipt_source(path: &str, sid: &str) {
-    set_receipt_session_id(sid);
-    OWNER.with(|slot| {
-        if let Some(scope) = slot.borrow_mut().as_mut() {
-            scope.fresh_path = Some(path.to_owned());
-        }
-    });
-}
 pub fn begin() {
     let owner = OWNER.with(|slot| slot.borrow().as_ref().and_then(|scope| scope.owner.clone()));
     if let Some(owner) = owner {
@@ -285,15 +221,4 @@ pub fn finish(run: &InputRun) {
     if let Some(owner) = owner {
         owner.finished(run);
     }
-}
-
-pub(crate) fn readiness_error(session: &str, error: String) -> SubmissionError {
-    let preparation = OWNER.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|scope| scope.preparation.as_ref())
-            .filter(|hold| hold.target == session)
-            .cloned()
-    });
-    preparation.map_or(SubmissionError::Legacy(error), SubmissionError::Held)
 }

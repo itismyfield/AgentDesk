@@ -31,8 +31,4 @@ impl RuntimeHandoffKind {
             Self::ProcessBackend => "ProcessBackend",
         }
     }
-
-    pub fn is_retired_pipe(self) -> bool {
-        matches!(self, Self::LegacyTmuxWrapper | Self::ProcessBackend)
-    }
 }

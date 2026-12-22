@@ -74,13 +74,6 @@ fn file_state(path: &PathBuf) -> Option<(Vec<u8>, std::time::SystemTime)> {
     Some((bytes, std::fs::metadata(path).ok()?.modified().ok()?))
 }
 
-fn tombstone(channel: ChannelId) -> Option<Option<String>> {
-    let stop = crate::services::discord::turn_stop::recent_turn_stop::recent_turn_stop_for_channel(
-        channel,
-    );
-    stop.map(|stop| stop.tmux_session_name)
-}
-
 async fn mailbox_holds(shared: &SharedData, channel: ChannelId, token: &Arc<CancelToken>) -> bool {
     let snapshot = crate::services::discord::mailbox_snapshot(shared, channel).await;
     snapshot
@@ -134,7 +127,6 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                 );
                 reply.finish(&shared, &ProviderKind::Claude, channel).await;
                 assert!(mailbox_holds(&shared, channel, &token).await, "{case}");
-                assert_eq!(tombstone(channel), None, "{case}");
                 assert_eq!(file_state(&row), before, "{case}: no backfill");
                 assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
             }
@@ -164,7 +156,6 @@ fn a_judged_cancel_leaves_a_turn_that_replaced_the_judged_one() {
 
         assert!(!next.cancelled.load(Ordering::SeqCst));
         assert!(mailbox_holds(&shared, channel, &next).await);
-        assert_eq!(tombstone(channel), None);
     });
 }
 
@@ -190,6 +181,5 @@ fn stop_empty_and_unreachable_mailboxes_never_borrow_named_authority() {
             begin_user_stop(&shared, &provider, channel, true, "!stop").await,
             CommandStop::HostRefused
         ));
-        assert_eq!(tombstone(channel), None);
     });
 }

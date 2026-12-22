@@ -26,11 +26,6 @@ pub(super) enum TransportResult {
     Unknown {
         fell_back: bool,
     },
-    /// The edit failed, then a fresh authority check proved the range had already
-    /// committed. No POST occurred; commit/advance must remain untouched.
-    AlreadyCommittedAfterEditFailure {
-        edit_error: String,
-    },
 }
 
 /// Drive the gateway transport for the plan. Returns ONLY the transport
@@ -40,7 +35,6 @@ pub(super) async fn drive_transport<G, L>(
     gateway: &G,
     ctx: &TurnOutputCtx<'_, L>,
     chunk_count: usize,
-    fallback_revalidation: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> TransportResult
 where
     G: TurnGateway + ?Sized,
@@ -57,25 +51,19 @@ where
                 )) => classify_replace_outcome(&outcome, &ctx.fallback_commit_policy),
                 Ok(crate::services::discord::formatting::DeferredReplaceLongMessageOutcome::EditFailed {
                     edit_error,
-                }) => {
-                    if fallback_revalidation.is_some_and(|revalidate| revalidate()) {
-                        TransportResult::AlreadyCommittedAfterEditFailure { edit_error }
-                    } else {
-                        match gateway
-                            .send_long_message_with_rollback(ctx.channel_id, *message_id, ctx.body)
-                            .await
-                        {
-                            Ok(message_ids) => classify_replace_outcome(
-                                &crate::services::discord::formatting::ReplaceLongMessageOutcome::SentFallbackAfterEditFailure {
-                                    edit_error,
-                                    replacement_anchor: message_ids.first().copied(),
-                                },
-                                &ctx.fallback_commit_policy,
-                            ),
-                            Err(error) => classify_transport_failure(ctx, &error),
-                        }
-                    }
-                }
+                }) => match gateway
+                    .send_long_message_with_rollback(ctx.channel_id, *message_id, ctx.body)
+                    .await
+                {
+                    Ok(message_ids) => classify_replace_outcome(
+                        &crate::services::discord::formatting::ReplaceLongMessageOutcome::SentFallbackAfterEditFailure {
+                            edit_error,
+                            replacement_anchor: message_ids.first().copied(),
+                        },
+                        &ctx.fallback_commit_policy,
+                    ),
+                    Err(error) => classify_transport_failure(ctx, &error),
+                },
                 Err(error) => classify_transport_failure(ctx, &error),
             }
         }

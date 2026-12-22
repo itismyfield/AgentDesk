@@ -209,25 +209,6 @@ fn save_stream_tick_state_preserving_current_message_races_in_root_with_mode(
         // nothing about the row on disk. What is left is an epoch advance by a
         // writer that left both our identity fields and the relay-owner triple
         // alone.
-        // In practice that is this turn's own watcher, but the code does NOT
-        // guarantee it: `persist_watcher_stream_progress_locked` takes its
-        // identity guard as an `Option` (`inflight/watcher_state.rs:114-118`)
-        // and falls back to the tmux-session name alone when the caller passes
-        // `None` (`:106`), which the production caller does before the inflight
-        // row exists and can hold stale across turns. So a residual
-        // false-negative remains: another turn's watcher on the same tmux
-        // session can move the epoch through this path without tripping any
-        // gate here.
-        //
-        // That residual is accepted deliberately. Rejecting the whole class
-        // instead produced a *fatal* false-positive: the caller collapses
-        // an identity mismatch into `AuthorityLost` and returns before
-        // `post_loop_finalize`, orphaning the row with the finished answer
-        // inside it. This does extend that residual to the
-        // `StrictBridgeMutation` callers — that is the shipped behaviour change
-        // — but it is the same KIND of residual that `MergeConcurrentOwner`
-        // already carries unguarded, since that mode skips this whole
-        // strict block and goes straight to the same merge.
         //
         // The epoch change deliberately gets no adopt-and-return branch of its
         // own: it falls through to the three-way merge below, so the BODY that

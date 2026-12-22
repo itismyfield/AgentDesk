@@ -85,18 +85,6 @@ fn a_vanished_row_suppresses_without_ending_stream_lifecycle() {
     }
 }
 
-/// Production reproduction of the warm-follow-up wedge: this turn's own
-/// watcher advances the durable `current_msg_id` through the real
-/// `persist_watcher_stream_progress_locked` writer while the relay-authority
-/// triple stays bridge-owned (`none`). Before the fix the strict fence
-/// returned `IdentityMismatch`, which this mapping collapsed into
-/// `AuthorityLost`; `mutation_permission() == None` is exactly the condition
-/// `stream_tick.rs`'s `authorize_visible_mutation!` turns into
-/// `return_authority_lost!()` → `StreamLoopOutcome::AuthorityLost` →
-/// `turn_bridge/mod.rs`'s `inflight_guard.defuse(); return;`, i.e. the branch
-/// that SKIPS `post_loop_finalize` and orphans the row with the finished
-/// answer inside it. Asserting a non-`None` permission here is the assertion
-/// that `post_loop_finalize` is still reachable.
 #[test]
 fn same_authority_watcher_epoch_advance_keeps_bridge_lifecycle_authority() {
     with_runtime_root(|| {
@@ -120,26 +108,13 @@ fn same_authority_watcher_epoch_advance_keeps_bridge_lifecycle_authority() {
         // authority triple stays byte-identical.
         let answer = "헤드번팅 그거 고양이가 하는 거 아님?".to_string();
         assert!(answer.starts_with(&state.full_response));
-        assert_eq!(
-            crate::services::discord::inflight::persist_watcher_stream_progress_locked(
-                &ProviderKind::Codex,
-                channel.get(),
-                Some(&expected),
-                "AgentDesk-codex-stream-tick",
-                crate::services::discord::inflight::WatcherStreamProgressPatch {
-                    current_msg_id: Some(watcher_rollover_msg_id),
-                    full_response: answer.clone(),
-                    response_sent_offset: 0,
-                    current_tool_line: None,
-                    prev_tool_status: None,
-                    task_notification_kind: None,
-                    any_tool_used: false,
-                    has_post_tool_text: true,
-                    streaming_rollover_frozen_msg_ids: Vec::new(),
-                },
-            ),
-            crate::services::discord::inflight::WatcherProgressOutcome::Saved,
-        );
+        let mut advanced = load_inflight_state(&ProviderKind::Codex, channel.get())
+            .expect("bridge-owned row is durable");
+        assert!(expected.matches_state(&advanced));
+        advanced.current_msg_id = watcher_rollover_msg_id;
+        advanced.full_response = answer.clone();
+        advanced.has_post_tool_text = true;
+        save_inflight_state(&advanced).expect("advance the visible message");
 
         // The bridge carries an unsaved local chunk into the preflight fence.
         // It is a forward-compatible prefix of the durable body, as two

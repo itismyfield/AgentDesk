@@ -172,7 +172,6 @@ pub(super) fn adopt_full_response_from_inflight_row(
 }
 
 pub(super) fn reconcile_runtime_locals_from_inflight_state(
-    shared: &SharedData,
     state: &mut BridgeEntryRuntimeState<'_>,
 ) {
     // #5938 P1-4: the durable row carries both correlation keys, so this site
@@ -246,7 +245,6 @@ pub(super) fn clear_last_edit_text_if_current_message_changed(
 /// stream tick cannot flush the pre-await snapshot back over watcher progress.
 pub(super) fn persist_bridge_entry_inflight_state(
     before: &InflightTurnState,
-    shared: &SharedData,
     runtime: &mut BridgeEntryRuntimeState<'_>,
     placeholder_clear_applied: &mut bool,
     captured_nonce: Option<&str>,
@@ -277,7 +275,7 @@ pub(super) fn persist_bridge_entry_inflight_state(
     };
     match outcome {
         GuardedSaveOutcome::Saved => {
-            reconcile_runtime_locals_from_inflight_state(shared, runtime);
+            reconcile_runtime_locals_from_inflight_state(runtime);
         }
         GuardedSaveOutcome::RowAbsent => tracing::warn!(
             channel_id = before.channel_id,
@@ -317,7 +315,6 @@ pub(super) async fn establish_bridge_entry_authority(
 ) -> bool {
     let outcome = persist_bridge_entry_inflight_state(
         &ctx.bridge.inflight_state,
-        ctx.shared,
         &mut runtime,
         ctx.resumed_placeholder_clear_applied,
         ctx.captured_nonce,
@@ -364,7 +361,7 @@ pub(super) async fn establish_bridge_entry_authority(
     // The Discord send above is an await boundary. Anchor bind/reuse refreshes
     // the lock-held row so watcher progress during that gap cannot be flushed
     // back from the pre-await detached locals.
-    reconcile_runtime_locals_from_inflight_state(ctx.shared, &mut runtime);
+    reconcile_runtime_locals_from_inflight_state(&mut runtime);
     if anchor_was_absent {
         ctx.last_edit_text.clear();
         if *ctx.bridge_created_placeholder == Some(*runtime.current_msg_id) {
@@ -652,8 +649,7 @@ mod tests {
         let runtime = &mut harness.runtime;
 
         let nonce = before.turn_nonce.as_deref();
-        let outcome =
-            persist_bridge_entry_inflight_state(&before, &shared, runtime, &mut cleared, nonce);
+        let outcome = persist_bridge_entry_inflight_state(&before, runtime, &mut cleared, nonce);
 
         assert_eq!(outcome, GuardedSaveOutcome::RowAbsent);
         assert_eq!(
@@ -963,7 +959,6 @@ mod tests {
     /// survives `logging::DEFAULT_TRACING_DIRECTIVE`; an unfiltered subscriber
     /// admits every target and would pass with the `agentdesk::` prefix removed.
     fn reconcile_logs(durable_body: &str, local_body: &str, filtered: bool) -> String {
-        let shared = crate::services::discord::make_shared_data_for_tests();
         let owner = ChannelId::new(5_938_001);
         let mut durable = watcher_durable(owner);
         durable.full_response = durable_body.to_string();
@@ -986,7 +981,7 @@ mod tests {
             .finish();
         crate::logging::test_capture::pin_callsite_interest();
         tracing::subscriber::with_default(subscriber, || {
-            reconcile_runtime_locals_from_inflight_state(&shared, &mut harness.runtime);
+            reconcile_runtime_locals_from_inflight_state(&mut harness.runtime);
         });
         assert_eq!(
             harness.runtime.full_response.as_str(),

@@ -51,7 +51,6 @@ fn missing_writer_admission(
 #[derive(Default)]
 struct Selection {
     session: Option<String>,
-    retired: bool,
     binding: Option<BindingEvent>,
     // The original pin and the observed file differ only by device after a verified reboot.
     target: Option<Approval>,
@@ -271,7 +270,6 @@ fn select_operator(
     Ok((
         Selection {
             session: Some(source.session_id.clone()),
-            retired: true,
             binding: bound_event(&records, &turn.owner.logical_key).cloned(),
             target: Some(Approval {
                 source: source.clone(),
@@ -738,7 +736,6 @@ fn select_session(
             }
         }
     };
-    let retired = !legacy && nonce.is_some_and(|nonce| prior.retired(nonce));
     if needs_pin && !legacy {
         records = read()?;
     }
@@ -763,7 +760,6 @@ fn select_session(
     };
     Ok(Selection {
         session,
-        retired,
         binding: bound_event(&records, logical).cloned(),
         target,
         renumbered,
@@ -977,9 +973,8 @@ mod tests {
         logical: &str,
         original: Option<&str>,
         prior: &mut PriorExecution<'_>,
-    ) -> Result<(Option<String>, bool), String> {
-        select_session(channel, logical, original, prior)
-            .map(|selected| (selected.session, selected.retired))
+    ) -> Result<Option<String>, String> {
+        select_session(channel, logical, original, prior).map(|selected| selected.session)
     }
     #[test]
     fn launch_stage_preserves_scheduling_refusals() {
@@ -1082,13 +1077,7 @@ mod tests {
             owner: &owner,
             row: None,
         };
-        selected_session(channel, logical, original, &mut prior).map(|(session, retired_native)| {
-            assert!(
-                !retired_native,
-                "a channel without a hosted row cannot skip legacy close"
-            );
-            session
-        })
+        selected_session(channel, logical, original, &mut prior)
     }
     impl Drop for Log {
         fn drop(&mut self) {
@@ -1223,55 +1212,6 @@ mod tests {
         HostedRecord::Known(record)
     }
 
-    #[test]
-    fn only_the_same_retired_native_owner_and_nonce_skip_legacy_close() {
-        let _root_guard = crate::config::TestRuntimeRootGuard::new();
-        let mut log = Log::new(8212201);
-        let session = uuid::Uuid::new_v4().to_string();
-        log.push(events::BindingTarget::Source(log.source(&session)));
-        let nonce = "old-execution";
-        let retired = hosted_row(owner(), nonce, HostedState::Retired);
-        let bound = hosted_row(owner(), nonce, HostedState::Bound);
-        let pending = hosted_row(owner(), nonce, HostedState::Pending);
-        let other_nonce = hosted_row(owner(), "another-execution", HostedState::Retired);
-        let mut foreign = owner();
-        foreign.discord_token_hash = "another-bot".into();
-        let other_owner = hosted_row(foreign, nonce, HostedState::Retired);
-        for (label, row, expected) in [
-            ("same retired", Some(&retired), true),
-            ("bound", Some(&bound), false),
-            ("pending", Some(&pending), false),
-            ("other nonce", Some(&other_nonce), false),
-            ("other owner", Some(&other_owner), false),
-            ("no row", None, false),
-        ] {
-            let owner = owner();
-
-            let mut prior = PriorExecution { owner: &owner, row };
-            assert_eq!(
-                selected_session(log.channel, log.logical, Some(&session), &mut prior),
-                Ok((Some(session.clone()), expected)),
-                "{label}: the verified native source is otherwise unchanged"
-            );
-        }
-        let mut legacy = log.rows.last().unwrap().clone();
-        legacy["evidence"]["hook_event"] = serde_json::Value::Null;
-        legacy["verified"] = false.into();
-        std::fs::write(log.path(), format!("{legacy}\n")).unwrap();
-        events::forget_channel_for_tests(log.channel);
-        let owner = owner();
-
-        let mut prior = PriorExecution {
-            owner: &owner,
-            row: Some(&retired),
-        };
-        assert_eq!(
-            selected_session(log.channel, log.logical, Some(&session), &mut prior),
-            Ok((Some(session), false)),
-            "Legacy never bypasses its close policy"
-        );
-    }
-
     /// Rewrites every logged source as if a host reboot after the record renumbered its volume.
     fn renumber_record(log: &Log, dev_shift: u64, ino_shift: u64, pin_before_boot: bool) {
         let text = std::fs::read_to_string(log.path()).unwrap();
@@ -1316,15 +1256,7 @@ mod tests {
             let owner = owner();
 
             let mut prior = PriorExecution { owner: &owner, row };
-            selected_session(log.channel, log.logical, Some(&session), &mut prior).map(
-                |(session, retired_native)| {
-                    assert!(
-                        !retired_native,
-                        "a legacy stat keeps its close policy even when retirement permits resume"
-                    );
-                    session
-                },
-            )
+            selected_session(log.channel, log.logical, Some(&session), &mut prior)
         };
         let retired = row(owner(), &nonce, HostedState::Retired);
         let changed = Err("handoff transcript identity changed".to_string());
@@ -1448,15 +1380,7 @@ mod tests {
             let owner = owner();
 
             let mut prior = PriorExecution { owner: &owner, row };
-            let judged = selected_session(log.channel, log.logical, None, &mut prior).map(
-                |(session, retired_native)| {
-                    assert!(
-                        retired_native,
-                        "only the matching retired native proof admits this resume"
-                    );
-                    session
-                },
-            );
+            let judged = selected_session(log.channel, log.logical, None, &mut prior);
             mode(0o600).unwrap();
             std::fs::remove_file(own).unwrap();
             judged

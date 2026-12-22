@@ -2,7 +2,6 @@
 //! queues or starts it, behind its own channel gate, the message claimed until the injection ends.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
@@ -125,10 +124,7 @@ pub(super) fn thread_may_take(
     if !queued_head_covers(parent, None) {
         return true;
     }
-    let allowed = inject_disposition::promote_thread(provider, message, Instant::now());
-    #[cfg(any(test, feature = "test-support"))]
-    test_support::note_promotion(message.get(), allowed);
-    allowed
+    inject_disposition::promote_thread(provider, message, Instant::now())
 }
 
 /// Whether a live arrival on a gated channel was already taken by an injection, so intake ends
@@ -149,7 +145,6 @@ pub(super) fn already_taken(
 /// One live message as intake read it.
 pub(super) struct LiveText<'a> {
     pub(super) channel_id: ChannelId,
-    pub(super) parent: Option<ChannelId>,
     /// The message; a handback's queue entry carries its id and author, and the paste names the
     /// author as Discord shows them.
     pub(super) message: &'a serenity::Message,
@@ -192,28 +187,8 @@ fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
     )
 }
 
-fn handback(live: &LiveText<'_>) -> (crate::services::turn_orchestrator::Intervention, String) {
-    let spec = super::busy_queue::spec(live);
-    let turn = format!("discord:{}:{}", live.channel_id, live.message.id);
-    (spec.into_intervention(), turn)
-}
-
-fn declined(live: &LiveText<'_>, veto: &'static str) {
-    tracing::info!(
-        channel_id = live.channel_id.get(),
-        message_id = live.message.id.get(),
-        veto,
-        "discord input injection declined"
-    );
-}
-
 /// True when the message reached the pane, its handback, or another owner.
-pub(super) async fn offered(
-    ctx: &serenity::Context,
-    data: &Data,
-    live: &LiveText<'_>,
-    _owner_custody: bool,
-) -> bool {
+pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
     #[cfg(unix)]
     if let Some(attempt) = acp_steer::offer(data, live).await {
         return settle(ctx, data, live, attempt).await;

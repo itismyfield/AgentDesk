@@ -12,7 +12,9 @@ use super::SharedData;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
-pub(crate) use adk_engine::services::discord::health::{health_port, relay_state, state};
+#[cfg(test)]
+pub(crate) use adk_engine::services::discord::health::relay_state;
+pub(crate) use adk_engine::services::discord::health::{health_port, state};
 
 // #3038 Phase A: `health.rs` is the module root — the `HealthRegistry` core
 // (provider/bot-HTTP registration, token rotation, channel-aware runtime
@@ -34,22 +36,12 @@ pub(crate) mod o_transition;
 mod provider_probe;
 mod provider_reasons;
 pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
-pub(crate) mod runtime_registry;
-// #5071 T4-B2c (4987 S1): the relay-reachability observation library and
-// task. Unix-gated because its transcript coordinate is the `(dev, ino)`
-// file identity of 4987 §-1.3, and no stable Windows equivalent exists through
-// `std::fs::Metadata`; the relay transport it observes (`session_relay_sink`)
-// is `#[cfg(unix)]` already. It records facts only: the B2c observation task
-// writes obligations to the ledger, and `snapshot.rs` calls
-// `reachability::divergence::observe_row_coordinate_divergence` on the
-// production `cfg(unix)` health-poll path (T4-B4) for a descriptive record.
-// B6 remains the first slice allowed to compose any of it into a production
-// verdict, so production verdicts are unchanged.
 #[cfg(unix)]
 pub(in crate::services::discord) mod reachability;
 mod recovery;
 mod redaction;
 pub(crate) mod role_expected;
+pub(crate) mod runtime_registry;
 pub(in crate::services::discord) mod stale_sweep;
 pub(crate) use channel_clear::ChannelClearError;
 mod channel_home_seed;
@@ -103,7 +95,7 @@ pub(crate) use turn_deliver::inject_tests::{
     InjectPane, claim_kinded, end_turn, inject_hook, queue_texts, register_inject_runtime,
     register_inject_runtime_for_provider, send_meanwhile, start_without_gateway,
 };
-pub use turn_deliver::{HumanInputRequest, deliver_human_input, external_turn_hold_for_start};
+pub use turn_deliver::{HumanInputRequest, deliver_human_input};
 pub(crate) use turn_deliver::{InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input};
 pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
 #[cfg(test)]
@@ -123,14 +115,13 @@ pub use recovery::{
     HardStopRuntimeResult, PendingQueueSnapshot, PostCancelDrainOutcome, ProviderMailboxState,
     RuntimeTurnStopResult, clear_provider_channel_runtime,
     finish_cancelled_provider_channel_mailbox, force_kill_provider_channel_runtime,
-    provider_channel_mailbox_state, resolve_tmux_session_for_cancel,
-    schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state, spawn_watchdog,
+    provider_channel_mailbox_state, schedule_pending_queue_drain_after_cancel,
+    snapshot_pending_queue_state, spawn_watchdog,
     stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
 pub(crate) use recovery::{
-    channel_has_active_turn, release_zombie_foreground_turn_by_tmux_name,
-    resume_runtime_for_channel, stop_channel_runtime,
+    channel_has_active_turn, resume_runtime_for_channel, stop_channel_runtime,
 };
 pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(test)]
@@ -451,6 +442,7 @@ impl HealthRegistry {
         self.registrations.load(Ordering::Acquire)
     }
 
+    #[cfg(all(test, unix))]
     pub(in crate::services::discord) async fn shared_for_provider(
         &self,
         provider: &ProviderKind,
@@ -463,7 +455,7 @@ impl HealthRegistry {
             .map(|entry| entry.shared.clone())
     }
 
-    /// Channel-aware variant of [`Self::shared_for_provider`].
+    /// Channel-aware variant of a provider-name lookup.
     ///
     /// Once `register` stopped deduping by provider name (multi-bot
     /// deployments register several runtimes under the same provider),

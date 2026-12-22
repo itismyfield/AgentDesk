@@ -6,7 +6,7 @@ use dashboard_response::{AgentListItem, AgentListResponse, SessionListItem, Sess
 
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::StatusCode,
 };
 use serde::Deserialize;

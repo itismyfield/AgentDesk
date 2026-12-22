@@ -42,23 +42,6 @@ impl SharedData {
         self.relay_frontier_token(channel_id) == token
     }
 
-    pub fn acquire_relay_frontier_mutation(
-        &self,
-        channel_id: ChannelId,
-        token: RelayFrontierToken,
-    ) -> Option<RelayFrontierMutationGuard> {
-        let coord = self.tmux_relay_coord(channel_id);
-        let mut state = coord
-            .reset_state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if !state.admit_mutation(token, &coord.confirmed_end_offset) {
-            return None;
-        }
-        drop(state);
-        Some(RelayFrontierMutationGuard { coord })
-    }
-
     /// Admission for a delivery whose authority is the source **incarnation**,
     /// not a whole frontier snapshot.
     ///

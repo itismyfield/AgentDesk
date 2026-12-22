@@ -201,17 +201,6 @@ pub fn pane_ready_fallback_allowed(
     !provider_runtime_has_structured_jsonl_turn_state(provider, runtime_kind)
 }
 
-pub fn claude_tui_output_path_missing(
-    runtime_kind: Option<RuntimeHandoffKind>,
-    output_path: Option<&str>,
-) -> bool {
-    runtime_kind == Some(RuntimeHandoffKind::ClaudeTui)
-        && output_path
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .is_none()
-}
-
 pub fn jsonl_ready_for_input(
     provider: &ProviderKind,
     runtime_kind: Option<RuntimeHandoffKind>,
@@ -260,27 +249,6 @@ pub fn jsonl_ready_for_input(
     Some(TuiReadyState::from_turn_state(
         observe_provider_jsonl_turn_state(provider, path),
     ))
-}
-
-pub fn runtime_binding_ready_for_input(
-    provider: &ProviderKind,
-    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    require_consumed: bool,
-) -> Option<TuiReadyState> {
-    if !provider_runtime_has_structured_jsonl_turn_state(provider, Some(binding.runtime_kind)) {
-        return None;
-    }
-    let path = match binding.runtime_kind {
-        RuntimeHandoffKind::ClaudeTui => Path::new(binding.relay_output_path()),
-        RuntimeHandoffKind::CodexTui => Path::new(&binding.output_path),
-        RuntimeHandoffKind::LegacyTmuxWrapper | RuntimeHandoffKind::ProcessBackend => return None,
-    };
-    jsonl_ready_for_input(
-        provider,
-        Some(binding.runtime_kind),
-        path,
-        require_consumed.then_some(binding.last_offset),
-    )
 }
 
 pub fn runtime_binding_turn_state(

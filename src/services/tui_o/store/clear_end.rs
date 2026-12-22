@@ -106,13 +106,6 @@ pub fn append(runtime_root: &Path, record: ClearEnd) -> Result<Appended, String>
     append_in(&runtime_root.join(DIR_NAME), record)
 }
 
-pub(crate) fn append_launch_absence(
-    runtime_root: &Path,
-    record: ClearEnd,
-) -> Result<Appended, String> {
-    append_in(&runtime_root.join(ABSENT_DIR), record)
-}
-
 fn append_in(dir: &Path, record: ClearEnd) -> Result<Appended, String> {
     let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let channel = record.channel;

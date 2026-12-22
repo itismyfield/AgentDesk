@@ -13,9 +13,7 @@ use crate::services::discord::health::health_port::{
     PendingQueueView, RuntimeTurnStopResult, TurnStopJudgement, TurnStopPort,
 };
 use crate::services::discord::health::{self, HealthRegistry, PendingQueueSnapshot};
-use crate::services::discord::{
-    SharedData, clear_inflight_state, host_teardown_gate, record_turn_stop_tombstone,
-};
+use crate::services::discord::{SharedData, clear_inflight_state, host_teardown_gate};
 use crate::services::provider::ProviderKind;
 
 impl TurnStopJudgement for ProviderChannelStop {
@@ -141,18 +139,6 @@ impl TurnStopPort for HealthRegistry {
     ) -> BoxFuture<'a, bool> {
         let holds = host_teardown_gate::runtime_target_holds;
         Box::pin(holds(shared, provider, channel_id, approved))
-    }
-
-    fn record_stop_tombstone<'a>(
-        channel_id: ChannelId,
-        tmux_session_name: Option<&'a str>,
-        reason: &'a str,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(record_turn_stop_tombstone(
-            channel_id,
-            tmux_session_name,
-            reason,
-        ))
     }
 
     fn clear_inflight_by_channel(provider: &ProviderKind, channel_id: ChannelId) -> bool {

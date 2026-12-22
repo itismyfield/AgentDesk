@@ -19,15 +19,8 @@ pub async fn mailbox_cancel_active_turn(
     // `set_cancel_source`, and lose one of the reasons. Owning the write
     // inside the actor serializes both transitions per channel and
     // removes the small ordering window.
-    let result = shared
+    shared
         .mailbox(channel_id)
         .cancel_active_turn_with_reason(reason.into())
-        .await;
-    if let Some(token) = &result.token {
-        // #2549: in-memory publish remains immediate, while the matching PG
-        // mirror is awaited before the cancel path returns so a quick
-        // dcserver restart cannot drop the durable tombstone.
-        record_turn_stop_tombstone(channel_id, token.tmux_session_name().as_deref(), reason).await;
-    }
-    result
+        .await
 }

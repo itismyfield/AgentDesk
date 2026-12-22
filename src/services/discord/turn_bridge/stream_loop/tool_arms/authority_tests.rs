@@ -53,24 +53,6 @@ fn transient_terminal_tool_result_fence_requeues_the_exact_frame_at_front() {
     ));
 }
 
-/// The demonstrated post-save damage that moved `any_tool_used` /
-/// `has_post_tool_text` OUT of the exclusion list and INTO the re-seed, driven
-/// through production code at every link — no hand-wired staging:
-///
-/// 1. `persist_watcher_stream_progress_locked` (the real watcher writer) stamps
-///    both flags `true` on the durable row. It writes them unconditionally and
-///    touches no relay-owner field, so the strict fence's `authority_changed`
-///    check does not trip.
-/// 2. The real `fence_tool_visible_mutation` saves and returns `Saved`, and
-///    the merge keeps the durable `true` because the loop's `false` equals the
-///    baseline (`apply_local_change_if_durable_unchanged` needs
-///    `local != before`). `inflight_state` now says `true`.
-/// 3. The real `run_bridge_stream_tick` runs its `authority_preflight`, whose
-///    `stage_tick_state_for_guard!` pushes the loop locals back into the row.
-/// 4. Without the re-seed those locals are still `false` while the baseline is
-///    `true`, so `local != before && durable == before` fires and the durable
-///    row is REWOUND to `false` — structurally the same rewind this module
-///    already records for `response_sent_offset`.
 #[tokio::test(flavor = "current_thread")]
 async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_tick() {
     let temp = tempfile::TempDir::new().expect("runtime root");
@@ -95,26 +77,15 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
         inflight_state.current_msg_len,
     );
 
-    assert_eq!(
-        crate::services::discord::inflight::persist_watcher_stream_progress_locked(
-            &ProviderKind::Codex,
-            channel.get(),
-            Some(&expected),
-            "AgentDesk-codex-r8-restart",
-            crate::services::discord::inflight::WatcherStreamProgressPatch {
-                current_msg_id: None,
-                full_response: "base".to_string(),
-                response_sent_offset: 0,
-                current_tool_line: None,
-                prev_tool_status: None,
-                task_notification_kind: None,
-                any_tool_used: true,
-                has_post_tool_text: true,
-                streaming_rollover_frozen_msg_ids: Vec::new(),
-            },
-        ),
-        crate::services::discord::inflight::WatcherProgressOutcome::Saved,
-    );
+    let mut stamped = crate::services::discord::inflight::load_inflight_state(
+        &ProviderKind::Codex,
+        channel.get(),
+    )
+    .expect("bridge-owned row is durable");
+    stamped.any_tool_used = true;
+    stamped.has_post_tool_text = true;
+    crate::services::discord::inflight::save_inflight_state(&stamped)
+        .expect("stamp the tool flags on the durable row");
 
     let shared = crate::services::discord::make_shared_data_for_tests();
     let gateway: std::sync::Arc<dyn TurnGateway> =

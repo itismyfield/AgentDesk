@@ -82,7 +82,6 @@ pub(super) struct PostLoopFinalizeOutput {
     pub(super) bridge_relay_delegated_to_watcher: bool,
     pub(super) bridge_output_owner: Option<BridgeOutputOwner>,
     pub(super) final_session_status: &'static str,
-    pub(super) can_chain_locally: bool,
     pub(super) has_queued_turns: bool,
 }
 
@@ -348,8 +347,6 @@ pub(super) async fn run_post_loop_finalize(
     // preserved verbatim; adds the delegated-watcher quadrant) — see
     // `watcher_handoff::emit_bridge_empty_terminal_response_visibility`.
     watcher_handoff::emit_bridge_empty_terminal_response_visibility(
-        shared_owned.as_ref(),
-        watcher_owner_channel_id,
         bridge_output_owner,
         terminal_error_path,
         &provider,
@@ -406,7 +403,6 @@ pub(super) async fn run_post_loop_finalize(
         .await;
     }
 
-    let can_chain_locally = gateway.can_chain_locally();
     // Mark this turn as finalizing — deferred restart must wait until we finish
     // sending the Discord response and cleaning up state.
     shared_owned
@@ -561,7 +557,6 @@ pub(super) async fn run_post_loop_finalize(
         bridge_relay_delegated_to_watcher,
         bridge_output_owner,
         final_session_status,
-        can_chain_locally,
         has_queued_turns,
     }
 }

@@ -3,21 +3,10 @@
 pub mod launch_policy;
 mod project_trust;
 #[cfg(unix)]
-pub use launch_policy::{
-    prepare_codex_herdr_launch, successor_hooks_ready, validate_herdr_fresh_argv,
-};
+pub use launch_policy::{prepare_codex_herdr_launch, validate_herdr_fresh_argv};
 
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-
-#[cfg(unix)]
-fn verified_hook_eligibility(resume_root: Option<&std::path::Path>) -> Result<(), &'static str> {
-    let hooks = codex_direct_tui_hook_overrides_enabled();
-    if (!hooks && resume_root.is_none()) || (hooks && current_hook_endpoint().is_none()) {
-        return Err("hooks_unavailable");
-    }
-    Ok(())
-}
 
 /// Why a Codex Herdr launch is refused, judged from reads before its Pending row.
 #[cfg(unix)]
@@ -127,14 +116,6 @@ pub(super) fn codex_herdr_home(
     }
 }
 
-fn codex_resume_supports_hook_trust_bypass(
-    codex_bin: &str,
-    resolution: &crate::services::platform::BinaryResolution,
-) -> bool {
-    codex_resume_help(codex_bin, resolution)
-        .is_some_and(|help| codex_resume_help_mentions_hook_trust_bypass(&help))
-}
-
 /// `codex resume --help` within two seconds, when it exits successfully.
 fn codex_resume_help(
     codex_bin: &str,
@@ -196,24 +177,6 @@ fn codex_resume_help(
             None
         }
     }
-}
-
-/// Hook overrides enter the argv only together with the trust bypass; trust hashes alone never do.
-fn add_codex_tui_hooks(
-    args: &mut Vec<String>,
-    capability: crate::services::claude_tui::hook_bundle::CodexHookCapability,
-    overrides: impl FnOnce() -> Vec<String>,
-) -> bool {
-    if !capability.hooks_available() {
-        return false;
-    }
-    let overrides = overrides();
-    if overrides.is_empty() {
-        return false;
-    }
-    append_codex_config_overrides(args, overrides);
-    insert_codex_resume_option_before_other_options(args, "--dangerously-bypass-hook-trust");
-    true
 }
 
 #[cfg(all(test, unix))]

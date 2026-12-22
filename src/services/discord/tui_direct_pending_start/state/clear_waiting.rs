@@ -16,13 +16,6 @@ thread_local! {
 #[path = "clear_waiting/clear_waiting_tests.rs"]
 mod tests;
 
-pub(super) fn cleared(key: &AnchorKey) -> bool {
-    CLEARED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(key)
-}
-
 pub fn discard_legacy_waiting(
     provider: &str,
     channel: u64,

@@ -116,7 +116,6 @@ pub struct ResumeRebindOutcome {
 pub enum ResumeRebindError {
     /// No `sessions` row exists for the given `session_key`.
     SessionNotFound,
-    TargetBoundElsewhere,
     /// The channel has an in-flight dispatch or active turn; rebinding now would
     /// leave the running process writing to the old transcript.
     ActiveTurn,
@@ -132,10 +131,6 @@ pub enum ResumeRebindError {
     TargetTranscriptMissing(String),
     /// The target runs as a Claude Code background session, which a launch here would fight.
     BackgroundSession(String),
-    /// Target `cwd` does not exist on disk.
-    TargetCwdMissing(String),
-    /// Auto-selection is only wired for Claude transcripts.
-    AutoUnsupportedProvider(String),
     /// The host guard keeps the session (Herdr, unknown or conflicting host evidence).
     HostUnsupported(String),
     Database(String),

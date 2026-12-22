@@ -683,12 +683,10 @@ new binary runs there. The canonical redeploy regenerates the plist from
   timeout diagnostics changes no leader election, PG lease, cross-node routing,
   durable ownership, or provider-session placement behavior.
 - #4706 structural lint debt backfill: item-level Clippy annotations and their checked-in occurrence ratchet change no runtime ownership, leader election, PG lease, or multinode routing behavior.
-- #4515 worker-local recovery supervision: `src/server/worker_recovery.rs` owns
-  bounded restart handling for the worker-local dispatch-outbox and session-discovery
-  tasks. Each node applies its own restart budget (at most 5 restarts within 10
-  minutes, with 1s-to-60s capped exponential backoff) and leaves an exhausted task
-  stopped on that node. `src/server/worker_registry.rs` retains both specs as
-  `WorkerExecutionScope::WorkerLocal`; this changes no leader election, leader-only
+- #4515 worker-local supervision: `src/server/worker_recovery.rs` records the
+  unexpected end of a worker-local task as a node-local degraded health reason and
+  does not restart it. The bounded restart budget went away with its only user, the
+  tmux session-discovery task (#7651). This changes no leader election, leader-only
   worker classification, lease acquisition, or cross-node ownership authority.
 - #4568 explicit queue cancellation: `/cancel-queued` removes only the selected
   queued item's primary Discord message ID through the existing per-channel

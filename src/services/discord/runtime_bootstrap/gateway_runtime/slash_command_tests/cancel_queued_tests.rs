@@ -561,17 +561,6 @@ fn cancel_queued_t7_clear_retained_is_durable_quiet_and_preserves_evidence() {
                 ),
                 "legacy card must still be cleared"
             );
-            // Both wordings remain terminal cards for the sweeper.
-            for terminal in [
-                body,
-                "🚫 **큐에서 제거됨** — 사용자 취소로 처리되지 않습니다.",
-            ] {
-                assert!(
-                    !crate::services::discord::placeholder_sweeper::is_message_still_placeholder(
-                        terminal
-                    )
-                );
-            }
         }
         let state = snapshot(&handle).await;
         assert_eq!(ids(&state), [A]);

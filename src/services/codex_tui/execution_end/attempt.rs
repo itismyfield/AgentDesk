@@ -298,22 +298,6 @@ pub(crate) fn bound_under(
     true
 }
 
-pub fn phase_under(id: &AttemptId, authority: &TmuxSourceAuthority<'_>) -> Option<Phase> {
-    if !id.matches(authority) {
-        return None;
-    }
-    let registry = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    let entry = registry.scopes.get(&id.scope)?;
-    if entry.epoch != id.token {
-        return None;
-    }
-    entry
-        .active
-        .get(&id.token)
-        .cloned()
-        .or_else(|| (entry.done == Some(id.token)).then_some(Phase::Done))
-}
-
 impl Drop for AttemptGuard {
     fn drop(&mut self) {
         CURRENT.with_borrow_mut(|state| state.stack.retain(|(key, _)| *key != self.context));

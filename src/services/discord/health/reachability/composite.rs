@@ -19,8 +19,9 @@ use super::divergence::{CoordinateObservation, RowCoordinateDivergence, divergen
 use super::ledger::{
     LedgerObligation, ReachabilityLedger, ledger_file_exists, ledger_path, read_ledger_snapshot_at,
 };
-use super::ledger_ttl::{EXPIRED_REASON, expired_without_a_producer};
-use super::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
+use super::ledger_ttl::{
+    EXPIRED_REASON, REACHABILITY_OBSERVATION_INTERVAL_SECS, expired_without_a_producer,
+};
 use super::verdict::{
     NotAliveObligationState, ReachabilityUnknownReason, ReachabilityVerdict,
     TransportUnknownEvidence,

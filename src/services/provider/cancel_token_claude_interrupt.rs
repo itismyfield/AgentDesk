@@ -288,9 +288,6 @@ fn own_turn_step(
     })
 }
 
-/// Bytes one backstop poll reads of a held turn; a longer turn is read on at later polls.
-pub const OWN_TURN_POLL_BUDGET: u64 = 256 * 1024;
-
 mod own_turn_cursor {
     use super::*;
 
@@ -314,74 +311,6 @@ mod own_turn_cursor {
 pub(crate) use own_turn_cursor::OwnTurnCursor;
 #[cfg(any(test, feature = "test-support"))]
 pub use own_turn_cursor::OwnTurnCursor;
-
-impl OwnTurnCursor {
-    /// Reads at most the poll budget past `consumed` and steps each complete record read.
-    fn read_on(&mut self, file: std::fs::File, consumed: u64) -> std::io::Result<()> {
-        use std::io::{Read, Seek};
-        let budget = OWN_TURN_POLL_BUDGET;
-        let mut file = file;
-        let kept = self.partial.len();
-        file.seek(std::io::SeekFrom::Start(consumed + kept as u64))?;
-        file.take(budget).read_to_end(&mut self.partial)?;
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.polled = (self.partial.len() - kept) as u64;
-        }
-        let mut used = 0;
-        while !self.over
-            && let Some(end) = self.partial[used..].iter().position(|byte| *byte == b'\n')
-        {
-            let line = &self.partial[used..=used + end];
-            match own_turn_step(&mut self.own, line, consumed + used as u64) {
-                Ok(over) => self.over = over,
-                Err(_) => (self.own, self.over) = (None, true),
-            }
-            used += end + 1;
-        }
-        self.partial.drain(..used);
-        self.at = self.at.map(|(file, _)| (file, consumed + used as u64));
-        Ok(())
-    }
-}
-
-impl HerdrInterruptState {
-    /// This turn read from its start in `source`, `OWN_TURN_POLL_BUDGET` bytes a call, once its end
-    /// is read; a partial line, a changed file or a turn the reader did not see proves nothing.
-    pub fn read_own_codex_turn(
-        &self,
-        source: &std::path::Path,
-        expected: Option<&str>,
-    ) -> Option<CodexOwnTurn> {
-        let start = self.turn_start.get()?;
-        if source != start.source {
-            return None;
-        }
-        let file = std::fs::File::open(source).ok()?;
-        let meta = file.metadata().ok()?;
-        let identity = file_identity(&meta);
-        if start.file.is_some() && identity != start.file {
-            return None;
-        }
-        let mut cursor = self.own_turn.lock().unwrap_or_else(|e| e.into_inner());
-        let (read, consumed) = *cursor.at.get_or_insert((identity, start.offset));
-        if read != identity || meta.len() < consumed + cursor.partial.len() as u64 {
-            // Another file, or this one cut short: the next poll reads again from the start.
-            *cursor = OwnTurnCursor::default();
-            return None;
-        }
-        if !cursor.over {
-            cursor.read_on(file, consumed).ok()?;
-        }
-        let other = cursor.own.as_ref().zip(expected);
-        if other.is_some_and(|(own, expected)| own.turn_id != expected) {
-            // Not the turn the reader saw here: never cached, the next poll reads the start again.
-            *cursor = OwnTurnCursor::default();
-            return None;
-        }
-        cursor.over.then(|| cursor.own.clone()).flatten()
-    }
-}
 
 /// The Codex turn a Herdr input began, as its rollout shows it from that input.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-use super::injected_prompt_policy::slash_command_control_kind;
+use super::injected_prompt_policy::{classify_injected_prompt, slash_command_control_kind};
 use super::*;
 use crate::services::discord::session_notice::observed_prompt_decision::is_local_only_slash_command_prompt;
 
@@ -416,17 +416,16 @@ mod codex_direct_owner_tests;
 #[test]
 fn durable_channel_binding_wins_over_stale_rehydration_mirror() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
     let name = format!(
         "AgentDesk-claude-owner-binding-{}",
         uuid::Uuid::new_v4().simple()
     );
     crate::services::tui_prompt_dedupe::register_tmux_channel(&name, 456);
-    assert_eq!(resolve_known_tmux_channel_id(&shared, &name), Some(456));
+    assert_eq!(resolve_known_tmux_channel_id(&name), Some(456));
 
     crate::services::tmux_common::write_tmux_channel_binding(&name, 123).unwrap();
-    assert_eq!(resolve_known_tmux_channel_id(&shared, &name), Some(123));
+    assert_eq!(resolve_known_tmux_channel_id(&name), Some(123));
 
     let unknown = format!("{name}-unknown");
-    assert_eq!(resolve_known_tmux_channel_id(&shared, &unknown), None);
+    assert_eq!(resolve_known_tmux_channel_id(&unknown), None);
 }

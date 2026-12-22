@@ -144,27 +144,6 @@ impl SessionTargetEvidence {
             name_conflict: None,
         }
     }
-
-    /// Reads the `.host_kind` marker under the matched key's tmux name, the name the
-    /// launch writes it under and session cleanup reads it by. Without a key it stays unread.
-    pub fn with_host_marker(mut self) -> Self {
-        let Some(key) = self.session_key.as_deref() else {
-            return self;
-        };
-        self.host_marker = match tmux_name_from_session_key(key) {
-            None => HostWitness::Absent,
-            Some(name) => match read_host_kind_marker(&name) {
-                HostKindMarker::Absent => HostWitness::Absent,
-                HostKindMarker::Known(kind) => HostWitness::Known {
-                    kind,
-                    target: matches!(kind, HostKind::Process).then_some(name),
-                },
-                HostKindMarker::Unrecognized(raw) => HostWitness::Unrecognized(raw),
-                HostKindMarker::ReadFailed(error) => HostWitness::ReadFailed(error),
-            },
-        };
-        self
-    }
 }
 
 /// Reads host evidence for a target; the sessions-row adapter and test fakes implement it.

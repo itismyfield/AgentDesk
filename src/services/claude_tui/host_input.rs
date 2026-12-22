@@ -178,22 +178,10 @@ impl Plan<'_> {
         match step {
             Step::Literal(text) => self.write(name, None, SubmitPayload::Literal(text))?,
             Step::Paste(text) => {
-                let prefix = if matches!(self.protocol, Protocol::Claude { .. }) {
-                    "agentdesk-tui-input"
-                } else {
-                    "agentdesk-codex-tui-input"
-                };
-                let buffer = format!("{prefix}-{}", uuid::Uuid::new_v4());
                 admit_after(self.gate, self.session, self.confirmed, false)?;
-                self.send(
-                    name,
-                    SubmitPayload::LoadText {
-                        buffer: &buffer,
-                        text,
-                    },
-                )?;
+                self.send(name, SubmitPayload::LoadText)?;
                 self.check_cancel()?;
-                self.write(name, None, self.authority.plan_paste(&buffer, text))?;
+                self.write(name, None, SubmitPayload::BracketedText(text))?;
                 if let Protocol::Claude { post_paste_settle } = self.protocol {
                     std::thread::sleep(post_paste_settle);
                     self.check_cancel()?;
@@ -431,8 +419,8 @@ impl HerdrTarget {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn prepare_for_test(target: &HerdrTarget, buffer: &str, text: &str) -> Result<Output, String> {
-    AuthorizedHostTarget::herdr(target).submit_plan(SubmitPayload::LoadText { buffer, text })
+pub fn prepare_for_test(target: &HerdrTarget) -> Result<Output, String> {
+    AuthorizedHostTarget::herdr(target).submit_plan(SubmitPayload::LoadText)
 }
 
 impl InputRun {

@@ -100,8 +100,6 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
                 );
                 crate::services::claude_tui::host_input::prepare_for_test(
                     attached.target_for_test(),
-                    "memory-only",
-                    "not submitted",
                 )
                 .unwrap();
                 let preparing = tokio::runtime::Handle::current()

@@ -2,15 +2,11 @@
 
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use super::super::process_table;
+use super::super::{ProviderKind, process_table};
 use super::*;
-use crate::services::claude_tui::host_input::InputRefusal;
-use crate::services::session_host::{
-    self, HostCapabilities, HostError, HostLiveness, HostMutation, HostPresence, HostSessionRef,
-    SessionTargetInput, TargetSource,
-};
+use crate::services::session_host;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Server {
@@ -222,103 +218,6 @@ pub fn bound_token(provider: &ProviderKind, name: &str) -> Arc<CancelToken> {
         token.bind_unmanaged_session_name(name);
     }
     token
-}
-
-pub struct FakeHerdr {
-    pub ops: Mutex<Vec<String>>,
-    pub capture: Result<String, HostError>,
-    pub keys: Result<HostMutation, HostError>,
-}
-
-impl FakeHerdr {
-    pub fn new(keys: Result<HostMutation, HostError>) -> Arc<Self> {
-        Arc::new(Self {
-            ops: Mutex::default(),
-            capture: Ok("· Actioning… (4m 7s · esc to interrupt)".to_string()),
-            keys,
-        })
-    }
-
-    fn record(&self, op: String) {
-        self.ops.lock().unwrap().push(op);
-    }
-
-    pub fn escapes(&self) -> usize {
-        let ops = self.ops.lock().unwrap();
-        ops.iter()
-            .filter(|op| *op == "send_keys pane-7 Escape")
-            .count()
-    }
-}
-
-impl InteractiveSessionHost for FakeHerdr {
-    fn kind(&self) -> HostKind {
-        HostKind::Herdr
-    }
-    fn capabilities(&self) -> HostCapabilities {
-        HostCapabilities::default()
-    }
-    fn presence(&self, _: HostSessionRef<'_>) -> HostPresence {
-        HostPresence::Present
-    }
-    fn liveness(&self, _: HostSessionRef<'_>) -> HostLiveness {
-        HostLiveness::Live
-    }
-    fn send_text(&self, session: HostSessionRef<'_>, _: &str) -> Result<HostMutation, HostError> {
-        self.record(format!("send_text {}", session.name));
-        Ok(HostMutation::Confirmed)
-    }
-    fn send_keys(
-        &self,
-        session: HostSessionRef<'_>,
-        keys: &[&str],
-    ) -> Result<HostMutation, HostError> {
-        self.record(format!("send_keys {} {}", session.name, keys.join(",")));
-        self.keys.clone()
-    }
-    fn interrupt(&self, session: HostSessionRef<'_>) -> Result<HostMutation, HostError> {
-        self.record(format!("interrupt {}", session.name));
-        Ok(HostMutation::Confirmed)
-    }
-    fn capture_screen(&self, session: HostSessionRef<'_>, _: i32) -> Result<String, HostError> {
-        self.record(format!("capture {}", session.name));
-        self.capture.clone()
-    }
-    fn current_working_dir(
-        &self,
-        _: HostSessionRef<'_>,
-    ) -> Result<Option<std::path::PathBuf>, HostError> {
-        Ok(None)
-    }
-    fn execution_pid(&self, _: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        Ok(None)
-    }
-}
-
-struct Gate(Result<(), InputRefusal>);
-
-impl MutationGate for Gate {
-    fn admit(&self, _session: &str) -> Result<(), InputRefusal> {
-        self.0
-    }
-}
-
-pub fn herdr_target(
-    provider: &ProviderKind,
-    session: &str,
-    host: Arc<FakeHerdr>,
-    gate: Result<(), InputRefusal>,
-) -> StopTarget {
-    let resolved = ResolvedSessionTarget {
-        input: SessionTargetInput::SessionKey(session.to_string()),
-        session_key: Some(session.to_string()),
-        host: TargetHost::Known {
-            kind: HostKind::Herdr,
-            source: TargetSource::SessionRecord,
-            name: "pane-7".to_string(),
-        },
-    };
-    StopTarget::from_session_target(provider, session, &resolved, host, Arc::new(Gate(gate)))
 }
 
 pub fn generating_turn(fx: &Fixture, session: &str) -> (Arc<CancelToken>, std::path::PathBuf) {

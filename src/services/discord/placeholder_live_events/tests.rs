@@ -298,31 +298,24 @@ fn status_panel_turn_completed_renders_foreground_completion() {
 
 #[test]
 fn multiline_activity_marker_stays_on_first_header_and_out_of_answer_footer() {
-    use super::super::{
-        placeholder_sweeper::is_message_still_placeholder as probe,
-        single_message_panel::compose_footer_status_block as compose,
-    };
+    use super::super::single_message_panel::compose_footer_status_block as compose;
     let marker = super::super::formatting::PLACEHOLDER_PROBE_MARKER;
-    for (index, panel) in multiline_panels_for_probe_tests().into_iter().enumerate() {
+    let panels = super::probe_fixtures_tests::multiline_panels_for_probe_tests();
+    for (index, panel) in panels.into_iter().enumerate() {
         let prefix = ["🧵 subagent 실행 중", "🧬 workflow 실행 중"][index % 2];
         let first_line = panel.lines().next().unwrap();
         assert!(first_line.ends_with(marker), "{panel:?}");
         assert_eq!(panel.matches(marker).count(), 1);
-        assert!(probe(&panel));
         let visible = format!("-# {prefix} (first\n-# second)\n-# time");
         assert_eq!(panel.replace(marker, ""), visible);
         let footer = compose("⠸", &panel);
         assert!(!footer.contains(marker), "{footer:?}");
-        assert!(!probe(&footer));
-        assert!(!probe(&format!("실제 답변\n{footer}")));
     }
 }
 
 #[test]
 fn status_panel_marker_preserves_terminal_status_after_codex_task() {
-    use super::super::{
-        formatting::PLACEHOLDER_PROBE_MARKER, placeholder_sweeper::is_message_still_placeholder,
-    };
+    use super::super::formatting::PLACEHOLDER_PROBE_MARKER;
     for kind in [CompletedKind::Foreground, CompletedKind::Background] {
         for stale_task in [false, true] {
             let mut snapshot = StatusPanelState::default();
@@ -335,7 +328,6 @@ fn status_panel_marker_preserves_terminal_status_after_codex_task() {
             }
             let panel = render_status_panel(snapshot, &ProviderKind::Codex, "time".into(), None);
             assert!(!panel.contains(PLACEHOLDER_PROBE_MARKER), "{panel:?}");
-            assert!(!is_message_still_placeholder(&panel), "{panel:?}");
             assert!(panel.starts_with("-# ✅"), "{panel:?}");
         }
     }
@@ -356,7 +348,6 @@ fn status_panel_marker_preserves_terminal_status_after_codex_task() {
                 .unwrap()
                 .ends_with(PLACEHOLDER_PROBE_MARKER)
         );
-        assert!(is_message_still_placeholder(&panel));
     }
 }
 

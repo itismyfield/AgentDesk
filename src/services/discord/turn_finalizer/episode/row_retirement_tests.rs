@@ -631,31 +631,3 @@ async fn an_already_finalized_compensation_retires_with_its_own_release() {
     })
     .await;
 }
-
-/// The pre-panel release keeps its same-id cleanup contract: a drifted row stays.
-#[cfg(unix)]
-#[tokio::test]
-async fn the_pre_panel_release_never_retires_a_drifted_row() {
-    super::super::tests::with_isolated_runtime_root(|| async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel = ChannelId::new(648_530);
-        let token = busy(&shared, channel, Some("episode-a")).await;
-        let row = drifted_row(channel, Some("episode-a"));
-        assert_eq!(row.turn_source, inflight::TurnSource::Managed);
-        let before = row_bytes(channel);
-        let key = key(&shared, channel, Some("episode-a"));
-        let (released, logs) = logged(
-            super::super::cleanup::terminal_release::release_restored_watcher_active_turn_before_panel_edit(
-                &shared,
-                &ProviderKind::Codex,
-                Some(key),
-            ),
-        )
-        .await;
-        assert!(released);
-        assert!(token.cancelled.load(Ordering::Acquire));
-        assert!(lines(&logs, "episode_row_retire").is_empty(), "{logs}");
-        assert_eq!(row_bytes(channel), before);
-    })
-    .await;
-}

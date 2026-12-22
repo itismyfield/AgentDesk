@@ -40,17 +40,6 @@ static PERSISTED_CONTINUATION_SESSIONS: LazyLock<
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 const PERSISTED_CONTINUATION_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-static RELAUNCH_MODEL_RESETS: LazyLock<Mutex<HashMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Only a model reset relaunch asks its next launch to replace the resumed model.
-pub fn request_model_reset_for_relaunch(tmux: &str, session: &str) {
-    RELAUNCH_MODEL_RESETS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(tmux.to_string(), session.to_string());
-}
-
 fn continuation_persistence_cached(tmux_session_name: &str, session_id: &str) -> bool {
     let now = Instant::now();
     let mut persisted = PERSISTED_CONTINUATION_SESSIONS
@@ -312,54 +301,6 @@ pub struct ClaudeTuiLaunchConfig {
 }
 
 impl ClaudeTuiLaunchConfig {
-    #[cfg(any(unix, test))]
-    pub(crate) fn apply_relaunch_model_reset(
-        &mut self,
-        claude_home: Option<&Path>,
-    ) -> Option<String> {
-        let requested = RELAUNCH_MODEL_RESETS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&self.tmux_session_name)
-            .cloned();
-        if !self.resume
-            || self.model.as_deref().is_some_and(|model| !model.is_empty())
-            || requested.as_deref() != Some(self.session_id.as_str())
-        {
-            return requested;
-        }
-        let settings = claude_home
-            .map(Path::to_path_buf)
-            .or_else(super::transcript_tail::default_claude_home)
-            .and_then(|home| {
-                crate::services::provider_auth::read_json_path(&home.join("settings.json"))
-            });
-        self.model = Some(
-            settings
-                .as_ref()
-                .and_then(|settings| settings.get("model"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|model| !model.trim().is_empty())
-                .unwrap_or("default")
-                .to_string(),
-        );
-        requested
-    }
-
-    /// Keep the request on preparation failure; a durable launch consumes its own request once.
-    #[cfg(any(unix, test))]
-    pub(crate) fn complete_relaunch_model_reset(&self, requested_session: Option<&str>) {
-        let Some(requested_session) = requested_session else {
-            return;
-        };
-        let mut requests = RELAUNCH_MODEL_RESETS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if requests.get(&self.tmux_session_name).map(String::as_str) == Some(requested_session) {
-            requests.remove(&self.tmux_session_name);
-        }
-    }
-
     pub fn session_files(&self) -> ClaudeTuiSessionFiles {
         ClaudeTuiSessionFiles {
             hook_settings_path: PathBuf::from(session_temp_path(

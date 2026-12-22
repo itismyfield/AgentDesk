@@ -41,13 +41,6 @@ pub struct IdleStashContext {
     pub available: bool,
 }
 
-#[cfg(unix)]
-pub fn idle_stash_scope() -> Option<(Arc<dyn SubmissionFence>, IdleStashContext)> {
-    let fence = current()?;
-    let context = fence.idle_stash_context()?;
-    Some((fence, context))
-}
-
 thread_local! {
     static SCOPE: RefCell<Option<Arc<dyn SubmissionFence>>> = const { RefCell::new(None) };
 }
@@ -80,11 +73,6 @@ pub fn before_first_payload() -> Result<(), String> {
             .map_err(|refused| refused.to_string()),
         None => Ok(()),
     }
-}
-
-/// The typed refusal of this thread's attempt, read before any teardown or retry decision.
-pub(crate) fn refusal() -> Option<PreSubmitPersistenceRefused> {
-    current().and_then(|fence| fence.refusal())
 }
 
 /// A fence whose write always fails, for callers that branch on the typed refusal.

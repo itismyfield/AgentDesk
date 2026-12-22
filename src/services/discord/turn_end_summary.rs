@@ -2,16 +2,16 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
-use super::gateway::{DiscordGateway, TurnGateway};
+use super::gateway::TurnGateway;
 use super::inflight::InflightTurnState;
 use super::runtime_store::usage_footer;
 use super::turn_finalizer::{LedgerKey, TurnKey};
-use super::{ChannelId, SharedData, serenity};
+use super::{ChannelId, SharedData};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::provider::ProviderKind;
@@ -204,10 +204,6 @@ impl WatcherOutcome {
             _ => {}
         }
     }
-
-    pub(in crate::services::discord) fn outcome(self) -> Outcome {
-        outcome(self.aborted, self.failed)
-    }
 }
 
 pub async fn post_live<G: TurnGateway + ?Sized>(
@@ -284,62 +280,6 @@ pub async fn post_live<G: TurnGateway + ?Sized>(
     SENT.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .finish(summary.key, Instant::now());
-}
-
-/// A summary may outlive the panel await, so retain its actor witness until the send boundary.
-pub(in crate::services::discord) struct WatcherSummary {
-    summary: LiveSummary,
-    actor: Option<std::sync::Weak<crate::services::provider::CancelToken>>,
-}
-
-impl WatcherSummary {
-    pub(in crate::services::discord) fn capture(
-        summary: Option<LiveSummary>,
-        actor: Option<&std::sync::Weak<crate::services::provider::CancelToken>>,
-    ) -> Option<Self> {
-        summary.map(|summary| Self {
-            summary,
-            actor: actor.cloned(),
-        })
-    }
-
-    async fn permits_send(&self, shared: &SharedData) -> bool {
-        let Some(mailbox) = shared.mailbox_peek(self.summary.key.channel_id) else {
-            return true;
-        };
-        let snapshot = mailbox.snapshot().await;
-        if snapshot.cancel_token.is_none() && snapshot.active_user_message_id.is_none() {
-            return true;
-        }
-        self.actor.as_ref().is_some_and(|actor| {
-            snapshot
-                .cancel_token
-                .as_ref()
-                .is_some_and(|active| std::sync::Weak::ptr_eq(actor, &Arc::downgrade(active)))
-                && self
-                    .summary
-                    .key
-                    .matches_episode_nonce(snapshot.active_turn_nonce.as_deref())
-        })
-    }
-}
-
-pub(in crate::services::discord) async fn post_watcher(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    summary: Option<WatcherSummary>,
-) {
-    let Some(mut summary) = summary else { return };
-    summary
-        .summary
-        .load_usage_footer(provider, shared.pg_pool.as_ref())
-        .await;
-    if !summary.permits_send(shared).await {
-        return;
-    }
-    let gateway = DiscordGateway::new(http.clone(), shared.clone(), provider.clone(), None);
-    post_live(&gateway, provider, summary.summary).await;
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -369,19 +369,9 @@ impl SupervisedWorkerRegistry {
             spec,
             self.shutdown.clone(),
             make_future,
-            move |reason, expected_shutdown, auto_restart, restart_attempt| {
-                record_worker_local_terminal_signal(
-                    spec,
-                    reason,
-                    expected_shutdown,
-                    auto_restart,
-                    restart_attempt,
-                );
+            move |reason, expected_shutdown| {
+                record_worker_local_terminal_signal(spec, reason, expected_shutdown);
             },
-            // #4515 PR3: restart-budget exhaustion completes the recovery circuit
-            // — readiness down (via the Exhausted recovery state) plus process
-            // exit so launchd KeepAlive restarts a clean process.
-            super::super::worker_recovery::production_fatal_hook(self.shutdown.clone()),
         );
         self.running.push(RunningWorker {
             spec,

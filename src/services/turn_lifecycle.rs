@@ -413,10 +413,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         _ => {}
     }
 
-    if let Some(channel_id) = target.channel_id {
-        let tmux_session_name = (!target.tmux_name.is_empty()).then_some(target.tmux_name.as_str());
-        <R as TurnStopPort>::record_stop_tombstone(channel_id, tmux_session_name, reason).await;
-    }
     let tmux_killed = false;
     let inflight_cleared = runtime_persistent_inflight_cleared;
 

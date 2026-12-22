@@ -86,7 +86,6 @@ pub use adk_runtime::services::provider_hosting;
 pub(crate) use adk_runtime::services::provider_output_guard;
 pub use adk_runtime::services::provider_usage;
 pub(crate) mod skills_manifest_audit;
-pub(crate) use adk_engine::services::stale_turn_reconciler;
 pub(crate) use adk_runtime::services::release_source;
 pub(crate) use adk_runtime::services::resident_loops;
 pub use adk_runtime::services::session_backend;
@@ -135,6 +134,7 @@ pub mod tui_o {
 pub use adk_engine::services::turn_cancel_finalizer;
 #[cfg(test)]
 pub use adk_engine::services::turn_cancel_queue_guard;
+#[cfg(test)]
 pub use adk_engine::services::turn_lifecycle;
 pub use adk_engine::services::turn_orchestrator;
 pub(crate) use adk_runtime::services::tui_prompt_control;

@@ -136,20 +136,6 @@ fn file_id(_meta: &std::fs::Metadata) -> [u64; 2] {
 /// answers a row is read from the attempt that took it, never from matching text.
 static READERS: std::sync::Mutex<std::collections::VecDeque<[String; 3]>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
-const READERS_KEPT: usize = 1024;
-
-/// Records (`reads`) or drops whether attempt `id` has a reader of its own.
-pub(crate) fn declare_reader(provider: &str, session: &str, id: &str, reads: bool) {
-    let key = [provider.to_string(), session.to_string(), id.to_string()];
-    let mut readers = READERS.lock().unwrap_or_else(|error| error.into_inner());
-    readers.retain(|kept| *kept != key);
-    if reads {
-        if readers.len() >= READERS_KEPT {
-            readers.pop_front();
-        }
-        readers.push_back(key);
-    }
-}
 
 pub(crate) fn has_reader(provider: &str, session: &str, id: &str) -> bool {
     let readers = READERS.lock().unwrap_or_else(|error| error.into_inner());
@@ -532,46 +518,6 @@ pub fn discord_owner_attempt(
         .any(|entry| entry.id == id))
 }
 
-pub fn codex_received_in(
-    session: &str,
-    native_session: &str,
-    transcript: &Path,
-    turn: &str,
-) -> Result<bool, String> {
-    use std::io::{BufRead, Seek, SeekFrom};
-    let entries =
-        v2::reader::discord_stop_entries(&path()?, (session, native_session, transcript), "codex")?;
-    let Some(mut offset) = entries.iter().map(|e| e.offset).min() else {
-        return Ok(false);
-    };
-    let mut file = std::fs::File::open(transcript).map_err(|e| e.to_string())?;
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|e| e.to_string())?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut line = Vec::new();
-    while reader
-        .read_until(b'\n', &mut line)
-        .map_err(|e| e.to_string())?
-        > 0
-    {
-        if line.ends_with(b"\n")
-            && let Ok(record) = serde_json::from_slice(&line)
-            && let Some((text, _, Some(received))) = append::complete(&record)
-            && received == turn
-            && let Some((header, _)) = super::parse(&text)
-            && !header.nonce.is_empty()
-            && entries
-                .iter()
-                .any(|e| e.id == header.nonce && e.offset <= offset && e.hash == hash(&text))
-        {
-            return Ok(true);
-        }
-        offset += line.len() as u64;
-        line.clear();
-    }
-    Ok(false)
-}
-
 fn discord_stop_entries(
     session: &str,
     native_session: &str,
@@ -724,25 +670,6 @@ fn pair<'a>(entries: &[&'a Entry], rows: &[Taken], row: &str) -> Option<&'a Entr
         }
     }
     None
-}
-
-/// The row attempt `id` took in its transcript as [`row_owner`] pairs them, and whether that row
-/// is a user row.
-pub(crate) fn attempt_row(provider: &str, session: &str, id: &str) -> Option<(u64, bool)> {
-    let store = path().and_then(|path| readable(&path)).ok()?;
-    let entry = store.entries.iter().find(|entry| entry.id == id)?;
-    let hashes = [entry.class_hash.clone()];
-    let rows = taken_rows(&entry.path, entry.file, entry.offset)?;
-    rows.into_iter()
-        .filter(|taken| taken.hashes.contains(&entry.class_hash))
-        .find_map(
-            |taken| match owner_in(&store, (provider, session), &hashes, &taken.uuid) {
-                RowOwner::User(owner) | RowOwner::Command(owner) if owner == id => {
-                    Some((taken.offset, taken.user))
-                }
-                _ => None,
-            },
-        )
 }
 
 pub fn receipt_row(id: &str, transcript: &Path) -> Option<String> {

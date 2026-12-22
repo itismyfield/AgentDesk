@@ -29,16 +29,6 @@ pub(super) fn parse_claude_tui_launch_script(path: &Path) -> Result<ClaudeTuiLau
         .ok_or_else(|| format!("parse Claude TUI launch script {}", path.display()))
 }
 
-/// The launch session of `tmux_session_name` and where its transcript is, whether or not it exists.
-#[cfg(unix)]
-pub(super) fn claude_tui_launch_transcript(
-    tmux_session_name: &str,
-    home: Option<&Path>,
-) -> Option<crate::services::tui_prompt_dedupe::pending::LaunchTranscript> {
-    let launch = claude_tui_launch_info(tmux_session_name)?;
-    transcript_for_launch(&launch, home)
-}
-
 #[cfg(unix)]
 fn claude_tui_launch_info(tmux: &str) -> Option<ClaudeTuiLaunchInfo> {
     let launch_script_path = resolve_session_temp_path(

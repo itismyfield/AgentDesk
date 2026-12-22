@@ -1,6 +1,6 @@
 //! Per-channel binding event log: each record is appended and fsynced before the binding it names is published.
 //! Readers use `binding_events_since` and `subscribe_binding_events`; nothing here deletes a record.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -388,55 +388,6 @@ pub fn records_strict(channel_id: u64) -> io::Result<Result<Vec<BindingEvent>, C
         return Ok(Ok(Vec::new()));
     };
     records_strict_at(&path)
-}
-
-pub fn single_execution_source(
-    log: &Path,
-    channel: u64,
-    provider: &str,
-    name: &str,
-    nonce: &str,
-) -> Option<SourceId> {
-    use BindingTarget::{Pending, Resolved, Source};
-
-    let events = records_strict_at(log).ok()?.ok()?;
-    let start = events
-        .iter()
-        .rposition(|e| e.tmux_session == name && e.execution_nonce.as_deref() != Some(nonce))
-        .map_or(0, |i| i + 1);
-    let (earlier, execution) = events.split_at(start);
-    let inherited = earlier.last().and_then(|event| match &event.new {
-        Source(s) | Resolved { source: s, .. } => Some(s),
-        _ => event.old.as_ref(),
-    });
-    let mut bound: Option<&SourceId> = None;
-    let mut pending = HashSet::new();
-    for event in execution.iter().filter(|e| e.tmux_session == name) {
-        if event.provider != provider
-            || event.channel_id != channel
-            || event.parent_hint.is_some()
-            || (event.old.is_some() && event.old.as_ref() != bound.or(inherited))
-        {
-            return None;
-        }
-        let next = match &event.new {
-            Pending { .. } => {
-                pending.insert(event.seq);
-                continue;
-            }
-            Resolved {
-                pending_seq,
-                source,
-            } if pending.remove(pending_seq) => source,
-            Source(source) => source,
-            _ => return None,
-        };
-        if bound.replace(next).is_some_and(|source| source != next) {
-            return None;
-        }
-    }
-    let source = bound?;
-    (pending.is_empty() && !source.session_id.trim().is_empty()).then(|| source.clone())
 }
 
 pub(super) fn strict_reader(channel: u64) -> Option<impl FnOnce() -> Option<Vec<BindingEvent>>> {

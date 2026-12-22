@@ -1,12 +1,7 @@
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::file_identity;
-
-const EXIT_POLL: Duration = Duration::from_millis(250);
-/// How long a resumed launch may take to report its own start.
-const START_WAIT: Duration = Duration::from_secs(30);
 
 /// The transcript source a resume of `session_id` continues under Claude home `home` (the
 /// daemon's when `None`); `None` only when the file is certainly absent, never for a failed read.
@@ -51,47 +46,6 @@ pub(super) fn resume_offset(channel: u64, source: &SourceId) -> Result<Option<u6
         (store.peek_cursors(channel)).map_err(|error| format!("O cursors of {path}: {error:?}"))?;
     crate::services::tui_o::writer::claude_resume_offset(&cursors, source)
         .map_err(|error| format!("O cursor of {path}: {error}"))
-}
-
-pub(super) struct ResumedStartClock<'a> {
-    pub(super) now: &'a dyn Fn() -> Instant,
-    pub(super) sleep: &'a dyn Fn(Duration),
-}
-
-impl Default for ResumedStartClock<'_> {
-    fn default() -> Self {
-        Self {
-            now: &Instant::now,
-            sleep: &std::thread::sleep,
-        }
-    }
-}
-
-/// Waits for execution `nonce`'s own resumed start of `session_id`, before any prompt; another
-/// start, a cancel or [`START_WAIT`] passing ends the wait as an error.
-pub(super) fn await_resumed_start(
-    starts: &mut tokio::sync::broadcast::Receiver<
-        crate::services::claude_tui::hook_server::HookEvent,
-    >,
-    session_id: &str,
-    nonce: &str,
-    cancel: Option<&crate::services::provider::CancelToken>,
-    clock: ResumedStartClock<'_>,
-) -> Result<(), String> {
-    use tokio::sync::broadcast::error::TryRecvError;
-    let deadline = (clock.now)() + START_WAIT;
-    loop {
-        match starts.try_recv() {
-            Ok(event) if resumed_start(&event, session_id, nonce) => return Ok(()),
-            Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
-            Err(TryRecvError::Closed) => return Err("resumed start: hook events closed".into()),
-            Err(TryRecvError::Empty) => {}
-        }
-        if crate::services::provider::cancel_requested(cancel) || (clock.now)() >= deadline {
-            return Err(format!("no resumed start of {session_id} by {nonce}"));
-        }
-        (clock.sleep)(EXIT_POLL);
-    }
 }
 
 /// The SessionStart of execution `nonce` resuming `session_id`, by its own launch context.

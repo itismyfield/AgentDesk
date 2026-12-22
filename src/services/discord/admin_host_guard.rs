@@ -9,15 +9,6 @@ use crate::services::provider::ProviderKind;
 pub(crate) use super::host_defer_gate::host_decision_of;
 use crate::services::session_host::host_decision::HostDecision;
 
-pub(super) async fn channel_refusal(
-    _shared: &SharedData,
-    _provider: &ProviderKind,
-    _channel_id: u64,
-    _session_name: &str,
-) -> Option<String> {
-    Some("this operation requires the channel's registered execution".into())
-}
-
 pub(super) async fn diagnostic_pane(
     shared: &SharedData,
     provider: &ProviderKind,

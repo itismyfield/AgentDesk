@@ -41,7 +41,6 @@ mod rollback_journal;
 
 use self::long_send_rollback::delete_rollback_channel_message;
 pub use self::long_send_rollback::message_ids_from_receipts;
-pub(in crate::services::discord) use self::long_send_rollback::send_long_message_raw_with_reference_rollback_returning_receipts;
 pub use self::long_send_rollback::send_long_message_raw_with_rollback;
 pub use self::long_send_rollback::send_long_message_raw_with_rollback_returning_receipts;
 #[cfg(test)]
@@ -282,11 +281,6 @@ pub(in crate::services::discord) use self::replace_long_message::{
     replace_long_message_raw_deferred_returning_receipt,
     replace_long_message_raw_with_outcome_returning_receipt,
 };
-
-#[path = "formatting/restart_marker.rs"]
-pub mod restart_marker;
-
-pub(in crate::services::discord) use self::restart_marker::replace_with_restart_marker;
 
 #[cfg(test)]
 mod relay_state_contract_refs {

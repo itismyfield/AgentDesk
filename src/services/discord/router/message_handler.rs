@@ -12,10 +12,9 @@ pub(crate) use super::turn_start::{
 };
 use super::turn_start::{
     emit_planned_session_strategy, log_session_strategy_diagnostic, put_back_session_retry_context,
-    put_back_turn_end_wip_warning, refresh_session_strategy_after_pending_reset,
-    release_mailbox_after_hosted_tui_busy_pre_submit,
-    release_mailbox_after_placeholder_post_failure, take_and_merge_wip_warning,
-    take_session_retry_context, try_intake_runtime_transition_after_redirect,
+    refresh_session_strategy_after_pending_reset, release_mailbox_after_placeholder_post_failure,
+    take_and_merge_wip_warning, take_session_retry_context,
+    try_intake_runtime_transition_after_redirect,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
@@ -100,7 +99,6 @@ pub(in crate::services::discord) fn thread_inheritance_for_tests(
         role.memory_channel_id(child),
     )
 }
-use self::tui_followup::*;
 pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
 use self::turn_lifecycle::{
     cleanup_terminal_delivery_marker_after_turn_start, should_add_turn_pending_reaction,

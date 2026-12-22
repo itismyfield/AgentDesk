@@ -520,16 +520,6 @@ pub(crate) fn forget_seeded_restore(tmux_session: &str) {
     }
 }
 
-/// Whether `binding` is a transcript a restore bound before it existed; nothing may stand in.
-pub fn awaits_exact_path(tmux_session: &str, binding: &TuiRuntimeBinding) -> bool {
-    matches!(
-        last_restore_outcome(tmux_session),
-        Some(PendingRestore::BoundFromLedger { exact_wait: Some(wait), .. })
-            if wait.transcript == Path::new(&binding.output_path)
-                && binding.session_id.as_deref() == Some(wait.session_id.as_str())
-    )
-}
-
 fn thread_launch(tmux: &str, path: &str) -> Option<(u64, LaunchTranscript)> {
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(tmux) else {
         return None;
@@ -547,31 +537,6 @@ fn thread_launch(tmux: &str, path: &str) -> Option<(u64, LaunchTranscript)> {
             &launch.session_id,
         ))
     .then_some((ctx.channel_id?, launch))
-}
-
-pub(crate) fn handoff_claude_pane(tmux: &str, binding: TuiRuntimeBinding) {
-    with_tmux_source_authority(tmux, |authority| {
-        if let Some((channel, launch)) = thread_launch(tmux, &binding.output_path)
-            && super::binding_events::pending_seq(channel, tmux, &launch.session_id).is_some()
-        {
-            restore_under_source_authority(authority, channel, Some(launch), |id, path| {
-                TuiRuntimeBinding {
-                    session_id: Some(id.to_owned()),
-                    output_path: path.display().to_string(),
-                    ..binding.clone()
-                }
-            });
-            super::advance_tmux_runtime_binding_offset_under_source_authority(
-                authority,
-                &binding.output_path,
-                binding.last_offset,
-            );
-        } else {
-            super::register_launched_tmux_runtime_binding_under_source_authority(
-                authority, binding,
-            );
-        }
-    });
 }
 
 /// Restores `tmux_session`'s durable Pending before the rehydrate pass judges its binding; `None`

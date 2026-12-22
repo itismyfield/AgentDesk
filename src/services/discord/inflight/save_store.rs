@@ -630,34 +630,6 @@ fn final_name_is_occupied_with_metadata(
     }
 }
 
-/// Create-new whose caller runs `fence` under the row's sidecar lock; `fence` publishes through the
-/// given writer, which does not take the lock again, so a fence may take the tmux source authority.
-pub fn save_inflight_state_create_new_fenced(
-    state: &mut InflightTurnState,
-    fence: impl FnOnce(
-        &mut InflightTurnState,
-        &dyn Fn(&InflightTurnState) -> Result<(), CreateNewInflightError>,
-    ) -> Result<(), CreateNewInflightError>,
-) -> Result<(), CreateNewInflightError> {
-    let Some(root) = inflight_runtime_root() else {
-        return Err(CreateNewInflightError::Internal(
-            "Home directory not found".to_string(),
-        ));
-    };
-    let path = create_new_state_path(&root, state)?;
-    let (provider, channel_id) = (state.provider.clone(), state.channel_id);
-    let _lock = lock_inflight_state_path(&path).map_err(CreateNewInflightError::Internal)?;
-    fence(state, &|state| {
-        if state.provider != provider || state.channel_id != channel_id {
-            return Err(CreateNewInflightError::Internal(
-                "fenced create-new moved the row off its sidecar lock".to_string(),
-            ));
-        }
-        let metadata = |path: &Path| fs::symlink_metadata(path);
-        create_new_under_lock(&root, &path, state, metadata, create_new_atomic_write)
-    })
-}
-
 fn create_new_state_path(
     root: &Path,
     state: &InflightTurnState,

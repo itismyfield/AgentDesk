@@ -26,21 +26,6 @@ pub(super) struct TaskPanelSnapshot {
     pub(super) github_issue_number: Option<i64>,
 }
 
-#[derive(Debug, Default, Clone)]
-pub(in crate::services::discord) struct TaskPanelInfo<'a> {
-    pub dispatch_id: &'a str,
-    pub card_id: Option<&'a str>,
-    pub dispatch_type: Option<&'a str>,
-    pub owner_instance_id: Option<&'a str>,
-    pub card_title: Option<&'a str>,
-    pub dispatch_title: Option<&'a str>,
-    pub github_issue_number: Option<i64>,
-}
-
-pub(super) fn clean_task_panel_value(raw: &str) -> String {
-    first_content_line(raw)
-}
-
 pub(super) fn render_task_panel_line(task: &TaskPanelSnapshot) -> String {
     let short_id = short_dispatch_id(&task.dispatch_id);
     let title = task

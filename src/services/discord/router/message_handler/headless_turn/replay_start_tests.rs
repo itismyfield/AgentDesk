@@ -88,7 +88,6 @@ impl Host {
             set("AGENTDESK_TMUX_PATH", &tmux),
             set("CLAUDE_CONFIG_DIR", workspace.path()),
         ];
-        crate::services::platform::tmux::invalidate_availability_cache();
         let config = crate::config::Config::default();
         crate::services::tui_o::channel_policy::install(&config).unwrap();
         let db = TestPostgresDb::create().await;

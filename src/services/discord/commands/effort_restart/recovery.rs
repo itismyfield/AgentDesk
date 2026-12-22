@@ -121,8 +121,7 @@ impl Step {
             match record(shared, channel, request).await {
                 Ok(ready) if ready.cancelled => return Step::Cancelled,
                 Ok(_) => {}
-                Err(reason) if reason.contains("cancelled") => return Step::Cancelled,
-                Err(reason) => return Step::Refused(reason),
+                Err(reason) => return Step::refused(shared, channel, reason).await,
             }
         }
         let told = match shared.pg_pool.as_ref() {
@@ -135,8 +134,14 @@ impl Step {
         match admit(shared, provider, channel, &intent).await {
             Admission::Accepted => Step::Admitted { told },
             Admission::Pending => Step::Admitting { told },
-            Admission::Rejected(reason) if reason.contains("cancelled") => Step::Cancelled,
-            Admission::Rejected(reason) => Step::Refused(reason),
+            Admission::Rejected(reason) => Step::refused(shared, channel, reason).await,
+        }
+    }
+
+    async fn refused(shared: &SharedData, channel: ChannelId, reason: String) -> Step {
+        match stored(shared, channel).await {
+            Some(intent) if intent.cancelled => Step::Cancelled,
+            _ => Step::Refused(reason),
         }
     }
 }

@@ -87,10 +87,6 @@ fn present() -> std::sync::MutexGuard<'static, HashSet<AnchorKey>> {
     PRESENT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn mark_present(key: AnchorKey) {
-    present().insert(key);
-}
-
 pub fn mark_absent(key: &AnchorKey) {
     present().remove(key);
 }
@@ -189,7 +185,7 @@ pub fn persist(record: &TuiDirectPendingStart) -> Result<(), String> {
     if clear_waiting::cleared(&record.key()) {
         return Err("pending input superseded by clear".into());
     }
-    mark_present(record.key());
+    present().insert(record.key());
     write_record(record)?;
     Ok(())
 }
@@ -201,10 +197,6 @@ pub fn delete(record: &TuiDirectPendingStart) {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    delete_locked(record);
-}
-
-fn delete_locked(record: &TuiDirectPendingStart) {
     mark_absent(&record.key());
     if let Some(root) = root() {
         let path = root.join(format!("{}.json", record.file_stem()));
@@ -214,22 +206,6 @@ fn delete_locked(record: &TuiDirectPendingStart) {
 
 fn unlink_record_file(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::remove_file(path)
-}
-
-/// Delete the record of a turn whose output is already committed so neither its
-/// live worker nor a restart restore can construct an episode for it.
-pub fn retire_completed(key: AnchorKey, tmux_session_name: &str) -> bool {
-    let Some(record) = records_for_channel(&key.0, key.1)
-        .into_iter()
-        .find(|record| record.key() == key && record.tmux_session_name == tmux_session_name)
-    else {
-        return false;
-    };
-    let _guard = PRESENCE_RECONCILE_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    delete_locked(&record);
-    true
 }
 
 pub fn load_all() -> Vec<TuiDirectPendingStart> {

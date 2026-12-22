@@ -5,16 +5,13 @@ use std::sync::atomic::Ordering;
 
 use crate::domain::lifecycle::InflightRestartMode;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-use crate::services::discord::turn_stop::stop_host::StopTarget;
-use crate::services::discord::turn_stop::{stop_active_turn, stop_active_turn_on};
+use crate::services::discord::turn_stop::stop_active_turn;
+use crate::services::discord::turn_stop::stop_host::tests::*;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::cancel_token_cleanup::executor::{
     TmuxCleanupIntent, pid_kill_dispatches_for_test, take_requested_intents_for_test,
     tmux_kill_dispatches_for_test, with_executor_dispatch_seam,
 };
-use crate::services::session_host::HostMutation;
-
-use crate::services::discord::turn_stop::stop_host::tests::*;
 
 #[test]
 fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
@@ -75,38 +72,6 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
             }
             assert_eq!(pid_kill_dispatches_for_test(), 0);
             assert_eq!(tmux_kill_dispatches_for_test(), 0);
-
-            for server in SERVERS {
-                fx.serve(server);
-                let name = format!("AgentDesk-codex-p6ao-legacy-{server:?}");
-                mark(&name, Mark::Absent);
-                let token = bound_token(&ProviderKind::Codex, &name);
-                let policy = TmuxCleanupPolicy::PreserveSession;
-                stop_active_turn(&ProviderKind::Codex, &token, policy, "explicit_stop").await;
-                let calls = fx.take_calls();
-                assert!(
-                    calls.iter().any(|call| call.starts_with("send-keys")),
-                    "{server:?} {calls:?}"
-                );
-            }
         })
-    });
-}
-
-#[test]
-fn a_herdr_stop_for_another_provider_is_refused_before_any_io() {
-    let fx = Fixture::new();
-    run(async {
-        let provider = ProviderKind::Codex;
-        let session = "AgentDesk-codex-p6ao-herdr";
-        let token = bound_token(&provider, session);
-        let host = FakeHerdr::new(Ok(HostMutation::Confirmed));
-        let target = herdr_target(&provider, session, host.clone(), Ok(()));
-        assert!(matches!(target, StopTarget::Refused { .. }));
-        let policy = TmuxCleanupPolicy::PreserveSession;
-        stop_active_turn_on(&target, &provider, &token, policy, "explicit_stop").await;
-        assert!(host.ops.lock().unwrap().is_empty());
-        assert!(token.cancelled.load(Ordering::SeqCst));
-        assert_eq!(fx.take_calls(), Vec::<String>::new());
     });
 }

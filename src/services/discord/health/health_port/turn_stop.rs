@@ -151,12 +151,6 @@ pub trait TurnStopPort: Send + Sync {
         approved: Option<&'a str>,
     ) -> BoxFuture<'a, bool>;
 
-    fn record_stop_tombstone<'a>(
-        channel_id: ChannelId,
-        tmux_session_name: Option<&'a str>,
-        reason: &'a str,
-    ) -> BoxFuture<'a, ()>;
-
     fn clear_inflight_by_channel(provider: &ProviderKind, channel_id: ChannelId) -> bool;
 }
 
@@ -230,14 +224,6 @@ impl<T: TurnStopPort> TurnStopPort for Arc<T> {
         approved: Option<&'a str>,
     ) -> BoxFuture<'a, bool> {
         <T as TurnStopPort>::runtime_target_holds(shared, provider, channel_id, approved)
-    }
-
-    fn record_stop_tombstone<'a>(
-        channel_id: ChannelId,
-        tmux_session_name: Option<&'a str>,
-        reason: &'a str,
-    ) -> BoxFuture<'a, ()> {
-        <T as TurnStopPort>::record_stop_tombstone(channel_id, tmux_session_name, reason)
     }
 
     fn clear_inflight_by_channel(provider: &ProviderKind, channel_id: ChannelId) -> bool {

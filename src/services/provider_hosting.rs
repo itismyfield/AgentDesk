@@ -44,15 +44,6 @@ pub struct ProviderSessionSelection {
 }
 
 impl ProviderSessionSelection {
-    pub fn managed_refusal(&self, session: &str) -> String {
-        format!(
-            "{} managed session {session} requires the tui runtime (driver={}, reason={})",
-            self.provider_id,
-            self.driver.as_str(),
-            self.fallback_reason.unwrap_or("tui_launch_unavailable")
-        )
-    }
-
     pub fn log_start(&self, entrypoint: &'static str) {
         if let Some(fallback_reason) = self.fallback_reason {
             tracing::info!(

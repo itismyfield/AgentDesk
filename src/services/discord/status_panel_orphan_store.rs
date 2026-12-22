@@ -463,51 +463,6 @@ pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
     remove(&ProviderKind::Claude, token_hash, channel, message);
 }
 
-fn should_record_separate_status_panel_orphan_for_flags(
-    single_message_panel_enabled: bool,
-) -> bool {
-    super::single_message_panel::separate_status_panel_enabled_for_flags(
-        single_message_panel_enabled,
-    )
-}
-
-fn enqueue_separate_status_panel_orphan_in_root_for_flags(
-    root: &Path,
-    single_message_panel_enabled: bool,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-) {
-    if !should_record_separate_status_panel_orphan_for_flags(single_message_panel_enabled) {
-        return;
-    }
-    enqueue_in_root(root, provider, token_hash, channel_id, panel_msg_id);
-}
-
-/// Record a same-run separate status-panel orphan. Footer-mode turns never own a
-/// separate status panel, so they must not grow this store. Transition cleanup
-/// for stale flag-off panels uses the raw [`enqueue`] after an attempted sweeper
-/// delete, because those are real legacy panel messages that still need retry.
-pub(in crate::services::discord) fn enqueue_separate_status_panel_orphan(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-) {
-    let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
-        return;
-    };
-    enqueue_separate_status_panel_orphan_in_root_for_flags(
-        &root,
-        super::single_message_panel_enabled(),
-        provider,
-        token_hash,
-        channel_id,
-        panel_msg_id,
-    );
-}
-
 /// All pending `(channel_id, panel_msg_id)` records for this bot.
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn load_pending(

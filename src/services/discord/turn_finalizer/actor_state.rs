@@ -4,9 +4,7 @@ use super::*;
 impl TurnFinalizer {
     /// #3018 — register a turn so the ledger knows it exists before any
     /// terminal can arrive. Idempotent: a second `Start` for a key already in
-    /// the ledger only refreshes the relay owner. #3016 phase-5a: `shared` is
-    /// downgraded to a `Weak` carried on the `Start` so the actor primes its
-    /// `cached_shared` from the first register (see `FinalizeMsg::Start`).
+    /// the ledger only refreshes the relay owner.
     pub fn register_start(
         &self,
         key: TurnKey,
@@ -148,7 +146,6 @@ pub fn handle_start(
     msg: FinalizeMsg,
     ledger: &mut HashMap<LedgerKey, LedgerEntry>,
     pending_admission: &mut HashMap<LedgerKey, PendingCompletionAdmission>,
-    cached_shared: &mut Option<std::sync::Weak<SharedData>>,
 ) {
     let FinalizeMsg::Start {
         key,

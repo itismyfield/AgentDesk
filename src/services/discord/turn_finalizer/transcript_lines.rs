@@ -90,16 +90,6 @@ impl WatcherToolState {
         self.status_events.extend(status_events_from_json(value));
     }
 
-    pub(in crate::services::discord) fn take_placeholder_events(
-        &mut self,
-    ) -> Vec<RecentPlaceholderEvent> {
-        std::mem::take(&mut self.placeholder_events)
-    }
-
-    pub(in crate::services::discord) fn take_status_events(&mut self) -> Vec<StatusEvent> {
-        std::mem::take(&mut self.status_events)
-    }
-
     fn set_current_tool_line(&mut self, next_tool_line: Option<String>) {
         let current_tool_line = self.current_tool_line.clone();
         crate::services::discord::formatting::preserve_previous_tool_status(

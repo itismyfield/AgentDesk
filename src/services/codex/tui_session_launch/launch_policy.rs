@@ -33,11 +33,6 @@ impl Drop for IsolatedHerdrPath {
     }
 }
 
-#[cfg(unix)]
-pub fn successor_hooks_ready() -> bool {
-    verified_hook_eligibility(None).is_ok()
-}
-
 /// The TUI argv up to its prompt, for tests outside `codex`.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn codex_tui_option_args_for_test(options: &CodexLaunchOptions) -> Vec<String> {

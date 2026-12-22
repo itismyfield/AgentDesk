@@ -879,11 +879,11 @@ class DirectDiscordSendsCheck(unittest.TestCase):
 
 class FooterViewWritesCheck(unittest.TestCase):
     def test_live_footer_write_matcher_covers_fq_alias_and_turngateway_forms(self) -> None:
-        watcher_fq = """
+        bridge_fq = """
         async fn update_status(http: Http, channel_id: ChannelId, status_msg_id: MessageId) {
             let panel_text = shared.ui.placeholder_live_events.render_status_panel(
                 channel_id,
-                &watcher_provider,
+                &provider,
                 started_at_unix,
             );
             crate::services::discord::http::edit_channel_message(
@@ -896,15 +896,15 @@ class FooterViewWritesCheck(unittest.TestCase):
             .ok();
         }
         """
-        watcher_alias = """
+        bridge_alias = """
         async fn stream_footer(http: Http, channel_id: ChannelId, msg_id: MessageId) {
-            let display_text = build_watcher_streaming_edit_text(
+            let stable_display_text = build_turn_bridge_streaming_edit_text(
                 shared.ui.status_panel_v2_enabled,
                 current_portion,
                 &status_block,
-                &watcher_provider,
+                &provider,
             );
-            edit_channel_message(&http, channel_id, msg_id, &display_text)
+            edit_channel_message(&http, channel_id, msg_id, &stable_display_text)
                 .await
                 .ok();
         }
@@ -929,8 +929,9 @@ class FooterViewWritesCheck(unittest.TestCase):
         """
         with _FakeSrcTree(
             {
-                "src/services/discord/tmux_watcher.rs": watcher_fq + watcher_alias,
-                "src/services/discord/turn_bridge/mod.rs": bridge_turngateway,
+                "src/services/discord/turn_bridge/mod.rs": bridge_fq
+                + bridge_alias
+                + bridge_turngateway,
             }
         ):
             hits = list(footer_view_writes.CHECK.runner(set()))

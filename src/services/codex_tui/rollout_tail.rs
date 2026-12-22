@@ -3,7 +3,7 @@ mod discovery;
 mod options;
 use confirmed_dead_pane::ConfirmedDeadPane;
 pub use discovery::find_rollout_by_session_id_under;
-pub use discovery::{default_codex_home, observe_rollout_turn_state, rollout_file_matches_cwd};
+pub use discovery::{default_codex_home, observe_rollout_turn_state};
 pub use discovery::{default_codex_sessions_dir, find_rollout_by_session_id};
 
 #[cfg(test)]
@@ -23,11 +23,8 @@ use parser::{
 };
 pub use parser::{RolloutRecordDecoder, recover_captured_rollout_response};
 
-mod legacy_selection;
 mod parser;
 pub(crate) mod provenance;
-
-pub use legacy_selection::{latest_rollout_for_cwd_since, latest_unclaimed_rollout_for_cwd_since};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolloutTailOutcome {
@@ -627,54 +624,6 @@ mod tests {
     }
 
     #[test]
-    fn latest_unclaimed_rollout_skips_rollout_claimed_by_another_tui() {
-        let _guard = super::super::rollout_index::lock_cache_for_tests();
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let older = write_rollout(
-            dir.path(),
-            "old/rollout-old.jsonl",
-            "session-old",
-            cwd.path(),
-            "",
-        );
-        let newer = write_rollout(
-            dir.path(),
-            "new/rollout-new.jsonl",
-            "session-new",
-            cwd.path(),
-            "",
-        );
-        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        filetime::set_file_mtime(
-            &older,
-            filetime::FileTime::from_system_time(base + Duration::from_secs(10)),
-        )
-        .unwrap();
-        filetime::set_file_mtime(
-            &newer,
-            filetime::FileTime::from_system_time(base + Duration::from_secs(20)),
-        )
-        .unwrap();
-
-        assert_eq!(
-            latest_rollout_for_cwd_since(cwd.path(), base, dir.path()).as_deref(),
-            Some(newer.as_path()),
-            "precondition: unclaimed lookup chooses the newest rollout"
-        );
-
-        let claimed = [std::fs::canonicalize(&newer).unwrap()]
-            .into_iter()
-            .collect::<HashSet<_>>();
-        assert_eq!(
-            latest_unclaimed_rollout_for_cwd_since(cwd.path(), base, dir.path(), &claimed)
-                .as_deref(),
-            Some(older.as_path()),
-            "rehydrate must not bind two live Codex TUI sessions to the same rollout"
-        );
-    }
-
-    #[test]
     fn codex_token_count_context_uses_last_usage_not_total_usage() {
         let payload = serde_json::json!({
             "info": {
@@ -913,7 +862,7 @@ mod tests {
             rollout: &rollout,
         };
         let (tx, rx) = mpsc::channel();
-        let (result, outcome) = following_source::tests::tail_with_clock(
+        let (result, outcome) = following_source::tail_with_clock(
             (&rollout, 0, None),
             &tx,
             None,

@@ -27,43 +27,9 @@ impl PreparationHold {
         Self::before(session, reason, detail)
     }
 
-    pub(crate) fn before(session: &str, reason: &'static str, detail: String) -> Self {
-        Self {
-            target: session.into(),
-            reason,
-            phase: EffectPhase::BeforePayload,
-            detail,
-            modal: false,
-            unproven: None,
-        }
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn uncertain_for_test(session: &str, detail: String) -> Self {
         Self::uncertain(session, detail)
-    }
-
-    pub(crate) fn uncertain(session: &str, detail: String) -> Self {
-        Self {
-            target: session.into(),
-            reason: "submission_uncertain",
-            phase: EffectPhase::PayloadUncertain,
-            detail,
-            modal: false,
-            unproven: None,
-        }
-    }
-
-    /// The readiness wait timed out; `unproven` when the source idled with no turn or fence open.
-    pub(crate) fn evidence_pending(
-        session: &str,
-        detail: String,
-        unproven: Option<crate::services::claude_tui::readiness::Unproven>,
-    ) -> Self {
-        Self {
-            unproven,
-            ..Self::before(session, Self::IDLE_EVIDENCE_PENDING, detail)
-        }
     }
 
     pub fn may_requeue(&self) -> bool {

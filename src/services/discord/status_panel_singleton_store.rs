@@ -176,31 +176,6 @@ fn clear_if_current_in_root(
     .is_ok()
 }
 
-/// Unbinds the singleton only while it still names this panel at this generation,
-/// so a late releaser cannot drop a writer that re-bound the same message.
-#[cfg(test)]
-pub(in crate::services::discord) fn clear_if_current_generation(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_message_id: u64,
-    generation: u64,
-) -> bool {
-    let Some(root) = runtime_store::discord_status_panel_singletons_root() else {
-        return false;
-    };
-    clear_if_current_generation_in_root(
-        &root,
-        provider,
-        token_hash,
-        channel_id,
-        StatusPanelSingletonBinding {
-            panel_message_id,
-            generation,
-        },
-    )
-}
-
 pub(in crate::services::discord) fn clear_if_current_generation_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -228,20 +203,6 @@ pub(in crate::services::discord) fn clear_if_current_generation_in_root(
     }
 }
 
-/// Result of unbinding a suppressed panel; the Discord message itself is never touched.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum SuppressedPanelRelease {
-    Released {
-        singleton_cleared: bool,
-    },
-    /// The row no longer matches this turn, panel id and generation (or could not be
-    /// rewritten); nothing changed.
-    OwnerChanged,
-    /// The bindings are kept because the orphan store state is unproven.
-    Unverified(PendingBindCheckError),
-}
-
 pub fn load(
     provider: &ProviderKind,
     token_hash: &str,
@@ -254,52 +215,6 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Clears pending-bind residue first, then the inflight and singleton bindings by
-    /// identity and generation, so no later drain can turn the kept panel into a delete.
-    fn release_suppressed_panel_binding(
-        provider: &ProviderKind,
-        token_hash: &str,
-        channel_id: u64,
-        panel_msg_id: u64,
-        identity: &inflight::InflightTurnIdentity,
-        generation: u64,
-    ) -> SuppressedPanelRelease {
-        use crate::services::discord::status_panel_orphan_store::tests::{
-            PendingBindOwnedRemovalOutcome, remove_pending_bind_if_owned_checked,
-        };
-        match remove_pending_bind_if_owned_checked(
-            provider,
-            token_hash,
-            channel_id,
-            panel_msg_id,
-            identity,
-        ) {
-            Err(error) => return SuppressedPanelRelease::Unverified(error),
-            Ok(PendingBindOwnedRemovalOutcome::OwnershipMismatch) => {
-                return SuppressedPanelRelease::OwnerChanged;
-            }
-            Ok(_) => {}
-        }
-        if !inflight::clear_status_panel_if_owned_generation(
-            provider,
-            channel_id,
-            panel_msg_id,
-            identity,
-            generation,
-        ) {
-            return SuppressedPanelRelease::OwnerChanged;
-        }
-        SuppressedPanelRelease::Released {
-            singleton_cleared: clear_if_current_generation(
-                provider,
-                token_hash,
-                channel_id,
-                panel_msg_id,
-                generation,
-            ),
-        }
-    }
 
     fn test_state(
         channel_id: u64,
@@ -575,150 +490,6 @@ mod tests {
                 Some(binding(5))
             );
         }
-    }
-
-    /// Discord stand-in that records every request and acknowledges message deletes.
-    async fn recording_discord() -> (
-        std::sync::Arc<poise::serenity_prelude::Http>,
-        std::sync::Arc<Mutex<Vec<String>>>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let seen = requests.clone();
-        let app = axum::Router::new().fallback(
-            move |method: axum::http::Method, uri: axum::http::Uri| {
-                seen.lock()
-                    .unwrap()
-                    .push(format!("{method} {}", uri.path()));
-                async { axum::http::StatusCode::NO_CONTENT }
-            },
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let http = std::sync::Arc::new(
-            poise::serenity_prelude::HttpBuilder::new("singleton-release-test-token")
-                .proxy(format!("http://{}", listener.local_addr().unwrap()))
-                .ratelimiter_disabled(true)
-                .build(),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (http, requests, server)
-    }
-
-    #[test]
-    fn a_suppressed_panel_keeps_its_bindings_until_its_pending_bind_is_provably_gone() {
-        use crate::services::discord::status_panel_orphan_store as orphans;
-        let _env_lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let runtime_root = tempfile::tempdir().expect("runtime root");
-        let _guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            runtime_root.path(),
-        );
-        let (provider, token_hash) = (ProviderKind::Claude, "test-token");
-        let (channel_id, panel_id, generation, control_orphan) = (57_082, 5_708_222, 3, 5_708_229);
-        let owner = test_state(channel_id, 70, panel_id, generation);
-        inflight::save_inflight_state(&owner).expect("persist owner");
-        let identity = inflight::InflightTurnIdentity::from_state(&owner);
-        bind_if_owned(&provider, token_hash, channel_id, panel_id, None).expect("bind singleton");
-        orphans::tests::enqueue_pending_bind(
-            &provider,
-            token_hash,
-            channel_id,
-            panel_id,
-            Some(identity.clone()),
-        );
-        let bindings = || {
-            (
-                inflight::load_inflight_state(&provider, channel_id)
-                    .and_then(|state| state.status_message_id),
-                load(&provider, token_hash, channel_id).map(|binding| binding.panel_message_id),
-                orphans::is_queued(&provider, token_hash, channel_id, panel_id),
-            )
-        };
-        let release = || {
-            release_suppressed_panel_binding(
-                &provider, token_hash, channel_id, panel_id, &identity, generation,
-            )
-        };
-
-        let store_dir = runtime_store::discord_status_panel_orphans_root()
-            .expect("orphan root")
-            .join(provider.as_str())
-            .join(token_hash);
-        #[cfg(unix)]
-        let restore: Box<dyn FnOnce()> = {
-            let original = fs::metadata(&store_dir)
-                .expect("orphan store")
-                .permissions();
-            let mut read_only = original.clone();
-            read_only.set_readonly(true);
-            fs::set_permissions(&store_dir, read_only).expect("read-only orphan store");
-            assert!(
-                fs::File::create(store_dir.join(".fault-probe")).is_err(),
-                "the read-only fault did not take effect (running as root?)"
-            );
-            Box::new(move || {
-                fs::set_permissions(store_dir, original).expect("writable orphan store");
-            })
-        };
-        #[cfg(windows)]
-        let restore: Box<dyn FnOnce()> = {
-            use std::os::windows::fs::OpenOptionsExt;
-            // FILE_SHARE_READ permits reads while blocking the pending-bind delete/replace.
-            let held = fs::OpenOptions::new()
-                .read(true)
-                .share_mode(1)
-                .open(store_dir.join(format!("{channel_id}.json")))
-                .expect("hold orphan file without write/delete sharing");
-            Box::new(move || drop(held))
-        };
-        let failed = release();
-        restore();
-        assert_eq!(
-            failed,
-            SuppressedPanelRelease::Unverified(PendingBindCheckError::Write)
-        );
-        assert_eq!(
-            bindings(),
-            (Some(panel_id), Some(panel_id), true),
-            "a failed residue removal keeps every binding"
-        );
-
-        assert_eq!(
-            release(),
-            SuppressedPanelRelease::Released {
-                singleton_cleared: true
-            }
-        );
-        assert_eq!(bindings(), (None, None, false));
-
-        // The next turn takes the channel; drains past the two-pass pending-bind grace
-        // delete only the control orphan, never the kept panel.
-        let mut successor = test_state(channel_id, 71, panel_id, 0);
-        successor.status_message_id = None;
-        inflight::save_inflight_state(&successor).expect("persist successor");
-        orphans::enqueue(&provider, token_hash, channel_id, control_orphan);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let requests = runtime.block_on(async {
-            let (http, requests, server) = recording_discord().await;
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            for _ in 0..3 {
-                orphans::drain(&http, &shared, &provider, token_hash).await;
-            }
-            server.abort();
-            let seen = requests.lock().unwrap().clone();
-            seen
-        });
-        assert_eq!(
-            requests,
-            vec![format!(
-                "DELETE /api/v10/channels/{channel_id}/messages/{control_orphan}"
-            )]
-        );
     }
 
     #[test]

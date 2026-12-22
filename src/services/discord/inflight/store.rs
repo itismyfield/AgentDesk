@@ -845,50 +845,7 @@ pub(super) mod population_tests {
             super::super::save_store::save_inflight_state_in_root(&blocker, &state).unwrap_err(),
             mkdir_error.to_string()
         );
-        use super::super::watcher_state::{
-            WatcherProgressOutcome, WatcherStreamProgressPatch,
-            persist_watcher_stream_progress_locked_in_root,
-        };
-        let patch = WatcherStreamProgressPatch {
-            current_msg_id: None,
-            full_response: String::new(),
-            response_sent_offset: 0,
-            current_tool_line: None,
-            prev_tool_status: None,
-            task_notification_kind: None,
-            any_tool_used: false,
-            has_post_tool_text: false,
-            streaming_rollover_frozen_msg_ids: vec![],
-        };
-        assert_eq!(
-            persist_watcher_stream_progress_locked_in_root(
-                &blocker,
-                &ProviderKind::Claude,
-                channel,
-                None,
-                "off",
-                patch.clone()
-            ),
-            WatcherProgressOutcome::IoError
-        );
-        let empty = root.path().join("empty");
-        assert_eq!(
-            persist_watcher_stream_progress_locked_in_root(
-                &empty,
-                &ProviderKind::Claude,
-                channel,
-                None,
-                "off",
-                patch
-            ),
-            WatcherProgressOutcome::RowAbsent
-        );
-        let absent = empty.join(format!("claude/{channel}.json"));
-        assert!(!absent.exists());
-        assert!(
-            absent.with_extension("json.lock").exists(),
-            "original off writers create sidecar before missing-row result"
-        );
+        let absent = root.path().join(format!("empty/claude/{channel}.json"));
         let held = lock_inflight_state_path(&absent).unwrap();
         let baseline = open_inflight_lock_file(&inflight_state_lock_path(&absent))
             .unwrap()

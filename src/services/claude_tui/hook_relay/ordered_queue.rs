@@ -1590,7 +1590,7 @@ mod tests {
         );
         std::thread::sleep(Duration::from_millis(300));
         assert!(
-            crate::services::claude_tui::hook_relay::drain_hook_relay_failure_markers(
+            crate::services::claude_tui::hook_relay::tests::failure_markers(
                 "claude",
                 "double-scanner",
             )

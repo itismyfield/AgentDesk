@@ -2,26 +2,6 @@
 
 use super::*;
 
-type RecordWitness = Box<dyn FnMut(u64, &[u8]) -> Result<(), String> + Send>;
-pub struct FixedRecoverySource {
-    pub file: std::fs::File,
-    pub ready: Option<std::sync::mpsc::Sender<()>>,
-    pub observe: Option<RecordWitness>,
-}
-impl From<std::fs::File> for FixedRecoverySource {
-    fn from(file: std::fs::File) -> Self {
-        Self {
-            file,
-            ready: None,
-            observe: None,
-        }
-    }
-}
-enum RolloutSource {
-    Follow,
-    FixedOpened(FixedRecoverySource),
-}
-
 pub(super) trait TailClock {
     fn now(&self) -> Instant;
     fn sleep(&self, duration: Duration);
@@ -38,38 +18,6 @@ impl TailClock for SystemTailClock {
     }
 }
 
-pub fn tail_fixed_recovery_rollout(
-    source: FixedRecoverySource,
-    rollout_path: &Path,
-    start_offset: u64,
-    session_id: Option<String>,
-    own_turn: String,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    if own_turn.is_empty()
-        || session_id.as_deref().is_none_or(str::is_empty)
-        || !source
-            .file
-            .metadata()
-            .map_err(|error| error.to_string())?
-            .is_file()
-    {
-        return Err("fixed recovery needs a regular source, session and turn".into());
-    }
-    tail_source(
-        RolloutSource::FixedOpened(source),
-        (rollout_path, start_offset, session_id),
-        &sender,
-        cancel_token,
-        || true,
-        RolloutTailOptions {
-            own_turn: Some(own_turn),
-            ..Default::default()
-        },
-    )
-}
-
 pub(super) fn tail_rollout<L: Into<HostLiveness>>(
     rollout_path: &Path,
     start_offset: u64,
@@ -79,52 +27,8 @@ pub(super) fn tail_rollout<L: Into<HostLiveness>>(
     is_alive: impl FnMut() -> L,
     options: RolloutTailOptions,
 ) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    tail_source(
-        RolloutSource::Follow,
+    tail_with_clock(
         (rollout_path, start_offset, initial_session_id),
-        sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-}
-
-fn validate_fixed_record(line: &[u8], turn: &str, session: Option<&str>) -> Result<(), String> {
-    let record: serde_json::Value = serde_json::from_slice(line)
-        .map_err(|error| format!("invalid fixed recovery record: {error}"))?;
-    let payload = &record["payload"];
-    if record["type"] == "session_meta" && payload["id"].as_str() != session {
-        return Err("fixed recovery reached a foreign session".into());
-    }
-    if crate::services::agent_protocol::codex_payload_turn_id(payload)
-        .or_else(|| record.get("turn_id").and_then(serde_json::Value::as_str))
-        .is_some_and(|id| id != turn)
-    {
-        return Err("fixed recovery reached a foreign or unnamed turn".into());
-    }
-    let scoped = record["type"] == "turn_context"
-        || (record["type"] == "event_msg"
-            && matches!(
-                payload["type"].as_str(),
-                Some("task_started" | "task_complete" | "turn_aborted")
-            ));
-    if scoped && crate::services::agent_protocol::codex_payload_turn_id(payload) != Some(turn) {
-        return Err("fixed recovery reached a foreign or unnamed turn".into());
-    }
-    Ok(())
-}
-
-fn tail_source<L: Into<HostLiveness>>(
-    source: RolloutSource,
-    location: (&Path, u64, Option<String>),
-    sender: &Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    options: RolloutTailOptions,
-) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    tail_source_with_clock(
-        source,
-        location,
         sender,
         cancel_token,
         is_alive,
@@ -143,8 +47,7 @@ fn completed(
     (result, outcome(state, source_start, path))
 }
 
-fn tail_source_with_clock<L: Into<HostLiveness>>(
-    source: RolloutSource,
+pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
     (rollout_path, start_offset, initial_session_id): (&Path, u64, Option<String>),
     sender: &Sender<StreamMessage>,
     cancel_token: Option<Arc<CancelToken>>,
@@ -167,29 +70,11 @@ fn tail_source_with_clock<L: Into<HostLiveness>>(
         own_turn,
         ..
     } = options;
-    let fixed = matches!(source, RolloutSource::FixedOpened(_));
     let current_path = rollout_path.to_path_buf();
-    let (mut ready, mut observe) = (None, None);
-    let mut file = if let RolloutSource::FixedOpened(source) = source {
-        ready = source.ready;
-        observe = source.observe;
-        source.file
-    } else {
-        std::fs::File::open(rollout_path)
-            .map_err(|error| format!("open Codex rollout {}: {error}", rollout_path.display()))?
-    };
-    let file_len = file
-        .metadata()
-        .map_err(|error| format!("stat Codex rollout {}: {error}", rollout_path.display()))?
-        .len();
-    if fixed && start_offset > file_len {
-        return Err("verified start is beyond the pinned native source".into());
-    }
+    let mut file = std::fs::File::open(rollout_path)
+        .map_err(|error| format!("open Codex rollout {}: {error}", rollout_path.display()))?;
     let seek_offset = super::super::session::checkpoint::boundary(&mut file, start_offset)
         .map_err(|error| error.to_string())?;
-    if fixed && seek_offset != start_offset {
-        return Err("fixed recovery origin is not a complete record boundary".into());
-    }
     file.seek(SeekFrom::Start(seek_offset))
         .map_err(|error| format!("seek Codex rollout {}: {error}", rollout_path.display()))?;
 
@@ -222,20 +107,6 @@ fn tail_source_with_clock<L: Into<HostLiveness>>(
     let accept = parser::RecordAcceptance::new(cancel_token.as_ref());
     let accept = accept.with_own_turn(own_turn.as_deref(), &mut state);
 
-    if let Some(ready) = ready {
-        ready
-            .send(())
-            .map_err(|_| "fixed recovery caller cancelled")?;
-    }
-    if fixed && seek_offset > 0 {
-        sender.send(StreamMessage::Init {
-            session_id: state
-                .session_id
-                .clone()
-                .ok_or("fixed recovery needs a session")?,
-            raw_session_id: None,
-        });
-    }
     let mut death = ConfirmedDeadPane::default();
     loop {
         if sender.cancel_observed() {
@@ -247,43 +118,9 @@ fn tail_source_with_clock<L: Into<HostLiveness>>(
             ));
         }
 
-        if fixed
-            && !file
-                .metadata()
-                .is_ok_and(|metadata| metadata.len() >= current_offset)
-        {
-            return Err("fixed recovery source shrank or became unreadable".into());
-        }
         let read = state.terminal_error.is_none().then(|| file.read(&mut buf));
         match read {
             None | Some(Ok(0)) => {
-                if fixed {
-                    if state.turn_aborted_seen {
-                        return Err("fixed recovery turn was aborted".into());
-                    }
-                    if state.own_turn_complete_seen
-                        && state.dropped_assistant_content
-                        && state.terminal_error.is_none()
-                    {
-                        return Err("fixed recovery lost assistant content".into());
-                    }
-                    if state.own_turn_complete_seen
-                        && let Some(path) = explicit_finalize_path(&mut state, true)
-                    {
-                        let offset = seek_offset.saturating_add(state.bytes_read);
-                        emit_done(
-                            &sender,
-                            &mut state,
-                            path,
-                            &current_path,
-                            offset,
-                            terminal_range,
-                        );
-                        return Ok(completed(offset, &state, seek_offset, &current_path));
-                    }
-                    clock.sleep(Duration::from_millis(100));
-                    continue;
-                }
                 let path = current_path.as_path();
                 let mut pane_is_alive =
                     || !death.observe(is_alive().into(), Some((&file, current_offset)));
@@ -498,16 +335,6 @@ fn tail_source_with_clock<L: Into<HostLiveness>>(
                         break;
                     }
                     let line: Vec<u8> = partial_line.drain(..=pos).collect();
-                    if fixed {
-                        validate_fixed_record(
-                            &line,
-                            own_turn.as_deref().ok_or("fixed recovery needs a turn")?,
-                            state.session_id.as_deref(),
-                        )?;
-                    }
-                    if let Some(observe) = observe.as_mut() {
-                        observe(seek_offset + state.bytes_read, &line)?;
-                    }
                     if line
                         .windows(b"UserMessage".len())
                         .any(|word| word == b"UserMessage")
@@ -537,4 +364,4 @@ fn tail_source_with_clock<L: Into<HostLiveness>>(
 
 #[cfg(test)]
 #[path = "following_source_tests.rs"]
-pub(super) mod tests;
+mod tests;

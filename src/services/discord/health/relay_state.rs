@@ -23,19 +23,6 @@ pub enum FrontierPublication {
 }
 
 impl FrontierResetState {
-    pub fn admit_mutation(
-        &mut self,
-        token: RelayFrontierToken,
-        confirmed_end_offset: &AtomicU64,
-    ) -> bool {
-        if self.incarnation != token.reset_incarnation
-            || confirmed_end_offset.load(Ordering::Acquire) != token.committed_offset
-        {
-            return false;
-        }
-        self.active_mutations += 1;
-        true
-    }
     pub fn admit_incarnation(&mut self, reset_incarnation: u64) -> bool {
         if self.incarnation != reset_incarnation {
             return false;

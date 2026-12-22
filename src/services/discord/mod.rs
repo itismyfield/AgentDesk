@@ -25,6 +25,7 @@ pub(crate) mod delegation_card;
 use adk_discord::services::discord::delete_ownership;
 #[cfg(unix)]
 mod delivery_journal;
+#[cfg(test)]
 use adk_discord::services::discord::delivery_lease_cell;
 mod delivery_lease_key;
 use adk_discord::services::discord::discord_io;
@@ -50,8 +51,6 @@ use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;
 pub(crate) use adk_engine::services::discord::inject_disposition;
 pub(crate) use adk_engine::services::discord::internal_api;
-#[cfg(test)]
-pub(crate) use inflight::read_only_owner_snapshot::save_actual_episode_for_tests;
 mod model_catalog;
 mod model_picker_interaction;
 pub(crate) mod monitoring_status;
@@ -76,15 +75,17 @@ use adk_discord::services::discord::reaction_lifecycle;
 
 use adk_discord::services::discord::relay_coord;
 use adk_discord::services::discord::relay_health;
+#[cfg(test)]
 use adk_discord::services::discord::replace_outcome_policy;
+#[cfg(test)]
+use adk_discord::services::discord::session_banner;
+#[cfg(all(test, unix))]
 use adk_engine::services::discord::health::relay_state::lease::LeaseToken;
 use adk_engine::services::discord::recovery_known_ids;
 pub(crate) use adk_runtime::services::discord::response_sanitizer;
-// #3983 item4: one-shot top session banner emit + dual-path (sink/watcher) de-dup.
-use adk_discord::services::discord::session_banner;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod session_relay_sink;
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 use adk_discord::services::discord::native_codex;
 #[cfg(unix)]
 pub(crate) use delivery_journal::append_exact_metadata;
@@ -139,8 +140,6 @@ pub(crate) mod session_notice_delivery;
 use adk_discord::services::discord::task_notification_delivery;
 #[cfg(unix)]
 mod subagent_card;
-#[cfg(unix)]
-use adk_discord::services::discord::execution_identity;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::test_fixtures;
@@ -188,11 +187,14 @@ mod relay_coord_tests;
 #[cfg(any(unix, test))]
 use adk_discord::services::discord::herdr_owner_port;
 pub(crate) use adk_discord::services::discord::terminal_delivery_custody;
+#[cfg(test)]
 use adk_discord::services::discord::tui_direct_abort_marker;
 use adk_discord::services::discord::tui_direct_pending_start;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
 mod tui_prompt_relay;
+#[cfg(test)]
+pub(in crate::services::discord) use crate::services::discord::health::relay_state::lease::DeliveryLeaseKey;
 use adk_discord::services::discord::turn_finalizer;
 use adk_discord::services::discord::turn_view_reconciler;
 pub(crate) use adk_discord::services::discord::zombie_foreground_release;
@@ -200,6 +202,7 @@ use adk_discord::services::discord::{followup, turn_bridge, turn_context, turn_s
 pub(crate) use adk_runtime::services::discord::replay_policy;
 #[cfg(test)]
 pub(in crate::services::discord) use delivery_lease_cell::LeaseSnapshot;
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use delivery_lease_cell::{
     DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder,
     LeaseOutcome, lease_now_ms,
@@ -208,10 +211,6 @@ pub(in crate::services::discord) use delivery_lease_cell::{
 pub(crate) use recovery_engine::herdr_reader::local_reconnect_health as herdr_reconnect_health;
 #[allow(unused_imports)]
 pub(in crate::services) use relay_coord::TmuxRelayCoord;
-pub(in crate::services::discord) use {
-    crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
-    relay_health::RelayFrontierToken,
-};
 // Bootstrap uses this entry point for the startup sweep.
 pub(in crate::services::discord) use catch_up::catch_up_missed_messages;
 #[cfg(test)]
@@ -294,26 +293,24 @@ use poise::serenity_prelude as serenity;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
 use prompt_builder::{RecoveryContextManifestInput, build_system_prompt_with_manifest};
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
+use queue_dispatch::mailbox_restore_dequeued_head;
 #[cfg(test)]
 use queue_dispatch::mailbox_take_next_soft_intervention;
 #[cfg(test)]
 use queue_dispatch::{
     mailbox_abandon_unclaimed_dispatch_after_success, mailbox_take_next_automatic_intervention,
 };
-use queue_dispatch::{mailbox_requeue_intervention_front, mailbox_restore_dequeued_head};
 use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
 use session_status_hook::{
     post_canonical as post_adk_session_status_with_canonical_identity,
     post_channel_turn as post_adk_session_status_for_channel,
-    post_legacy as post_adk_session_status,
 };
 use settings::{channel_upload_dir, cleanup_old_uploads, load_bot_settings, resolve_role_binding};
 pub(super) use skills_scan::scan_skills;
 use skills_scan::skill_dir_fingerprint_with_projects;
 use turn_bridge::spawn_turn_bridge;
 use turn_context::TurnBridgeContext;
-use turn_stop::tmux_runtime_paths;
 
 pub(crate) use crate::services::turn_orchestrator::has_soft_intervention_at;
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
@@ -333,9 +330,11 @@ pub use discord_io::{send_file_to_channel, send_message_to_channel};
 pub use settings::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use turn_admission::prepend_monitor_auto_turn_origin;
 pub(in crate::services::discord) use turn_admission::{
-    is_allowed_turn_sender, prepend_monitor_auto_turn_origin, resolve_command_bot_user_id,
-    should_phase2_recover_message, strip_monitor_auto_turn_origin,
+    is_allowed_turn_sender, resolve_command_bot_user_id, should_phase2_recover_message,
+    strip_monitor_auto_turn_origin,
 };
 // #2047 Finding 5 — expose the role-map resolver so HTTP channel lookups can deny channels that are
 // not registered with this AgentDesk instance.
@@ -404,7 +403,6 @@ pub(crate) use shared_data::SharedData;
 use queue_dispatch::persistence_context as queue_persistence_context;
 
 use adk_discord::services::discord::mailbox_ops;
-use mailbox_ops::MAILBOX_READ_DEADLINE;
 #[cfg(test)]
 use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
 #[cfg(test)]
@@ -420,8 +418,8 @@ use mailbox_ops::mailbox_queue_snapshots;
 use mailbox_ops::mailbox_restart_drain_all;
 use mailbox_ops::mailbox_snapshot;
 use mailbox_ops::mailbox_try_start_turn;
+#[cfg(test)]
 use mailbox_ops::mailbox_try_start_turn_kinded;
-pub(crate) use mailbox_ops::record_turn_stop_tombstone;
 
 use adk_discord::services::discord::mailbox_stop;
 use mailbox_stop::mailbox_cancel_active_turn;

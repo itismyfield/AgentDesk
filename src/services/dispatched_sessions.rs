@@ -9,7 +9,7 @@ use crate::error::{AppError, AppResult};
 use crate::services::session_forwarding::{self, ForwardCallerContext, ForwardResolution};
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
-    selected_provider_resume_selector_with_claude_home, selected_provider_session,
+    selected_provider_session,
 };
 use crate::services::{provider::ProviderKind, session_host};
 use axum::{
@@ -125,16 +125,6 @@ async fn resolve_forwarded_session(
         ForwardResolution::Unavailable { status, body } => Err((status, Json(body))),
         resolution => Ok(resolution),
     }
-}
-
-pub async fn current_session_key_pg(
-    pool: &sqlx::PgPool,
-    session_key: &str,
-) -> Result<String, String> {
-    crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(pool, session_key)
-        .await
-        .map(|current| current.unwrap_or_else(|| session_key.to_string()))
-        .map_err(|error| format!("resolve session locator: {error:?}"))
 }
 
 // ── Handlers ──────────────────────────────────────────────────
@@ -332,16 +322,9 @@ pub async fn selected_provider_resume_selector_for_provider_recording_observatio
         provider_name,
         ids,
         None,
-        RawProviderTranscriptObservationMode::AdvanceWatermark,
     )
     .await;
     selected
-}
-
-#[derive(Clone, Copy)]
-enum RawProviderTranscriptObservationMode {
-    AdvanceWatermark,
-    GrowthFlagOnly,
 }
 
 async fn record_raw_provider_transcript_len_watermark_if_observed(
@@ -350,7 +333,6 @@ async fn record_raw_provider_transcript_len_watermark_if_observed(
     provider_name: Option<&str>,
     ids: &dispatched_sessions_db::ProviderSessionIds,
     claude_home: Option<&std::path::Path>,
-    mode: RawProviderTranscriptObservationMode,
 ) {
     if !provider_is_claude(provider_name) {
         return;
@@ -372,82 +354,30 @@ async fn record_raw_provider_transcript_len_watermark_if_observed(
     if !activity.exists || activity.len == 0 {
         return;
     }
-    let update_result = match mode {
-        RawProviderTranscriptObservationMode::AdvanceWatermark => {
-            dispatched_sessions_db::update_raw_provider_transcript_len_watermark_pg(
-                pool,
-                session_key,
-                provider_name,
-                raw,
-                activity.len,
-            )
-            .await
-        }
-        RawProviderTranscriptObservationMode::GrowthFlagOnly => {
-            dispatched_sessions_db::mark_raw_provider_transcript_growth_if_observed_pg(
-                pool,
-                session_key,
-                provider_name,
-                raw,
-                activity.len,
-            )
-            .await
-        }
-    };
-    if let Err(error) = update_result {
+    if let Err(error) = dispatched_sessions_db::update_raw_provider_transcript_len_watermark_pg(
+        pool,
+        session_key,
+        provider_name,
+        raw,
+        activity.len,
+    )
+    .await
+    {
         tracing::warn!(
             session_key,
             provider = provider_name.unwrap_or(""),
             raw_provider_session_id = raw,
             observed_len = activity.len,
             error,
-            mode = match mode {
-                RawProviderTranscriptObservationMode::AdvanceWatermark => "advance_watermark",
-                RawProviderTranscriptObservationMode::GrowthFlagOnly => "growth_flag_only",
-            },
             "failed to record raw provider transcript length observation"
         );
     }
 }
 
-fn provider_resume_selector_is_effective_with_claude_home(
-    provider_name: Option<&str>,
-    ids: &dispatched_sessions_db::ProviderSessionIds,
-    claude_home: Option<&std::path::Path>,
-) -> bool {
-    if !provider_is_claude(provider_name) {
-        return selected_provider_session(provider_name, ids, claude_home).is_some();
-    }
-
-    let Some(selector) = selected_provider_resume_selector_with_claude_home(ids, claude_home)
-    else {
-        return false;
-    };
-
-    let Some(cwd) = ids
-        .cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return false;
-    };
-
-    crate::services::claude_tui::transcript_tail::claude_transcript_path(
-        std::path::Path::new(cwd),
-        selector,
-        claude_home,
-    )
-    .is_ok_and(|path| path.exists())
-}
-
 #[cfg(test)]
 mod provider_resume_tests {
-    use super::{
-        provider_resume_selector_is_effective_with_claude_home,
-        selected_provider_resume_selector_with_claude_home,
-    };
     use crate::db::dispatched_sessions::ProviderSessionIds;
+    use crate::services::session_selector_validity::selected_provider_resume_selector_with_claude_home;
 
     fn ids(
         claude_session_id: Option<&str>,
@@ -695,69 +625,5 @@ mod provider_resume_tests {
             Some(cached_session_id.as_str()),
             "watermark and sticky growth proof belong only to their recorded raw id"
         );
-    }
-
-    #[test]
-    fn claude_resumable_requires_existing_transcript_for_selected_selector() {
-        let _selector_guard = selector_observation_test_lock();
-        let cwd = tempfile::tempdir().expect("cwd tempdir");
-        let claude_home = tempfile::tempdir().expect("claude home tempdir");
-        let session_id = uuid::Uuid::new_v4().to_string();
-        let transcript_path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-            cwd.path(),
-            &session_id,
-            Some(claude_home.path()),
-        )
-        .expect("transcript path");
-
-        std::fs::create_dir_all(transcript_path.parent().expect("transcript parent"))
-            .expect("create transcript parent");
-        std::fs::write(&transcript_path, b"{}\n").expect("write transcript");
-
-        let ids = ids(Some(&session_id), None, Some(cwd.path()), None, false);
-        assert!(provider_resume_selector_is_effective_with_claude_home(
-            Some("claude"),
-            &ids,
-            Some(claude_home.path()),
-        ));
-    }
-
-    #[test]
-    fn claude_resumable_rejects_missing_transcript_or_cwd() {
-        let _selector_guard = selector_observation_test_lock();
-        let cwd = tempfile::tempdir().expect("cwd tempdir");
-        let claude_home = tempfile::tempdir().expect("claude home tempdir");
-        let session_id = uuid::Uuid::new_v4().to_string();
-
-        let missing_transcript = ids(Some(&session_id), None, Some(cwd.path()), None, false);
-        assert!(!provider_resume_selector_is_effective_with_claude_home(
-            Some("claude"),
-            &missing_transcript,
-            Some(claude_home.path()),
-        ));
-
-        let missing_cwd = ids(Some(&session_id), None, None, None, false);
-        assert!(!provider_resume_selector_is_effective_with_claude_home(
-            Some("claude"),
-            &missing_cwd,
-            Some(claude_home.path()),
-        ));
-    }
-
-    #[test]
-    fn non_claude_resumable_uses_existing_selector_presence_contract() {
-        let codex_ids = ids(None, Some("codex-selector"), None, None, false);
-        assert!(provider_resume_selector_is_effective_with_claude_home(
-            Some("codex"),
-            &codex_ids,
-            None,
-        ));
-
-        let no_selector = ids(None, Some("   "), None, None, false);
-        assert!(!provider_resume_selector_is_effective_with_claude_home(
-            Some("codex"),
-            &no_selector,
-            None,
-        ));
     }
 }

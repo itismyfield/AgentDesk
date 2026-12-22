@@ -103,24 +103,6 @@ pub(in crate::services::discord) fn runtime_activity_heartbeat_at(
     .unwrap_or(fallback_now)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeartbeatRefreshMatch {
-    SessionKey,
-    ThreadChannelFallback,
-    NoMatch,
-}
-
-pub struct HeartbeatRefreshOutcome {
-    pub matched: HeartbeatRefreshMatch,
-    pub rows_affected: u64,
-}
-
-impl HeartbeatRefreshOutcome {
-    pub fn refreshed(&self) -> bool {
-        self.rows_affected > 0
-    }
-}
-
 pub async fn refresh_session_heartbeat_from_tmux_output(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
@@ -128,24 +110,6 @@ pub async fn refresh_session_heartbeat_from_tmux_output(
     tmux_session_name: &str,
     thread_channel_id: Option<u64>,
 ) -> bool {
-    refresh_session_heartbeat_from_tmux_output_detailed(
-        pg_pool,
-        token_hash,
-        provider,
-        tmux_session_name,
-        thread_channel_id,
-    )
-    .await
-    .refreshed()
-}
-
-pub async fn refresh_session_heartbeat_from_tmux_output_detailed(
-    pg_pool: Option<&sqlx::PgPool>,
-    token_hash: &str,
-    provider: &ProviderKind,
-    tmux_session_name: &str,
-    thread_channel_id: Option<u64>,
-) -> HeartbeatRefreshOutcome {
     let Ok(session_keys) = super::super::session_locator::candidates(
         pg_pool,
         token_hash,
@@ -155,10 +119,7 @@ pub async fn refresh_session_heartbeat_from_tmux_output_detailed(
     )
     .await
     else {
-        return HeartbeatRefreshOutcome {
-            matched: HeartbeatRefreshMatch::NoMatch,
-            rows_affected: 0,
-        };
+        return false;
     };
 
     if let Some(pg_pool) = pg_pool {
@@ -175,17 +136,11 @@ pub async fn refresh_session_heartbeat_from_tmux_output_detailed(
                 .map_err(|error| format!("refresh pg watcher heartbeat by session key: {error}"))?
                 .rows_affected();
             if updated > 0 {
-                return Ok(HeartbeatRefreshOutcome {
-                    matched: HeartbeatRefreshMatch::SessionKey,
-                    rows_affected: updated,
-                });
+                return Ok(true);
             }
 
             let Some(thread_channel_id) = thread_channel_id else {
-                return Ok(HeartbeatRefreshOutcome {
-                    matched: HeartbeatRefreshMatch::NoMatch,
-                    rows_affected: 0,
-                });
+                return Ok(false);
             };
             let updated = sqlx::query("UPDATE sessions SET last_heartbeat = GREATEST(COALESCE(last_heartbeat, TIMESTAMPTZ 'epoch'), $3) WHERE provider = $1 AND thread_channel_id = $2 AND status IN ('idle', 'working')")
                 .bind(&provider_name)
@@ -197,85 +152,14 @@ pub async fn refresh_session_heartbeat_from_tmux_output_detailed(
                     format!("refresh pg watcher heartbeat by thread channel: {error}")
                 })?
                 .rows_affected();
-            Ok::<_, String>(HeartbeatRefreshOutcome {
-                matched: if updated > 0 {
-                    HeartbeatRefreshMatch::ThreadChannelFallback
-                } else {
-                    HeartbeatRefreshMatch::NoMatch
-                },
-                rows_affected: updated,
-            })
+            Ok::<_, String>(updated > 0)
         }
         .await;
-        return result.unwrap_or(HeartbeatRefreshOutcome {
-            matched: HeartbeatRefreshMatch::NoMatch,
-            rows_affected: 0,
-        });
+        return result.unwrap_or(false);
     }
 
     let _ = (provider, thread_channel_id, session_keys);
-    HeartbeatRefreshOutcome {
-        matched: HeartbeatRefreshMatch::NoMatch,
-        rows_affected: 0,
-    }
-}
-
-pub async fn touch_session_activity(
-    pg_pool: Option<&sqlx::PgPool>,
-    token_hash: &str,
-    provider: &ProviderKind,
-    tmux_session_name: &str,
-    thread_channel_id: Option<u64>,
-    reason: &str,
-    source: &str,
-) -> bool {
-    let Ok(session_keys) = super::super::session_locator::candidates(
-        pg_pool,
-        token_hash,
-        provider,
-        tmux_session_name,
-        thread_channel_id,
-    )
-    .await
-    else {
-        return false;
-    };
-    let outcome = refresh_session_heartbeat_from_tmux_output_detailed(
-        pg_pool,
-        token_hash,
-        provider,
-        tmux_session_name,
-        thread_channel_id,
-    )
-    .await;
-
-    let used_thread_fallback = outcome.matched == HeartbeatRefreshMatch::ThreadChannelFallback;
-    if outcome.refreshed() {
-        tracing::debug!(
-            source,
-            reason,
-            tmux_session = %tmux_session_name,
-            namespaced_key = %session_keys[0],
-            legacy_key = %session_keys[1],
-            rows_affected = outcome.rows_affected,
-            used_thread_fallback,
-            thread_channel_id = ?thread_channel_id,
-            "touch_session_activity: refreshed idle-kill heartbeat (#3053)"
-        );
-    } else {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::warn!(
-            source,
-            reason,
-            tmux_session = %tmux_session_name,
-            namespaced_key = %session_keys[0],
-            legacy_key = %session_keys[1],
-            rows_affected = outcome.rows_affected,
-            thread_channel_id = ?thread_channel_id,
-            "  [{ts}] ⚠ touch_session_activity: NO session row matched runtime activity — idle-kill heartbeat NOT refreshed (#3053)",
-        );
-    }
-    outcome.refreshed()
+    false
 }
 
 #[cfg(test)]

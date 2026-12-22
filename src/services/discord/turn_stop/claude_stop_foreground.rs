@@ -67,10 +67,6 @@ impl ForegroundEvidence {
         let now = Self::observe(session, path, nonce, None);
         self.matches_source && now.matches_source && self.snapshot.same_turn(&now.snapshot)
     }
-
-    pub(super) fn current(&self) -> bool {
-        self.matches_source && self.snapshot.try_current()
-    }
 }
 
 pub(super) fn send_escape(

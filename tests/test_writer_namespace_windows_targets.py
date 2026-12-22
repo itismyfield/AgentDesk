@@ -219,21 +219,16 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
                 self.write_graph(root, active=active, optional_active=optional_active, catalog_active=True, mutation=mutation)
             if runner:
                 fsync = (
-                    ("src/server/mod.rs", "mod worker_recovery;\n", "src/server/worker_recovery.rs", "server::worker_recovery::windows_contract::tests::first_fatal_exit_persists_ledger_and_exits"),
                     ("src/adk_runtime_lib.rs", "pub mod services {\n    pub mod discord {\n        pub mod runtime_store;\n    }\n}\n", "src/services/discord/runtime_store.rs", "services::discord::runtime_store::windows_contract::tests::windows_parent_dir_sync_succeeds_without_flushing"),
                 )
                 (root / "Cargo.toml").write_text('[package]\nname = "agentdesk"\n[workspace]\nmembers = ["crates/adk-runtime"]\n', encoding="utf-8")
                 (root / "crates/adk-runtime").mkdir(parents=True)
                 (root / "crates/adk-runtime/Cargo.toml").write_text('[package]\nname = "adk-runtime"\n[lib]\npath = "../../src/adk_runtime_lib.rs"\n', encoding="utf-8")
-                (root / "src/lib.rs").write_text("mod services;\nmod server;\n", encoding="utf-8")
                 for parent, declaration, source, test_id in fsync:
                     (root / source).parent.mkdir(parents=True, exist_ok=True)
                     (root / parent).write_text(declaration, encoding="utf-8")
                     (root / source).write_text("mod windows_contract { #[cfg(test)] mod tests { #[test] fn " + test_id.rsplit("::", 1)[1] + "() {} } }\n", encoding="utf-8")
-                if mutation == "worker_recovery_removed":
-                    (root / "src/lib.rs").write_text("mod services;\n", encoding="utf-8")
-                    shutil.rmtree(root / "src/server")
-                elif mutation == "runtime_store_removed":
+                if mutation == "runtime_store_removed":
                     (root / "src/adk_runtime_lib.rs").write_text("pub mod services {\n    pub mod discord {}\n}\n", encoding="utf-8")
                     (root / "src/services/discord/runtime_store.rs").unlink()
                 elif mutation == "runtime_store_id_removed":
@@ -316,13 +311,11 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
         self.assertEqual(missing.calls[-1], expected)
 
     def test_runner_fails_when_a_required_owner_selects_nothing_and_still_runs_the_rest(self) -> None:
-        # Losing either owner (declaration and file, or only its test) must fail the runner, not skip the others.
-        for mutation, survivor in (("runtime_store_removed", "agentdesk"), ("runtime_store_id_removed", "agentdesk"),
-                                   ("worker_recovery_removed", "adk-runtime")):
+        for mutation in ("runtime_store_removed", "runtime_store_id_removed"):
             with self.subTest(mutation=mutation):
                 outcome = self.run_fixture(runner=True, mutation=mutation)
                 self.assertNotEqual(outcome.result.returncode, 0, outcome.result.stdout)
-                self.assertEqual([call.split()[2] for call in outcome.calls[:-1]], [survivor], outcome.calls)
+                self.assertEqual(outcome.calls[:-1], (), outcome.calls)
                 self.assertTrue(outcome.calls[-1].startswith("nextest run --workspace --lib "), outcome.calls)
 
     def test_runner_seals_this_checkout_and_names_compiled_windows_targets(self) -> None:
@@ -339,9 +332,7 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
             result = subprocess.run(["bash", str(RUNNER)], text=True, capture_output=True, env=env, check=False)
             lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(lines[:2], [
-            "test -p agentdesk --lib server::worker_recovery::windows_contract::tests::"
-            "first_fatal_exit_persists_ledger_and_exits -- --exact --test-threads=1",
+        self.assertEqual(lines[:1], [
             "test -p adk-runtime --lib services::discord::runtime_store::windows_contract::tests::"
             "windows_parent_dir_sync_succeeds_without_flushing -- --exact --test-threads=1",
         ])
@@ -351,8 +342,8 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
         for manifest, lib_root in sources.workspace_lib_roots(ROOT).values():
             inventory = sources.walk(lib_root, ROOT, manifest_dir=manifest.parent)
             compiled |= sources.platform_split(inventory, "windows", sources.default_features(manifest.parent))[0]
-        names = re.findall(r"test\(=([^)]+)\)", lines[2])
-        self.assertTrue(lines[2].startswith("nextest run --workspace --lib "), lines[2])
+        names = re.findall(r"test\(=([^)]+)\)", lines[1])
+        self.assertTrue(lines[1].startswith("nextest run --workspace --lib "), lines[1])
         self.assertEqual((len(names), [name for name in names if name not in compiled]), (4, []))
 
     def test_wrapper_selects_only_supported_path_interpreter(self) -> None:

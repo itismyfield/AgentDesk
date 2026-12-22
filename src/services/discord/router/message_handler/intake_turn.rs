@@ -924,7 +924,6 @@ pub(super) async fn handle_text_message(
         };
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         let session_retry_context = prepared_prompt.recovery.clone();
-        let wip_warning: Option<String> = None;
         let reply_context = prepared_prompt.rendered.clone();
 
         // #3813 Phase 1a: the intake placeholder POST returned a live id.

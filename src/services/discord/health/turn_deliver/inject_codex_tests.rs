@@ -781,7 +781,6 @@ async fn queued_codex_same_owner_serializes_two_inputs_across_effect_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn queued_codex_preserves_each_gate_and_live_discord_catchup_scope_pg() {
-    use poise::serenity_prelude::MessageId;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = QueuedCodex::new(7_272_105).await;
     test_hook::set_queued_head(f.pane.channel, false);
@@ -793,28 +792,11 @@ async fn queued_codex_preserves_each_gate_and_live_discord_catchup_scope_pg() {
     test_hook::set(f.pane.channel, InjectMode::All, f.pane.path("tmux"));
     test_hook::set_queued_head(f.pane.channel, true);
     assert_eq!(f.attempt().await, InjectAttempt::NotSent("queued_gate_off"));
-    test_hook::enable_codex(f.pane.channel);
-    let guard = crate::services::discord::inject_disposition::claim_source(
-        &ProviderKind::Codex,
-        f.head.message_id,
-        std::time::Instant::now(),
-    )
-    .unwrap();
-    let live = inject::Origin::Discord {
-        message: MessageId::new(f.head.message_id.get()),
-        handback: Box::new((f.head.clone(), "queued-codex-live".into())),
-        name: "system".into(),
-        guard,
-    };
-    assert_eq!(
-        super::inject_human_input(&f.shared, &f.request(), live).await,
-        InjectAttempt::NotSent("queue_nonempty")
-    );
     assert_eq!(f.pane.host_calls(), 0);
     assert_eq!(
         f.disk().as_array().unwrap().len(),
         1,
-        "live input did not reserve a queued attempt"
+        "a closed gate did not reserve a queued attempt"
     );
 }
 

@@ -241,10 +241,6 @@ impl ReceiptSink {
         self.first_key.load(Ordering::Acquire) == MAY_HAVE_WRITTEN
             || self.inner.lock().unwrap_or_else(|e| e.into_inner()).applied
     }
-    /// A pin may still come: the writer may have written and no pin was taken or refused.
-    pub fn pin_pending(&self) -> bool {
-        self.may_have_written() && self.cached().is_none()
-    }
     pub fn on_pin(&self, observer: PinObserver) {
         let _ = self.observer.set(observer);
         self.notify(false);
@@ -303,11 +299,6 @@ impl State {
 
     pub fn observe_native_input(&self) -> Option<Result<NativeUserPin, ()>> {
         self.input.observe()
-    }
-
-    /// This token's settled input pin, leaving its persistence to the bridge's own observe.
-    pub(crate) fn peek_native_input(&self) -> Option<Result<NativeUserPin, ()>> {
-        self.input.peek()
     }
 
     /// Busy inputs stay with their running token until completion or drop.
@@ -378,30 +369,6 @@ impl State {
         Some(attempt)
     }
 
-    /// Main's idle recovery keeps a terminal witness through the actor's publication.
-    pub fn handoff_idle(&self, terminal: Arc<dyn Fn() -> bool + Send + Sync>) -> bool {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.completed {
-            return false;
-        }
-        inner.orphan = false;
-        inner.idle = Some(terminal);
-        inner.attempt = None;
-        true
-    }
-
-    /// Recovery rechecks the absence of this token's native owner at actor publication.
-    pub fn handoff_recovery(&self, witness: Arc<dyn Fn() -> bool + Send + Sync>) -> bool {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if !witness() {
-            return false;
-        }
-        inner.idle = Some(witness);
-        inner.orphan = true;
-        inner.attempt = None;
-        true
-    }
-
     pub fn is_completed(&self) -> bool {
         self.inner
             .lock()
@@ -433,10 +400,6 @@ impl State {
         // A cancel admitted before a fresh writer's first key leaves that writer no key to send.
         self.input.stop_before_key();
         Ok(inner)
-    }
-
-    pub fn claim_notice(&self) -> bool {
-        !self.notice.swap(true, Ordering::AcqRel)
     }
 }
 

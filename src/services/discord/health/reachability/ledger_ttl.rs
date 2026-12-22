@@ -4,7 +4,8 @@
 use super::super::session_enrichment::ExecutorWitness;
 use super::composite::{ReachabilityInputs, TranscriptLiveness, age_secs};
 use super::ledger::ReachabilityLedger;
-use super::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
+
+pub(in crate::services::discord) const REACHABILITY_OBSERVATION_INTERVAL_SECS: u64 = 30;
 
 /// Consecutive observation ticks a ledger may miss before it is treated as
 /// having outlived its producer, counted in ticks of

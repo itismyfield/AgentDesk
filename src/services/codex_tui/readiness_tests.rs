@@ -176,7 +176,12 @@ fn the_captured_0_169_timeline_is_judged_step_by_step() {
                     append(&path, &record);
                 }
             }
-            judged.push(world.judge(&path).label());
+            judged.push(match world.judge(&path) {
+                Verdict::Idle(proof) if proof.tier == Tier::Record => "idle",
+                Verdict::Idle(_) => "idle_stop_hook",
+                Verdict::Busy(Busy::OpenTurn(_)) => open,
+                verdict => panic!("{name}: unexpected {verdict:?}"),
+            });
         }
         assert_eq!(judged, labels, "{name}");
     }
@@ -198,7 +203,7 @@ fn what_proves_no_end_is_never_ready() {
     let live = |path: &Path| world.judge(path);
 
     let path = write("ended.jsonl", &ended);
-    assert_eq!(live(&path).label(), "idle");
+    assert!(matches!(live(&path), Verdict::Idle(proof) if proof.tier == Tier::Record));
     let gone = world.judge_with(&path, HostLiveness::DeadOrAbsent, Descendants::NoneObserved);
     assert_eq!(gone, Verdict::Gone);
     let unread = world.judge_with(&path, HostLiveness::ProbeError, Descendants::NoneObserved);

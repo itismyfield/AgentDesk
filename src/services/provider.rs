@@ -386,15 +386,6 @@ impl CancelToken {
         *self.child_pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    pub fn store_child_pid_if_empty(&self, pid: u32) {
-        let captured = CapturedProcess::capture(pid);
-        let mut child_pid = self.child_pid.lock().unwrap_or_else(|e| e.into_inner());
-        if child_pid.is_none() {
-            self.child_pid_generation.fetch_add(1, Ordering::Relaxed);
-            *child_pid = Some(captured);
-        }
-    }
-
     /// Compatibility adapter for legacy callers; cleanup authority lives in request_cleanup.
     pub fn cancel_with_tmux_cleanup(&self) {
         let _ = self.request_cleanup(cancel_token_cleanup::executor::CleanupRequest {
@@ -767,25 +758,6 @@ still running";
             &ProviderKind::Claude
         ));
     }
-}
-
-pub fn fallback_capture_ready_for_input(
-    capture: &str,
-    provider: &ProviderKind,
-    runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
-) -> Option<crate::services::pane_readiness::FallbackPaneReadiness> {
-    crate::services::pane_readiness::FallbackPaneReadiness::from_pane_scrape(
-        provider,
-        runtime_kind,
-        || {
-            let ready = tmux_capture_indicates_ready_for_input(capture, provider);
-            ready
-                && (!matches!(provider, ProviderKind::Claude)
-                    || !crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(
-                        capture,
-                    ))
-        },
-    )
 }
 
 const READY_FOR_INPUT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);

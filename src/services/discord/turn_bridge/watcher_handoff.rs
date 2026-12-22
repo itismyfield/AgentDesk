@@ -36,8 +36,6 @@ pub(super) fn empty_terminal_response_visibility_kind(
 /// posts to Discord or alters relay ownership.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_bridge_empty_terminal_response_visibility(
-    shared: &SharedData,
-    watcher_owner_channel_id: ChannelId,
     bridge_output_owner: Option<BridgeOutputOwner>,
     terminal_error_path: bool,
     provider: &ProviderKind,

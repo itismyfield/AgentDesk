@@ -68,8 +68,6 @@ use crate::services::memory::{
 use crate::services::provider::cancel_requested;
 use output_lifecycle::BridgeOutputOwner;
 pub(super) use panel_lifecycle::record_placeholder_live_event;
-#[cfg(unix)]
-pub(in crate::services::discord) use panel_lifecycle::session_panel_instance_key;
 pub use panel_lifecycle::{emit_session_strategy_lifecycle, process_resumed_event};
 use panel_lifecycle::{ensure_active_placeholder_card, refresh_session_panel_line_from_lifecycle};
 use response_delivery::{
@@ -91,9 +89,7 @@ pub use recovery_text::{
 };
 use single_message_footer::*;
 pub(super) use stale_resume::result_event_has_stale_resume_error;
-pub(in crate::services::discord) use status_panel::{
-    complete_status_panel_v2_with_http, normalize_status_panel_message_id,
-};
+pub(in crate::services::discord) use status_panel::normalize_status_panel_message_id;
 // #3805 P2 (PR-C): the ONE generation staleness rule shared by the sink (here)
 // and the tmux WATCHER completion guard, so both paths supersede a stale
 // status edit by the SAME epoch semantics (parity).
@@ -106,15 +102,14 @@ use bridge_entry_persist::capture_bridge_clear_fence;
 pub(super) use streaming_edit_text::{
     CLAUDE_TUI_FOLLOWUP_REQUEUE_DELIVERY_NOTICE, bridge_claude_tui_followup_requeue_prompt_error,
     bridge_streaming_edit_gate_open, bridge_streaming_rollover_should_skip,
-    bridge_tui_transport_error_should_skip_quiescence, build_turn_bridge_streaming_edit_text,
-    claude_tui_followup_requeue_streaming_aware, claude_tui_followup_same_input_occupies_pane,
+    build_turn_bridge_streaming_edit_text, claude_tui_followup_requeue_streaming_aware,
+    claude_tui_followup_same_input_occupies_pane,
 };
 pub(super) use task_notification_lifecycle::{
     close_all_tracked_background_children, close_next_tracked_background_child,
     merge_task_notification_kind, release_task_notification_kind,
     task_notification_closes_background_child,
 };
-pub(in crate::services::discord) use two_message_panel::two_message_status_edit_generation_is_stale;
 pub(super) use watcher_orphan_cleanup::cleanup_or_preserve_watcher_orphan_spinner;
 
 // Items used by spawn_turn_bridge from submodules
@@ -381,8 +376,6 @@ pub fn spawn_turn_bridge(
         // #5707: observe after own clear; the unbounded prior window can overlap provider work.
         let clear_fence = tokio::sync::OnceCell::new();
         let mut rx = capture_bridge_clear_fence(shared_owned.as_ref(), channel_id, rx, &clear_fence).await;
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        resume_pin_tests::after_bridge_capture(channel_id).await;
         // #3813: observation-only bridge latency spans share `turn_start`.
         let mut bridge_spans = BridgeLatencySpans::starting_at(turn_start);
         // Pin the panel epoch. Panel creation advances it, and completion verifies it.
@@ -655,7 +648,6 @@ pub fn spawn_turn_bridge(
             post_loop_finalize_output.bridge_relay_delegated_to_watcher;
         let bridge_output_owner = post_loop_finalize_output.bridge_output_owner;
         let final_session_status = post_loop_finalize_output.final_session_status;
-        let can_chain_locally = post_loop_finalize_output.can_chain_locally;
         let has_queued_turns = post_loop_finalize_output.has_queued_turns;
         let terminal_outcome_delivery_output =
             terminal_outcome_delivery::run_terminal_outcome_delivery(
@@ -783,7 +775,6 @@ pub fn spawn_turn_bridge(
                 final_session_status,
                 status_panel_started_at,
                 has_queued_turns,
-                can_chain_locally,
                 single_message_panel_footer_mode,
                 is_external_input_tui_direct,
                 context_window_tokens,
@@ -817,7 +808,6 @@ pub fn spawn_turn_bridge(
                 status_panel_generation,
                 preserve_inflight_for_cleanup_retry,
                 body_held_for_child_writer: terminal_outcome_delivery_output.body_held_for_child_writer,
-                tmux_last_offset,
                 watcher_owner_channel_id,
                 bridge_relay_delegated_to_watcher,
                 is_prompt_too_long,
@@ -861,15 +851,7 @@ pub use terminal_outcome_delivery::custody_test_adapter;
 mod resume_pin_hook_test_support;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod resume_pin_tests {
-    pub mod probes {
-        pub use super::super::resume_pin_hook_test_support::{
-            BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE,
-        };
-    }
-
-    pub use self::probes::{BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE};
-    pub(super) use super::resume_pin_hook_test_support::{
-        after_bridge_capture, observe_bridge_completion,
-    };
+    pub use super::resume_pin_hook_test_support::BRIDGE_COMPLETION_PROBE;
+    pub(super) use super::resume_pin_hook_test_support::observe_bridge_completion;
 }
 pub(in crate::services::discord) use terminal_outcome_delivery::resume_foreign_terminal_custody;

@@ -54,16 +54,6 @@ fn deferred_claim_probe_mismatch_is_silent_but_evidence_rejection_warns_once() {
         (720, "2026-06-10 13:00:00".into()),
         Some(200),
     );
-    let probe_warns = rejection_warns(|| {
-        assert!(!deferred_claim_live_inflight_is_pinned(
-            &marker,
-            Some("tmux-100"),
-            721,
-            "2026-06-10 13:00:01",
-            Some(250),
-        ));
-    });
-    assert!(probe_warns.is_empty(), "{probe_warns:?}");
     let mismatched_tombstone = CommitTombstone {
         provider: "claude".into(),
         channel_id: 100,
@@ -94,14 +84,9 @@ fn deferred_claim_probe_mismatch_is_silent_but_evidence_rejection_warns_once() {
         offset_warns[0]
             .contains("reason=\"terminal_evidence_offset_before_marker_turn_start_offset\"")
     );
+    offset_tombstone.committed_terminal_evidence_offset = Some(260);
     let accepted_warns = rejection_warns(|| {
-        assert!(terminal_commit_covers_marker_with_offset(
-            10_500,
-            &marker,
-            720,
-            "2026-06-10 13:00:01",
-            Some(250),
-        ));
+        assert!(commit_tombstone_matches_marker(&marker, &offset_tombstone));
     });
     assert!(accepted_warns.is_empty(), "{accepted_warns:?}");
 }

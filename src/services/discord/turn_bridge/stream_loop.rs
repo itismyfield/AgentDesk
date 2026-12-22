@@ -804,7 +804,6 @@ pub(super) async fn run_stream_loop(
     *state.status_panel_generation = status_panel_generation;
 
     settle_and_reconcile_exit_candidate(StreamLoopExitCandidateContext {
-        shared: shared_owned.as_ref(),
         gateway: gateway.as_ref(),
         provider: &provider,
         token_hash: &shared_owned.token_hash,

@@ -5,15 +5,12 @@
 //! `docs/relay-state-contract.md` (#1222 / #1224). Any change that touches
 //! relay producers/consumers must keep the invariants there satisfied.
 
-mod destructive_commit;
 mod finalizer_identity;
 mod herdr_turn_evidence;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_turn_evidence_test_support;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) mod herdr_turn_evidence_tests;
-#[cfg(unix)]
-pub(in crate::services::discord) use herdr_turn_evidence::current_bound_nonce;
 pub use herdr_turn_evidence::{herdr_fresh_idle_signal, herdr_turn_held, install_turn_start_sink};
 mod host_locator;
 pub use host_locator::PersistedHostLocator;
@@ -42,7 +39,6 @@ mod native_stop_pin_retry_tests;
 mod native_stop_pin_serde_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use native_stop_pin::native_pin_observation_count;
-pub mod read_only_owner_snapshot;
 mod runtime_view;
 pub(in crate::services::discord) mod terminal_delivery_evidence_loss;
 mod terminal_receipt_stamp;
@@ -79,16 +75,6 @@ pub static ROW_PUBLICATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 use circuit_removal::handoff_before_discard_locked;
-// #3479: the FS path layout + advisory-lock guard moved to `store.rs`.
-// `inflight_state_path` / `lock_inflight_state_path` are re-exported at the module-tree visibility so
-// root call sites and `super::*` references in sibling child modules (e.g.
-// `budget`) resolve unchanged; `inflight_provider_dir` stays inflight-private
-// (root callers only) and is brought in via a plain import. `InflightStateFileLock`
-// is named nowhere outside `store` (it only flows as a return type), so it keeps
-// its module-tree visibility there without a parent re-export.
-pub use destructive_commit::{
-    CommitEvidence, DestructiveCancelCommitOutcome, commit_destructive_cancel_locked,
-};
 pub use episode_guard::{
     InflightEpisodePin, LockedInflightEpisode, adopt_and_lock_inflight_episode,
     lock_inflight_episode,
@@ -131,20 +117,7 @@ pub use self::save_store::save_inflight_state_in_root;
 pub(in crate::services::discord) use removal::native_activation_custody;
 
 pub(super) use self::removal::{log_inflight_remove, log_inflight_remove_for_path};
-pub mod watcher_state;
-pub(in crate::services::discord) use self::watcher_state::{
-    WatcherProgressOutcome, WatcherRelayWatermarkPatch, WatcherStreamProgressPatch,
-    WatcherTerminalCommitOutcome, WatcherTerminalCommitPatch,
-    commit_watcher_terminal_delivery_locked, persist_watcher_relay_watermark_locked,
-    persist_watcher_stream_progress_locked,
-};
 // Typed status-panel / current-message ownership writes, re-exported for `inflight::*` callers.
-mod ownership_ops;
-#[cfg(test)]
-pub(in crate::services::discord) use self::ownership_ops::clear_status_panel_if_owned_generation;
-pub(in crate::services::discord) use self::ownership_ops::{
-    StatusPanelClearGuard, clear_current_msg_if_matches, clear_status_panel_if_current,
-};
 // #3960: producer-liveness TOCTOU reclaim for orphaned `SessionBoundRelay`
 // TUI-direct rows (the #3876 residual deferred from PR #3953).
 mod orphan_relay_reclaim;
@@ -182,8 +155,7 @@ use self::store::{
 pub use self::save_store::save_inflight_state;
 pub use self::save_store::{
     CreateNewInflightError, save_inflight_delivery_rewind_if_matches_identity,
-    save_inflight_state_create_new, save_inflight_state_create_new_fenced,
-    save_inflight_state_if_absent,
+    save_inflight_state_create_new, save_inflight_state_if_absent,
 };
 pub use self::save_store::{
     GuardedSaveOutcome, StreamRelayAuthority, bind_recovery_anchor_for_snapshot,
@@ -495,14 +467,6 @@ pub fn inflight_state_allows_idle_tmux_repair_state(state: &InflightTurnState) -
         && !state.long_running_placeholder_active
 }
 
-pub(crate) fn inflight_state_allows_idle_tmux_repair(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<bool> {
-    load_inflight_state(provider, channel_id)
-        .map(|state| inflight_state_allows_idle_tmux_repair_state(&state))
-}
-
 #[cfg(test)]
 #[path = "inflight/save_store/post_loop_identity_guard_tests.rs"]
 mod post_loop_identity_guard_tests;
@@ -613,7 +577,6 @@ mod test_rows {
 mod stall_recovery_tests {
     use super::clear_store::clear_inflight_state_if_matches_identity_in_root;
     use super::clear_store::clear_rebind_origin_inflight_state_if_matches_identity_in_root;
-    use super::ownership_ops::clear_current_msg_if_matches_in_root;
     use super::save_store::identity_gate::save_existing_inflight_rebind_adoption_if_matches_identity_in_root;
     use super::save_store::{
         save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root,
@@ -622,15 +585,9 @@ mod stall_recovery_tests {
     use super::synthetic_carry_forward_fixture_tests::{
         build_synth_3358, monotonic_3358_test_mutex,
     };
-    use super::watcher_state::{
-        commit_watcher_terminal_delivery_locked_in_root,
-        persist_watcher_stream_progress_locked_in_root,
-    };
     use super::{
         GuardedClearOutcome, GuardedSaveOutcome, InflightRestartMode, InflightTurnIdentity,
-        InflightTurnState, RelayOwnerKind, WatcherProgressOutcome, WatcherStreamProgressPatch,
-        WatcherTerminalCommitOutcome, WatcherTerminalCommitPatch,
-        clear_inflight_state_if_matches_in_root,
+        InflightTurnState, RelayOwnerKind, clear_inflight_state_if_matches_in_root,
         clear_inflight_state_if_matches_zero_owned_in_root,
         inflight_state_allows_idle_tmux_repair_state, inflight_state_path,
         refresh_inflight_last_offset_if_matches_identity_in_root, save_inflight_state_in_root,
@@ -914,103 +871,6 @@ mod stall_recovery_tests {
         )
     }
 
-    /// #3558 core: a streaming progress write must PRESERVE the on-disk
-    /// `last_offset` (which a concurrent owner-gated refresh advanced) instead
-    /// of clobbering it backward from a stale unlocked snapshot.
-    #[test]
-    fn watcher_stream_progress_preserves_concurrently_advanced_last_offset() {
-        let temp = TempDir::new().unwrap();
-        let channel_id = 35_580_001;
-        let session = "AgentDesk-claude-3558-a";
-        let state = seed_watcher_stream_state(temp.path(), channel_id, session, "hello", 100);
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        // Concurrent owner-gated refresh advances the persisted watermark to 200
-        // (simulating the race window between the old unlocked load and save).
-        assert!(refresh_inflight_last_offset_if_matches_identity_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            &identity,
-            Some(64),
-            "/tmp/agentdesk-3558.jsonl",
-            None,
-            200,
-            RelayOwnerKind::None,
-        ));
-
-        // The streaming caller (holding a stale last_offset == 100 implicitly)
-        // patches only watcher-owned fields.
-        let outcome = persist_watcher_stream_progress_locked_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            Some(&identity),
-            session,
-            WatcherStreamProgressPatch {
-                current_msg_id: Some(43),
-                full_response: "hello world".to_string(),
-                response_sent_offset: 11,
-                current_tool_line: None,
-                prev_tool_status: None,
-                task_notification_kind: None,
-                any_tool_used: false,
-                has_post_tool_text: false,
-                streaming_rollover_frozen_msg_ids: Vec::new(),
-            },
-        );
-        assert_eq!(outcome, WatcherProgressOutcome::Saved);
-
-        let persisted = loaded_row(temp.path(), channel_id);
-        assert_eq!(persisted.full_response, "hello world");
-        assert_eq!(persisted.response_sent_offset, 11);
-        assert_eq!(
-            persisted.last_offset, 200,
-            "last_offset must be preserved at the concurrently-advanced value, NOT clobbered to 100"
-        );
-    }
-
-    /// A stale watcher terminal commit must exercise the real identity gate and
-    /// return `Skipped` without modifying the newer row. The separate outcome
-    /// routing tests verify the operator-visible WARN for this typed result.
-    #[test]
-    fn watcher_terminal_commit_identity_mismatch_skips_without_clobbering_newer_row() {
-        let temp = TempDir::new().unwrap();
-        let channel_id = 50_250_001;
-        let session = "AgentDesk-claude-5025";
-        let stale = seed_watcher_stream_state(temp.path(), channel_id, session, "old body", 100);
-        let stale_identity = InflightTurnIdentity::from_state(&stale);
-
-        let mut newer = stale.clone();
-        newer.user_msg_id = stale.user_msg_id + 1;
-        newer.current_msg_id = stale.current_msg_id + 1;
-        newer.full_response = "new turn body".to_string();
-        newer.response_sent_offset = 0;
-        newer.terminal_delivery_committed = false;
-        force_write_state(temp.path(), &newer);
-
-        let outcome = commit_watcher_terminal_delivery_locked_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            &stale_identity,
-            session,
-            WatcherTerminalCommitPatch {
-                full_response: "delivered old body".to_string(),
-                last_offset: 256,
-                last_watcher_relayed_offset: Some(64),
-                last_watcher_relayed_generation_mtime_ns: Some(9),
-                ends_turn: true,
-            },
-        );
-
-        assert_eq!(outcome, WatcherTerminalCommitOutcome::Skipped);
-        let persisted = loaded_row(temp.path(), channel_id);
-        assert_eq!(persisted.user_msg_id, newer.user_msg_id);
-        assert_eq!(persisted.full_response, "new turn body");
-        assert!(!persisted.terminal_delivery_committed);
-    }
-
     /// A same-turn full reset (empty body, `response_sent_offset`→0) must not be
     /// enforce-skipped, so the re-streamed answer survives.
     #[test]
@@ -1154,88 +1014,7 @@ mod stall_recovery_tests {
         .expect("status-panel test inflight state")
     }
 
-    fn seed_status_panel_state(
-        root: &Path,
-        channel_id: u64,
-        user_msg_id: u64,
-        current_msg_id: u64,
-        tmux_session_name: Option<&str>,
-        status_message_id: Option<u64>,
-    ) -> InflightTurnState {
-        let state = status_panel_test_state(
-            channel_id,
-            user_msg_id,
-            current_msg_id,
-            tmux_session_name,
-            status_message_id,
-        );
-        save_inflight_state_in_root(root, &state).expect("seed inflight state");
-        state
-    }
-
     // ---- #3351: relay-placeholder (`current_msg_id`) compare-and-clear ----
-
-    fn loaded_current_msg_id(root: &Path, channel_id: u64) -> Option<u64> {
-        saved_rows(root, &ProviderKind::Claude)
-            .into_iter()
-            .find(|s| s.channel_id == channel_id)
-            .map(|s| s.current_msg_id)
-    }
-
-    #[test]
-    fn clear_current_msg_if_matches_clears_on_match() {
-        let temp = TempDir::new().unwrap();
-        seed_status_panel_state(
-            temp.path(),
-            7201,
-            10,
-            5555,
-            Some("AgentDesk-claude-a"),
-            None,
-        );
-
-        let cleared = clear_current_msg_if_matches_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7201,
-            5555,
-            Some("AgentDesk-claude-a"),
-        );
-
-        assert!(cleared);
-        assert_eq!(loaded_current_msg_id(temp.path(), 7201), Some(0));
-    }
-
-    #[test]
-    fn clear_current_msg_if_matches_preserves_newer_turn_on_mismatch() {
-        let temp = TempDir::new().unwrap();
-        // A newer turn already advanced `current_msg_id` to 9999; a stale actor
-        // asking to clear 5555 must not touch it. A zero msg_id never matches.
-        seed_status_panel_state(
-            temp.path(),
-            7202,
-            10,
-            9999,
-            Some("AgentDesk-claude-a"),
-            None,
-        );
-
-        assert!(!clear_current_msg_if_matches_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7202,
-            5555,
-            None,
-        ));
-        assert!(!clear_current_msg_if_matches_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            7202,
-            0,
-            None,
-        ));
-        assert_eq!(loaded_current_msg_id(temp.path(), 7202), Some(9999));
-    }
 
     #[test]
     fn runtime_kind_round_trips_and_direct_tui_has_no_fifo_requirement() {
@@ -1973,62 +1752,6 @@ mod stall_recovery_tests {
         assert_eq!(
             rows[0].restart_mode,
             Some(InflightRestartMode::DrainRestart)
-        );
-    }
-
-    /// After a same-turn full reset (full_response="", response_sent_offset=0),
-    /// a streaming write that itself
-    /// carries the reset (empty body) must NOT pull the offset back up via any
-    /// blanket max-merge — the patched value is preserved exactly and stays
-    /// in-bounds.
-    #[test]
-    fn watcher_stream_progress_preserves_same_turn_full_reset() {
-        let temp = TempDir::new().unwrap();
-        let channel_id = 35_580_005;
-        let session = "AgentDesk-claude-3558-e";
-        let mut state =
-            seed_watcher_stream_state(temp.path(), channel_id, session, "first attempt", 100);
-        let identity = InflightTurnIdentity::from_state(&state);
-
-        // Legitimate same-turn full reset. A reset lowers full_response/offset to 0 on purpose for the SAME turn
-        // identity — the bridge persists it; seed it via a direct write so the
-        // intentional backward reset does not trip the test-only monotonic
-        // tripwire (the production save records it OBSERVE-ONLY, never skips).
-        state.full_response = String::new();
-        state.response_sent_offset = 0;
-        force_write_state(temp.path(), &state);
-
-        // Watcher streams the retried turn from empty; the patch carries the
-        // post-reset body. No blanket max-merge: the offset follows the patch.
-        let outcome = persist_watcher_stream_progress_locked_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            channel_id,
-            Some(&identity),
-            session,
-            WatcherStreamProgressPatch {
-                current_msg_id: Some(43),
-                full_response: "retry body".to_string(),
-                response_sent_offset: 10,
-                current_tool_line: None,
-                prev_tool_status: None,
-                task_notification_kind: None,
-                any_tool_used: false,
-                has_post_tool_text: false,
-                streaming_rollover_frozen_msg_ids: Vec::new(),
-            },
-        );
-        assert_eq!(outcome, WatcherProgressOutcome::Saved);
-
-        let persisted = loaded_row(temp.path(), channel_id);
-        assert_eq!(persisted.full_response, "retry body");
-        assert_eq!(
-            persisted.response_sent_offset, 10,
-            "post-reset offset must follow the patch, not be pulled back up to the pre-reset value"
-        );
-        assert!(
-            persisted.response_sent_offset <= persisted.full_response.len(),
-            "response_sent_offset must stay in bounds after a retry reset"
         );
     }
 

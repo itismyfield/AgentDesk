@@ -52,7 +52,6 @@ async fn recovery_first_bounds_original_start_without_provider_execution() {
 }
 
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
-use crate::services::discord::formatting::restart_marker::handoff;
 use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
 use crate::services::discord::turn_bridge::spawn_turn_bridge;
 use crate::services::discord::turn_context::TurnBridgeContext;
@@ -233,95 +232,13 @@ async fn confirmed_original_registers_and_blocks_death_while_n1_rejects_syntheti
     let original = register_or_requeue(&shared, &ProviderKind::Codex, &row, &token)
         .await
         .unwrap();
-    discord::inflight::save_inflight_state(&row).unwrap();
-    let recorder = discord::recovery_engine::o_cut_recorder::start(channel.get()).await;
-    let handed_off = handoff::start_restart_handoff_from_state(
-        channel,
-        &recorder.http,
-        &shared,
-        &ProviderKind::Codex,
-        row.clone(),
-        BODY,
-    )
-    .await;
-    assert!(
-        recorder.calls().is_empty(),
-        "confirmed death must not take over the placeholder"
-    );
-    assert_eq!(
-        discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get())
-            .unwrap()
-            .turn_nonce,
-        row.turn_nonce
-    );
-    assert!(!handed_off);
     assert!(
         original.is_some(),
         "confirmed original execution still registers"
     );
+    assert!(try_recovery(&ProviderKind::Codex, channel.get()).is_err());
     drop(original);
-    discord::inflight::clear_inflight_state(&ProviderKind::Codex, channel.get());
-    assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
-}
-
-#[tokio::test]
-async fn actual_dead_original_retains_existing_handoff_and_exact_successor_cleanup_fence() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let channel = ChannelId::new(655_205_001);
-    let shared = discord::make_shared_data_for_tests();
-    let token = Arc::new(CancelToken::new());
-    let row = row(channel.get(), &token);
-    let original = register_original(&ProviderKind::Codex, channel.get(), &token)
-        .await
-        .unwrap();
-    discord::inflight::save_inflight_state(&row).unwrap();
-    let durable =
-        discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).unwrap();
-    drop(original);
-    let recorder = discord::recovery_engine::o_cut_recorder::start(channel.get()).await;
-    assert!(
-        handoff::start_restart_handoff_from_state(
-            channel,
-            &recorder.http,
-            &shared,
-            &ProviderKind::Codex,
-            durable.clone(),
-            BODY
-        )
-        .await
-    );
-    assert_eq!(
-        recorder.contents(),
-        vec![discord::turn_stop::stale_inflight_message("")],
-        "Codex hands off only the marker, never the saved partial"
-    );
-    assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
-    let successor_token = Arc::new(CancelToken::new());
-    for rebind_origin in [false, true] {
-        let mut successor = row.clone();
-        successor.rebind_origin = rebind_origin;
-        successor.turn_nonce = successor_token.turn_nonce().map(str::to_owned);
-        discord::inflight::save_inflight_state(&successor).unwrap();
-        assert!(
-            !handoff::start_restart_handoff_from_state(
-                channel,
-                &recorder.http,
-                &shared,
-                &ProviderKind::Codex,
-                durable.clone(),
-                ""
-            )
-            .await
-        );
-        assert_eq!(
-            discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get())
-                .unwrap()
-                .turn_nonce,
-            successor.turn_nonce
-        );
-    }
+    assert!(try_recovery(&ProviderKind::Codex, channel.get()).is_ok());
 }
 
 #[tokio::test(start_paused = true)]
@@ -463,24 +380,6 @@ async fn off_entries_do_not_register_wait_or_block_existing_recovery() {
     let token = Arc::new(CancelToken::new());
     with_fresh_guard_config(async {
         assert_unguarded(&provider, channel, &token).await;
-        let shared = discord::make_shared_data_for_tests();
-        let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
-        assert!(
-            handoff::start_restart_handoff_from_state(
-                ChannelId::new(channel),
-                &recorder.http,
-                &shared,
-                &provider,
-                row(channel, &token),
-                BODY
-            )
-            .await
-        );
-        assert_eq!(
-            recorder.contents(),
-            vec![discord::turn_stop::stale_inflight_message("")],
-            "Codex hands off only the marker, never the saved partial"
-        );
     })
     .await;
 }

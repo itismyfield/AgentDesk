@@ -1,5 +1,3 @@
-use std::path::Path;
-
 /// Footer shared by Claude Code modal dialogs. Selector overlays such as
 /// `/effort` render the same footer, so detection always pairs it with a
 /// dialog-specific marker line and never fires on the footer alone.
@@ -22,28 +20,6 @@ pub(crate) enum ClaudeStartupDialog {
     /// Workspace trust confirmation. `workspace` is the path the dialog displays; empty
     /// when the path line could not be located in the capture.
     WorkspaceTrust { workspace: String },
-}
-
-impl ClaudeStartupDialog {
-    pub(crate) fn label(&self) -> &'static str {
-        match self {
-            ClaudeStartupDialog::ResumeFromSummary => "resume-from-summary",
-            ClaudeStartupDialog::RateLimitFallback => "rate-limit-fallback",
-            ClaudeStartupDialog::WorkspaceTrust { .. } => "workspace-trust",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum StartupDialogPlan {
-    /// Press Enter to accept the pre-highlighted recommended option.
-    DismissWithEnter,
-    ConfirmWorkspaceTrust,
-    /// Refuse to auto-trust the displayed workspace and fail readiness fast
-    /// with an operator-actionable error instead of burning the full timeout.
-    FailUntrustedWorkspace {
-        workspace: String,
-    },
 }
 
 fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
@@ -86,30 +62,6 @@ pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStar
     None
 }
 
-pub(crate) fn plan_startup_dialog_response(dialog: &ClaudeStartupDialog) -> StartupDialogPlan {
-    plan_startup_dialog_response_with_home(dialog, dirs::home_dir().as_deref())
-}
-
-fn plan_startup_dialog_response_with_home(
-    dialog: &ClaudeStartupDialog,
-    home: Option<&Path>,
-) -> StartupDialogPlan {
-    match dialog {
-        ClaudeStartupDialog::ResumeFromSummary | ClaudeStartupDialog::RateLimitFallback => {
-            StartupDialogPlan::DismissWithEnter
-        }
-        ClaudeStartupDialog::WorkspaceTrust { workspace } => {
-            if workspace_trust_auto_accept_allowed(workspace, home) {
-                StartupDialogPlan::ConfirmWorkspaceTrust
-            } else {
-                StartupDialogPlan::FailUntrustedWorkspace {
-                    workspace: workspace.clone(),
-                }
-            }
-        }
-    }
-}
-
 fn confirmation_at_bottom(capture: &str) -> Option<&str> {
     let (body, footer) = rsplit_once_ascii_icase(capture, DIALOG_FOOTER_MARKER)?;
     footer
@@ -135,74 +87,6 @@ pub(crate) fn startup_dialog_at_bottom(capture: &str, scan_lines: usize) -> Opti
     })
 }
 
-#[derive(PartialEq, Eq)]
-pub(super) struct TrustMenu<'a> {
-    choices: [&'a str; 2],
-    selected: usize,
-    yes: usize,
-}
-
-impl<'a> TrustMenu<'a> {
-    pub(super) fn read(capture: &'a str) -> Option<Self> {
-        let body = confirmation_at_bottom(capture)?;
-        let mut rows = body.trim_end().lines().rev().map(str::trim);
-        let (second, first) = (rows.next()?, rows.next()?);
-        if rows.next() != Some("") {
-            return None;
-        }
-        let choices = [first, second].map(|row| row.strip_prefix('❯').unwrap_or(row).trim_start());
-        let labels = choices.map(|choice| {
-            choice
-                .split_once(". ")
-                .filter(|(number, _)| {
-                    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-                })
-                .map_or(choice, |(_, label)| label)
-        });
-        let yes = labels
-            .iter()
-            .position(|label| label.eq_ignore_ascii_case("Yes, I trust this folder"))?;
-        if !labels[1 - yes].eq_ignore_ascii_case("No, exit") {
-            return None;
-        }
-        let selected = match (first.starts_with('❯'), second.starts_with('❯')) {
-            (true, false) => 0,
-            (false, true) => 1,
-            _ => return None,
-        };
-        Some(Self {
-            choices,
-            selected,
-            yes,
-        })
-    }
-
-    pub(super) fn selection_order(&self) -> std::cmp::Ordering {
-        self.selected.cmp(&self.yes)
-    }
-
-    pub(super) fn confirmed_by(&self, shown: &Self) -> bool {
-        self.choices == shown.choices && shown.selected == shown.yes
-    }
-}
-
-/// Auto-trust is restricted to paths inside the operator's home directory:
-/// AgentDesk only spawns Claude TUI sessions in workspaces it manages there,
-/// so a trust dialog for such a path is just first-contact friction. Anything
-/// else — the observed case being `/` from a missing channel→workspace
-/// mapping — is a spawn-config bug that must surface as an error, not get
-/// rubber-stamped into a root-trusted Claude.
-fn workspace_trust_auto_accept_allowed(workspace: &str, home: Option<&Path>) -> bool {
-    let Some(home) = home else {
-        return false;
-    };
-    if workspace.is_empty() {
-        return false;
-    }
-    let workspace = Path::new(workspace);
-    workspace.is_absolute() && workspace.starts_with(home)
-}
-
 /// The trust dialog renders the workspace path on its own line below the
 /// `Accessing workspace:` header (blank line in between). A long path may
 /// wrap, in which case the first line is a prefix of the real path — still
@@ -225,9 +109,6 @@ fn workspace_trust_dialog_path(pane_tail: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const CAPITALIZED_FOOTER: &str = "Enter to confirm · Esc to cancel";
-    const LOWERCASE_FOOTER: &str = "enter to confirm · esc to cancel";
 
     // Captured verbatim from ~/.adk/release/debug/claude_tui.log on
     // 2026-06-11 (AgentDesk-claude----agentdesk-claude, readiness=fresh).
@@ -302,35 +183,8 @@ mod tests {
             let expected = Some(dialog);
             let lowercase_pane = pane.to_ascii_lowercase();
             for capture in [pane, &lowercase_pane] {
-                let detected = detect_claude_startup_dialog(capture);
-                assert_eq!(detected, expected, "{capture}");
-                if matches!(detected, Some(ClaudeStartupDialog::ResumeFromSummary)) {
-                    assert_eq!(
-                        plan_startup_dialog_response_with_home(
-                            &ClaudeStartupDialog::ResumeFromSummary,
-                            Some(Path::new("/Users/user"))
-                        ),
-                        StartupDialogPlan::DismissWithEnter
-                    );
-                }
+                assert_eq!(detect_claude_startup_dialog(capture), expected, "{capture}");
             }
-        }
-    }
-
-    #[test]
-    fn startup_dialog_case_variants_read_trust_menu() {
-        let lowercase_footer_pane = TRUST_DIALOG_ROOT_PANE
-            .replace(CAPITALIZED_FOOTER, LOWERCASE_FOOTER)
-            .replace("Yes, I trust this folder", "YES, I trust this folder")
-            .replace("No, exit", "no, exit");
-        for (pane, first_choice) in [
-            (TRUST_DIALOG_ROOT_PANE, "1. Yes, I trust this folder"),
-            (&lowercase_footer_pane, "1. YES, I trust this folder"),
-        ] {
-            let capture = format!("{CAPITALIZED_FOOTER}\n{pane}");
-            let menu = TrustMenu::read(&capture).unwrap_or_else(|| panic!("{capture}"));
-            assert_eq!(menu.choices[0], first_choice);
-            assert_eq!(menu.selection_order(), std::cmp::Ordering::Equal);
         }
     }
 
@@ -339,10 +193,6 @@ mod tests {
         let dialog = detect_claude_startup_dialog(RATE_LIMIT_FALLBACK_DIALOG_PANE)
             .expect("rate-limit fallback dialog must be detected");
         assert_eq!(dialog, ClaudeStartupDialog::RateLimitFallback);
-        assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/user"))),
-            StartupDialogPlan::DismissWithEnter
-        );
 
         let non_default = RATE_LIMIT_FALLBACK_DIALOG_PANE.replace("❯ 1.", "  1.");
         assert_eq!(detect_claude_startup_dialog(&non_default), None);
@@ -358,31 +208,6 @@ mod tests {
         for marker in [DIALOG_FOOTER_MARKER, RATE_LIMIT_FALLBACK_LIMIT_MARKER] {
             let incomplete = RATE_LIMIT_FALLBACK_DIALOG_PANE.replace(marker, "");
             assert_eq!(detect_claude_startup_dialog(&incomplete), None);
-        }
-    }
-
-    #[test]
-    fn trust_dialog_for_root_workspace_fails_fast_instead_of_auto_trusting() {
-        let root = tempfile::tempdir().expect("absolute test root");
-        let home = root.path().join("operator");
-        let similar_prefix = root.path().join("operator2/workspace");
-        for (path, home) in [
-            (Path::new("/"), Path::new("/Users/user")),
-            (similar_prefix.as_path(), home.as_path()),
-        ] {
-            let workspace = path.display().to_string();
-            let dialog = detect_claude_startup_dialog(&trust_dialog_pane_for(&workspace))
-                .expect("trust dialog must be detected");
-            assert_eq!(
-                dialog,
-                ClaudeStartupDialog::WorkspaceTrust {
-                    workspace: workspace.clone()
-                }
-            );
-            assert_eq!(
-                plan_startup_dialog_response_with_home(&dialog, Some(home)),
-                StartupDialogPlan::FailUntrustedWorkspace { workspace }
-            );
         }
     }
 }

@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use std::collections::HashSet;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +10,6 @@ use serenity::{ChannelId, MessageId};
 use super::SharedData;
 use super::inflight::{InflightTurnState, RelayOwnerKind, TurnSource};
 use super::outbound::delivery_record as dr; // #3089 B2c
-use super::turn_view_reconciler::note_tui_anchor_started as started;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::subscribe_hook_events;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -22,9 +19,8 @@ use crate::services::tui_prompt_dedupe::{
 use tracing::Instrument;
 
 use self::injected_prompt_policy::{
-    InjectedPromptClass, classify_injected_prompt, format_slash_command_control_note,
-    format_ssh_direct_prompt_notification, format_system_continuation_note,
-    injected_prompt_suppresses_user_turn_lifecycle,
+    InjectedPromptClass, format_slash_command_control_note, format_ssh_direct_prompt_notification,
+    format_system_continuation_note, injected_prompt_suppresses_user_turn_lifecycle,
 };
 use super::session_notice::injected_prompt_policy;
 mod hook_observer;
@@ -63,10 +59,6 @@ use self::rehydration::codex_tui_rehydrated_binding_from_rollout_path;
 #[cfg(test)]
 #[path = "tui_prompt_relay/claude_idle_tail_host_tests.rs"]
 pub(in crate::services::discord) mod bridge_gateway;
-use super::turn_view_reconciler::anchor_completion::{
-    DeferredAnchorCompletionDrain, complete_tui_direct_prompt_anchor_lifecycle_if_present,
-    decide_deferred_anchor_completion_drain,
-};
 #[cfg(unix)]
 pub(in crate::services::discord) mod herdr_source;
 #[cfg(unix)]
@@ -81,12 +73,7 @@ use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 mod relay_ownership;
 #[cfg(unix)]
 use self::relay_ownership::resolved_codex_idle_relay_binding;
-use self::relay_ownership::{
-    RelayEmissionKind, TuiDirectObservedLeaseEarlyReturnGuard, claim_should_adopt_relay_owner,
-    clear_observed_external_turn_lease_if_current, external_input_relay_binding,
-    external_input_relay_output_path, external_input_relay_start_offset,
-    parse_external_input_relay_owner, record_observed_external_turn_lease,
-};
+use self::relay_ownership::{RelayEmissionKind, clear_observed_external_turn_lease_if_current};
 
 pub(in crate::services::discord) mod synthetic_start;
 #[cfg(unix)]
@@ -99,7 +86,6 @@ pub(in crate::services::discord) use super::task_notification_delivery::backgrou
 mod claude_idle_runtime;
 #[cfg(unix)]
 mod claude_source;
-mod headless;
 #[cfg(unix)]
 mod source_tick;
 // #5188: session-rotation settle pass (pure planner always compiled + tested).
@@ -110,14 +96,7 @@ pub(super) use self::claude_idle_runtime::resolve_known_tmux_channel_id;
 pub(super) use self::claude_idle_runtime::resolve_rehydrated_claude_tmux_channel_id;
 #[cfg(unix)]
 use self::claude_idle_runtime::{
-    DEAD_ORPHANED_PANE_PROBE_DELAY, DEAD_ORPHANED_PANE_PROBE_SAMPLES,
-    claude_tui_rehydrate_start_offset, resolve_rehydrated_tmux_channel_id,
-    spawn_claude_idle_transcript_relay,
-};
-#[cfg(unix)]
-use self::claude_source::{
-    claude_continuation_binding_supersedes_launch, claude_tui_runtime_binding_matches_launch,
-    resolved_claude_idle_relay_transcript_path,
+    claude_tui_rehydrate_start_offset, spawn_claude_idle_transcript_relay,
 };
 #[cfg(unix)]
 pub(in crate::services::discord) use self::claude_source::{

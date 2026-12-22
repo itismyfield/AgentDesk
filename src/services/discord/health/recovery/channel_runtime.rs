@@ -191,24 +191,3 @@ pub(super) async fn hydrate_pending_queue_from_disk(
     }
     Ok(result)
 }
-
-/// #1672: Resolve a usable tmux session name for cancel observability.
-///
-/// Order: live tmux watcher binding → persistent inflight state file →
-/// `discord_session.channel_name` rendered through the provider's tmux
-/// naming convention. Returns `None` when none of those sources knows
-/// about the channel — at which point cancel observability falls back
-/// to whatever the caller passed in (typically empty).
-pub async fn resolve_tmux_session_for_cancel(
-    registry: &HealthRegistry,
-    provider_name: &str,
-    channel_id: ChannelId,
-) -> Option<String> {
-    let provider = ProviderKind::from_str(provider_name)?;
-    let shared = shared_for_provider(registry, &provider, channel_id).await?;
-    let data = shared.core.lock().await;
-    data.sessions
-        .get(&channel_id)
-        .and_then(|session| session.channel_name.as_ref())
-        .map(|channel_name| provider.build_tmux_session_name(channel_name))
-}

@@ -1,7 +1,5 @@
 //! Rollout discovery, session metadata matching, and path identity.
 
-use serde_json::Value;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -25,11 +23,6 @@ pub fn observe_rollout_turn_state(
     rollout_path: &Path,
 ) -> crate::services::tui_turn_state::TuiTurnState {
     crate::services::tui_turn_state::observe_codex_jsonl_turn_state(rollout_path)
-}
-
-pub fn rollout_file_matches_cwd(rollout_path: &Path, cwd: &Path) -> bool {
-    let canonical_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    rollout_session_cwd_matches(rollout_path, &canonical_cwd)
 }
 
 /// Find a codex rollout transcript by its session UUID alone, scanning the
@@ -85,40 +78,4 @@ fn test_sessions_directory_admitted(sessions_dir: &Path) -> bool {
     !crate::config::test_instance::requested()
         || crate::config::test_instance::environment::provider_home("codex")
             .is_ok_and(|home| home.is_some_and(|home| sessions_dir == home.join("sessions")))
-}
-
-fn rollout_session_cwd_matches(path: &Path, cwd: &Path) -> bool {
-    rollout_session_meta_matches(path, cwd, None)
-}
-
-fn rollout_session_meta_matches(path: &Path, cwd: &Path, session_id: Option<&str>) -> bool {
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let reader = std::io::BufReader::new(file);
-    for line in reader.lines().map_while(Result::ok).take(20) {
-        let Ok(json) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if json.get("type").and_then(Value::as_str) != Some("session_meta") {
-            continue;
-        }
-        let Some(payload) = json.get("payload") else {
-            continue;
-        };
-        if let Some(expected_session_id) = session_id {
-            let Some(actual_session_id) = payload.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            if actual_session_id != expected_session_id {
-                continue;
-            }
-        }
-        let Some(raw_cwd) = payload.get("cwd").and_then(Value::as_str) else {
-            continue;
-        };
-        let session_cwd = std::fs::canonicalize(raw_cwd).unwrap_or_else(|_| PathBuf::from(raw_cwd));
-        return session_cwd == cwd;
-    }
-    false
 }

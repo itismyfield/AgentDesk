@@ -49,9 +49,6 @@ impl Transitions {
         self.job.is_some()
     }
 
-    pub(super) fn has_apply_job(&self) -> bool {
-        self.job.as_ref().is_some_and(|job| job.apply)
-    }
     pub(super) fn new(receiver: Option<Receiver>, stop: watch::Receiver<bool>) -> Self {
         let job = None;
         Self {

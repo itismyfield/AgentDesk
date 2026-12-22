@@ -314,36 +314,6 @@ pub(super) async fn take_and_merge_wip_warning(
     (wip_warning, reply_context)
 }
 
-// Restore a taken WIP warning under the same provider-scoped key when turn start fails.
-pub(super) async fn put_back_turn_end_wip_warning(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    warning: Option<&str>,
-    reason: Option<&str>,
-) {
-    let Some(warning) = warning else {
-        return;
-    };
-    if let Err(error) =
-        super::super::turn_bridge::recovery_text::restore_turn_end_wip_warning_after_take(
-            shared.pg_pool.as_ref(),
-            provider,
-            channel_id.get(),
-            warning,
-        )
-        .await
-    {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            provider = provider.as_str(),
-            reason = reason.unwrap_or("unknown"),
-            error = %error,
-            "failed to put back turn-end WIP warning after TUI-busy enqueue refusal"
-        );
-    }
-}
-
 type PlannedSessionSelection = (Option<String>, &'static str, Option<usize>);
 
 #[allow(clippy::too_many_arguments)]
@@ -592,32 +562,6 @@ pub(in crate::services::discord) async fn release_mailbox_after_placeholder_post
             "intake_placeholder_post_failed",
         );
         true
-    } else {
-        false
-    }
-}
-
-pub(in crate::services::discord) async fn release_mailbox_after_hosted_tui_busy_pre_submit(
-    shared: &Arc<SharedData>,
-    provider: &super::super::ProviderKind,
-    channel_id: ChannelId,
-) -> bool {
-    let finish = super::super::mailbox_finish_turn(shared, provider, channel_id).await;
-    if finish.mailbox_online && finish.has_pending {
-        // #4270 B — edge-trigger conversion: do NOT re-arm the fast ~2s deferred
-        // kickoff for a hosted-TUI busy-defer release (that fixed-delay re-kick,
-        // combined with the mailbox-only kickoff gate, was the ~2s promote
-        // spin). Arm ONLY the slow (60s) fail-open backstop; the fast wakeup is
-        // delegated to the watcher-idle re-drain when the TUI reaches Idle, and
-        // the pre-claim readiness gate (#4270 A) absorbs any interim kick
-        // without re-claiming the mailbox.
-        super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "hosted_tui_busy_pre_submit_pending",
-        )
-        .await
     } else {
         false
     }

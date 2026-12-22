@@ -61,8 +61,6 @@ pub struct RegisteredSession {
     pub last_seen_at: DateTime<Utc>,
 }
 
-impl RegisteredSession {}
-
 /// Mutation events published on the registry's broadcast channel. The E3
 /// supervisor will use these to know when to spawn or stop a watcher.
 #[derive(Clone, Debug, PartialEq, Eq)]

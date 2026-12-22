@@ -20,7 +20,6 @@ fn an_output_source_survives_lease_and_pending_restore_without_restamping() {
         LOGICAL,
         RuntimeHandoffKind::ClaudeTui,
         &source.path,
-        chrono::Utc::now(),
     );
     assert_eq!(lease.hosted_source.as_ref().unwrap().execution_nonce, N1);
     assert_eq!(lease.hosted_source.as_ref().unwrap().source, source);

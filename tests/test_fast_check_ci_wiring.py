@@ -49,7 +49,6 @@ CFG_SHIM_CONSUMERS = (
     "src/services/discord/turn_bridge/mod.rs",
     "src/services/discord/outbound/delivery_record.rs",
     "src/services/discord/router/message_handler.rs",
-    "src/services/discord/router/message_handler/watchdog.rs",
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",
     "src/services/discord/turn_finalizer.rs",
@@ -720,10 +719,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for selector in (
             "services::session_forwarding",
             "task_notification",
-            "services::discord::tmux::tmux_watcher::discrete_trigger_marker::tests",
             "inflight::terminal_delivery_evidence_loss::tests",
             "services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests",
-            "watcher_terminal_commit_identity_mismatch_skips_without_clobbering_newer_row",
             "identity_guarded_save_rejects_stale_write_against_newer_turn",
         ):
             self.assertIn(selector, selectors)
@@ -1092,7 +1089,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         cross_os_paths = paths_filter_definitions(workflow)["cross_os_rust"]
         owners = {
             "src/services/claude/**": "src/services/claude/tui_session_launch.rs",
-            "src/services/session_host/**": "src/services/session_host/tmux_host.rs",
+            "src/services/session_host/**": "src/services/session_host/herdr_registry.rs",
         }
         self.assertTrue(selects(cross_os_paths, "src/services/session_host.rs"))
         for selector, sample in owners.items():

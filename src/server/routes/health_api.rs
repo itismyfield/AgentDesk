@@ -304,20 +304,13 @@ fn registry_purge_decision(purge_requested: bool, repair_status: &str) -> Regist
     }
 }
 
-/// Fold worker recovery reasons into health for both `health_response` branches. Flapping
-/// stays out (reported as `worker_restart_flapping`) so it cannot trip the deploy gate.
 fn apply_worker_recovery_reasons(
     status: &mut health::HealthStatus,
     degraded_reasons: &mut Vec<serde_json::Value>,
 ) {
-    use crate::server::worker_recovery::RecoveryReasonSeverity;
     for reason in crate::server::worker_recovery::recovery_health_reasons() {
-        let worsened = match reason.severity {
-            RecoveryReasonSeverity::Unhealthy => health::HealthStatus::Unhealthy,
-            RecoveryReasonSeverity::Degraded => health::HealthStatus::Degraded,
-        };
-        *status = status.worsen(worsened);
-        degraded_reasons.push(serde_json::json!(reason.reason));
+        *status = status.worsen(health::HealthStatus::Degraded);
+        degraded_reasons.push(serde_json::json!(reason));
     }
 }
 

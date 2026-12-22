@@ -51,7 +51,7 @@ async fn session_evidence_stale_working_pending_is_observation_only_pg() {
     let tmux = ScriptedTmux::install();
     tmux.fail_probes(true);
     assert!(
-        crate::services::platform::tmux::version().is_err(),
+        !crate::services::platform::tmux::has_session("AgentDesk-claude-evidence"),
         "poisoned executable must fail"
     );
     tmux.take_calls();

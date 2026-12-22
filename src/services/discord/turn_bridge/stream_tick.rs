@@ -251,7 +251,6 @@ pub(super) async fn run_bridge_stream_tick(
     macro_rules! reconcile_tick_runtime_from_inflight {
         ($current_msg_id_before_save:expr) => {{
             runtime::reconcile_tick_runtime_from_inflight(
-                shared_owned.as_ref(),
                 &mut tick_runtime!(),
                 $current_msg_id_before_save,
             );

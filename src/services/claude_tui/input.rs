@@ -15,7 +15,6 @@ pub use user_receipt::native_read_byte_total;
 pub use user_receipt::revalidate_native_pin;
 pub use user_receipt::{ReceiptSourceIdentity, UserReceipt};
 
-pub(crate) use crate::services::tui_input::prompt_plan::validate_prompt_text;
 pub use crate::services::tui_input::prompt_plan::{
     PromptReadinessSnapshot, TuiInputAction, plan_prompt_submit,
 };
@@ -30,8 +29,7 @@ const PROMPT_READY_DEBUG_TAIL_LINES: usize =
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 const PROMPT_READY_TIMEOUT_ERROR_PREFIX: &str = "timeout waiting for claude tui";
-pub const PROMPT_READY_CANCELLED_ERROR: &str =
-    super::host_input::LegacyInput::Claude.cancelled();
+pub const PROMPT_READY_CANCELLED_ERROR: &str = super::host_input::LegacyInput::Claude.cancelled();
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptReadinessKind {
     FreshTurn,
@@ -71,10 +69,6 @@ fn fresh_prompt_ready_timeout() -> Duration {
 }
 
 impl PromptReadinessKind {
-    fn is_followup(self) -> bool {
-        matches!(self, Self::ProvenWarmFollowup | Self::Followup)
-    }
-
     fn timeout(self) -> Duration {
         match self {
             Self::FreshTurn => fresh_prompt_ready_timeout(),
@@ -83,21 +77,10 @@ impl PromptReadinessKind {
             }
         }
     }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::FreshTurn => "fresh",
-            Self::Followup | Self::ProvenWarmFollowup | Self::LocalControl => "follow-up",
-        }
-    }
 }
 
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
     error.starts_with(PROMPT_READY_TIMEOUT_ERROR_PREFIX)
-}
-
-pub fn is_prompt_ready_cancelled_error(error: &str) -> bool {
-    error == PROMPT_READY_CANCELLED_ERROR
 }
 
 pub fn prompt_readiness_snapshot_from_capture(

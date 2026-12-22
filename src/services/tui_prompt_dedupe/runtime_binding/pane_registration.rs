@@ -40,11 +40,8 @@ static FAILED_PANES: LazyLock<Mutex<HashMap<Pane, UnreadyPane>>> = LazyLock::new
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static BLOCK_ALIAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 #[cfg(any(test, feature = "test-support"))]
-thread_local! { pub static BEFORE_JUDGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) }; }
-#[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static BEFORE_COMPLETE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) }; }
 
-// The rehydrate pass registers through `register_judged_claude_pane`; these unjudged forms are for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn register_claude_pane(tmux: &str, channel: u64, binding: TuiRuntimeBinding) {
     register_claude_pane_with(tmux, channel, binding, Record::Stat);
@@ -60,102 +57,6 @@ pub fn register_launched_claude_pane(
 ) -> bool {
     register_claude_pane_with_cause(tmux, channel, binding, Record::Stat, context_path)
         .is_some_and(Persisted::published)
-}
-
-/// A rehydrate pass's registration of `binding`, decided from the pane's binding `judged`. It is
-/// given up when a hook moved the binding since, so a stale source never replaces a newer one.
-pub fn register_judged_claude_pane(
-    tmux: &str,
-    channel: u64,
-    binding: TuiRuntimeBinding,
-    context_path: Option<&std::path::Path>,
-    judged: Option<&TuiRuntimeBinding>,
-) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(seam) = BEFORE_JUDGED.with_borrow_mut(Option::take) {
-        seam();
-    }
-    // Offsets move under a live relay; only the source a pass judged from is compared.
-    let source =
-        |b: &TuiRuntimeBinding| (b.runtime_kind, b.session_id.clone(), b.output_path.clone());
-    let unmoved = |authority: &TmuxSourceAuthority<'_>| {
-        runtime_binding_for_tmux_session_under_source_authority(authority)
-            .as_ref()
-            .map(source)
-            == judged.map(source)
-    };
-    register_claude_pane_judged(tmux, channel, binding, Record::Stat, context_path, unmoved)
-        .is_some_and(Persisted::published)
-}
-
-/// A new launch may replace the mirror of a prior execution. The mirror and the
-/// binding log are checked together under source authority before publishing.
-pub fn register_owned_claude_launch(
-    tmux: &str,
-    channel: u64,
-    nonce: &str,
-    binding: TuiRuntimeBinding,
-    context_path: &std::path::Path,
-) -> Result<bool, String> {
-    use binding_events::BindingTarget;
-
-    with_tmux_source_authority(tmux, |authority| {
-        if launch_cause(authority, channel, &binding, Some(context_path))
-            != Some(CauseSource::Launch)
-            || binding_context::observe_spawn_nonce_marker(tmux)
-                != SpawnNonceMarker::Known(nonce.to_owned())
-        {
-            return Err("launch identity changed".into());
-        }
-        if let Some(existing) = runtime_binding_for_tmux_session_under_source_authority(authority) {
-            let events = binding_events::binding_events_since(channel, 0)
-                .map_err(|error| error.to_string())?;
-            let prior = events
-                .iter()
-                .rev()
-                .filter(|event| event.tmux_session == tmux && event.provider == "claude")
-                .find_map(|event| {
-                    let path = match &event.new {
-                        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
-                            source.path.to_str()
-                        }
-                        BindingTarget::Pending {
-                            payload_transcript_path,
-                            ..
-                        } => payload_transcript_path.as_deref(),
-                        BindingTarget::Rejected { .. } => return None,
-                    };
-                    Some((event.execution_nonce.as_deref(), path))
-                });
-            if prior.is_some_and(|(execution, _)| execution == Some(nonce)) {
-                return Ok(false);
-            }
-            if existing.runtime_kind != RuntimeHandoffKind::ClaudeTui
-                || !prior.is_some_and(|(execution, path)| {
-                    execution.is_some() && path == Some(existing.output_path.as_str())
-                })
-            {
-                return Err("runtime binding provenance unavailable".into());
-            }
-        }
-        let key = pane_key(tmux);
-        begin_pane_registration(&key, &binding);
-        let published = register_rehydrated_under_source_authority(
-            authority,
-            "claude",
-            channel,
-            binding,
-            Record::Stat,
-            CauseSource::Launch,
-        )
-        .is_some_and(Persisted::published);
-        finish_under_authority(&key, published);
-        if published {
-            Ok(true)
-        } else {
-            Err("launch binding publication refused".into())
-        }
-    })
 }
 
 pub fn register_rehydrated_tmux_runtime_binding_under_source_authority(
@@ -198,12 +99,6 @@ pub(crate) fn register_claude_pane_with(
     record: Record,
 ) -> Option<Persisted> {
     register_claude_pane_with_cause(tmux, channel, binding, record, None)
-}
-
-/// `register_judged_claude_pane` of the pane's own binding, given up if a hook moved it since.
-pub fn register_unmoved_claude_pane(tmux: &str, channel: u64, binding: TuiRuntimeBinding) -> bool {
-    let judged = binding.clone();
-    register_judged_claude_pane(tmux, channel, binding, None, Some(&judged))
 }
 
 #[cfg(any(test, feature = "test-support"))]

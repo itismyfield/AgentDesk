@@ -268,18 +268,14 @@ pub(super) struct DeliveryEpilogueContext<'a> {
     pub(super) turn_id: &'a String,
     pub(super) full_response: &'a String,
     pub(super) delivery_response: &'a String,
-    pub(super) transport_error: bool,
     /// The turn ends on the bridge's provider failure notice (see `is_provider_failure_turn`).
     pub(super) provider_failure: bool,
     pub(super) claude_tui_followup_pre_submit_requeue_candidate: bool,
     pub(super) claude_tui_busy_requeue_pending: bool,
     pub(super) busy_attempt_cost: std::time::Duration,
-    pub(super) tui_error_classification: TuiErrorClassification,
     pub(super) terminal_delivery_committed: bool,
     pub(super) already_receipted: bool,
     pub(super) terminal_body_visible: bool,
     pub(super) preserve_inflight_for_cleanup_retry: bool,
-    pub(super) bridge_relay_delegated_to_watcher: bool,
-
     pub(super) inflight_generation: u64,
 }
