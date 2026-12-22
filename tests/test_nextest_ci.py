@@ -246,7 +246,7 @@ class SweepReuse(Fixture):
                     "repository": self.repo, "head_repository": self.repo, "head_sha": self.HEAD,
                     "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
         names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
-                 "Non-lib tests", "Lint runner", "CI required", "Script checks runner",
+                 "Non-lib tests", "Lint runner", "CI required", "fake_e2e / Fake Discord and Herdr", "Script checks runner",
                  *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2", "contracts3", "e2e"))]
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
         self.audit_job = self.jobs[2]
@@ -371,6 +371,16 @@ class SweepReuse(Fixture):
             reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
             self.assertEqual(reused.read_bytes(), original.read_bytes())
 
+
+    def test_reuse_requires_the_source_run_to_have_passed_fake_e2e(self):
+        self.prepare_sweep()
+        fake = next(job for job in self.jobs if job["name"] == "fake_e2e / Fake Discord and Herdr")
+        for conclusion in ("skipped", "failure"):
+            for mode in ("main", "pr"):
+                with self.subTest(conclusion=conclusion, mode=mode), mock.patch.dict(fake, conclusion=conclusion):
+                    self.assertEqual(self.invoke(mode), "", self.out.getvalue())
+                    self.assertIn("required sweep jobs did not all succeed", self.out.getvalue())
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
 
     def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
         self.prepare_sweep()
