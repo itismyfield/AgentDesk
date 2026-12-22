@@ -84,8 +84,8 @@ pub(super) async fn admit(
     match observed {
         Err(_) if intake_route::routed_home(provider, channel).is_some() => None,
         Err(remote) => Some(leave_unread(remote)),
-        Ok(IntakeRoute::Hold(detail)) => Some(
-            match super::boot_custody::check_hold(provider, channel, &detail) {
+        Ok(IntakeRoute::Hold(detail)) => {
+            Some(match intake_route::check_hold(provider, channel, &detail) {
                 Ok(()) => IntakeAdmission::DeferredWriterBoot(
                     detail,
                     super::turn_mode_uploads(deps, submission, channel_id).await,
@@ -94,8 +94,8 @@ pub(super) async fn admit(
                     cause,
                     reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
                 },
-            },
-        ),
+            })
+        }
         Ok(IntakeRoute::Unselected | IntakeRoute::Gateway) => None,
     }
 }
