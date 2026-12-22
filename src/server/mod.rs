@@ -681,7 +681,7 @@ mod message_outbox_retry_tests {
     }
 }
 
-use outbox_worker::claim::claim_pending_message_outbox_batch_pg;
+use outbox_worker::claim::{claim_pending_message_outbox_batch_pg, holds_claim_lease_pg};
 
 async fn drain_message_outbox_batch_once<F, Fut, Attempt>(
     pg_pool: &PgPool,
@@ -721,6 +721,16 @@ where
                 }
             })
             .await;
+            continue;
+        }
+        let lease = holds_claim_lease_pg(pg_pool, row).await;
+        if !matches!(lease, Ok(true)) {
+            tracing::warn!(
+                outbox_id = row.id,
+                claim_owner = %row.claim_owner,
+                error = ?lease.err(),
+                "[outbox] claim lease not confirmed, skipping send"
+            );
             continue;
         }
         let (status, err_text) = match &row.attachment {
