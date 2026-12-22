@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a2616
 verify_helper_hash scripts/ci/reuse_pr_sweep.py c39fa376a6aaa2ee443b2d1a5d91b248d034120b7aab0aee5765978441cafe15 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 3305c3441e6423bfe3d09058c7131aa2966d1a3d3562cdfeb51d99894be25917 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 693b454d94a7402c61dbd6bef07ea74a1979bd440052b4e830953d89ae2680ab || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1

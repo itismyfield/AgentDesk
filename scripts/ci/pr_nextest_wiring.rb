@@ -319,8 +319,9 @@ module PrNextestWiring
     windows_steps = if shard == "windows"
       rust_action = action_pin(jobs.slice("rust_build"), "dtolnay/rust-toolchain")
       rust_cache = action_pin(jobs.slice("rust_build"), "Swatinem/rust-cache")
+      mingw_cache = action_pin(jobs, "actions/cache")
       [
-        {"name" => "Cache MinGW packages", "if" => "runner.environment == 'github-hosted'", "uses" => "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        {"name" => "Cache MinGW packages", "if" => "runner.environment == 'github-hosted'", "uses" => mingw_cache,
          "with" => {"path" => "${{ runner.temp }}/mingw-apt/*.deb", "key" => "mingw-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}"}},
         {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
         {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing", "with" => {"enabled" => "${{ runner.environment == 'github-hosted' }}"}},
