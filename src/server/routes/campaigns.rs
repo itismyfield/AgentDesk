@@ -443,9 +443,12 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
+    const OWNER: u64 = 7001;
+
     fn router_with_pool(pool: Option<sqlx::PgPool>) -> Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("campaign-test-token".into());
+        config.discord.owner_id = Some(OWNER);
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: pool,

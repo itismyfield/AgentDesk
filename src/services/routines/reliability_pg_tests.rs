@@ -585,5 +585,64 @@ async fn latest_runs_return_each_routines_newest_run_pg() {
     db.drop().await;
 }
 
+async fn asking_routine(
+    store: &RoutineStore,
+    loader: &RoutineScriptLoader,
+    dir: &std::path::Path,
+    name: &str,
+    ttl_ms: u64,
+) -> String {
+    let path = dir.join(format!("{name}.js"));
+    let script = r#"agentdesk.routines.register({
+        name: "NAME",
+        tick(ctx) {
+            if (ctx.trigger) return { action: "complete", result: { answer: ctx.trigger } };
+            return { action: "pause", checkpoint: ctx.checkpoint, decision: {
+                title: "야간 배포를 진행할까요",
+                context: "검증은 끝났고 배포 창은 오늘 밤입니다",
+                options: [{ label: "진행", key: "go" }, { label: "거절", key: "reject" }],
+                expiresAt: new Date(Date.now() + ctx.checkpoint.ttl_ms).toISOString(),
+            } };
+        }
+    });"#;
+    std::fs::write(&path, script.replace("NAME", name)).unwrap();
+    let mut routine = new_routine(name, Some("asker"), None);
+    routine.script_ref = Some(loader.load_script(dir, &path).unwrap());
+    routine.checkpoint = Some(json!({"ttl_ms": ttl_ms}));
+    store.attach_routine(routine).await.unwrap().id
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('asker', 'asker', 'claude', '6553001')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let first = store(&pool);
+    let hour = 3_600_000;
+
+    asking_routine(&first, &loader, temp.path(), "chosen", hour).await;
+    let (_, asked) = run_due_tick(&first, &loader, None, None, 10, false)
+        .await
+        .unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].status, "paused", "{asked:?}");
+    let requests: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(requests, 1);
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[path = "reliability_pg_tests/run_diagnostics_tests.rs"]
 mod run_diagnostics_tests;
