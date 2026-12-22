@@ -2077,7 +2077,7 @@ async fn native_9054_answered_holds_settle_after_restart_past_a_foreign_receipt_
 #[tokio::test]
 async fn native_9054_ended_tmux_hold_settles_without_a_channel_writer_pg() {
     use super::native_redesign_red::{r3_boot, r3_channel};
-    use crate::services::discord::turn_finalizer::native_effects::retry_reactions;
+    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -2101,10 +2101,10 @@ async fn native_9054_ended_tmux_hold_settles_without_a_channel_writer_pg() {
     commit_cancel(&shared, channel, &id).await;
     drop(shared);
     let shared = r3_boot(&root, &authority, &pool, 2);
-    retry_reactions(&shared).await;
+    retry_channels(&shared).await;
     assert!(holds_input(&shared, channel));
     tmux.mark_dead_pane();
-    retry_reactions(&shared).await;
+    retry_channels(&shared).await;
     let owner = r3_channel(&shared, channel).await;
     assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
     assert!(!holds_input(&shared, channel));

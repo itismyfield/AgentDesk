@@ -1,4 +1,4 @@
-use super::native_effects::{NativeEffectPorts, capture_evidence};
+use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions};
 use super::terminal_handler::{
     native_row_matches,
     native_supply::{
@@ -293,6 +293,21 @@ async fn settle_ended(
     NativeEffectPorts::new(shared)
         .drive_execution(owner, id, true)
         .await
+}
+
+pub async fn retry_channels(shared: &Arc<SharedData>) {
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return;
+    };
+    for channel in owners.delivery_channels() {
+        if let Ok(Some(owner)) = owners.existing(channel).await {
+            drain_reactions(shared, &owner).await;
+            if let Err(detail) = recover_ended(shared, ChannelId::new(channel), &owner, None).await
+            {
+                tracing::warn!(channel_id = channel, %detail, "native execution recovery pending");
+            }
+        }
+    }
 }
 
 async fn recover_terminated(

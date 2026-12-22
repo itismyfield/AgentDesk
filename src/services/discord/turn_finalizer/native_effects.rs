@@ -1073,24 +1073,7 @@ impl ChannelOwner {
     }
 }
 
-pub async fn retry_reactions(shared: &Arc<SharedData>) {
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
-        return;
-    };
-    for channel in owners.delivery_channels() {
-        if let Ok(Some(owner)) = owners.existing(channel).await {
-            drain_reactions(shared, &owner).await;
-            if let Err(detail) =
-                super::active_supply::recover_ended(shared, ChannelId::new(channel), &owner, None)
-                    .await
-            {
-                tracing::warn!(channel_id = channel, %detail, "native execution recovery pending");
-            }
-        }
-    }
-}
-
-async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwner) {
+pub(super) async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwner) {
     use crate::services::discord::turn_view_reconciler::TurnViewDelivery;
     use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
     let _driver = owner.reactions.lock().await;
