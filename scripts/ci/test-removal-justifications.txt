@@ -31,6 +31,7 @@ adk-engine services::message_outbox_circuit_authority_tests::fence_non_circuit_r
 adk-engine services::message_outbox_circuit_authority_tests::fence_revoked_authority_cancels_processing_row_pg | removed | #9307: 차단 표시를 넣는 코드가 없어 차단 판정 삭제
 adk-engine services::message_outbox_circuit_authority_tests::fence_superseded_epoch_cancels_processing_row_pg | removed | #9307: 차단 표시를 넣는 코드가 없어 차단 판정 삭제
 adk-runtime config::snapshot_reader_tests::snapshot_facades_keep_published_value_and_preserve_boot_fallback | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime services::codex_tui::host_input::tests::persisted_input_refuses_legacy_and_rejects_unregistered_markers | removed | Refs #10162: non_tmux_targets_get_no_keys now checks both persisted markers as well as the refusal and absence of writes.
 adk-runtime services::tui_o::store::codex_provenance::p5a2_tests::p5a2_schema1_readback_is_owned_and_read_only | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::codex_provenance::submit_floor::tests::s2b1a_strict_old_reader_rejects_schema2_and_unknown_schema1_without_writes | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::ledger::operator_resume_tests::operator_resume_invalid_and_duplicate_records_neither_grant_nor_violate | removed | keep-essential-tests-1202: 6범주 밖

@@ -512,15 +512,11 @@ pub(in crate::services::discord::turn_finalizer) fn resolve_pending(
         ) else {
             return Err("cold pending exact transcript not verified".into());
         };
-        let binding = dedupe::TuiRuntimeBinding {
-            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            output_path: pin.transcript.display().to_string(),
-            session_id: Some(pin.session_id.clone()),
-            last_offset: pin.offset,
-            relay_output_path: None,
-            input_fifo_path: None,
-            relay_last_offset: None,
-        };
+        let binding = dedupe::TuiRuntimeBinding::claude(
+            pin.transcript.display().to_string(),
+            Some(pin.session_id.clone()),
+            pin.offset,
+        );
         let published = dedupe::pane_registration::register_claude_pane_under_source_authority(
             authority,
             channel,
