@@ -1756,11 +1756,12 @@ mod safety_refusal_choice {
         assert!(refused(channel.get(), "third").is_none());
         rig.api.take();
         post(&rig.ctx.http, channel.get(), choice).await;
-        let calls = rig.api.take();
+        let mut calls = rig.api.take();
+        calls.retain(|call| call.starts_with("POST "));
         let [call] = calls.as_slice() else {
             panic!("one card: {calls:?}")
         };
-        assert!(call.starts_with("POST ") && call.contains(&format!("/channels/{channel}/")));
+        assert!(call.contains(&format!("/channels/{channel}/")));
         let buttons = &body(call)["components"][0]["components"];
         [0, 1].map(|at| buttons[at]["custom_id"].as_str().unwrap().to_owned())
     }

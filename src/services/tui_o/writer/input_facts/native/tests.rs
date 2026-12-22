@@ -586,10 +586,10 @@ fn a_refused_prompt_leaves_the_joined_prompt_to_complete() {
     let settled = f.reopen().evidence(&registrations).unwrap();
     let disposition = |ticket: &Ticket| {
         let found = settled.iter().find(|evidence| evidence.ticket == *ticket);
-        found.map(|evidence| evidence.disposition)
+        found.map(|evidence| &evidence.disposition)
     };
-    assert_eq!(disposition(&first), Some(Disposition::Cancelled));
-    assert_eq!(disposition(&joined), Some(Disposition::Executed));
+    assert_eq!(disposition(&first), Some(&Disposition::Cancelled));
+    assert_eq!(disposition(&joined), Some(&Disposition::Executed));
     assert!(jsonl_completion_scan_idle(&Claude, path));
     assert_eq!(
         posted(&f, &rows, IDENTITY_VERSION),
