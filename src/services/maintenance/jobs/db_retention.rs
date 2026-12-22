@@ -832,13 +832,6 @@ mod tests {
         db.drop().await;
     }
 
-    async fn ids(pool: &PgPool, sql: &'static str) -> Vec<String> {
-        sqlx::query_scalar(sql)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_else(|err| panic!("id query `{sql}`: {err}"))
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn quality_event_retention_rolls_turn_events_into_the_monthly_aggregate() {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
