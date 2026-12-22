@@ -219,28 +219,8 @@ pub async fn edit_message_with_retry<G: TurnGateway + ?Sized>(
 }
 
 #[derive(Debug, Default)]
-struct PlaceholderSlotState {
-    revoked: bool,
-    entry: PlaceholderEntry,
-}
-
-impl std::ops::Deref for PlaceholderSlotState {
-    type Target = PlaceholderEntry;
-
-    fn deref(&self) -> &Self::Target {
-        &self.entry
-    }
-}
-
-impl std::ops::DerefMut for PlaceholderSlotState {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.entry
-    }
-}
-
-#[derive(Debug, Default)]
 pub struct PlaceholderEntrySlot {
-    state: Mutex<PlaceholderSlotState>,
+    state: Mutex<PlaceholderEntry>,
 }
 
 /// Exact process-local authority for one controller entry incarnation.
@@ -293,15 +273,6 @@ impl PlaceholderController {
             key: key.clone(),
             slot: self.entry(key),
         }
-    }
-
-    pub(super) async fn revoke_incarnation(&self, incarnation: &PlaceholderIncarnation) {
-        let mut guarded = incarnation.slot.state.lock().await;
-        guarded.revoked = true;
-        drop(guarded);
-        self.entries.remove_if(&incarnation.key, |_, current| {
-            Arc::ptr_eq(current, &incarnation.slot)
-        });
     }
 
     /// Sweep entries whose state is terminal (Completed/Aborted) or
@@ -384,10 +355,6 @@ impl PlaceholderController {
     ) -> PlaceholderControllerOutcome {
         let key = &incarnation.key;
         let mut guarded = incarnation.slot.state.lock().await;
-        if guarded.revoked {
-            return PlaceholderControllerOutcome::Rejected;
-        }
-
         // Forbid re-activating after a terminal transition — placeholder_sweeper
         // owns stale-Active recovery and we never want to drag a closed card
         // back into the Active state.
@@ -610,34 +577,6 @@ impl PlaceholderController {
         }
     }
 
-    /// Invalidate only the render coalescer for a live entry. The sweeper uses
-    /// this after an external Discord edit races with owner revival so the next
-    /// ordinary live render must PATCH the visible card back to Active.
-    pub(super) async fn invalidate_render_cache(&self, key: &PlaceholderKey) -> bool {
-        let Some(entry) = self.entries.get(key).map(|entry| entry.clone()) else {
-            return false;
-        };
-        let mut guarded = entry.state.lock().await;
-        guarded.last_rendered = None;
-        guarded.last_live_events_block = None;
-        guarded.last_live_events_edit_at = None;
-        true
-    }
-
-    /// Revoke one current incarnation and remove it without emitting a Discord
-    /// PATCH. The slot mutex serializes revocation with PATCH admission and
-    /// commit, so a caller retaining this slot cannot commit after detachment.
-    pub(super) async fn revoke_and_detach(&self, key: &PlaceholderKey) {
-        let Some(slot) = self.entries.get(key).map(|entry| entry.clone()) else {
-            return;
-        };
-        self.revoke_incarnation(&PlaceholderIncarnation {
-            key: key.clone(),
-            slot,
-        })
-        .await;
-    }
-
     /// Drop a key from the controller without emitting any Discord PATCH.
     /// Used by rollover-retarget paths that do not retain a PATCH incarnation.
     pub(super) fn detach(&self, key: &PlaceholderKey) {
@@ -679,8 +618,6 @@ mod edit_retry_tests {
     struct ScriptedGateway {
         responses: tokio::sync::Mutex<Vec<Result<(), String>>>,
         calls: AtomicUsize,
-        edit_started: tokio::sync::Notify,
-        edit_gate: Option<tokio::sync::Semaphore>,
     }
 
     impl ScriptedGateway {
@@ -688,22 +625,7 @@ mod edit_retry_tests {
             Self {
                 responses: tokio::sync::Mutex::new(responses),
                 calls: AtomicUsize::new(0),
-                edit_started: tokio::sync::Notify::new(),
-                edit_gate: None,
             }
-        }
-
-        fn blocked() -> Self {
-            Self {
-                responses: tokio::sync::Mutex::new(vec![Ok(())]),
-                calls: AtomicUsize::new(0),
-                edit_started: tokio::sync::Notify::new(),
-                edit_gate: Some(tokio::sync::Semaphore::new(0)),
-            }
-        }
-
-        fn release_edit(&self) {
-            self.edit_gate.as_ref().unwrap().add_permits(1);
         }
     }
 
@@ -724,10 +646,6 @@ mod edit_retry_tests {
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
-                self.edit_started.notify_one();
-                if let Some(gate) = &self.edit_gate {
-                    gate.acquire().await.unwrap().forget();
-                }
                 let mut queue = self.responses.lock().await;
                 if queue.is_empty() {
                     Err("scripted gateway exhausted".to_string())
@@ -845,183 +763,6 @@ mod edit_retry_tests {
             EditErrorCategory::Transient,
             "empty error string (5xx with no parsed body) must retry"
         );
-    }
-
-    fn key() -> PlaceholderKey {
-        PlaceholderKey {
-            provider: ProviderKind::Codex,
-            channel_id: ChannelId::new(1),
-            message_id: MessageId::new(2),
-        }
-    }
-
-    fn input() -> PlaceholderActiveInput {
-        PlaceholderActiveInput {
-            reason: MonitorHandoffReason::ExplicitCall,
-            started_at_unix: 1_700_000_000,
-            tool_summary: None,
-            command_summary: None,
-            reason_detail: None,
-            context_line: None,
-            request_line: None,
-            progress_line: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn incarnation_revocation_serializes_with_edits_and_cannot_rebind() {
-        let controller = Arc::new(PlaceholderController::default());
-        let gateway = Arc::new(ScriptedGateway::blocked());
-        let key = key();
-        let old = controller.incarnation(&key);
-
-        let edit = tokio::spawn({
-            let controller = controller.clone();
-            let gateway = gateway.clone();
-            let old = old.clone();
-            async move {
-                controller
-                    .ensure_active_incarnation(gateway.as_ref(), &old, input())
-                    .await
-            }
-        });
-        gateway.edit_started.notified().await;
-        let revoke = tokio::spawn({
-            let controller = controller.clone();
-            let old = old.clone();
-            async move { controller.revoke_incarnation(&old).await }
-        });
-        tokio::task::yield_now().await;
-        assert!(
-            !revoke.is_finished(),
-            "revoke must wait for the admitted PATCH"
-        );
-
-        assert_eq!(gateway.calls.load(Ordering::SeqCst), 1);
-        assert!(Arc::ptr_eq(
-            &controller.entries.get(&key).unwrap().clone(),
-            &old.slot
-        ));
-        gateway.release_edit();
-        assert_eq!(edit.await.unwrap(), PlaceholderControllerOutcome::Edited);
-        revoke.await.unwrap();
-        let committed_then_revoked = old.slot.state.lock().await;
-        assert!(committed_then_revoked.revoked);
-        assert_eq!(committed_then_revoked.state, PlaceholderLifecycle::Active);
-        drop(committed_then_revoked);
-        assert_eq!(gateway.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            controller
-                .ensure_active_incarnation(gateway.as_ref(), &old, input())
-                .await,
-            PlaceholderControllerOutcome::Rejected
-        );
-        assert_eq!(gateway.calls.load(Ordering::SeqCst), 1);
-
-        let replacement = controller.incarnation(&key);
-        let other_key = PlaceholderKey {
-            message_id: MessageId::new(99),
-            ..key.clone()
-        };
-        controller.revoke_incarnation(&old).await;
-        assert!(Arc::ptr_eq(
-            &controller.entries.get(&key).unwrap().clone(),
-            &replacement.slot
-        ));
-        assert!(!controller.entries.contains_key(&other_key));
-        assert_eq!(
-            controller.entries.len(),
-            1,
-            "stale capability must not recreate"
-        );
-    }
-
-    #[tokio::test]
-    async fn detach_tombstones_retained_incarnation_before_late_patch() {
-        let controller = PlaceholderController::default();
-        let gateway = ScriptedGateway::new(vec![Ok(())]);
-        let key = key();
-        let retained = controller.incarnation(&key);
-
-        controller.revoke_and_detach(&key).await;
-
-        assert!(!controller.entries.contains_key(&key));
-        assert!(retained.slot.state.lock().await.revoked);
-        assert_eq!(
-            controller
-                .ensure_active_incarnation(&gateway, &retained, input())
-                .await,
-            PlaceholderControllerOutcome::Rejected,
-            "a PATCH capability retained before detach must not commit to its tombstoned slot"
-        );
-        assert_eq!(gateway.calls.load(Ordering::SeqCst), 0);
-        assert!(!controller.entries.contains_key(&key));
-    }
-
-    #[tokio::test]
-    async fn mismatched_key_and_slot_capability_cannot_remove_or_mutate_maps() {
-        let controller = PlaceholderController::default();
-        let gateway = ScriptedGateway::new(vec![Ok(())]);
-        let key_a = key();
-        let key_b = PlaceholderKey {
-            message_id: MessageId::new(99),
-            ..key_a.clone()
-        };
-        let incarnation_a = controller.incarnation(&key_a);
-        let incarnation_b = controller.incarnation(&key_b);
-        let mismatched = PlaceholderIncarnation {
-            key: key_a.clone(),
-            slot: incarnation_b.slot.clone(),
-        };
-
-        controller.revoke_incarnation(&mismatched).await;
-        assert!(controller.entries.contains_key(&key_a));
-        assert!(controller.entries.contains_key(&key_b));
-        assert!(Arc::ptr_eq(
-            &controller.entries.get(&key_a).unwrap().clone(),
-            &incarnation_a.slot
-        ));
-        assert!(Arc::ptr_eq(
-            &controller.entries.get(&key_b).unwrap().clone(),
-            &incarnation_b.slot
-        ));
-        assert!(!incarnation_a.slot.state.lock().await.revoked);
-        assert!(incarnation_b.slot.state.lock().await.revoked);
-
-        assert_eq!(
-            controller
-                .ensure_active_incarnation(&gateway, &mismatched, input())
-                .await,
-            PlaceholderControllerOutcome::Rejected
-        );
-        assert_eq!(gateway.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(controller.entries.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn cancelled_edit_releases_incarnation_mutex_without_claiming_wire_result() {
-        let controller = Arc::new(PlaceholderController::default());
-        let gateway = Arc::new(ScriptedGateway::blocked());
-        let key = key();
-        let incarnation = controller.incarnation(&key);
-        let edit = tokio::spawn({
-            let controller = controller.clone();
-            let gateway = gateway.clone();
-            let incarnation = incarnation.clone();
-            async move {
-                controller
-                    .ensure_active_incarnation(gateway.as_ref(), &incarnation, input())
-                    .await
-            }
-        });
-        gateway.edit_started.notified().await;
-        edit.abort();
-        assert!(edit.await.unwrap_err().is_cancelled());
-        controller.revoke_incarnation(&incarnation).await;
-        let guarded = incarnation.slot.state.lock().await;
-        assert!(guarded.revoked);
-        assert_eq!(guarded.state, PlaceholderLifecycle::NotCreated);
-        assert_eq!(gateway.calls.load(Ordering::SeqCst), 1);
     }
 
     /// Rate-limited then success: helper must retry once and surface Ok.
@@ -1245,29 +986,6 @@ mod live_events_tests {
             .await;
         assert_eq!(outcome, PlaceholderControllerOutcome::Coalesced);
         assert_eq!(gateway.edits.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn render_cache_invalidation_forces_identical_live_rerender() {
-        let gateway = Arc::new(CountingGateway::new());
-        let controller = PlaceholderController::default();
-        let first = controller
-            .ensure_active(gateway.as_ref(), key(), input())
-            .await;
-        let coalesced = controller
-            .ensure_active(gateway.as_ref(), key(), input())
-            .await;
-
-        assert_eq!(first, PlaceholderControllerOutcome::Edited);
-        assert_eq!(coalesced, PlaceholderControllerOutcome::Coalesced);
-        assert_eq!(gateway.edits.load(Ordering::SeqCst), 1);
-        assert!(controller.invalidate_render_cache(&key()).await);
-
-        let repaired = controller
-            .ensure_active(gateway.as_ref(), key(), input())
-            .await;
-        assert_eq!(repaired, PlaceholderControllerOutcome::Edited);
-        assert_eq!(gateway.edits.load(Ordering::SeqCst), 2);
     }
 }
 

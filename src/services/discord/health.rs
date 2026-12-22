@@ -123,8 +123,7 @@ pub(crate) use recovery::self_watchdog;
 #[allow(unused_imports)]
 pub use recovery::{
     HardStopRuntimeResult, PendingQueueSnapshot, PostCancelDrainOutcome, ProviderMailboxState,
-    RuntimeTurnStopResult, clear_provider_channel_runtime,
-    finish_cancelled_provider_channel_mailbox, force_kill_provider_channel_runtime,
+    RuntimeTurnStopResult, finish_cancelled_provider_channel_mailbox,
     provider_channel_mailbox_state, resolve_tmux_session_for_cancel,
     schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state, spawn_watchdog,
     stop_providerless_runtime_turn_preserving_watcher_strict_ownership,

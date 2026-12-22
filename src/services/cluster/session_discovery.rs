@@ -125,27 +125,6 @@ fn discovery_notifier() -> Arc<Notify> {
         .clone()
 }
 
-/// Request the next discovery tick to run as soon as possible without waiting
-/// for the polling interval to elapse. Idempotent (extra calls coalesce — at
-/// most one wakeup is queued by `Notify::notify_one`).
-pub fn request_discovery_tick() {
-    discovery_notifier().notify_one();
-}
-
-/// Build a [`ChannelDirectory`] from the live agents table. Returns an error
-/// when the underlying PG query fails — callers MUST treat that as "skip this
-/// tick" rather than "reconcile against an empty directory", or a transient
-/// DB hiccup would tear down every entry in the registry.
-///
-/// Logs at WARN if the directory builder rejects a per-binding collision so
-/// operators can fix the config without aborting the whole tick.
-pub async fn build_channel_directory_from_pg(
-    pool: &PgPool,
-) -> Result<ChannelDirectory, sqlx::Error> {
-    let live_session_names = HashSet::new();
-    build_channel_directory_from_pg_for_live_sessions(pool, &live_session_names, None).await
-}
-
 async fn build_channel_directory_from_pg_for_live_sessions(
     pool: &PgPool,
     live_session_names: &HashSet<String>,

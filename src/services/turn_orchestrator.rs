@@ -12,7 +12,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 // #3293: non-creating registry lookup + operator-gated idle-entry purge.
 mod active_source_dedup;
 mod actor_lifetime;
-pub mod captured_ready_delivery;
 mod claim_observation;
 mod clear_channel;
 mod clear_fence;
@@ -62,7 +61,6 @@ mod retired_exclusion;
 pub mod retry_prompt_codec;
 mod source_generation;
 mod turn_finished_signal;
-pub mod witnessed_release;
 use active_source_dedup::{
     intervention_has_active_source, intervention_sources_all_match_active,
     purge_active_source_from_queue, strip_source_message_id_from_intervention, take_unsettled,
@@ -106,7 +104,7 @@ use overflow::drain_head_overflow;
 use pending_queue_persistence::load_channel_pending_queue;
 #[cfg(unix)]
 pub use pending_queue_persistence::queued_recovery::channel_has_recovery_work;
-pub use pending_queue_persistence::queued_recovery::{queue_holds_source, v2_held_sources};
+pub use pending_queue_persistence::queued_recovery::v2_held_sources;
 #[cfg(any(test, feature = "test-support"))]
 pub use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
@@ -125,8 +123,6 @@ use pending_queue_persistence::{
     cleanup_stale_pending_queue_tmp_files_in_dir, cleanup_stale_pending_queue_tmp_files_under_root,
 };
 use pending_queue_persistence::{log_queue_persistence_rollback, persist_queue};
-#[cfg(test)]
-use queue_cancellation::cancel_soft_intervention_by_message_id;
 pub use queue_cancellation::has_soft_intervention_at;
 use queue_cancellation::{
     cancel_soft_intervention_by_primary_message_id, dequeue_next_soft_intervention,
@@ -145,8 +141,6 @@ pub use queued_head::PreKeyPin;
 pub use queued_head::RetryWaitCause;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use queued_head::assert_original_and_ticket_kept;
-#[cfg(unix)]
-pub use queued_head::proves_not_sent;
 pub use queued_head::{
     DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus,
     SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin,
@@ -1032,11 +1026,8 @@ impl ChannelMailboxRegistry {
 }
 
 // Once `CloseIfIdle` sets `state.closed`, the exhaustive `registry_purge::gate_closed_arm` passes
-// reads and refuses every other arm; CommitCapturedReadyDelivery refuses closed actors in its own arm.
+// reads and refuses every other arm.
 enum ChannelMailboxMsg {
-    CommitCapturedReadyDelivery {
-        commit: Box<dyn captured_ready_delivery::CapturedReadyDeliveryWrite>,
-    },
     Snapshot {
         reply: oneshot::Sender<ChannelMailboxSnapshot>,
     },
@@ -1173,8 +1164,6 @@ enum ChannelMailboxMsg {
         request: Box<episode_identity::FinishIfMatches>,
         reply: oneshot::Sender<FinishTurnResult>,
     },
-    /// The THREAD-GUARD's exact release with its route withdrawal (`witnessed_release.rs`).
-    ReleaseWitnessedEpisode(Box<witnessed_release::Request>),
     /// A before-start policy close and its later tail claim on the same actor (`policy_close.rs`).
     PolicyClose {
         request: Box<policy_close::PolicyCloseRequest>,
@@ -1554,9 +1543,6 @@ fn input_mailbox_step(
         return state;
     };
     match msg {
-        ChannelMailboxMsg::CommitCapturedReadyDelivery { commit } => {
-            captured_ready_delivery::commit(&state, commit);
-        }
         ChannelMailboxMsg::Snapshot { reply } => {
             let _ = reply.send(state.snapshot());
         }
@@ -2142,13 +2128,8 @@ fn input_mailbox_step(
             finish(&mut state, channel_id, expected, persistence, reply);
         }
         ChannelMailboxMsg::FinishTurnIfMatches { request, reply } => {
-            let answer = |finished, _| _ = reply.send(finished);
-            episode_identity::finish_turn_if_matches(
-                &mut state, channel_id, *request, None, answer,
-            );
-        }
-        ChannelMailboxMsg::ReleaseWitnessedEpisode(request) => {
-            witnessed_release::answer(&mut state, channel_id, *request);
+            let answer = |finished| _ = reply.send(finished);
+            episode_identity::finish_turn_if_matches(&mut state, channel_id, *request, answer);
         }
         msg @ (ChannelMailboxMsg::PolicyClose { .. } | ChannelMailboxMsg::ClaimPolicyTail(_)) => {
             policy_close::answer(&mut state, channel_id, msg, own_recovery_done);
@@ -4812,7 +4793,7 @@ mod no_ttl_evict_tests {
 
         // Cancel produces Cancelled, never Overflow.
         let mut queue = vec![intervention_at(9, now)];
-        let result = cancel_soft_intervention_by_message_id(&mut queue, MessageId::new(9));
+        let result = cancel_soft_intervention_by_primary_message_id(&mut queue, MessageId::new(9));
         assert!(result.removed.is_some());
         assert!(
             result

@@ -30,8 +30,7 @@ pub(in crate::services::turn_orchestrator) fn route(
     match msg {
         // Reads, turn lifecycle and injection keep the V1 path: the V1 queue is empty and every
         // V1 queue write they could attempt is refused by the legacy guard on the V2 file.
-        M::CommitCapturedReadyDelivery { .. }
-        | M::Snapshot { .. }
+        M::Snapshot { .. }
         | M::HasActiveTurn { .. }
         | M::HasBlockingActiveTurn { .. }
         | M::CancelToken { .. }
@@ -45,7 +44,6 @@ pub(in crate::services::turn_orchestrator) fn route(
         | M::FinishTurn { .. }
         | M::FinishTurnIfToken { .. }
         | M::FinishTurnIfMatches { .. }
-        | M::ReleaseWitnessedEpisode(_)
         | M::PolicyClose { .. }
         | M::ClaimPolicyTail(_)
         | M::FinishCancelledTurn { .. }

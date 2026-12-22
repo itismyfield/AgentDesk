@@ -95,18 +95,6 @@ impl RoutingEngineDecision {
             .and_then(|candidate| candidate.instance_id())
     }
 
-    pub fn candidate_for_instance(&self, instance_id: &str) -> Option<&RoutingEngineCandidate> {
-        self.candidates
-            .iter()
-            .find(|candidate| candidate.instance_id() == Some(instance_id))
-    }
-
-    pub fn has_constraint_blocked_candidates(&self) -> bool {
-        self.candidates
-            .iter()
-            .any(|candidate| !candidate.is_available())
-    }
-
     pub fn constraint_results_json(&self) -> Value {
         json!(
             self.candidates

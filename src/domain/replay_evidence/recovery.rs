@@ -1,6 +1,3 @@
-//! Recovery witnesses retain their root custody separately from their observed identity.
+//! Recovery witnesses retain their root custody.
 #[path = "recovery/root.rs"]
 pub mod root;
-#[path = "recovery/snapshot.rs"]
-pub(crate) mod snapshot;
-pub use snapshot::LocalSnapshot;

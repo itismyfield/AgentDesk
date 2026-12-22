@@ -281,8 +281,6 @@ impl SnapshotV2 {
 }
 
 impl ChannelMailboxHandle {
-    pub const ROUTINE_DELIVERY_DEADLINE: &str = ROUTINE_DELIVERY_DEADLINE_FIELD;
-
     pub async fn settle_routine_input(
         &self,
         (namespace, ticket): (String, String),

@@ -344,22 +344,6 @@ pub async fn forward_kill_tmux(
     forward_json_response(request, "kill-tmux", target).await
 }
 
-pub(crate) async fn forward_resume_candidates(
-    state: &ForwardCallerContext,
-    target: &TrustedForwardTarget,
-    session_key: &str,
-) -> (StatusCode, Json<Value>) {
-    let endpoint = format!(
-        "/api/sessions/{}/resume-candidates",
-        encode_path_segment(session_key)
-    );
-    let request = match trusted_request(state, target, reqwest::Method::GET, &endpoint) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    forward_json_response(request, "resume-candidates", target).await
-}
-
 pub async fn forward_resume_previous(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
@@ -1104,11 +1088,10 @@ mod tests {
     }
 
     /// Every session forwarder, named by the operation it reports.
-    const FORWARDERS: [&str; 6] = [
+    const FORWARDERS: [&str; 5] = [
         "tmux-output",
         "force-kill",
         "kill-tmux",
-        "resume-candidates",
         "resume-previous",
         "cancel-turn",
     ];
@@ -1126,7 +1109,6 @@ mod tests {
             "tmux-output" => super::forward_tmux_output(state, target, 7, 20).await,
             "force-kill" => super::forward_force_kill(state, target, key, "test").await,
             "kill-tmux" => super::forward_kill_tmux(state, target, key, "test", None).await,
-            "resume-candidates" => super::forward_resume_candidates(state, target, key).await,
             "resume-previous" => {
                 super::forward_resume_previous(state, target, key, None, None).await
             }

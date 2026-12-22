@@ -9,7 +9,6 @@ pub mod permit;
 mod permit_tests;
 #[cfg(test)]
 mod policy_tests;
-pub mod recovery;
 pub mod row;
 
 use crate::db::replay_disposition::write::{self, ExactAttempt, NoEffectAck};

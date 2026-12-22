@@ -130,8 +130,6 @@ impl SnapshotMeta {
 pub mod compat;
 mod snapshot;
 pub mod v2;
-#[cfg(unix)]
-pub use v2::actor::proves_not_sent;
 pub use v2::actor::v2_queue;
 #[cfg(unix)]
 pub use v2::claude_handoff::Held as HandoffHeld;

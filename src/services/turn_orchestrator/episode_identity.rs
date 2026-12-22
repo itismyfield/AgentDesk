@@ -271,14 +271,12 @@ pub(super) struct FinishIfMatches {
     pub(super) persistence: QueuePersistenceContext,
 }
 
-/// Finalizes the active turn only while it is the expected one; `before_release` runs only on
-/// that match, before the token leaves, in this same actor step.
+/// Finalizes the active turn only while it is the expected one.
 pub(super) fn finish_turn_if_matches(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     request: FinishIfMatches,
-    before_release: Option<Box<dyn super::witnessed_release::ReleaseWithdrawal>>,
-    reply: impl FnOnce(FinishTurnResult, Vec<ChannelId>),
+    reply: impl FnOnce(FinishTurnResult),
 ) {
     let FinishIfMatches {
         expected_actor,
@@ -308,7 +306,7 @@ pub(super) fn finish_turn_if_matches(
             queue_exit_events: Vec::new(),
             persistence_error: None,
         };
-        reply(unchanged, Vec::new());
+        reply(unchanged);
         return;
     }
     // Commit only after the actor owns the exact match. No other message can run before token removal.
@@ -343,22 +341,18 @@ pub(super) fn finish_turn_if_matches(
         None => super::policy_close::permit_ordinary_release(state),
     };
     if let Err(error) = allowed {
-        reply(
-            FinishTurnResult {
-                removed_token: None,
-                has_pending: state
-                    .intervention_queue
-                    .iter()
-                    .any(|i| i.mode == InterventionMode::Soft),
-                mailbox_online: true,
-                queue_exit_events: vec![],
-                persistence_error: Some(error),
-            },
-            vec![],
-        );
+        reply(FinishTurnResult {
+            removed_token: None,
+            has_pending: state
+                .intervention_queue
+                .iter()
+                .any(|i| i.mode == InterventionMode::Soft),
+            mailbox_online: true,
+            queue_exit_events: vec![],
+            persistence_error: Some(error),
+        });
         return;
     }
-    let withdrawn = before_release.map_or_else(Vec::new, |step| step.withdraw());
     state.last_persistence = Some(persistence.clone());
     let finished_user_message_id = state.active_user_message_id;
     let finished = finalize_turn_state(state, channel_id, Some(&persistence), preserve_v1);
@@ -369,7 +363,7 @@ pub(super) fn finish_turn_if_matches(
             .remint_fence
             .note_exact_release(expected_user_message_id, nonce);
     }
-    reply(finished, withdrawn);
+    reply(finished);
     if !preserve_queue && let Some(user_message_id) = finished_user_message_id {
         consume_pending_dispatch_marker_if_matches(
             state,

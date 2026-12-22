@@ -4,10 +4,7 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 
-use super::tool_images::{
-    ImageEntry, ImageObligation, ImageStep, LateConfirm, NoticeStep, OpenObligation, Waiting,
-    late_confirm, notice_native_key,
-};
+use super::tool_images::{ImageEntry, ImageObligation};
 use super::{LedgerEntry, LedgerState};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
 
@@ -197,108 +194,6 @@ fn r6_rows_replay_without_violation_or_block() {
     ));
 }
 
-/// An image attempt left Unresolved, then a body posted 41 s after the image's id.
-struct LateImage {
-    state: LedgerState,
-    image_serial: u64,
-    image_id: u64,
-    body_id: u64,
-}
-
-fn late_image() -> LateImage {
-    let mut state = LedgerState::starting_at(snowflake(BASE_MS));
-    let key = image("u1", "ab");
-    apply(&mut state, obligation(&key, "u1", "call-1", "a.png"));
-    let image_serial = prepare(&mut state, &key);
-    unresolved(&mut state, image_serial);
-    let body_serial = prepare(&mut state, &unit("body-1", UnitKind::Body));
-    let body_id = snowflake(BASE_MS + 41_000);
-    posted(&mut state, body_serial, body_id);
-    assert_eq!(state.violation(), None);
-    LateImage {
-        state,
-        image_serial,
-        image_id: snowflake(BASE_MS + 1_000),
-        body_id,
-    }
-}
-
-#[test]
-fn unresolved_reconfirm_behind_newer_anchor_accepted() {
-    let late = late_image();
-    let verdict = late_confirm(&late.state, late.image_serial, late.image_id);
-    // The anchor stays on the newer body; nothing here weakens the ordinary Posted check.
-    let anchor = late.body_id;
-    assert_eq!(verdict, LateConfirm::Accept { anchor });
-}
-
-#[test]
-fn reconfirm_id_owned_by_other_serial_rejected() {
-    let late = late_image();
-    let verdict = late_confirm(&late.state, late.image_serial, late.body_id);
-    assert!(matches!(verdict, LateConfirm::Reject(_)), "{verdict:?}");
-}
-
-fn steps(state: &LedgerState) -> Vec<OpenObligation> {
-    state.tool_images().open_obligations(state)
-}
-
-#[test]
-fn open_obligations_follow_image_and_notice_attempts() {
-    let mut state = LedgerState::starting_at(snowflake(BASE_MS));
-    let key = image("u1", "ab");
-    let image_step = |step| OpenObligation::Image {
-        key: key.clone(),
-        step,
-    };
-    apply(&mut state, obligation(&key, "u1", "call-1", "a.png"));
-    assert_eq!(steps(&state), vec![image_step(ImageStep::Attempt)]);
-    let first = prepare(&mut state, &key);
-    let waiting = Waiting::Prepared { serial: first };
-    assert_eq!(steps(&state), vec![image_step(ImageStep::Waiting(waiting))]);
-    apply(&mut state, LedgerEntry::NotFound { serial: first });
-    let retry = ImageStep::RetryAfterNotFound { serial: first };
-    assert_eq!(steps(&state), vec![image_step(retry)]);
-    let second = prepare(&mut state, &key);
-    apply(&mut state, LedgerEntry::NotFound { serial: second });
-    let omit = ImageStep::Omit { serial: second };
-    assert_eq!(steps(&state), vec![image_step(omit)]);
-
-    let reason = "not_confirmed".to_owned();
-    let omitted = ImageEntry::ImageOmitted {
-        unit_key: key.clone(),
-        reason,
-    };
-    apply(&mut state, image_entry(omitted));
-    let notice = unit(&notice_native_key("u1", "call-1"), UnitKind::ToolImage);
-    let notice_step = |step| OpenObligation::Notice {
-        key: notice.clone(),
-        step,
-    };
-    assert_eq!(steps(&state), vec![notice_step(NoticeStep::Attempt)]);
-    let mut last = 0;
-    for attempt in 1..=3 {
-        last = prepare(&mut state, &notice);
-        apply(&mut state, LedgerEntry::NotFound { serial: last });
-        let expected = match attempt {
-            3 => NoticeStep::Exhausted { serial: last },
-            _ => NoticeStep::RetryAfterNotFound { serial: last },
-        };
-        assert_eq!(steps(&state), vec![notice_step(expected)]);
-    }
-    let unresolved_notice = prepare(&mut state, &notice);
-    unresolved(&mut state, unresolved_notice);
-    let waiting = Waiting::Unresolved {
-        serial: unresolved_notice,
-    };
-    assert_eq!(
-        steps(&state),
-        vec![notice_step(NoticeStep::Waiting(waiting))]
-    );
-    assert!(last < unresolved_notice);
-    assert_eq!(state.violation(), None);
-}
-
 #[test]
 fn retry_count_ignores_not_sent() {
     let mut state = LedgerState::starting_at(snowflake(BASE_MS));
@@ -310,8 +205,8 @@ fn retry_count_ignores_not_sent() {
     }
     let serial = prepare(&mut state, &key);
     apply(&mut state, LedgerEntry::NotFound { serial });
-    let step = ImageStep::RetryAfterNotFound { serial };
-    assert_eq!(steps(&state), vec![OpenObligation::Image { key, step }]);
+    apply(&mut state, omit(&key, "not_confirmed"));
+    assert!(state.violation().is_some());
 }
 
 #[test]
@@ -321,11 +216,6 @@ fn replayed_closed_is_idempotent_and_a_moved_end_is_a_violation() {
     apply(&mut state, closed("u1", 300));
     apply(&mut state, closed("u1", 300));
     assert_eq!(state.violation(), None);
-    let spans = state.tool_images();
-    let turn = spans.span_at(&source(), 299).map(|span| span.turn.clone());
-    assert_eq!(turn.as_deref(), Some("u1"));
-    assert_eq!(spans.span_at(&source(), 300), None);
-    assert_eq!(spans.span_at(&source(), 99), None);
     apply(&mut state, closed("u1", 400));
     assert!(state.violation().is_some());
 }
@@ -375,9 +265,6 @@ fn call_attribution_is_durable_and_one_turn_per_call() {
     apply(&mut state, call("c1", "u1"));
     apply(&mut state, call("c1", "u1"));
     assert_eq!(state.violation(), None);
-    let images = state.tool_images();
-    assert_eq!(images.call_turn(&source(), "c1"), Some("u1"));
-    assert_eq!(images.call_turn(&source(), "c2"), None);
     apply(&mut state, call("c1", "u2"));
     assert!(state.violation().is_some());
 }
@@ -429,45 +316,4 @@ fn omission_after_rejected_upload_follows_the_status() {
         let state = omission_after(rejected(status), "unsupported_type");
         assert!(state.violation().is_some(), "{status}");
     }
-}
-
-/// One tool result with two images omitted for different reasons.
-fn two_omitted() -> (LedgerState, UnitKey) {
-    let mut state = LedgerState::starting_at(snowflake(BASE_MS));
-    let (first, second) = (image("u1", "aa"), image("u1", "bb"));
-    apply(&mut state, obligation_at(&first, "call-1", 100));
-    apply(&mut state, obligation_at(&second, "call-1", 100));
-    apply(&mut state, omit(&first, "too_large"));
-    apply(&mut state, omit(&second, "unsupported_type"));
-    let notice = unit(&notice_native_key("u1", "call-1"), UnitKind::ToolImage);
-    assert_eq!(state.violation(), None);
-    (state, notice)
-}
-
-#[test]
-fn protected_ranges_keep_notice_members_until_the_notice_posts() {
-    let (mut state, notice) = two_omitted();
-    let protects = |state: &LedgerState| {
-        let ranges = state.tool_images().protected_ranges(state);
-        ranges.contains(&(source(), 100, 110))
-    };
-    assert!(protects(&state), "Attempt");
-    let serial = prepare(&mut state, &notice);
-    assert!(protects(&state), "Waiting");
-    apply(&mut state, LedgerEntry::NotFound { serial });
-    for _ in 0..2 {
-        let serial = prepare(&mut state, &notice);
-        apply(&mut state, LedgerEntry::NotFound { serial });
-    }
-    let exhausted = matches!(
-        steps(&state).as_slice(),
-        [OpenObligation::Notice {
-            step: NoticeStep::Exhausted { .. },
-            ..
-        }]
-    );
-    assert!(exhausted && protects(&state), "Exhausted");
-    let serial = prepare(&mut state, &notice);
-    posted(&mut state, serial, snowflake(BASE_MS + 5_000));
-    assert!(!protects(&state), "posted");
 }

@@ -43,30 +43,15 @@ pub struct NativeClearPorts<C> {
     pub commit_host: CommitClearHost<C>,
 }
 
-pub(in crate::services::discord) struct Release<'a> {
-    pub channel: ChannelId,
-    pub message: u64,
-    pub generation: u64,
-    pub nonce: &'a str,
-}
-
 type Drive<C> =
     for<'a> fn(&'a Arc<C>, &'a ChannelOwner, &'a AttemptId) -> PortFuture<'a, Result<bool, String>>;
 
 type Cancel<R> =
     for<'a> fn(&'a ChannelOwner, &'a AttemptId, &'a R) -> PortFuture<'a, Result<(), String>>;
 
-type ReleaseOperator<C, R> = for<'a> fn(
-    &'a Arc<C>,
-    Release<'a>,
-    Option<&'a R>,
-    Option<uuid::Uuid>,
-) -> PortFuture<'a, Result<Option<bool>, String>>;
-
 pub(in crate::services::discord) struct Effects<C, R> {
     pub(in crate::services::discord) drive: Drive<C>,
     pub(in crate::services::discord) cancel: Cancel<R>,
-    pub(in crate::services::discord) release: ReleaseOperator<C, R>,
 }
 
 pub struct ChannelOwners<C, R> {

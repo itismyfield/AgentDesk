@@ -494,28 +494,6 @@ mod tests {
         );
     }
 
-    /// Posts to Discord. Run only on an approved test channel, with `ADK_O_ROUND_TRIP_TOKEN`
-    /// (that bot's token) and `ADK_O_ROUND_TRIP_CHANNEL` set.
-    #[tokio::test]
-    #[ignore = "posts to Discord; run only against an approved test channel"]
-    async fn round_trip_on_an_approved_test_channel() {
-        use crate::services::tui_o::writer::round_trip::{RoundTrip, round_trip};
-        let token = std::env::var("ADK_O_ROUND_TRIP_TOKEN").expect("ADK_O_ROUND_TRIP_TOKEN");
-        let channel = std::env::var("ADK_O_ROUND_TRIP_CHANNEL").expect("ADK_O_ROUND_TRIP_CHANNEL");
-        let channel: u64 = channel.parse().expect("a channel id");
-        let http = Arc::new(serenity::Http::new(&token));
-        let bot_id = http.get_current_user().await.expect("bot user").id.get();
-        let trips = round_trip(&GatewayPort::new(http, bot_id), channel).await;
-        for trip in &trips {
-            let (case, posted, matched) = (&trip.case, trip.posted, trip.matched());
-            eprintln!(
-                "{case}: posted={posted:?} matched={matched} error={:?}",
-                trip.error
-            );
-        }
-        assert!(trips.iter().all(RoundTrip::matched));
-    }
-
     /// A writer stopped for good leaves the channel's issued episode records refusing admission.
     #[test]
     fn a_writer_reported_unavailable_revokes_its_channels_episode_records() {

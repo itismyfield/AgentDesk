@@ -310,22 +310,3 @@ pub(super) async fn stop_judged_channel_runtime(
         mailbox_foreground_free,
     }
 }
-
-pub async fn force_kill_provider_channel_runtime(
-    registry: &HealthRegistry,
-    provider_name: &str,
-    channel_id: ChannelId,
-    reason: &str,
-    termination_reason_code: &'static str,
-) -> Option<RuntimeTurnStopResult> {
-    stop_provider_channel_runtime_with_policy(
-        registry,
-        provider_name,
-        channel_id,
-        reason,
-        crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession {
-            termination_reason_code: Some(termination_reason_code),
-        },
-    )
-    .await
-}
