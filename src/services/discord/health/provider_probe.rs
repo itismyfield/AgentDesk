@@ -6,32 +6,14 @@ use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 
 use super::e2e_cells::E2eCells;
+use super::provider_reasons::{
+    PROVIDER_DEFERRED_HOOKS_BACKLOG, PROVIDER_DISCONNECTED, PROVIDER_GATEWAY_STANDBY,
+    PROVIDER_PENDING_QUEUE_DEPTH, PROVIDER_RECONCILE_IN_PROGRESS, PROVIDER_RECONCILE_STALLED,
+    PROVIDER_RECOVERING_CHANNELS, PROVIDER_RESTART_PENDING,
+};
 use super::{HealthStatus, ProviderEntry, ProviderRuntimeRole};
 use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
-
-pub(crate) const PROVIDER_DISCONNECTED: &str = "disconnected";
-pub(crate) const PROVIDER_RESTART_PENDING: &str = "restart_pending";
-pub(crate) const PROVIDER_RECONCILE_IN_PROGRESS: &str = "reconcile_in_progress";
-pub(crate) const PROVIDER_RECONCILE_STALLED: &str = "reconcile_stalled";
-pub(crate) const PROVIDER_GATEWAY_STANDBY: &str = "gateway_standby";
-pub(crate) const PROVIDER_DEFERRED_HOOKS_BACKLOG: &str = "deferred_hooks_backlog";
-pub(crate) const PROVIDER_PENDING_QUEUE_DEPTH: &str = "pending_queue_depth";
-pub(crate) const PROVIDER_RECOVERING_CHANNELS: &str = "recovering_channels";
-
-pub(crate) const PROVIDER_BARE_REASONS: &[&str] = &[
-    PROVIDER_DISCONNECTED,
-    PROVIDER_RESTART_PENDING,
-    PROVIDER_RECONCILE_IN_PROGRESS,
-    PROVIDER_RECONCILE_STALLED,
-    PROVIDER_GATEWAY_STANDBY,
-    crate::services::tui_o::topology::TUI_OUTPUT_REQUIRES_GATEWAY,
-];
-pub(crate) const PROVIDER_COUNTED_REASONS: &[&str] = &[
-    PROVIDER_DEFERRED_HOOKS_BACKLOG,
-    PROVIDER_PENDING_QUEUE_DEPTH,
-    PROVIDER_RECOVERING_CHANNELS,
-];
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
@@ -386,9 +368,8 @@ mod tests {
 
     use std::time::Duration;
 
-    use super::{
-        PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS, ProviderProbeSignals, classify_provider,
-    };
+    use super::super::provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
+    use super::{ProviderProbeSignals, classify_provider};
     use crate::services::discord::health::role_expected::set_configured_runner_for_tests;
     use crate::services::discord::health::{
         HealthRegistry, HealthStatus, ProviderRuntimeRole, RECONCILE_STALL_AFTER,
