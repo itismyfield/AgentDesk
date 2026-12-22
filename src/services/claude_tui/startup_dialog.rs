@@ -192,7 +192,7 @@ impl<'a> TrustMenu<'a> {
 /// else — the observed case being `/` from a missing channel→workspace
 /// mapping — is a spawn-config bug that must surface as an error, not get
 /// rubber-stamped into a root-trusted Claude.
-fn workspace_trust_auto_accept_allowed(workspace: &str, home: Option<&Path>) -> bool {
+pub(crate) fn workspace_trust_auto_accept_allowed(workspace: &str, home: Option<&Path>) -> bool {
     let Some(home) = home else {
         return false;
     };
