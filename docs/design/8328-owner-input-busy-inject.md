@@ -193,7 +193,7 @@ match origin:
 사라지는 보류 사유:
 - `busy_source_unavailable`(OI:455, OB:10)
 - `busy_turn_unobserved`(OI:490)
-- `busy_turn: transcript unavailable`(OI:1719, `codex/herdr_turn/busy.rs:74`, `codex_tui/busy_inject.rs:281-296` `turn()`)
+- `busy_turn: transcript unavailable`(OI:1719, `codex_tui/busy_inject.rs`의 `inject_locked_with`와 `turn`)
 - 토큰만 남았다는 이유의 보류 전부
 - (S2) Codex의 바쁨 판정 전부(키 선택 포함)
 - source 결합 전 보류 전부: Herdr `admits` 경로 불일치(`busy_source_unavailable`), `pin_source`의 "cold source binding not recorded", 어댑터의 `TranscriptUnavailable`(§5.5)
@@ -364,7 +364,7 @@ U3로 H5에 포함된다. 조각 S1-E에서 `restore_inflight.rs`의 `restore_in
 
 | # | 결합 | 지금 코드 | 새로 할 일 |
 |---|---|---|---|
-| J1 | **입력 anchor ↔ frame nonce** | 키 전 등록. Codex `history::append::register((session,id,author), transcript, offset, frame, target_turn, message_id, …)`(`src/services/tui_input/human_frame/history/append.rs:128-165`, 호출 `codex/herdr_turn/busy.rs:82-90`). Owner 모드는 `src/services/tui_input/human_frame/history/v2.rs` `scoped_register`(native evidence `Ticket{key, channel_id, source}`, `src/domain/human_input/native_source.rs:26-33`). Claude `history::register(who, transcript, offset, &frame)`(`claude_tui/host_input/busy/herdr.rs:67`, message id 없음) | 두 provider 모두 V2 admission의 anchor message id(follower 포함)를 nonce와 함께 `awaiting_echo`에 쓴다(§5.1). Claude history 등록에도 message id를 싣는다 |
+| J1 | **입력 anchor ↔ frame nonce** | 키 전 등록. Codex `history::append::register((session,id,author), transcript, offset, frame, target_turn, message_id, …)`(`src/services/tui_input/human_frame/history/append.rs:128-165`, 호출 `codex_tui/busy_inject.rs`의 `inject_locked_with`). Owner 모드는 `src/services/tui_input/human_frame/history/v2.rs` `scoped_register`(native evidence `Ticket{key, channel_id, source}`, `src/domain/human_input/native_source.rs:26-33`). Claude `history::register(who, transcript, offset, &frame)`(`claude_tui/host_input/busy/herdr.rs:67`, message id 없음) | 두 provider 모두 V2 admission의 anchor message id(follower 포함)를 nonce와 함께 `awaiting_echo`에 쓴다(§5.1). Claude history 등록에도 message id를 싣는다 |
 | J2 | **입력 등록 ↔ native 턴**(w5: receipt 우선, nonce 보조) | transcript 입력 행 판정: `src/services/tui_input/human_frame/history.rs:838` `attempt_row`(자기 user 행 = true, queued command = false). Claude 분류 `src/services/tui_o/writer/input_facts/native.rs:20-60`(`QueueRecord`: Prompt·Absorbed·Human). 턴 경계 `src/services/tui_o/writer/input_facts.rs:40-57`(`Ordered::Opened{range, native_turn_id}`·`Closed{…, aborted}`·`Input{range, record}`). Codex native turn id는 rollout `task_started`의 turn id(`codex_tui/busy_inject/rollout.rs` `read_turn`) | **결합 근거는 native membership receipt**다(`src/services/tui_o/writer/input_facts/native/receipt.rs:6-22` `MembershipReceipt{namespace, ticket, row, kind, range, frame_hash}`, 생성 `receipt.rs:82-167` `candidates`, 소비 `tui_o/writer/rotation/owe.rs:594-617`). receipt는 등록 ticket의 exact frame hash와 user·queued command 행 본문의 hash(붙여넣기 내부 hash 포함, `receipt.rs:66-69`)를 맞춘다. 정상 Idle·Cold 입력은 `human_frame::idle()`(`human_frame.rs:54`)이 nonce 꼬리표 없이 만들고(OI:1607-1621, 1695-1702), Busy만 꼬리표가 있다(OI:1652-1653). 그래서 꼬리표는 보조 근거로만 쓴다. 프롬프트 바이트는 바꾸지 않는다. receipt의 ticket이 V2 attempt를 가리키고, 그 attempt의 `sources`(OI:124-127)가 anchor다. receipt 행을 감싼 native 턴에서 자기 user 행이 턴을 열면 opener, 진행 중 턴 안의 흡수·queued command면 합류다.<br>**실패 처리(오귀속 0)**: 짝 ticket이 하나가 아니거나(`receipt.rs:110-128`의 `let [owner]`), 같은 hash 행이 offset 이후 둘 이상이거나(131-149), 중복 row(93-100)면 receipt가 없다. 그러면 결합하지 않고 reference 없이 게시하며 사유를 남긴다. 추측으로 다른 anchor에 걸지 않는다 |
 | J3 | **native 턴 ↔ 게시 답 조각** | tui_o writer가 record마다 조각을 만든다: `src/services/tui_o/writer/pieces.rs:115-202` `UnitDeriver::derive*` → `OwedWork{derived, source, range}`(`src/services/tui_o/writer/pieces.rs:45-52`). 조각에는 이미 `output_origin` 운반 칸이 있다(`src/services/tui_o/writer/pieces.rs:22-29,81-86,131-132`) | 새 child `src/services/tui_o/writer/reply_anchor.rs`가 같은 record 흐름에서 현재 native 턴을 따라가며 조각에 `reply_to`를 붙인다(`output_origin`과 같은 운반 방식). 조각의 range가 속한 턴의 결합 기록에서 정한다 |
 | J4 | **게시 ↔ Discord reply reference** | `src/services/tui_o/writer/deliver.rs:532-563` `send_piece`가 `LedgerEntry::Prepared` 뒤 `port.post_unit(channel, payload, origin, kind)`(`src/services/tui_o/writer/deliver.rs:590-595`)를 부른다. 포트 `src/services/tui_o/writer/mod.rs:115-145`, Discord 구현 `discord/outbound/o_writer_io.rs:184-210`. **reference 인자가 없다** | `post_unit`에 `reply_to`를 더하고, Discord 구현은 기존 `discord/outbound/serenity_reference.rs`로 message reference를 붙인다. anchor가 지워졌으면(삭제된 메시지) reference 없이 게시하고 결합 기록에 사유를 남긴다 |
@@ -636,7 +636,7 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
 구현 손잡이:
 - `session_host::PinnedInput`(`session_host/submit.rs:56-59`)에 `Tab`을 더한다.
 - `codex_tui::input::TuiInputAction`(`codex_tui/input.rs:467-472`, 3128줄 giant)에 enum 변형만 더한다.
-- `codex/herdr_turn/busy.rs:125-128`의 `[PasteBuffer, Enter]` 한 번 실행을 "붙여넣기 → 반영 확인 → Tab"으로 나눈다.
+- `codex/herdr_turn/busy.rs`의 `inject`의 `[PasteBuffer, Enter]` 한 번 실행을 "붙여넣기 → 반영 확인 → Tab"으로 나눈다.
 - [`codex_tui/busy_inject.rs`의 `inject_locked`에서 보내는 Enter](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/codex_tui/busy_inject.rs#L436)과 `effect/codex.rs` `idle_codex`(Enter)는 같은 절차로 합친다.
 - `target::route`의 Codex 경로 넷(CodexBusy·CodexIdle·CodexHerdrBusy·Codex HerdrIdle, `target.rs:44-57,81-88`)은 host별 하나씩(tmux·herdr)으로 줄인다.
 
