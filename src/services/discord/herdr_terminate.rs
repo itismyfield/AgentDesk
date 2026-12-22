@@ -364,29 +364,28 @@ pub async fn execution_end(target: HerdrTarget, record: HostedExecution) -> Exec
         Err(_) => ExecutionEnd::Unconfirmed,
     }
 }
+
+const RETIRE_CAS_RETRIES: usize = 3;
+
 pub async fn retire_confirmed(
     pool: &PgPool,
     row: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<(), TerminationResult> {
-    retire_with_turn(pool, row, record, None).await
-}
-
-pub(super) async fn retire_with_turn(
-    pool: &PgPool,
-    row: &HostedObservation,
-    record: &HostedExecution,
-    ended_dispatch: Option<Option<&str>>,
-) -> Result<(), TerminationResult> {
-    match hosted_execution::retire_turn_pg(
-        pool,
-        row,
-        &record.owner,
-        &record.execution_nonce,
-        ended_dispatch,
-    )
-    .await
-    {
+    let (owner, nonce) = (&record.owner, &record.execution_nonce);
+    let mut seen = row.clone();
+    let mut retries = 0..RETIRE_CAS_RETRIES;
+    let outcome = loop {
+        let outcome = hosted_execution::retire_pg(pool, &seen, owner, nonce).await;
+        if outcome != Ok(HostedCasOutcome::Stale) || retries.next().is_none() {
+            break outcome;
+        }
+        let Some(fresh) = seen.reread_live_pg(pool, owner, nonce).await else {
+            break outcome;
+        };
+        seen = fresh;
+    };
+    match outcome {
         Ok(HostedCasOutcome::Written) => {
             // A retired execution stays listed but no longer admitted (Claude's move back to tmux
             // releases its listing); a newer listing is kept.
