@@ -7,8 +7,7 @@ pub fn record_discord_originated_prompt(provider: &str, tmux_session_name: &str,
     if tmux_session_name.is_empty() || prompt.trim().is_empty() {
         return;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
+    let mut state = live_state();
     state
         .pending_by_tmux
         .entry(PromptKey::new(provider, tmux_session_name))
@@ -20,8 +19,7 @@ pub fn record_discord_originated_prompt(provider: &str, tmux_session_name: &str,
 }
 
 pub fn remove_discord_originated_prompt(provider: &str, tmux_session_name: &str, prompt: &str) {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
+    let mut state = live_state();
     let key = PromptKey::new(provider, tmux_session_name);
     let Some(queue) = state.pending_by_tmux.get_mut(&key) else {
         return;
@@ -518,38 +516,26 @@ pub fn record_external_input_turn_lease(
     tmux_session_name: &str,
     mut lease: ExternalInputRelayLease,
 ) -> ExternalInputRelayLease {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
+    let Some(key) = PromptKey::valid(provider, tmux_session_name) else {
         return lease;
-    }
-    // Stamp a UNIQUE generation at the moment of record so two otherwise
-    // value-equal leases for the same key are distinguishable by identity.
+    };
     lease.generation = next_external_input_relay_lease_generation();
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.store_external_input_lease(&provider, tmux_session_name, lease)
+    live_state().store_external_input_lease(&key.provider, &key.key, lease)
 }
-
 pub fn external_input_relay_lease(
     provider: &str,
     tmux_session_name: &str,
     channel_id: u64,
 ) -> Option<ExternalInputRelayLease> {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return None;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state
-        .external_input_relay_lease_by_tmux
-        .get(&PromptKey::new(&provider, tmux_session_name))
-        .and_then(|entry| match entry.value.channel_id {
-            Some(leased) if leased != channel_id => None,
-            _ => Some(entry.value.clone()),
-        })
+    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
+        state
+            .external_input_relay_lease_by_tmux
+            .get(&key)
+            .and_then(|entry| match entry.value.channel_id {
+                Some(leased) if leased != channel_id => None,
+                _ => Some(entry.value.clone()),
+            })
+    })
 }
 
 pub fn external_input_relay_lease_present(
@@ -566,23 +552,17 @@ fn clear_scoped_external_input_relay_lease(
     channel_id: u64,
     matches: impl FnOnce(&ExternalInputRelayLease) -> bool,
 ) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
-        return false;
-    };
-    let lease = &entry.value;
-    if lease.channel_id.is_some_and(|leased| leased != channel_id) || !matches(lease) {
-        return false;
-    }
-    state.external_input_relay_lease_by_tmux.remove(&key);
-    true
+    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
+        let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
+            return false;
+        };
+        let lease = &entry.value;
+        if lease.channel_id.is_some_and(|leased| leased != channel_id) || !matches(lease) {
+            return false;
+        }
+        state.external_input_relay_lease_by_tmux.remove(&key);
+        true
+    })
 }
 
 pub fn clear_external_input_relay_lease_if_matches(
@@ -627,30 +607,20 @@ pub fn clear_external_input_relay_lease_if_generation_matches(
 /// the post-terminal suppress guard from killing legitimate direct-input
 /// responses during the brief window before `record_prompt_anchor` lands.
 pub fn is_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state
-        .ssh_direct_observation_by_tmux
-        .contains_key(&PromptKey::new(&provider, tmux_session_name))
+    with_dedupe_key(provider, tmux_session_name, |state, key| {
+        state.ssh_direct_observation_by_tmux.contains_key(&key)
+    })
 }
 
 pub(super) fn clear_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
-        return;
+    if let Some(key) = PromptKey::valid(provider, tmux_session_name) {
+        STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ssh_direct_observation_by_tmux
+            .remove(&key);
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state
-        .ssh_direct_observation_by_tmux
-        .remove(&PromptKey::new(&provider, tmux_session_name));
 }
-
 /// Whether the hook relay announced this scanner row's prompt after the row was published. When
 /// it did, only the lease and marker this row's own observation recorded are released.
 pub fn withdraw_row_announced_by_its_hook(prompt: &ObservedTuiPrompt, channel_id: u64) -> bool {
@@ -676,23 +646,17 @@ fn clear_ssh_direct_observation_pending_if_generation_matches(
     if expected_generation == SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED {
         return false;
     }
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    if state
-        .ssh_direct_observation_by_tmux
-        .get(&key)
-        .is_none_or(|entry| entry.value != expected_generation)
-    {
-        return false;
-    }
-    state.ssh_direct_observation_by_tmux.remove(&key);
-    true
+    with_dedupe_key(provider, tmux_session_name, |state, key| {
+        if state
+            .ssh_direct_observation_by_tmux
+            .get(&key)
+            .is_none_or(|entry| entry.value != expected_generation)
+        {
+            return false;
+        }
+        state.ssh_direct_observation_by_tmux.remove(&key);
+        true
+    })
 }
 
 pub fn record_suppressed_discord_origin_prompt(
@@ -700,14 +664,12 @@ pub fn record_suppressed_discord_origin_prompt(
     tmux_session_name: &str,
     prompt: &str,
 ) {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || prompt.trim().is_empty() {
+    if prompt.trim().is_empty() {
         return;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.record_recent_observed_prompt(&provider, tmux_session_name, prompt);
+    with_dedupe_key(provider, tmux_session_name, |state, key| {
+        state.record_recent_observed_prompt(&key.provider, &key.key, prompt);
+    })
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -86,6 +86,39 @@ pub(crate) fn spawn_simple_cancel_watcher(
     SimpleCancelWatcher { armed, handle }
 }
 
+pub(crate) fn run_simple_cancellable_command(
+    mut command: Command,
+    token: Option<Arc<CancelToken>>,
+    prompt: Option<&str>,
+    provider: &str,
+    read_error: &str,
+) -> Result<std::process::Output, String> {
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Failed to start {provider}: {e}"))?;
+    let pid = child.id();
+    crate::services::provider::register_child_pid(token.as_deref(), pid);
+    let cancelled = || format!("{provider} request cancelled");
+    if cancel_requested(token.as_deref()) {
+        kill_child_tree(&mut child);
+        return Err(cancelled());
+    }
+    let watcher = spawn_simple_cancel_watcher(token.clone(), pid);
+    if let Some(prompt) = prompt
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let _ = std::io::Write::write_all(&mut stdin, prompt.as_bytes());
+    }
+    let result = child.wait_with_output();
+    watcher.disarm();
+    let was_cancelled = cancel_requested(token.as_deref());
+    let output = result.map_err(|e| format!("{read_error}: {e}"))?;
+    if was_cancelled {
+        return Err(cancelled());
+    }
+    Ok(output)
+}
+
 /// Configure a child command so `kill_pid_tree(child.id())` can clean up descendants.
 pub fn configure_child_process_group(command: &mut Command) {
     #[cfg(unix)]

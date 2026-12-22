@@ -270,15 +270,11 @@ fn create_receipt(path: &Path) -> std::io::Result<fs::File> {
 }
 
 fn read_receipt(path: &Path) -> std::io::Result<String> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
     let mut result = String::new();
-    options.open(path)?.take(65).read_to_string(&mut result)?;
+    crate::services::tui_input::provider_io::ReadMode::Receipt
+        .open(path)?
+        .take(65)
+        .read_to_string(&mut result)?;
     Ok(result)
 }
 

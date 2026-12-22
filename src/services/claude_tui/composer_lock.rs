@@ -8,23 +8,20 @@
 #[cfg(unix)]
 use std::sync::Arc;
 #[cfg(unix)]
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 
 #[cfg(unix)]
-static SESSION_TURN_LOCKS: LazyLock<dashmap::DashMap<String, Arc<Mutex<()>>>> =
-    LazyLock::new(dashmap::DashMap::new);
+static SESSION_TURN_LOCKS: crate::services::tui_input::locks::KeyedMutexTable =
+    crate::services::tui_input::locks::KeyedMutexTable::new();
 
 #[cfg(unix)]
-static COMPOSER_MUTATION_LOCKS: LazyLock<dashmap::DashMap<String, Arc<Mutex<()>>>> =
-    LazyLock::new(dashmap::DashMap::new);
+static COMPOSER_MUTATION_LOCKS: crate::services::tui_input::locks::KeyedMutexTable =
+    crate::services::tui_input::locks::KeyedMutexTable::new();
 
 /// Return the turn-lifetime lock for one hosted Claude pane.
 #[cfg(unix)]
 pub(crate) fn session_turn_lock(tmux_session_name: &str) -> Arc<Mutex<()>> {
-    SESSION_TURN_LOCKS
-        .entry(tmux_session_name.to_string())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
+    SESSION_TURN_LOCKS.lock_arc(tmux_session_name)
 }
 
 /// Run one narrow composer mutation atomically with other mutations for the
@@ -32,16 +29,8 @@ pub(crate) fn session_turn_lock(tmux_session_name: &str) -> Arc<Mutex<()>> {
 /// follow-up cannot block a busy-turn `/compact` for its whole wait interval.
 #[cfg(unix)]
 pub fn with_composer_mutation_lock<R>(tmux_session_name: &str, f: impl FnOnce() -> R) -> R {
-    let composer_lock = COMPOSER_MUTATION_LOCKS
-        .entry(tmux_session_name.to_string())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone();
-    let _composer_guard = composer_lock
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    f()
+    COMPOSER_MUTATION_LOCKS.with_lock(tmux_session_name, f)
 }
-
 #[cfg(not(unix))]
 pub fn with_composer_mutation_lock<R>(_tmux_session_name: &str, f: impl FnOnce() -> R) -> R {
     f()
@@ -49,21 +38,14 @@ pub fn with_composer_mutation_lock<R>(_tmux_session_name: &str, f: impl FnOnce()
 
 /// Try the existing composer fence; contention or poison leaves the callback unrun.
 #[cfg(unix)]
-#[allow(dead_code)]
 pub fn try_with_composer_mutation_lock<R>(
     tmux_session_name: &str,
     operation: impl FnOnce() -> R,
 ) -> Option<R> {
-    let composer_lock = COMPOSER_MUTATION_LOCKS
-        .try_entry(tmux_session_name.to_string())?
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone();
-    let _composer_guard = composer_lock.try_lock().ok()?;
-    Some(operation())
+    COMPOSER_MUTATION_LOCKS.try_with_lock(tmux_session_name, operation)
 }
 
 #[cfg(not(unix))]
-#[allow(dead_code)]
 pub fn try_with_composer_mutation_lock<R>(
     _tmux_session_name: &str,
     _operation: impl FnOnce() -> R,
