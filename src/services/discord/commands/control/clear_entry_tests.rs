@@ -1737,3 +1737,114 @@ async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
     }
     rig.finish().await;
 }
+
+mod safety_refusal_choice {
+    use super::*;
+    use crate::services::discord::safety_refusal_card::{post, refused, take};
+    use std::sync::atomic::AtomicU64;
+
+    static WOKEN: AtomicU64 = AtomicU64::new(0);
+
+    fn body(call: &str) -> Value {
+        serde_json::from_str(call.splitn(3, ' ').nth(2).unwrap()).unwrap()
+    }
+
+    async fn card(rig: &Rig, channel: ChannelId) -> [String; 2] {
+        assert!(refused(channel.get(), "first").is_none());
+        assert!(refused(channel.get(), "first").is_none());
+        let choice = refused(channel.get(), "second").expect("second refusal opens the card");
+        assert!(refused(channel.get(), "third").is_none());
+        rig.api.take();
+        post(&rig.ctx.http, channel.get(), choice).await;
+        let mut calls = rig.api.take();
+        calls.retain(|call| call.starts_with("POST "));
+        let [call] = calls.as_slice() else {
+            panic!("one card: {calls:?}")
+        };
+        assert!(call.contains(&format!("/channels/{channel}/")));
+        let buttons = &body(call)["components"][0]["components"];
+        [0, 1].map(|at| buttons[at]["custom_id"].as_str().unwrap().to_owned())
+    }
+
+    async fn click(rig: &Rig, channel: ChannelId, custom_id: &str, user: u64) -> String {
+        let mut message = discord_mock::user_message(900_001, "card");
+        message.channel_id = channel;
+        let mut actor = message.author.clone();
+        actor.id = UserId::new(user);
+        let component = serde_json::from_value(serde_json::json!({
+            "id":"940487400000042", "application_id":"940487400000003",
+            "data":{"custom_id":custom_id, "component_type":2},
+            "guild_id":message.guild_id, "channel_id":channel.to_string(),
+            "token":"test-token", "version":1, "message":message,
+            "locale":"ko", "entitlements":[], "attachment_size_limit":10485760, "user":actor
+        }))
+        .unwrap();
+        let interaction = serenity::Interaction::Component(component);
+        let event = serenity::FullEvent::InteractionCreate { interaction };
+        let application = serenity::ApplicationId::new(discord_mock::BOT_ID);
+        rig.ctx.http.set_application_id(application);
+        rig.api.take();
+        let handled = crate::services::discord::router::handle_event(&rig.ctx, &event, &rig.data);
+        Box::pin(handled).await.unwrap();
+        let calls = rig.api.take();
+        let reply = calls.iter().find(|call| call.contains("/webhooks/"));
+        body(reply.expect("reply"))["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn queued(rig: &Rig, channel: ChannelId) -> usize {
+        let snapshot = rig.shared().mailbox(channel).snapshot().await;
+        snapshot.intervention_queue.len()
+    }
+
+    #[tokio::test]
+    async fn owner_choice_controls_the_session_once_pg() {
+        let mut rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+        let shared = Arc::get_mut(&mut rig.data.shared).unwrap();
+        shared.router_ports.owner_wake = |_, channel| WOKEN.store(channel.get(), Ordering::SeqCst);
+        rig.shared().settings.write().await.allowed_user_ids.push(2);
+
+        let (kept, _) = rig.channel(45, Fault::Clean).await;
+        let [_, proceed] = card(&rig, kept).await;
+        assert!(click(&rig, kept, &proceed, 2).await.contains("소유자만"));
+        assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
+        assert!(click(&rig, kept, &proceed, OWNER).await.contains("유지"));
+        assert_eq!(WOKEN.swap(0, Ordering::SeqCst), kept.get());
+        assert_eq!(rig.stored_selector(kept).await.as_deref(), Some("sid"));
+        assert_eq!(queued(&rig, kept).await, 1);
+        assert!(click(&rig, kept, &proceed, OWNER).await.contains("만료"));
+        assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
+        assert!(refused(kept.get(), "after").is_none());
+
+        let (cleared, _) = rig.channel(46, Fault::Clean).await;
+        let [clear, _] = card(&rig, cleared).await;
+        let reply = click(&rig, cleared, &clear, OWNER).await;
+        assert!(reply.contains(SESSION_CLEARED_RESPONSE), "{reply}");
+        assert_eq!(rig.stored_selector(cleared).await, None);
+        assert_eq!(queued(&rig, cleared).await, 0);
+        assert!(click(&rig, cleared, &clear, OWNER).await.contains("만료"));
+
+        let (failed, _) = rig.channel(47, Fault::Publish(2)).await;
+        let [clear, _] = card(&rig, failed).await;
+        let reply = click(&rig, failed, &clear, OWNER).await;
+        assert!(reply.contains("직접 `/clear`"), "{reply}");
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn only_a_confirmed_slash_clear_forgets_refusals_pg() {
+        let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+        for (n, fault, forgets) in [(48, Fault::Clean, true), (49, Fault::Publish(2), false)] {
+            let (channel, _) = rig.channel(n, fault).await;
+            refused(channel.get(), "first");
+            let choice = refused(channel.get(), "second").unwrap();
+            let replies = rig.clear(Entry::Slash, channel).await;
+            assert_eq!(!replies[0].contains(FAILED), forgets, "{replies:?}");
+            assert_eq!(take(channel.get(), choice), !forgets);
+            assert!(refused(channel.get(), "third").is_none());
+        }
+        rig.finish().await;
+    }
+}

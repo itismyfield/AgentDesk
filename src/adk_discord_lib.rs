@@ -295,6 +295,7 @@ pub mod services {
             pub const RESTORE_END: &str = "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
         }
         pub mod routine_presentation;
+        pub mod safety_refusal_card;
         pub mod semantic_boundaries;
         pub mod session_banner;
         pub mod session_canonical_identity;

@@ -18,7 +18,7 @@ use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use crate::services::tui_o::{
-    shadow::{ShadowProvider, capture::MAX_PARTIAL_BYTES},
+    shadow::{IDENTITY_VERSION, ShadowProvider, capture::MAX_PARTIAL_BYTES},
     writer::pieces::UnitDeriver,
 };
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
@@ -192,7 +192,10 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
             {
                 return Ok(None);
             }
-            let refused = deriver.classifier_target(&value) == Some(member);
+            let refused = deriver
+                .classifier_target(&value, IDENTITY_VERSION)
+                .as_deref()
+                == Some(member);
             if refusal == Some([offset, next])
                 || (refusal.is_none() && offset >= member_end && refused)
             {

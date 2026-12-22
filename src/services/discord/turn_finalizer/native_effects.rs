@@ -24,6 +24,7 @@ use crate::services::discord::{
     inflight::{self, InflightEpisodePin, InflightTurnState, PersistedHostLocator},
     receipt_settle,
     runtime_store::durable_publish::{FlushStatus, flush_chain_before_publish},
+    safety_refusal_card,
     turn_view_reconciler::TurnViewTarget,
 };
 use crate::services::tui_input::human_frame::history::v2::native::{
@@ -483,6 +484,9 @@ impl<'a> NativeEffectPorts<'a> {
                 claim.step(),
                 EffectStep::TerminalReceipt | EffectStep::ObserveAck
             );
+            if !ended && can_receive && claim.outcome().disposition == Disposition::Executed {
+                safety_refusal_card::reset(channel_id);
+            }
             let drain = {
                 let mut state = channel.lock().await;
                 state
@@ -563,6 +567,7 @@ impl<'a> NativeEffectPorts<'a> {
             }
             Step::CloseRefusal => {
                 self.close_refusal(claim).await?;
+                self.count_refusal(claim);
                 return Ok(Confirm::Done);
             }
             Step::TerminalReceipt | Step::Projection | Step::ReleaseLease => {}
@@ -716,6 +721,16 @@ impl<'a> NativeEffectPorts<'a> {
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
+    }
+
+    fn count_refusal(&self, claim: &EffectClaim) {
+        if let EffectReason::ClassifierRefused { notice_key } = &claim.capture().reason
+            && let Some(choice) = safety_refusal_card::refused(claim.channel(), notice_key)
+            && let Some(http) = self.shared.serenity_http_or_token_fallback()
+        {
+            let channel = claim.channel();
+            tokio::spawn(async move { safety_refusal_card::post(&http, channel, choice).await });
+        }
     }
 
     async fn close_refusal(&self, claim: &EffectClaim) -> Result<(), String> {
