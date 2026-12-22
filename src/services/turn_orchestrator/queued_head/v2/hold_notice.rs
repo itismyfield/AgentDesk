@@ -36,6 +36,10 @@ pub struct HoldNoticeRequest {
 }
 
 impl HoldNoticeRequest {
+    pub fn delivered(&self, owner: &Owner) -> bool {
+        owner.snapshot.delivered(&self.member.identity)
+    }
+
     pub fn correlation_id(&self) -> String {
         let stable = serde_json::to_vec(&(&self.member.identity, &self.member.fingerprint))
             .unwrap_or_default();
@@ -75,6 +79,20 @@ struct Target {
 }
 
 impl Owner {
+    pub(super) fn collect_delivered_notices(&mut self, next: &SnapshotV2) {
+        for notice in &self.snapshot.hold_notices {
+            if let Some(message) = notice.message_id
+                && next.delivered(&notice.identity)
+            {
+                self.delivered_notices.push(message);
+            }
+        }
+    }
+
+    pub fn take_delivered_notices(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.delivered_notices)
+    }
+
     pub fn watch_modal(&mut self, front: &Front, wait: &Arc<ModalWait>) {
         self.modal_notice = Some((refused::refused_member(&front.1), Arc::downgrade(wait)));
     }
@@ -288,6 +306,12 @@ fn execution(bind: &AdmissionBind) -> Option<&serde_json::Value> {
 }
 
 impl SnapshotV2 {
+    fn delivered(&self, identity: &QueueIdentity) -> bool {
+        self.terminal_identities
+            .iter()
+            .any(|entry| &entry.identity == identity)
+    }
+
     fn hold_notice(&self, member: &RefusedMember) -> Option<&HoldNotice> {
         self.hold_notices.iter().find(|notice| notice.names(member))
     }
