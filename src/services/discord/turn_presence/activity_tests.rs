@@ -817,10 +817,8 @@ fn codex_unterminated_historical_pending_keeps_next_incarnation_queue_held() {
         ));
 }
 
-/// The boot and full-reconcile loop arms the backstop for a turn-mode channel it could not start,
-/// and leaves an ordinary channel as it was.
 #[tokio::test(flavor = "current_thread")]
-async fn the_boot_kickoff_loop_arms_only_turn_mode_channels_it_could_not_start() {
+async fn boot_routing_refusal_keeps_both_queues_without_timer_retries() {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let root = tempfile::tempdir().unwrap();
@@ -832,7 +830,7 @@ async fn the_boot_kickoff_loop_arms_only_turn_mode_channels_it_could_not_start()
     write(&path, &[prompt("a")]);
     let _confirmed = bind_turn_mode_transcript(&shared, &provider, turn_mode, "boot-parent", &path);
     assert_eq!(settled_reason(&shared, &provider, turn_mode).await, "open");
-    for (channel, id) in [(turn_mode, 1), (ordinary, 2)] {
+    for (channel, id) in [(turn_mode, 1_u64), (ordinary, 2)] {
         let channel = ChannelId::new(channel);
         let queued = crate::services::turn_orchestrator::Intervention {
             author_id: poise::serenity_prelude::UserId::new(7),
@@ -869,12 +867,17 @@ async fn the_boot_kickoff_loop_arms_only_turn_mode_channels_it_could_not_start()
     };
     assert_eq!(
         (started, armed(turn_mode), armed(ordinary)),
-        (0, true, false)
+        (0, false, false)
     );
-    for channel in [turn_mode, ordinary] {
+    for (channel, id) in [(turn_mode, 1_u64), (ordinary, 2)] {
         let snapshot =
             crate::services::discord::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
         assert_eq!(snapshot.intervention_queue.len(), 1, "channel {channel}");
+        assert_eq!(
+            snapshot.intervention_queue[0].message_id.get(),
+            6_100_020 + id
+        );
+        assert!(snapshot.pending_user_dispatch.is_none());
     }
 }
 

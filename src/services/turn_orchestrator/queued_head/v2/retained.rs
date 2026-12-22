@@ -1,7 +1,5 @@
 use super::*;
 use crate::db::turns::TerminalOutcome;
-#[cfg(unix)]
-use poise::serenity_prelude::MessageId;
 
 #[derive(PartialEq, Eq)]
 enum HeldWait {
@@ -56,7 +54,7 @@ impl SnapshotV2 {
                     .map(|r| &r.input),
             )
             .filter(|input| input.has_native_intent() && key.matches(input));
-        let mut terminals = self.terminal_identities.iter().filter(|t| {
+        let mut terminals = self.closed.terminals().filter(|t| {
             t.identity == key.identity || t.native_attempt.as_ref() == Some(&key.attempt.nonce)
         });
         if let Some(input) = inputs.next() {
@@ -96,8 +94,8 @@ impl Owner {
                 held.notice.kind.clear();
             } else {
                 let terminal = next
-                    .terminal_identities
-                    .iter_mut()
+                    .closed
+                    .terminals_mut()
                     .find(|t| t.identity == key.identity)
                     .ok_or("legacy terminal missing")?;
                 terminal.native_attempt = Some(key.attempt.nonce.clone());
@@ -190,14 +188,9 @@ impl Owner {
         if self.head_due().is_some_and(|due| now >= due) {
             next.retain_unconfirmed()?;
         }
-        next.forget_told_refusals(now);
-        next.prune_readiness_holds();
         super::migration::anchor_terminals(&mut next, now);
         super::source_admission::expire_binds(&mut next, now);
-        next.terminal_identities.retain(|terminal| {
-            terminal.native_attempt.is_some()
-                || now.saturating_sub(terminal.settled_at_ms) < 86_400_000
-        });
+        next.closed.expire(now);
         self.commit(next)?;
         self.project_slots();
         Ok(())
@@ -226,17 +219,8 @@ impl Owner {
                 .then_some(())
                 .ok_or_else(|| "native retained originals changed".into());
         }
-        let stamped = self
-            .snapshot
-            .terminal_identities
-            .iter()
-            .filter(|entry| entry.native_attempt.as_deref() == Some(&key.attempt.nonce));
-        if stamped.clone().next().is_some() {
-            return stamped
-                .map(|entry| &entry.identity)
-                .eq(originals)
-                .then_some(())
-                .ok_or_else(|| "native settled originals changed".into());
+        if self.native_receipts_match(key, originals)? {
+            return Ok(());
         }
         let mut next = self.snapshot.clone();
         let input = next
@@ -293,28 +277,42 @@ impl Owner {
         self.settled_native(key, expected)
     }
 
-    fn settled_native(&self, key: &AttemptRef, expected: &[QueueIdentity]) -> Result<bool, String> {
-        let stamped = self
+    fn native_receipts_match(
+        &self,
+        key: &AttemptRef,
+        expected: &[QueueIdentity],
+    ) -> Result<bool, String> {
+        let mut receipts = self
             .snapshot
-            .terminal_identities
-            .iter()
-            .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
-        if stamped.clone().next().is_none() {
+            .closed
+            .terminals()
+            .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce))
+            .map(|terminal| &terminal.identity)
+            .peekable();
+        if receipts.peek().is_none() {
             return Ok(false);
         }
-        if expected.first() != Some(&key.identity)
-            || !stamped.map(|terminal| &terminal.identity).eq(expected)
-            || self
-                .snapshot
-                .head_injection
-                .iter()
-                .chain(
-                    self.snapshot
-                        .retained_inputs
-                        .iter()
-                        .map(|entry| &entry.input),
-                )
-                .any(|input| key.matches(input))
+        if expected.first() != Some(&key.identity) || !receipts.eq(expected) {
+            return Err("native completion durable original cohort changed".into());
+        }
+        Ok(true)
+    }
+
+    fn settled_native(&self, key: &AttemptRef, expected: &[QueueIdentity]) -> Result<bool, String> {
+        if !self.native_receipts_match(key, expected)? {
+            return Ok(false);
+        }
+        if self
+            .snapshot
+            .head_injection
+            .iter()
+            .chain(
+                self.snapshot
+                    .retained_inputs
+                    .iter()
+                    .map(|entry| &entry.input),
+            )
+            .any(|input| key.matches(input))
         {
             return Err("native completion durable original cohort changed".into());
         }
@@ -327,23 +325,13 @@ impl Owner {
         expected: &[QueueIdentity],
     ) -> Result<(), String> {
         self.recover()?;
-        let receipts = self
-            .snapshot
-            .terminal_identities
-            .iter()
-            .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
-        if receipts.clone().next().is_none() {
+        if !self.native_receipts_match(key, expected)? {
             return Ok(());
-        }
-        if expected.first() != Some(&key.identity)
-            || !receipts.map(|terminal| &terminal.identity).eq(expected)
-        {
-            return Err("native completion original acknowledgement changed".into());
         }
         let mut next = self.snapshot.clone();
         for terminal in next
-            .terminal_identities
-            .iter_mut()
+            .closed
+            .terminals_mut()
             .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce))
         {
             terminal.native_attempt = None;
@@ -395,11 +383,11 @@ impl Owner {
             next.deliver_hold_notices(&members);
             // A local submit settles the whole unit in this one transition.
             for identity in members {
-                next.terminal_identities.push(TerminalIdentity {
+                next.closed.0.push(ClosedEntry::Terminal(TerminalIdentity {
                     identity,
                     settled_at_ms: now,
                     native_attempt: native.map(|_| key.attempt.nonce.clone()),
-                });
+                }));
             }
         } else if active {
             next.head_injection
@@ -445,8 +433,7 @@ impl Owner {
         now: u64,
         wait: HeldWait,
     ) -> Result<(), String> {
-        let pre_key_hold =
-            crate::services::claude_tui::owner_input::pre_key_hold_enabled(proof.channel());
+        let pre_key_hold = super::readiness_hold::uncapped_channel(proof.channel());
         if self.routine_delivery_closed(key) {
             return self.refuse_not_sent(key, proof);
         }
@@ -465,13 +452,8 @@ impl Owner {
             } else {
                 PreparationHold::IDLE_EVIDENCE_PENDING
             };
-            let saved = next.remember_readiness_hold(head.members(), cause, now);
+            let hold = next.remember_readiness_hold(head.members(), cause, now)?;
             if cold_pane {
-                let hold = next
-                    .readiness_holds
-                    .iter_mut()
-                    .find(|hold| **hold == saved)
-                    .ok_or("cold pane readiness hold missing")?;
                 let pane = hold.cold_pane.get_or_insert_with(|| ColdPaneHold {
                     attempt: key.attempt.clone(),
                     epoch: None,
@@ -570,8 +552,8 @@ impl Owner {
                     && matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
                     && entry.input.same_members(expected)
             });
-            let refused = self.snapshot.refused_inputs.iter().any(|entry| {
-                entry.input == *key
+            let refused = self.snapshot.closed.refusals().any(|entry| {
+                entry.input.matches(key)
                     && entry
                         .members
                         .iter()
@@ -630,6 +612,7 @@ impl Owner {
         Ok(())
     }
     pub(crate) fn project_slots(&self) {
+        #[cfg(any(test, feature = "test-support"))]
         if self.fault == Fault::BeforeProjection {
             return;
         }
@@ -656,7 +639,7 @@ impl Owner {
     }
 
     pub fn notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
-        if let Some(told) = self.refusal_told(key) {
+        if let Some(told) = self.refusal_told(&key.identity, Some(&key.attempt)) {
             return told;
         }
         let mut next = self.snapshot.clone();
@@ -741,7 +724,7 @@ pub(super) fn permanently_refused(entry: &RetainedInput) -> bool {
 
 /// Whether a retained input was refused before any key for a reason a later look may clear. One
 /// whose resend ask already went out stays retained: resending it is now the person's choice.
-pub(super) fn requeueable(entry: &RetainedInput, terminal: &[TerminalIdentity]) -> bool {
+pub(super) fn requeueable(entry: &RetainedInput, terminal: &Closed) -> bool {
     let RetainedReason::Rejected { reason, .. } = &entry.reason else {
         return false;
     };
@@ -752,7 +735,7 @@ pub(super) fn requeueable(entry: &RetainedInput, terminal: &[TerminalIdentity]) 
         && entry.input.attempt.is_some()
         && refused.is_some_and(|refused| !permanent_no_key(refused))
         && !(entry.input.members().map(sources::identity))
-            .any(|member| terminal.iter().any(|t| t.identity == member))
+            .any(|member| terminal.terminals().any(|t| t.identity == member))
 }
 
 impl SnapshotV2 {
@@ -785,7 +768,7 @@ impl SnapshotV2 {
             let conflict = members.iter().any(|m| {
                 found(m).is_some_and(|(at, q)| at < slot || !source_admission::same_original(q, m))
             });
-            if !pick(entry) || !requeueable(entry, &self.terminal_identities) || conflict {
+            if !pick(entry) || !requeueable(entry, &self.closed) || conflict {
                 index += 1;
                 continue;
             }
@@ -840,18 +823,15 @@ impl SnapshotV2 {
             };
             if let Some(attempt) = attempt {
                 let identity = sources::identity(item);
-                for bind in &mut self.admission_binds {
-                    if matches!(bind.at, BindAt::Queued { index, .. } if index == at) {
-                        bind.at = BindAt::Attempt {
-                            identity: identity.clone(),
-                            attempt: (*attempt).clone(),
-                        };
-                    }
+                for mut bind in self.items[at].entry.binds.drain(..) {
+                    bind.at = BindAt::Attempt {
+                        identity: identity.clone(),
+                        attempt: attempt.clone(),
+                    };
+                    self.admission_binds.push(bind);
                 }
             }
             self.items.remove(at);
-            // Without an exact attempt, an old retained row keeps only its own bind.
-            self.unbind_item(at);
         }
         self.items.len() != before
     }
@@ -899,7 +879,6 @@ pub(super) fn remove_members(
     }
     for _ in input.members() {
         snapshot.items.remove(0);
-        snapshot.unbind_item(0);
     }
     Ok(())
 }

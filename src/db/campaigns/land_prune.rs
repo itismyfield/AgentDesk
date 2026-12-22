@@ -29,7 +29,7 @@ impl Campaign {
             .nodes
             .iter()
             .filter(|n| {
-                n.input.id.starts_with("land-")
+                (n.input.id.starts_with("land-") || n.input.id.starts_with("dc-"))
                     && matches!(n.input.status, NodeStatus::Completed | NodeStatus::Skipped)
                     && n.updated_at < now - LAND_RETENTION
                     && !n
@@ -120,7 +120,7 @@ pub async fn sweep(pool: &PgPool) -> Result<(), CampaignError> {
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM campaigns WHERE document->>'status' = 'active' AND EXISTS (
            SELECT 1 FROM jsonb_array_elements(document->'nodes') n
-           WHERE n->>'id' LIKE 'land-%' AND n->>'status' IN ('completed', 'skipped')
+           WHERE (n->>'id' LIKE 'land-%' OR n->>'id' LIKE 'dc-%') AND n->>'status' IN ('completed', 'skipped')
            AND (n->>'updated_at')::timestamptz < $1) ORDER BY id",
     )
     .bind(now - LAND_RETENTION)
