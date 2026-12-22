@@ -135,7 +135,7 @@ export function useOnboardingWizardActions({
         if (!trimmedToken) {
           setError(
             tr(
-              `프로바이더 봇 ${i + 1}의 토큰을 입력하세요.`,
+              `프로바이더 봇 ${i + 1}의 토큰을 넣어 주세요.`,
               `Enter token for Provider Bot ${i + 1}.`,
             ),
           );
@@ -150,7 +150,7 @@ export function useOnboardingWizardActions({
         if (!info.valid) {
           setError(
             tr(
-              `프로바이더 봇 ${i + 1} 토큰이 유효하지 않습니다.`,
+              `프로바이더 봇 ${i + 1}의 토큰이 맞지 않아요.`,
               `Provider Bot ${i + 1} token is invalid.`,
             ),
           );
@@ -160,13 +160,13 @@ export function useOnboardingWizardActions({
 
       const trimmedCommandToken = commandToken?.trim() || "";
       if (!trimmedCommandToken) {
-        setError(tr("커맨드 봇 토큰을 입력하세요.", "Enter command bot token."));
+        setError(tr("커맨드 봇 토큰을 넣어 주세요.", "Enter command bot token."));
         return;
       }
       const commandInfo = await validateBotToken(trimmedCommandToken);
       setCommandBotInfo(commandInfo);
       if (!commandInfo.valid) {
-        setError(tr("커맨드 봇 토큰이 유효하지 않습니다.", "Command bot token is invalid."));
+        setError(tr("커맨드 봇 토큰이 맞지 않아요.", "Command bot token is invalid."));
         return;
       }
 
@@ -175,11 +175,11 @@ export function useOnboardingWizardActions({
         const notifyInfo = await validateBotToken(trimmedNotifyToken);
         setNotifyBotInfo(notifyInfo);
         if (!notifyInfo.valid) {
-          setError(tr("알림 봇 토큰이 유효하지 않습니다.", "Notification bot token is invalid."));
+          setError(tr("알림 봇 토큰이 맞지 않아요.", "Notification bot token is invalid."));
         }
       }
     } catch {
-      setError(tr("검증 실패", "Validation failed"));
+      setError(tr("토큰을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.", "Validation failed"));
     } finally {
       setValidating(false);
     }
@@ -225,7 +225,7 @@ export function useOnboardingWizardActions({
       setGuilds(guilds);
       if (guilds.length === 1) setSelectedGuild(guilds[0].id);
     } catch {
-      setError(tr("채널 조회 실패", "Failed to fetch channels"));
+      setError(tr("채널 목록을 불러오지 못했어요.", "Failed to fetch channels"));
     }
   }, [commandToken, providerBots, setError, setGuilds, setSelectedGuild, tr]);
 
@@ -301,7 +301,7 @@ export function useOnboardingWizardActions({
           );
         }
       } catch {
-        setError(tr("프롬프트 생성 실패", "Failed to generate prompt"));
+        setError(tr("프롬프트 초안을 만들지 못했어요.", "Failed to generate prompt"));
       }
       setGeneratingPrompt(false);
     },
@@ -312,7 +312,7 @@ export function useOnboardingWizardActions({
     if (!completionReady) {
       setError(
         tr(
-          "완료 전 체크리스트의 실패 항목을 먼저 해결하세요.",
+          "‘확인할 것’에 남은 항목을 먼저 끝내 주세요.",
           "Resolve the failed checklist items before completing setup.",
         ),
       );
@@ -355,14 +355,14 @@ export function useOnboardingWizardActions({
         const retryHint =
           data.partial_apply || data.completion_state?.partial_apply
             ? tr(
-                "일부 적용이 남았습니다. 같은 payload로 다시 실행하면 기존 Discord 채널을 재사용합니다.",
+                "일부만 적용됐어요. 같은 내용으로 다시 마치면 이미 만든 Discord 채널을 이어서 써요.",
                 "Setup was partially applied. Retrying with the same payload will reuse the existing Discord channels.",
               )
             : "";
-        setError([data.error || tr("설정 저장 실패", "Failed to save"), retryHint].filter(Boolean).join(" "));
+        setError([data.error || tr("설정을 저장하지 못했어요.", "Failed to save"), retryHint].filter(Boolean).join(" "));
       }
     } catch {
-      setError(tr("완료 실패", "Failed to complete"));
+      setError(tr("설정을 마치지 못했어요. 잠시 뒤 다시 시도해 주세요.", "Failed to complete"));
     }
     setCompleting(false);
   }, [

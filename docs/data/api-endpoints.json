@@ -7735,7 +7735,7 @@
   },
   {
     "category": "agents",
-    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The owner's first valid choice (button, number or option name) is stored and delivered to the requesting agent's current session once; any other owner message in the thread is delivered as an opinion. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. 400 invalid fields, decision_owner_required, target_required; 403 caller_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The owner's first valid choice (button, number or option name) is stored and delivered to the requesting agent's current session once; any other owner message in the thread is delivered as an opinion. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
@@ -7802,6 +7802,12 @@
         "location": "body",
         "required": true,
         "type": "string"
+      },
+      "campaign_wait": {
+        "description": "{campaign_id, node_id, phase, head_sha, attempt, approve}, all required: the node wait an approval satisfies. head_sha is 40 hex digits, attempt is the node's attempts (0 when null) and approve is the key of the approving option",
+        "location": "body",
+        "required": false,
+        "type": "object"
       },
       "context": {
         "description": "Background and why a decision is needed",

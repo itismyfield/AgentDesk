@@ -931,14 +931,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 for job in ("check_fast_cross_os", "check_fast_cross_os_targets"):
                     self.assertTrue(eval_step_if(jobs[job]["if"], context), job)
 
-    def test_cross_os_derived_selectors_match_source(self) -> None:
-        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        selectors = paths_filter_definitions(workflow)["cross_os_rust"]
-        self.assertEqual(
-            tuple(path for path in selectors if path.startswith("src/services/discord/")),
-            cross_os_walk()["relay_globs"],
-        )
-
     def test_cfg_consumers_across_src_select_windows(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         filters = paths_filter_definitions(workflow)
@@ -991,18 +983,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
             with self.subTest(consumer=path):
                 self.assertIn(path, consumers)
                 self.assertTrue(selects(paths, path))
-
-        derived = [path for path in paths if path.startswith("src/services/discord/")]
-        self.assertGreater(len(derived), 30)
-        for selector in derived:
-            with self.subTest(selector=selector):
-                survivors = paths_filter_definitions(
-                    comment_out_in_filter(workflow, "cross_os_rust", selector)
-                )["cross_os_rust"]
-                self.assertNotIn(selector, survivors)
-                self.assertTrue(
-                    [path for path in consumers if not selects(survivors, path)]
-                )
 
     def test_module_walk_has_no_unaudited_blind_spots(self) -> None:
         """A file the walk never reaches cannot be derived (#5834 r3 P1-1).

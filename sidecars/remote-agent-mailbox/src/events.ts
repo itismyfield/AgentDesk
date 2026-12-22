@@ -66,7 +66,7 @@ export class DotEvents {
     readonly hooks: Hooks,
   ) {}
   id(url: string) {
-    return this.s.hash('subscription', this.s.principal, eventName, '{}', url)
+    return this.s.hash('subscription', this.s.dot, eventName, '{}', url)
   }
   async clean() {
     await this.locks.run('subscription', async () => {
@@ -143,7 +143,7 @@ export class DotEvents {
       this.s.run(
         'INSERT OR REPLACE INTO subs(id,owner,route,lease,ref,url,expires,verified) VALUES(?,?,?,?,?,?,?,?)',
         id,
-        this.s.principal,
+        this.s.dot,
         this.s.hash('route', this.s.cfg.origin),
         lease,
         ref,
@@ -157,7 +157,7 @@ export class DotEvents {
   async unsubscribe(p: z.infer<typeof delist>) {
     const id = this.id(callbackUrl(p.delivery.url, this.s.cfg.origin).href)
     await this.locks.run('subscription', async () => {
-      this.s.run('DELETE FROM subs WHERE id=? AND owner=?', id, this.s.principal)
+      this.s.run('DELETE FROM subs WHERE id=? AND owner=?', id, this.s.dot)
     })
     await this.clean()
     return {}
@@ -169,7 +169,8 @@ export class DotEvents {
     if (secret && this.s.hash('key', sub.id, secret) === sub.ref) return { sub, secret }
   }
   async register(rid: string, service: string, text: string) {
-    const key = this.s.box(rid) ? undefined : await this.signingKey()
+    const dot = service === this.s.cfg.service && !this.s.box(this.s.dot, rid)
+    const key = dot ? await this.signingKey() : undefined
     return this.s.register(rid, service, text, this.hooks.now(), key?.sub)
   }
   async send(b: Box, eventId: string) {

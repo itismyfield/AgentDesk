@@ -221,16 +221,17 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     const enCloseButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Close"]'));
     expect(enCloseButtons).toHaveLength(2);
     for (const button of enCloseButtons) {
-      expect(button.className).toContain("hover:bg-[var(--th-overlay-light)]");
-      expect(button.className).toContain("hover:text-[var(--th-text)]");
+      expect(button.className).toContain("hover:bg-[var(--bg-1)]");
+      expect(button.className).toContain("hover:text-[var(--fg)]");
+      expect(button.className).toContain("pointer-coarse:size-11");
       expect(button.className).not.toContain("hover:bg-white/5");
     }
 
     const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'));
     expect(dialogs.length).toBeGreaterThanOrEqual(2);
     for (const dialog of dialogs) {
-      expect(dialog.className).toContain("bg-[var(--th-card-bg,_var(--bg-2))]");
-      expect(dialog.className).toContain("text-[var(--th-text,_var(--fg))]");
+      expect(dialog.className).toContain("bg-[var(--bg-2)]");
+      expect(dialog.className).toContain("text-[var(--fg)]");
       expect(dialog.className).not.toContain("#0f172a");
     }
 
@@ -297,8 +298,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
             },
           ]}
           borderInput=""
-          borderLight=""
-          btnPrimary=""
+          btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
           btnSecondary=""
           btnSmall=""
           customDesc=""
@@ -309,6 +309,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           generateAiPrompt={asyncNoop}
           generatingPrompt={false}
           goToStep={noop}
+          inputStyle={ONBOARDING_WIZARD_STYLES.inputStyle}
           labelStyle=""
           removeAgent={noop}
           selectTemplate={noop}
@@ -327,7 +328,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
         <Step4ChannelSetup
           actionRow=""
           borderInput=""
-          borderLight=""
           btnPrimary=""
           btnSecondary=""
           channelAssignments={[
@@ -344,7 +344,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           guild={undefined}
           guilds={[]}
           hasSelectedGuild={false}
-          inputStyle=""
+          inputStyle={ONBOARDING_WIZARD_STYLES.inputStyle}
           labelStyle=""
           selectedGuild=""
           setChannelAssignments={noop}
@@ -357,12 +357,12 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
       </>,
     );
 
-    const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent?.trim() === "+ Add",
+    const nextButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.trim() === "Next",
     )!;
-    expect(addButton.className).toContain("bg-[var(--accent)]");
-    expect(addButton.className).toContain("text-[var(--accent-ink)]");
-    expect(addButton.className).not.toContain("bg-indigo-600");
+    expect(nextButton.className).toContain("bg-[var(--accent)]");
+    expect(nextButton.className).toContain("text-[var(--accent-ink)]");
+    expect(nextButton.className).toContain("max-[899px]:min-h-11");
 
     const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
     expect(textarea.getAttribute("aria-label")).toBe("System prompt for Reviewer");
@@ -384,7 +384,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(warnBox!.className).toContain("text-[var(--warn-fg)]");
   });
 
-  it("renders valid color-mix border styles, z-[110] narrow containment, 44px dismiss target, and 4-locale i18n in ToastProvider", async () => {
+  it("renders an opaque card, z-[110] narrow containment, 44px dismiss target, and 4-locale i18n in ToastProvider", async () => {
     function ToastTrigger() {
       const { show } = useToast();
       return (
@@ -406,19 +406,10 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
       </I18nProvider>,
     );
 
-    const setPropertySpy = vi.spyOn(window.CSSStyleDeclaration.prototype, "setProperty");
     const trigger = container.querySelector<HTMLButtonElement>('[data-testid="fire-toast"]')!;
     await act(async () => {
       trigger.click();
     });
-
-    const borderColorCalls = setPropertySpy.mock.calls
-      .filter(([prop]) => prop === "border-color")
-      .map(([, val]) => String(val));
-    expect(borderColorCalls).toContain("color-mix(in oklch, var(--err) 45%, var(--line))");
-    for (const val of borderColorCalls) {
-      expect(val).not.toMatch(/\)\s*55/);
-    }
 
     const region = document.querySelector<HTMLElement>('[role="region"][aria-label="通知"]')!;
     expect(region).not.toBeNull();
@@ -427,7 +418,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(region.className).toContain("sm:left-auto");
 
     const statusCard = region.querySelector<HTMLElement>('[role="status"]')!;
-    expect(statusCard.style.color).toBe("var(--fg)");
+    expect(statusCard.className).toContain("bg-[var(--bg-2)]");
     const dot = statusCard.querySelector<HTMLElement>('span[aria-hidden="true"]')!;
     expect(dot.getAttribute("style")).toContain("var(--err)");
 

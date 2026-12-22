@@ -5,19 +5,20 @@ import { Step3AgentSelection } from "./Step3AgentSelection";
 import { Step4ChannelSetup } from "./Step4ChannelSetup";
 import { Step5OwnerConfirm } from "./Step5OwnerConfirm";
 
+const BUTTON_CLASS =
+  "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-[var(--r-sm)] text-[13px] leading-5 font-medium disabled:cursor-not-allowed disabled:opacity-50 max-[899px]:min-h-11 pointer-coarse:min-h-11";
+
 export const ONBOARDING_WIZARD_STYLES = {
-  stepBox: "min-w-0 rounded-lg border bg-th-bg-surface p-4 space-y-5 sm:p-5",
-  inputStyle: "min-h-11 w-full min-w-0 rounded-md px-3 py-2 text-sm bg-th-bg-primary border",
-  btnPrimary:
-    "min-h-11 px-4 py-2.5 rounded-md text-sm font-medium bg-th-text-primary text-th-bg-primary hover:opacity-90 disabled:opacity-50 transition-colors",
-  btnSecondary:
-    "min-h-11 px-4 py-2.5 rounded-md text-sm font-medium border bg-surface-subtle text-th-text-secondary hover:text-th-text-primary hover:opacity-100 disabled:opacity-50 transition-[opacity,color]",
-  btnSmall:
-    "min-h-11 min-w-11 px-3 py-2 rounded-md text-xs font-medium border bg-surface-subtle text-th-text-secondary hover:text-th-text-primary hover:opacity-100 transition-[opacity,color]",
-  labelStyle: "text-xs font-medium block mb-1",
-  actionRow: "flex flex-col sm:flex-row gap-3 pt-2",
-  borderLight: "var(--th-border-subtle)",
-  borderInput: "var(--th-input-border)",
+  stepBox: "flex min-w-0 flex-col gap-7",
+  inputStyle:
+    "min-h-11 w-full min-w-0 rounded-[var(--r-sm)] border bg-[var(--bg-2)] px-3 py-2 text-[13.5px] text-[var(--fg)] placeholder:text-[var(--fg-muted)] max-[899px]:text-base pointer-coarse:text-base",
+  btnPrimary: `${BUTTON_CLASS} border border-transparent bg-[var(--accent)] px-4 text-[var(--accent-ink)] hover:opacity-90`,
+  btnSecondary: `${BUTTON_CLASS} border border-[var(--line)] bg-transparent px-4 text-[var(--fg)] hover:bg-[var(--bg-1)]`,
+  btnSmall: `${BUTTON_CLASS} border border-[var(--line)] bg-transparent px-3 text-[var(--fg)] hover:bg-[var(--bg-1)]`,
+  labelStyle: "block text-[13px] leading-5 font-medium text-[var(--fg)]",
+  actionRow: "flex flex-wrap items-center justify-end gap-2",
+  borderLight: "var(--line-soft)",
+  borderInput: "var(--line)",
 };
 
 type OnboardingWizardLayoutProps = Record<string, any>;
@@ -57,7 +58,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
     handleComplete,
     hasExistingSetup,
     hasSelectedGuild,
-    inputStyle: ignoredInputStyle,
     invitePermissions,
     isKo,
     makeInviteUrl,
@@ -87,7 +87,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
     setSelectedGuild,
     step,
     step1Checklist,
-    step2Checklist,
     step3Checklist,
     step4Checklist,
     step5Checklist,
@@ -99,7 +98,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
     validating,
     validateStep1,
   } = props;
-  void ignoredInputStyle;
 
   const {
     actionRow,
@@ -113,65 +111,31 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
     stepBox,
   } = styles;
   const PERMS = invitePermissions;
-  const TOTAL_STEPS = totalSteps;
 
   return (
-    <div className="mx-auto w-full max-w-3xl min-w-0 space-y-5 p-4 sm:px-6">
-      <header className="border-b border-th-border-subtle pb-5">
-        <h1 className="text-2xl font-semibold tracking-tight text-th-text-heading">{tr("AgentDesk 설정", "AgentDesk Setup")}</h1>
-        <p className="mt-2 text-xs leading-5 text-th-text-muted">{tr(`초기 연결 · ${step}/${TOTAL_STEPS}단계`, `Initial setup · Step ${step}/${TOTAL_STEPS}`)}</p>
-      </header>
+    <div className="mx-auto flex w-full max-w-[560px] min-w-0 flex-col gap-6">
+      <h1 className="sr-only">{tr(`AgentDesk 처음 설정 ${step}/${totalSteps}단계`, `AgentDesk setup, step ${step} of ${totalSteps}`)}</h1>
+      <StepStatusRail items={stepStatusItems} isKo={isKo} setItemRef={setItemRef} />
+
       {draftNoticeVisible && (
-        <div
-          className="rounded-xl border px-4 py-3"
-          style={{
-            borderColor: "var(--th-border-subtle)",
-            background: "var(--th-bg-surface)",
-          }}
-        >
-          <div
-            className="text-sm font-medium"
-            style={{ color: "var(--th-text-primary)" }}
-          >
-            {draftNoticeTitle}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-[var(--line-soft)] py-3">
+          <div className="min-w-[14rem] flex-1 break-keep">
+            <div className="text-[13px] leading-5 font-medium text-[var(--fg)]">{draftNoticeTitle}</div>
+            <div className="mt-0.5 text-xs leading-[18px] text-[var(--fg-muted)]">{draftNoticeDetail}</div>
           </div>
-          <div
-            className="mt-1 text-xs leading-5"
-            style={{ color: "var(--th-text-secondary)" }}
-          >
-            {draftNoticeDetail}
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setDraftNoticeVisible(false)}
-              className={btnSmall}
-              style={{
-                borderColor: "var(--th-border-subtle)",
-                color: "var(--th-text-secondary)",
-              }}
-            >
-              {tr("계속 진행", "Keep going")}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={resetDraft} className={`${btnSmall} text-[var(--err)]!`}>
+              {tr("처음부터", "Clear draft")}
             </button>
-            <button
-              type="button"
-              onClick={resetDraft}
-              className={btnSmall}
-              style={{ borderColor: "color-mix(in oklch, var(--err) 38%, var(--line))", color: "var(--th-accent-danger)" }}
-            >
-              {tr("임시 저장 비우기", "Clear draft")}
+            <button type="button" onClick={() => setDraftNoticeVisible(false)} className={btnSmall}>
+              {tr("이어서 하기", "Keep going")}
             </button>
           </div>
         </div>
       )}
 
-      <StepStatusRail items={stepStatusItems} isKo={isKo} setItemRef={setItemRef} />
-
       {error && (
-        <div
-          role="alert"
-          className="rounded-xl border border-[color-mix(in_oklch,var(--err)_42%,var(--line))] bg-[var(--err-soft)] px-4 py-3 text-sm text-[var(--err-fg)]"
-        >
+        <div role="alert" className="rounded-[var(--r-sm)] bg-[var(--err-soft)] px-3 py-2.5 text-[13px] leading-5 break-keep text-[var(--err-fg)]">
           {error}
         </div>
       )}
@@ -210,7 +174,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
       {step === 2 && (
         <Step2ProviderVerification
           actionRow={actionRow}
-          borderLight={borderLight}
           btnPrimary={btnPrimary}
           btnSecondary={btnSecondary}
           checkingProviders={checkingProviders}
@@ -220,7 +183,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           onCheckProviders={checkProviders}
           providerStatuses={props.providerStatuses}
           providersReady={props.providersReady}
-          step2Checklist={step2Checklist}
           stepBox={stepBox}
           stepHeadingRef={stepHeadingRef}
           tr={tr}
@@ -233,7 +195,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           addCustomAgent={addCustomAgent}
           agents={agents}
           borderInput={borderInput}
-          borderLight={borderLight}
           btnPrimary={btnPrimary}
           btnSecondary={btnSecondary}
           btnSmall={btnSmall}
@@ -245,6 +206,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           generateAiPrompt={generateAiPrompt}
           generatingPrompt={generatingPrompt}
           goToStep={goToStep}
+          inputStyle={inputStyle}
           labelStyle={labelStyle}
           removeAgent={removeAgent}
           selectTemplate={selectTemplate}
@@ -266,7 +228,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
         <Step4ChannelSetup
           actionRow={actionRow}
           borderInput={borderInput}
-          borderLight={borderLight}
           btnPrimary={btnPrimary}
           btnSecondary={btnSecondary}
           channelAssignments={channelAssignments}
@@ -294,7 +255,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           commandToken={commandToken}
           applySummary={applySummary}
           borderInput={borderInput}
-          borderLight={borderLight}
           btnPrimary={btnPrimary}
           btnSecondary={btnSecondary}
           channelAssignments={channelAssignments}

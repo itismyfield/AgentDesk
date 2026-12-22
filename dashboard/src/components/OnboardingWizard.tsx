@@ -294,7 +294,6 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     draftNoticeDetail,
     draftNoticeTitle,
     step1Checklist,
-    step2Checklist,
     step3Checklist,
     step4Checklist,
     step5Checklist,
@@ -396,7 +395,6 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       setSelectedGuild={setSelectedGuild}
       step={step}
       step1Checklist={step1Checklist}
-      step2Checklist={step2Checklist}
       step3Checklist={step3Checklist}
       step4Checklist={step4Checklist}
       step5Checklist={step5Checklist}

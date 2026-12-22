@@ -2,7 +2,11 @@ import { useId, type ReactNode } from "react";
 import { ChevronRight, RotateCcw } from "lucide-react";
 import { Button } from "../../kit/free/button-clean";
 import { Loading, Skeleton } from "../../kit/free/skeleton-clean";
+import { StatusDot } from "../common/KitPrimitives";
 import { formatDiscordSummary } from "./discord-routing";
+
+export const DETAIL_LIST_CLASS = "m-0 flex min-w-0 list-none flex-col p-0";
+export const DETAIL_ROW_CLASS = "flex min-w-0 items-start gap-2.5 border-t border-(--line-soft) py-2 first:border-t-0 first:pt-0 last:pb-0";
 
 export function DiscordSummaryLabel({
   summary,
@@ -47,7 +51,7 @@ export function DiscordDeepLinkChip({
   return (
     <a
       href={deepLink}
-      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-(--r-sm) px-2 text-xs text-(--fg-muted) hover:bg-(--bg-2) hover:text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] sm:min-h-7 sm:min-w-0"
+      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-(--r-sm) px-2 text-xs text-(--fg-muted) hover:bg-(--bg-3) hover:text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] sm:min-h-7 sm:min-w-0"
       title={deepLink}
     >
       {label}
@@ -55,15 +59,12 @@ export function DiscordDeepLinkChip({
   );
 }
 
-/** How a section folds: phones fold all but "now", and recent turns, activity and cron start folded everywhere. */
 export interface DetailFold {
   foldable: boolean;
   open: boolean;
   onToggle: () => void;
 }
 
-/** Detail section under a hairline: a quiet heading with a summary or action on the right, or, when foldable, a 48px row
- * that opens it. */
 export function AgentDetailSection({
   title,
   summary,
@@ -89,7 +90,7 @@ export function AgentDetailSection({
             aria-expanded={fold.open}
             aria-controls={fold.open ? bodyId : undefined}
             onClick={fold.onToggle}
-            className="flex min-h-12 w-full min-w-0 items-center gap-2 rounded-(--r-sm) text-left text-[13px] font-medium text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
+            className="flex min-h-12 w-full min-w-0 items-center gap-2 rounded-(--r-sm) text-left text-[13px] font-semibold text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
           >
             <span className="min-w-0 flex-1 truncate">{title}</span>
             {summary != null ? <span className="min-w-0 truncate text-xs font-normal text-(--fg-muted)">{summary}</span> : null}
@@ -103,7 +104,7 @@ export function AgentDetailSection({
   return (
     <section className="flex min-w-0 flex-col gap-2.5 border-t border-(--line-soft) py-4" data-testid={testId}>
       <div className="flex min-w-0 items-center justify-between gap-2">
-        <h3 className="m-0 text-xs font-medium leading-4 text-(--fg-muted)">{title}</h3>
+        <h3 className="m-0 text-[13px] leading-5 font-semibold text-(--fg)">{title}</h3>
         {aside ?? (summary != null ? <span className="min-w-0 truncate text-xs text-(--fg-muted)">{summary}</span> : null)}
       </div>
       {children}
@@ -126,22 +127,13 @@ export function SectionEmpty({ children }: { children: ReactNode }) {
 
 export function SectionErrorRetry({ message, retryLabel, onRetry }: { message: string; retryLabel: string; onRetry?: () => void }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-(--r-md) bg-[color-mix(in_oklch,var(--warn)_10%,var(--bg-1))] px-3 py-2 text-xs leading-5 text-(--fg-dim)">
-      <span>{message}</span>
+    <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] leading-5 text-(--fg-dim)">
+      <span className="flex min-w-0 items-center gap-2"><StatusDot tone="warn" />{message}</span>
       {onRetry ? (
         <Button variant="secondary" size="sm" icon={<RotateCcw size={13} aria-hidden />} onClick={onRetry}>
           {retryLabel}
         </Button>
       ) : null}
-    </div>
-  );
-}
-
-/** Tinted well for free text such as the current work or the personality prompt. */
-export function SectionWell({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return (
-    <div className={`rounded-(--r-md) bg-[color-mix(in_oklch,var(--fg)_4%,var(--bg-1))] px-3.5 py-3 ${className}`.trim()}>
-      {children}
     </div>
   );
 }
