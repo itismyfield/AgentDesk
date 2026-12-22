@@ -6,6 +6,7 @@ pub(super) async fn component(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,
+    clear_session: impl AsyncFnOnce() -> String,
 ) -> Result<bool, Error> {
     let Some((choice, clear)) = parse(&component.data.custom_id) else {
         return Ok(false);
@@ -15,7 +16,7 @@ pub(super) async fn component(
         .create_response(ctx, serenity::CreateInteractionResponse::Defer(defer))
         .await?;
     let reply = if check_owner(component.user.id, &data.shared).await {
-        apply(ctx, component, data, choice, clear).await
+        apply(component.channel_id, data, choice, clear, clear_session).await
     } else {
         "소유자만 선택할 수 있어요.".to_owned()
     };
@@ -36,13 +37,12 @@ fn parse(custom_id: &str) -> Option<(uuid::Uuid, bool)> {
 }
 
 async fn apply(
-    ctx: &serenity::Context,
-    component: &serenity::ComponentInteraction,
+    channel: serenity::ChannelId,
     data: &Data,
     choice: uuid::Uuid,
     clear: bool,
+    clear_session: impl AsyncFnOnce() -> String,
 ) -> String {
-    let channel = component.channel_id;
     let Some(retire) = safety_refusal_card::reset(channel.get(), Some(choice)) else {
         return "만료된 선택이에요.".to_owned();
     };
@@ -52,12 +52,5 @@ async fn apply(
         (data.shared.router_ports.owner_wake)(&data.shared, channel);
         return "현재 세션을 유지했어요. 이어서 입력해 주세요.".to_owned();
     }
-    (data.shared.runtime_ports.clear_from_component)(
-        &ctx.http,
-        &data.shared,
-        &data.provider,
-        channel,
-        component.user.id,
-    )
-    .await
+    clear_session().await
 }
