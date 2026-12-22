@@ -13,37 +13,6 @@ export const CLI_PROVIDERS: CliProvider[] = [
   "codex",
 ];
 
-export const STATUS_DOT: Record<string, string> = {
-  working: "bg-emerald-400 shadow-emerald-400/50 shadow-sm",
-  break: "bg-amber-400",
-  offline: "bg-red-400",
-  idle: "bg-slate-500",
-};
-
-
-export const EMOJI_GROUPS: { label: string; labelEn: string; emojis: string[] }[] = [
-  {
-    label: "업무",
-    labelEn: "Work",
-    emojis: ["📊", "💻", "🎨", "🔍", "🛡️", "⚙️", "📁", "🏢", "📋", "📈", "💼", "🗂️", "📌", "🎯", "🔧", "🧪"],
-  },
-  {
-    label: "사람/표정",
-    labelEn: "People",
-    emojis: ["🤖", "👤", "👥", "😊", "😎", "🤓", "🧑‍💻", "👨‍🔬", "👩‍🎨", "🧑‍🏫", "🦸", "🦊", "🐱", "🐶", "🐻", "🐼"],
-  },
-  {
-    label: "사물/기호",
-    labelEn: "Objects",
-    emojis: ["💡", "🚀", "⚡", "🔥", "💎", "🏆", "🎵", "🎮", "📱", "💾", "🖥️", "📡", "🔑", "🛠️", "📦", "🧩"],
-  },
-  {
-    label: "자연/색상",
-    labelEn: "Nature",
-    emojis: ["🌟", "⭐", "🌈", "🌊", "🌸", "🍀", "🌙", "☀️", "❄️", "🔵", "🟢", "🟡", "🔴", "🟣", "🟠", "⚪"],
-  },
-];
-
 export const BLANK: FormData = {
   name: "",
   name_ko: "",

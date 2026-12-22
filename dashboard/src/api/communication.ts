@@ -1,10 +1,8 @@
 import type { SkillCatalogEntry } from "../types";
 import {
-  request,
-  readCachedSnapshot,
-  SLOW_MUTATION_TIMEOUT_MS,
-  type CachedApiSnapshot,
-  type RequestOptions,
+request,
+readCachedSnapshot, type CachedApiSnapshot,
+type RequestOptions
 } from "./httpClient";
 
 // ── Skill Catalog ──
