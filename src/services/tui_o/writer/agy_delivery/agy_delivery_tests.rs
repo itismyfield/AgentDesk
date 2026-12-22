@@ -517,18 +517,22 @@ async fn deferred_tool_precedes_later_cards_across_a_hidden_thought() {
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
     crate::config_live_reload::install(crate::config::Config::default());
-    let fixture = Fixture::new();
-    let root = fixture.root.path();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lease = TurnLease {
+        key: TurnKey {
+            destination: id(7),
+            id: id(101),
+            nonce: Uuid::new_v4(),
+        },
+        revision: id(1),
+    };
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
     let wire = Wire::default();
-    let mut live = LiveReplay::reserve_recorded(
-        root,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        (Uuid::new_v4(), &[], None),
-        None,
-    )
-    .unwrap();
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (Uuid::new_v4(), &[], None), None)
+            .unwrap();
     ToolCardSwitch::Thinking.set(root, 7, false, 456).unwrap();
     ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
 
