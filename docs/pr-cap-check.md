@@ -85,8 +85,8 @@ head/stacked-base selection. The suite pins the SHA256 of the repository produce
 
 The producer uses line-oriented Git numstat and `--no-renames`: a rename
 can count both old and new production paths. Git-quoted paths, including non-ASCII and
-tab/newline filenames, are not reliably counted. Lockfiles and the generated
-`migrations/postgres/immutable-checksums.json` still consume the budget.
+tab/newline filenames, are not reliably counted. Lockfiles still consume the
+budget.
 Rust comment/test classification is lexical, not a Rust parser.
 The repository producer uses `git cat-file --batch` and is not a byte-for-byte
 copy of the skill. Policy changes need parity evidence and review.
