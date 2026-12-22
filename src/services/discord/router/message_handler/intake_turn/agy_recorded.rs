@@ -2,7 +2,7 @@ use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
     CancelToken, ChannelId, HeadlessTurnStartError, InflightTurnState, IntakeExecution, MessageId,
-    ProviderKind, SharedData, serenity,
+    ProviderKind, SharedData, intake_turn::replay_start::SetupError, serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
@@ -19,8 +19,8 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, Placement, ProduceFailure, TranscriptSource, TurnLease, custody_open,
-        finish_recorded, finish_unreserved, idle_scan_complete, prepare_recorded, produce_recorded,
+        ApprovedTurn, Placement, ProduceFailure, TranscriptSource, TurnLease, finish_recorded,
+        finish_unreserved, idle_scan_complete, prepare_recorded, produce_recorded, unfinished,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -202,7 +202,7 @@ impl Candidate {
         state: &InflightTurnState,
         input: Input<'_>,
         start: &ReplayStart,
-    ) -> Result<(Handoff, TurnHost), String> {
+    ) -> Result<(Handoff, TurnHost), SetupError> {
         let provider = ProviderKind::Antigravity;
         let channel = self.destination.get();
         if let Some(claim) = crate::services::imsg_reply::agy_input::claimed()
@@ -226,17 +226,26 @@ impl Candidate {
         let root = self.channel.root.clone();
         let gate = self.channel.gate.clone();
         let target = self.channel.target;
-        let handoff = tokio::task::spawn_blocking(move || {
-            let settled = !custody_open(channel);
+        let admitted = tokio::task::spawn_blocking(move || {
+            let settled = unfinished(&root, channel)
+                .map_err(|error| {
+                    tracing::warn!(channel, ?error, "agy delivery journal read failed");
+                    std::io::Error::other("agy delivery journal unavailable")
+                })?
+                .is_empty();
             AgyShadowHost::start(root, target, gate)?
-                .map(|host| host.adopt(&Default::default(), settled))
-                .transpose()
+                .ok_or_else(|| std::io::Error::other("agy shadow reader lost custody"))?
+                .adopt(&Default::default(), settled)
+                .map(|(permit, _)| permit.is_some())
         })
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-        if !handoff.is_some_and(|(permit, _)| permit.is_some()) {
-            return Err("agy previous output still has custody".into());
+        if self.channel.gate.current().epoch() != Some(self.channel.epoch.get()) {
+            return Err("agy shadow reader lost custody".into());
+        }
+        if !admitted {
+            return Err(SetupError::PreviousTurnOpen);
         }
         let nonce = input
             .cancel
@@ -412,7 +421,12 @@ impl Start {
             return Err(HeadlessTurnStartError::Conflict(error));
         }
         super::intake_turn::replay_start::defer_unsettled_setup(
-            http, shared, state, cancel, elapsed, error,
+            http,
+            shared,
+            state,
+            cancel,
+            elapsed,
+            error.into(),
         )
         .await
         .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))
@@ -1579,17 +1593,56 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
+        check_capped_setup(Some("session_mismatch")).await;
+        check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn corrupt_delivery_journal_is_not_a_free_previous_turn_wait() {
+        check_capped_setup(None).await;
+    }
+
+    async fn check_capped_setup(failure: Option<&str>) {
         use crate::services::discord::{
             busy_followup_retry_store as retry, idle_queue_take_next_soft_if_ready,
             increment_global_active, mailbox_snapshot, mailbox_try_start_turn,
             make_shared_data_for_tests,
         };
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let mut shared = make_shared_data_for_tests();
         let provider = ProviderKind::Antigravity;
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let channel = ChannelId::new(9474001);
         let message = MessageId::new(9474011);
+        let gate = Arc::new(OwnershipGate::default());
+        let epoch = NonZeroU64::new(gate.acquired()).unwrap();
+        let target = failure.is_none().then(|| {
+            use crate::services::tui_o::{
+                channel_policy::BootChannels, writer::agy_delivery::record_custody_scan,
+            };
+            let config = serde_json::from_value(serde_json::json!({
+                "server": {},
+                "agents": [{"id":"fixture","name":"Fixture","channels":{
+                    "antigravity":{"id":channel.to_string(),"runtime":"tui"}
+                }}],
+                "tui_o":{"writer":{"channels":[channel.get()],"all_tui":false}}
+            }))
+            .unwrap();
+            let target = BootChannels::validate(&config)
+                .unwrap()
+                .agy_target(channel.get())
+                .unwrap();
+            record_custody_scan(root.path(), [channel.get()]);
+            assert!(idle_scan_complete(root.path()));
+            let dir = root
+                .path()
+                .join("o_store")
+                .join(channel.to_string())
+                .join("agy-delivery");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("1.json"), b"{").unwrap();
+            target
+        });
         let mut state = InflightTurnState::new(
             provider.clone(),
             channel.get(),
@@ -1630,12 +1683,48 @@ mod tests {
                 .await
             );
             increment_global_active(&shared, "agy setup retry");
+            let error = if let Some(failure) = failure {
+                SetupError::from(failure)
+            } else {
+                let candidate = Candidate {
+                    planned_resume: None,
+                    channel: ReadyChannel {
+                        root: root.path().to_owned(),
+                        gate: gate.clone(),
+                        epoch,
+                        target: target.unwrap(),
+                    },
+                    destination: channel,
+                    message,
+                };
+                candidate.stamp_target(&mut state);
+                let input = Input {
+                    prompt: "preserved input",
+                    system: "",
+                    model: None,
+                    cwd: ".",
+                    allowed_tools: &[],
+                    cancel: &cancel,
+                    context: &ProviderExecutionContext::default(),
+                };
+                candidate
+                    .prepare(
+                        &Arc::new(serenity::Http::new("fixture")),
+                        &shared,
+                        &state,
+                        input,
+                        &ReplayStart::legacy(),
+                    )
+                    .await
+                    .err()
+                    .expect("damaged journal must prevent handoff")
+            };
             super::super::intake_turn::replay_start::hand_back_setup(
                 &shared,
                 &state,
                 &cancel,
                 Duration::from_millis(1),
-                "session_mismatch".into(),
+                error,
                 |_, existing, text| {
                     let id =
                         existing.unwrap_or_else(|| MessageId::new(9474100 + posted.len() as u64));
@@ -1662,8 +1751,207 @@ mod tests {
             binding.capped
                 && binding.notice_bound
                 && posted.len() == 1
-                && notice.contains("세션 불일치")
+                && notice.contains(match failure {
+                    Some("session_mismatch") => "세션 불일치",
+                    Some(_) => "실행 준비 중 내부 오류",
+                    None => "전달 기록 판독 실패",
+                })
+                && !notice.contains("private relay detail")
                 && notice.contains("보존")
+        );
+        assert!(
+            notice.contains("자동으로 실행되지 않으니 다시 보내 주세요")
+                && !notice.contains("유실되지 않습니다"),
+            "{notice}"
+        );
+        let logs = QueueLogs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish();
+        crate::logging::test_capture::pin_callsite_interest();
+        {
+            let _capture = tracing::subscriber::set_default(subscriber);
+            crate::services::discord::queue_dispatch::kickoff::leave_queue_idle(
+                &shared, &provider, channel, &snapshot,
+            )
+            .await;
+        }
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("KICKOFF:") && !logs.contains("recovery remains armed"),
+            "{logs}"
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct QueueLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for QueueLogs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn inputs_waiting_out_a_long_previous_turn_keep_their_budget_and_run_in_order() {
+        check_waiting_inputs(false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn previous_turn_handback_does_not_restart_resend_dedup_window() {
+        check_waiting_inputs(true).await;
+    }
+
+    async fn check_waiting_inputs(resend: bool) {
+        use crate::services::discord::{
+            busy_followup_retry_store as retry, idle_queue_take_next_soft_if_ready,
+            increment_global_active, mailbox_enqueue_intervention, mailbox_finish,
+            mailbox_snapshot, mailbox_try_start_turn, make_shared_data_for_tests,
+        };
+        use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let mut shared = make_shared_data_for_tests();
+        let provider = ProviderKind::Antigravity;
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        let channel = ChannelId::new(10196001);
+        let waiting = [MessageId::new(10196011), MessageId::new(10196012)];
+        let enqueue = async |message: MessageId| {
+            let queued = mailbox_enqueue_intervention(
+                &shared,
+                &provider,
+                channel,
+                Intervention {
+                    author_id: serenity::UserId::new(7),
+                    author_is_bot: false,
+                    message_id: message,
+                    queued_generation: shared.restart.current_generation,
+                    source_message_ids: vec![message],
+                    source_message_queued_generations: Vec::new(),
+                    source_text_segments: Vec::new(),
+                    text: if resend {
+                        "same input".into()
+                    } else {
+                        format!("waiting {message}")
+                    },
+                    mode: InterventionMode::Soft,
+                    created_at: std::time::Instant::now()
+                        - Duration::from_secs(if resend && message == waiting[0] {
+                            30
+                        } else {
+                            0
+                        }),
+                    reply_context: None,
+                    has_reply_boundary: false,
+                    merge_consecutive: false,
+                    pending_uploads: Vec::new(),
+                },
+            )
+            .await;
+            assert!(queued.enqueued && !queued.merged);
+        };
+        enqueue(waiting[0]).await;
+        if !resend {
+            enqueue(waiting[1]).await;
+        }
+        let start = async |taken: &Intervention| {
+            let message = taken.message_id;
+            let cancel = Arc::new(CancelToken::for_input(taken.created_at));
+            assert!(
+                mailbox_try_start_turn(
+                    &shared,
+                    channel,
+                    cancel.clone(),
+                    serenity::UserId::new(7),
+                    message
+                )
+                .await
+            );
+            increment_global_active(&shared, "agy queued input");
+            cancel
+        };
+        let mut notices = Vec::new();
+        for attempt in 0..2 * retry::MAX_BUSY_RETRY_COUNT + 2 {
+            let Some((taken, _, _lease)) =
+                idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
+                    .await
+                    .into_intervention()
+            else {
+                break;
+            };
+            let cancel = start(&taken).await;
+            let mut state = InflightTurnState::new(
+                provider.clone(),
+                channel.get(),
+                None,
+                7,
+                taken.message_id.get(),
+                0,
+                taken.text.clone(),
+                None,
+                None,
+                None,
+                None,
+                0,
+            );
+            state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+            state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+            super::super::intake_turn::replay_start::hand_back_setup(
+                &shared,
+                &state,
+                &cancel,
+                Duration::from_secs(60),
+                SetupError::PreviousTurnOpen,
+                |_, _, text| {
+                    notices.push(text);
+                    std::future::ready(Ok(MessageId::new(10196100 + notices.len() as u64)))
+                },
+            )
+            .await
+            .unwrap();
+            if resend && attempt == 0 {
+                enqueue(waiting[1]).await;
+            }
+        }
+        let snapshot = mailbox_snapshot(&shared, channel).await;
+        let queued: Vec<_> = snapshot
+            .intervention_queue
+            .iter()
+            .map(|item| {
+                (
+                    item.message_id,
+                    retry::input_class(&provider, channel, item),
+                )
+            })
+            .collect();
+        assert_eq!(
+            queued,
+            waiting.map(|message| (message, retry::RetryClass::Ready))
+        );
+        assert!(notices.is_empty(), "{notices:?}");
+        for message in waiting {
+            let (taken, _, _lease) =
+                idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
+                    .await
+                    .into_intervention()
+                    .expect("waiting input runs after the previous turn");
+            assert_eq!(taken.message_id, message);
+            start(&taken).await;
+            let finished = mailbox_finish::mailbox_finish_turn(&shared, &provider, channel).await;
+            assert!(finished.removed_token.is_some());
+        }
+        assert!(
+            mailbox_snapshot(&shared, channel)
+                .await
+                .intervention_queue
+                .is_empty()
         );
     }
 
