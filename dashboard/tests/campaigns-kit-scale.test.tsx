@@ -1,18 +1,16 @@
 // @vitest-environment happy-dom
 import { act, useEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { BrowserRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deleteCampaign, type Campaign } from "../src/api/campaigns";
 import { ApiRequestError, request } from "../src/api/httpClient";
 import CampaignsPanel from "../src/components/campaigns/CampaignsPanel";
-import { CampaignBatchTracker, CampaignGateApprovalCard, buildBatchTracker, isLedgerLandReadyCandidate } from "../src/components/campaigns/CampaignBatchTracker";
-import CampaignBoard from "../src/components/campaigns/CampaignBoard";
-import { legacyBoard } from "../src/components/campaigns/campaignBoardModel";
-import CampaignOverview, { type TaskView } from "../src/components/campaigns/CampaignOverview";
 import { legacyTask } from "../src/components/campaigns/campaignOverviewModel";
 import CampaignPipeline from "../src/components/campaigns/CampaignPipeline";
 import CampaignRelations from "../src/components/campaigns/CampaignRelations";
 import { makeCampaignNode } from "../src/components/campaigns/campaignTestFixtures";
+import ProjectBoard from "../src/components/projects/ProjectBoard";
 import RelationsInspector from "../src/components/campaigns/RelationsInspector";
 import {
   EDITOR_HISTORY_KEY,
@@ -80,7 +78,7 @@ let root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   resetOrphanedEditorEntries();
-  window.history.replaceState(null, "", "/campaigns");
+  window.history.replaceState(null, "", "/projects");
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -118,109 +116,28 @@ describe("Ledger landing approval details", () => {
     expect(legacyTask(failedNode).gate).toBeNull();
     expect(legacyTask(failedNode).attention).toBe(true);
     expect(legacyTask(summaryOnly).gate).toBeNull();
-
-    expect(isLedgerLandReadyCandidate(historicalReady)).toBe(false);
-    expect(isLedgerLandReadyCandidate({ stage: "배포 확인 중", summary: "착지 승인 배너 수리" })).toBe(false);
-    expect(isLedgerLandReadyCandidate(bareReady)).toBe(true);
-    expect(isLedgerLandReadyCandidate({ stage: "구현 완료 → LAND_READY d5040b28cc" })).toBe(true);
-
-    await act(async () => {
-      root.render(
-        <CampaignGateApprovalCard
-          taskId="n1"
-          taskTitle="#8369 캠페인 착지"
-          gate={legacyTask(openReady).gate!}
-          stageText="착지"
-          tr={koTr}
-        />,
-      );
-    });
-    expect(container.querySelector(".aui-approval-card")).not.toBeNull();
-    expect(container.textContent).toContain("vitest clean");
   });
 });
 
-describe("Batch landing header tracker & 486+ scale UX", () => {
-  it("parses piece counts, LAND_READY candidates and batch codes into CampaignBatchTracker", async () => {
-    const ledger: Campaign = {
-      id: "dag-486",
-      title: "열린 이슈 DAG",
-      description: "병렬 단위 DAG",
-      status: "active",
-      round: 1,
-      revision: 12,
-      auto_queue: false,
-      created_at: "2026-10-25T00:00:00Z",
-      updated_at: "2026-11-24T00:00:00Z",
-      nodes: [
-        makeCampaignNode("i7353", {
-          status: "running",
-          stage: "1124b 후보 검증 중",
-          summary: "조각: 완료 29/57 — 리뷰·검증 통과",
-          pr_url: "https://github.com/itismyfield/AgentDesk/pull/8370",
-        }),
-        makeCampaignNode("i7323", {
-          status: "pending",
-          summary: "조각: 완료 1/2",
-        }),
-        makeCampaignNode("i7400", { status: "completed", post_merge_hold: "24h 관측" }),
-      ],
-    };
-    const tasks: TaskView[] = ledger.nodes.map((n) => ({ ...legacyTask(n), hold: n.post_merge_hold }));
-    const parsed = buildBatchTracker(ledger, tasks);
-    expect(parsed.piecesDone).toBe(30);
-    expect(parsed.piecesTotal).toBe(59);
-    expect(parsed.landReadyIds).toEqual(["i7353"]);
-    expect(parsed.openPrCount).toBe(1);
-    expect(parsed.holdCount).toBe(1);
-    expect(parsed.batches.map((b) => b.code)).toContain("1124b");
-
-    const onOpenTask = vi.fn();
-    await act(async () => {
-      root.render(<CampaignBatchTracker campaign={ledger} tasks={tasks} onOpenTask={onOpenTask} tr={koTr} />);
-    });
-    expect(container.textContent).toContain("조각 30/59");
-    expect(container.textContent).toContain("착지 후보 1");
-    const batchChip = [...container.querySelectorAll("button")].find((b) => b.textContent === "1124b")!;
-    await act(async () => batchChip.click());
-    expect(onOpenTask).toHaveBeenCalledWith("i7353");
-  });
-
-  it("folds finished columns on CampaignBoard by default and filters 486+ cards by search and group", async () => {
+describe("Large projects", () => {
+  it("folds finished stages on the board and narrows 430+ cards by search", async () => {
     const nodes = [
       ...Array.from({ length: 399 }, (_, i) => makeCampaignNode(`done-${i}`, { title: `완료 작업 ${i}`, status: "completed", group: "출력·tui_o" })),
       ...Array.from({ length: 35 }, (_, i) => makeCampaignNode(`skip-${i}`, { title: `건너뜀 ${i}`, status: "skipped", group: "dashboard" })),
-      makeCampaignNode("run-1", { title: "#8370 크레이트 묶음", status: "running", group: "statechart", issue_url: "https://github.com/itismyfield/AgentDesk/issues/8370" }),
+      makeCampaignNode("run-1", { title: "#8370 크레이트 묶음", status: "running", phase: "implement", group: "statechart", issue_url: "https://github.com/itismyfield/AgentDesk/issues/8370" }),
       makeCampaignNode("pend-1", { title: "#8371 후속 정리", status: "pending", group: "user-blocking" }),
     ];
-    const tasks: TaskView[] = nodes.map((n) => legacyTask(n));
-    const columns = legacyBoard(nodes);
-
     await act(async () => {
-      root.render(<CampaignBoard columns={columns} tasks={tasks} selectedId={null} onOpen={vi.fn()} tr={koTr} />);
+      root.render(<ProjectBoard tasks={nodes.map((n) => legacyTask(n))} selectedId={null} onOpen={vi.fn()} language="ko" tr={koTr} />);
     });
+    const cards = () => [...container.querySelectorAll<HTMLElement>("[data-task-id]")].map((el) => el.dataset.taskId);
+    expect(cards()).toEqual(["pend-1", "run-1"]);
 
-    const doneCol = container.querySelector('section[aria-label="완료"]')!;
-    const skipCol = container.querySelector('section[aria-label="건너뜀"]')!;
-    expect(doneCol.getAttribute("data-folded-column")).toBe("true");
-    expect(skipCol.getAttribute("data-folded-column")).toBe("true");
-    expect(doneCol.querySelectorAll("[data-board-card]")).toHaveLength(0);
-
-    // Unfold completed column on click, then fold back
-    const unfoldBtn = [...doneCol.querySelectorAll("button")].find((b) => b.textContent?.includes("20개 보기"))!;
-    await act(async () => unfoldBtn.click());
-    expect(doneCol.getAttribute("data-folded-column")).toBeNull();
-    expect(doneCol.querySelectorAll("[data-board-card]")).toHaveLength(20);
-    const foldBtn = [...doneCol.querySelectorAll("button")].find((b) => b.textContent === "접기")!;
-    await act(async () => foldBtn.click());
-    expect(doneCol.getAttribute("data-folded-column")).toBe("true");
-
-    // Instant search narrows board cards immediately
-    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="보드 작업 검색"]')!;
-    await setInputValue(searchInput, "#8370");
-    expect(container.textContent).toContain("검색 결과 1건");
-    expect(container.querySelectorAll("[data-board-card]")).toHaveLength(1);
-    expect(container.querySelector('[data-board-card="run-1"]')).not.toBeNull();
+    const search = container.querySelector<HTMLInputElement>('input[aria-label="작업 찾기"]')!;
+    await setInputValue(search, "#8370");
+    expect(cards()).toEqual(["run-1"]);
+    await setInputValue(search, "완료 작업 398");
+    expect(cards()).toEqual(["done-398"]);
   });
 
   it("sizes relation dependency chips for 44px touch", async () => {
@@ -344,7 +261,6 @@ describe("Shared editor history & saving-leave guard (#8369 P2-a, P2-c, P2-4)", 
     await act(async () => root.unmount());
     expect(isOrphanedEditorEntry()).toBe(true);
 
-    // Remount in closed state (simulating browser Back returning to /campaigns)
     root = createRoot(container);
     await act(async () => root.render(<Harness open={false} />));
     expect(backSpy).toHaveBeenCalledOnce();
@@ -392,8 +308,9 @@ describe("Shared editor history & saving-leave guard (#8369 P2-a, P2-c, P2-4)", 
       return { runs: [] };
     });
 
+    window.history.replaceState(null, "", "/projects?mode=legacy&campaign=active-1");
     await act(async () => {
-      root.render(<CampaignsPanel language="ko" />);
+      root.render(<BrowserRouter><CampaignsPanel language="ko" /></BrowserRouter>);
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -404,11 +321,11 @@ describe("Shared editor history & saving-leave guard (#8369 P2-a, P2-c, P2-4)", 
     expect(activeDeleteBtn).not.toBeNull();
     expect(activeDeleteBtn.disabled).toBe(true);
 
-    // Switch to Done bucket and select completed campaign
-    const doneTab = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("끝남"))!;
-    await act(async () => doneTab.click());
-    const completedCard = container.querySelector<HTMLButtonElement>('[data-campaign-key="legacy:done-1"]')!;
-    await act(async () => completedCard.click());
+    await act(async () => {
+      window.history.pushState({ key: "list" }, "", "/projects");
+      window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+    });
+    await act(async () => container.querySelector<HTMLAnchorElement>('[data-campaign-key="legacy:done-1"]')!.click());
 
     const enabledDeleteBtn = container.querySelector<HTMLButtonElement>("[data-testid='campaign-delete-trigger']")!;
     expect(enabledDeleteBtn.disabled).toBe(false);
@@ -422,7 +339,7 @@ describe("Shared editor history & saving-leave guard (#8369 P2-a, P2-c, P2-4)", 
     });
     const confirmBtn = document.querySelector<HTMLButtonElement>("[data-testid='campaign-delete-confirm']")!;
     await act(async () => confirmBtn.click());
-    expect(document.querySelector("[data-testid='campaign-delete-error']")?.textContent).toContain("진행 중인 캠페인은 삭제할 수 없어요");
+    expect(document.querySelector("[data-testid='campaign-delete-error']")?.textContent).toContain("진행 중인 프로젝트는 삭제할 수 없어요");
 
     // Simulate 200 OK delete
     vi.mocked(request).mockImplementationOnce(async (url, init) => {
@@ -433,6 +350,7 @@ describe("Shared editor history & saving-leave guard (#8369 P2-a, P2-c, P2-4)", 
     await act(async () => confirmBtn.click());
 
     expect(document.querySelector("[data-testid='campaign-delete-modal']")).toBeNull();
+    expect(container.querySelector('[data-campaign-key="legacy:active-1"]')).not.toBeNull();
     expect(container.querySelector('[data-campaign-key="legacy:done-1"]')).toBeNull();
 
     // Direct API helper check

@@ -11,13 +11,12 @@ import type { Agent, DispatchedSession } from "../../types";
 import AgentsTab from "./AgentsTab";
 import AgentFormModal from "./AgentFormModal";
 import AgentSetupWizard from "./AgentSetupWizard";
-import { AgentsUnlinkedSessions } from "./AgentsSummaryPane";
+import { AgentsUnlinkedSessions } from "./AgentsUnlinkedSessions";
 import { agentSecondaryLine } from "./AgentRow";
 import { classifyRoster, filterAndSortAgents, isStandIn, type AgentSortMode, type AgentStatusFilter } from "./agent-list-controls";
 
 vi.mock("../../api", () => ({
   getSkillRanking: vi.fn(async () => ({ byAgent: [] })),
-  getAgentCron: vi.fn(async () => []),
   getAgentSkills: vi.fn(async () => ({ skills: [], sharedSkills: [] })),
   getAgentDispatchedSessions: vi.fn(async () => []),
   getDiscordBindings: vi.fn(async () => []),
@@ -120,6 +119,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const detail = () => document.querySelector<HTMLElement>('[data-testid="agent-detail-overlay"]')!;
 const tab = (name: RegExp) =>
   Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).find((node) => name.test(node.textContent ?? ""))!;
 
@@ -134,29 +134,31 @@ describe("AgentsTab", () => {
     expect(document.querySelectorAll("[data-agent-item]")).toHaveLength(3);
     expect(tab(/^No session/).getAttribute("aria-selected")).toBe("false");
     expect(document.querySelector('[data-testid="agents-attention"]')!.textContent).toContain("Maybe stuck");
-    expect(document.querySelector('[data-testid="agents-summary"]')!.textContent).toContain("Resting 1");
+    expect(document.querySelector('[data-testid="agents-attention"]')!.textContent).not.toContain("Open queue");
 
     act(() => tab(/^No session/).click());
     expect(tab(/^No session/).getAttribute("aria-selected")).toBe("true");
     expect(Array.from(document.querySelectorAll("[data-agent-item]"), (node) => node.getAttribute("data-agent-item"))).toEqual(["agent-nova"]);
   });
 
-  it("shows the detail beside the list on wide screens and closes it", async () => {
+  it("opens the detail in a drawer over the list on wide screens and closes it", async () => {
     setViewport(false);
     act(() => root.render(<MemoryRouter><Harness /></MemoryRouter>));
     await flush();
-    const pane = document.querySelector<HTMLElement>('[data-testid="agents-detail-pane"]')!;
-    expect(pane.querySelector('[data-testid="agents-summary"]')).not.toBeNull();
+    expect(detail()).toBeNull();
 
-    act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!.click());
+    const row = document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!;
+    act(() => row.click());
     await flush();
-    expect(pane.getAttribute("aria-label")).toBe("ada — Agent details");
-    expect(pane.querySelector("h2")?.textContent).toBe("ada");
-    expect(document.querySelector('[data-testid="agents-row-agent-ada"]')!.getAttribute("aria-current")).toBe("true");
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.getAttribute("aria-label")).toBe("ada — Agent details");
+    expect(dialog.querySelector("h2")?.textContent).toBe("ada");
+    expect(row.getAttribute("aria-current")).toBe("true");
+    expect(document.querySelector('[data-testid="agents-list"]')).not.toBeNull();
 
-    act(() => pane.querySelector<HTMLButtonElement>('button[aria-label="Close details"]')!.click());
-    expect(pane.querySelector('[data-testid="agents-summary"]')).not.toBeNull();
+    act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="Close details"]')!.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(row.getAttribute("aria-current")).toBeNull();
   });
 
   it("opens the detail as a full-screen dialog with a back button on phones", async () => {
@@ -164,7 +166,6 @@ describe("AgentsTab", () => {
     act(() => root.render(<MemoryRouter><Harness /></MemoryRouter>));
     await flush();
     expect(document.querySelector('[data-testid="agents-list"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="agents-detail-pane"]')).toBeNull();
 
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-luna"]')!.click());
     await flush();
@@ -191,20 +192,19 @@ describe("AgentsTab detail and filters", () => {
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!.click());
     await flush();
     await flush();
-    const pane = document.querySelector<HTMLElement>('[data-testid="agents-detail-pane"]')!;
-    expect(pane.textContent).toContain("2 live sessions");
-    expect(pane.textContent).toContain("2 finished sessions");
+    expect(detail().textContent).toContain("2 live sessions");
+    expect(detail().textContent).toContain("2 finished sessions");
     expect(vi.mocked(api.getDiscordChannelInfo).mock.calls.map(([id]) => id).sort()).toEqual(["100000000000000003", "100000000000000004"]);
 
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-nova"]')!.click());
     await flush();
-    expect(pane.querySelector("dd")!.textContent).toBe("No session");
+    expect(detail().querySelector("dd")!.textContent).toBe("No session");
   });
 
   it("reads what details share once per page, folded sections on opening and finished sessions twenty at a time", async () => {
     setViewport(false);
     const shared = [api.getDiscordBindings, api.getSkillRanking, providers.getProviderAuthProfiles];
-    const lazy = [api.getAgentCron, api.getAgentTimeline, api.getAuditLogs];
+    const lazy = [api.getAgentTimeline, api.getAuditLogs];
     for (const read of [...shared, ...lazy]) vi.mocked(read).mockClear();
     const calls = (reads: Array<(...args: never[]) => unknown>) => reads.map((read) => vi.mocked(read).mock.calls.length);
     const finished = Array.from({ length: 25 }, (_, index) => ({ id: `old-${index}`, status: "aborted", provider: "claude", session_key: `k${index}` }));
@@ -213,26 +213,24 @@ describe("AgentsTab detail and filters", () => {
     expect(calls(shared)).toEqual([1, 0, 0]);
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!.click());
     await flush();
-    const pane = document.querySelector<HTMLElement>('[data-testid="agents-detail-pane"]')!;
-    const fold = (name: string) => Array.from(pane.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")).find((node) => node.textContent?.startsWith(name))!;
+    const fold = (name: string) => Array.from(detail().querySelectorAll<HTMLButtonElement>("button[aria-expanded]")).find((node) => node.textContent?.startsWith(name))!;
     expect(calls(shared)).toEqual([1, 1, 1]);
-    expect(calls(lazy)).toEqual([0, 0, 0]);
-    expect(pane.querySelector('[data-testid="turn-transcript-panel"]')).toBeNull();
-    act(() => fold("System-wide cron").click());
+    expect(calls(lazy)).toEqual([0, 0]);
+    expect(detail().querySelector('[data-testid="turn-transcript-panel"]')).toBeNull();
     act(() => fold("Activity").click());
     await flush();
-    expect(calls(lazy)).toEqual([1, 1, 1]);
+    expect(calls(lazy)).toEqual([1, 1]);
 
     vi.mocked(api.getAgentDispatchedSessions).mockResolvedValueOnce(finished as DispatchedSession[]);
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-luna"]')!.click());
     await flush();
     expect(calls(shared)).toEqual([1, 1, 1]);
-    const more = () => Array.from(pane.querySelectorAll("button")).find((node) => /finished sessions$|left$/.test(node.textContent ?? ""))!;
+    const more = () => Array.from(detail().querySelectorAll("button")).find((node) => /finished sessions$|left$/.test(node.textContent ?? ""))!;
     act(() => more().click());
-    expect(pane.querySelectorAll('[data-testid="agent-detail-finished"] li')).toHaveLength(20);
+    expect(detail().querySelectorAll('[data-testid="agent-detail-finished"] li')).toHaveLength(20);
     expect(more().textContent).toBe("Show 5 more · 5 left");
     act(() => more().click());
-    expect(pane.querySelectorAll('[data-testid="agent-detail-finished"] li')).toHaveLength(25);
+    expect(detail().querySelectorAll('[data-testid="agent-detail-finished"] li')).toHaveLength(25);
   });
 
   it("shows the account override of the current Provider only and reads routes again for a new or re-routed agent", async () => {
@@ -247,11 +245,10 @@ describe("AgentsTab detail and filters", () => {
     await flush();
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!.click());
     await flush();
-    const pane = document.querySelector<HTMLElement>('[data-testid="agents-detail-pane"]')!;
-    const account = () => Array.from(pane.querySelectorAll('[role="combobox"]')).find((node) => node.getAttribute("aria-labelledby")?.split(" ").some((id) => document.getElementById(id)?.textContent === "Provider Account"))!;
+    const account = () => Array.from(detail().querySelectorAll('[role="combobox"]')).find((node) => node.getAttribute("aria-labelledby")?.split(" ").some((id) => document.getElementById(id)?.textContent === "Provider Account"))!;
     expect(account().textContent).toBe("work");
     // Routes still unread: the summary leaves their count out instead of saying zero.
-    expect(pane.querySelector('[data-testid="agent-detail-connections"]')!.textContent).not.toContain("Discord routes");
+    expect(detail().querySelector('[data-testid="agent-detail-connections"]')!.textContent).not.toContain("Discord routes");
 
     // The edit form moved Ada to Claude and a new agent arrived; the codex override stays on the server.
     const moved = AGENTS.map((agent) => (agent.id === "agent-ada" ? { ...agent, cli_provider: "claude" as const } : agent));
@@ -259,7 +256,7 @@ describe("AgentsTab detail and filters", () => {
     await flush();
     expect(account().textContent).toBe("Provider primary account");
     expect(vi.mocked(api.getDiscordBindings)).toHaveBeenCalledTimes(2);
-    expect(pane.querySelector('[data-testid="agent-detail-connections"]')!.textContent).toContain("0 Discord routes");
+    expect(detail().querySelector('[data-testid="agent-detail-connections"]')!.textContent).toContain("0 Discord routes");
     render([...moved, { ...AGENTS[1], id: "agent-new", name: "New", status: "working" }]);
     render([...moved, { ...AGENTS[1], id: "agent-new", name: "New", discord_channel_id: "1492500000150000000" }]);
     await flush();
@@ -347,18 +344,7 @@ describe("agentSecondaryLine", () => {
   });
 });
 
-describe("provider summary, attention header, and active provider resolution", () => {
-  it("renders provider distribution in summary pane without queue link on attention card", async () => {
-    setViewport(false);
-    act(() => root.render(<MemoryRouter><Harness /></MemoryRouter>));
-    await flush();
-    const summaryText = document.querySelector('[data-testid="agents-summary"]')!.textContent ?? "";
-    expect(summaryText).toContain("Agents by provider");
-    expect(summaryText).toContain("Claude");
-    expect(summaryText).toContain("Codex");
-    expect(document.querySelector('[data-testid="agents-attention"]')!.textContent).not.toContain("Open queue");
-  });
-
+describe("active provider resolution, connections and setup", () => {
   it("prefers Antigravity agent provider over default claude turn fallback when no -cc channel exists", async () => {
     const { resolveActiveAgentProvider } = await import("./AgentInfoCardContent");
     expect(
@@ -402,12 +388,12 @@ describe("provider summary, attention header, and active provider resolution", (
     await flush();
     await flush();
 
-    expect(container.querySelector('[aria-label="소속 부서"]')).toBeNull();
-    expect(container.textContent).not.toContain("전체 부서");
-    expect(container.querySelector('[data-testid="agent-detail-run"]')?.textContent).not.toContain("소속 부서");
-    expect(container.querySelector('[data-testid="agent-detail-now"]')?.textContent).not.toContain("부서 미배정");
+    expect(document.body.querySelector('[aria-label="소속 부서"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("전체 부서");
+    expect(document.body.querySelector('[data-testid="agent-detail-run"]')?.textContent).not.toContain("소속 부서");
+    expect(document.body.querySelector('[data-testid="agent-detail-now"]')?.textContent).not.toContain("부서 미배정");
 
-    const conn = container.querySelector('[data-testid="agent-detail-connections"]')!;
+    const conn = document.body.querySelector('[data-testid="agent-detail-connections"]')!;
     const monoSpan = conn.querySelector<HTMLElement>('span[title="1495000000000000101"]')!;
     expect(monoSpan).not.toBeNull();
     expect(monoSpan.textContent).toBe("#채널 · ...000101");
@@ -528,12 +514,12 @@ describe("provider summary, attention header, and active provider resolution", (
     await flush();
 
     act(() => {
-      Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "보기")!.click();
+      container.querySelector<HTMLButtonElement>('[data-testid="agents-unlinked"] button')!.click();
     });
     await flush();
 
     const modal = document.querySelector('[data-testid="agents-sessions"]')!;
-    expect(modal.textContent).toContain("세션을 에이전트에 붙이는 저장은 아직 지원하지 않으며");
+    expect(modal.textContent).toContain("에이전트에 붙지 않은 채 열려 있는 세션이에요.");
     expect(modal.textContent).not.toContain("나 부서");
     expect(modal.querySelector('[data-session-row="p1"]')).not.toBeNull();
     expect(modal.querySelector('[data-session-row="t0"]')).toBeNull();

@@ -19,10 +19,21 @@ describe("home data", () => {
     vi.mocked(request).mockReset().mockImplementation(async () => ({ status: "working" }));
   });
 
-  it("loads the ledger digest and reports a failed read rather than an empty to-do source", async () => {
+  it("sums up each project and reports a failed read rather than an empty to-do source", async () => {
+    const node = (id: string, status: string, extra: object = {}) => ({ id, title: id, status, assignee: null, issue_url: null, stage: "", next_action: null, blocker: null, updated_at: null, ...extra });
+    const nodes = [
+      node("land", "running", { stage: "리뷰 → 착지 승인 대기" }),
+      node("moved-on", "running", { stage: "착지 승인 대기 → 배포 뒤 확인" }),
+      node("done", "completed", { next_action: "배포 승인 대기" }),
+      node("held", "blocked", { blocker: "사용자 승인 대기", issue_url: "https://github.com/example/CookingHeart/issues/1" }),
+    ];
+    const campaign = (id: string, status: string) => ({ id, title: id, status, updated_at: "2026-12-22T00:00:00Z", nodes });
+    vi.mocked(getCampaigns).mockResolvedValueOnce({ campaigns: [campaign("open", "active"), campaign("over", "cancelled")], live: {} } as never);
     const data = await loadHomeCampaigns();
-    expect(getCampaigns).toHaveBeenCalledWith({ view: "home" });
-    expect(data).toEqual({ legacy: [] });
+    expect(data.legacy).toMatchObject([
+      { id: "open", workspace: "cookingheart", node_total: 4, node_counts: { running: 2, completed: 1, blocked: 1 }, pending_approvals: [{ id: "land" }, { id: "held" }] },
+      { id: "over", pending_approvals: [] },
+    ]);
     expect(campaignTodoSource({ data, failed: false, at: 0 })).toBe("ok");
     vi.mocked(getCampaigns).mockRejectedValueOnce(new Error("ledger unreadable"));
     await expect(loadHomeCampaigns()).rejects.toThrow("ledger unreadable");
