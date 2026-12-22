@@ -3,7 +3,8 @@ use sqlx::PgExecutor;
 
 use super::*;
 use crate::db::decisions::discussion::{Ending, end_if_decided};
-use crate::db::decisions::requests::{self, NewRequest};
+use crate::db::decisions::requests::NewRequest;
+use crate::domain::decision_options;
 use crate::services::routines::action::DecisionAsk;
 
 const REJECT: &str = "reject";
@@ -51,8 +52,8 @@ impl RoutineStore {
     ) -> Result<bool> {
         let request_ref = format!("routine:{run_id}");
         let title = ask.title.trim();
-        let options = requests::stored_options(&ask.options).map_err(Error::msg)?;
-        if !requests::fits([title, &ask.context, agent_id, &request_ref], &ask.options) {
+        let options = decision_options::stored_options(&ask.options).map_err(Error::msg)?;
+        if !decision_options::fits([title, &ask.context, agent_id, &request_ref], &ask.options) {
             return Err(anyhow!("decision_post_too_long"));
         }
         let digest = |text: String| hex::encode(Sha256::digest(text));

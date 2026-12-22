@@ -13,9 +13,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::db::campaigns::validate_id;
-use crate::db::decisions::requests::{
-    self, AskOption, CampaignWait, NewRequest, OptionRow, Publication, Stored,
-};
+use crate::db::decisions::requests::{self, CampaignWait, NewRequest, Publication, Stored};
+use crate::domain::decision_options::{self, AskOption, OptionRow};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Target {
@@ -54,7 +53,7 @@ impl Ask {
             &self.agent_id,
             &self.request_ref,
         ];
-        requests::fits(texts, &self.options)
+        decision_options::fits(texts, &self.options)
     }
 
     /// The options as they are stored, or the first rule the ask breaks.
@@ -62,7 +61,7 @@ impl Ask {
         if self.request_ref.trim().is_empty() || self.title.trim().is_empty() {
             return Err("ref_and_title_required");
         }
-        requests::stored_options(&self.options)
+        decision_options::stored_options(&self.options)
     }
 
     fn bound_wait(&self, options: &[OptionRow]) -> Result<Option<CampaignWait>, &'static str> {

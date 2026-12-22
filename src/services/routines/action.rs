@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
-use crate::db::decisions::requests::{self, AskOption};
+use crate::domain::decision_options::{self, AskOption};
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -149,7 +149,7 @@ fn decision_ask(value: Value) -> Result<DecisionAsk> {
     if ask.expires_at <= Utc::now() {
         bail!("RoutineAction.pause.decision.expiresAt must be in the future");
     }
-    requests::stored_options(&ask.options)
+    decision_options::stored_options(&ask.options)
         .map_err(|rule| anyhow!("RoutineAction.pause.decision: {rule}"))?;
     Ok(ask)
 }
