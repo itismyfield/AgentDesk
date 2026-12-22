@@ -12,7 +12,6 @@ const fetchBootstrapSessions = vi.hoisted(() => vi.fn());
 const fetchBootstrapStats = vi.hoisted(() => vi.fn());
 vi.mock("./app/useDashboardSocket", () => ({
   useDashboardSocket: () => ({ wsConnected: false }),
-  useDashboardLastEventTs: () => null,
 }));
 vi.mock("./app/bootstrapQuery", () => ({
   dashboardBootstrapQueryKey: ["dashboard", "bootstrap"],

@@ -46,9 +46,9 @@ export default function CampaignGroupInspector({ overview, nodes, live, chosen, 
     const { counts, percent } = effectiveRelationCounts(nodes, live);
     const crossing = overview.connections.reduce((sum, line) => sum + line.count, 0);
     const stuck = overview.groups.filter((value) => value.progress.counts.blocked > 0);
-    return <aside aria-label={tr("캠페인 요약", "Campaign summary")} className={ASIDE}>
+    return <aside aria-label={tr("프로젝트 요약", "Project summary")} className={ASIDE}>
       <InspSection className="gap-1 border-t-0">
-        <Cap>{tr("캠페인 전체", "Whole campaign")}</Cap>
+        <Cap>{tr("프로젝트 전체", "Whole project")}</Cap>
         <h3 className="m-0 text-base text-[var(--fg)]"><Num>{tr(`그룹 ${overview.groups.length}개 · 작업 ${nodes.length}개`, `${overview.groups.length} groups · ${nodes.length} tasks`)}</Num></h3>
         <Cap><Num>{tr(`완료 ${percent}%`, `${percent}% done`)}</Num></Cap>
         <MeterBar ratio={percent / 100} tone="ok" className="mt-1" />

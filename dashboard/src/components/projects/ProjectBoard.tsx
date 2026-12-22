@@ -1,22 +1,19 @@
-import { ChevronDown, GitPullRequest, Search } from "lucide-react";
+import { ChevronDown, GitPullRequest } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
-import { Select } from "../../kit/free/select-clean";
-import { TextField } from "../../kit/free/text-field-clean";
 import type { Agent } from "../../types";
 import AgentPersona from "../AgentPersona";
-import type { TaskView } from "../campaigns/CampaignOverview";
-import { findAgent, findTasks } from "../campaigns/campaignOverviewModel";
+import { findAgent, type TaskView } from "../campaigns/campaignOverviewModel";
 import { LiveChip, type Tr } from "../campaigns/campaignPresentation";
-import { Cap, Chip, RowButton, StatusDot, cn, type DotTone } from "../common/KitPrimitives";
+import { Cap, Chip, RowButton, cn, type DotTone } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { BoardMotion } from "./BoardMotion";
+import { TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
 import { boardStages, type BoardStage, type ProcedureStage } from "./procedure";
 
 const PAGE = 20;
-const UNGROUPED = "__ungrouped__";
 
 const STAGE_COLOR: Record<string, string> = {
   waiting: "var(--fg-faint)", unrecorded: "var(--fg-faint)", plan: "var(--info)", build: "var(--warn)",
@@ -81,27 +78,16 @@ export default function ProjectBoard({ tasks, procedure, selectedId, controls, o
   const phone = useIsMobile();
   const roster = useWorkspaceAgents();
   const id = useId();
-  const [query, setQuery] = useState("");
-  const [group, setGroup] = useState("all");
-  const [attention, setAttention] = useState(false);
+  const filter = useTaskFilter(tasks);
   const [shown, setShown] = useState<Record<string, number>>({});
   const [open, setOpen] = useState<Record<string, boolean>>({});
 
-  const groups = useMemo(() => [...new Set(tasks.flatMap((task) => task.group?.trim() || []))].sort((a, b) => a.localeCompare(b)), [tasks]);
-  const matching = useMemo(() => {
-    const found = query.trim() ? findTasks(tasks, query) : tasks;
-    return found.filter((task) =>
-      (group === "all" || (task.group?.trim() || UNGROUPED) === group) && (!attention || Boolean(task.attention || task.gate || task.status === "failed")));
-  }, [tasks, query, group, attention]);
-  const stages = useMemo(() => boardStages(matching, procedure), [matching, procedure]);
+  const stages = useMemo(() => boardStages(filter.matching, procedure), [filter.matching, procedure]);
   const placement = useMemo(() => new Map(stages.flatMap((stage) => stage.tasks.map((task) => [task.id, stage.id] as const))), [stages]);
-  const filtered = Boolean(query.trim() || group !== "all" || attention);
-  const waiting = tasks.filter((task) => task.attention || task.gate || task.status === "failed").length;
-
-  const limit = (stage: BoardStage) => shown[stage.id] ?? (stage.final && !filtered ? 0 : PAGE);
+  const limit = (stage: BoardStage) => shown[stage.id] ?? (stage.final && !filter.filtered ? 0 : PAGE);
   const more = (stage: BoardStage) => setShown((current) => ({ ...current, [stage.id]: limit(stage) + PAGE }));
   const urgent = (stage: BoardStage) => !stage.final && stage.tasks.some((task) => task.status === "running" || task.attention || task.gate);
-  const isOpen = (stage: BoardStage) => open[stage.id] ?? (urgent(stage) || (filtered && stage.tasks.length > 0));
+  const isOpen = (stage: BoardStage) => open[stage.id] ?? (urgent(stage) || (filter.filtered && stage.tasks.length > 0));
 
   const body = (stage: BoardStage) => {
     const visible = stage.tasks.slice(0, limit(stage));
@@ -123,33 +109,10 @@ export default function ProjectBoard({ tasks, procedure, selectedId, controls, o
 
   return (
     <div data-testid="project-board" className="grid min-w-0 gap-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <div className="min-w-0 flex-[1_1_12rem] sm:max-w-64">
-          <TextField type="search" size="sm" value={query} onChange={(event) => setQuery(event.target.value)} aria-label={tr("보드에서 찾기", "Search the board")} placeholder={tr("제목, #번호, 담당", "Title, #number, assignee")} prefix={<Search aria-hidden />} />
-        </div>
-        {groups.length > 0 ? (
-          <div className="w-36 shrink-0">
-            <Select
-              aria-label={tr("묶음으로 거르기", "Filter by group")}
-              size="sm"
-              value={group}
-              onChange={setGroup}
-              options={[{ value: "all", label: tr("모든 묶음", "All groups") }, ...groups.map((value) => ({ value, label: value })), { value: UNGROUPED, label: tr("묶음 없음", "No group") }]}
-            />
-          </div>
-        ) : null}
-        <button
-          type="button"
-          aria-pressed={attention}
-          onClick={() => setAttention((value) => !value)}
-          className="flex h-8 min-h-0! shrink-0 items-center gap-1.5 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-transparent px-2.5 text-[13px] text-[var(--fg-dim)] hover:border-[var(--line)] aria-pressed:border-[var(--accent)] aria-pressed:text-[var(--fg)] pointer-coarse:h-11"
-        >
-          <StatusDot tone={waiting ? "warn" : "neutral"} />{tr("확인 필요", "Needs attention")}<span className="tabular-nums">{waiting}</span>
-        </button>
-      </div>
+      <TaskFilterBar filter={filter} tr={tr} />
       <BoardMotion
         placement={placement}
-        viewKey={JSON.stringify([phone, query, group, attention, shown, open])}
+        viewKey={JSON.stringify([phone, filter.key, shown, open])}
         className={phone ? "grid min-w-0 gap-1.5" : "-mx-6 flex min-w-0 items-start gap-3 overflow-x-auto px-6 pb-2"}
       >
         {stages.map((stage) => {

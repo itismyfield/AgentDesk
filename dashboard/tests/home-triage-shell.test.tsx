@@ -305,7 +305,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     expect(container.querySelector('[data-testid="home-health-reasons"]')?.textContent).toContain("데이터베이스 응답 지연");
   });
 
-  it("populates AgentMonitor steps from tool_events, renders folded monitor on mobile, and triggers turn/stop", async () => {
+  it("reads steps from tool_events, shows a working agent as one row with what it is doing, and stops its turn", async () => {
     const now = Date.parse("2026-11-24T04:06:00Z");
     const ada = makeAgent("ada", { name_ko: "아다", status: "working" });
     const [entry] = buildHomeAgents([ada], [makeSession("s1", { linked_agent_id: "ada", status: "turn_active", last_seen_at: now })], false, now);
@@ -334,12 +334,9 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
       />,
     );
     expect(container.textContent).not.toContain("모두 쉬는 중이에요.");
-    const monitor = container.querySelector('[data-testid="home-agent-monitor-ada"] .aui-agent-monitor')!;
-    expect(monitor.hasAttribute("data-folded")).toBe(true);
-
-    const expandBtn = monitor.querySelector<HTMLButtonElement>(".aui-agent-monitor-expand")!;
-    await act(async () => { expandBtn.click(); });
-    const stopBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("중단"))!;
+    const row = container.querySelector('[data-testid="home-agent-monitor-ada"]')!;
+    expect(row.textContent).toContain("아다");
+    const stopBtn = row.querySelector<HTMLButtonElement>('button[aria-label="아다 중단"]')!;
     await act(async () => { stopBtn.click(); });
     expect(onStop).toHaveBeenCalledWith(ada);
   });
@@ -365,9 +362,8 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
           sections={SIDEBAR_SECTION_ORDER}
           setAgentsPageTab={() => {}}
           wsConnected={true}
-          wsLastEventTs={Date.now()}
         />
-        <PageFrame testId="test-frame" title="캠페인" actions={<button type="button">탭</button>}>
+        <PageFrame testId="test-frame" title="프로젝트" actions={<button type="button">탭</button>}>
           <div>본문</div>
         </PageFrame>
       </ShellWindowFocusContext.Provider>,

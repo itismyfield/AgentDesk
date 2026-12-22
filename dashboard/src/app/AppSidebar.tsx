@@ -9,10 +9,7 @@ import { WorkspaceSwitcher } from "../components/projects/WorkspaceSwitcher";
 import { useProjectScope } from "../components/projects/workspaces";
 import type { HomeLegacySummary } from "../components/home/homeModel";
 import { campaignLocationQuery } from "../components/campaigns/relationsEditorModel";
-import { useNow } from "../lib/useNow";
 import type { AppRouteEntry, AppRouteId, AppSectionId } from "./routes";
-import { formatRelativeTime } from "./shellFormatting";
-import { useDashboardLastEventTs } from "./useDashboardSocket";
 
 interface AppSidebarProps {
   collapsed?: boolean;
@@ -24,35 +21,21 @@ interface AppSidebarProps {
   sections: AppSectionId[];
   setAgentsPageTab: Dispatch<SetStateAction<AgentManagerTab>>;
   wsConnected: boolean;
-  wsLastEventTs?: number | null;
 }
 
 interface SidebarConnectionStatusProps {
   collapsed: boolean;
   isKo: boolean;
   wsConnected: boolean;
-  wsLastEventTs?: number | null;
 }
 
 function SidebarConnectionStatus({
   collapsed,
   isKo,
   wsConnected,
-  wsLastEventTs,
 }: SidebarConnectionStatusProps) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
-  const liveLastEventTs = useDashboardLastEventTs();
-  const effectiveLastEventTs = wsLastEventTs === undefined ? liveLastEventTs : wsLastEventTs;
-  useNow(5_000, wsConnected && effectiveLastEventTs != null);
-  const lastEvent =
-    wsConnected && effectiveLastEventTs != null
-      ? formatRelativeTime(effectiveLastEventTs, isKo)
-      : null;
-  const statusText = wsConnected
-    ? lastEvent
-      ? tr(`실시간 연결 · 서버 ${lastEvent}`, `Live · server ${lastEvent}`)
-      : tr("실시간 연결", "Live")
-    : tr("연결 끊김", "Disconnected");
+  const statusText = wsConnected ? tr("실시간 연결", "Live") : tr("연결 끊김", "Disconnected");
 
   return (
     <div
@@ -129,7 +112,6 @@ export function AppSidebar({
   sections,
   setAgentsPageTab,
   wsConnected,
-  wsLastEventTs,
 }: AppSidebarProps) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const scope = useProjectScope();
@@ -209,7 +191,7 @@ export function AppSidebar({
       </div>
 
       <div className="shrink-0 border-t border-[var(--line-soft)] px-2 py-1.5">
-        <SidebarConnectionStatus collapsed={collapsed} isKo={isKo} wsConnected={wsConnected} wsLastEventTs={wsLastEventTs} />
+        <SidebarConnectionStatus collapsed={collapsed} isKo={isKo} wsConnected={wsConnected} />
         {!collapsed && version ? (
           <span className="block truncate px-2 pb-1 text-[11px] leading-4 text-[var(--fg-faint)]">AgentDesk {version.startsWith("v") ? version : `v${version}`}</span>
         ) : null}

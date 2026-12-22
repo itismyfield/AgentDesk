@@ -82,7 +82,7 @@ describe("home to-dos", () => {
     const approval = { id: "n1", title: "착지 대상", assignee: "ada", issue_url: "https://github.com/o/r/issues/812" };
     const legacy = [{
       ...ledger("ledger-1", "active", { running: 3, completed: 1 }),
-      title: "레거시 캠페인",
+      title: "레거시 프로젝트",
       pending_approvals: [{ ...approval, updated_at: "2026-11-18T00:00:00Z" }],
       running_nodes: [
         { ...approval, stage: "LAND_READY" },
@@ -100,7 +100,7 @@ describe("home to-dos", () => {
   it("strips duplicate leading issue prefixes on ledger campaign approval items", () => {
     const legacy = [{
       ...ledger("ledger-dup", "active", { blocked: 1 }),
-      title: "레거시 캠페인",
+      title: "레거시 프로젝트",
       pending_approvals: [{
         id: "n-8299",
         title: "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행",
@@ -113,7 +113,7 @@ describe("home to-dos", () => {
     expect(items.map((item) => [item.key, item.title])).toEqual([
       ["legacy:ledger-dup:n-8299", "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행"],
     ]);
-    expect(todoHeaderLink(items, [], tr)).toEqual({ to: "/projects", label: "캠페인에서 보기" });
+    expect(todoHeaderLink(items, [], tr)).toEqual({ to: "/projects", label: "프로젝트에서 보기" });
   });
 
   it("surfaces stalled linked agents in triage alerts, aggregates health reasons, and resolves dynamic header links", () => {
@@ -147,7 +147,7 @@ describe("home to-dos", () => {
     expect(todoHeaderLink([], alerts, tr)).toEqual({ to: "/settings?category=connections", label: "연결 상태 보기" });
     expect(todoHeaderLink([], [{ ...alerts[0], kind: "quota", to: "/stats" }], tr)).toEqual({ to: "/stats", label: "통계에서 보기" });
     expect(todoHeaderLink([{ key: "legacy:1:n1", kind: "approve", tone: "warn", chip: "승인 대기", title: "#8299 agy", detail: "d", to: "/projects?mode=legacy&campaign=1&node=n1", agentId: null }], alerts, tr))
-      .toEqual({ to: "/projects", label: "캠페인에서 보기" });
+      .toEqual({ to: "/projects", label: "프로젝트에서 보기" });
   });
 
   it("shows the empty state only once every source answered", () => {

@@ -231,19 +231,16 @@ describe("Dashboard Round 1 — Multi-Viewport & Overlay Regressions", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("merges sentence and actions into one header row in CampaignDetail when showTitle is false and chips is falsy", async () => {
+  it("puts the project title, actions, status and progress in one header", async () => {
     mockMatchMedia(true);
     await act(async () => {
       root.render(
         <CampaignDetail
-          title="캠페인 A"
-          showTitle={false}
-          sentence="활성 · 전체 4건 중 2건 완료"
-          actions={
-            <button type="button" data-testid="mobile-campaign-action">
-              삭제
-            </button>
-          }
+          title="프로젝트 A"
+          status={{ tone: "info", label: "진행 중" }}
+          summary="진행 1 · 대기 1 · 완료 2"
+          progress={{ ratio: 0.5, percent: 50 }}
+          actions={<button type="button" data-testid="mobile-campaign-action">삭제</button>}
           overview={() => <div data-testid="campaign-ov">overview</div>}
           task={null}
           onCloseTask={() => {}}
@@ -252,13 +249,10 @@ describe("Dashboard Round 1 — Multi-Viewport & Overlay Regressions", () => {
       );
     });
 
-    expect(container.querySelector(".campaign-detail-title")).toBeNull();
-    const statusEl = container.querySelector<HTMLElement>(".campaign-detail-status")!;
-    const actionBtn = container.querySelector<HTMLElement>('[data-testid="mobile-campaign-action"]')!;
-    expect(statusEl).not.toBeNull();
-    expect(actionBtn).not.toBeNull();
-    expect(statusEl.parentElement).not.toBeNull();
-    expect(statusEl.parentElement?.contains(actionBtn)).toBe(true);
+    const header = container.querySelector(".campaign-detail-title")!.closest("header")!;
+    expect(header.querySelector(".campaign-detail-title")?.textContent).toBe("프로젝트 A");
+    expect(header.querySelector('[data-testid="mobile-campaign-action"]')).not.toBeNull();
+    expect(header.querySelector(".campaign-detail-status")?.textContent).toBe("진행 중50%진행 1 · 대기 1 · 완료 2");
   });
 
   it("renders stats-skill-catalog-link with min-h-11 touch target class in SkillUsageCard", async () => {

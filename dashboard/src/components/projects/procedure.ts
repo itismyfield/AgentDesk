@@ -1,4 +1,4 @@
-import type { TaskView } from "../campaigns/CampaignOverview";
+import type { TaskView } from "../campaigns/campaignOverviewModel";
 
 export interface ProcedureStage {
   id: string;

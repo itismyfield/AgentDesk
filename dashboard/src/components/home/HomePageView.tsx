@@ -30,6 +30,7 @@ import {
   usePolled,
 } from "./useHomeData";
 import { useProjectScope } from "../projects/workspaces";
+import { CardBoundary } from "../common/CardBoundary";
 
 /** v3 home: 3-second unified triage + collapsed empty banner, agents & unlinked lanes, campaigns, routines, usage. */
 export default function HomePageView({
@@ -190,14 +191,11 @@ export default function HomePageView({
     <PageFrame
       testId="home-page"
       title={tr("홈", "Home")}
-      description={tr(
-        "사람이 할 일이 맨 위예요. 그 아래로 에이전트·캠페인·루틴이 이어져요.",
-        "What needs a person comes first, followed by agents, campaigns, and routines.",
-      )}
     >
       <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
         {todoCollapsed ? (
           <>
+            <CardBoundary name={tr("할 일", "to-dos")} isKo={isKo}>
             <HomeTodoCard
               items={todo}
               alerts={triageAlerts}
@@ -208,10 +206,14 @@ export default function HomePageView({
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
             />
+            </CardBoundary>
+            <CardBoundary name={tr("시스템", "system status")} isKo={isKo}>
             <HomeSystemCard healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} />
+            </CardBoundary>
           </>
         ) : (
           <div className="flex min-w-0 flex-wrap items-stretch gap-3 sm:gap-4">
+            <CardBoundary name={tr("할 일", "to-dos")} isKo={isKo}>
             <HomeTodoCard
               items={todo}
               alerts={triageAlerts}
@@ -223,9 +225,13 @@ export default function HomePageView({
               busySessionKeys={busyKeys}
               className="flex-[2_1_32.5rem]"
             />
+            </CardBoundary>
+            <CardBoundary name={tr("시스템", "system status")} isKo={isKo}>
             <HomeSystemCard healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} className="flex-[1_1_18.75rem]" />
+            </CardBoundary>
           </div>
         )}
+        <CardBoundary name={tr("에이전트", "agents")} isKo={isKo}>
         <HomeAgentsCard
           entries={entries}
           turns={liveTurns}
@@ -235,10 +241,17 @@ export default function HomePageView({
           onOpenAgent={onOpenAgent}
           onStopAgentTurn={setStopTarget}
         />
+        </CardBoundary>
         <div className="flex min-w-0 flex-wrap items-stretch gap-3 sm:gap-4">
+          <CardBoundary name={tr("프로젝트", "projects")} isKo={isKo}>
           <HomeCampaignsCard campaigns={campaigns} tr={tr} className="flex-[3_1_26.25rem]" />
+          </CardBoundary>
+          <CardBoundary name={tr("오늘 루틴", "today's routines")} isKo={isKo}>
           <HomeRoutinesCard tr={tr} isKo={isKo} className="flex-[2_1_18.75rem]" />
+          </CardBoundary>
+          <CardBoundary name={tr("사용량", "usage")} isKo={isKo}>
           <HomeUsageCard tr={tr} isKo={isKo} usageState={usage} runtimeState={runtime} className="flex-[2_1_16.25rem]" />
+          </CardBoundary>
         </div>
       </div>
 

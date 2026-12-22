@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { BrowserRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getCampaignDetail, getCampaigns, updateCampaignNode, type Campaign } from "../../api/campaigns";
 import { ApiRequestError } from "../../api/httpClient";
-import { STORAGE_KEYS } from "../../lib/storageKeys";
 import CampaignsPanel from "./CampaignsPanel";
 import { makeCampaignNode, makeLargeCampaign } from "./campaignTestFixtures";
 
@@ -68,7 +68,7 @@ let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  window.history.replaceState(null, "", "/projects"); // a selection written to the URL must not leak into the next test
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   const storage = new Map<string, string>();
   Object.defineProperty(window, "localStorage", {
     configurable: true,
@@ -91,27 +91,44 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.clearAllMocks();
+  vi.mocked(getCampaignDetail).mockReset();
+  vi.useRealTimers();
 });
-async function render() {
-  await act(async () => root.render(<CampaignsPanel language="en" />));
+const at = (id: string, rest = "") => `/projects?mode=legacy&campaign=${id}${rest}`;
+async function render(url = at("ongoing")) {
+  window.history.replaceState(null, "", url);
+  await act(async () => root.render(<BrowserRouter><CampaignsPanel language="en" /></BrowserRouter>));
+}
+async function go(url: string) {
+  await act(async () => {
+    window.history.pushState({ key: url }, "", url);
+    window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+  });
+}
+async function poll(next: Campaign | Error) {
+  if (next instanceof Error) vi.mocked(getCampaignDetail).mockRejectedValue(next);
+  else vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: next, live: {} });
+  await act(async () => { vi.advanceTimersByTime(60_000); });
 }
 // The task details open in a docked pane (or a sheet) outside the panel, so buttons and details are read from the page.
 function button(label: string) {
   return Array.from(document.querySelectorAll("button")).find((value) => value.textContent === label || value.getAttribute("aria-label") === label)!;
 }
 const taskOpener = (id: string) => container.querySelector<HTMLButtonElement>(`[data-task-id="${id}"]`);
-/** Opens a task from wherever the overview shows it: a running card, an attention row or a status list. */
 async function selectTask(id = "review") {
-  const more = () => Array.from(container.querySelectorAll("button")).filter((value) => /^Show (all )?\d+ (more|running)$/.test(value.textContent ?? ""));
-  for (const value of more()) if (!taskOpener(id)) await act(async () => value.click());
-  for (const chip of Array.from(container.querySelectorAll<HTMLButtonElement>(".campaign-status-chips button"))) {
+  for (const header of Array.from(container.querySelectorAll<HTMLButtonElement>("[data-task-section]"))) {
     if (taskOpener(id)) break;
-    if (chip.getAttribute("aria-expanded") !== "true") await act(async () => chip.click());
-    for (const value of more()) if (!taskOpener(id)) await act(async () => value.click());
+    if (header.getAttribute("aria-expanded") !== "true") await act(async () => header.click());
+    for (;;) {
+      const more = Array.from(header.parentElement!.querySelectorAll("button")).find((value) => /^Show \d+ more$/.test(value.textContent ?? ""));
+      if (taskOpener(id) || !more) break;
+      await act(async () => more.click());
+    }
   }
   await act(async () => taskOpener(id)!.click());
 }
-const card = (id: string) => container.querySelector<HTMLButtonElement>(`[data-campaign-key="legacy:${id}"]`)!;
+const sections = () => Array.from(container.querySelectorAll<HTMLElement>("[data-task-section]"), (header) => header.textContent);
+const rows = () => Array.from(container.querySelectorAll<HTMLElement>("[data-testid=project-task-list] [data-task-id]"), (row) => row.dataset.taskId);
 const page = () => document.body.textContent ?? "";
 async function typeValue(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   const prototype = input.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -121,50 +138,56 @@ async function typeValue(input: HTMLInputElement | HTMLTextAreaElement, value: s
   });
 }
 
-it("restores the selected campaign and exposes the durable continuation checkpoint", async () => {
-  const other = { ...campaign, id: "other", title: "Other", nodes: [] };
-  window.localStorage.setItem(STORAGE_KEYS.dashboardActiveCampaign, JSON.stringify(campaign.id));
-  vi.mocked(getCampaigns).mockResolvedValue({
-    campaigns: [other, campaign],
-    live: {},
-  });
-  await render();
-  expect(card("ongoing").getAttribute("aria-current")).toBe("true");
-  expect(container.querySelector(".campaign-detail-status")?.textContent).toBe("Running · 1 running");
+it("lists the projects with one progress rule and opens one from its row", async () => {
+  const other = { ...campaign, id: "other", title: "Other", status: "completed" as const, nodes: [makeCampaignNode("d", { status: "completed" }), makeCampaignNode("s", { status: "skipped" })] };
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [other, campaign], live: {} });
+  await render("/projects");
+  const row = (id: string) => container.querySelector<HTMLAnchorElement>(`[data-campaign-key="legacy:${id}"]`)!;
+  expect(row("other").textContent).toContain("100%");
+  expect(row("ongoing").textContent).toContain("0%");
+  expect(container.querySelector("[data-testid=project-task-list]")).toBeNull();
+  await act(async () => row("ongoing").click());
+  expect(window.location.search).toBe("?mode=legacy&campaign=ongoing");
+  expect(container.querySelector(".campaign-detail-status")?.textContent).toBe("Running0%1 running · 0 waiting · 0 done");
   expect(document.querySelector(".campaign-node-detail")).toBeNull();
   await selectTask();
   expect(page()).toContain("session-42");
   expect(page()).toContain("Inspect the latest diff");
+  await go("/projects");
+  expect(document.querySelector(".campaign-node-detail")).toBeNull();
+  expect(row("ongoing")).not.toBeNull();
+});
+
+it("says so when the linked project does not exist", async () => {
+  await render(at("gone"));
+  expect(page()).toContain("This project was not found.");
 });
 
 it("retains the prior checkpoint and explicitly marks a failed refresh", async () => {
   await render();
   await selectTask();
-  vi.mocked(getCampaigns).mockRejectedValue(new Error("Offline"));
-  await act(async () => button("Refresh").click());
+  await poll(new Error("Offline"));
   expect(page()).toContain("Showing the previous snapshot");
   expect(page()).toContain("Inspect the latest diff");
 });
 
 it("shows an empty state and distinguishes initial fetch failure", async () => {
   vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [], live: {} });
-  await render();
-  expect(page()).toContain("No campaigns yet");
+  await render("/projects");
+  expect(page()).toContain("No projects in AgentDesk yet");
   vi.mocked(getCampaigns).mockRejectedValue(new Error("Forbidden"));
-  await act(async () => button("Refresh").click());
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await render("/projects");
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("Forbidden");
-  expect(page()).not.toContain("No campaigns yet");
+  expect(page()).not.toContain("No projects in AgentDesk yet");
 });
 
 it("preserves the edit revision and the draft when another session changes the campaign", async () => {
   await render();
   await selectTask();
   await act(async () => button("Edit task").click());
-  vi.mocked(getCampaigns).mockResolvedValue({
-    campaigns: [{ ...campaign, revision: 6 }],
-    live: {},
-  });
-  await act(async () => button("Refresh").click());
+  await poll({ ...campaign, revision: 6 });
   vi.mocked(updateCampaignNode).mockRejectedValue(new ApiRequestError("conflict", { status: 409 }));
   await act(async () => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(vi.mocked(updateCampaignNode).mock.calls[0][0].revision).toBe(5);
@@ -172,33 +195,26 @@ it("preserves the edit revision and the draft when another session changes the c
   expect(document.querySelector("textarea")?.value).toBe("Inspect the latest diff");
 });
 
-it("shows a 120-task campaign as running cards, attention rows and status lists without a full graph", async () => {
+it("groups 120 tasks by what they need, folds finished ones and narrows them", async () => {
   vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [makeLargeCampaign()], live: {} });
-  await render();
+  await render(at("large-campaign"));
   expect(container.querySelector("[data-graph-nodes]")).toBeNull();
-  expect(container.querySelector(".campaign-detail-status")?.textContent).toBe("Running · 20 running, 20 blocked, 20 failed");
-  expect(container.querySelectorAll(".campaign-task-card")).toHaveLength(6);
-  await act(async () => button("Show all 20 running").click());
-  expect(container.querySelectorAll(".campaign-task-card")).toHaveLength(20);
-  expect(container.querySelector(".campaign-attention")?.textContent).toContain("Blocked or failed 40");
-  expect(container.querySelectorAll(".campaign-attention .campaign-task-row")).toHaveLength(3);
-  const chips = Array.from(container.querySelectorAll(".campaign-status-chips button"), (chip) => chip.textContent);
-  expect(chips).toEqual(["Pending 20", "Completed 20", "Skipped 20", "Failed 20"]);
-  await act(async () => container.querySelector<HTMLButtonElement>(".campaign-status-chips button")!.click());
-  expect(container.querySelectorAll('[role="list"][aria-label="Pending"] .campaign-task-row')).toHaveLength(8);
-  await act(async () => button("Show 12 more").click());
-  expect(container.querySelectorAll('[role="list"][aria-label="Pending"] .campaign-task-row')).toHaveLength(20);
+  expect(container.querySelector(".campaign-detail-status")?.textContent).toBe("Running20%20 running · 20 waiting · 20 blocked · 20 failed · 20 done · 20 skipped");
+  expect(sections()).toEqual(["Needs attention40", "Running20", "Pending20", "Completed20", "Skipped20"]);
+  expect(rows()).toHaveLength(30 + 20 + 20);
+  await act(async () => button("Show 10 more").click());
+  expect(rows()).toHaveLength(80);
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-pressed="false"]')!.click());
+  expect(sections()).toEqual(["Needs attention40"]);
 });
 
-it("marks only post-merge held tasks with a hold badge in the task list", async () => {
+it("marks only tasks with post-merge work left", async () => {
   const large = makeLargeCampaign();
   large.nodes[0] = { ...large.nodes[0], post_merge_hold: "release deploy, then 24h relay observation" };
   vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [large], live: {} });
-  await render();
-  await act(async () => container.querySelector<HTMLButtonElement>(".campaign-status-chips button")!.click());
-  const held = (id: string) => container.querySelector(`.campaign-task-row[data-node-id="${id}"]`)?.textContent ?? "";
-  expect(held(large.nodes[0].id)).toContain("On hold: post-merge work");
-  expect(held(large.nodes[6].id)).not.toContain("On hold");
+  await render(at("large-campaign"));
+  expect(taskOpener(large.nodes[0].id)?.textContent).toContain("Post-merge work");
+  expect(taskOpener(large.nodes[6].id)?.textContent).not.toContain("Post-merge work");
 });
 
 it("preserves the selection and a task edit draft across polls, task changes and campaign switches", async () => {
@@ -207,7 +223,7 @@ it("preserves the selection and a task edit draft across polls, task changes and
     campaigns: [large, campaign],
     live: {},
   });
-  await render();
+  await render(at(large.id));
   await selectTask("task-31");
   await act(async () => button("Edit task").click());
   const groupInput = Array.from(document.querySelectorAll("form label"))
@@ -219,15 +235,11 @@ it("preserves the selection and a task edit draft across polls, task changes and
   await selectTask("task-31");
   expect(document.querySelector("form")?.textContent).toContain("This draft stays available");
   expect(Array.from(document.querySelectorAll("form input")).some((input) => (input as HTMLInputElement).value === "Gateway follow-up")).toBe(true);
-  vi.mocked(getCampaigns).mockResolvedValue({
-    campaigns: [{ ...large, revision: 6 }, campaign],
-    live: {},
-  });
-  await act(async () => button("Refresh").click());
+  await poll({ ...large, revision: 6 });
   expect(document.querySelector(".campaign-node-detail h3")?.textContent).toContain("Task 31");
-  await act(async () => card(campaign.id).click());
+  await go(at(campaign.id));
   expect(document.querySelector(".campaign-node-detail")).toBeNull();
-  await act(async () => card(large.id).click());
+  await go(at(large.id));
   await selectTask("task-31");
   vi.mocked(updateCampaignNode).mockRejectedValue(new ApiRequestError("conflict", { status: 409 }));
   await act(async () => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
@@ -238,17 +250,15 @@ it("preserves the selection and a task edit draft across polls, task changes and
 
 it("opens a group's task graph from the connections graph and a task from it, and closing the task returns to its card", async () => {
   vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [makeLargeCampaign()], live: {} });
-  await render();
-  await act(async () => button("Connections").click());
+  await render(at("large-campaign", "&view=relations"));
+  await act(async () => button("Graph").click());
   expect(container.querySelector("[data-graph-nodes]")?.getAttribute("data-graph-nodes")).toBe("4");
   await act(async () => container.querySelector<HTMLButtonElement>('[data-graph-node="campaign-group:Gateway"]')!.click());
   await act(async () => button("Open group").click());
-  // Gateway's 30 tasks and the task before it and after it in the neighbouring groups.
   expect(container.querySelector("[data-graph-nodes]")?.getAttribute("data-graph-nodes")).toBe("32");
   await act(async () => container.querySelector<HTMLButtonElement>('[data-graph-node="task-30"]')!.click());
   await act(async () => button("Open task details").click());
   expect(document.querySelector(".campaign-node-detail h3")?.textContent).toContain("Task 30");
-  // The group's graph stays while the task is open, so closing it lands on the card that opened it.
   await act(async () => button("Close details").click());
   expect(document.activeElement?.getAttribute("data-task-id")).toBe("task-30");
 });
@@ -257,11 +267,10 @@ it("finds a task outside every preview by its session or node id and opens it", 
   const nodes = Array.from({ length: 431 }, (_, index) => makeCampaignNode(`task-${index}`, { title: `Task ${index}`, status: index % 2 ? "completed" : "pending", session_id: `session-${index}` }));
   vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [{ ...campaign, nodes }], live: {} });
   await render();
-  const found = () => Array.from(container.querySelectorAll('[aria-label="Found tasks"] [data-task-id]'), (row) => row.getAttribute("data-task-id"));
   await typeValue(container.querySelector<HTMLInputElement>('input[aria-label="Find a task"]')!, "session-417");
-  expect(found()).toEqual(["task-417"]);
+  expect(rows()).toEqual(["task-417"]);
   await typeValue(container.querySelector<HTMLInputElement>('input[aria-label="Find a task"]')!, "TASK-430");
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Found tasks"] [data-task-id="task-430"]')!.click());
+  await act(async () => taskOpener("task-430")!.click());
   expect(document.querySelector(".campaign-node-detail h3")?.textContent).toContain("Task 430");
 });
 
@@ -321,30 +330,16 @@ it("never regresses a newer polled revision when an older save response arrives"
     revision: 9,
     nodes: [{ ...campaign.nodes[0], next_action: "Newer authoritative checkpoint" }],
   };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [latest], live: {} });
-  await act(async () => button("Refresh").click());
+  await poll(latest);
   await act(async () => resolveSave({ ...campaign, revision: 6 }));
   expect(document.querySelector("form")).toBeNull();
   expect(document.querySelector(".campaign-next")?.textContent).toContain("Newer authoritative checkpoint");
-  // A stale read response is fenced too, regardless of its request arrival order.
-  vi.mocked(getCampaigns).mockResolvedValue({
-    campaigns: [{ ...campaign, revision: 7 }],
-    live: {},
-  });
-  await act(async () => button("Refresh").click());
+  await poll({ ...campaign, revision: 7 });
   expect(document.querySelector(".campaign-next")?.textContent).toContain("Newer authoritative checkpoint");
   await act(async () => button("Edit task").click());
   vi.mocked(updateCampaignNode).mockResolvedValue(latest);
   await act(async () => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(vi.mocked(updateCampaignNode).mock.calls[1][0].revision).toBe(9);
-});
-
-it("opens the existing task details from a running card on the first screen", async () => {
-  await render();
-  expect(document.querySelector(".campaign-node-detail")).toBeNull();
-  await act(async () => container.querySelector<HTMLButtonElement>('[data-glance-id="review"]')!.click());
-  expect(document.querySelector(".campaign-node-detail h3")?.textContent).toBe("Review current head");
-  expect(page()).toContain("session-42");
 });
 
 it("shows what the issue card is doing next to the ledger status without sending it back on save", async () => {
@@ -373,7 +368,7 @@ it("shows what the issue card is doing next to the ledger status without sending
     live: { ongoing: { review: live } },
   });
   await render();
-  expect(page()).toContain("Running tasks 1");
+  expect(sections()).toEqual(["Running1"]);
   await selectTask();
   expect(container.querySelector('[data-task-id="review"] .campaign-live')?.textContent).toBe("Review running");
   expect(document.querySelector(".campaign-inspector-header")?.textContent).toContain("#7");
@@ -413,9 +408,9 @@ it("does not call a dispatch running when no session is working on it", async ()
     live: { ongoing: { review: live } },
   });
   await render();
-  expect(page()).toContain("Running tasks 0");
+  expect(sections()).toEqual(["Pending1"]);
   await selectTask();
-  expect(container.querySelector(".campaign-task-row .campaign-live")?.textContent).toBe("Review assigned");
+  expect(taskOpener("review")?.querySelector(".campaign-live")?.textContent).toBe("Review assigned");
   expect(document.querySelector(".campaign-live-detail")?.textContent).toContain("No session on it");
 });
 
@@ -446,9 +441,8 @@ it.each(["pending", "completed"])("shows the working implementation on a pending
     live: { ongoing: { review: live } },
   });
   await render();
-  expect(page()).toContain("Running tasks 1");
-  expect(page()).not.toContain("Nothing is running right now.");
-  expect(container.querySelector("[data-glance-id] .campaign-live")?.textContent).toBe("Implementation running");
+  expect(sections()).toEqual(["Running1"]);
+  expect(taskOpener("review")?.querySelector(".campaign-live")?.textContent).toBe("Implementation running");
   await selectTask();
   const detail = document.querySelector(".campaign-live-detail")!;
   expect(detail.textContent).toContain("Running dispatch");
@@ -461,37 +455,36 @@ it.each(["pending", "completed"])("shows the working implementation on a pending
   vi.unstubAllEnvs();
 });
 
-it("reads the campaign list once and then polls only the shown campaign, and none while the page is hidden", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+it("reads the list once, then only the open project once a minute, and nothing while the page is hidden", async () => {
   const polled = { ...campaign, revision: 6, nodes: [{ ...campaign.nodes[0], next_action: "Polled checkpoint" }] };
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: polled, live: {} });
+  await render();
   try {
-    await render();
-    await act(async () => { vi.advanceTimersByTime(15_000); });
+    await poll(polled);
     expect(getCampaigns).toHaveBeenCalledTimes(1);
     expect(getCampaignDetail).toHaveBeenCalledExactlyOnceWith("ongoing");
     await selectTask();
     expect(document.querySelector(".campaign-next")?.textContent).toContain("Polled checkpoint");
+    const back = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await back();
+    expect(getCampaignDetail).toHaveBeenCalledTimes(1);
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-    await act(async () => { vi.advanceTimersByTime(45_000); });
+    await act(async () => { vi.advanceTimersByTime(180_000); });
     expect(getCampaignDetail).toHaveBeenCalledTimes(1);
     Reflect.deleteProperty(document, "visibilityState");
-    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await back();
     expect(getCampaignDetail).toHaveBeenCalledTimes(2);
+    expect(getCampaigns).toHaveBeenCalledTimes(1);
   } finally {
-    vi.useRealTimers(); Reflect.deleteProperty(document, "visibilityState");
+    Reflect.deleteProperty(document, "visibilityState");
   }
 });
 
-it("shows a task number once, and the stage as one line under the title", async () => {
-  const numbered = { ...campaign, nodes: [{ ...campaign.nodes[0], status: "pending" as const, title: "#7 Review current head", issue_url: "https://github.com/o/r/issues/7", stage: "Absorbed into #7272 acceptance" }] };
+it("shows a task number once, next to its title", async () => {
+  const numbered = { ...campaign, nodes: [{ ...campaign.nodes[0], status: "pending" as const, title: "#7 Review current head", issue_url: "https://github.com/o/r/issues/7" }] };
   vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [numbered], live: {} });
   await render();
-  await act(async () => container.querySelector<HTMLButtonElement>(".campaign-status-chips button")!.click());
-  const row = container.querySelector(".campaign-task-row")!;
-  expect(row.querySelector(".campaign-task-id")?.textContent).toBe("#7");
-  expect(row.querySelector("strong")?.textContent).toBe("Review current head");
-  expect(row.querySelector(".campaign-task-title .campaign-task-stage")?.textContent).toBe("Absorbed into #7272 acceptance");
+  expect(taskOpener("review")?.textContent?.match(/#7/g)).toHaveLength(1);
+  expect(taskOpener("review")?.textContent).toContain("Review current head");
 });
 
 it("reads the shown campaign in full right after the summary list and notes the details still loading", async () => {
@@ -525,81 +518,22 @@ it("opens a task in a pane docked beside the overview and gives focus back to it
   expect(document.activeElement).toBe(opener);
 });
 
-it("filters campaigns by title or ID from the list search box", async () => {
-  const alpha = { ...campaign, id: "alpha-dag", title: "Alpha release" };
-  const beta = { ...campaign, id: "beta-ops", title: "Beta rollout" };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [alpha, beta], live: {} });
-  await render();
-  const search = container.querySelector<HTMLInputElement>('input[aria-label="Search campaigns"]')!;
-  await typeValue(search, "beta-ops");
-  expect([...container.querySelectorAll("[data-campaign-key]")].map((el) => el.getAttribute("data-campaign-key"))).toEqual(["legacy:beta-ops"]);
-  await typeValue(search, "nonexistent");
-  expect(page()).toContain("No matching campaigns.");
-});
-
 it("syncs the active campaign detail sub-tab with view= in the URL while omitting the default overview tab", async () => {
-  window.history.replaceState(null, "", "/projects?mode=legacy&campaign=ongoing&view=relations");
-  await render();
+  await render(at("ongoing", "&view=relations"));
   expect(container.querySelector(".campaign-relations")).not.toBeNull();
   expect(window.location.search).toBe("?mode=legacy&campaign=ongoing&view=relations");
 
-  await act(async () => button("Stage board").click());
+  await act(async () => button("Board").click());
   expect(window.location.search).toBe("?mode=legacy&campaign=ongoing&view=board");
 
   await act(async () => button("Overview").click());
   expect(window.location.search).toBe("?mode=legacy&campaign=ongoing");
 });
 
-it("switches Connections to HandoffSwimlanes and opens a selected task from a lane", async () => {
-  const multi = {
-    ...campaign,
-    nodes: [
-      makeCampaignNode("g1", { title: "Gateway spec", group: "Gateway", status: "completed" }),
-      makeCampaignNode("r1", { title: "Relay handoff", group: "Relay", status: "blocked", dependencies: ["g1"], blocker: "Waiting on schema" }),
-    ],
-  };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [multi], live: {} });
-  await render();
-  await act(async () => button("Connections").click());
-  await act(async () => button("Swimlanes").click());
-  const swimlanes = container.querySelector(".aui-handoff-swimlanes");
-  expect(swimlanes).not.toBeNull();
-  expect(swimlanes?.textContent).toContain("Gateway");
-  expect(swimlanes?.textContent).toContain("Relay handoff");
-  await act(async () => swimlanes!.querySelector<HTMLButtonElement>('[data-item="r1"]')!.click());
-  expect(document.querySelector(".campaign-node-detail h3")?.textContent).toContain("Relay handoff");
-});
-
-it("renders AgentStateMachine and AgentMetroMap for ledger campaigns with running tasks in the Pipeline tab", async () => {
-  await render();
-  expect(container.querySelector('[aria-label="Summary"]')?.textContent).toContain("Running with PR");
-  expect(container.querySelector('[aria-label="Summary"]')?.textContent).not.toContain("Done");
-  await act(async () => button("Pipeline").click());
-  expect(container.querySelector(".aui-agent-state-machine")).not.toBeNull();
+it("shows one stage flow in the pipeline tab", async () => {
+  await render(at("ongoing", "&view=pipeline"));
+  expect(container.querySelectorAll(".aui-agent-state-machine")).toHaveLength(1);
   expect(container.querySelector(".aui-agent-metro-map")).toBeNull();
-  expect(page()).not.toContain("Preview built-in 9-stage template");
-  const metroTab = Array.from(container.querySelectorAll<HTMLButtonElement>("[role=\"tab\"]")).find((b) => b.textContent?.includes("Active map"))!;
-  await act(async () => metroTab.click());
-  expect(container.querySelector(".aui-agent-state-machine")).toBeNull();
-  expect(container.querySelector(".aui-agent-metro-map")).not.toBeNull();
-});
-
-it("defaults large campaign swimlanes (>24 tasks) to active-only, hides finished lanes, and toggles to all tasks", async () => {
-  const nodes = [
-    ...Array.from({ length: 24 }, (_, i) => makeCampaignNode(`done-${i}`, { title: `Done ${i}`, group: "FinishedGroup", status: "completed" })),
-    makeCampaignNode("run-1", { title: "Active relay", group: "ActiveGroup", status: "running", dependencies: ["done-0"] }),
-  ];
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [{ ...campaign, nodes }], live: {} });
-  await render();
-  await act(async () => button("Connections").click());
-  await act(async () => button("Swimlanes").click());
-  expect(container.querySelector('[data-testid="swimlanes-filter-caption"]')?.textContent).toContain("Hiding 1 completed/skipped groups and 24 tasks.");
-  const swimlanes = container.querySelector(".aui-handoff-swimlanes")!;
-  expect(swimlanes.textContent).toContain("ActiveGroup");
-  expect(swimlanes.textContent).not.toContain("FinishedGroup");
-  await act(async () => button("All (25)").click());
-  expect(container.querySelector('[data-testid="swimlanes-filter-caption"]')).toBeNull();
-  expect(container.querySelector(".aui-handoff-swimlanes")?.textContent).toContain("FinishedGroup");
 });
 
 it("falls back to a right-side slide-over Drawer when docking would leave < 520px main width and docks inline when wide", async () => {
@@ -666,21 +600,13 @@ it("falls back to a right-side slide-over Drawer when docking would leave < 520p
     expect(dockedAside?.style.width).toBe("480px");
     expect(dockedAside?.querySelector("[data-docked] .campaign-node-detail h3")?.textContent).toBe("Review current head");
     expect(container.querySelector<HTMLElement>(".campaign-detail")?.style.paddingRight).not.toBe("");
-
-    // Also verify toolbar size="sm" alignment in Connections and the folded done column in the board
-    await act(async () => button("Connections").click());
-    expect(container.querySelector('.campaign-node-picker [data-size="sm"]')).not.toBeNull();
-    expect(container.querySelector('.campaign-relations header button[data-size="sm"][data-variant="secondary"]')).not.toBeNull();
-
-    await act(async () => button("Stage board").click());
-    expect(container.querySelector('[data-board-column="done"]')?.textContent).toContain("Show latest 1");
   } finally {
     rectSpy.mockRestore();
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
   }
 });
 
-it("filters tasks by group from the Overview progress track and opens Wave GanttTimeline in Connections", async () => {
+it("finds tasks by group name and opens one from the timeline", async () => {
   const multi = {
     ...campaign,
     nodes: [
@@ -692,21 +618,13 @@ it("filters tasks by group from the Overview progress track and opens Wave Gantt
   vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [multi], live: {} });
   await render();
 
-  // Overview renders ProjectProgressCard with group radio cards
-  const progressRegion = container.querySelector('[aria-label="Overall and group progress"]');
-  expect(progressRegion).not.toBeNull();
-  expect(progressRegion?.textContent).toContain("33%");
-
-  const relayCard = container.querySelector<HTMLButtonElement>('[data-group-card="Relay"]')!;
-  expect(relayCard).not.toBeNull();
-  await act(async () => relayCard.click());
-  expect(container.querySelector('[role="list"][aria-label="Relay tasks"]')).not.toBeNull();
-  await act(async () => container.querySelector<HTMLButtonElement>('[role="list"][aria-label="Relay tasks"] [data-task-id="r2"]')!.click());
+  expect(container.querySelector(".campaign-detail-status")?.textContent).toContain("33%");
+  await typeValue(container.querySelector<HTMLInputElement>('input[aria-label="Find a task"]')!, "relay");
+  expect(rows().sort()).toEqual(["r1", "r2"]);
+  await act(async () => taskOpener("r2")!.click());
   expect(document.querySelector(".campaign-node-detail h3")?.textContent).toContain("Relay rollout");
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close details"]')!.click());
 
-  // Switch Connections to Wave GanttTimeline
-  await act(async () => button("Connections").click());
   await act(async () => button("Timeline").click());
   const gantt = container.querySelector(".aui-gantt-timeline-root");
   expect(gantt).not.toBeNull();
@@ -715,7 +633,6 @@ it("filters tasks by group from the Overview progress track and opens Wave Gantt
   expect(gantt?.textContent).toContain("Wave 1");
   expect(gantt?.textContent).toContain("Wave 3");
 
-  // Completed-only Gateway group starts folded with 100% summary bar; clicking Relay worker bar opens details
   expect(gantt?.querySelector('.aui-gantt-timeline-lane-summary.is-folded[aria-label="Gateway, 100%"]')).not.toBeNull();
   await act(async () => gantt!.querySelector<HTMLButtonElement>('button.aui-gantt-timeline-bar[data-task-id="r1"]')!.click());
   expect(document.querySelector(".campaign-node-detail h3")?.textContent).toContain("Relay worker");

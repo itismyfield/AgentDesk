@@ -566,7 +566,7 @@ export function todoHeaderLink(
       return { to: "/agents", label: tr("에이전트에서 보기", "Open agents") };
     }
   }
-  return { to: CAMPAIGNS_PATH, label: tr("캠페인에서 보기", "Open campaigns") };
+  return { to: CAMPAIGNS_PATH, label: tr("프로젝트에서 보기", "Open projects") };
 }
 
 /** Promoted 3-second triage alerts: quota danger/warning, degraded server, stalled linked agents, and stalled unlinked sessions. */

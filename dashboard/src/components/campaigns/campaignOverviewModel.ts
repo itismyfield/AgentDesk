@@ -3,6 +3,7 @@ import type { Agent } from "../../types";
 import type { DotTone, TrackSegment } from "../common/KitPrimitives";
 import { campaignProgress, campaignTaskNumber, campaignTaskTitle, ledgerPhase, liveIsWorking, repairLabel, safeCampaignLink } from "./campaignModel";
 import { LABELS, type Tr } from "./campaignPresentation";
+import { progressOf } from "../projects/progress";
 import { nodeMarker, type MarkerTone } from "./StatusMarker";
 
 type Label = [string, string];
@@ -15,17 +16,12 @@ const LEDGER_BUCKETS: Record<Campaign["status"], CampaignBucket> = { active: "ru
 export const LEDGER_STATUS_LABELS: Record<Campaign["status"], Label> = {
   active: ["진행 중", "Running"], planned: ["계획됨", "Planned"], paused: ["멈춤", "Paused"], completed: ["끝남", "Done"], cancelled: ["취소됨", "Cancelled"],
 };
-export interface SplitPart { key: string; label: Label; count: number; tone: TrackSegment | "skip" }
 
 export interface CampaignEntry {
   key: string; id: string; title: string; description: string;
-  bucket: CampaignBucket; status: string; statusLabel: string; done: number; total: number; attention: string | null;
-  split: SplitPart[];
+  bucket: CampaignBucket; status: string; statusLabel: string; done: number; total: number; skipped: number; attention: string | null;
 }
 export const entryKey = (id: string) => `legacy:${id}`;
-
-// A ledger's bar: finished work first, then what is moving, what needs someone and what waits.
-const LEDGER_SPLIT: [CampaignNodeStatus, SplitPart["tone"]][] = [["completed", "done"], ["running", "now"], ["blocked", "wait"], ["failed", "fail"], ["pending", "todo"], ["skipped", "skip"]];
 
 /** Counts with the campaign's live map, the same tasks its overview shows. */
 export function legacyEntry(campaign: Campaign, live: Record<string, CampaignNodeLive> | undefined, tr: Tr): CampaignEntry {
@@ -35,8 +31,7 @@ export function legacyEntry(campaign: Campaign, live: Record<string, CampaignNod
   return {
     key: entryKey(campaign.id), id: campaign.id, title: campaign.title, description: campaign.description,
     bucket: LEDGER_BUCKETS[campaign.status], status: campaign.status, statusLabel: tr(...LEDGER_STATUS_LABELS[campaign.status]),
-    done: counts.done, total, attention: attentionText(counts.blocked, counts.failed, tr),
-    split: LEDGER_SPLIT.map(([status, tone]) => ({ key: status, label: LABELS[status], count: tasks.filter((task) => task.status === status).length, tone })).filter((part) => part.count > 0),
+    done: counts.done, total, skipped: counts.skipped, attention: attentionText(counts.blocked, counts.failed, tr),
   };
 }
 
@@ -72,6 +67,7 @@ export interface OverviewTask {
   updatedAt: string | null; session: string | null; agent: string | null; prUrl: string | null; attention: boolean; gate: PendingGate | null;
   progress: string | null; sessionNow: SessionNow | null;
 }
+export type TaskView = OverviewTask & { live?: CampaignNodeLive; hold?: string | null };
 /** A session as a card's foot shows it: a dot, the state words and when it was last seen. */
 export interface SessionNow { tone: DotTone; text: string; seenAt: string | null }
 
@@ -147,50 +143,6 @@ export function taskCounts(tasks: OverviewTask[]) {
   };
 }
 
-export interface GroupProgressSummary {
-  id: string;
-  key: string;
-  name: string;
-  total: number;
-  done: number;
-  running: number;
-  attention: number;
-}
-
-/** Summarizes task progress per group when at least one task carries an explicit group name. */
-export function groupOverviewProgress(tasks: ReadonlyArray<OverviewTask>, ungroupedLabel: string): GroupProgressSummary[] {
-  if (!tasks.some((task) => Boolean(task.group?.trim()))) return [];
-  const buckets = new Map<string, OverviewTask[]>();
-  for (const task of tasks) {
-    const key = task.group?.trim() ?? "";
-    const list = buckets.get(key) ?? [];
-    list.push(task);
-    buckets.set(key, list);
-  }
-  return Array.from(buckets, ([key, members]) => {
-    const done = members.filter((t) => t.status === "completed" || t.status === "skipped").length;
-    const running = members.filter((t) => t.status === "running").length;
-    const attention = members.filter((t) => t.attention || Boolean(t.gate)).length;
-    return {
-      id: key || "__ungrouped__",
-      key,
-      name: key || ungroupedLabel,
-      total: members.length,
-      done,
-      running,
-      attention,
-    };
-  }).sort((a, b) => {
-    const rank = (g: GroupProgressSummary) =>
-      g.attention > 0 ? 0 : g.running > 0 ? 1 : g.done < g.total ? 2 : 3;
-    const diff = rank(a) - rank(b);
-    if (diff !== 0) return diff;
-    if (a.key === "") return 1;
-    if (b.key === "") return -1;
-    return a.name.localeCompare(b.name);
-  });
-}
-
 /** Computes node counts with live card state and real blockers so relations views match the campaign header. */
 export function effectiveRelationCounts(nodes: ReadonlyArray<CampaignNode>, live?: Record<string, CampaignNodeLive>) {
   const tasks = nodes.map((node) => legacyTask(node, live?.[node.id]));
@@ -198,7 +150,7 @@ export function effectiveRelationCounts(nodes: ReadonlyArray<CampaignNode>, live
   const total = nodes.length;
   return {
     total,
-    percent: total ? Math.floor((100 * counts.done) / total) : 0,
+    percent: progressOf({ done: counts.done, total, skipped: counts.skipped }).percent,
     blockedIds: new Set(tasks.filter((task) => task.attention && !task.gate && task.status !== "failed").map((task) => task.id)),
     counts: {
       completed: counts.done,
@@ -209,23 +161,4 @@ export function effectiveRelationCounts(nodes: ReadonlyArray<CampaignNode>, live
       skipped: tasks.filter((task) => task.status === "skipped").length,
     },
   };
-}
-
-/** "진행 중 · 2개 진행, 1개 막힘": the campaign's status word, then what its tasks are doing now. */
-export function statusSentence(statusLabel: string, tasks: OverviewTask[], tr: Tr): string {
-  const { running, approvals, blocked, failed } = taskCounts(tasks);
-  const parts = [
-    running && tr(`${running}개 진행`, `${running} running`), approvals && tr(`${approvals}개 승인 대기`, `${approvals} awaiting approval`),
-    blocked && tr(`${blocked}개 막힘`, `${blocked} blocked`), failed && tr(`${failed}개 실패`, `${failed} failed`),
-  ].filter(Boolean);
-  return `${statusLabel} · ${parts.length ? parts.join(", ") : tr("진행 중인 작업 없음", "nothing running")}`;
-}
-
-export interface RecentEntry { key: string; at: string; text: string; status: CampaignNodeStatus | null }
-const time = (value: string) => Date.parse(value) || 0;
-
-/** The ledger keeps no event log in the campaign read; each task's last write stands for its latest change. */
-export function recentTaskChanges(tasks: OverviewTask[], tr: Tr, limit = 5): RecentEntry[] {
-  return tasks.filter((task) => task.updatedAt).sort((a, b) => time(b.updatedAt!) - time(a.updatedAt!)).slice(0, limit)
-    .map((task) => ({ key: task.id, at: task.updatedAt!, text: [task.title, task.ledger && tr(...task.ledger.caption), task.stage].filter(Boolean).join(" · "), status: task.status }));
 }

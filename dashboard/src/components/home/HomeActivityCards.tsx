@@ -1,28 +1,9 @@
-import { useCallback, useMemo, useState, type CSSProperties } from "react";
-import { Link, useNavigate } from "react-router";
+import { useCallback, useState, type CSSProperties } from "react";
+import { Link } from "react-router";
 import type { RuntimeConfigResponse } from "../../api/settingsRuntime";
-import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { Button } from "../../kit/free/button-clean";
-import {
-  AgentIssueStack,
-  type AgentIssue,
-  type AgentIssueStackLabels,
-} from "../../kit/pro/agent-issue-stack";
-import {
-  RunTransit,
-  type RunTransitLabels,
-  type TransitAgent,
-  type TransitEndpoint,
-  type TransitStatus,
-} from "../../kit/pro/run-transit";
 import { UsageMeter, type UsageMeterLabels } from "../../kit/pro/usage-meter";
 import { useNow } from "../../lib/useNow";
-import type { Agent } from "../../types";
-import {
-  campaignTaskNumber,
-  campaignTaskTitle,
-  ledgerPhase,
-} from "../campaigns/campaignModel";
 import {
   Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, toneText,
 } from "../common/KitPrimitives";
@@ -41,224 +22,22 @@ import {
 import { loadHomeRoutines, loadHomeUsage, loadRuntimeConfig, usePolled, type HomeCampaigns, type Loaded } from "./useHomeData";
 
 const CAMPAIGN_ROWS = 4;
-const MAX_ACTIVE_ISSUES = 12;
 const FULL_TOUCH_BUTTON_STYLE = {
   "--aui-button-clean-h": "44px",
   "--aui-button-clean-muted": "var(--fg-dim)",
   width: "100%",
 } as CSSProperties;
 
-export interface HomeActiveTransit {
-  title: string;
-  from: TransitEndpoint;
-  to: TransitEndpoint;
-  progress: number;
-  status: TransitStatus;
-  agent?: TransitAgent;
-  href: string;
-}
-
-export interface HomeActiveWorkModel {
-  issues: AgentIssue[];
-  transit: HomeActiveTransit | null;
-}
-
-export function buildHomeActiveWorkModel({
-  campaigns,
-  agents,
-  tr,
-  isKo,
-}: {
-  campaigns?: HomeCampaigns | null;
-  agents?: readonly Agent[] | null;
-  tr: Tr;
-  isKo: boolean;
-}): HomeActiveWorkModel {
-  const agentById = new Map((agents ?? []).map((a) => [a.id, a]));
-  const resolveAgentLabel = (id: string | null | undefined): string | null => {
-    const clean = id?.trim();
-    if (!clean) return null;
-    const found = agentById.get(clean);
-    return found ? agentName(found, isKo) : clean;
-  };
-
-  const issues: AgentIssue[] = [];
-  if (campaigns) {
-    for (const legacy of campaigns.legacy ?? []) {
-      if (legacy.status !== "active") continue;
-      for (const node of legacy.running_nodes) {
-        if (issues.length >= MAX_ACTIVE_ISSUES) break;
-        const ledger = ledgerPhase(legacy.running_ledger?.[node.id] ?? {});
-        const ownerId = node.assignee;
-        const ownerLabel = resolveAgentLabel(ownerId);
-        issues.push({
-          id: `leg:${legacy.id}:${node.id}`,
-          title: node.title?.trim() || node.id || legacy.title,
-          text: [legacy.title, tr(...ledger.caption), node.stage?.trim()].filter(Boolean).join(" · "),
-          owner:
-            ownerId && ownerLabel
-              ? { id: ownerId, name: ownerLabel, working: true }
-              : undefined,
-        });
-      }
-    }
-  }
-
-  let transit: HomeActiveTransit | null = null;
-  if (campaigns) {
-    for (const legacy of campaigns.legacy ?? []) {
-      if (legacy.status !== "active") continue;
-      const runningNode = legacy.running_nodes[0];
-      if (!runningNode) continue;
-      const assigneeLabel = resolveAgentLabel(runningNode.assignee);
-      const ledger = ledgerPhase(legacy.running_ledger?.[runningNode.id] ?? {});
-      const label = tr(...(assigneeLabel ? ledger.caption : ledger.repairs));
-      transit = {
-        title: campaignTaskTitle(runningNode).trim() || runningNode.id || legacy.title,
-        from: {
-          code: campaignTaskNumber(runningNode) ?? tr("원장", "Ledger"),
-          label: legacy.title,
-        },
-        to: {
-          code: assigneeLabel ?? tr(...ledger.label),
-          label: [label, runningNode.stage?.trim()].filter(Boolean).join(" · "),
-        },
-        progress: ledger.ratio,
-        status: "running",
-        agent:
-          runningNode.assignee && assigneeLabel
-            ? { id: runningNode.assignee, name: assigneeLabel }
-            : undefined,
-        href: "/projects",
-      };
-      break;
-    }
-  }
-
-  return { issues, transit };
-}
-
-function buildIssueStackLabels(tr: Tr): Partial<AgentIssueStackLabels> {
-  return {
-    carousel: tr("진행 중 작업 스택", "Active work stack"),
-    prev: tr("이전 작업", "Previous issue"),
-    next: tr("다음 작업", "Next issue"),
-    empty: tr("진행 중인 작업이 없어요.", "No active issues."),
-    slideOf: (index, total, title) => tr(`${total}개 중 ${index}번째: ${title}`, `${index} of ${total}: ${title}`),
-    workingOnIt: (name) => tr(`${name} 작업 중`, `${name} is working on it`),
-    usersTouched: (formatted) => tr(`연관 ${formatted}건`, `${formatted} linked`),
-    priority: {
-      urgent: tr("긴급", "Urgent"),
-      high: tr("높음", "High"),
-      medium: tr("보통", "Medium"),
-      low: tr("낮음", "Low"),
-    },
-  };
-}
-
-function buildRunTransitLabels(tr: Tr): Partial<RunTransitLabels> {
-  return {
-    title: tr("캠페인 작업 진행", "Campaign task progress"),
-    actionLabel: tr("열기", "Open"),
-    etaSuffix: tr("남음", "left"),
-    tookPrefix: tr("소요", "Took"),
-    paused: tr("일시정지", "Paused"),
-    done: tr("도착 완료", "Completed"),
-    failed: tr("실패", "Failed"),
-    running: tr("이동 중", "In transit"),
-    empty: tr("실행 중인 캠페인 작업이 없어요.", "No active campaign tasks."),
-    defaultAgent: tr("캠페인 작업", "Campaign task"),
-    progressAria: (agent, from, to, pct, statusText) =>
-      tr(
-        `${agent}: ${from}에서 ${to}로 진행 ${pct}% (${statusText})`,
-        `${agent}: ${from} to ${to}, ${pct}% (${statusText})`,
-      ),
-  };
-}
-
-export function HomeActiveWorkCard({
-  campaigns,
-  agents,
-  tr,
-  className = "basis-full",
-}: {
-  campaigns?: HomeCampaigns | null;
-  agents?: readonly Agent[] | null;
-  tr: Tr;
-  className?: string;
-}) {
-  const navigate = useNavigate();
-  const isKo = tr("ko", "en") === "ko";
-  const activeWork = useMemo(
-    () => buildHomeActiveWorkModel({ campaigns, agents, tr, isKo }),
-    [agents, campaigns, isKo, tr],
-  );
-  const issueLabels = useMemo(() => buildIssueStackLabels(tr), [tr]);
-  const transitLabels = useMemo(() => buildRunTransitLabels(tr), [tr]);
-
-  const hasIssues = activeWork.issues.length > 0;
-  const hasTransit = activeWork.transit !== null;
-
-  if (!hasIssues && !hasTransit) {
-    return null;
-  }
-
-  const bothVisible = hasIssues && hasTransit;
-
-  return (
-    <SectionCard
-      title={tr("진행 중 작업 흐름", "Active work flow")}
-      count={hasIssues ? activeWork.issues.length : null}
-      aside={<HeaderLink to="/projects">{tr("캠페인 보기", "See campaigns")}</HeaderLink>}
-      testId="home-active-work"
-      className={className}
-    >
-      <div
-        className={`grid min-w-0 grid-cols-1 items-start gap-3 p-3 sm:p-4 ${bothVisible ? "lg:grid-cols-2" : ""}`}
-      >
-        {hasIssues && (
-          <div data-testid="home-issue-stack" className="min-w-0 [&_.aui-agent-issue-stack]:max-w-none">
-            <AgentIssueStack
-              issues={activeWork.issues}
-              autoPlay={false}
-              label={tr("진행 중 작업 스택", "Active work stack")}
-              labels={issueLabels}
-            />
-          </div>
-        )}
-        {activeWork.transit && (
-          <div data-testid="home-run-transit" className="min-w-0 [&_.aui-run-transit]:max-w-none">
-            <RunTransit
-              title={activeWork.transit.title}
-              from={activeWork.transit.from}
-              to={activeWork.transit.to}
-              progress={activeWork.transit.progress}
-              status={activeWork.transit.status}
-              agent={activeWork.transit.agent}
-              onAction={() => navigate(activeWork.transit!.href)}
-              labels={transitLabels}
-            />
-          </div>
-        )}
-      </div>
-    </SectionCard>
-  );
-}
-
 export function HomeCampaignsCard({
   campaigns,
   tr,
   className,
-  agents,
 }: {
   campaigns: Loaded<HomeCampaigns>;
   tr: Tr;
   className?: string;
-  agents?: readonly Agent[] | null;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const workspaceAgents = useWorkspaceAgents();
-  const resolvedAgents = agents !== undefined ? agents : workspaceAgents;
   const { rows, shown } = buildCampaignRows({
     legacy: campaigns.data?.legacy ?? null,
     tr,
@@ -267,19 +46,17 @@ export function HomeCampaignsCard({
   const unreadable = campaigns.failed;
   const rest = rows.length - shown;
   return (
-    <>
-      <HomeActiveWorkCard campaigns={campaigns.data} agents={resolvedAgents} tr={tr} />
       <SectionCard
-        title={tr("캠페인", "Campaigns")}
+        title={tr("프로젝트", "Projects")}
         count={campaigns.data && !(unreadable && rows.length === 0) ? rows.length : null}
         aside={<HeaderLink to="/projects">{tr("모두 보기", "See all")}</HeaderLink>}
         testId="home-campaigns"
         className={className}
       >
         {!campaigns.data && !campaigns.failed ? (
-          <CardSkeleton label={tr("캠페인 불러오는 중", "Loading campaigns")} />
+          <CardSkeleton label={tr("프로젝트 불러오는 중", "Loading projects")} />
         ) : rows.length === 0 ? (
-          <CardNote>{unreadable ? tr("캠페인 목록을 읽지 못해 확인 불가예요.", "Campaign lists did not load, so campaigns are unknown.") : tr("진행 중인 캠페인이 없어요.", "No open campaigns.")}</CardNote>
+          <CardNote>{unreadable ? tr("프로젝트 목록을 읽지 못해 확인 불가예요.", "Project lists did not load, so projects are unknown.") : tr("진행 중인 프로젝트가 없어요.", "No open campaigns.")}</CardNote>
         ) : (
           <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
             {(expanded ? rows : rows.slice(0, shown)).map((row) => (
@@ -313,7 +90,6 @@ export function HomeCampaignsCard({
           </ul>
         )}
       </SectionCard>
-    </>
   );
 }
 
@@ -458,7 +234,7 @@ export function HomeUsageCard({
           {pauseFooter}
         </>
       ) : (
-        <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none!" style={USAGE_METER_STYLE}>
+        <InspSection className="gap-3 [&_.aui-usage-meter]:max-w-none! [&_.aui-usage-meter-card]:rounded-none! [&_.aui-usage-meter-card]:bg-transparent! [&_.aui-usage-meter-card]:shadow-none! [&_.aui-usage-meter-content]:p-0!" style={USAGE_METER_STYLE}>
           {meters.filter((meter) => meter.rows.length > 0).map((meter) => (
             <UsageMeter
               key={meter.title}
