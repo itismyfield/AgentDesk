@@ -743,7 +743,7 @@ impl<B: BindingEvents> Sources<B> {
 
     /// An old source the full spool refuses while it holds a successor, with an announced unit
     /// keeping GC off: its sealing record may sit behind the barrier, so no step frees the spool.
-    fn stalled(&self, deriver: &UnitDeriver) -> Option<SourceId> {
+    pub(super) fn stalled(&self, deriver: &UnitDeriver) -> Option<SourceId> {
         if !deriver.has_unsealed() {
             return None;
         }
@@ -818,12 +818,18 @@ impl<B: BindingEvents> Sources<B> {
 
     /// Sources whose segments may be collected, with how many to keep; parked readers and
     /// undecided or pending boundaries keep their spool.
-    pub fn collectable(&self) -> Vec<(SourceId, usize)> {
+    pub fn collectable(&self, deriver: &UnitDeriver) -> Vec<(SourceId, usize)> {
         let decided = |reader: &&Reader| {
             let link = self.rotation.link(&reader.source);
             link.is_none_or(|link| matches!(link.boundary, Boundary::Owed { .. }))
         };
-        let keep = |reader: &Reader| usize::from(reader.pending.is_none());
+        let settled = |reader: &&Reader| match reader.retired_watch {
+            Some(_) => !deriver.needs_rows_of(&reader.source),
+            None => !deriver.has_unsealed(),
+        };
+        let keep = |reader: &Reader| {
+            usize::from(reader.pending.is_none() && reader.retired_watch.is_none())
+        };
         let readers = self
             .readers
             .iter()
@@ -838,7 +844,8 @@ impl<B: BindingEvents> Sources<B> {
                                 .is_some_and(|candidate| candidate.parent == reader.source)
                     })
             })
-            .filter(decided);
+            .filter(decided)
+            .filter(settled);
         readers.map(|r| (r.source.clone(), keep(r))).collect()
     }
 }

@@ -807,7 +807,7 @@ async fn isolated(kind: &str) {
             let registrations = state.native_evidence_registrations();
             let original = registrations
                 .iter()
-                .find(|r| r.ticket.key["identity"]["primary"] == first)
+                .find(|r| r.ticket.key.primary() == Some(first))
                 .unwrap();
             assert_eq!(
                 original.receipts,

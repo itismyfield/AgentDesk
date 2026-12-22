@@ -291,7 +291,7 @@ impl<T: Keyed> Slots<T> {
     pub(super) fn positions<'a>(
         &'a self,
         namespace: &'a str,
-        key: &'a Value,
+        key: &'a Key,
     ) -> impl Iterator<Item = usize> + 'a {
         let hash = key_hash(namespace, key);
         let index = self.index();
@@ -305,7 +305,7 @@ impl<T: Keyed> Slots<T> {
             })
     }
 
-    pub(super) fn find(&self, namespace: &str, key: &Value) -> Option<usize> {
+    pub(super) fn find(&self, namespace: &str, key: &Key) -> Option<usize> {
         self.positions(namespace, key).next()
     }
 
@@ -369,7 +369,7 @@ impl<T: Keyed> Drop for ItemMut<'_, T> {
     }
 }
 
-pub(super) fn same_key(registration: &Registration, namespace: &str, key: &Value) -> bool {
+pub(super) fn same_key(registration: &Registration, namespace: &str, key: &Key) -> bool {
     registration.namespace == namespace && registration.key == *key
 }
 
@@ -383,35 +383,9 @@ fn item_hash(item: &impl Keyed) -> Option<u64> {
     item.keyed().map(|r| key_hash(&r.namespace, &r.key))
 }
 
-fn key_hash(namespace: &str, key: &Value) -> u64 {
+fn key_hash(namespace: &str, key: &Key) -> u64 {
     let mut hasher = DefaultHasher::new();
     namespace.hash(&mut hasher);
-    value_hash(key, &mut hasher);
+    key.hash(&mut hasher);
     hasher.finish()
-}
-
-fn value_hash(value: &Value, hasher: &mut DefaultHasher) {
-    match value {
-        Value::Null => 0u8.hash(hasher),
-        Value::Bool(b) => (1u8, b).hash(hasher),
-        Value::Number(n) => match (n.as_u64(), n.as_i64(), n.as_f64()) {
-            (Some(u), _, _) => (2u8, u).hash(hasher),
-            (None, Some(i), _) => (3u8, i).hash(hasher),
-            (None, None, f) => (4u8, f.map(|f| (f + 0.0).to_bits())).hash(hasher),
-        },
-        Value::String(s) => (5u8, s).hash(hasher),
-        Value::Array(xs) => {
-            (6u8, xs.len()).hash(hasher);
-            xs.iter().for_each(|x| value_hash(x, hasher));
-        }
-        Value::Object(map) => {
-            let sum = map.iter().fold(0u64, |sum, (k, v)| {
-                let mut entry = DefaultHasher::new();
-                k.hash(&mut entry);
-                value_hash(v, &mut entry);
-                sum.wrapping_add(entry.finish())
-            });
-            (7u8, map.len(), sum).hash(hasher);
-        }
-    }
 }

@@ -42,6 +42,7 @@ pub struct NewRequest<'a> {
     pub record_only: bool,
     pub expires_at: Option<DateTime<Utc>>,
     pub campaign_wait: Option<&'a CampaignWait>,
+    pub recipient: Option<&'a str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -92,8 +93,9 @@ pub async fn create_on_tx(
     let inserted = sqlx::query(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
-             title, context, record_only, images, uploads, expires_at, campaign_wait)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             title, context, record_only, images, uploads, expires_at, campaign_wait,
+             recipient_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -111,6 +113,7 @@ pub async fn create_on_tx(
     .bind(new.uploads)
     .bind(new.expires_at)
     .bind(new.campaign_wait.map(sqlx::types::Json))
+    .bind(new.recipient)
     .execute(&mut **tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -260,6 +263,8 @@ pub struct RequestRow {
     pub created_at: chrono::DateTime<chrono::Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
     #[sqlx(flatten)]
     #[serde(flatten)]
     pub publication: Publication,
@@ -332,6 +337,7 @@ async fn read(
     let request: Option<RequestRow> = sqlx::query_as(concat!(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
                 r.target_channel_id, r.request_ref, r.title, r.context, r.images, r.uploads, r.record_only, r.created_at, r.expires_at,
+                r.recipient_user_id AS recipient,
                 r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
                 p.forum_thread_id, p.forum_message_id, p.error AS publication_error,
                 p.provider_bot_id, p.provider_application_id, p.rendered, p.scan_cursor,
