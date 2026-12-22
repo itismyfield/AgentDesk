@@ -99,24 +99,28 @@ pub(in crate::services::codex) fn create(input: Create<'_>) -> Result<Submitted,
     end_observation.prepare(&prepared.context);
     crate::services::tui_o::cutover::attach_codex_first(&prepared.context, prompt, turn_nonce);
     let command = format!("bash {}", shell_escape(&script_path));
-    let tmux_result = match crate::services::claude_tui::owner_input::launch_hook() {
-        // The owner waiting on this thread spawns the argv create as its own effect.
-        Some(hook) => spawn_owned(
-            hook,
-            &prepared.context,
-            (tmux_session_name, working_dir),
-            prompt,
-            command,
-        )?,
-        None => crate::services::claude_tui::owner_input::argv_payload(&prepared.context, || {
-            session_host::TmuxHost.create_session(
-                tmux_session_name,
-                Some(working_dir),
-                &command,
-                &prepared.tmux_identity()?,
+    let tmux_result = crate::services::claude_tui::owner_input::dispatch_owned_or_direct(
+        command,
+        |hook, command| {
+            spawn_owned(
+                hook,
+                &prepared.context,
+                (tmux_session_name, working_dir),
+                prompt,
+                command,
             )
-        })?,
-    };
+        },
+        |command| {
+            crate::services::claude_tui::owner_input::argv_payload(&prepared.context, || {
+                session_host::TmuxHost.create_session(
+                    tmux_session_name,
+                    Some(working_dir),
+                    &command,
+                    &prepared.tmux_identity()?,
+                )
+            })
+        },
+    )?;
 
     if !tmux_result.status.success() {
         let stderr = String::from_utf8_lossy(&tmux_result.stderr);
@@ -171,37 +175,41 @@ pub(in crate::services::codex) fn spawn_owned(
         "root":context.owner_runtime_root,"execution_nonce":context.execution_nonce});
     let source = serde_json::json!({"kind":"pre_source","expected_session_id":null,
         "expected_transcript":null,"binding_watermark":null});
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let (spawned, context) = (slot.clone(), context.clone());
+    let context = context.clone();
     let (session, working_dir, prompt) = (
         session.to_owned(),
         working_dir.to_owned(),
         prompt.to_owned(),
     );
-    let submit = Box::new(move |frame: String| {
-        if frame != prompt {
-            return Err("owner frame is not the launch's argv prompt"
-                .to_string()
-                .into());
-        }
-        let output = argv_payload(&context, || {
-            session_host::TmuxHost.create_session(
-                &session,
-                Some(&working_dir),
-                &command,
-                &crate::services::session_identity_metadata::binding_identity(&context)?,
-            )
-        })?;
-        let created = output.status.success();
-        *spawned.lock().unwrap_or_else(|e| e.into_inner()) = Some(output);
-        match created {
-            true => Ok(()),
-            false => Err("owner argv create failed".to_string().into()),
-        }
-    });
-    hook(Lineage::Created, target, source, None, submit)?;
-    let output = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    output.ok_or_else(|| "owner spawned without the create's result".into())
+    crate::services::claude_tui::owner_input::run_owned_hook(
+        hook,
+        Lineage::Created,
+        target,
+        source,
+        None,
+        "owner spawned without the create's result",
+        move |frame, ticket| {
+            if frame != prompt {
+                return Err("owner frame is not the launch's argv prompt"
+                    .to_string()
+                    .into());
+            }
+            let output = argv_payload(&context, || {
+                session_host::TmuxHost.create_session(
+                    &session,
+                    Some(&working_dir),
+                    &command,
+                    &crate::services::session_identity_metadata::binding_identity(&context)?,
+                )
+            })?;
+            let created = output.status.success();
+            *ticket = Some(output);
+            match created {
+                true => Ok(()),
+                false => Err("owner argv create failed".to_string().into()),
+            }
+        },
+    )
 }
 
 pub(in crate::services::codex) fn observe(input: Observe<'_>) -> Result<(), String> {

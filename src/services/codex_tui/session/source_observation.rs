@@ -10,14 +10,9 @@ const HEADER_LINES: usize = 16;
 pub(super) fn observe(path: &Path, supplied: Option<&str>) -> &'static str {
     let root = default_codex_sessions_dir().and_then(|p| p.canonicalize().ok());
     let canonical = path.canonicalize().ok();
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path).ok();
+    let file = crate::services::tui_input::provider_io::ReadMode::Observation
+        .open(path)
+        .ok();
     let identity = file.as_ref().map(SourceFileIdentity::from_open_file);
     let verdict = match (root.as_ref(), canonical.as_ref(), file) {
         (Some(root), Some(path), Some(file)) if path.starts_with(root) => compare(file, supplied),
@@ -235,19 +230,10 @@ fn rooted_rollout(
 }
 
 fn open_regular_file(path: &Path) -> Option<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path).ok()?;
-    file.metadata()
-        .is_ok_and(|meta| meta.is_file())
-        .then_some(file)
+    crate::services::tui_input::provider_io::ReadMode::Observation
+        .open_regular_readonly(path)
+        .ok()
 }
-
 fn path_identity(path: &Path) -> SourceFileIdentity {
     #[cfg(unix)]
     if let Ok(metadata) = std::fs::metadata(path) {

@@ -103,19 +103,10 @@ fn reloaded(
     runtime: &Handle,
     nonce: &str,
 ) -> Result<HostedExecution, String> {
-    match runtime.block_on(load(turn.pool, &turn.owner)) {
-        HostedLookup::Found(found) => match found.record {
-            HostedRecord::Known(record)
-                if record.execution_nonce == nonce && record.state == HostedState::Pending =>
-            {
-                Ok(record)
-            }
-            other => Err(format!("herdr turn: row moved on: {other:?}")),
-        },
-        other => Err(format!("herdr turn: row unreadable: {other:?}")),
-    }
+    load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |record| {
+        record.state == HostedState::Pending
+    })
 }
-
 /// The turn's resolution of its unplaced Pending `nonce`: adopted, or retired for a fresh launch.
 fn unplaced_resolved(
     turn: &HerdrTurn<'_>,
@@ -123,19 +114,19 @@ fn unplaced_resolved(
     ports: &dyn HerdrTurnPorts,
     nonce: &str,
 ) -> Result<Resolution, String> {
-    let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
-    let target = Unplaced {
-        pool: turn.pool,
-        owner: &turn.owner,
+    resolve_unplaced_for_turn(
+        runtime,
+        turn.pool,
+        &turn.owner,
         nonce,
-        endpoint: &turn.endpoint,
-        host,
-        quiet: unplaced::quiet(),
-        close_unrecorded: ports.owner_port().close_unrecorded,
-    };
-    unplaced::resolve_for_turn(runtime, ports.unplaced_lease(&turn.owner), target)
+        &turn.endpoint,
+        (
+            ports.launch_host().ok_or("herdr turn: no launch host")?,
+            ports.owner_port(),
+        ),
+        ports.unplaced_lease(&turn.owner),
+    )
 }
-
 type Original = (u64, u64);
 type ClaimedOriginal = (u64, std::rc::Rc<dyn Fn() -> Result<Original, String>>);
 
