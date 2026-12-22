@@ -155,6 +155,8 @@ pub struct Readiness {
     live: Mutex<BTreeMap<u64, Live>>,
     startup_failures: Mutex<BTreeMap<u64, String>>,
     claims: AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    publication_pauses: Mutex<BTreeMap<u64, managed_start::PublicationPause>>,
 }
 
 struct HostSlot {
@@ -217,6 +219,15 @@ pub struct OwedView {
 
 fn locked<T>(set: &Mutex<T>) -> MutexGuard<'_, T> {
     set.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriterState {
+    Absent,
+    Starting,
+    Ready,
+    Down,
+    Failed,
 }
 
 impl Readiness {
@@ -308,13 +319,30 @@ impl Readiness {
         locked(&self.live).insert(channel, live);
     }
 
-    /// Ready, with the gate Owned and actor running resumed as read now.
-    pub fn accepts(&self, channel: u64) -> bool {
+    pub(crate) fn writer_state(&self, channel: u64) -> WriterState {
+        let hosted = locked(&self.hosted);
         let live = locked(&self.live);
-        let Some(live) = live.get(&channel).filter(|_| self.is_ready(channel)) else {
-            return false;
-        };
-        owned_now(&live.gate) && live.running() && *live.resumed.borrow()
+        match live.get(&channel) {
+            _ if locked(&self.startup_failures).contains_key(&channel) => WriterState::Failed,
+            None if hosted.contains_key(&channel) => WriterState::Starting,
+            None => WriterState::Absent,
+            Some(live) if *live.stopping.borrow() || live.clear_blocked.is_some() => {
+                WriterState::Down
+            }
+            Some(live)
+                if live.resumed.has_changed().is_ok()
+                    && *live.resumed.borrow()
+                    && owned_now(&live.gate)
+                    && self.is_ready(channel) =>
+            {
+                WriterState::Ready
+            }
+            Some(_) => WriterState::Starting,
+        }
+    }
+
+    pub fn accepts(&self, channel: u64) -> bool {
+        self.writer_state(channel) == WriterState::Ready
     }
 
     /// Rotated-away sources the channel's running actor has not retired, as its last poll read
@@ -526,16 +554,6 @@ pub(crate) fn live_writer_can_resume(channel: u64) -> Option<bool> {
         .map(|live| live.gate.current() != GatewayOwnership::Lost && live.running())
 }
 
-pub(crate) fn channel_starting(channel: u64) -> bool {
-    let hosted = locked(&PROCESS.hosted);
-    let live = locked(&PROCESS.live);
-    if !hosted.contains_key(&channel) || locked(&PROCESS.startup_failures).contains_key(&channel) {
-        return false;
-    }
-    live.get(&channel).is_none_or(|live| {
-        !*live.stopping.borrow() && live.resumed.has_changed().is_ok() && !*live.resumed.borrow()
-    })
-}
 /// [`Readiness::rotation_unsettled`] of this process's writer.
 pub(crate) fn rotation_unsettled(channel: u64) -> Option<usize> {
     #[cfg(any(test, feature = "test-support"))]
@@ -932,6 +950,10 @@ async fn publish(
             on_resumed();
         }
         let ready = owned && up && !*stop.borrow();
+        #[cfg(any(test, feature = "test-support"))]
+        if ready && !was_ready {
+            readiness.await_publication_for_test(channel).await;
+        }
         readiness.set(channel, ready);
         if ready && !was_ready {
             crate::services::tui_o::store::wake_writer(channel);
@@ -976,7 +998,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     let claim = readiness
         .claim(channel)
         .expect("fixture channel already hosted");
-    assert!(channel_starting(channel));
+    assert_eq!(readiness.writer_state(channel), WriterState::Starting);
     let starting = before_start.await;
     let (gate, gate_rx) = watch::channel(GatewayObservation::default());
     let (resumed, resumed_rx) = watch::channel(false);
@@ -1000,7 +1022,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     );
     drop((gate, resumed));
     claim.clear(false);
-    assert!(!channel_starting(channel));
+    assert_ne!(readiness.writer_state(channel), WriterState::Starting);
     let aborted = after_abort.await;
     claim.release();
     locked(&readiness.startup_failures).remove(&channel);

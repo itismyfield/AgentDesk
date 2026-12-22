@@ -30,7 +30,6 @@ import {
   monitorView,
   type HomeHealth,
 } from "../src/components/home/homeModel";
-import { CompactBreakdown } from "../src/kit/pro/compact-breakdown";
 import { UsageMeter } from "../src/kit/pro/usage-meter";
 import type { Agent, DispatchedSession } from "../src/types";
 import { transformKitSource } from "../scripts/sync-ui-kit.mjs";
@@ -158,7 +157,7 @@ describe("Slice 1 — sync-ui-kit & CSS @layer kit", () => {
     expect(out).not.toContain(".aui-w-demo");
   });
 
-  it("prevents initial UsageMeter 0%->60%->100% interpolation illusion and preserves CompactBreakdown boundaries", async () => {
+  it("prevents initial UsageMeter 0%->60%->100% interpolation illusion", async () => {
     await renderWithProviders(
       <div>
         <UsageMeter
@@ -166,23 +165,9 @@ describe("Slice 1 — sync-ui-kit & CSS @layer kit", () => {
           title="공급자별 한도"
           limits={[{ group: "Codex", label: "7일", used: 100, total: 100, unit: "%" }]}
         />
-        <CompactBreakdown
-          items={[
-            { id: "d1", label: "매우긴부서이름말줄임검증용테스트부서명", value: 999 },
-            { id: "d2", label: "소규모팀", value: 1 },
-          ]}
-          format={(v) => v.toLocaleString()}
-          onSelect={() => {}}
-          selectedId="d1"
-        />
       </div>,
     );
     expect(container.querySelector(".aui-usage-meter-mini-value")?.textContent).toContain("100%");
-    const shares = Array.from(container.querySelectorAll(".aui-compact-breakdown-share")).map((el) => el.textContent);
-    expect(shares).toEqual([">99%", "<1%"]);
-    const readout = container.querySelector(".aui-compact-breakdown-full-readout");
-    expect(readout?.getAttribute("data-long")).toBe("true");
-    expect(readout?.textContent).toContain("매우긴부서이름말줄임검증용테스트부서명");
   });
 });
 
@@ -305,7 +290,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     expect(container.querySelector('[data-testid="home-health-reasons"]')?.textContent).toContain("데이터베이스 응답 지연");
   });
 
-  it("populates AgentMonitor steps from tool_events, renders folded monitor on mobile, and triggers turn/stop", async () => {
+  it("reads steps from tool_events, shows a working agent as one row with what it is doing, and stops its turn", async () => {
     const now = Date.parse("2026-11-24T04:06:00Z");
     const ada = makeAgent("ada", { name_ko: "아다", status: "working" });
     const [entry] = buildHomeAgents([ada], [makeSession("s1", { linked_agent_id: "ada", status: "turn_active", last_seen_at: now })], false, now);
@@ -334,47 +319,43 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
       />,
     );
     expect(container.textContent).not.toContain("모두 쉬는 중이에요.");
-    const monitor = container.querySelector('[data-testid="home-agent-monitor-ada"] .aui-agent-monitor')!;
-    expect(monitor.hasAttribute("data-folded")).toBe(true);
-
-    const expandBtn = monitor.querySelector<HTMLButtonElement>(".aui-agent-monitor-expand")!;
-    await act(async () => { expandBtn.click(); });
-    const stopBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("중단"))!;
+    const row = container.querySelector('[data-testid="home-agent-monitor-ada"]')!;
+    expect(row.textContent).toContain("아다");
+    const stopBtn = row.querySelector<HTMLButtonElement>('button[aria-label="아다 중단"]')!;
     await act(async () => { stopBtn.click(); });
     expect(onStop).toHaveBeenCalledWith(ada);
   });
 });
 
 describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats tab, and CommandPalette", () => {
-  it("promotes stats to mobile primary tabs and defines the 900px-1120px tablet rail query (including 1032px)", () => {
-    expect(MOBILE_PRIMARY_ROUTE_IDS).toEqual(["home", "campaigns", "agents", "stats"]);
+  it("keeps home, decisions, projects and agents on the phone tab bar and defines the 900px-1120px tablet rail query (including 1032px)", () => {
+    expect(MOBILE_PRIMARY_ROUTE_IDS).toEqual(["home", "decisions", "projects", "agents"]);
     expect(TABLET_RAIL_MEDIA_QUERY).toBe("(min-width: 900px) and (max-width: 1279px)");
   });
 
-  it("renders AppSidebar as a 64px icon-only rail when collapsed and marks PageFrame header inert during full-window focus", async () => {
+  it("renders AppSidebar as a narrow icon-only rail when collapsed and marks PageFrame header inert during full-window focus", async () => {
     const onToggle = vi.fn();
     await renderWithProviders(
       <ShellWindowFocusContext.Provider value={true}>
         <AppSidebar
           collapsed={true}
           onToggleCollapsed={onToggle}
-          currentRouteId="campaigns"
+          currentRouteId="projects"
           iconForRoute={iconForRoute}
           isKo={true}
           routes={PRIMARY_ROUTES}
           sections={SIDEBAR_SECTION_ORDER}
           setAgentsPageTab={() => {}}
           wsConnected={true}
-          wsLastEventTs={Date.now()}
         />
-        <PageFrame testId="test-frame" title="캠페인" actions={<button type="button">탭</button>}>
+        <PageFrame testId="test-frame" title="프로젝트" actions={<button type="button">탭</button>}>
           <div>본문</div>
         </PageFrame>
       </ShellWindowFocusContext.Provider>,
     );
     const nav = container.querySelector('[data-testid="app-sidebar-nav"]')!;
     expect(nav.getAttribute("data-collapsed")).toBe("true");
-    expect(nav.className).toContain("w-16");
+    expect(nav.className).toContain("w-[52px]");
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="app-sidebar-toggle"]')!.click();
     });

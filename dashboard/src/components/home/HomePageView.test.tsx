@@ -6,9 +6,8 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDispatchedSessions } from "../../api/agentActivity";
 import type { Agent, DispatchedSession } from "../../types";
-import { buildHomeActiveWorkModel, HomeActiveWorkCard } from "./HomeActivityCards";
 import HomePageView from "./HomePageView";
-import { cleanupStaleIdleSession, loadHomeCampaigns, loadHomeHealth, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
+import { cleanupStaleIdleSession, loadHomeCampaigns, loadHomeHealth, loadHomeRoutines, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
 
 const setSessionsMock = vi.fn();
 let mockSessions: DispatchedSession[] = [];
@@ -181,7 +180,7 @@ describe("HomePageView stale session cleanup", () => {
     fetchSpy.mockRestore();
   });
 
-  it("renders a single working agent monitor in 1-col grid and confirms turn stop via AlertDialog", async () => {
+  it("shows what a working agent is doing and confirms before stopping its turn", async () => {
     const confirmSpy = vi.fn(() => true);
     Object.defineProperty(window, "confirm", { value: confirmSpy, configurable: true, writable: true });
     const workingAgent = {
@@ -206,8 +205,7 @@ describe("HomePageView stale session cleanup", () => {
 
     const monitorItem = container.querySelector('[data-testid="home-agent-monitor-ada"]');
     expect(monitorItem).toBeTruthy();
-    expect(monitorItem?.parentElement?.className).toContain("grid-cols-1");
-    expect(monitorItem?.parentElement?.className).not.toContain("sm:grid-cols-2");
+    expect(monitorItem?.textContent).toContain("검증 실행 중");
 
     const cancelBtn = Array.from(container.querySelectorAll("button")).find((el) => el.textContent?.trim() === "중단");
     expect(cancelBtn).toBeTruthy();
@@ -291,83 +289,33 @@ describe("HomePageView stale session cleanup", () => {
     await act(async () => root.unmount());
   });
 
-  it("hides AgentIssueStack and RunTransit when no active work exists", async () => {
+  it("keeps the other cards when one card breaks and shows it again after a retry", async () => {
     vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let broken = true;
+    usePolledMock.mockImplementation((load) => ({ data: load === loadHomeRoutines && broken ? { unexpected: true } : null, failed: false, at: 1 }));
+    const ada = { id: "ada", name: "Ada", name_ko: "아다", status: "working" } as Agent;
     const container = document.createElement("div");
     const root = createRoot(container);
-
-    const ada = { id: "ada", name: "Ada", name_ko: "아다", status: "working" } as Agent;
-    mockWorkspaceAgents = [ada];
-
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <HomePageView isKo={false} isMobileViewport={false} agents={[ada]} onOpenAgent={vi.fn()} />
-        </MemoryRouter>,
-      );
-    });
-    expect(container.querySelector('[data-testid="home-active-work"]')).toBeNull();
-    expect(container.querySelector('[data-testid="home-issue-stack"]')).toBeNull();
-    expect(container.querySelector('[data-testid="home-run-transit"]')).toBeNull();
-    await act(async () => root.unmount());
-  });
-
-  it("caps the issue stack at twelve and sends the first running digest node to transit", () => {
-    const running_nodes = Array.from({ length: 13 }, (_, i) => ({
-      id: String(13 - i), title: "Task " + i, stage: "review", assignee: "ada",
-      issue_url: "https://github.com/o/r/issues/" + (6082 + i),
-    }));
-    const work = buildHomeActiveWorkModel({
-      campaigns: {
-        legacy: [{
-          id: "wave", title: "Release wave", status: "active", updated_at: "2026-12-03T00:00:00Z", auto_queue: false,
-          node_total: 13, node_counts: { pending: 0, running: 13, blocked: 0, completed: 0, failed: 0, skipped: 0 },
-          pending_approvals: [], running_nodes, running_ledger: { "13": { phase: "review", attempts: 2 } },
-        }],
-      },
-      tr: (ko) => ko, isKo: true,
-    });
-    expect(work.issues).toHaveLength(12);
-    expect(work.issues.at(-1)).toMatchObject({ title: "Task 11", owner: { id: "ada" } });
-    expect(work.transit).toMatchObject({ title: "Task 0", progress: 3 / 8, from: { code: "#6082" }, agent: { id: "ada" } });
-  });
-
-  it("uses Campaign task defaultAgent for campaign transit", async () => {
-    const host = document.createElement("div");
-    const hostRoot = createRoot(host);
-    await act(async () => {
-      hostRoot.render(
-        <MemoryRouter>
-          <HomeActiveWorkCard
-            campaigns={{
-              legacy: [
-                {
-                  id: "camp-1",
-                  title: "Release wave",
-                  status: "active",
-                  updated_at: "2026-12-03T00:00:00Z",
-                  auto_queue: false,
-                  node_total: 1,
-                  node_counts: { pending: 0, running: 1, blocked: 0, completed: 0, failed: 0, skipped: 0 },
-                  pending_approvals: [],
-                  running_nodes: [{ id: "i6082", title: "Fix transit", stage: "build", assignee: null, issue_url: null }],
-                },
-              ],
-            }}
-            agents={[]}
-            tr={(ko) => ko}
-          />
-        </MemoryRouter>,
-      );
-    });
-    const campaignText = host.querySelector('[data-testid="home-run-transit"]')?.textContent ?? "";
-    const stackText = host.querySelector('[data-testid="home-issue-stack"]')?.textContent ?? "";
-    expect(stackText).toContain("Fix transit");
-    expect(stackText).toContain("build");
-    expect(campaignText).toContain("#6082");
-    expect(campaignText).toContain("Fix transit");
-    expect(campaignText).toContain("build");
-    expect(campaignText).toContain("캠페인 작업");
-    await act(async () => hostRoot.unmount());
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter>
+            <HomePageView isKo isMobileViewport={false} agents={[ada]} onOpenAgent={vi.fn()} />
+          </MemoryRouter>,
+        );
+      });
+      const failed = container.querySelectorAll<HTMLElement>('[data-testid="card-boundary"]');
+      expect(failed).toHaveLength(1);
+      expect(failed[0].textContent).toContain("오늘 루틴");
+      for (const id of ["home-agents", "home-campaigns", "home-usage"]) expect(container.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+      broken = false;
+      await act(async () => failed[0].querySelector("button")!.click());
+      expect(container.querySelector('[data-testid="card-boundary"]')).toBeNull();
+      expect(container.querySelector('[data-testid="home-routines"]')).not.toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+      await act(async () => root.unmount());
+    }
   });
 });

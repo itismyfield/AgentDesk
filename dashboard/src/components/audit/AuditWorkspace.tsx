@@ -19,15 +19,11 @@ interface AuditWorkspaceProps {
   phone: boolean;
   isKo: boolean;
   tr: Tr;
-  /** Second line of an agent row: what this tab already knows about the agent. */
   caption: (agent: Agent) => string;
-  /** Optional warning dot when cached tab data flags items to inspect. */
   warning?: (agent: Agent) => boolean;
-  /** The open agent's detail; phones show it instead of the list. */
   children: ReactNode;
 }
 
-/** Agent picker beside the detail on desktop; on phones a list that opens one agent at a time. */
 export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, children }: AuditWorkspaceProps) {
   const [query, setQuery] = useState("");
   const { list, agent } = selection;
@@ -49,7 +45,7 @@ export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, c
     <nav
       aria-label={tr("에이전트", "Agents")}
       data-testid="audit-agent-list"
-      className={phone ? "min-w-0" : "sticky top-4 flex max-h-[calc(100dvh-10rem)] flex-col"}
+      className={phone ? "min-w-0" : "sticky top-4 flex max-h-[calc(100dvh-11.5rem)] flex-col"}
     >
       <KitCard className="flex min-h-0 flex-col">
         <div className="border-b border-[var(--line-soft)] px-3 py-2.5">
@@ -69,7 +65,7 @@ export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, c
                 data-testid="audit-include-tests"
                 checked={Boolean(selection.includeTests)}
                 onChange={(event) => selection.setIncludeTests?.(event.target.checked)}
-                label={tr(`테스트 포함 (${testCount})`, `Tests (${testCount})`)}
+                label={tr(`테스트 ${testCount}`, `Tests ${testCount}`)}
               />
             </div>
           ) : null}
@@ -84,11 +80,11 @@ export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, c
                   aria-current={current ? "true" : undefined}
                   data-testid={`audit-agent-${item.id}`}
                   onClick={() => selection.selectAgent(item.id)}
-                  className={phone ? "min-h-14 py-2.5" : "min-h-12 px-3 py-2.5 sm:px-3"}
+                  className={phone ? "min-h-14 py-2.5" : "min-h-12 px-3 py-2 sm:px-3"}
                 >
-                  <AgentPersona agent={item} size={32} />
+                  <AgentPersona agent={item} size={28} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm leading-5 font-medium text-[var(--fg)]">{localeName(isKo ? "ko" : "en", item)}</span>
+                    <span className="block truncate leading-5 font-medium text-[var(--fg)]">{localeName(isKo ? "ko" : "en", item)}</span>
                     <Cap className="block truncate">{caption(item)}</Cap>
                   </span>
                   {!phone && warning?.(item) ? <StatusDot tone="warn" /> : null}
@@ -117,7 +113,6 @@ export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, c
   );
 }
 
-/** Detail head both tabs use: sticky 56px top bar on phones, inline card header on desktop. */
 export function AuditDetailHeader({ agent, isKo, meta, actions, onBack, phone, tr }: {
   agent: Agent;
   isKo: boolean;
@@ -128,7 +123,6 @@ export function AuditDetailHeader({ agent, isKo, meta, actions, onBack, phone, t
   tr: Tr;
 }) {
   return (
-    // Phones pin one 56px bar at the top of PageFrame's scrollport; negative margins undo PageFrame's padding.
     <div
       className={
         phone
@@ -146,7 +140,7 @@ export function AuditDetailHeader({ agent, isKo, meta, actions, onBack, phone, t
           data-testid="audit-back"
         />
       ) : null}
-      <AgentPersona agent={agent} size={phone ? 32 : 40} />
+      <AgentPersona agent={agent} size={phone ? 32 : 36} />
       <div className={`min-w-0 flex-1 ${phone ? "ml-1.5" : ""}`}>
         <h2 className={`m-0 truncate font-semibold text-[var(--fg)] ${phone ? "text-[15px] leading-5" : "text-base leading-6"}`}>
           {localeName(isKo ? "ko" : "en", agent)}
@@ -160,7 +154,6 @@ export function AuditDetailHeader({ agent, isKo, meta, actions, onBack, phone, t
   );
 }
 
-/** Loading, empty and failed reads; a missing channel and a failed request read differently and both offer a retry. */
 export function AuditRequestState({ state, retrying, onRetry, tr }: {
   state: Exclude<AuditState, "ready">;
   retrying: boolean;
@@ -182,6 +175,7 @@ export function AuditRequestState({ state, retrying, onRetry, tr }: {
   return (
     <KitCard pad="md">
       <EmptyState
+        bare
         icon={copy[0]}
         title={copy[1]}
         text={copy[2]}

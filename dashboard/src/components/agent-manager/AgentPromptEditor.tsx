@@ -1,11 +1,11 @@
 import { useId, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ExternalLink, ShieldAlert } from "lucide-react";
+import { ArrowRight, ShieldAlert } from "lucide-react";
 import { useInRouterContext, useNavigate } from "react-router";
 import { Button } from "../../kit/free/button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { TreeView, type TreeNode } from "../../kit/free/tree-view-clean";
 import { InlineDiff, type InlineDiffLabels } from "../../kit/pro/inline-diff";
-import { Cap } from "../common/KitPrimitives";
+import { Cap, StatusDot } from "../common/KitPrimitives";
 
 export interface PromptHeadingNode {
   id: string; level: 1 | 2; title: string; line: number; offset: number; children: PromptHeadingNode[];
@@ -68,15 +68,15 @@ function AuditJumpButton({ agentId, onNavigateAudit, tr }: {
   agentId: string; onNavigateAudit?: () => boolean | void; tr: (ko: string, en: string) => string;
 }) {
   const inRouter = useInRouterContext(), navigate = useNavigate();
-  const target = `/audit?agent=${encodeURIComponent(agentId)}`;
+  const target = `/agents/prompts?agent=${encodeURIComponent(agentId)}`;
   const go = () => {
     if (onNavigateAudit?.() === false) return;
     if (inRouter) navigate(target);
     else window.location.assign(target);
   };
   return (
-    <Button variant="secondary" size="sm" iconRight={<ExternalLink size={13} aria-hidden />} onClick={go} data-testid="prompt-open-audit">
-      {tr("실제 조합 프롬프트 감사 열기", "Open combined prompt audit")}
+    <Button variant="secondary" size="sm" iconRight={<ArrowRight size={13} aria-hidden />} onClick={go} data-testid="prompt-open-audit">
+      {tr("합쳐진 프롬프트 보기", "View the combined prompt")}
     </Button>
   );
 }
@@ -109,23 +109,21 @@ export default function AgentPromptEditor({
 
   return (
     <div className="flex min-w-0 flex-col gap-2.5" data-testid="agent-prompt-editor">
-      <div role="note" data-testid="prompt-canon-banner" className="flex min-w-0 flex-col gap-2 rounded-(--r-md) border border-[color-mix(in_oklch,var(--warn)_45%,var(--line))] bg-[color-mix(in_oklch,var(--warn)_8%,var(--bg-2))] px-3 py-2.5 text-xs leading-5">
-        <div className="flex min-w-0 items-start gap-2">
-          <AlertTriangle size={15} aria-hidden className="mt-0.5 shrink-0 text-(--warn)" />
-          <div className="min-w-0 flex-1 text-(--fg-dim)">
-            <strong className="font-semibold text-(--fg)">{tr("정본(source-of-truth) 보호 주의", "Source-of-truth protection notice")}</strong>
-            {" — "}
-            {tr("공용 지침·기억 정책은 shared_prompt로 설정된 정본에서만 고쳐요. 저장 전 변경점 검증 탭에서 수정 범위를 확인해 주세요.", "Edit shared rules and memory policies in the file configured by shared_prompt. Review changes in the Diff tab before saving.")}
-            {promptPath ? <span className="mt-0.5 block font-mono text-[11px] text-(--fg-muted)">{promptPath}</span> : null}
-          </div>
-        </div>
-        {agentId ? <div className="flex flex-wrap items-center justify-end gap-2"><AuditJumpButton agentId={agentId} onNavigateAudit={onNavigateAudit} tr={tr} /></div> : null}
+      <div role="note" data-testid="prompt-canon-banner" className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 text-xs leading-5 text-(--fg-dim)">
+        <span className="flex min-w-0 flex-[1_1_16rem] items-start gap-2">
+          <StatusDot tone="warn" className="mt-[6px]" />
+          <span className="min-w-0">
+            {tr("공용 지침과 기억 정책은 shared_prompt 정본에서만 고쳐요.", "Edit shared rules and memory policies only in the shared_prompt file.")}
+            {promptPath ? <span className="block font-mono text-[11px] text-(--fg-muted)">{promptPath}</span> : null}
+          </span>
+        </span>
+        {agentId ? <AuditJumpButton agentId={agentId} onNavigateAudit={onNavigateAudit} tr={tr} /> : null}
       </div>
 
       {masked ? (
         <div role="alert" data-testid="prompt-mask-warning" className="flex min-w-0 items-start gap-2 rounded-(--r-md) border border-[color-mix(in_oklch,var(--err)_50%,var(--line))] bg-[color-mix(in_oklch,var(--err)_10%,var(--bg-2))] px-3 py-2 text-xs leading-5 text-(--fg)">
           <ShieldAlert size={15} aria-hidden className="mt-0.5 shrink-0 text-(--err)" />
-          <span>{tr("본문에 마스킹 문자열(***)이 포함되어 있어요. 감사 화면 사본을 붙여넣었다면 실제 값이 ***로 덮어써지지 않는지 꼭 확인하세요.", "Prompt contains masked placeholders (***). Verify you are not overwriting real values with *** from an audit copy.")}</span>
+          <span>{tr("본문에 마스킹 문자열(***)이 포함되어 있어요. 프롬프트 화면에서 복사했다면 실제 값을 ***로 덮어쓰지 않는지 확인해 주세요.", "Prompt contains masked placeholders (***). Verify you are not overwriting real values with *** from a copied prompt.")}</span>
         </div>
       ) : null}
 
@@ -143,8 +141,8 @@ export default function AgentPromptEditor({
       </div>
 
       {tree.length > 0 ? (
-        <div data-testid="prompt-heading-toc" className="rounded-(--r-md) border border-(--line-soft) bg-(--bg-2) px-2.5 py-2">
-          <Cap className="mb-1 block px-1.5">{tr("섹션 목차 (누르면 이동)", "Section outline (jump)")}</Cap>
+        <div data-testid="prompt-heading-toc" className="border-y border-(--line-soft) py-2">
+          <Cap className="mb-1 block">{tr("섹션 목차", "Section outline")}</Cap>
           <TreeView aria-label={tr("프롬프트 마크다운 섹션 목차", "Prompt Markdown sections")} items={tree} defaultExpanded={tree.map((i) => i.id)} selected={selectedHeading} onSelect={handleSelectHeading} />
         </div>
       ) : null}

@@ -86,3 +86,23 @@ it("closes on a backdrop press and restores the page and the opener focus", asyn
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(document.activeElement).toBe(document.getElementById("opener"));
 });
+
+it("frees the page when the first of two stacked overlays closes first", () => {
+  const render = (detail: boolean, edit: boolean) => act(() => {
+    root.render(
+      <>
+        <button type="button">list</button>
+        {detail ? <AgentOverlay variant="drawer" ariaLabel="Detail" onClose={() => {}} header={<button type="button">close</button>}>detail</AgentOverlay> : null}
+        {edit ? <AgentOverlay variant="sheet" ariaLabel="Edit" onClose={() => {}} header={<button type="button">close</button>}>edit</AgentOverlay> : null}
+      </>,
+    );
+  });
+  render(true, false);
+  render(true, true);
+  render(false, true);
+  expect(container.inert).toBe(true);
+  expect(document.body.style.overflow).toBe("hidden");
+  render(false, false);
+  expect(container.inert).toBe(false);
+  expect(document.body.style.overflow).toBe("");
+});

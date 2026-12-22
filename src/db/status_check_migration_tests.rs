@@ -907,6 +907,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "not_null_column:decision_requests.uploads",
             ],
         ),
+        (252, &["column:decision_requests.campaign_wait"]),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {

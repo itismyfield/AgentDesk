@@ -4,12 +4,10 @@ import type { SettingsTr } from "./SettingsPanelTypes";
 export const HISTORY_WINDOW_MS = 15 * 60 * 1_000;
 const HISTORY_POINT_LIMIT = 240;
 const CHART_HEIGHT = 32;
-const COLORS = {
-  cpu: "#38bdf8", memory: "#60a5fa", gpu: "#c084fc",
-  disk: "#a3e635", network: "#f472b6", networkOut: "#e879f9",
-} as const;
+const PRIMARY_COLOR = "var(--fg-muted)";
+const SECONDARY_COLOR = "var(--fg-faint)";
 
-export type TrendColor = keyof typeof COLORS;
+export type TrendKind = "cpu" | "memory" | "gpu" | "disk" | "network";
 export type TrendReading = { at: number; value: number | null; expiresAt?: number };
 
 export function recentResources(history: MachineResources[], current: MachineResources | null | undefined, now: number) {
@@ -52,27 +50,28 @@ function lines(readings: TrendReading[], ceiling: number, start: number, end: nu
   return paths;
 }
 
-export function MachineSparkline({ values, secondary, color, label, stale, tr, now = Date.now() }: {
-  values: TrendReading[]; secondary?: TrendReading[]; color: TrendColor;
+export function MachineSparkline({ values, secondary, kind, label, stale, tr, now = Date.now() }: {
+  values: TrendReading[]; secondary?: TrendReading[]; kind: TrendKind;
   label: string; stale: boolean; tr: SettingsTr; now?: number;
 }) {
   const observed = [...values, ...(secondary ?? [])].flatMap(reading => reading.value == null ? [] : [reading.value]);
-  const ceiling = color === "network" ? Math.max(1, ...observed) * 1.1 : 100;
+  const ceiling = kind === "network" ? Math.max(1, ...observed) * 1.1 : 100;
   const start = now - HISTORY_WINDOW_MS;
-  const end = now;
-  const primaryLines = lines(values, ceiling, start, end);
-  const secondaryLines = secondary ? lines(secondary, ceiling, start, end) : [];
-  return <div className={`h-16 overflow-hidden rounded-[var(--r-sm)] bg-[var(--bg-1)] shadow-[inset_0_0_0_0.5px_var(--line)] ${stale ? "opacity-60" : ""}`}
-    data-testid={`machine-trend-${color}`}>
-    {primaryLines.length || secondaryLines.length ? <svg viewBox={`0 0 100 ${CHART_HEIGHT}`} preserveAspectRatio="none"
-      className="h-full w-full" role="img" aria-label={`${label} ${tr("최근 15분 추이", "last 15 minutes trend")}`}>
-      <path d={`M0,${CHART_HEIGHT} L100,${CHART_HEIGHT}`} stroke="var(--line)" strokeWidth="0.7" />
-      {primaryLines.map((path, index) => <path key={`primary-area-${index}`} d={path.area} fill={COLORS[color]} fillOpacity="0.22" stroke="none" data-layer="area" data-series="primary" />)}
-      {secondaryLines.map((path, index) => <path key={`secondary-area-${index}`} d={path.area} fill={COLORS.networkOut} fillOpacity="0.14" stroke="none" data-layer="area" data-series="secondary" />)}
-      {primaryLines.map((path, index) => <path key={`primary-${index}`} d={path.line} fill="none" stroke={COLORS[color]} strokeWidth="1.6" vectorEffect="non-scaling-stroke" data-layer="line" data-series="primary" />)}
-      {secondaryLines.map((path, index) => <path key={`secondary-${index}`} d={path.line} fill="none" stroke={COLORS.networkOut} strokeWidth="1.4" strokeDasharray="3 2" vectorEffect="non-scaling-stroke" data-layer="line" data-series="secondary" />)}
-    </svg> : <p className="flex h-full items-center justify-center px-1 text-center text-[10px] text-th-text-muted">{tr("측정값 수집 중", "Collecting samples")}</p>}
-  </div>;
+  const primaryLines = lines(values, ceiling, start, now);
+  const secondaryLines = secondary ? lines(secondary, ceiling, start, now) : [];
+  return (
+    <div className={`h-8 min-w-0 ${stale ? "opacity-50" : ""}`} data-testid={`machine-trend-${kind}`}>
+      {primaryLines.length || secondaryLines.length ? (
+        <svg viewBox={`0 0 100 ${CHART_HEIGHT}`} preserveAspectRatio="none" className="h-full w-full" role="img" aria-label={`${label} ${tr("최근 15분 추이", "last 15 minutes trend")}`}>
+          <path d={`M0,${CHART_HEIGHT} L100,${CHART_HEIGHT}`} stroke="var(--line)" strokeWidth="0.7" />
+          {primaryLines.map((path, index) => <path key={`primary-area-${index}`} d={path.area} fill={PRIMARY_COLOR} fillOpacity="0.12" stroke="none" data-layer="area" data-series="primary" />)}
+          {secondaryLines.map((path, index) => <path key={`secondary-area-${index}`} d={path.area} fill={SECONDARY_COLOR} fillOpacity="0.08" stroke="none" data-layer="area" data-series="secondary" />)}
+          {primaryLines.map((path, index) => <path key={`primary-${index}`} d={path.line} fill="none" stroke={PRIMARY_COLOR} strokeWidth="1.4" vectorEffect="non-scaling-stroke" data-layer="line" data-series="primary" />)}
+          {secondaryLines.map((path, index) => <path key={`secondary-${index}`} d={path.line} fill="none" stroke={SECONDARY_COLOR} strokeWidth="1.2" strokeDasharray="3 2" vectorEffect="non-scaling-stroke" data-layer="line" data-series="secondary" />)}
+        </svg>
+      ) : (
+        <span className="flex h-full items-center text-[11px] leading-4 text-[var(--fg-muted)]">{tr("모으는 중", "Collecting samples")}</span>
+      )}
+    </div>
+  );
 }
-
-export const metricColors = COLORS;
