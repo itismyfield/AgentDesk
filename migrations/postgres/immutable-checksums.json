@@ -1215,6 +1215,11 @@
       "path": "migrations/postgres/0252_decision_campaign_wait.sql",
       "sha256": "60091e5b6d9024f7e9cc4538a7b291ecdddbc1b8df6c4f1586d0778319953c13",
       "version": 252
+    },
+    {
+      "path": "migrations/postgres/0253_decision_inbox.sql",
+      "sha256": "b41b8fed1b028a147b2feb2c95caa70b965bf7604a6144870d41bf598afc5e1d",
+      "version": 253
     }
   ],
   "version": 1

@@ -53,6 +53,7 @@ pub mod test_postgres_db;
 pub(crate) mod timestamps;
 pub mod transcript_rotation_requests;
 pub mod turns;
+pub mod user_sessions;
 
 pub(crate) fn normalized_opt(value: Option<&str>) -> Option<String> {
     value
