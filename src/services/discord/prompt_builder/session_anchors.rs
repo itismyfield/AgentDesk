@@ -18,7 +18,7 @@ impl BuiltSystemPrompt {
         let fallback = recent
             .filter(|input| match provider {
                 ProviderKind::Claude => input.allow_launch_previous,
-                ProviderKind::Codex => input.codex_restart_pairs.is_some(),
+                ProviderKind::Codex | ProviderKind::Antigravity => input.restart_pairs.is_some(),
                 _ => false,
             })
             .zip(token);
@@ -29,14 +29,15 @@ impl BuiltSystemPrompt {
             return self.system_prompt;
         };
         let (candidate, pending) = tokio::sync::watch::channel(None);
-        session_prompt::arm_fallback(token, move |previous| {
+        session_prompt::arm_fallback_with_pairs(token, move |previous| {
             let Some(input) = recent.with_launch_previous(previous) else {
-                return String::new();
+                return (String::new(), 0);
             };
             let appended_bytes = input.rendered_context.len() - recent.rendered_context.len();
             let text = input.rendered_context[..appended_bytes].to_owned();
+            let pairs = input.pair_count;
             let _ = candidate.send(Some((input, appended_bytes)));
-            text
+            (text, pairs)
         });
         if let (Some(pool), Some(mut manifest)) = (pool, self.manifest) {
             let (confirmed, launch) = tokio::sync::oneshot::channel();
