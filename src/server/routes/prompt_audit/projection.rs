@@ -12,6 +12,7 @@ use crate::domain::memory::{ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_POLICY, ANCHOR_CO
 use crate::services::discord::prompt_builder::{audit::CanonPrompt, system_prompt_audit::redact};
 use crate::services::provider::ProviderKind;
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PromptAuditOrigin"))]
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Origin {
@@ -20,6 +21,7 @@ enum Origin {
     Unavailable,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PromptAuditSource"))]
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Source {
@@ -29,6 +31,7 @@ enum Source {
     Conditional,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PromptAuditSection"))]
 #[derive(Serialize)]
 pub(super) struct Section {
     name: String,
@@ -46,8 +49,9 @@ struct Segment<'a> {
     path: Option<&'static str>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PromptAuditResponse"))]
 #[derive(Serialize)]
-pub(super) struct PromptResponse {
+pub(crate) struct PromptResponse {
     agent_id: String,
     provider: String,
     session_id: Option<String>,

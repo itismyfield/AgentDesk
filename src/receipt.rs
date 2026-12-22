@@ -14,6 +14,7 @@ use std::{cmp, fs};
 
 // ── Public types ───────────────────────────────────────────────
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ReceiptData {
     pub period_label: String,
@@ -30,6 +31,7 @@ pub struct ReceiptData {
     pub agents: Vec<AgentShare>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelLineItem {
     pub model: String,
@@ -44,12 +46,14 @@ pub struct ModelLineItem {
     pub provider: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ReceiptStats {
     pub total_messages: u64,
     pub total_sessions: u64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderShare {
     pub provider: String,
@@ -57,6 +61,7 @@ pub struct ProviderShare {
     pub percentage: f64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentShare {
     pub agent: String,
@@ -69,6 +74,7 @@ pub struct AgentShare {
     pub percentage: f64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TokenAnalyticsData {
     pub period: String,
@@ -81,6 +87,7 @@ pub struct TokenAnalyticsData {
     pub heatmap: Vec<TokenHeatmapCell>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TokenAnalyticsSummary {
     pub total_tokens: u64,
@@ -93,6 +100,7 @@ pub struct TokenAnalyticsSummary {
     pub peak_day: Option<TokenPeakDay>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TokenPeakDay {
     pub date: String,
@@ -100,6 +108,7 @@ pub struct TokenPeakDay {
     pub cost: f64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct DailyTokenUsage {
     pub date: String,
@@ -111,6 +120,7 @@ pub struct DailyTokenUsage {
     pub cost: f64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TokenHeatmapCell {
     pub date: String,
