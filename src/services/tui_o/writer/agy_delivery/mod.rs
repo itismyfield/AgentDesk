@@ -15,7 +15,7 @@ mod producer;
 #[cfg(unix)]
 pub use producer::{
     ApprovedTurn, Placement, ProduceFailure, can_reattach, footer_quota, prepare_recorded,
-    produce_recorded,
+    produce_recorded, recorded_resume_selector,
 };
 
 #[cfg(unix)]
@@ -619,6 +619,63 @@ mod agy_delivery_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod recovery_tests {
     use super::*;
+
+    pub(crate) async fn check_resume_footer(
+        root: &std::path::Path,
+        gate: &OwnershipGate,
+        prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,
+        pairs: usize,
+    ) {
+        use agy_delivery_tests::{Delivery, Effects, Wire};
+
+        let (key, execution) = prompt.ownership();
+        let lease = TurnLease {
+            key,
+            revision: NonZeroU64::MIN,
+        };
+        let epoch = gate.acquired();
+        let mut live =
+            LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
+                .unwrap();
+        let plan = live.seal(prompt, None, &[], None).unwrap();
+        drop(live);
+        let port = Wire::default();
+        let effects = Effects::default();
+        for _ in 0..2 {
+            assert!(
+                finish_recorded(root, gate, epoch, &plan, &port, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+        }
+        let messages = port.messages.lock().unwrap();
+        let [body, footer] = messages.as_slice() else {
+            panic!("expected one answer and one footer");
+        };
+        assert_eq!(body.content, "answer");
+        assert_eq!(
+            footer.content.matches("최근 대화").count(),
+            usize::from(pairs > 0)
+        );
+        if pairs > 0 {
+            assert!(
+                footer
+                    .content
+                    .contains(&format!("(최근 대화 {pairs}개를 읽어들였습니다)"))
+            );
+            assert!(
+                footer
+                    .content
+                    .contains("이전 Antigravity 세션을 이어갈 수 없어")
+            );
+        } else {
+            assert!(
+                !footer
+                    .content
+                    .contains("이전 Antigravity 세션을 이어갈 수 없어")
+            );
+        }
+    }
 
     pub(crate) async fn check_recovered_delivery(
         root: &std::path::Path,

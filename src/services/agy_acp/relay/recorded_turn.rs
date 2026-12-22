@@ -26,7 +26,7 @@ use crate::services::agy_acp::{
     support::advertises_resume,
     wire,
 };
-use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
+use crate::services::provider::{CancelSource, CancelToken, ProviderKind, cancel_requested};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
@@ -217,7 +217,6 @@ async fn drive(
         .cwd()
         .to_str()
         .ok_or("agy working directory is not UTF-8")?;
-    let system = request.system.filter(|system| !system.is_empty());
     let setup = if launch.reattached() {
         settle(launch, &mut driver, request.resume).await?
     } else {
@@ -231,6 +230,8 @@ async fn drive(
     let mut recovery_intent = None;
     let mut setup_done = Some(setup_done);
     for recover in [false, true] {
+        let mut fallback = None;
+        let mut system = request.system.filter(|system| !system.is_empty());
         let mut fresh = false;
         let (id, applied, mut models, context_lost) = if let Some(existing) = resident.take() {
             existing
@@ -240,7 +241,6 @@ async fn drive(
                 None => driver.call("initialize", wire::initialize_params()).await?,
             };
             let capabilities = wire::parse_initialize(&init)?;
-            let append = system.filter(|_| capabilities.system_prompt_append);
             let resumed = if let Some(selector) = request.resume.filter(|_| !recover) {
                 if !session_files::is_native_session_id(selector) || !advertises_resume(&init) {
                     return Err("agy cannot resume the recorded selector".into());
@@ -248,7 +248,11 @@ async fn drive(
                 match driver
                     .call_reply(
                         "session/resume",
-                        protocol::resume_session_params(selector, cwd, append),
+                        protocol::resume_session_params(
+                            selector,
+                            cwd,
+                            system.filter(|_| capabilities.system_prompt_append),
+                        ),
                     )
                     .await?
                 {
@@ -258,6 +262,15 @@ async fn drive(
                     }
                     Err(error) if protocol::resume_rejected(&error, selector) => {
                         observer.discard(selector).await?;
+                        fallback = request.cancel.and_then(|token| {
+                            token.fallback_instructions_with_pairs(
+                                ProviderKind::Antigravity,
+                                system,
+                                request.key.destination.get(),
+                                Some((selector, None)),
+                            )
+                        });
+                        system = fallback.as_ref().map(|(text, _)| text.as_str()).or(system);
                         None
                     }
                     Err(error) => return Err(rpc::rpc_message(&error, "session/resume")),
@@ -265,6 +278,7 @@ async fn drive(
             } else {
                 None
             };
+            let append = system.filter(|_| capabilities.system_prompt_append);
             let (id, result, context_lost) = if let Some((id, result)) = resumed {
                 (id, result, false)
             } else {
@@ -303,10 +317,11 @@ async fn drive(
             return Err("agy prompt was cancelled before admission".into());
         }
 
-        if context_lost {
+        let recovery_pairs = context_lost.then(|| fallback.as_ref().map_or(0, |(_, pairs)| *pairs));
+        if let Some(pairs) = recovery_pairs {
             driver
                 .controller
-                .intent(output::context_loss_intent(request.key))
+                .intent(output::context_loss_intent(request.key, pairs))
                 .await
                 .map_err(error)?;
         }
@@ -355,8 +370,9 @@ async fn drive(
                     Some(handed_off),
                 )
                 .await?;
-            if let Some(token) = request.cancel {
-                token.record_admitted_prompt(&id, system, fresh);
+            let mut recovery_capture = request.cancel.filter(|_| recovery_pairs.is_some());
+            if let Some(token) = request.cancel.filter(|_| recovery_pairs.is_none()) {
+                token.record_admitted_prompt(&id, system, fresh, None);
             }
             if let Some(setup_done) = setup_done.take() {
                 let _ = setup_done.send(());
@@ -406,6 +422,14 @@ async fn drive(
                 }) else {
                     continue;
                 };
+                if driver
+                    .prompt_reader
+                    .as_ref()
+                    .is_some_and(output::PromptReader::write_confirmed)
+                    && let Some(token) = recovery_capture.take()
+                {
+                    token.record_admitted_prompt(&id, system, fresh, recovery_pairs);
+                }
                 advanced |= progress > seen;
                 seen = progress;
                 open_tool = has_open_tool;
@@ -1299,6 +1323,232 @@ mod tests {
                 );
                 assert_eq!(observation.bound.as_deref(), Some(old));
                 assert!(recovered.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn recorded_resume_rejection_injects_previous_context_once() {
+        use crate::services::provider::{ProviderKind, session_prompt};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const OLD: &str = "01234567-1234-4123-8123-0123456789ab";
+        const FRESH: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        const SYSTEM: &str = "fixture system policy";
+        const QUESTION: &str = "fixture recent channel question";
+        const ANSWER: &str = "fixture recent channel answer";
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        for append in [false, true] {
+            for (resume_reply, fallback, succeeds) in [
+                (
+                    r#""error":{"code":-32002,"message":"session rejected"}"#,
+                    true,
+                    true,
+                ),
+                (r#""result":{}"#, false, true),
+                (
+                    r#""error":{"code":-32603,"message":"unrelated RPC error"}"#,
+                    false,
+                    false,
+                ),
+            ] {
+                let dir = tempfile::tempdir_in(root.path()).unwrap();
+                let relay = TestRelay::scripted(
+                    dir.path(),
+                    r#"
+while IFS= read -r frame; do
+  printf '%s\n' "$frame" >> frames.jsonl
+  case "$frame" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":%s}}},"sessionCapabilities":{"resume":{}}}}}\n' "$1" ;;
+    *'"method":"session/resume"'*)
+      printf '{"jsonrpc":"2.0","id":2,%s}\n' "$2" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"%s"}}\n' "$3" ;;
+    *'"method":"session/prompt"'*)
+      if [ "$4" = true ]; then id=4; session=$3; else id=3; session=$5; fi
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}}\n' "$session"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done"#,
+                    [
+                        append.to_string(),
+                        resume_reply.into(),
+                        FRESH.into(),
+                        fallback.to_string(),
+                        OLD.into(),
+                    ],
+                );
+                let cancel = CancelToken::new();
+                let provider = ProviderKind::Antigravity;
+                session_prompt::arm(
+                    &cancel,
+                    None,
+                    &provider,
+                    relay.key.destination.get(),
+                    "fixture-turn",
+                    vec![],
+                );
+                let renders = Arc::new(AtomicUsize::new(0));
+                let render_calls = renders.clone();
+                session_prompt::arm_fallback_with_pairs(&cancel, move |previous| {
+                    render_calls.fetch_add(1, Ordering::Relaxed);
+                    let previous = previous.expect("missing rejected session");
+                    assert_eq!(previous.provider, ProviderKind::Antigravity.as_str());
+                    assert_eq!(previous.session_id, OLD);
+                    assert!(previous.path.is_none());
+                    (
+                        format!(
+                            "previousSession={}\nUser: {QUESTION}\nAssistant: {ANSWER}",
+                            previous.session_id
+                        ),
+                        1,
+                    )
+                });
+                let channel = relay.key.destination.get();
+                for (wrong_provider, wrong_channel) in [
+                    (ProviderKind::Claude, channel),
+                    (ProviderKind::Antigravity, channel + 1),
+                ] {
+                    assert!(
+                        cancel
+                            .fallback_instructions_with_pairs(
+                                wrong_provider,
+                                Some(SYSTEM),
+                                wrong_channel,
+                                Some((OLD, None)),
+                            )
+                            .is_none()
+                    );
+                }
+                let (captured, mut fresh_launch) = tokio::sync::oneshot::channel();
+                session_prompt::on_fresh_launch_with_recovery(
+                    &cancel,
+                    move |instructions, recovery_pairs| {
+                        captured
+                            .send((instructions.to_owned(), recovery_pairs))
+                            .unwrap();
+                    },
+                );
+
+                let gate = OwnershipGate::default();
+                let mut observation = Observation {
+                    bound: Some(OLD.into()),
+                    ..Default::default()
+                };
+                let request = relay.request(Some(&cancel));
+                let user = request.prompt;
+                let result = await_within(
+                    prompt_recorded(
+                        &relay.launch,
+                        RecordedRequest {
+                            resume: Some(OLD),
+                            system: Some(SYSTEM),
+                            ..request
+                        },
+                        (&gate, gate.acquired()),
+                        &mut observation,
+                    ),
+                    WAIT_CAP,
+                )
+                .await;
+                let frames: Vec<Value> = std::fs::read_to_string(dir.path().join("frames.jsonl"))
+                    .unwrap()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                let methods: Vec<_> = frames
+                    .iter()
+                    .map(|frame| frame["method"].as_str().unwrap())
+                    .collect();
+                let mut expected = vec!["initialize", "session/resume"];
+                if fallback {
+                    expected.push("session/new");
+                }
+                if succeeds {
+                    expected.push("session/prompt");
+                }
+                assert_eq!(methods, expected);
+                let path = "/_meta/antigravity/systemPrompt/append";
+                let resume = &frames[1]["params"];
+                assert_eq!(resume["sessionId"], OLD);
+                assert_eq!(
+                    resume.pointer(path).and_then(Value::as_str),
+                    append.then_some(SYSTEM)
+                );
+                assert_eq!(renders.load(Ordering::Relaxed), usize::from(fallback));
+
+                let recorded =
+                    output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
+                        .unwrap();
+                if !succeeds {
+                    assert!(
+                        matches!(result, Err(PromptFailure::Unsent(error)) if error.contains("unrelated RPC error"))
+                    );
+                    assert_eq!(observation.bound.as_deref(), Some(OLD));
+                    assert!(recorded.is_none());
+                    assert!(session_prompt::observed_binding(&cancel).is_none());
+                    assert!(fresh_launch.try_recv().is_err());
+                    continue;
+                }
+
+                result.unwrap();
+                let session = if fallback { FRESH } else { OLD };
+                let prompt = &frames.last().unwrap()["params"];
+                let text = prompt["prompt"][0]["text"].as_str().unwrap();
+                assert_eq!(relay.params("session/prompt"), vec![prompt.clone()]);
+                assert_eq!(prompt["sessionId"], session);
+                assert_eq!(observation.bound.as_deref(), Some(session));
+                assert_eq!(
+                    session_prompt::observed_binding(&cancel),
+                    Some((provider, session.into()))
+                );
+                let receipt = recorded.unwrap();
+                assert_eq!(receipt.session, session);
+                assert_eq!(receipt.context_lost, fallback);
+                assert_eq!(receipt.recovery_pairs, usize::from(fallback));
+                assert!(receipt.terminal.is_some());
+                crate::services::tui_o::writer::agy_delivery::recovery_tests::check_resume_footer(
+                    dir.path(),
+                    &gate,
+                    &receipt,
+                    usize::from(fallback),
+                )
+                .await;
+
+                let sent_system = if append {
+                    assert_eq!(text, user);
+                    if fallback {
+                        frames[2]["params"].pointer(path).unwrap().as_str().unwrap()
+                    } else {
+                        resume.pointer(path).unwrap().as_str().unwrap()
+                    }
+                } else {
+                    if fallback {
+                        assert!(frames[2]["params"].pointer(path).is_none());
+                    }
+                    let (header, rest) = text.split_once("\nSYSTEM:\n").unwrap();
+                    let (instructions, payload) = rest.split_once("\nEND_SYSTEM\nUSER:\n").unwrap();
+                    assert_eq!(header, format!("SYSTEM_LEN={}", instructions.len()));
+                    assert_eq!(payload, format!("{user}\nEND_USER\n"));
+                    instructions
+                };
+                if fallback {
+                    assert_eq!(
+                        sent_system,
+                        format!(
+                            "{SYSTEM}\n\npreviousSession={OLD}\nUser: {QUESTION}\nAssistant: {ANSWER}"
+                        )
+                    );
+                    assert_eq!(
+                        fresh_launch.try_recv().unwrap(),
+                        (sent_system.to_owned(), Some(receipt.recovery_pairs))
+                    );
+                } else {
+                    assert_eq!(sent_system, SYSTEM);
+                    assert!(fresh_launch.try_recv().is_err());
+                }
             }
         }
     }
