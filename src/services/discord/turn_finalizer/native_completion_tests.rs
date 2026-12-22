@@ -1811,6 +1811,7 @@ async fn a_closed_run_keeps_its_transcript_when_only_later_rows_arrive_during_it
     let fixture = CompletionFixture::new().await;
     let shared = fixture.shared(1);
     for (index, (case, kept)) in [
+        ("unchanged", true),
         ("grown", true),
         ("shortened", false),
         ("rewritten", false),
@@ -1820,7 +1821,11 @@ async fn a_closed_run_keeps_its_transcript_when_only_later_rows_arrive_during_it
     .enumerate()
     {
         let (f, id, owner, mut row) = fixture.primary(&shared, 98790600 + index as u64).await;
-        row.session_key = Some(format!("fixture-host:{case}"));
+        let key = format!("fixture-host:{case}");
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3)")
+            .bind(&key).bind(&shared.token_hash).bind(row.channel_id.to_string())
+            .execute(&fixture.pool).await.unwrap();
+        row.session_key = Some(key);
         inflight::save_inflight_state(&row).unwrap();
         let path = f.ticket.source.as_ref().unwrap().transcript.clone();
         let fired = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -1829,6 +1834,7 @@ async fn a_closed_run_keeps_its_transcript_when_only_later_rows_arrive_during_it
             seen.set(true);
             let text = std::fs::read_to_string(&path)?;
             match case {
+                "unchanged" => Ok(()),
                 "grown" => append(&path, "next run"),
                 "shortened" => std::fs::write(&path, &text[..1]),
                 "rewritten" => std::fs::write(&path, text.replace("own answer", "new answer")),
