@@ -158,8 +158,10 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   writer-protection/aggregate pair, the nextest jobs (`rust_build`,
   `rust_tests`, `test_evidence`) and the `required_contexts` judge. The judge is
   one native job, `CI required`, the only branch-protection check. On every PR
-  event it runs under `if: ${{ always() }}`, so a failed or cancelled need fails
-  it instead of skipping it. Its judge step runs
+  event except a label other than `ci-retest` it runs under `always()`, so a failed
+  or cancelled need fails it instead of skipping it. An ignored label skips it under
+  the name `CI required (label ignored)`, because a skipped `CI required` would satisfy
+  branch protection. Its judge step runs
   `scripts/ci/nextest_required.py required-gate` over `toJSON(needs)`; each of
   the contexts (`Fake Discord E2E`, `Lint`, `Script checks`, ...) is a sub-verdict printed with
   its evidence in the log and step summary, and any failed sub-verdict or
@@ -188,7 +190,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | job | needs | job-level `if` |
   |---|---|---|
   | `base_compare` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
-  | `changes` | none | `${{ !github.event.pull_request.draft }}` |
+  | `changes` | none | `${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
   | `check_fast_cross_os` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `check_fast_cross_os_targets` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `dashboard` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}` |
@@ -196,13 +198,13 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
   | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}` |
-  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() }}` |
+  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
   | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
   | `rust_tests` | `changes`, `rust_build`, `rust_scope` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}` |
-  | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}` |
+  | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
+  | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
+  | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.result != 'skipped' }}` |
   | `test_non_lib` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}` |
   <!-- /required-gate-wiring -->
 

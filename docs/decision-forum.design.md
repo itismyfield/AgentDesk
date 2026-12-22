@@ -17,6 +17,8 @@
 - reply와 close의 본문 필드는 `body`다. close는 별도 idempotency key 없이 결론 본문으로 같은 호출을 가린다. 다른 결론은 409 `decision_already_closed`다.
 - 결론은 답글로 올리고 starter에는 "요청자가 종료함"을 표시한다.
 - 아직 시작할 수 없는 대상은 예약하지 않고 기다린다.
+- 루틴은 `pause`의 `decision`으로 같은 요청을 만든다. 이 요청은 `record_only`이고 `expires_at`을 가지며, 기한이 지나면 선택 유무를 다시 확인한 뒤 닫힌다. 계약은 [루틴 조건 문서](routines/conditional-triggers.md#wait-for-a-decision)에 있다.
+- 캠페인 노드는 `decision` 대기의 답을 `stale` 사유(`wait_satisfied`·`wait_rejected`)로만 읽는다. 결속은 요청의 `campaign_wait`로 하며, 그 계약은 [캠페인 원장](campaign-ledger.md)에 있다.
 
 ## 대시보드 선택·의견 (#10106)
 

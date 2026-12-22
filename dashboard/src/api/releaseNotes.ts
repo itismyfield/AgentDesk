@@ -7,7 +7,14 @@ export type ReleaseNote = ReleaseNoteSummary & { messages: unknown[]; data_model
 const QUIET = { cache: "no-store", suppressErrorToast: true } as const;
 
 export async function getReleaseNotes(signal?: AbortSignal): Promise<ReleaseNoteSummary[]> {
-  const { notes } = await request("/api/release-notes", { ...QUIET, signal }, "ReleaseNoteList");
+  const notes: Wire.ReleaseNoteSummary[] = [];
+  let cursor: string | null = null;
+  do {
+    const query = new URLSearchParams({ limit: "200", ...(cursor && { cursor }) });
+    const page: Wire.ReleaseNoteList = await request(`/api/release-notes?${query}`, { ...QUIET, signal }, "ReleaseNoteList");
+    notes.push(...page.notes);
+    cursor = page.next_cursor;
+  } while (cursor);
   return notes.map(note => ({ ...note, id: String(note.id) }));
 }
 

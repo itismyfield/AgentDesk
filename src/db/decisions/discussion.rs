@@ -1,5 +1,5 @@
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::requests::RequestRow;
@@ -217,4 +217,63 @@ pub async fn admit(
     .await?;
     tx.commit().await?;
     Ok(Admission::Recorded(event))
+}
+
+pub enum Ending {
+    Chosen { key: Option<String>, label: String },
+    PostFailed,
+    Expired,
+    Closed,
+}
+
+pub async fn end_if_decided(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<Option<Ending>, sqlx::Error> {
+    let held: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT closed_at IS NOT NULL, COALESCE(expires_at <= clock_timestamp(), FALSE)
+         FROM decision_requests WHERE request_id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((closed, due)) = held else {
+        return Ok(None);
+    };
+    let chosen: Option<(Option<String>, String)> = sqlx::query_as(
+        "SELECT o.option_key, o.label FROM decision_input_events e
+         JOIN decision_options o ON o.request_id = e.request_id AND o.ordinal = e.option_ordinal
+         WHERE e.request_id = $1 AND e.kind = 'selection'",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((key, label)) = chosen {
+        return Ok(Some(Ending::Chosen { key, label }));
+    }
+    let post_failed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM decision_publications
+                        WHERE request_id = $1 AND state = 'post_failed')",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let (ending, conclusion) = match (post_failed, due, closed) {
+        (true, _, _) => (Ending::PostFailed, "게시하지 못함"),
+        (_, true, _) => (Ending::Expired, "기한 만료"),
+        (_, _, true) => return Ok(Some(Ending::Closed)),
+        _ => return Ok(None),
+    };
+    sqlx::query(
+        "WITH ended AS (
+             UPDATE decision_requests SET closed_at = NOW(), uploads = '{}', conclusion = $2
+             WHERE request_id = $1 AND closed_at IS NULL RETURNING request_id)
+         UPDATE decision_publications SET moderated_at = NULL, moderation_tried_at = NULL
+         WHERE request_id IN (SELECT request_id FROM ended)",
+    )
+    .bind(id)
+    .bind(conclusion)
+    .execute(&mut **tx)
+    .await?;
+    Ok(Some(ending))
 }

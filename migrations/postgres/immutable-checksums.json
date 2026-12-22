@@ -1222,9 +1222,14 @@
       "version": 253
     },
     {
-      "path": "migrations/postgres/0254_decision_inbox.sql",
-      "sha256": "b41b8fed1b028a147b2feb2c95caa70b965bf7604a6144870d41bf598afc5e1d",
+      "path": "migrations/postgres/0254_decision_waits.sql",
+      "sha256": "aeda1119ed2e6c11cdaf26231435d52d4e6b65e13d6991d9e71a649e26c06412",
       "version": 254
+    },
+    {
+      "path": "migrations/postgres/0255_decision_inbox.sql",
+      "sha256": "b41b8fed1b028a147b2feb2c95caa70b965bf7604a6144870d41bf598afc5e1d",
+      "version": 255
     }
   ],
   "version": 1
