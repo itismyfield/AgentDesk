@@ -1,7 +1,7 @@
 //! Parent completion never closes children; only exact child-scoped evidence does.
 mod child;
 use super::{events, source::Source, transcript::Turn};
-pub use child::ChildCompletion;
+pub use child::{ChildCompletion, child_description};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
