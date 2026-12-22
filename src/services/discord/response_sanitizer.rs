@@ -52,6 +52,9 @@ const HIDDEN_LINE_PREFIXES: &[&str] = &[
     "These instructions are authoritative for this turn.",
 ];
 
+const RETIRED_BOUNDARIES: [(&str, &str); 1] =
+    [("<adk:queued-turn-rules>", "</adk:queued-turn-rules>")];
+
 #[derive(Clone, Copy)]
 pub enum PromptSection {
     Base,
@@ -115,6 +118,7 @@ impl PromptSection {
         Self::ALL
             .into_iter()
             .map(Self::boundary)
+            .chain(RETIRED_BOUNDARIES)
             .find_map(|(open, close)| (line == open).then_some(close))
     }
 }
@@ -354,6 +358,25 @@ mod tests {
             assert_eq!(sanitize_hidden_context(&quoted), quoted);
         }
         assert_eq!(sanitize_hidden_context(answer), answer);
+    }
+
+    #[test]
+    fn strips_retired_queued_turn_rules_echo_from_existing_sessions() {
+        let body = "[Queued Turn Rules]\n\
+                    This user message was queued while another turn was running.\n\
+                    Treat ONLY the latest queued user message in this turn as actionable.";
+        let framed = format!("<adk:queued-turn-rules>\n{body}\n</adk:queued-turn-rules>");
+        let answer = "- AgentDesk 배포를 확인했습니다.\n끝났습니다.";
+        assert_eq!(
+            sanitize_hidden_context(&format!("{framed}\n\n{answer}")),
+            answer
+        );
+        assert_eq!(
+            sanitize_hidden_context(&format!("{body}\n\n검증을 마쳤습니다.")),
+            "검증을 마쳤습니다."
+        );
+        let quoted = format!("```text\n{framed}\n```");
+        assert_eq!(sanitize_hidden_context(&quoted), quoted);
     }
 
     #[test]
