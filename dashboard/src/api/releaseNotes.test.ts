@@ -18,10 +18,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("lists notes and treats a numeric key as an opaque string", async () => {
-  fetchMock.mockResolvedValueOnce(response({ notes: [{ id: 7, ...summary }] }));
-  await expect(getReleaseNotes()).resolves.toEqual([{ id: "7", ...summary }]);
-  expect(fetchMock.mock.calls[0][0]).toBe("/api/release-notes");
+it("lists every page of notes and treats a numeric key as an opaque string", async () => {
+  fetchMock.mockResolvedValueOnce(response({ notes: [{ id: 7, ...summary }], next_cursor: "a&b" }));
+  fetchMock.mockResolvedValueOnce(response({ notes: [{ id: 3, ...summary }], next_cursor: null }));
+  await expect(getReleaseNotes()).resolves.toEqual([{ id: "7", ...summary }, { id: "3", ...summary }]);
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    "/api/release-notes?limit=200",
+    "/api/release-notes?limit=200&cursor=a%26b",
+  ]);
 });
 
 it("reads one note with its messages and data model", async () => {
