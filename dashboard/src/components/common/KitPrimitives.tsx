@@ -58,7 +58,6 @@ const COUNT_BADGE_VARS = {
   "--ui-bdgc-danger-fg": "var(--err-fg)",
 } as CSSProperties;
 
-/** Shared hover tint and selected-row fill for list and inspector rows. */
 export const ROW_HOVER_CLASS = "transition-colors hover:bg-[color-mix(in_oklch,var(--fg)_5%,transparent)]";
 export const SELECTED_ROW_STYLE: CSSProperties = {
   background: "var(--accent-soft)",
@@ -69,8 +68,6 @@ export function toneText(tone: DotTone): string | undefined {
   return tone === "warn" || tone === "err" ? TONE_COLOR[tone] : undefined;
 }
 
-/** Kit card mapped onto dashboard surface tokens (`--bg-2`, `--line-soft`, 10px radius, 13.5px/20px body).
- * Unlayered `card-clean` CSS owns root layout, padding, surface, and 44px coarse targets; set root layout via props/inline `style` and place inner layout on a child wrapper. */
 export function KitCard({
   pad = "none",
   className,
@@ -134,7 +131,6 @@ export function SectionCard({
   );
 }
 
-/** Recessed borderless container (`--bg-1`) for strips, code wells, and columns. */
 export function Well({
   as = "div",
   className,
@@ -323,12 +319,10 @@ export function RuleItem({
   );
 }
 
-/** 7px round status dot (`--fg-faint`, `--ok`, `--info`, `--warn`, `--err`). */
 export function StatusDot({ tone = "neutral", className }: { tone?: DotTone; className?: string }) {
   return <span aria-hidden className={cn("size-[7px] shrink-0 rounded-full", className)} style={{ background: TONE_COLOR[tone] }} />;
 }
 
-/** Status label: `neutral` is an outlined tag, `ok` and `info` are a dot with text, and only `warn`, `err` and `accent` are filled. */
 export function Chip({
   tone = "neutral",
   dot = false,

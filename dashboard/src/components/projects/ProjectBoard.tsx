@@ -71,7 +71,6 @@ function StageMark({ stage }: { stage: ProcedureStage }) {
   return <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: STAGE_COLOR[stage.id] ?? "var(--fg-faint)" }} />;
 }
 
-/** Kanban whose columns are the project's procedure stages. A task that changes stage slides to its new column. */
 export default function ProjectBoard({ tasks, procedure, selectedId, controls, onOpen, language, tr }: {
   tasks: TaskView[]; procedure?: readonly ProcedureStage[]; selectedId: string | null; controls?: string; onOpen: (id: string) => void; language?: string; tr: Tr;
 }) {

@@ -3,9 +3,7 @@ import type { TaskView } from "../campaigns/campaignOverviewModel";
 export interface ProcedureStage {
   id: string;
   label: [string, string];
-  /** Finished work folds away until asked for. */
   final?: boolean;
-  /** Drawn only while a task sits in it. */
   onlyWhenUsed?: boolean;
 }
 
@@ -38,7 +36,6 @@ const time = (task: TaskView) => Date.parse(task.updatedAt ?? "") || 0;
 const rank = (task: TaskView) =>
   task.gate ? 0 : task.status === "failed" ? 1 : task.attention ? 2 : task.status === "running" ? 3 : 4;
 
-/** One column per procedure stage. A task whose stage the procedure does not know falls back to 단계 미기록 instead of disappearing. */
 export function boardStages(tasks: readonly TaskView[], procedure: readonly ProcedureStage[] = DEFAULT_PROCEDURE): BoardStage[] {
   const known = new Set(procedure.map((stage) => stage.id));
   const byStage = new Map<string, TaskView[]>();

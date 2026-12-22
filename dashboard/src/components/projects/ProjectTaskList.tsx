@@ -40,7 +40,6 @@ function attentionLabel(task: TaskView, tr: Tr): string {
   return task.gate ? tr("승인 대기", "Awaiting approval") : task.status === "failed" ? tr("실패", "Failed") : tr("막힘", "Blocked");
 }
 
-/** 현황: one list grouped by what each task needs now. */
 export default function ProjectTaskList({ tasks, selectedId, controls, onOpen, language, tr }: {
   tasks: TaskView[]; selectedId: string | null; controls?: string; onOpen: (id: string) => void; language: string; tr: Tr;
 }) {

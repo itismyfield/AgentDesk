@@ -11,7 +11,6 @@ import type { CampaignDetailView } from "./relationsEditorModel";
 import { DetailDockPane, useDetailDock } from "./TaskListParts";
 import { TaskScreen } from "./TaskScreen";
 
-/** The open project: title, one summary line, then its views. A task opens in a drawer, docked when there is room, or on its own screen on phones. */
 export default function CampaignDetail({ title, status, summary, progress, actions, notes, description, overview, relations, board, pipeline, view: viewProp, onViewChange, task, onCloseTask, tr }: {
   title: string; status: { tone: DotTone; label: string }; summary: string; progress: { ratio: number; percent: number };
   actions?: ReactNode; notes?: ReactNode; description?: ReactNode;

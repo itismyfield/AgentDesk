@@ -8,7 +8,6 @@ import { NotConnected } from "../common/NotConnected";
 import { buildTodoItems } from "../home/homeModel";
 import { WORKSPACES, useProjectScope, workspaceOf } from "../projects/workspaces";
 
-/** Approvals the project ledger is waiting on, across workspaces. Discord Decision posts join once the server lists them (#10102). */
 export default function DecisionsPage({ isKo, agents }: { isKo: boolean; agents: Agent[] }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const digest = useProjectScope()?.digest;

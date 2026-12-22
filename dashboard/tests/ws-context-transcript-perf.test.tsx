@@ -375,7 +375,6 @@ describe("useDashboardSocket performance & replay contract", () => {
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("43");
 
-    // Reconnect and verify unmount cleanup also flushes pending burst id.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });

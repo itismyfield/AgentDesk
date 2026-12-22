@@ -17,7 +17,6 @@ const SOURCE_COLOR: Record<CalendarSource, string> = { release: "var(--accent)",
 const WEEKDAYS: Array<[string, string]> = [["일", "Sun"], ["월", "Mon"], ["화", "Tue"], ["수", "Wed"], ["목", "Thu"], ["금", "Fri"], ["토", "Sat"]];
 const VISIBLE_PER_DAY = 3;
 
-/** Month view for looking back: what happened on a day, one source per color. */
 export default function CalendarPage({ isKo, isMobileViewport }: { isKo: boolean; isMobileViewport: boolean }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const [params, setParams] = useSearchParams();

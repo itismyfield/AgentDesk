@@ -261,7 +261,6 @@ describe("Shared editor history & saving-leave guard (#8369 P2-a, P2-c, P2-4)", 
     await act(async () => root.unmount());
     expect(isOrphanedEditorEntry()).toBe(true);
 
-    // Remount in closed state (simulating browser Back returning to /projects)
     root = createRoot(container);
     await act(async () => root.render(<Harness open={false} />));
     expect(backSpy).toHaveBeenCalledOnce();

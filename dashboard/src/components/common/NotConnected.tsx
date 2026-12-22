@@ -1,7 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-/** A feature whose server side does not exist yet. It says so plainly instead of drawing sample data. */
 export function NotConnected({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) {
   return (
     <div data-testid="not-connected" className="mx-auto flex max-w-sm flex-col items-center gap-2 px-4 py-16 text-center">

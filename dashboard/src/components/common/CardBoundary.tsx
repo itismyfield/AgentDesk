@@ -9,7 +9,6 @@ interface CardBoundaryProps {
   children: ReactNode;
 }
 
-/** Keeps one broken card from taking the page down: the rest keeps working and this one offers a retry. */
 export class CardBoundary extends Component<CardBoundaryProps, { failed: boolean }> {
   state = { failed: false };
 

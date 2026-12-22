@@ -18,7 +18,6 @@ export interface MonthCursor {
 const pad = (value: number) => String(value).padStart(2, "0");
 export const dayKey = (year: number, month: number, day: number) => `${year}-${pad(month)}-${pad(day)}`;
 
-/** Today in Seoul, whatever the device clock's zone is. */
 export function todayKey(now = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 }
@@ -32,7 +31,6 @@ export function shiftMonth({ year, month }: MonthCursor, by: number): MonthCurso
   return { year: Math.floor(index / 12), month: (index % 12) + 1 };
 }
 
-/** Whole weeks, Sunday first, that cover the month. */
 export function monthDays({ year, month }: MonthCursor): Array<{ key: string; day: number; inMonth: boolean }> {
   const first = new Date(Date.UTC(year, month - 1, 1));
   const length = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -48,7 +46,6 @@ export function monthDays({ year, month }: MonthCursor): Array<{ key: string; da
   });
 }
 
-/** A note sits on the last day it covers, which is the day it describes. */
 export function releaseEntries(notes: readonly ReleaseNoteSummary[]): CalendarEntry[] {
   return notes.map((note) => ({ id: `release:${note.id}`, day: note.period_end, source: "release", title: note.title, noteId: note.id }));
 }

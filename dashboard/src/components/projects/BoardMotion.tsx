@@ -14,9 +14,7 @@ interface Snapshot {
 }
 
 interface BoardMotionProps {
-  /** Task id to column id. A task whose column changed flies from the old spot to the new one. */
   placement: Placement;
-  /** Changes when a person filters or folds. Those changes never animate. */
   viewKey: string;
   className?: string;
   children: ReactNode;

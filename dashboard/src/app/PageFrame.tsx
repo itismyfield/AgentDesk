@@ -10,7 +10,6 @@ interface PageFrameProps {
   testId?: string;
 }
 
-/** Page frame: title, tools, then content on one shared left edge. Phones skip the title because the top bar already shows it. */
 export function PageFrame({ title, description, actions, children, testId }: PageFrameProps) {
   const windowFocused = useShellWindowFocused();
   return (
