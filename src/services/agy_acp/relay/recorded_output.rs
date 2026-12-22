@@ -19,7 +19,10 @@ pub fn prompt_intent(key: TurnKey) -> Value {
     json!({"kind": "foreground_prompt", "destination": key.destination, "id": key.id, "nonce": key.nonce})
 }
 
-pub(in crate::services::agy_acp::relay) fn context_loss_intent(key: TurnKey, pairs: usize) -> Value {
+pub(in crate::services::agy_acp::relay) fn context_loss_intent(
+    key: TurnKey,
+    pairs: usize,
+) -> Value {
     let mut body = json!({"kind": "resume_context_lost", "destination": key.destination, "id": key.id, "nonce": key.nonce});
     if pairs > 0 {
         body["recovery_pairs"] = json!(pairs);
@@ -420,7 +423,9 @@ impl PromptReader {
     }
 
     pub(in crate::services::agy_acp::relay) fn write_confirmed(&self) -> bool {
-        self.active.as_ref().is_some_and(|(_, fold)| fold.written == Some(true))
+        self.active
+            .as_ref()
+            .is_some_and(|(_, fold)| fold.written == Some(true))
     }
 
     pub(in crate::services::agy_acp::relay) fn prompt(&self) -> Option<&RecordedPrompt> {

@@ -374,10 +374,14 @@ pub async fn recorded_resume_selector(
     else {
         return None;
     };
-    if !matches!(&current.record, HostedRecord::Known(record) if record.owner == owner && record.source_ref.initial_source.is_some()) {
+    if !matches!(&current.record, HostedRecord::Known(record) if record.owner == owner && record.source_ref.initial_source.is_some())
+    {
         return None;
     }
-    current.provider_session_ids(pool).await.ok()??
+    current
+        .provider_session_ids(pool)
+        .await
+        .ok()??
         .raw_provider_session_id
         .filter(|id| agy_acp::session_files::is_native_session_id(id))
 }

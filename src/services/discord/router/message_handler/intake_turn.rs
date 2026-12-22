@@ -958,7 +958,12 @@ pub(super) async fn handle_text_message(
             build_memory_injection_plan(&provider, session_id.is_some(), dispatch_profile);
         #[cfg(unix)]
         let agy_resume = match recorded_candidate.as_mut() {
-            Some(candidate) if !expired_provider_session && !session_was_cleared && !crate::services::discord::replay_policy::has_continuation() && session_retry_context.is_none() => {
+            Some(candidate)
+                if !expired_provider_session
+                    && !session_was_cleared
+                    && !crate::services::discord::replay_policy::has_continuation()
+                    && session_retry_context.is_none() =>
+            {
                 candidate.prompt_selector(shared, adk_session_key.as_deref()).await
             }
             _ => None,

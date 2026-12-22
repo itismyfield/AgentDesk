@@ -262,12 +262,14 @@ async fn drive(
                     }
                     Err(error) if protocol::resume_rejected(&error, selector) => {
                         observer.discard(selector).await?;
-                        fallback = request.cancel.and_then(|token| token.fallback_instructions_with_pairs(
-                            ProviderKind::Antigravity,
-                            system,
-                            request.key.destination.get(),
-                            Some((selector, None)),
-                        ));
+                        fallback = request.cancel.and_then(|token| {
+                            token.fallback_instructions_with_pairs(
+                                ProviderKind::Antigravity,
+                                system,
+                                request.key.destination.get(),
+                                Some((selector, None)),
+                            )
+                        });
                         system = fallback.as_ref().map(|(text, _)| text.as_str()).or(system);
                         None
                     }
@@ -420,7 +422,10 @@ async fn drive(
                 }) else {
                     continue;
                 };
-                if driver.prompt_reader.as_ref().is_some_and(output::PromptReader::write_confirmed)
+                if driver
+                    .prompt_reader
+                    .as_ref()
+                    .is_some_and(output::PromptReader::write_confirmed)
                     && let Some(token) = recovery_capture.take()
                 {
                     token.record_admitted_prompt(&id, system, fresh, recovery_pairs);
@@ -1336,9 +1341,17 @@ mod tests {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         for append in [false, true] {
             for (resume_reply, fallback, succeeds) in [
-                (r#""error":{"code":-32002,"message":"session rejected"}"#, true, true),
+                (
+                    r#""error":{"code":-32002,"message":"session rejected"}"#,
+                    true,
+                    true,
+                ),
                 (r#""result":{}"#, false, true),
-                (r#""error":{"code":-32603,"message":"unrelated RPC error"}"#, false, false),
+                (
+                    r#""error":{"code":-32603,"message":"unrelated RPC error"}"#,
+                    false,
+                    false,
+                ),
             ] {
                 let dir = tempfile::tempdir_in(root.path()).unwrap();
                 let relay = TestRelay::scripted(
@@ -1385,25 +1398,37 @@ done"#,
                     assert_eq!(previous.provider, ProviderKind::Antigravity.as_str());
                     assert_eq!(previous.session_id, OLD);
                     assert!(previous.path.is_none());
-                    (format!(
-                        "previousSession={}\nUser: {QUESTION}\nAssistant: {ANSWER}",
-                        previous.session_id
-                    ), 1)
+                    (
+                        format!(
+                            "previousSession={}\nUser: {QUESTION}\nAssistant: {ANSWER}",
+                            previous.session_id
+                        ),
+                        1,
+                    )
                 });
                 let channel = relay.key.destination.get();
                 for (wrong_provider, wrong_channel) in [
                     (ProviderKind::Claude, channel),
                     (ProviderKind::Antigravity, channel + 1),
                 ] {
-                    assert!(cancel.fallback_instructions_with_pairs(
-                        wrong_provider, Some(SYSTEM), wrong_channel, Some((OLD, None)),
-                    ).is_none());
+                    assert!(
+                        cancel
+                            .fallback_instructions_with_pairs(
+                                wrong_provider,
+                                Some(SYSTEM),
+                                wrong_channel,
+                                Some((OLD, None)),
+                            )
+                            .is_none()
+                    );
                 }
                 let (captured, mut fresh_launch) = tokio::sync::oneshot::channel();
                 session_prompt::on_fresh_launch_with_recovery(
                     &cancel,
                     move |instructions, recovery_pairs| {
-                        captured.send((instructions.to_owned(), recovery_pairs)).unwrap();
+                        captured
+                            .send((instructions.to_owned(), recovery_pairs))
+                            .unwrap();
                     },
                 );
 
@@ -1448,14 +1473,19 @@ done"#,
                 let path = "/_meta/antigravity/systemPrompt/append";
                 let resume = &frames[1]["params"];
                 assert_eq!(resume["sessionId"], OLD);
-                assert_eq!(resume.pointer(path).and_then(Value::as_str), append.then_some(SYSTEM));
+                assert_eq!(
+                    resume.pointer(path).and_then(Value::as_str),
+                    append.then_some(SYSTEM)
+                );
                 assert_eq!(renders.load(Ordering::Relaxed), usize::from(fallback));
 
                 let recorded =
                     output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
                         .unwrap();
                 if !succeeds {
-                    assert!(matches!(result, Err(PromptFailure::Unsent(error)) if error.contains("unrelated RPC error")));
+                    assert!(
+                        matches!(result, Err(PromptFailure::Unsent(error)) if error.contains("unrelated RPC error"))
+                    );
                     assert_eq!(observation.bound.as_deref(), Some(OLD));
                     assert!(recorded.is_none());
                     assert!(session_prompt::observed_binding(&cancel).is_none());
@@ -1470,14 +1500,20 @@ done"#,
                 assert_eq!(relay.params("session/prompt"), vec![prompt.clone()]);
                 assert_eq!(prompt["sessionId"], session);
                 assert_eq!(observation.bound.as_deref(), Some(session));
-                assert_eq!(session_prompt::observed_binding(&cancel), Some((provider, session.into())));
+                assert_eq!(
+                    session_prompt::observed_binding(&cancel),
+                    Some((provider, session.into()))
+                );
                 let receipt = recorded.unwrap();
                 assert_eq!(receipt.session, session);
                 assert_eq!(receipt.context_lost, fallback);
                 assert_eq!(receipt.recovery_pairs, usize::from(fallback));
                 assert!(receipt.terminal.is_some());
                 crate::services::tui_o::writer::agy_delivery::recovery_tests::check_resume_footer(
-                    dir.path(), &gate, &receipt, usize::from(fallback),
+                    dir.path(),
+                    &gate,
+                    &receipt,
+                    usize::from(fallback),
                 )
                 .await;
 

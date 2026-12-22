@@ -322,7 +322,10 @@ impl Candidate {
             (&transition, gateway, HERDR_OWNER_PORT),
         )
         .await?;
-        if self.planned_resume.is_some_and(|planned| planned != placement.resumes()) {
+        if self
+            .planned_resume
+            .is_some_and(|planned| planned != placement.resumes())
+        {
             return Err("agy recorded resume state changed during prompt preparation".into());
         }
         Ok((

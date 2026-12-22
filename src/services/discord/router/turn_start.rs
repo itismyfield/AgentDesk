@@ -380,7 +380,9 @@ pub(super) async fn emit_planned_session_strategy(
             token,
             move |_, recovery_pairs| {
                 let Some(event) = recovery_pairs
-                    .map(|pairs| session_strategy_lifecycle_event(None, "resume_failed", Some(pairs)))
+                    .map(|pairs| {
+                        session_strategy_lifecycle_event(None, "resume_failed", Some(pairs))
+                    })
                     .or(planned_fresh)
                 else {
                     return;

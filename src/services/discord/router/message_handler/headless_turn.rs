@@ -615,8 +615,15 @@ async fn start_reserved_headless_turn_admitted(
         && !session_was_cleared;
     #[cfg(unix)]
     let agy_resume = match recorded_candidate.as_mut() {
-        Some(candidate) if !fresh_recovery && !session_was_cleared && !replay_start::retrying() && session_retry_context.is_none() => {
-            candidate.prompt_selector(shared, adk_session_key.as_deref()).await
+        Some(candidate)
+            if !fresh_recovery
+                && !session_was_cleared
+                && !replay_start::retrying()
+                && session_retry_context.is_none() =>
+        {
+            candidate
+                .prompt_selector(shared, adk_session_key.as_deref())
+                .await
         }
         _ => None,
     };

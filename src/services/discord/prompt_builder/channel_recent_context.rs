@@ -680,13 +680,26 @@ mod tests {
             assert_eq!(rendered.is_some(), pairs);
             if let Some(rendered) = rendered {
                 assert_eq!(rendered.pair_count, 1);
-                assert!(rendered.rendered_context.starts_with(&format!("[직전 세션 session_id={refused}]")));
+                assert!(
+                    rendered
+                        .rendered_context
+                        .starts_with(&format!("[직전 세션 session_id={refused}]"))
+                );
                 for expected in [refused, "prior question", "prior answer", END] {
                     assert_eq!(rendered.rendered_context.matches(expected).count(), 1);
                 }
                 let layer = channel_recent_context_manifest_layer(Some(&rendered));
-                assert_eq!(layer.reason.as_deref(), Some("resume_failed;pairs=1;previous_session=true"));
-                assert!(!layer.redacted_preview.as_deref().unwrap_or_default().contains(refused));
+                assert_eq!(
+                    layer.reason.as_deref(),
+                    Some("resume_failed;pairs=1;previous_session=true")
+                );
+                assert!(
+                    !layer
+                        .redacted_preview
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains(refused)
+                );
             }
         }
         let mut boundary = RecentContextBoundary {

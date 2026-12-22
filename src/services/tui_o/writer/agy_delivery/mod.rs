@@ -653,12 +653,27 @@ pub(crate) mod recovery_tests {
             panic!("expected one answer and one footer");
         };
         assert_eq!(body.content, "answer");
-        assert_eq!(footer.content.matches("최근 대화").count(), usize::from(pairs > 0));
+        assert_eq!(
+            footer.content.matches("최근 대화").count(),
+            usize::from(pairs > 0)
+        );
         if pairs > 0 {
-            assert!(footer.content.contains(&format!("(최근 대화 {pairs}개를 읽어들였습니다)")));
-            assert!(footer.content.contains("이전 Antigravity 세션을 이어갈 수 없어"));
+            assert!(
+                footer
+                    .content
+                    .contains(&format!("(최근 대화 {pairs}개를 읽어들였습니다)"))
+            );
+            assert!(
+                footer
+                    .content
+                    .contains("이전 Antigravity 세션을 이어갈 수 없어")
+            );
         } else {
-            assert!(!footer.content.contains("이전 Antigravity 세션을 이어갈 수 없어"));
+            assert!(
+                !footer
+                    .content
+                    .contains("이전 Antigravity 세션을 이어갈 수 없어")
+            );
         }
     }
 
