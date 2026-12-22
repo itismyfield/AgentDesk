@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -448,8 +448,42 @@ const KILL_LIMIT: usize = 3;
 
 type Cursor = (chrono::DateTime<chrono::Utc>, i64);
 
+const PROMPT_RETRIES: u32 = 4;
+const FIRST_DELAY: Duration = Duration::from_secs(10 * 60);
+const MAX_DELAY: Duration = Duration::from_secs(60 * 60);
+
+struct Refused {
+    seen: chrono::DateTime<chrono::Utc>,
+    count: u32,
+    until: Instant,
+}
+
+#[derive(Default)]
+struct Refusals(HashMap<String, Refused>);
+
+impl Refusals {
+    fn waits(&self, key: &str, seen: chrono::DateTime<chrono::Utc>, now: Instant) -> bool {
+        self.0
+            .get(key)
+            .is_some_and(|last| last.seen == seen && now < last.until)
+    }
+
+    fn note(&mut self, key: &str, seen: chrono::DateTime<chrono::Utc>, now: Instant) {
+        self.0.retain(|_, last| now < last.until + 2 * MAX_DELAY);
+        let last = self.0.get(key).filter(|last| last.seen == seen);
+        let count = last.map_or(0, |last| last.count).saturating_add(1);
+        let until = match count.checked_sub(PROMPT_RETRIES + 1) {
+            None => now,
+            Some(step) => now + (FIRST_DELAY * 2_u32.pow(step.min(3))).min(MAX_DELAY),
+        };
+        self.0
+            .insert(key.to_owned(), Refused { seen, count, until });
+    }
+}
+
 #[derive(Default)]
 pub struct IdleCleanupScan {
+    refusals: Refusals,
     after: Option<Cursor>,
     hosted: Option<Arc<dyn HostedIdlePort>>,
 }
@@ -520,6 +554,9 @@ impl IdleCleanupScan {
                     tracing::debug!(session_key = %key, reason = ?decision.reason, "[idle-kill] candidate preserved");
                     continue;
                 }
+                if self.refusals.waits(&key, seen, Instant::now()) {
+                    continue;
+                }
                 checked += 1;
                 // Let the executing owner finish an admitted request even if this scan times out.
                 // Its rechecks and cleanup remain the same ones used for HTTP requests.
@@ -536,7 +573,8 @@ impl IdleCleanupScan {
                 let reason = format!("idle {idle_duration}{unit} 초과 — 자동 정리");
                 let request_context = context.clone();
                 let hosted = self.hosted.clone();
-                let attempted = tokio::spawn(async move {
+                let session = key.clone();
+                let (attempted, refused) = tokio::spawn(async move {
                     let (status, Json(body)) = cleanup_with_context(
                         &request_context,
                         hosted.as_deref(),
@@ -546,10 +584,14 @@ impl IdleCleanupScan {
                         Some(minimum_idle_minutes),
                     )
                     .await;
-                    count_kill_attempt(&key, status, &body)
+                    let refused = body["preserved_reason"] == "idle_terminate_refused";
+                    (count_kill_attempt(&key, status, &body), refused)
                 })
                 .await
                 .map_err(|error| error.to_string())?;
+                if refused {
+                    self.refusals.note(&session, seen, Instant::now());
+                }
 
                 if attempted {
                     kill_attempts += 1;
@@ -656,4 +698,31 @@ fn count_kill_attempt(key: &str, status: StatusCode, body: &serde_json::Value) -
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_refused_again_and_again_is_retried_less_often_until_it_is_used() {
+        let mut refusals = Refusals::default();
+        let (seen, start) = (chrono::Utc::now(), Instant::now());
+        let minute = Duration::from_secs(60);
+        let mut now = start;
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            refusals.note("session", seen, now);
+            let wait = (0..=60)
+                .find(|wait| !refusals.waits("session", seen, now + minute * *wait))
+                .unwrap();
+            waits.push(wait);
+            now += minute * wait.max(5);
+        }
+        assert_eq!(waits, [0, 0, 0, 0, 10, 20, 40, 60, 60]);
+        refusals.note("session", seen, now);
+        assert!(refusals.waits("session", seen, now));
+        assert!(!refusals.waits("other", seen, now));
+        assert!(!refusals.waits("session", seen + chrono::Duration::seconds(1), now));
+    }
 }
