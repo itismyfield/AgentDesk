@@ -116,26 +116,6 @@ impl IdentityFencedRegistry<'_> {
             Some(&self.delivery),
         )
     }
-
-    /// Cancels internally, so a `true` return already means the removed
-    /// handle's `cancel` was stored — and a `false` return means nothing was.
-    pub fn cancel_and_remove_channel_if_current(
-        &self,
-        channel_id: &ChannelId,
-        expected_tmux_session_name: &str,
-        expected_output_path: &str,
-        expected_cancel: &Arc<std::sync::atomic::AtomicBool>,
-    ) -> bool {
-        let guard = lock_tmux_watcher_registry();
-        self.registry.cancel_and_remove_channel_if_current_locked(
-            &guard,
-            channel_id,
-            expected_tmux_session_name,
-            expected_output_path,
-            expected_cancel,
-            (Some(&self.fence), Some(&self.delivery)),
-        )
-    }
 }
 
 pub struct TmuxWatcherRegistry {
@@ -245,23 +225,6 @@ impl TmuxWatcherRegistry {
             None,
         )
     }
-    pub fn cancel_and_remove_channel_if_current(
-        &self,
-        channel_id: &ChannelId,
-        expected_tmux_session_name: &str,
-        expected_output_path: &str,
-        expected_cancel: &Arc<std::sync::atomic::AtomicBool>,
-    ) -> bool {
-        let guard = lock_tmux_watcher_registry();
-        self.cancel_and_remove_channel_if_current_locked(
-            &guard,
-            channel_id,
-            expected_tmux_session_name,
-            expected_output_path,
-            expected_cancel,
-            (None, None),
-        )
-    }
 
     fn remove_tmux_session_if_current_locked(
         &self,
@@ -278,27 +241,6 @@ impl TmuxWatcherRegistry {
             cancel,
             identity,
             delivery,
-        )
-    }
-    fn cancel_and_remove_channel_if_current_locked(
-        &self,
-        guard: &TmuxWatcherRegistryGuard,
-        channel: &ChannelId,
-        session: &str,
-        path: &str,
-        cancel: &Arc<std::sync::atomic::AtomicBool>,
-        fences: (
-            Option<&WatcherIdentityFence>,
-            Option<&TerminalDeliveryFence>,
-        ),
-    ) -> bool {
-        self.storage.cancel_and_remove_channel_if_current(
-            guard,
-            channel,
-            session,
-            path,
-            cancel,
-            (Self::observers(), fences.0, fences.1),
         )
     }
     pub fn restore_owner_channel_for_tmux_session(

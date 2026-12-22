@@ -1,6 +1,6 @@
 use super::super::queued_head::compat::{self, SnapshotRead};
 use super::{
-    ChannelId, Instant, MessageId, PendingQueueRecovery, ProviderKind, RECOVERY_LOG_TARGET,
+    ChannelId, Instant, PendingQueueRecovery, ProviderKind, RECOVERY_LOG_TARGET,
     STALE_PENDING_QUEUE_TMP_AGE, SystemTime, cleanup_stale_pending_queue_tmp_files_in_dir, fs,
     pending_dispatch_marker_channel_id, pending_queue_items_to_interventions, pending_queue_root,
 };
@@ -211,23 +211,6 @@ pub fn channel_has_recovery_work(
         super::load_channel_pending_dispatch_marker_checked(provider, token_hash, channel)?
             .is_some(),
     )
-}
-
-pub fn queue_holds_source(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel: ChannelId,
-    message: MessageId,
-) -> Result<bool, String> {
-    let Some(snapshot) = read_channel_queue(provider, token_hash, channel)? else {
-        return Ok(false);
-    };
-    Ok(match snapshot {
-        SnapshotRead::Legacy(items, _) => items.iter().any(|item| {
-            item.message_id == message.get() || item.source_message_ids.contains(&message.get())
-        }),
-        SnapshotRead::ReadOnlyV2(v2) => v2.holds_source(message.get()),
-    })
 }
 
 pub fn persisted_holds_input(

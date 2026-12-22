@@ -625,38 +625,6 @@ fn walk(
     )
 }
 
-/// A root notification prompt owns the current turn until a terminal or a new prompt.
-pub fn native_notification_turn_open(path: &Path) -> bool {
-    if crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some() {
-        return false;
-    }
-    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
-        for record in window
-            .lines
-            .iter()
-            .rev()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        {
-            let row = ClaudeRecord::new(&record);
-            if row.sidechain {
-                continue;
-            }
-            if row.completed_reply() || row.turn_state() == Some(TuiTurnState::Idle) {
-                return Some(false);
-            }
-            if row.native_notification() {
-                return Some(true);
-            }
-            if row.kind == Kind::User && !row.meta && row.blocks_of("tool_result").next().is_none()
-            {
-                return Some(false);
-            }
-        }
-        window.window_covers_file.then_some(false)
-    })
-    .unwrap_or(false)
-}
-
 /// A torn line cannot show a tool call, so past the markers it only ends the walk.
 fn past_marker_partial(line: &str) -> Option<TuiTurnState> {
     (partial_turn_state(line)? != TuiTurnState::Unknown).then_some(TuiTurnState::Unknown)
