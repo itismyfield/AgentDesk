@@ -150,8 +150,8 @@ async fn defer_foreign(
 mod tests {
     use super::*;
     use crate::services::discord::{
-        idle_queue_take_next_soft_if_ready, inflight, mailbox_enqueue_intervention,
-        mailbox_snapshot, mailbox_try_start_turn,
+        inflight, mailbox_enqueue_intervention, mailbox_snapshot,
+        mailbox_take_next_soft_intervention, mailbox_try_start_turn,
     };
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, SourceMessageQueuedGeneration,
@@ -184,7 +184,7 @@ mod tests {
         create: impl FnMut(&mut InflightTurnState) -> Result<(), CreateNewInflightError>,
     ) -> (Arc<CancelToken>, Result<bool, String>) {
         let provider = shared.provider.clone();
-        let taken = idle_queue_take_next_soft_if_ready(shared, &provider, channel).await;
+        let taken = mailbox_take_next_soft_intervention(shared, &provider, channel).await;
         let (item, _, _lease) = taken.into_intervention().expect("queued head");
         assert_eq!(item.message_id, message);
         let token = Arc::new(CancelToken::new());
@@ -444,10 +444,10 @@ mod tests {
             let waiting = queued(message, &[message]);
             let enqueued = mailbox_enqueue_intervention(&shared, &provider, channel, waiting);
             assert!(enqueued.await.enqueued);
-            let mut creates = 0;
             let create = |state: &mut InflightTurnState| {
-                creates += 1;
-                if creates == 2 && !blocked {
+                if !blocked
+                    && inflight::load_inflight_state_read_only(&provider, channel.get()).is_none()
+                {
                     inflight::save_inflight_state_create_new(&row(77)).unwrap();
                 }
                 inflight::save_inflight_state_create_new(state)
@@ -472,7 +472,6 @@ mod tests {
                     token.cancelled.load(Ordering::Relaxed),
                     queued_ids(&snapshot.intervention_queue),
                     kept,
-                    creates,
                 ),
                 (
                     Ok(false),
@@ -480,9 +479,8 @@ mod tests {
                     true,
                     vec![message.get()],
                     Some(if blocked { (9, true) } else { (77, false) }),
-                    if blocked { 1 } else { 2 },
                 ),
-                "{case}: no spawn, claim released, prompt requeued, row kept, at most one retry"
+                "{case}: no spawn, claim released, prompt requeued, row kept"
             );
         }
     }

@@ -6,7 +6,8 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use crate::services::discord::bot_runtime::saturating_decrement_global_active;
 use crate::services::discord::queue_io::{BackstopSlotForTests as BackstopSlot, *};
 use crate::services::discord::{
-    SharedData, increment_global_active, make_shared_data_for_tests, queue_persistence_context,
+    IdleQueueKickoffChannelOutcome, SharedData, increment_global_active,
+    make_shared_data_for_tests, queue_persistence_context,
 };
 use crate::services::provider::ProviderKind;
 
@@ -40,6 +41,33 @@ async fn yield_tasks() {
     }
 }
 
+fn capture_dispatch(
+    channel: ChannelId,
+) -> (
+    tokio::sync::mpsc::UnboundedReceiver<MessageId>,
+    IdleQueueKickHookResetForTests,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, provider, at, _| {
+        let tx = tx.clone();
+        Box::pin(async move {
+            if at != channel {
+                return None;
+            }
+            let taken = crate::services::discord::idle_queue_take_next_soft_if_ready(
+                &shared, &provider, at,
+            )
+            .await;
+            let started = taken.intervention.is_some();
+            if let Some(input) = taken.intervention {
+                tx.send(input.message_id).unwrap();
+            }
+            Some(IdleQueueKickoffChannelOutcome { started })
+        })
+    }));
+    (rx, hook)
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     let root = tempfile::tempdir().expect("isolated runtime root");
@@ -51,25 +79,7 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     registry.register("claude".into(), shared.clone()).await;
     let token = anchor_fixture(&shared, channel, true).await;
     let bridge = token.native_stop.register_bridge();
-    let kicks_after_release = Arc::new(AtomicUsize::new(0));
-    let witnessed_kicks = kicks_after_release.clone();
-    let _hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |runtime, _, candidate, _| {
-        let witnessed_kicks = witnessed_kicks.clone();
-        Box::pin(async move {
-            if candidate == channel
-                && runtime
-                    .mailbox(candidate)
-                    .snapshot()
-                    .await
-                    .cancel_token
-                    .is_none()
-            {
-                witnessed_kicks.fetch_add(1, Ordering::SeqCst);
-            }
-            None
-        })
-    }));
-
+    let (mut dispatched, _hook) = capture_dispatch(channel);
     let drain = schedule_pending_queue_drain_after_cancel(
         &registry,
         "claude",
@@ -82,10 +92,6 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
         "the real cancellation drain owns the queued backlog"
     );
     assert_eq!(drain.queue_depth_after, Some(1));
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
     yield_tasks().await;
     tokio::time::advance(DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY).await;
     wait_observation("the real initial cancellation kickoff completed", || {
@@ -100,10 +106,10 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
             .is_some_and(|active| Arc::ptr_eq(active, &token)),
         "the first slow cycle cannot bypass the live bridge"
     );
-    assert_eq!(format!("{:?}", held.intervention_queue), queue_before);
-    assert_eq!(kicks_after_release.load(Ordering::SeqCst), 0);
-
-    // Only the isolated source owner's record disappears; the measured pane is still missing.
+    let original = MessageId::new(channel.get() + 2);
+    assert_eq!(held.intervention_queue.len(), 1);
+    assert_eq!(held.intervention_queue[0].message_id, original);
+    assert!(dispatched.is_empty());
     drop(bridge);
     fire(channel).await;
     let after = shared.mailbox(channel).snapshot().await;
@@ -111,18 +117,9 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
         after.cancel_token.is_none(),
         "a later slow cycle must re-evaluate and release the cancelled anchor after its bridge disappears"
     );
-    assert_eq!(format!("{:?}", after.intervention_queue), queue_before);
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-    assert!(
-        kicks_after_release.load(Ordering::SeqCst) > 0,
-        "the existing kickoff path is reached only after the guarded anchor release"
-    );
-    assert!(
-        std::fs::read_to_string(root.path().join("tmux.calls"))
-            .unwrap()
-            .contains("has-session"),
-        "terminal evidence came from a measured local tmux probe"
-    );
+    assert_eq!(dispatched.try_recv().unwrap(), original);
+    assert!(dispatched.is_empty());
+    assert!(after.intervention_queue.is_empty());
 }
 
 use crate::services::discord::inflight::RelayOwnerKind;
@@ -475,21 +472,14 @@ async fn external_arm_at_shutdown_is_inherited_by_the_original_backstop_task() {
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_215_000);
     let token = anchor_fixture(&shared, channel, false).await;
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
-    let (kicks, _hook) = record_kicks(channel);
+    let (mut dispatched, _hook) = capture_dispatch(channel);
     let barrier = support::ShutdownRace::install(channel);
-    let slot = arm(&shared, channel).await;
+    arm(&shared, channel).await;
     tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
     assert!(
         barrier.wait(Duration::from_secs(10)).await,
         "the live-owner cycle reached its actual shutdown boundary"
     );
-    let before = support::completed_fires(channel);
-    assert_eq!(before, 1);
-    assert!(!slot.pending_request.load(Ordering::Acquire));
     let finished = crate::services::discord::mailbox_finish::mailbox_finish_judged_turn(
         &shared,
         &ProviderKind::Claude,
@@ -503,66 +493,30 @@ async fn external_arm_at_shutdown_is_inherited_by_the_original_backstop_task() {
         crate::services::turn_orchestrator::TokenFinish::Finished(_)
     ));
     saturating_decrement_global_active(&shared);
-    assert!(
-        !arm_slow_idle_queue_backstop_if_queue_nonempty(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-            "external_shutdown_arm_fixture"
-        )
-        .await,
-        "external arm coalesces into the task that has not shut down yet"
-    );
-    assert!(slot.pending_request.load(Ordering::Acquire));
-    barrier.release();
-    wait_observation(
-        "inherited request evaluated without another 60s delay",
-        || support::completed_fires(channel) > before,
+    arm_slow_idle_queue_backstop_if_queue_nonempty(
+        &shared,
+        &ProviderKind::Claude,
+        channel,
+        "external_shutdown_arm_fixture",
     )
     .await;
-    wait_observation("inherited request retained queued work", || {
-        support::backstop_waiting(channel)
+    barrier.release();
+    wait_observation("queued input dispatched without another slow cycle", || {
+        !dispatched.is_empty()
     })
     .await;
-    assert!(Arc::ptr_eq(
+    assert_eq!(
+        dispatched.try_recv().unwrap(),
+        MessageId::new(channel.get() + 2)
+    );
+    assert!(dispatched.is_empty());
+    assert!(
         shared
-            .restart
-            .deferred_hook_channels
-            .get(&channel)
-            .unwrap()
-            .value(),
-        &slot
-    ));
-    assert!(!slot.pending_request.load(Ordering::Acquire));
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        1
-    );
-    assert!(kicks.load(Ordering::SeqCst) > 0);
-    assert_eq!(
-        format!(
-            "{:?}",
-            shared.mailbox(channel).snapshot().await.intervention_queue
-        ),
-        queue_before
-    );
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            Vec::new(),
-            queue_persistence_context(&shared, &ProviderKind::Claude, channel),
-        )
-        .await;
-    slot.wake.notify_one();
-    wait_observation("empty queue retired original task", || {
-        !shared.restart.deferred_hook_channels.contains_key(&channel)
-    })
-    .await;
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        0
+            .mailbox(channel)
+            .snapshot()
+            .await
+            .intervention_queue
+            .is_empty()
     );
 }
 

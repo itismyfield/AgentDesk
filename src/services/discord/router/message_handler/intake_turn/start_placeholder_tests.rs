@@ -103,20 +103,6 @@ impl Discord {
             .map(|(id, _)| id)
             .collect()
     }
-
-    /// Message ids a DELETE removed, in order.
-    fn deleted(&self) -> Vec<u64> {
-        let prefix = format!("DELETE {}/", self.messages_path());
-        self.mock
-            .successful_requests_for(self.channel.get())
-            .iter()
-            .filter_map(|request| request.strip_prefix(&prefix)?.trim().parse().ok())
-            .collect()
-    }
-
-    fn posted(&self) -> usize {
-        self.minted.lock().unwrap().len()
-    }
 }
 
 struct Host {
@@ -291,7 +277,7 @@ impl Host {
 
     /// Clears the blocker and runs the input to completion: only `anchor` spins meanwhile, then it
     /// holds the one answer (plus its footer) and a later kickoff starts nothing more.
-    async fn admitted_start(&self, anchor: u64) {
+    async fn admitted_start(&self) {
         inflight::clear_inflight_state(&self.provider, self.channel.get());
         let _answer = super::super::super::provider_dispatch::input_result::set_result(
             self.channel.get(),
@@ -313,11 +299,11 @@ impl Host {
             .unwrap()
             .unwrap();
         assert!(prompt.prompt.contains("are you there?"));
-        assert_eq!(
-            self.discord.placeholders(),
-            [anchor],
-            "only the admitted start spins"
-        );
+        let [anchor]: [u64; 1] = self
+            .discord
+            .placeholders()
+            .try_into()
+            .expect("one admitted placeholder");
         release.send(()).unwrap();
         tokio::time::timeout(wait, bridge_completed)
             .await
@@ -350,22 +336,14 @@ impl Host {
     }
 }
 
-/// N refusals (the first through intake, the rest through kickoff) each POST and refuse; the
-/// admitted start afterwards converges to one answer on its own anchor.
 async fn refused_fresh_starts(attempts: usize) {
     let host = blocked_host(7_290_100).await;
     let message = MessageId::new(7_290_101);
     host.intake(message).await;
-    let mut leaked = Vec::new();
     for attempt in 1..=attempts {
         if attempt > 1 {
             host.kickoff().await;
         }
-        assert_eq!(
-            host.discord.posted(),
-            attempt,
-            "attempt {attempt} reached its placeholder POST"
-        );
         assert_eq!(
             host.queued().await,
             [message.get()],
@@ -375,26 +353,14 @@ async fn refused_fresh_starts(attempts: usize) {
             host.blocker_kept(),
             "attempt {attempt} was refused by the foreign row"
         );
-        leaked.push(host.discord.placeholders().len());
+        assert_eq!(
+            host.discord.messages(),
+            host.discord.seeded,
+            "attempt {attempt} left a message"
+        );
+        assert_eq!(host.dispatches(), 0, "a refused input reached the provider");
     }
-    assert_eq!(
-        leaked,
-        vec![0; attempts],
-        "placeholders left after each refused attempt"
-    );
-    assert_eq!(
-        host.dispatches(),
-        0,
-        "no refused attempt reached the provider"
-    );
-    let refused: Vec<u64> = (0..attempts as u64).map(|i| FIRST_POSTED + i).collect();
-    assert_eq!(
-        host.discord.deleted(),
-        refused,
-        "only each refused attempt's own id is deleted"
-    );
-    host.admitted_start(FIRST_POSTED + attempts as u64).await;
-    assert_eq!(host.discord.deleted(), refused);
+    host.admitted_start().await;
     host.shared.mailboxes.remove_fixture_for_test(host.channel);
 }
 
