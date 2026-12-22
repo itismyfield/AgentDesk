@@ -199,7 +199,7 @@ impl ChannelSettlement {
     pub fn held_recovery_candidates(
         &self,
         provider: &str,
-    ) -> Vec<(AttemptId, OriginalGroup, bool, bool)> {
+    ) -> Vec<(AttemptId, OriginalGroup, bool)> {
         self.attempts()
             .filter_map(|(id, input)| {
                 let attr = input.attribution.as_ref()?;
@@ -208,15 +208,7 @@ impl ChannelSettlement {
                 ((keyed || matches!(input.phase, AttemptPhase::OutcomeCommitted { .. }))
                     && target.execution().is_some()
                     && attr.key.attempt.provider == provider)
-                    .then(|| {
-                        let source_pending = input.phase.source().is_some()
-                            && (keyed
-                                || input
-                                    .phase
-                                    .outcome()
-                                    .is_some_and(|o| o.disposition == Disposition::Executed));
-                        (id.clone(), attr.original_group(), keyed, source_pending)
-                    })
+                    .then(|| (id.clone(), attr.original_group(), keyed))
             })
             .collect()
     }

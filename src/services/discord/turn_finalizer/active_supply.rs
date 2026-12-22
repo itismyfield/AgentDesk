@@ -198,7 +198,6 @@ pub async fn recover_ended(
             (&lookup, None)
         }
     };
-    let mailbox = shared.mailbox(channel);
     let record = match host {
         HostedLookup::Missing => None,
         HostedLookup::Found(row) => Some(&row.record),
@@ -208,32 +207,14 @@ pub async fn recover_ended(
     };
     match record {
         Some(HostedRecord::Known(host)) if host.state != HostedState::Retired => {
-            candidates.retain(|(_, group, _, source_pending)| {
-                let target = &group.0.attempt.target;
-                target.execution_nonce != host.execution_nonce
-                    && (clear.is_some()
-                        || !source_pending
-                        || target.host != "herdr"
-                        || target.owner == host.owner.logical_key)
+            candidates.retain(|(_, group, _)| {
+                group.0.attempt.target.execution_nonce != host.execution_nonce
             });
         }
         Some(HostedRecord::Unknown(_)) => return Err("native recovery host unknown".into()),
-        None if clear.is_none() => {
-            let snapshot = mailbox
-                .try_snapshot()
-                .await
-                .map_err(|error| format!("{error:?}"))?;
-            if snapshot.cancel_token.is_some()
-                || snapshot.active_turn_nonce.is_some()
-                || snapshot.active_user_message_id.is_some()
-            {
-                return Ok(Some(deferred));
-            }
-            candidates.retain(|(_, _, _, source_pending)| !source_pending);
-        }
-        Some(HostedRecord::Legacy | HostedRecord::Known(_)) if clear.is_none() => {
+        _ if clear.is_none() => {
             let mut sessions = HashMap::new();
-            for (_, group, _, _) in &candidates {
+            for (_, group, _) in &candidates {
                 let target = &group.0.attempt.target;
                 if target.host == "tmux"
                     && let Entry::Vacant(slot) = sessions.entry(target.owner.clone())
@@ -245,7 +226,7 @@ pub async fn recover_ended(
                     slot.insert(status);
                 }
             }
-            candidates.retain(|(id, group, _, _)| {
+            candidates.retain(|(id, group, _)| {
                 let target = &group.0.attempt.target;
                 if target.host == "herdr" {
                     return true;
@@ -265,6 +246,7 @@ pub async fn recover_ended(
     if candidates.is_empty() {
         return Ok(Some(deferred));
     }
+    let mailbox = shared.mailbox(channel);
     let persistence = shared.queue_persistence_context(&shared.provider, channel);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     let ended = mailbox
@@ -273,7 +255,7 @@ pub async fn recover_ended(
             queue.recover()?;
             Ok(candidates
                 .into_iter()
-                .filter_map(|(id, group, keyed, _)| {
+                .filter_map(|(id, group, keyed)| {
                     (protected.as_ref() != Some(&id) && queue.holds_native_group(&group))
                         .then_some((id, keyed))
                 })
