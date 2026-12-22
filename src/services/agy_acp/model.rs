@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 
 const MODEL_CONFIG: &str = "model";
 const DEFAULT_MODEL: &str = "antigravity-default";
+#[cfg(unix)]
+const EFFORT_CONFIG: &str = "thought_level";
 
 #[derive(Default)]
 pub(super) struct ModelOptions(Vec<Value>);
@@ -68,16 +70,24 @@ impl ModelOptions {
         })
     }
 
+    /// The current model with the effort it runs at: the advertised thinking level first, else
+    /// the level in the current ID, else the one in the `requested` ID the current model applied.
     #[cfg(unix)]
-    pub(super) fn selected(&self) -> Option<SelectedModel> {
+    pub(super) fn selected(&self, requested: Option<&str>) -> Option<SelectedModel> {
         let id = self.current().filter(|s| !s.is_empty())?;
         let name = self
-            .options()
-            .find(|o| o["value"] == id)
+            .resolve(id)
+            .and_then(|listed| self.options().find(|o| o["value"] == listed))
             .and_then(|o| o["name"].as_str());
+        let effort = self
+            .select(EFFORT_CONFIG)
+            .and_then(|config| config["currentValue"].as_str())
+            .or_else(|| effort_suffix(id))
+            .or_else(|| effort_suffix(requested.filter(|model| self.applied(model))?));
         Some(SelectedModel {
             id: id.into(),
             name: name.map(str::to_owned),
+            effort: effort.map(str::to_owned),
         })
     }
 
@@ -103,11 +113,21 @@ impl ModelOptions {
     }
 
     fn config(&self) -> Option<&Value> {
+        self.select(MODEL_CONFIG)
+    }
+
+    fn select(&self, id: &str) -> Option<&Value> {
         self.0
             .iter()
-            .find(|option| option["id"] == MODEL_CONFIG)
+            .find(|option| option["id"] == id)
             .filter(|option| option["type"] == "select")
     }
+}
+
+#[cfg(unix)]
+fn effort_suffix(model: &str) -> Option<&str> {
+    let (_, level) = model.rsplit_once('-')?;
+    matches!(level, "low" | "medium" | "high" | "xhigh" | "max").then_some(level)
 }
 
 #[cfg(unix)]
@@ -115,4 +135,5 @@ impl ModelOptions {
 pub struct SelectedModel {
     pub id: String,
     pub name: Option<String>,
+    pub effort: Option<String>,
 }

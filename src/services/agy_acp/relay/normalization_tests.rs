@@ -669,6 +669,73 @@ fn agy_completed_footer_matches_shared_tui_format() {
 }
 
 #[test]
+fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
+    let options = |current: &str, level: Option<&str>| {
+        let mut options = vec![json!({
+            "id":"model","type":"select","currentValue":current,
+            "options":[
+                {"value":"gemini-4-neon","name":"Gemini Neon"},
+                {"value":"gemini-4-neon-lite","name":"Gemini Neon Lite"}
+            ]
+        })];
+        options.extend(level.map(
+            |level| json!({"id":"thought_level","type":"select","currentValue":level,"options":[]}),
+        ));
+        json!({"configOptions":options})
+    };
+    for (requested, current, level, footer) in [
+        (
+            "gemini-4-neon-high",
+            "gemini-4-neon-high",
+            None,
+            "Gemini Neon (high)",
+        ),
+        (
+            "gemini-4-neon-high",
+            "gemini-4-neon",
+            None,
+            "Gemini Neon (high)",
+        ),
+        (
+            "gemini-4-neon-high",
+            "gemini-4-neon",
+            Some("low"),
+            "Gemini Neon (low)",
+        ),
+        (
+            "gemini-4-neon-high",
+            "gemini-4-neon-lite",
+            None,
+            "Gemini Neon Lite",
+        ),
+        (
+            "gemini-4-neon-lite",
+            "gemini-4-neon-lite",
+            None,
+            "Gemini Neon Lite",
+        ),
+        ("gemini-4-neon", "gemini-4-neon", None, "Gemini Neon"),
+    ] {
+        let mut log = Recording::new();
+        let turn = log.append(&[
+            rpc::request(
+                1,
+                "session/set_config_option",
+                json!({"sessionId":"s","configId":"model","value":requested}),
+            ),
+            rpc::response(&json!(1), options(current, level)),
+            prompt(2),
+            done(2),
+        ]);
+        assert_eq!(
+            turn.completed_footer(None, None, None),
+            format!("-# ✅ · {footer}"),
+            "{requested} / {current} / {level:?}"
+        );
+    }
+}
+
+#[test]
 fn isolated_relay_addresses_resolve_to_the_same_owned_endpoint() {
     use super::journal::instance_socket_address;
     use std::path::Path;
