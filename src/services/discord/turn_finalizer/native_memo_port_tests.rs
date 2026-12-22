@@ -327,6 +327,8 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     let initial = rig.port.inner.snapshot(origin.clone()).await.unwrap();
     assert_eq!(initial.registrations.len(), 1);
     assert_eq!(initial.registry_revisions.len(), 1);
+    let again = rig.port.inner.snapshot(origin.clone()).await.unwrap();
+    assert!(Arc::ptr_eq(&initial.registrations, &again.registrations));
     let known = Some(initial.registry_revisions.as_slice());
     let work_stamp = || rig.port.inner.work_stamp();
     let first = std::task::Poll::Ready(Some(initial.registry_revisions[0]));
@@ -377,6 +379,8 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
         work_stamp(),
         std::task::Poll::Ready(Some(next.registry_revisions[0]))
     );
+    assert!(!Arc::ptr_eq(&initial.registrations, &next.registrations));
+    assert!(!initial.registrations[0].candidate && next.registrations[0].candidate);
     assert_eq!(next.registrations.len(), 1);
     assert_eq!(next.registrations[0].ticket, rig.fixture.ticket);
 }
