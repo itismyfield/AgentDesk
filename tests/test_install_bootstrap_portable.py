@@ -811,6 +811,8 @@ else:
             ("missing", ""), ("unsupported_option", f"{base}/desk?sslmode=require"),
             ("no_database", base), ("unencoded_password", f"postgres://desk:{password}@db.example/desk"),
             ("no_user", "postgres://db.example/desk"), ("other_scheme", "mysql://desk@db.example/desk"),
+            ("malformed_percent", "postgres://desk:bad%ZZ@db.example/desk"),
+            ("malformed_bracket_host", "postgres://desk@[::1]6543/desk"),
         ):
             with self.subTest(case=case):
                 rejected = self.install_fixture(fixture, {**env, "AGENTDESK_INSTALL_DATABASE_URL": url})
