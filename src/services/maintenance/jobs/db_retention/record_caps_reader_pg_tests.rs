@@ -1,4 +1,3 @@
-//! Retention keeps the rows the resume and recovery readers still pick.
 use crate::services::maintenance::jobs::db_retention::db_retention_job;
 use sqlx::PgPool;
 
@@ -16,8 +15,6 @@ async fn keys(pool: &PgPool, sql: &'static str) -> Vec<String> {
         .unwrap_or_else(|err| panic!("read `{sql}`: {err}"))
 }
 
-/// Audit, tuning and checkpoint rows go only when no reader can pick them; the resume and
-/// recovery readers answer as before (the reopen reader is checked in `tuning_aggregate`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn db_retention_keeps_rows_the_resume_and_recovery_readers_use() {
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
@@ -65,22 +62,6 @@ async fn db_retention_keeps_rows_the_resume_and_recovery_readers_use() {
     )
     .await;
 
-    let readers = |pool: PgPool| async move {
-        let mut events = Vec::new();
-        for channel in ["c1", "c2"] {
-            let loaded = crate::services::agent_recovery::checkpoint::load_checkpoint_events(
-                &pool,
-                channel,
-                crate::services::agent_recovery::checkpoint::DEFAULT_READ_EVENT_LIMIT as i64,
-            )
-            .await
-            .expect("checkpoint events");
-            events.push(loaded.into_iter().map(|e| e.id).collect::<Vec<_>>());
-        }
-        events
-    };
-    let before = readers(pool.clone()).await;
-
     let live = db_retention_job(&pool, false).await.expect("live pass");
     for (table, deleted) in [
         ("kanban_audit_logs", 3),
@@ -94,9 +75,16 @@ async fn db_retention_keeps_rows_the_resume_and_recovery_readers_use() {
         );
     }
     assert_eq!(
-        readers(pool.clone()).await,
-        before,
-        "the readers answer as before"
+        keys(
+            &pool,
+            "SELECT id FROM agent_recovery_checkpoint_events ORDER BY channel_id, seq"
+        )
+        .await,
+        [
+            "c1-4", "c1-5", "c1-6", "c1-7", "c1-8", "c1-9", "c1-10", "c1-11", "c2-1", "c2-2",
+            "c2-3"
+        ]
+        .map(String::from)
     );
     assert_eq!(
         keys(&pool, "SELECT result FROM kanban_audit_logs ORDER BY 1").await,

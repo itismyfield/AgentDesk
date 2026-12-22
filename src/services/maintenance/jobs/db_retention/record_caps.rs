@@ -80,13 +80,10 @@ const REVIEW_DECISION: &str = "decided_at < NOW() - ($1::INT || ' days')::INTERV
            AND o.kanban_card_id IS NOT NULL \
            AND o.kanban_card_id IS DISTINCT FROM od.kanban_card_id)";
 
-// Keeps each channel's newest events by `seq` (unique per channel) up to the count recovery
-// reloads; the literal below must match that count.
 const CHECKPOINT_EVENT: &str = "at < NOW() - ($1::INT || ' days')::INTERVAL \
      AND id NOT IN (SELECT id FROM (SELECT id, \
              ROW_NUMBER() OVER (PARTITION BY channel_id ORDER BY seq DESC) AS newest \
          FROM agent_recovery_checkpoint_events) ranked WHERE newest <= 8)";
-const _: () = assert!(crate::services::agent_recovery::checkpoint::DEFAULT_READ_EVENT_LIMIT == 8);
 
 // Server campaign records have no time column, so they are capped by count: rows past each
 // campaign's newest $1 by `sequence` go, except every row of the campaign's current run.

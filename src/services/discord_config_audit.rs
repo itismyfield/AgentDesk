@@ -1,24 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use adk_runtime::credential::resolved_config_bot_name;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
-use crate::config::{AgentChannel, AgentDef, BotConfig, Config};
+use crate::config::{AgentChannel, AgentDef, Config};
 use crate::runtime_layout;
 
-use crate::domain::tool_text::normalize_allowed_tools;
-use crate::services::discord::runtime_store::atomic_write;
-use crate::utils::discord::discord_token_hash;
-
-mod bot_settings;
 mod db_agents;
-mod legacy_bot;
-use bot_settings::*;
 use db_agents::*;
-use legacy_bot::*;
 
 const CONFIG_AUDIT_KV_KEY: &str = "config_audit_report";
 
@@ -83,27 +72,6 @@ struct DbAgentDrift {
     warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct LegacyBotEntry {
-    hash_key: String,
-    token: Option<String>,
-    provider: Option<String>,
-    agent: Option<String>,
-    allowed_tools: Option<Vec<String>>,
-    allowed_channel_ids: Option<Vec<u64>>,
-    owner_user_id: Option<u64>,
-    allowed_user_ids: Option<Vec<u64>>,
-    allow_all_users: Option<bool>,
-    allowed_bot_ids: Option<Vec<u64>>,
-    channel_model_overrides: BTreeMap<String, String>,
-    channel_fast_modes: BTreeMap<String, bool>,
-    channel_fast_mode_reset_pending: BTreeSet<String>,
-    channel_codex_goals: BTreeMap<String, bool>,
-    channel_codex_goals_reset_pending: BTreeSet<String>,
-    channel_relaunch_pending: BTreeSet<String>,
-    channel_effort_levels: BTreeMap<String, String>,
-}
-
 impl ConfigAuditReport {
     fn finalize(&mut self) {
         self.warnings.sort();
@@ -116,19 +84,6 @@ impl ConfigAuditReport {
         } else {
             "warn".to_string()
         };
-    }
-}
-
-impl LegacyBotEntry {
-    fn has_migratable_fields(&self) -> bool {
-        self.provider.is_some()
-            || self.agent.is_some()
-            || self.allowed_tools.is_some()
-            || self.allowed_channel_ids.is_some()
-            || self.owner_user_id.is_some()
-            || self.allowed_user_ids.is_some()
-            || self.allow_all_users.is_some()
-            || self.allowed_bot_ids.is_some()
     }
 }
 
@@ -154,7 +109,7 @@ pub async fn audit_runtime_config(
 ) -> Result<AuditRunOutcome, String> {
     crate::config::session_hosts::audit_tui_hosts(&loaded.config)
         .map_err(|err| format!("Invalid config '{}': {err:#}", loaded.path.display()))?;
-    let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)?;
+    let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run);
     let deadline = crate::utils::bridge_deadline::current();
     let pool = audit_db_agents_with(&audit.config, &mut audit.report, deadline, || {
         crate::db::postgres::connect(&audit.config)
@@ -174,12 +129,12 @@ pub fn audit_and_reconcile_config_only(
     yaml_path: PathBuf,
     yaml_present: bool,
     dry_run: bool,
-) -> Result<AuditRunOutcome, String> {
-    let mut audit = prepare_audit(root, config, yaml_path, yaml_present, dry_run)?;
+) -> AuditRunOutcome {
+    let mut audit = prepare_audit(root, config, yaml_path, yaml_present, dry_run);
     if !crate::db::postgres::database_enabled(&audit.config) {
         skip_roster(&mut audit.report);
     }
-    Ok(finish_audit(audit))
+    finish_audit(audit)
 }
 
 pub async fn audit_and_reconcile_config_with_pool(
@@ -187,12 +142,12 @@ pub async fn audit_and_reconcile_config_with_pool(
     loaded: LoadedRuntimeConfig,
     dry_run: bool,
     pool: &sqlx::PgPool,
-) -> Result<AuditRunOutcome, String> {
-    let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)?;
+) -> AuditRunOutcome {
+    let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run);
     audit_with_pool(&mut audit, pool).await;
     let audit = finish_audit(audit);
     persist_report(Some(pool), &audit.report).await;
-    Ok(audit)
+    audit
 }
 
 fn prepare_audit(
@@ -201,9 +156,9 @@ fn prepare_audit(
     yaml_path: PathBuf,
     yaml_present: bool,
     dry_run: bool,
-) -> Result<AuditRunOutcome, String> {
+) -> AuditRunOutcome {
     let bot_settings_path = runtime_layout::config_dir(root).join("bot_settings.json");
-    let mut report = ConfigAuditReport {
+    let report = ConfigAuditReport {
         generated_at: chrono::Utc::now().to_rfc3339(),
         dry_run,
         sources: ConfigAuditSources {
@@ -218,12 +173,8 @@ fn prepare_audit(
     if !dry_run {
         runtime_layout::migrate_provider_bots(root, &yaml_path, &mut config.discord);
     }
-    let config_changed = audit_bot_settings(root, &mut config, dry_run, &mut report);
-    if config_changed && !dry_run {
-        write_runtime_config(root, &config)?;
-    }
 
-    Ok(AuditRunOutcome { config, report })
+    AuditRunOutcome { config, report }
 }
 
 fn finish_audit(audit: AuditRunOutcome) -> AuditRunOutcome {
@@ -274,12 +225,6 @@ impl DbAgentDrift {
             ..self
         }
     }
-}
-
-fn write_runtime_config(root: &Path, config: &Config) -> Result<(), String> {
-    let path = crate::config::config_path::config_path_in(root);
-    crate::config::save_to_path(&path, config)
-        .map_err(|err| format!("Failed to write config '{}': {err}", path.display()))
 }
 
 fn compare_comparable_agents(left: &ComparableAgent, right: &ComparableAgent) -> Vec<&'static str> {
@@ -341,10 +286,6 @@ fn normalize_provider(raw: Option<&str>) -> Option<String> {
 fn normalize_optional_string(raw: Option<String>) -> Option<String> {
     raw.map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-fn dry_run_action_prefix(dry_run: bool) -> &'static str {
-    if dry_run { "would migrate" } else { "migrated" }
 }
 
 #[cfg(test)]
@@ -650,7 +591,7 @@ mod db_agent_drift_tests {
 #[cfg(test)]
 mod config_secret_write_tests {
     use super::*;
-    use crate::config::disk_write::test_support::*;
+    use std::fs;
 
     #[tokio::test]
     async fn session_hosts_default_and_tmux_exceptions_apply_at_boot_and_config_audit() {
@@ -760,7 +701,6 @@ mod config_secret_write_tests {
         let run = |dry_run| {
             let loaded = load_runtime_config(root).unwrap();
             prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)
-                .unwrap()
                 .config
                 .discord
                 .bots
@@ -771,21 +711,6 @@ mod config_secret_write_tests {
         let saved = load_runtime_config(root).unwrap().config.discord.bots;
         assert!(!saved.contains_key("command"));
         assert_eq!(saved["provider"].provider.as_deref(), Some("claude"));
-    }
-
-    #[test]
-    fn runtime_config_write_keeps_disk_secrets() {
-        let root = tempfile::tempdir().unwrap();
-        let path = runtime_layout::config_file_path(root.path());
-        write_secret_config(&path, "");
-        let mut loaded = load_runtime_config(root.path()).unwrap();
-        loaded.config.discord.owner_id = Some(123_456_789_012_345_678);
-
-        write_runtime_config(root.path(), &loaded.config).unwrap();
-
-        assert_secrets_on_disk(&path);
-        let saved = crate::config::load_from_path(&path).unwrap();
-        assert_eq!(saved.discord.owner_id, Some(123_456_789_012_345_678));
     }
 }
 

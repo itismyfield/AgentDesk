@@ -138,15 +138,6 @@ async fn start_reserved_headless_turn_admitted(
         resolved_role_binding.role_binding = metadata_parent_channel_id(metadata.as_ref())
             .and_then(|parent_id| resolve_role_binding(parent_id, None));
     }
-    let recovery_agent = launch_settings::recovery_agent(metadata.as_ref());
-    if let Some(agent_id) = recovery_agent {
-        resolved_role_binding =
-            ResolvedThreadRoleBinding::direct(Some(launch_settings::recovery_role_binding(
-                agent_id,
-                &settings_provider,
-                resolved_role_binding.role_binding.as_ref(),
-            )));
-    }
     let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
     let role_binding = resolved_role_binding.role_binding.take();
     let provider = role_binding
@@ -263,10 +254,6 @@ async fn start_reserved_headless_turn_admitted(
     if http_input && let Some(outcome) = Box::pin(replay_request.offer_busy()).await? {
         return Ok(outcome);
     }
-    let identity = (
-        provider.clone(),
-        role_binding.as_ref().map(|b| b.role_id.clone()),
-    );
     let claim = super::super::turn_start::claim_reserved_headless_turn;
     let front = owner.as_ref().map(|owner| owner.front().clone());
     let (session_transition_guard, cancel_token) = match replay_start::wait_for_claim(|| {
@@ -275,7 +262,6 @@ async fn start_reserved_headless_turn_admitted(
             channel_id,
             request_owner,
             &reservation,
-            identity.clone(),
             front.clone(),
         )
     })
@@ -408,8 +394,7 @@ async fn start_reserved_headless_turn_admitted(
             .unwrap_or(DispatchProfile::Full)
     };
 
-    let fast_mode_channel_id =
-        feature_key(shared, &provider, channel_id, early_thread_parent.as_ref()).await;
+    let fast_mode_channel_id = feature_key(shared, channel_id, early_thread_parent.as_ref()).await;
     replay_request
         .pending_reset(
             fast_mode_channel_id,
@@ -443,42 +428,6 @@ async fn start_reserved_headless_turn_admitted(
     let reply_context = retry_context.map(|c| c.formatted_context.clone());
     let lead = crate::services::imsg_reply::with_started_contract;
     let reply_context = replay_start::reply(lead(reply_context, source, metadata.as_ref()));
-    let mut fresh_recovery = recovery_agent.is_some() && !replay_start::retrying();
-    if fresh_recovery {
-        let boundary = record_fresh_session_context_boundary(
-            shared,
-            &provider,
-            channel_id,
-            super::super::super::previous_provider_session::Selection {
-                key: adk_session_key.as_deref(),
-                session_id: session_id.as_deref(),
-                cwd: Some(std::path::Path::new(&current_path)),
-                logical: tmux_session_name.as_deref(),
-            },
-        )
-        .await;
-        if let Err(error) = boundary {
-            unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-            return Err(HeadlessTurnStartError::Internal(format!(
-                "failed to persist recovery context boundary: {error}"
-            )));
-        }
-        clear_codex_goal_start_provider_session(
-            shared,
-            channel_id,
-            adk_session_key.as_deref(),
-            &mut session_id,
-            &mut memento_context_loaded,
-            &mut session_strategy_reason,
-        )
-        .await;
-        session_strategy_reason = "agent_recovery_fresh_session";
-        if let Some(ref tmux_session) = tmux_session_name
-            && owner.is_none()
-        {
-            crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux_session);
-        }
-    }
     if session_id.is_none() {
         selector_generation = shared
             .core
@@ -487,31 +436,24 @@ async fn start_reserved_headless_turn_admitted(
             .sessions
             .get(&channel_id)
             .map(|s| s.selector_generation);
-        if fresh_recovery {
-            tracing::info!(
-                channel_id = channel_id.get(),
-                "skipping provider session restore for a fresh agent recovery turn"
-            );
-        } else {
-            super::intake_turn::session_preparation::restore_cached(
-                shared,
-                &provider,
-                channel_id,
-                &mut super::input_payload::SessionRestore {
-                    selector_generation,
-                    session_id: &mut session_id,
-                    memento_context_loaded: &mut memento_context_loaded,
-                    reason: &mut session_strategy_reason,
-                    cleared: session_was_cleared,
-                    session_key: adk_session_key.as_deref(),
-                    tmux: tmux_session_name.as_deref(),
-                },
-            )
-            .await;
-        }
+        super::intake_turn::session_preparation::restore_cached(
+            shared,
+            &provider,
+            channel_id,
+            &mut super::input_payload::SessionRestore {
+                selector_generation,
+                session_id: &mut session_id,
+                memento_context_loaded: &mut memento_context_loaded,
+                reason: &mut session_strategy_reason,
+                cleared: session_was_cleared,
+                session_key: adk_session_key.as_deref(),
+                tmux: tmux_session_name.as_deref(),
+            },
+        )
+        .await;
     }
     use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
-    let expired_provider_session = if !fresh_recovery && !session_was_cleared {
+    let expired_provider_session = if !session_was_cleared {
         match Box::pin(previous_provider_session::expire_before_resume(
             shared,
             &provider,
@@ -561,10 +503,9 @@ async fn start_reserved_headless_turn_admitted(
     } else {
         false
     };
-    fresh_recovery |= expired_provider_session;
     #[cfg(unix)]
     let owner = owner.map(|mut owner| {
-        owner.read_late(fresh_recovery);
+        owner.read_late(expired_provider_session);
         if expired_provider_session {
             owner.guard_expired_start();
         }
@@ -611,13 +552,13 @@ async fn start_reserved_headless_turn_admitted(
             .as_ref()
             .is_some_and(|owner| owner.restart_operation().is_some())
         && !replay_start::retrying()
-        && !fresh_recovery
+        && !expired_provider_session
         && !session_was_cleared;
     let channel_recent_context = load_channel_recent_context(
         shared.pg_pool.as_ref(),
         channel_id,
         session_id.as_deref(),
-        fresh_recovery,
+        expired_provider_session,
         session_was_cleared,
         false,
         dispatch_profile,
@@ -708,7 +649,7 @@ async fn start_reserved_headless_turn_admitted(
                 .as_ref()
                 .map(|binding| binding.role_id.as_str()),
             session_id: session_id.as_deref(),
-            fresh: fresh_recovery || session_was_cleared,
+            fresh: expired_provider_session || session_was_cleared,
         })
         .await;
     let system_prompt_owned = built_system_prompt.for_launch(
@@ -1052,11 +993,6 @@ async fn start_reserved_headless_turn_admitted(
         super::super::super::commands::channel_fast_mode_setting(shared, fast_mode_channel_id)
             .await,
     );
-    let codex_goals_override = codex_goals_override_for_turn(
-        &provider,
-        super::super::super::commands::channel_codex_goals_setting(shared, fast_mode_channel_id)
-            .await,
-    );
     let ctx_thresholds =
         super::super::super::adk_session::fetch_context_thresholds(shared.pg_pool.as_ref()).await;
     let compact_percent = ctx_thresholds.compact_pct_for(&provider);
@@ -1151,12 +1087,11 @@ async fn start_reserved_headless_turn_admitted(
                                 model: model_for_turn.as_deref(),
                                 native_fast_mode: native_fast_mode_override,
                                 effort: effort_for_turn.as_deref(),
-                                codex_goals: codex_goals_override,
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
                                 dispatch_type: None,
-                                force_fresh: fresh_recovery,
+                                force_fresh: expired_provider_session,
                                 submission: submission.as_ref(),
                             },
                             replay_start,

@@ -279,7 +279,6 @@ fn registered_template_binding_rejects_missing_context() {
 
 #[test]
 fn channel_templates_preserve_context_and_echo() {
-    use crate::services::agent_recovery::{peek_restore_packet, stage_restore_packet_for_test};
     use crate::services::discord::response_sanitizer::sanitize_hidden_context;
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::UserId;
@@ -288,7 +287,6 @@ fn channel_templates_preserve_context_and_echo() {
     let config = crate::runtime_layout::config_dir(root.path());
     fs::create_dir_all(&config).unwrap();
     let channel = ChannelId::new(7_378_904);
-    let id = channel.get().to_string();
     let participant = UserRecord::new(UserId::new(18), "{{channel_id}}");
     let one = std::slice::from_ref(&participant);
     let full = PromptProfiles::foreground(DispatchProfile::Full);
@@ -448,12 +446,9 @@ fn channel_templates_preserve_context_and_echo() {
         prompt_manifest_content_sha256(block)
     );
     assert!(manifest.layers[0].full_content.is_none());
-    let packet = "pending packet after template error";
-    stage_restore_packet_for_test(&id, packet);
     fs::write(&base, "{{#each participants}}{{participant.bad}}{{/each}}").unwrap();
     for profiles in [inspecting, full] {
         let broken = build(dm(), &[], profiles, true);
-        assert!(broken.system_prompt.contains(packet));
         assert!(broken.system_prompt.contains("[Context Compression]"));
         assert!(
             !broken
@@ -463,17 +458,7 @@ fn channel_templates_preserve_context_and_echo() {
                 .iter()
                 .any(|layer| layer.layer_name == "base_discord")
         );
-        assert_eq!(peek_restore_packet(&id).as_deref(), Some(packet));
     }
-    fs::write(&base, custom).unwrap();
-    assert!(
-        build(dm(), one, inspecting, true)
-            .system_prompt
-            .contains(packet)
-    );
-    assert_eq!(peek_restore_packet(&id).as_deref(), Some(packet));
-    assert!(build(dm(), one, full, true).system_prompt.contains(packet));
-    assert!(peek_restore_packet(&id).is_none());
     fs::remove_file(base).unwrap();
     assert_rule_snapshots(root.path(), channel);
 }

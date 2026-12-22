@@ -80,7 +80,6 @@ pub struct CodexHerdrTurn<'a> {
     /// The channel's saved effort; without one the environment's default applies.
     pub effort: Option<&'a str>,
     pub fast_mode: Option<bool>,
-    pub goals: Option<bool>,
     pub compact_token_limit: Option<u64>,
     pub cancel: Option<Arc<CancelToken>>,
     /// The retired canary's bootstrap launch; its old pane must still be vacant under the fence.
@@ -232,7 +231,6 @@ pub fn launch_options(turn: &CodexHerdrTurn<'_>) -> CodexLaunchOptions {
             turn.effort,
             turn.compact_token_limit,
             turn.fast_mode,
-            turn.goals,
             turn.working_dir,
         )
 }

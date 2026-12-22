@@ -29,10 +29,7 @@ fn launch_option_fields(options: &CodexLaunchOptions) -> Vec<(&'static str, Stri
             "fast_mode_enabled",
             optional(options.fast_mode_enabled.map(|value| value.to_string())),
         ),
-        (
-            "goals_enabled",
-            optional(options.goals_enabled.map(|value| value.to_string())),
-        ),
+        ("goals_enabled", optional(None)),
         ("cwd", optional(options.cwd.clone())),
     ];
     fields.extend(

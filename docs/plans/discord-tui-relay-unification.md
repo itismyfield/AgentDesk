@@ -207,13 +207,13 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
 
 ### #2854 — reused live provider tmux session killed by stale cleanup
 
-- Codex wrapper path (`codex.rs:1963-2023`): `session_usable` requires a live
+- Codex wrapper path (`codex.rs`): `session_usable` requires a live
   pane **and** `resolve_session_temp_path(…, "jsonl")` **and**
   `resolve_session_temp_path(…, "input")` **and** a pipe-input wrapper script.
   When the pane is alive but the local jsonl/input FIFO/`.sh` files are
   unresolvable, `session_usable = false`, so control falls to
   `else if session_exists { kill_session("stale local session cleanup before recreate") }`
-  (codex.rs:2008) — killing the very session the higher-level session strategy
+  (`codex.rs`) — killing the very session the higher-level session strategy
   selected for reuse (`resumed=true`, `tmux_alive=true`).
 - The same shape exists in `claude.rs` via
   `classify_local_tmux_startup_plan` → `RecreateStaleSession` (claude.rs:1987,
@@ -241,7 +241,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   relay** — the harm is watcher/pane churn plus the misleading conflation of
   *conversation-reuse* with *pane-recreate* in the logs.
 - The original incident's reason string (`stale local session cleanup before
-  recreate`) is the **wrapper** path (`codex.rs:2008`), which only kills when
+  recreate`) is the **wrapper** path (`codex.rs`), which only kills when
   `session_usable == false` (jsonl/input FIFO/`.sh` unresolvable for a live
   pane). When the files *are* resolvable the wrapper warm-follows-up with no
   kill.

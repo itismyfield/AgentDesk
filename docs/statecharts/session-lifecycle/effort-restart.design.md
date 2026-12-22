@@ -745,6 +745,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 
 후속 조각의 아직 생성하지 않은 모듈은 아래 경로로 제안한다. 각 파일을 구현하는 조각에서 해당 proposed 표기를 제거한다.
 
+<!-- doc-path-refs: removed src/services/discord_config_audit/bot_settings.rs src/services/discord_config_audit/legacy_bot.rs -->
 <!-- doc-path-refs: proposed src/services/codex/herdr_turn/resume.rs -->
 <!-- doc-path-refs: proposed src/services/codex/tui_session_launch/launch_policy/resume.rs -->
 <!-- doc-path-refs: proposed src/services/discord/commands/effort_restart/cancel.rs -->

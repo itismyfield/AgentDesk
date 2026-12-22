@@ -182,7 +182,6 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     channel_id: ChannelId,
     request_owner: UserId,
     reservation: &HeadlessTurnReservation,
-    (provider, role_id): (ProviderKind, Option<String>),
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
 ) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<CancelToken>), ClaimBusy> {
     let channel = channel_id.get();
@@ -194,20 +193,17 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     let cancel_token = Arc::new(CancelToken::new());
     cancel_token.native_stop.receipt_sink().arm_first_key();
     let (token, message) = (cancel_token.clone(), reservation.user_msg_id);
-    let claim = async move {
-        match reservation.admission {
-            TurnAdmissionOrder::Immediate if front.is_none() => {
-                let start = super::super::mailbox_try_start_turn;
-                start(shared, channel_id, token, request_owner, message).await
-            }
-            _ => {
-                let start = super::super::queue_io::mailbox_try_start_turn_behind_queue;
-                start(shared, channel_id, token, request_owner, message, front).await
-            }
+    let started = match reservation.admission {
+        TurnAdmissionOrder::Immediate if front.is_none() => {
+            let start = super::super::mailbox_try_start_turn;
+            start(shared, channel_id, token, request_owner, message).await
+        }
+        _ => {
+            let start = super::super::queue_io::mailbox_try_start_turn_behind_queue;
+            start(shared, channel_id, token, request_owner, message, front).await
         }
     };
-    let with_identity = crate::services::agent_recovery::admission::with_turn_identity;
-    if !with_identity(provider, role_id, claim).await {
+    if !started {
         return Err(ClaimBusy::Mailbox(channel));
     }
     Ok((transition, cancel_token))

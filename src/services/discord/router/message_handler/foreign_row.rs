@@ -137,7 +137,6 @@ async fn defer_foreign(
 ) -> Result<(), String> {
     let reason = "foreign_row_start_deferred";
     if defer_unstarted_turn(shared, provider, state, cancel_token, true, reason).await {
-        crate::services::agent_recovery::recovery_wakeup(provider).notify_one();
         return Ok(());
     }
     Err(format!(
@@ -264,7 +263,6 @@ mod tests {
             channel,
             UserId::new(7),
             &reservation,
-            (provider.clone(), None),
             None,
         )
         .await

@@ -663,7 +663,7 @@ async fn build_health_snapshot_inner(
         &mut status,
         &mut degraded_reasons,
     );
-    for reason in super::channel_home_seed::health_reasons(registry).await {
+    for reason in super::boot_hold::health_reasons() {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }

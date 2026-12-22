@@ -105,7 +105,7 @@ fn auth_projection_has_no_document_escape_or_recovery_publication() {
         .split("fn read_document_at(")
         .nth(1)
         .unwrap()
-        .split("trait RecoveryEffects")
+        .split("fn load_runtime_document_at(")
         .next()
         .unwrap();
     for forbidden in ["load_runtime", "install_catalog", "clear_catalog"] {

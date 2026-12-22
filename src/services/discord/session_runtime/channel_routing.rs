@@ -352,21 +352,6 @@ pub async fn provider_handles_channel(
     settings: &DiscordBotSettings,
     channel_id: serenity::model::id::ChannelId,
 ) -> bool {
-    match crate::services::agent_recovery::channel_recovery_intake(
-        provider,
-        &channel_id.get().to_string(),
-    )
-    .await
-    {
-        Some(crate::services::agent_recovery::RecoveryIntake::Skip) => return false,
-        Some(crate::services::agent_recovery::RecoveryIntake::Allow) => {
-            return matches!(
-                fresh_channel_read(&ctx.http, channel_id, "policy_http_validation_target").await,
-                Ok(serenity::Channel::Guild(channel)) if channel.id == channel_id
-            );
-        }
-        None => {}
-    }
     validate_live_channel_routing(ctx, provider, settings, channel_id)
         .await
         .is_ok()

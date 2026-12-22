@@ -499,6 +499,18 @@ mod tests {
     }
 
     #[test]
+    fn executions_launched_before_goals_retired_stay_reusable() {
+        let (_lock, _dir, _restore) = isolated_launch_evidence_env();
+        let tmux = "AgentDesk-codex-warm-before-goals-retired";
+        let launched = "78067af9ff728582926f635096b32b060ee626c002c6e02c5507e4ea47d9d7f7";
+        super::super::session::write_codex_tui_launch_options_fingerprint(tmux, launched).unwrap();
+        assert_eq!(
+            evidence::judge(tmux, &launched_options("next"), None),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn launch_options_mismatch_names_missing_and_each_changed_field() {
         let (_lock, _dir, _restore) = isolated_launch_evidence_env();
         let tmux = "AgentDesk-codex-warm-evidence";
@@ -536,7 +548,6 @@ mod tests {
                 .with_compact_token_limit(Some(272_000))
                 .with_readonly_mode(true)
                 .with_fast_mode_enabled(Some(false))
-                .with_goals_enabled(Some(true))
                 .with_cwd(Some("/tmp/another"))
                 .with_add_dirs(&["/fixture/private-dir-after"]);
             let mismatch = judge(&key, &changed, nonce).unwrap_err();
@@ -548,7 +559,6 @@ mod tests {
                     "compact_token_limit",
                     "cwd",
                     "fast_mode_enabled",
-                    "goals_enabled",
                     "model",
                     "readonly_mode",
                     "reasoning_effort"
