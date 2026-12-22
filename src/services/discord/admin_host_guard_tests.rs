@@ -750,21 +750,23 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         });
         tmux.take_writes();
 
-        let started = start_reserved_headless_turn_with_owner(
-            &ctx,
-            channel,
-            "status",
-            "p9b1-entry",
-            poise::serenity_prelude::UserId::new(1),
-            &shared,
-            "test-token",
-            None,
-            None,
-            None,
-            Some(false),
-            reserve_headless_turn(),
-        )
-        .await;
+        let start = |reservation| {
+            start_reserved_headless_turn_with_owner(
+                &ctx,
+                channel,
+                "status",
+                "p9b1-entry",
+                poise::serenity_prelude::UserId::new(1),
+                &shared,
+                "test-token",
+                None,
+                None,
+                None,
+                Some(false),
+                reservation,
+            )
+        };
+        let started = start(reserve_headless_turn()).await;
 
         let effects = recreated(&tmux, &name);
         if !configured {
@@ -780,6 +782,22 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         );
         let refused = "herdr turn refused: o_writer_not_ready".to_string();
         assert_eq!(started, Err(HeadlessTurnStartError::InvalidTarget(refused)));
+        let reservation = reserve_headless_turn().http_start();
+        let queued = crate::services::discord::OWNER_ADOPTS_FOR_TEST
+            .scope(false, start(reservation))
+            .await
+            .unwrap();
+        assert_eq!(queued.status.as_str(), "queued");
+        assert_eq!(queued.turn_id, reservation.turn_id(channel));
+        let snapshot = shared.mailbox(channel).snapshot().await;
+        assert!(snapshot.cancel_token.is_none());
+        assert_eq!(snapshot.intervention_queue.len(), 1);
+        assert_eq!(
+            snapshot.intervention_queue[0].message_id,
+            reservation.user_msg_id()
+        );
+        assert_eq!(snapshot.intervention_queue[0].text, "status");
+        assert_eq!(recreated(&tmux, &name), [false; 3]);
     }
     db.drop().await;
 }

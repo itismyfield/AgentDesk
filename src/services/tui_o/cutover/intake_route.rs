@@ -378,6 +378,15 @@ fn writer_unready(channel: u64) -> IntakeRoute {
     ))
 }
 
+pub fn local_writer_pending(provider: &str, channel: u64, route: &IntakeRoute) -> bool {
+    use crate::services::tui_o::writer::host;
+    *route == writer_unready(channel)
+        && remote_writer(provider, channel).is_none()
+        && host::channel_startup_failure(channel).is_none()
+        && host::live_writer_can_resume(channel)
+            .unwrap_or_else(|| writer_wait(provider, channel).is_some())
+}
+
 /// A known terminal startup failure of this provider's current local O writer.
 pub fn startup_failed(provider: &str, channel: u64) -> bool {
     crate::services::tui_o::writer::host::channel_startup_failure(channel).is_some()
