@@ -120,12 +120,9 @@ class ConfigSync(unittest.TestCase):
         (scripts / "lib").symlink_to(REPO / "scripts/lib")
         (scripts / "resolve-config-path.sh").write_text('printf "%s\\n" "$1/config/agentdesk.yaml"\n')
         (scripts / "deploy-release.sh").write_text(self.peer_deploy())
-        (self.root / "git").write_text("#!/bin/sh\n")
-        (self.root / "git").chmod(0o755)
-        (self.peer_home / ".bash_profile").write_text(
-            f'export PATH="{self.root}:$PATH" AGENTDESK_ROOT_DIR="{self.peer_root}"\n')
+        (self.peer_home / ".bash_profile").write_text(f'git() {{ :; }}\nexport AGENTDESK_ROOT_DIR="{self.peer_root}"\n')
         self.write_binary(self.peer_root / "bin/agentdesk", "exit 2")
-        self.set_validator("exit 0")
+        self.write_binary(self.root / "built", "exit 0")
 
     def peer_deploy(self):
         source = (REPO / "scripts/deploy-release.sh").read_text()
@@ -134,8 +131,7 @@ class ConfigSync(unittest.TestCase):
         return f"""
 set -euo pipefail
 SCRIPT_DIR="$PWD/scripts" REPO="$PWD" ADK_REL="$AGENTDESK_ROOT_DIR"
-. "$SCRIPT_DIR/lib/deploy_sign_config.sh"
-. "$SCRIPT_DIR/lib/deploy_peers.sh"
+. "$SCRIPT_DIR/lib/deploy_sign_config.sh"; . "$SCRIPT_DIR/lib/deploy_peers.sh"
 _staged_deploy_binary_path() {{ echo "$ADK_REL/bin/staged"; }}
 for name in xattr _check_release_signing_identifier sign_binary_with_fallback \\
     _clean_release_build_cache_after_staging _prepare_release_runtime_guide; do
@@ -151,14 +147,10 @@ echo restart >>"{self.root}/restarted"
         path.write_text(f'#!/bin/sh\nprintf "%s %s\\n" "${{0##*/}}" "$*" >>{self.root}/validated\n{body}\n')
         path.chmod(0o755)
 
-    def set_validator(self, body):
-        self.write_binary(self.root / "built", body)
-
     def sync(self, host="book"):
         script = textwrap.dedent(f"""
             set -euo pipefail
-            . "{REPO}/scripts/lib/deploy_sign_config.sh"
-            . "{REPO}/scripts/lib/deploy_peers.sh"
+            . "{REPO}/scripts/lib/deploy_sign_config.sh"; . "{REPO}/scripts/lib/deploy_peers.sh"
             SCRIPT_DIR="{REPO}/scripts" REPO="{REPO}" ADK_REL="{self.leader_root}" DEPLOY_SSH_CONNECT_TIMEOUT=1
             export AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=1 AGENTDESK_PEER_REPO_DIR="{self.root}/checkout"
             hostname() {{ echo {host}; }}
@@ -225,19 +217,16 @@ echo restart >>"{self.root}/restarted"
         self.assertRegex((self.root / "validated").read_text(), r"\Astaged config validate /")
         self.assertEqual(list((self.peer_root / "runtime").iterdir()), [])
 
-        again = self.sync()
-        self.assertEqual(again.returncode, 0, again.log)
-        self.assertIn("already in sync", again.log)
+        self.assertIn("already in sync", self.synced()[1])
         self.assertEqual(self.peer.read_text(), text)
         self.assertEqual(self.backups(), [backup])
 
         self.leader.write_text(self.leader.read_text().replace("new-model", "newer-model"))
-        changed = self.sync()
-        self.assertEqual(changed.returncode, 0, changed.log)
+        self.synced()
         self.assertEqual(self.peer.read_text(), text.replace("new-model", "newer-model"))
 
     def test_rejected_candidate_leaves_the_peer_file(self):
-        self.set_validator('cat "$3"; cat "$3" >&2; exit 1')
+        self.write_binary(self.root / "built", 'cat "$3"; cat "$3" >&2; exit 1')
         result = self.sync()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("validation", result.log)
@@ -263,11 +252,10 @@ echo restart >>"{self.root}/restarted"
     def test_bot_without_a_peer_secret_is_not_half_added(self):
         extra = f"  bots:\n    extra: {{token: {LEADER_TOKEN}, provider: codex}}\n"
         self.leader.write_text(self.leader.read_text().replace("  bots:\n", extra, 1))
-        result = self.sync()
-        self.assertEqual(result.returncode, 0, result.log)
-        self.assertNotIn("extra", yaml.safe_load(self.peer.read_text())["discord"]["bots"])
-        self.assertIn("shared differences remaining: 1", result.log)
-        self.assertIn("discord.bots.extra", result.log)
+        config, log = self.synced()
+        self.assertNotIn("extra", config["discord"]["bots"])
+        self.assertIn("shared differences remaining: 1", log)
+        self.assertIn("discord.bots.extra", log)
 
     def test_only_the_builder_host_is_canonical(self):
         (self.leader_root / "config/deploy-builder.txt").write_text("# builder\nbook\n")
