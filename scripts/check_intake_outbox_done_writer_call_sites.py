@@ -1,24 +1,6 @@
 #!/usr/bin/env python3
 """Per-file exact-count allowlist for intake-outbox `done` writers (#5071 T2).
 
-WHY THIS EXISTS, AND WHY IT LANDS BEFORE T2. #5071 T2 moves the `done`
-transition from the intake worker to the terminal-receipt owner. Before that
-move, the current writer call location must be reviewable: a behaviour change
-with no gate underneath it protects nothing. This script changes no production
-behaviour; it records the production call sites that exist before the move.
-
-WHAT IS PINNED. The scope is deliberately the legacy
-`crate::db::intake_outbox::mark_done` writer.
-EPIC #5071 says the worker's `Ok` stamp becomes `dispatched` and that only the
-terminal-receipt holder drives `done`; it does not move `claimed`, `accepted`,
-or `spawned`. Pinning those other lifecycle transitions here would block T2-
-unrelated work. `EXPECTED_CALL_SITES` names the writer symbol and the owning
-function's file, never a line number.
-Every regular `.rs` file
-under `src/` is scanned: within the bounds below, a protected direct import or
-call added, deleted, moved within the scanned `src/` tree, aliased, or found in
-an unlisted file fails closed.
-
 WHAT THIS GATE DOES NOT GUARANTEE. This is a lexical scan, not Rust parsing or
 name resolution. It sees a bare `mark_done(...)` only in a file that directly
 imports it from `crate::db::intake_outbox`, plus the literal fully-qualified
