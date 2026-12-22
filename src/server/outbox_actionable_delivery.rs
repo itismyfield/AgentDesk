@@ -232,7 +232,7 @@ pub(super) async fn deliver(
         reason_code = row.reason_code.as_deref(),
         primary_status = status,
         primary_error = %error,
-        "actionable ops alert announce delivery failed; falling back to notify bot"
+        "actionable ops alert command delivery failed; falling back to notify bot"
     );
     deliver_with_bot(
         registry,
@@ -370,13 +370,13 @@ mod tests {
     fn notify_fallback_requires_a_failed_actionable_announce_delivery() {
         assert!(should_fallback_to_notify(
             "500 Internal Server Error",
-            "announce",
+            crate::domain::bot_role::UtilityBotRole::canonical_alias("announce"),
             "dispatch_watchdog",
             Some("dispatch_stuck"),
         ));
         assert!(!should_fallback_to_notify(
             "200 OK",
-            "announce",
+            "command",
             "dispatch_watchdog",
             Some("dispatch_stuck"),
         ));
@@ -388,7 +388,7 @@ mod tests {
         ));
         assert!(!should_fallback_to_notify(
             "500 Internal Server Error",
-            "announce",
+            "command",
             "auto-queue-monitor",
             Some("auto_queue.monitor_recovery"),
         ));

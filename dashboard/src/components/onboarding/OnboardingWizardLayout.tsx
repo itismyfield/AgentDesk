@@ -27,9 +27,9 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
   const {
     addCustomAgent,
     agents,
-    announceBotInfo,
-    announceReady,
-    announceToken,
+    commandBotInfo,
+    commandReady,
+    commandToken,
     applySummary,
     channelAssignments,
     channelAssignmentsReady,
@@ -71,7 +71,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
     selectedGuild,
     selectedTemplate,
     setAgents,
-    setAnnounceToken,
+    setCommandToken,
     setChannelAssignments,
     setProviderBots,
     setConfirmRerunOverwrite,
@@ -143,9 +143,9 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
       {step === 1 && (
         <Step1BotConnection
           actionRow={actionRow}
-          announceBotInfo={announceBotInfo}
-          announceReady={announceReady}
-          announceToken={announceToken}
+          commandBotInfo={commandBotInfo}
+          commandReady={commandReady}
+          commandToken={commandToken}
           borderInput={borderInput}
           borderLight={borderLight}
           btnPrimary={btnPrimary}
@@ -159,7 +159,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           notifyBotInfo={notifyBotInfo}
           notifyToken={notifyToken}
           permissions={PERMS}
-          setAnnounceToken={setAnnounceToken}
+          setCommandToken={setCommandToken}
           setProviderBots={setProviderBots}
           setNotifyToken={setNotifyToken}
           step1Checklist={step1Checklist}
@@ -251,8 +251,8 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
       {step === 5 && (
         <Step5OwnerConfirm
           actionRow={actionRow}
-          announceBotInfo={announceBotInfo}
-          announceToken={announceToken}
+          commandBotInfo={commandBotInfo}
+          commandToken={commandToken}
           applySummary={applySummary}
           borderInput={borderInput}
           btnPrimary={btnPrimary}

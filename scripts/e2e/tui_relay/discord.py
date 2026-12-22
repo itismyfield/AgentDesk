@@ -181,7 +181,7 @@ class DiscordClient:
         """Send harness bookkeeping with notify-bot so workers do not wake.
 
         The E2E setup/teardown markers are for the operator-visible transcript
-        and for assertion window boundaries. Sending them through the announce
+        and for assertion window boundaries. Sending them through the command
         bot can wake the worker agent and recursively start another E2E run.
         """
 

@@ -526,7 +526,7 @@
         "type": "string"
       },
       "bot": {
-        "description": "Delivery bot: announce (default) or notify",
+        "description": "Delivery bot: command (default) or notify",
         "location": "body",
         "required": false,
         "type": "string"
@@ -592,7 +592,7 @@
       "request": {
         "body": {
           "message": "deploy done",
-          "mode": "announce",
+          "mode": "command",
           "role_id": "project-agentdesk"
         }
       },
@@ -613,9 +613,9 @@
         "type": "string"
       },
       "mode": {
-        "description": "Delivery bot: announce (default) or notify",
+        "description": "Delivery bot: command (default) or notify",
         "enum": [
-          "announce",
+          "command",
           "notify"
         ],
         "location": "body",
@@ -1192,7 +1192,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/message -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"message\":\"hello\",\"channel_kind\":\"cc\",\"prefix\":true,\"expect_reply\":true}'",
-    "description": "Send a trigger-capable agent handoff via the announce bot",
+    "description": "Send a trigger-capable agent handoff via the command bot",
     "error_example": {
       "request": {
         "body": {
@@ -1227,7 +1227,7 @@
         }
       },
       "response": {
-        "bot": "announce",
+        "bot": "command",
         "channel_id": "example-id-19d-03",
         "channel_kind": "cc",
         "message_id": "example-id-19d-12",
@@ -1299,7 +1299,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
-    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting an announce message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the announce-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
+    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting a command-bot message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the message-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
     "error_example": {
       "request": {
         "body": {
@@ -2643,7 +2643,7 @@
   {
     "category": "integrations",
     "curl_example": "curl 'http://localhost:8791/api/discord/channels/123456789012345678/messages?limit=5'",
-    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the announce bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the announce bot's message request. Check the bot's channel and message history permissions.",
+    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the command bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the command bot's message request. Check the bot's channel and message history permissions.",
     "error_example": {
       "request": {
         "path": {

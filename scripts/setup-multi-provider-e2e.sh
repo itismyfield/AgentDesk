@@ -8,7 +8,7 @@ set -euo pipefail
 #
 # Requires:
 #  - PR 2 deployed (provides `agentdesk discord category-create / channel-create`).
-#  - announce bot has admin perms in the target guild.
+#  - command bot has admin perms in the target guild.
 #  - dcserver running (the CLI builds AppState).
 #
 # Usage:

@@ -286,7 +286,7 @@ class ReleasePackagingTests(unittest.TestCase):
             "{{channel_id}}": str(2**64 - 1),
             "{{sendfile_key}}": "discord_" + "x" * 16,
             "{{bot.name}}": "p" * 32,
-            "{{bot.announce}}": "announce",
+            "{{bot.command}}": "command",
             "{{bot.notify}}": "notify",
         }
         rendered = guide
