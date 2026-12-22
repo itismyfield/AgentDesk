@@ -1,5 +1,5 @@
 import type { SkillRankingResponse } from "../../api";
-import { getProviderMeta, getProviderSeries } from "../../app/providerTheme";
+import { getProviderMeta } from "../../app/providerTheme";
 import type {
   Agent,
   CompanySettings,
@@ -46,14 +46,11 @@ export interface MetricDelta {
   tone: MetricDeltaTone;
 }
 
-/** Data series for agents and token kinds (light, dark). The kit has no series tokens; these keep clear of status and
- * provider colors, and neighbours differ in hue and lightness in both themes (at least 3:1 on cards). */
 const DATA_SERIES = [
   "light-dark(oklch(0.5 0.17 294), oklch(0.7 0.15 294))",
   "light-dark(oklch(0.62 0.07 172), oklch(0.85 0.09 172))",
   "light-dark(oklch(0.5 0.18 352), oklch(0.66 0.16 352))",
   "light-dark(oklch(0.6 0.13 118), oklch(0.87 0.14 118))",
-  "light-dark(oklch(0.42 0.08 30), oklch(0.6 0.08 30))",
 ];
 
 export function msg(ko: string, en = ko, ja = ko, zh = ko) {
@@ -89,11 +86,6 @@ export function formatTokens(value: number): string {
   if (value >= 1e6) return `${(value / 1e6).toFixed(1)}M`;
   if (value >= 1e3) return `${(value / 1e3).toFixed(1)}K`;
   return Math.round(value).toString();
-}
-
-/** Chart axis money: a plain "$0" at the baseline, `formatCurrency` above it. */
-export function formatAxisCurrency(value: number): string {
-  return value === 0 ? "$0" : formatCurrency(value);
 }
 
 export function formatCurrency(value: number): string {
@@ -162,7 +154,7 @@ export function buildWindowDelta(
   if (previousAverage <= 0) return null;
 
   const change = ((recentAverage - previousAverage) / previousAverage) * 100;
-  if (!Number.isFinite(change)) return null;
+  if (!Number.isFinite(change) || Math.abs(change) >= 1000) return null;
 
   const rounded = Math.round(change * 10) / 10;
   const tone: MetricDeltaTone =
@@ -272,7 +264,6 @@ export interface BreakdownItem {
   cost: number;
   costWithoutCache: number | null;
   savedCost: number | null;
-  color: string;
   composition: TokenComposition | null;
   promptTokens: number | null;
   cacheHitRate: number | null;
@@ -286,7 +277,6 @@ function withShares(items: Omit<BreakdownItem, "share">[]): BreakdownItem[] {
   }));
 }
 
-/** Models by tokens, colored like the model share bar (provider series by rank). */
 export function buildModelItems(
   data: TokenAnalyticsResponse | null,
 ): BreakdownItem[] {
@@ -295,7 +285,6 @@ export function buildModelItems(
   );
   return withShares(
     sorted.map((model, index) => {
-      const series = getProviderSeries(model.provider);
       const promptTokens =
         model.input_tokens + model.cache_read_tokens + model.cache_creation_tokens;
       return {
@@ -307,7 +296,6 @@ export function buildModelItems(
         cost: model.cost,
         costWithoutCache: model.cost_without_cache,
         savedCost: Math.max(0, model.cost_without_cache - model.cost),
-        color: series[index % series.length],
         composition: {
           input: model.input_tokens,
           output: model.output_tokens,
@@ -333,7 +321,7 @@ export function buildAgentItems(
     (left, right) => right.tokens - left.tokens,
   );
   return withShares(
-    sorted.map((agent, index) => {
+    sorted.map((agent) => {
       const hasPromptDetail =
         agent.input_tokens != null ||
         agent.cache_read_tokens != null ||
@@ -354,7 +342,6 @@ export function buildAgentItems(
           agent.cost_without_cache != null
             ? Math.max(0, agent.cost_without_cache - agent.cost)
             : null,
-        color: DATA_SERIES[index % DATA_SERIES.length],
         composition: hasPromptDetail
           ? {
               input,
@@ -381,22 +368,22 @@ export function dailySeries(t: TFunction): DailySeriesDescriptor[] {
   return [
     {
       key: "cache_read_tokens",
-      label: t(msg("cache R", "cache R")),
+      label: t(msg("캐시 읽기", "Cache read", "キャッシュ読み取り", "缓存读取")),
       color: DATA_SERIES[0],
     },
     {
       key: "cache_creation_tokens",
-      label: t(msg("cache W", "cache W")),
+      label: t(msg("캐시 쓰기", "Cache write", "キャッシュ書き込み", "缓存写入")),
       color: DATA_SERIES[1],
     },
     {
       key: "input_tokens",
-      label: t(msg("input", "input")),
+      label: t(msg("입력", "Input", "入力", "输入")),
       color: DATA_SERIES[2],
     },
     {
       key: "output_tokens",
-      label: t(msg("output", "output")),
+      label: t(msg("출력", "Output", "出力", "输出")),
       color: DATA_SERIES[3],
     },
   ];

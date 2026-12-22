@@ -5,7 +5,7 @@ import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
-import type { HomeAgentState } from "../home/homeModel";
+import type { HomeAgentState, HomeTurn } from "../home/homeModel";
 import type { Translator } from "./types";
 import type { AttentionReason } from "./agentsAttention";
 import { AgentOverlay } from "./AgentOverlay";
@@ -20,15 +20,13 @@ interface AgentInfoCardProps {
   tr: Translator;
   onClose: () => void;
   onAgentUpdated?: () => void;
-  /** Label of the phone back button; the agents page says "back to list". */
   backLabel?: string;
   actions?: ReactNode;
-  /** The page's shared reads and the agent's attention reasons, when the agents page opens it. */
   shared?: AgentDetailShared;
   reasons?: AttentionReason[];
+  turns?: Map<string, HomeTurn>;
 }
 
-/** Agent detail as an overlay: a centred card from 900px, a full-screen page with a back button below it. */
 export default function AgentInfoCard({
   agent,
   state,
@@ -41,6 +39,7 @@ export default function AgentInfoCard({
   actions,
   shared,
   reasons,
+  turns,
 }: AgentInfoCardProps) {
   const isMobile = useIsMobile();
   const titleId = useId();
@@ -52,7 +51,6 @@ export default function AgentInfoCard({
       variant="drawer"
       ariaLabel={`${primaryName} — ${detailLabel}`}
       onClose={onClose}
-      widthClassName="sm:max-w-2xl"
       testId="agent-detail-overlay"
       header={
         isMobile ? (
@@ -63,9 +61,9 @@ export default function AgentInfoCard({
             <span className="ml-auto truncate text-xs text-(--fg-muted)">{detailLabel}</span>
           </div>
         ) : (
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-medium text-(--fg-muted)">{detailLabel}</span>
-            <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={onClose} />
+          <div className="flex min-h-8 items-center justify-between gap-3">
+            <span className="text-xs text-(--fg-muted)">{detailLabel}</span>
+            <IconButton icon={<X size={15} />} label={tr("상세 닫기", "Close details")} onClick={onClose} />
           </div>
         )
       }
@@ -82,6 +80,7 @@ export default function AgentInfoCard({
         titleId={titleId}
         shared={shared}
         reasons={reasons}
+        turns={turns}
       />
     </AgentOverlay>
   );

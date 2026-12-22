@@ -91,7 +91,7 @@ it("draws counts on the lines between groups and chooses a group through its sel
   const { choose } = await render(nodes, null);
   expect([...container.querySelectorAll("output")].map((line) => [line.textContent, line.dataset.error])).toEqual([["2", "false"]]);
   expect(container.querySelector('button[aria-label^="Ungrouped,"]')?.getAttribute("aria-label")).toBe("Ungrouped, 1 tasks, 0% completed, 0 running, 1 blocked");
-  expect(container.querySelector('[aria-label="Campaign summary"]')?.textContent).toContain("2 groups · 3 tasks");
+  expect(container.querySelector('[aria-label="Project summary"]')?.textContent).toContain("2 groups · 3 tasks");
   await press("Ungrouped,");
   await press("A,");
   expect(choose.mock.calls).toEqual([[""], ["A"]]);
@@ -207,5 +207,5 @@ it("renders ViewTaskNode with the unified 3-row editor card and reflects live/ru
   const runningBlocked = { ...node("r1", "A", [], "pending"), blocker: "Waiting on CI" };
   const live = { r1: { card_id: "c1", card_status: "in_progress", dispatch_type: "implementation", dispatch_status: "dispatched", session_status: "turn_active", session_seen_at: null, running: true, queue_status: null } };
   await act(async () => root.render(<CampaignGroupOverview campaignId="c1" nodes={[runningBlocked]} live={live} chosen={null} onChoose={vi.fn()} onOpenGroup={vi.fn()} onOpenTask={vi.fn()} tr={en} />));
-  expect(container.querySelector('[aria-label="Campaign summary"]')?.textContent).toContain("A1 blocked");
+  expect(container.querySelector('[aria-label="Project summary"]')?.textContent).toContain("A1 blocked");
 });

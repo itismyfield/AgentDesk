@@ -3,10 +3,7 @@ import { act, useEffect, type CSSProperties, type ComponentType, type ReactNode 
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { campaignSchema } from "../src/api/campaigns";
-import {
-  compareCampaignCriticalPath,
-  computeCampaignCriticalPath,
-} from "../src/components/campaigns/campaignCriticalPath";
+import { computeCampaignCriticalPath } from "../src/components/campaigns/campaignCriticalPath";
 import { rawEdgeId } from "../src/components/campaigns/campaignGraphRouting";
 import { legacyTask } from "../src/components/campaigns/campaignOverviewModel";
 import CampaignPipeline from "../src/components/campaigns/CampaignPipeline";
@@ -167,12 +164,12 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-describe("Demo fixtures & pure critical-path / What-if engine", () => {
+describe("Demo fixtures & the critical path", () => {
   it("validates demo fixtures against API Zod schemas", () => {
     expect(() => campaignSchema.parse(adkCriticalPathDemoCampaign)).not.toThrow();
   });
 
-  it("computes remaining vs structural critical paths, exact slack values, What-if absorption, and path shifts", () => {
+  it("computes remaining vs structural critical paths, and exact slack values", () => {
     const remaining = computeCampaignCriticalPath(adkCriticalPathDemoCampaign.nodes, { mode: "remaining" });
     expect(remaining.totalDuration).toBe(4);
     expect([...remaining.criticalNodeIds].sort()).toEqual(["n2", "n3", "n4", "n5"]);
@@ -192,21 +189,6 @@ describe("Demo fixtures & pure critical-path / What-if engine", () => {
     expect(structural.totalDuration).toBe(5);
     expect(structural.nodes.get("n1")?.critical).toBe(true);
     expect([...structural.criticalNodeIds].sort()).toEqual(["n1", "n2", "n3", "n4", "n5"]);
-
-    // What-if +1 on n6: absorbed by slack = 1 -> durationDelta === 0
-    const plusOne = compareCampaignCriticalPath(adkCriticalPathDemoCampaign.nodes, "remaining", { n6: 1 });
-    expect(plusOne.hasWhatIf).toBe(true);
-    expect(plusOne.durationDelta).toBe(0);
-    expect(plusOne.simulated.totalDuration).toBe(4);
-
-    // What-if +2 on n6: exceeds slack -> durationDelta === +1 and critical path shifts onto n6 -> n8 -> n5
-    const plusTwo = compareCampaignCriticalPath(adkCriticalPathDemoCampaign.nodes, "remaining", { n6: 2 });
-    expect(plusTwo.durationDelta).toBe(1);
-    expect(plusTwo.simulated.totalDuration).toBe(5);
-    expect(plusTwo.pathShifted).toBe(true);
-    expect(plusTwo.newlyCriticalIds.sort()).toEqual(["n6", "n8"]);
-    expect([...plusTwo.simulated.criticalNodeIds].sort()).toEqual(["n5", "n6", "n8"]);
-    expect(plusTwo.simulated.nodes.get("n2")?.slack).toBe(1);
   });
 
   it("handles cyclic subgraphs safely without infinite recursion and preserves critical edges across zero-duration completed bridges", () => {
@@ -228,8 +210,8 @@ describe("Demo fixtures & pure critical-path / What-if engine", () => {
   });
 });
 
-describe("CampaignRelations critical path bar & What-if simulator", () => {
-  it("toggles critical path, simulates +1 absorbed and +2 shifted on n6, and switches timeline/graph cleanly", async () => {
+describe("CampaignRelations critical path", () => {
+  it("starts on the timeline, marks the critical path and keeps it when switching to the graph and back", async () => {
     const liveMap = adkCriticalPathDemoLive[adkCriticalPathDemoCampaign.id];
     let selectedId: string | null = "n6";
     const renderView = async () => {
@@ -263,39 +245,14 @@ describe("CampaignRelations critical path bar & What-if simulator", () => {
     expect(bar).not.toBeNull();
     expect(bar!.textContent).toContain("최장 4단계 · 핵심 작업 4개");
 
-    // Simulate +1 on n6 -> absorbed (±0)
-    const plus1 = container.querySelector<HTMLButtonElement>('[data-testid="whatif-plus-1"]');
-    expect(plus1).not.toBeNull();
-    await act(async () => {
-      plus1!.click();
-    });
-    expect(container.querySelector('[data-testid="whatif-delta-chip"]')?.textContent).toContain("여유 단계 내 흡수 (지연 0)");
-
-    // Reset What-if
-    const resetBtn = container.querySelector<HTMLButtonElement>('[data-testid="whatif-reset"]');
-    expect(resetBtn).not.toBeNull();
-    await act(async () => {
-      resetBtn!.click();
-    });
-    expect(container.querySelector('[data-testid="whatif-delta-chip"]')).toBeNull();
-
-    // Simulate +2 on n6 -> +1 delayed & critical path shifted
-    const plus2 = container.querySelector<HTMLButtonElement>('[data-testid="whatif-plus-2"]');
-    await act(async () => {
-      plus2!.click();
-    });
-    expect(container.querySelector('[data-testid="whatif-delta-chip"]')?.textContent).toContain("전체 +1단계 지연");
-    expect(container.querySelector('[data-testid="whatif-shifted-chip"]')?.textContent).toContain("병목 경로 이동됨");
-
-    // Switch to timeline view and verify GanttTimeline critical container renders cleanly
-    const timelineRadio = Array.from(container.querySelectorAll<HTMLElement>('[role="radio"], button')).find(
-      (el) => el.textContent?.trim() === "타임라인",
-    );
-    expect(timelineRadio).toBeDefined();
-    await act(async () => {
-      timelineRadio!.click();
-    });
     expect(container.querySelector('[data-critical-timeline="on"]')).not.toBeNull();
+    const view = (label: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="관계도 보기 방식"] button')).find((el) => el.textContent?.trim() === label)!;
+    await act(async () => view("그래프").click());
+    expect(container.querySelector("[data-critical-timeline]")).toBeNull();
+    expect(container.querySelector('[data-testid="critical-path-bar"]')).not.toBeNull();
+    await act(async () => view("타임라인").click());
+    expect(container.querySelector('[data-critical-timeline="on"]')).not.toBeNull();
+    for (const gone of ["스윔레인", "+1단계"]) expect(container.textContent).not.toContain(gone);
   });
 });
 
@@ -379,24 +336,18 @@ describe("CampaignRelationsEditor live depth delta & critical path toggle", () =
   });
 });
 
-describe("Ledger pipeline bottleneck strip", () => {
-  it("renders ledger-bottleneck-strip with bottleneck stage, repair share, recorded attempts, and blocked count", async () => {
+describe("Project pipeline", () => {
+  it("shows the stage flow with one line on the busiest stage and repairs", async () => {
     const liveMap = adkCriticalPathDemoLive[adkCriticalPathDemoCampaign.id];
     const tasks = adkCriticalPathDemoCampaign.nodes.map((n) => legacyTask(n, liveMap?.[n.id]));
     await act(async () => {
-      root.render(
-        <CampaignPipeline
-          campaign={adkCriticalPathDemoCampaign}
-          tasks={tasks}
-          tr={koTr}
-        />,
-      );
+      root.render(<CampaignPipeline campaign={adkCriticalPathDemoCampaign} tasks={tasks} tr={koTr} />);
     });
-    const strip = container.querySelector('[data-testid="ledger-bottleneck-strip"]');
-    expect(strip).not.toBeNull();
-    expect(strip!.textContent).toContain("병목 · 리뷰 (2개 체류 · 승인 대기 2)");
-    expect(strip!.textContent).toContain("수리 단계 작업 1개 (11%)");
-    expect(Array.from(strip!.children, (chip) => chip.textContent)).toContain("수리 1회");
-    expect(strip!.textContent).toContain("막힘·실패 · 1건");
+    const text = container.querySelector(".campaign-pipeline")!.textContent;
+    expect(text).toContain("지금 가장 많이 머무는 단계는 구현(4개)예요.");
+    expect(text).toContain("수리는 지금까지 1번 있었어요.");
+    expect(text).toMatch(/작업 4개[^]*막힘 1/);
+    expect(container.querySelector(".aui-agent-state-machine")).not.toBeNull();
+    expect(container.querySelectorAll('.campaign-pipeline [role="tab"]')).toHaveLength(0);
   });
 });

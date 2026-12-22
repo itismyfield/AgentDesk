@@ -113,7 +113,6 @@ export default function CampaignGroupTasks({ campaign, live, group, chosen, onCh
       locked: false, error, picked: false,
       critical: isCrit,
       slack: sched?.slack,
-      whatIfDelta: sched?.delta,
       scheduleLabel: sched
         ? sched.critical
           ? tr("병목 · 여유 0", "Critical")
