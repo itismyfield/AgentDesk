@@ -596,7 +596,10 @@ mod forum {
             .unwrap();
         let open = rig.read(id).await;
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
-        assert!(discussion::select(&chosen, &rig.shared).await.unwrap());
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
         worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
             .await
             .unwrap();
@@ -710,10 +713,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .unwrap()
                 .to_owned()
         };
-        assert!(
+        assert_eq!(
             discussion::select(&click(&open, OWNER, &handle, 800), &rig.shared)
                 .await
-                .unwrap()
+                .unwrap(),
+            discussion::Selection::Recorded
         );
         assert_eq!(rig.read(id).await.selected_option, Some(1));
         rig.close().await;
@@ -779,14 +783,20 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             click(&open, OWNER, &second, 801),
         ];
         for refused in &refusals {
-            assert!(!discussion::select(refused, &rig.shared).await.unwrap());
+            assert_eq!(
+                discussion::select(refused, &rig.shared).await.unwrap(),
+                discussion::Selection::Refused
+            );
         }
         let chosen = click(&open, OWNER, &second, 800);
         let (first, again) = tokio::join!(
             discussion::select(&chosen, &rig.shared),
             discussion::select(&chosen, &rig.shared)
         );
-        assert_ne!(first.unwrap(), again.unwrap());
+        assert_ne!(
+            first.unwrap() == discussion::Selection::Recorded,
+            again.unwrap() == discussion::Selection::Recorded
+        );
         rig.says(OWNER, "1번");
         let pending = store::pending(&rig.pool, id).await.unwrap();
         assert_eq!(pending.len(), 1);
@@ -1062,7 +1072,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let open = rig.read(id).await;
         assert_eq!(open.lifecycle, Lifecycle::Open);
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
-        assert!(discussion::select(&chosen, &rig.shared).await.unwrap());
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
         rig.sweep().await;
         rig.sweep().await;
 

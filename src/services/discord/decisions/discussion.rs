@@ -18,11 +18,14 @@ pub(in crate::services::discord) async fn component(
     }
     let ack = click.defer_ephemeral(ctx).await;
     let answer = match select(click, &data.shared).await {
-        Ok(true) => "선택을 기록했습니다.",
-        Ok(false) => "이 요청에서는 선택을 받을 수 없습니다.",
+        Ok(Selection::Recorded) => "선택을 기록했습니다.".to_owned(),
+        Ok(Selection::Previous(ordinal, label)) => {
+            format!("이미 기록된 선택은 {ordinal}번 「{label}」입니다.")
+        }
+        Ok(Selection::Refused) => "이 요청에서는 선택을 받을 수 없습니다.".to_owned(),
         Err(error) => {
             tracing::warn!(%error, interaction = %click.id, "decision selection not recorded");
-            "선택 기록을 확인하지 못했습니다. 다시 시도해 주세요."
+            "선택 기록을 확인하지 못했습니다. 다시 시도해 주세요.".to_owned()
         }
     };
     ack?;
@@ -31,19 +34,26 @@ pub(in crate::services::discord) async fn component(
     Ok(true)
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Selection {
+    Recorded,
+    Previous(i16, String),
+    Refused,
+}
+
 pub(super) async fn select(
     click: &discord::ComponentInteraction,
     shared: &SharedData,
-) -> Result<bool, Error> {
+) -> Result<Selection, Error> {
     let owner = publication::owner(shared).await;
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(false);
+        return Ok(Selection::Refused);
     };
     if click.user.bot || owner != Some(click.user.id) {
-        return Ok(false);
+        return Ok(Selection::Refused);
     }
     let Some(request) = requests::of_thread(pool, click.channel_id.get()).await? else {
-        return Ok(false);
+        return Ok(Selection::Refused);
     };
     let known = |id: &Option<String>, seen: u64| id.as_deref() == Some(seen.to_string().as_str());
     let starter = known(
@@ -52,15 +62,21 @@ pub(super) async fn select(
     ) && known(&request.provider_bot_id, click.message.author.id.get())
         && known(&request.provider_application_id, click.application_id.get());
     let index = (request.button_handles.iter()).position(|id| *id == click.data.custom_id);
-    match index.filter(|_| starter) {
-        Some(index) => {
-            let source = Source::Discord(click.id.get());
-            let input = (click.user.id.get(), source);
-            let admission = admit(pool, &request, input, Some(index), "").await?;
-            Ok(matches!(admission, Admission::Recorded(_)))
+    let Some(index) = index.filter(|_| starter) else {
+        return Ok(Selection::Refused);
+    };
+    let input = (click.user.id.get(), Source::Discord(click.id.get()));
+    Ok(match admit(pool, &request, input, Some(index), "").await? {
+        Admission::Recorded(_) => Selection::Recorded,
+        Admission::AlreadySelected(ordinal) => {
+            let option = request
+                .options
+                .get(usize::try_from(ordinal - 1)?)
+                .ok_or("decision option unavailable")?;
+            Selection::Previous(ordinal, option.label.clone())
         }
-        None => Ok(false),
-    }
+        _ => Selection::Refused,
+    })
 }
 
 pub(in crate::services::discord) async fn reply(

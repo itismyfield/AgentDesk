@@ -52,7 +52,7 @@ mod queue_api;
 mod queued_inputs_api;
 pub mod receipt;
 mod release_notes;
-mod request_actor;
+pub(super) mod request_actor;
 mod respond;
 mod route_calls;
 pub mod routines;
@@ -277,7 +277,7 @@ pub fn api_router_with_pg_and_cluster(
     };
 
     let access = super::dashboard_auth::DashboardAccess::new(&state.config);
-    api_router_with_dashboard_access(state, access)
+    super::web_surface::session_cache_policy(api_router_with_dashboard_access(state, access), "/")
 }
 
 pub(super) fn api_router_with_dashboard_access(

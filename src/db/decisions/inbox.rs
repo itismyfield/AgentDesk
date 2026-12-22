@@ -120,19 +120,22 @@ const ENTRIES: &str = concat!(
      ORDER BY q.created_at DESC, q.request_id DESC LIMIT $5"
 );
 
+const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
 pub async fn page(
     pool: &PgPool,
     lifecycle: Option<&str>,
     before: Option<(DateTime<Utc>, Uuid)>,
     limit: i64,
 ) -> Result<(i64, Vec<Entry>), sqlx::Error> {
+    let mut tx = pool.begin_with(SNAPSHOT).await?;
     let open_count = sqlx::query_scalar(
         "SELECT COUNT(*) FROM decision_requests r
          WHERE r.closed_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM decision_input_events s
                            WHERE s.request_id = r.request_id AND s.kind = 'selection')",
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
     let entries = sqlx::query_as(ENTRIES)
         .bind(None::<Uuid>)
@@ -140,12 +143,16 @@ pub async fn page(
         .bind(before.map(|(at, _)| at))
         .bind(before.map(|(_, id)| id))
         .bind(limit)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok((open_count, entries))
 }
 
-pub async fn entry(pool: &PgPool, id: Uuid) -> Result<Option<Entry>, sqlx::Error> {
+pub async fn entry<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    id: Uuid,
+) -> Result<Option<Entry>, sqlx::Error> {
     sqlx::query_as(ENTRIES)
         .bind(id)
         .bind(None::<&str>)
@@ -157,7 +164,8 @@ pub async fn entry(pool: &PgPool, id: Uuid) -> Result<Option<Entry>, sqlx::Error
 }
 
 pub async fn detail(pool: &PgPool, id: Uuid) -> Result<Option<Entry>, sqlx::Error> {
-    let Some(mut entry) = entry(pool, id).await? else {
+    let mut tx = pool.begin_with(SNAPSHOT).await?;
+    let Some(mut entry) = entry(&mut *tx, id).await? else {
         return Ok(None);
     };
     let opinions = sqlx::query_as(
@@ -168,8 +176,9 @@ pub async fn detail(pool: &PgPool, id: Uuid) -> Result<Option<Entry>, sqlx::Erro
          WHERE e.request_id = $1 AND e.kind = 'opinion' ORDER BY e.admission_sequence",
     )
     .bind(id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     entry.opinions = Some(opinions);
     Ok(Some(entry))
 }

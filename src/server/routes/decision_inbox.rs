@@ -236,7 +236,7 @@ async fn record_selection(
         })?;
     let recorded = match admit(pool, &request, owner, None, Some(index), "").await? {
         Admission::Recorded(_) => true,
-        Admission::AlreadySelected | Admission::Repeated { .. } => false,
+        Admission::AlreadySelected(_) | Admission::Repeated { .. } => false,
         Admission::Closed => return Err(closed()),
         Admission::NotPublished => return Err(not_published()),
     };
@@ -311,7 +311,7 @@ async fn record_opinion(
                     "the idempotency key was used for another text",
                 ));
             }
-            Admission::AlreadySelected => return Err(already_selected()),
+            Admission::AlreadySelected(_) => return Err(already_selected()),
             Admission::Closed => return Err(closed()),
             Admission::NotPublished => return Err(not_published()),
         };

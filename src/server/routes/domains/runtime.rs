@@ -207,7 +207,6 @@ fn user_session_routes() -> Router<DashboardState> {
             "/user-session/pairings/{pairing_id}",
             get(user_session::pairing),
         )
-        .layer(axum::middleware::map_response(user_session::no_store))
 }
 
 /// Herdr hosting exists only on unix; elsewhere `/herdr/terminate` answers 404.

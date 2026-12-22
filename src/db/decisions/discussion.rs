@@ -112,7 +112,7 @@ pub enum Source {
 pub enum Admission {
     Recorded(Uuid),
     Repeated { event_id: Uuid, same_text: bool },
-    AlreadySelected,
+    AlreadySelected(i16),
     Closed,
     NotPublished,
 }
@@ -153,8 +153,8 @@ pub async fn admit(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    let (selected, closed, published): (bool, bool, bool) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM decision_input_events s
+    let (selected, closed, published): (Option<i16>, bool, bool) = sqlx::query_as(
+        "SELECT (SELECT s.option_ordinal FROM decision_input_events s
                         WHERE s.request_id = r.request_id AND s.kind = 'selection'),
                 r.closed_at IS NOT NULL, COALESCE(p.state = 'disabled', FALSE)
          FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
@@ -178,8 +178,8 @@ pub async fn admit(
             same_text,
         });
     }
-    if selected {
-        return Ok(Admission::AlreadySelected);
+    if let Some(ordinal) = selected {
+        return Ok(Admission::AlreadySelected(ordinal));
     }
     if closed {
         return Ok(Admission::Closed);

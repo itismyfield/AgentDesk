@@ -572,7 +572,7 @@ async fn dashboard_and_discord_selections_race_for_one_row_pg() {
         http(&app, ("POST", &select), &token, pick.clone()),
         discussion::select(&clicked, &rig.shared)
     );
-    let discord_won = discord.unwrap();
+    let discord_won = discord.unwrap() == discussion::Selection::Recorded;
     assert_eq!(
         web.status,
         if discord_won { 409 } else { 201 },

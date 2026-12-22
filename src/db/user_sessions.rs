@@ -106,7 +106,7 @@ pub async fn open_pairing(
         "SELECT ",
         pairing_columns!(),
         " FROM user_session_pairings
-         WHERE binding_hash = $1 AND discord_user_id = $2 AND state IN ('pending', 'approved')"
+         WHERE binding_hash = $1 AND discord_user_id = $2 AND state IN ('pending', 'approved') FOR UPDATE"
     ))
     .bind(held)
     .bind(&owner)
@@ -255,7 +255,7 @@ pub async fn press(
 }
 
 pub enum Redemption {
-    Issued,
+    Issued(UserSession),
     BrowserMismatch,
     OwnerChanged,
     Unfinished(PairingState),
@@ -268,25 +268,29 @@ pub async fn redeem(
     (token_hash, secure): (&str, bool),
 ) -> Result<Redemption, sqlx::Error> {
     let owner = owner.to_string();
-    let issued = sqlx::query(
+    let issued = sqlx::query_as(
         "WITH consumed AS (
              UPDATE user_session_pairings SET state = 'consumed'
              WHERE pairing_id = $1 AND binding_hash = $2 AND discord_user_id = $3
                AND state = 'approved' AND expires_at > NOW()
              RETURNING user_id, discord_user_id
+         ), issued AS (
+             INSERT INTO user_sessions (token_hash, user_id, discord_user_id, secure, expires_at)
+             SELECT $4, user_id, discord_user_id, $5, NOW() + INTERVAL '90 days' FROM consumed
+             RETURNING user_id, discord_user_id, secure, expires_at
          )
-         INSERT INTO user_sessions (token_hash, user_id, discord_user_id, secure, expires_at)
-         SELECT $4, user_id, discord_user_id, $5, NOW() + INTERVAL '90 days' FROM consumed",
+         SELECT s.*, u.name, u.role, u.color, FALSE AS renewal_due
+         FROM issued s JOIN dashboard_users u ON u.id = s.user_id",
     )
     .bind(pairing_id)
     .bind(binding_hash)
     .bind(&owner)
     .bind(token_hash)
     .bind(secure)
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
-    if issued.rows_affected() == 1 {
-        return Ok(Redemption::Issued);
+    if let Some(user) = issued {
+        return Ok(Redemption::Issued(user));
     }
     let Some(held) = pairing(pool, pairing_id, binding_hash).await? else {
         return Ok(Redemption::BrowserMismatch);

@@ -77,15 +77,17 @@ pub(super) fn session_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 pub(super) fn same_origin(rule: &OriginRule, headers: &HeaderMap) -> AppResult<bool> {
-    let origin = (rule.0)(headers).ok_or_else(|| {
-        refusal(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "origin_mismatch",
-            "request origin does not match this host",
-        )
-    })?;
+    let origin = (rule.0)(headers).ok_or_else(origin_mismatch)?;
     Ok(origin.starts_with("https://"))
+}
+
+pub(in crate::server) fn origin_mismatch() -> AppError {
+    refusal(
+        StatusCode::FORBIDDEN,
+        ErrorCode::Policy,
+        "origin_mismatch",
+        "request origin does not match this host",
+    )
 }
 
 pub(super) struct SignedIn {

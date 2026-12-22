@@ -1,6 +1,6 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
@@ -17,13 +17,6 @@ use crate::error::{AppError, AppResult, ErrorCode};
 
 const PAIRING_COOKIE: &str = "adk_pairing";
 const PAIRING_SECONDS: u32 = 600;
-
-pub(super) async fn no_store(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
 
 fn configured_owner(state: &DashboardState) -> AppResult<u64> {
     state.owner.ok_or_else(|| {
@@ -105,17 +98,31 @@ pub(super) async fn open_pairing(
     body: Result<Json<OpenPairing>, JsonRejection>,
 ) -> AppResult<Response> {
     let secure = same_origin(&origin, &headers)?;
+    let current = signed_in(&state, &headers).await?;
+    let response = open(&state, &headers, secure, body).await;
+    Ok(match current {
+        Some(session) => session.answer(response),
+        None => response?,
+    })
+}
+
+async fn open(
+    state: &DashboardState,
+    headers: &HeaderMap,
+    secure: bool,
+    body: Result<Json<OpenPairing>, JsonRejection>,
+) -> AppResult<Response> {
     strict_body(body)?;
-    let owner = configured_owner(&state)?;
+    let owner = configured_owner(state)?;
     let pool = state.pool()?;
-    let held = cookie(&headers, PAIRING_COOKIE).map(user_sessions::hash);
+    let held = cookie(headers, PAIRING_COOKIE).map(user_sessions::hash);
     let binding = Secret::generate();
     let opened = user_sessions::open_pairing(
         pool,
         owner,
         held.as_deref(),
         &binding.hash,
-        &browser(&headers),
+        &browser(headers),
     )
     .await;
     Ok(match opened.map_err(database_unavailable)? {
@@ -187,8 +194,8 @@ pub(super) async fn issue(
     let session = Secret::generate();
     let redeemed =
         user_sessions::redeem(pool, (id, &binding), owner, (&session.hash, secure)).await;
-    match redeemed.map_err(database_unavailable)? {
-        Redemption::Issued => {}
+    let user = match redeemed.map_err(database_unavailable)? {
+        Redemption::Issued(user) => user,
         Redemption::BrowserMismatch => return Err(browser_mismatch()),
         Redemption::OwnerChanged => {
             return Err(refusal(
@@ -199,10 +206,7 @@ pub(super) async fn issue(
             ));
         }
         Redemption::Unfinished(state) => return Err(unfinished(state)),
-    }
-    let user = user_sessions::session(pool, &session.hash)
-        .await
-        .map_err(database_unavailable)?;
+    };
     let cookies = AppendHeaders([
         (header::SET_COOKIE, session_cookie(&session.token, secure)?),
         (
@@ -210,7 +214,7 @@ pub(super) async fn issue(
             set_cookie(PAIRING_COOKIE, "", 0, secure)?,
         ),
     ]);
-    Ok((cookies, session_body(user.as_ref())).into_response())
+    Ok((cookies, session_body(Some(&user))).into_response())
 }
 
 fn unfinished(state: PairingState) -> AppError {
