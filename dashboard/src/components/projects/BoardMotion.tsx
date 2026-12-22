@@ -26,6 +26,11 @@ export function movedTasks(before: Placement, after: Placement): string[] {
   return [...after].flatMap(([id, column]) => (before.has(id) && before.get(id) !== column ? [id] : []));
 }
 
+function sameOrder(before: Placement, after: Placement): boolean {
+  const [was, now] = [[...before.keys()].filter((id) => after.has(id)), [...after.keys()].filter((id) => before.has(id))];
+  return was.every((id, index) => id === now[index]);
+}
+
 export class BoardMotion extends Component<BoardMotionProps> {
   private root = createRef<HTMLDivElement>();
   private visibleSince = 0;
@@ -56,7 +61,7 @@ export class BoardMotion extends Component<BoardMotionProps> {
   getSnapshotBeforeUpdate(previous: BoardMotionProps): Snapshot | null {
     if (previous.placement === this.props.placement || previous.viewKey !== this.props.viewKey) return null;
     const moved = new Set(movedTasks(previous.placement, this.props.placement));
-    if (moved.size === 0) return null;
+    if (moved.size === 0 && sameOrder(previous.placement, this.props.placement)) return null;
     const rects = new Map<string, DOMRect>();
     const clones = new Map<string, HTMLElement>();
     for (const card of this.cards()) {
@@ -71,9 +76,9 @@ export class BoardMotion extends Component<BoardMotionProps> {
     if (!snapshot || typeof Element.prototype.animate !== "function") return;
     const moved = movedTasks(previous.placement, this.props.placement);
     const cards = new Map(this.cards().map((card) => [card.dataset.boardCard!, card]));
-    const settle = reducedMotion() || moved.length > MAX_FLIGHTS || Date.now() - this.visibleSince < RETURN_GRACE_MS;
+    const settle = reducedMotion() || Date.now() - this.visibleSince < RETURN_GRACE_MS;
     if (settle) {
-      for (const id of moved) this.highlight(cards.get(id));
+      for (const id of moved) this.highlight(cards.get(id) ?? this.column(this.props.placement.get(id)));
       return;
     }
     const flying = new Set(moved);
@@ -92,8 +97,8 @@ export class BoardMotion extends Component<BoardMotionProps> {
   private fly(id: string, index: number, snapshot: Snapshot, card: HTMLElement | undefined) {
     const from = snapshot.rects.get(id);
     const clone = snapshot.clones.get(id);
-    if (!from || !clone) return this.highlight(card);
     const target = card ?? this.column(this.props.placement.get(id));
+    if (!from || !clone) return this.highlight(target);
     if (!target) return;
     const to = target.getBoundingClientRect();
     clone.removeAttribute("data-board-card");
@@ -122,9 +127,9 @@ export class BoardMotion extends Component<BoardMotionProps> {
     flight.oncancel = land;
   }
 
-  private highlight(card: HTMLElement | undefined) {
-    if (!card || typeof card.animate !== "function") return;
-    card.animate([{ backgroundColor: "var(--accent-soft)" }, { backgroundColor: "var(--bg-2)" }], { duration: 1_200, easing: "ease-out" });
+  private highlight(target: HTMLElement | undefined) {
+    if (!target || typeof target.animate !== "function") return;
+    target.animate([{ backgroundColor: "var(--accent-soft)", offset: 0 }], { duration: 1_200, easing: "ease-out" });
   }
 
   render() {

@@ -71,7 +71,8 @@ export function dependencyNeighborhood(nodes: CampaignNode[], selectedId: string
 export function campaignProgress(nodes: ReadonlyArray<Pick<CampaignNode, "status">>) {
   const counts = Object.fromEntries(NODE_STATUSES.map((status) => [status, 0])) as Record<CampaignNodeStatus, number>;
   for (const node of nodes) counts[node.status]++;
-  return { counts, total: nodes.length, percent: progressOf({ done: counts.completed, total: nodes.length, skipped: counts.skipped }).percent };
+  const { scope, percent } = progressOf({ done: counts.completed, total: nodes.length, skipped: counts.skipped });
+  return { counts, total: nodes.length, scope, percent };
 }
 
 export function safeCampaignLink(value: string | null | undefined): string | undefined {

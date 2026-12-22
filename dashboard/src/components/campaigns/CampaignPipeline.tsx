@@ -1,20 +1,18 @@
 import { useMemo } from "react";
 import type { Campaign } from "../../api/campaigns";
 import { AgentStateMachine, type MachineEdge, type MachineState } from "../../kit/pro/agent-state-machine";
-import { ledgerRepairs, ledgerStageNames, legacyTask, type OverviewTask } from "./campaignOverviewModel";
+import { DEFAULT_PROCEDURE, DONE_STAGE, stageOf, UNRECORDED_STAGE, WAITING_STAGE } from "../projects/procedure";
+import { ledgerRepairs, legacyTask, type OverviewTask } from "./campaignOverviewModel";
 import type { Tr } from "./campaignPresentation";
 
-type StageBucket = "waiting" | "plan" | "build" | "review" | "repair" | "merge" | "done" | "blocked" | "unrecorded";
+const PLACES: Record<string, { column: number; row: number }> = {
+  plan: { column: 0, row: 0 }, build: { column: 1, row: 0 }, review: { column: 2, row: 0 }, merge: { column: 3, row: 0 }, [DONE_STAGE]: { column: 4, row: 0 },
+  [WAITING_STAGE]: { column: 0, row: 1 }, [UNRECORDED_STAGE]: { column: 1, row: 1 }, repair: { column: 2, row: 1 },
+};
+const WORK_STAGES = ["plan", "build", "review", "repair", "merge"];
+const LATEST_FIRST = ["merge", "review", "repair", "build", "plan", UNRECORDED_STAGE, WAITING_STAGE];
 
-function isTaskHeld(task: OverviewTask): boolean {
-  return task.status === "failed" || task.status === "blocked" || (task.attention && !task.gate);
-}
-
-function taskStageBucket(task: OverviewTask): StageBucket {
-  if (task.status === "completed" || task.status === "skipped") return "done";
-  if (isTaskHeld(task)) return "blocked";
-  return task.ledger?.bucket ?? (task.status === "pending" ? "waiting" : "unrecorded");
-}
+const isHeld = (task: OverviewTask) => task.status === "failed" || task.status === "blocked" || (task.attention && !task.gate);
 
 export default function CampaignPipeline({ campaign, tasks, tr }: { campaign?: Campaign; tasks?: OverviewTask[]; tr: Tr }) {
   const resolved = useMemo(
@@ -23,79 +21,59 @@ export default function CampaignPipeline({ campaign, tasks, tr }: { campaign?: C
   );
 
   const { states, edges, current, diagnostics } = useMemo(() => {
-    const byBucket: Record<StageBucket, OverviewTask[]> = {
-      waiting: [], plan: [], build: [], review: [], repair: [], merge: [], done: [], blocked: [], unrecorded: [],
-    };
-    for (const task of resolved) byBucket[taskStageBucket(task)].push(task);
+    const byStage = new Map<string, OverviewTask[]>(Object.keys(PLACES).map((id) => [id, []]));
+    for (const task of resolved) (byStage.get(stageOf(task)) ?? byStage.get(UNRECORDED_STAGE)!).push(task);
+    const tasksIn = (id: string) => byStage.get(id) ?? [];
+    const count = (id: string) => tasksIn(id).length;
+    const title = (id: string) => tr(...DEFAULT_PROCEDURE.find((stage) => stage.id === id)!.label);
 
-    const stageTitles: Record<"plan" | "build" | "review" | "repair" | "merge", string> = {
-      plan: tr("설계", "Design"),
-      build: tr("구현", "Implement"),
-      review: tr("리뷰", "Review"),
-      repair: tr("수리", "Repair"),
-      merge: ledgerStageNames(byBucket.merge, tr) || tr("착지·CI·배포", "Landing, CI & deploy"),
-    };
     const repairs = ledgerRepairs(resolved, tr);
-    const busiest = (["plan", "build", "review", "repair", "merge"] as const)
-      .map((bucket) => ({ bucket, count: byBucket[bucket].length }))
-      .sort((a, b) => b.count - a.count)[0];
+    const busiest = [...WORK_STAGES].sort((a, b) => count(b) - count(a))[0];
     const diagnostics = [
-      busiest.count > 0 && tr(`지금 가장 많이 머무는 단계는 ${stageTitles[busiest.bucket]}(${busiest.count}개)예요.`, `Most tasks sit in ${stageTitles[busiest.bucket]} (${busiest.count}).`),
+      count(busiest) > 0 && tr(`지금 가장 많이 머무는 단계는 ${title(busiest)}(${count(busiest)}개)예요.`, `Most tasks sit in ${title(busiest)} (${count(busiest)}).`),
       repairs?.count ? tr(`수리는 지금까지 ${repairs.count}번 있었어요.`, `${repairs.count} repairs so far.`) : null,
     ].filter(Boolean).join(" ");
 
-    const detailFor = (bucket: StageBucket) => {
-      const list = byBucket[bucket];
-      if (!list.length) return undefined;
-      const running = list.filter((t) => t.status === "running").length;
-      return running > 0
-        ? tr(`작업 ${list.length}개 · 진행 ${running}`, `${list.length} tasks · ${running} running`)
-        : tr(`작업 ${list.length}개`, `${list.length} tasks`);
-    };
-    const waitingTone = (bucket: StageBucket) => byBucket[bucket].some((t) => t.gate !== null) ? ("waiting" as const) : ("normal" as const);
+    const states: MachineState[] = DEFAULT_PROCEDURE
+      .filter((stage) => count(stage.id) > 0 || (stage.id !== WAITING_STAGE && stage.id !== UNRECORDED_STAGE))
+      .map((stage) => {
+        const list = tasksIn(stage.id);
+        const running = list.filter((task) => task.status === "running").length;
+        const held = list.filter(isHeld).length;
+        return {
+          id: stage.id,
+          title: title(stage.id),
+          ...PLACES[stage.id],
+          count: list.length,
+          detail: list.length ? [
+            tr(`작업 ${list.length}개`, `${list.length} tasks`),
+            running > 0 && tr(`진행 ${running}`, `${running} running`),
+            held > 0 && tr(`막힘 ${held}`, `${held} blocked`),
+          ].filter(Boolean).join(" · ") : undefined,
+          tone: stage.final ? "final" : list.some((task) => task.gate !== null) ? "waiting" : held > 0 ? "error" : "normal",
+        };
+      });
 
-    const states: MachineState[] = [
-      { id: "plan", title: stageTitles.plan, column: 0, row: 0, count: byBucket.plan.length, detail: detailFor("plan"), tone: waitingTone("plan") },
-      { id: "build", title: stageTitles.build, column: 1, row: 0, count: byBucket.build.length, detail: detailFor("build"), tone: waitingTone("build") },
-      { id: "review", title: stageTitles.review, column: 2, row: 0, count: byBucket.review.length, detail: detailFor("review"), tone: waitingTone("review") },
-      { id: "merge", title: stageTitles.merge, column: 3, row: 0, count: byBucket.merge.length, detail: detailFor("merge"), tone: waitingTone("merge") },
-      { id: "done", title: tr("완료", "Done"), column: 4, row: 0, count: byBucket.done.length, detail: detailFor("done"), tone: "final" },
-      { id: "repair", title: stageTitles.repair, column: 2, row: 1, count: byBucket.repair.length, detail: detailFor("repair"), tone: waitingTone("repair") },
-      { id: "blocked", title: tr("막힘·실패", "Blocked & Failed"), column: 3, row: 1, count: byBucket.blocked.length, detail: detailFor("blocked"), tone: byBucket.blocked.length > 0 ? "error" : "normal" },
-    ];
-
-    if (byBucket.waiting.length) {
-      states.push({ id: "waiting", title: tr("대기", "Waiting"), column: 0, row: 1, count: byBucket.waiting.length, detail: detailFor("waiting"), tone: "normal" });
-    }
-    if (byBucket.unrecorded.length) {
-      states.push({ id: "unrecorded", title: tr("단계 미기록", "Phase not recorded"), column: 1, row: 1,
-        count: byBucket.unrecorded.length, detail: detailFor("unrecorded"), tone: waitingTone("unrecorded") });
-    }
-
-    const pastMerge = byBucket.done.length;
-    const pastReview = pastMerge + byBucket.merge.length;
-    const pastBuild = pastReview + byBucket.review.length + byBucket.repair.length;
-    const pastPlan = pastBuild + byBucket.build.length;
-
+    const landed = resolved.filter((task) => task.status === "completed").length;
+    const reviewed = landed + count("merge");
+    const built = reviewed + count("review") + count("repair");
+    const planned = built + count("build");
     const edges: MachineEdge[] = [
-      { from: "plan", to: "build", label: tr("설계 통과", "planned"), count: pastPlan },
-      { from: "build", to: "review", label: tr("구현 완료", "built"), count: pastBuild },
-      { from: "review", to: "merge", label: tr("리뷰 통과", "reviewed"), count: pastReview },
-      { from: "merge", to: "done", label: tr("착지 완료", "landed"), count: pastMerge },
+      { from: "plan", to: "build", label: tr("설계 통과", "planned"), count: planned },
+      { from: "build", to: "review", label: tr("구현 완료", "built"), count: built },
+      { from: "review", to: "merge", label: tr("리뷰 통과", "reviewed"), count: reviewed },
+      { from: "merge", to: DONE_STAGE, label: tr("착지 완료", "landed"), count: landed },
       { from: "review", to: "repair", label: tr("수리", "repair"), count: repairs?.count ?? undefined },
-      { from: "repair", to: "review", label: tr("재리뷰", "re-review"), count: byBucket.repair.length },
-      { from: "build", to: "blocked", label: tr("막힘·실패", "blocked"), count: byBucket.blocked.length },
+      { from: "repair", to: "review", label: tr("재리뷰", "re-review"), count: count("repair") },
     ];
 
-    const gated = (["merge", "review", "repair", "build", "plan", "unrecorded"] as StageBucket[]).find((b) => byBucket[b].some((t) => t.gate !== null));
-    const mostActive = (["merge", "review", "repair", "build", "plan", "unrecorded"] as StageBucket[])
-      .map((b) => ({ b, r: byBucket[b].filter((t) => t.status === "running").length }))
-      .sort((a, b) => b.r - a.r)[0];
-    const current = gated
-      ?? (mostActive && mostActive.r > 0 ? mostActive.b : null)
-      ?? (byBucket.blocked.length > 0 ? "blocked" : null)
-      ?? (["plan", "build", "review", "repair", "merge", "unrecorded"] as const).find((b) => byBucket[b].length)
-      ?? (byBucket.done.length ? "done" : "plan");
+    const running = (id: string) => tasksIn(id).filter((task) => task.status === "running").length;
+    const mostActive = [...LATEST_FIRST].sort((a, b) => running(b) - running(a))[0];
+    const current = LATEST_FIRST.find((id) => tasksIn(id).some((task) => task.gate !== null))
+      ?? (running(mostActive) > 0 ? mostActive : null)
+      ?? LATEST_FIRST.find((id) => tasksIn(id).some(isHeld))
+      ?? LATEST_FIRST.find((id) => count(id) > 0)
+      ?? (count(DONE_STAGE) ? DONE_STAGE : "plan");
 
     return { states, edges, current, diagnostics };
   }, [resolved, tr]);

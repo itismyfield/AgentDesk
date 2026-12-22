@@ -48,9 +48,11 @@ export default function HomePageView({
 }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const { sessions, setSessions, sessionsFailed, refreshAgents } = useWorkspace();
-  const shared = useProjectScope()?.digest;
+  const scope = useProjectScope();
+  const shared = scope?.digest;
   const ownCampaigns = usePolled(loadHomeCampaigns, 60_000, !shared);
   const campaigns = shared ?? ownCampaigns;
+  const workspaceCampaigns = scope && campaigns.data ? { ...campaigns, data: { legacy: scope.projects } } : campaigns;
   const health = usePolled(loadHomeHealth, 30_000);
   const usage = usePolled(loadHomeUsage, 60_000);
   const runtime = usePolled(loadRuntimeConfig, 300_000);
@@ -244,7 +246,7 @@ export default function HomePageView({
         </CardBoundary>
         <div className="flex min-w-0 flex-wrap items-stretch gap-3 sm:gap-4">
           <CardBoundary name={tr("프로젝트", "projects")} isKo={isKo}>
-          <HomeCampaignsCard campaigns={campaigns} tr={tr} className="flex-[3_1_26.25rem]" />
+          <HomeCampaignsCard campaigns={workspaceCampaigns} tr={tr} className="flex-[3_1_26.25rem]" />
           </CardBoundary>
           <CardBoundary name={tr("오늘 루틴", "today's routines")} isKo={isKo}>
           <HomeRoutinesCard tr={tr} isKo={isKo} className="flex-[2_1_18.75rem]" />

@@ -3,6 +3,7 @@ import { makeCampaignNode } from "../campaigns/campaignTestFixtures";
 import { legacyTask } from "../campaigns/campaignOverviewModel";
 import { movedTasks } from "./BoardMotion";
 import { boardStages, type ProcedureStage } from "./procedure";
+import { progressOf } from "./progress";
 import { workspaceOf } from "./workspaces";
 
 const task = (id: string, patch: Parameters<typeof makeCampaignNode>[1] = {}) => legacyTask(makeCampaignNode(id, patch));
@@ -33,4 +34,10 @@ describe("project board columns", () => {
     expect(workspaceOf({ running_nodes: [{ issue_url: "https://github.com/example/CookingHeart/issues/1" }] })).toBe("cookingheart");
     expect(workspaceOf({ running_nodes: [] })).toBe("agentdesk");
   });
+});
+
+it("leaves skipped work out of progress and keeps whole percentages exact", () => {
+  expect(progressOf({ done: 1, total: 2, skipped: 1 })).toEqual({ scope: 1, ratio: 1, percent: 100 });
+  expect(progressOf({ done: 29, total: 100, skipped: 0 }).percent).toBe(29);
+  expect(progressOf({ done: 0, total: 2, skipped: 2 })).toEqual({ scope: 0, ratio: 0, percent: 0 });
 });

@@ -344,8 +344,9 @@ describe("Project pipeline", () => {
       root.render(<CampaignPipeline campaign={adkCriticalPathDemoCampaign} tasks={tasks} tr={koTr} />);
     });
     const text = container.querySelector(".campaign-pipeline")!.textContent;
-    expect(text).toContain("지금 가장 많이 머무는 단계는 구현(3개)예요.");
+    expect(text).toContain("지금 가장 많이 머무는 단계는 구현(4개)예요.");
     expect(text).toContain("수리는 지금까지 1번 있었어요.");
+    expect(text).toMatch(/작업 4개[^]*막힘 1/);
     expect(container.querySelector(".aui-agent-state-machine")).not.toBeNull();
     expect(container.querySelectorAll('.campaign-pipeline [role="tab"]')).toHaveLength(0);
   });

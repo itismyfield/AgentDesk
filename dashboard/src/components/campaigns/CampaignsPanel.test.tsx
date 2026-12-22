@@ -156,9 +156,11 @@ it("lists the projects with one progress rule and opens one from its row", async
   await go("/projects");
   expect(document.querySelector(".campaign-node-detail")).toBeNull();
   expect(row("ongoing")).not.toBeNull();
+  expect(window.location.search).toBe("");
 });
 
 it("says so when the linked project does not exist", async () => {
+  vi.mocked(getCampaignDetail).mockRejectedValue(new ApiRequestError("Not found", { status: 404 }));
   await render(at("gone"));
   expect(page()).toContain("This project was not found.");
 });
@@ -169,6 +171,27 @@ it("retains the prior checkpoint and explicitly marks a failed refresh", async (
   await poll(new Error("Offline"));
   expect(page()).toContain("Showing the previous snapshot");
   expect(page()).toContain("Inspect the latest diff");
+});
+
+it("retries the open project itself and keeps its failure off the list", async () => {
+  await render();
+  await poll(new Error("Offline"));
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: { ...campaign, revision: 6, title: "Back online" }, live: {} });
+  await act(async () => button("Retry").click());
+  expect(page()).toContain("Back online");
+  expect(page()).not.toContain("Offline");
+  expect(getCampaigns).toHaveBeenCalledTimes(1);
+  await poll(new Error("Offline"));
+  await go("/projects");
+  expect(page()).not.toContain("Offline");
+});
+
+it("opens a project created after the list was read", async () => {
+  await render();
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: { ...campaign, id: "fresh", title: "Fresh project" }, live: {} });
+  await go(at("fresh"));
+  expect(page()).toContain("Fresh project");
+  expect(page()).not.toContain("This project was not found.");
 });
 
 it("shows an empty state and distinguishes initial fetch failure", async () => {
@@ -467,15 +490,15 @@ it("reads the list once, then only the open project once a minute, and nothing w
     const back = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     await back();
     expect(getCampaignDetail).toHaveBeenCalledTimes(1);
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
     await act(async () => { vi.advanceTimersByTime(180_000); });
     expect(getCampaignDetail).toHaveBeenCalledTimes(1);
-    Reflect.deleteProperty(document, "visibilityState");
+    Reflect.deleteProperty(document, "hidden");
     await back();
     expect(getCampaignDetail).toHaveBeenCalledTimes(2);
     expect(getCampaigns).toHaveBeenCalledTimes(1);
   } finally {
-    Reflect.deleteProperty(document, "visibilityState");
+    Reflect.deleteProperty(document, "hidden");
   }
 });
 

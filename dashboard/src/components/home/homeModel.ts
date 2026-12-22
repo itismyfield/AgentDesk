@@ -21,6 +21,7 @@ import { cardTitle, coerceTimestampMs } from "../agent-manager/kanban-utils";
 import { campaignLocationQuery } from "../campaigns/relationsEditorModel";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
+import { progressOf } from "../projects/progress";
 
 export type Tr = (ko: string, en: string) => string;
 export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
@@ -792,6 +793,7 @@ const LEGACY_ORDER: HomeLegacySummary["status"][] = ["active", "paused", "planne
 
 function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
   const { node_counts: counts, node_total: total } = campaign;
+  const { scope, ratio } = progressOf({ done: counts.completed, total, skipped: counts.skipped });
   const [label, tone]: [string, HomeTone] = campaign.status === "active"
     ? [tr("진행 중", "Active"), "info"]
     : campaign.status === "paused" ? [tr("멈춤", "Paused"), "warn"] : [tr("준비됨", "Planned"), "neutral"];
@@ -802,9 +804,9 @@ function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
     status: join(label, tr(`작업 ${total}개`, `${total} tasks`)),
     tone,
     to: `/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`,
-    ratio: total ? counts.completed / total : null,
+    ratio: scope ? ratio : null,
     line: join(
-      tr(`${total}개 중 ${counts.completed}개 끝남`, `${counts.completed} of ${total} done`),
+      tr(`${scope}개 중 ${counts.completed}개 끝남`, `${counts.completed} of ${scope} done`),
       counts.running > 0 && tr(`진행 중 ${counts.running}`, `${counts.running} running`),
       counts.blocked > 0 && tr(`막힘 ${counts.blocked}`, `${counts.blocked} blocked`),
     ),

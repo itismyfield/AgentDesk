@@ -1,6 +1,8 @@
 import { Check, ChevronsUpDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { ROW_HOVER_CLASS, cn } from "../common/KitPrimitives";
+import { focusMenuItem, handleMenuKeys } from "../common/menuKeys";
 import { WORKSPACES, useProjectScope, type WorkspaceEntry } from "./workspaces";
 
 export function WorkspaceMark({ workspace, className }: { workspace: WorkspaceEntry; className?: string }) {
@@ -20,8 +22,12 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
   useEffect(() => {
     if (!open) return;
+    focusMenuItem(menu.current, '[aria-checked="true"]');
     const onPointer = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -41,9 +47,20 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
   if (!scope) return null;
   const { workspace, selectWorkspace } = scope;
   const name = (entry: WorkspaceEntry) => entry.label[isKo ? 0 : 1];
+  const choose = (id: WorkspaceEntry["id"]) => {
+    setOpen(false);
+    trigger.current?.focus();
+    if (id === workspace.id) return;
+    selectWorkspace(id);
+    if (pathname.startsWith("/projects")) void navigate("/projects");
+  };
   const label = isKo ? `워크스페이스: ${name(workspace)}` : `Workspace: ${name(workspace)}`;
   return (
-    <div ref={root} className="relative min-w-0 flex-1">
+    <div
+      ref={root}
+      className="relative min-w-0 flex-1"
+      onKeyDown={(event) => { if (open) handleMenuKeys(event, menu.current, () => setOpen(false)); }}
+    >
       <button
         ref={trigger}
         type="button"
@@ -69,6 +86,7 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
       </button>
       {open ? (
         <div
+          ref={menu}
           role="menu"
           aria-label={isKo ? "워크스페이스 고르기" : "Choose a workspace"}
           className="absolute top-full left-0 z-40 mt-1 w-56 rounded-[var(--r-lg)] bg-[var(--bg-2)] p-1 shadow-[var(--shadow-md)]"
@@ -79,11 +97,7 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
               type="button"
               role="menuitemradio"
               aria-checked={entry.id === workspace.id}
-              onClick={() => {
-                selectWorkspace(entry.id);
-                setOpen(false);
-                trigger.current?.focus();
-              }}
+              onClick={() => choose(entry.id)}
               className={cn("flex h-9 w-full items-center gap-2 rounded-[var(--r-sm)] border-0 bg-transparent px-2 text-left text-[13.5px] text-[var(--fg)] pointer-coarse:h-11", ROW_HOVER_CLASS)}
             >
               <WorkspaceMark workspace={entry} className="size-5" />

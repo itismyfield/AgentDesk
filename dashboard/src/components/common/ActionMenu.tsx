@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { MoreHorizontal } from "lucide-react";
+import { focusMenuItem, handleMenuKeys } from "./menuKeys";
 import { Modal } from "./overlay/Modal";
 
 export interface ActionMenuItem {
@@ -38,7 +39,7 @@ export function ActionMenu({ label, items, className = "" }: ActionMenuProps) {
 
   useEffect(() => {
     if (!open) return undefined;
-    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    focusMenuItem(menuRef.current);
     const onPointerDown = (event: PointerEvent | MouseEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) {
         setOpen(false);
@@ -63,33 +64,7 @@ export function ActionMenu({ label, items, className = "" }: ActionMenuProps) {
   }, [open]);
 
   const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!open) return;
-    if (event.key === "Tab") {
-      setOpen(false);
-      return;
-    }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    const enabled = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
-    if (enabled.length === 0) return;
-    event.preventDefault();
-    if (event.key === "Home") {
-      enabled[0]?.focus({ preventScroll: true });
-      return;
-    }
-    if (event.key === "End") {
-      enabled[enabled.length - 1]?.focus({ preventScroll: true });
-      return;
-    }
-    const current = enabled.indexOf(document.activeElement as HTMLButtonElement);
-    const next =
-      event.key === "ArrowDown"
-        ? current < 0
-          ? 0
-          : (current + 1) % enabled.length
-        : current <= 0
-          ? enabled.length - 1
-          : current - 1;
-    enabled[next]?.focus({ preventScroll: true });
+    if (open) handleMenuKeys(event, menuRef.current, () => setOpen(false));
   };
 
   const run = async (item: ActionMenuItem) => {

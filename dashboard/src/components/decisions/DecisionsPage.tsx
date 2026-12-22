@@ -53,8 +53,12 @@ export default function DecisionsPage({ isKo, agents }: { isKo: boolean; agents:
       </div>
     );
   }
+  const stale = digest?.failed && digest.data
+    ? <p role="status" className="m-0 mb-3 text-xs text-[var(--warn-fg)]">{tr("최신 상태를 읽지 못했어요. 마지막으로 읽은 내용을 보여 드려요.", "Could not refresh. Showing what was last read.")}</p>
+    : null;
   return (
     <PageFrame testId="decisions-page" title={tr("결정", "Decisions")} description={tr("내 선택을 기다리는 일이에요. 워크스페이스를 가리지 않고 모아요.", "Choices waiting for you, from every workspace.")}>
+      {stale}
       {body}
     </PageFrame>
   );

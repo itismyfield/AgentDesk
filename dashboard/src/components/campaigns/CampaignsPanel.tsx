@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { deleteCampaign, type Campaign } from "../../api/campaigns";
 import { ApiRequestError } from "../../api/httpClient";
 import { PageFrame } from "../../app/PageFrame";
+import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import { useShellFocus } from "../../app/shellFocus";
 import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
@@ -32,7 +33,6 @@ import "./campaigns.css";
 
 const STATUS_TONE: Record<Campaign["status"], DotTone> = { active: "info", planned: "neutral", paused: "warn", completed: "ok", cancelled: "neutral" };
 const POLL_MS = 60_000;
-const RETURN_READ_MS = 15_000;
 // Route paths match without regard to a trailing slash or case.
 const samePage = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
 
@@ -40,7 +40,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
   const tr: Tr = useCallback((ko, en) => language === "ko" ? ko : en, [language]);
   const [linked] = useState(() => parseCampaignLocation(window.location.search));
   const legacy = useLegacyCampaigns();
-  const { campaigns, live, loading, error, refreshedAt, onSaved, onDeleted } = legacy;
+  const { campaigns, live, loading, detailError, refreshedAt, onSaved, onDeleted } = legacy;
   const [deleteTarget, setDeleteTarget] = useState<Campaign | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -53,9 +53,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
     return next;
   });
   const [selectedId, setSelectedId] = useState<string | null>(() => linked?.campaign ?? null);
-  const selectedPartial = campaigns.some((value) => value.id === selectedId && value.nodes_partial);
   const { refresh, refreshCampaign } = legacy;
-  useEffect(() => { if (selectedPartial && selectedId) void refreshCampaign(selectedId); }, [selectedPartial, selectedId, refreshCampaign]);
   const [node, setNode] = useState<string | null>(linked?.node ?? null);
   const [detailView, setDetailView] = useState<CampaignDetailView>(() => linked?.view ?? "overview");
   const [edit, setEdit] = useState<{ campaign: string; scope: EditScope } | null>(() =>
@@ -66,24 +64,32 @@ export default function CampaignsPanel({ language }: { language: string }) {
   const leave = useRef<((proceed: () => void) => void) | null>(null);
   const leaveEditor = (proceed: () => void) => leave.current ? leave.current(proceed) : proceed();
   const campaign = campaigns.find((value) => value.id === selectedId);
-  const readAt = useRef({ list: 0, any: 0 });
-  const readShown = useRef(() => {});
-  readShown.current = () => {
-    const now = Date.now();
-    readAt.current.any = now;
-    if (campaign && !error) { void refreshCampaign(campaign.id); return; }
-    readAt.current.list = now;
-    void refresh(true);
-  };
-  useEffect(() => {
-    readAt.current = { list: Date.now(), any: Date.now() };
-    void refresh();
-    const interval = window.setInterval(() => { if (document.visibilityState === "visible") readShown.current(); }, POLL_MS);
-    const onVisibility = () => { if (document.visibilityState === "visible" && Date.now() - readAt.current.any >= RETURN_READ_MS) readShown.current(); };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => { window.clearInterval(interval); document.removeEventListener("visibilitychange", onVisibility); };
+  const listReadAt = useRef(0);
+  const detailReadAt = useRef(new Map<string, number>());
+  const readList = useCallback((quiet: boolean) => {
+    listReadAt.current = Date.now();
+    void refresh(quiet);
   }, [refresh]);
-  useEffect(() => { if (!selectedId && Date.now() - readAt.current.list >= POLL_MS) readShown.current(); }, [selectedId]);
+  const readDetail = useCallback((id: string) => {
+    detailReadAt.current.set(id, Date.now());
+    void refreshCampaign(id);
+  }, [refreshCampaign]);
+  useEffect(() => readList(false), [readList]);
+  useEffect(() => {
+    if (!selectedId && Date.now() - listReadAt.current >= POLL_MS) readList(true);
+    return pollWhileVisible(() => { if (selectedId) readDetail(selectedId); else readList(true); }, POLL_MS);
+  }, [selectedId, readDetail, readList]);
+  const listSettled = refreshedAt !== null || legacy.error !== null;
+  const heldInFull = campaign !== undefined && !campaign.nodes_partial;
+  useEffect(() => {
+    if (!selectedId || !listSettled) return;
+    const at = detailReadAt.current.get(selectedId);
+    if (heldInFull && (at === undefined || Date.now() - at < POLL_MS)) return;
+    readDetail(selectedId);
+  }, [selectedId, listSettled, heldInFull, readDetail]);
+  const failedDetail = detailError && detailError.id === selectedId ? detailError : null;
+  const missing = !campaign && failedDetail?.notFound === true;
+  const error = missing ? null : failedDetail?.message ?? (campaign && selectedId ? null : legacy.error);
 
   const effectiveView: CampaignDetailView =
     (campaign?.nodes.length === 0 && detailView === "relations")
@@ -115,18 +121,20 @@ export default function CampaignsPanel({ language }: { language: string }) {
     if (selectedId) setEditing(scope);
   };
   const [home] = useState(() => window.location.pathname);
+  const routed = useLocation();
+  const shownKey = useRef(routed.key);
   const currentPathname = window.location.pathname;
   const currentSearch = window.location.search;
   useEffect(() => {
+    if (shownKey.current !== routed.key) return;
     const { pathname, search, hash } = window.location;
     const onEditorEntry = currentEditorToken() !== null;
-    if (!query || !samePage(pathname, home) || (editing && !phone && !onEditorEntry) || isOrphanedEditorEntry()) return;
-    if (search !== query) window.history.replaceState(window.history.state, "", `${pathname}${query}${hash}`);
-  }, [query, home, editing, phone, currentPathname, currentSearch]);
+    if (!samePage(pathname, home) || (editing && !phone && !onEditorEntry) || isOrphanedEditorEntry()) return;
+    const shown = query ?? (parseCampaignLocation(search) ? "" : search);
+    if (search !== shown) window.history.replaceState(window.history.state, "", `${pathname}${shown}${hash}`);
+  }, [query, home, editing, phone, currentPathname, currentSearch, routed.key]);
 
-  const routed = useLocation();
   const navigate = useNavigate();
-  const shownKey = useRef(routed.key);
   useEffect(() => {
     if (shownKey.current === routed.key) return;
     shownKey.current = routed.key;
@@ -141,6 +149,14 @@ export default function CampaignsPanel({ language }: { language: string }) {
     else apply();
   });
   const scope = useProjectScope();
+  const placedId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!campaign) { placedId.current = null; return; }
+    if (!scope || placedId.current === campaign.id) return;
+    placedId.current = campaign.id;
+    const own = workspaceOf(campaign);
+    if (own !== scope.workspace.id) scope.selectWorkspace(own);
+  }, [campaign, scope]);
   const inScope = campaigns.filter((value) => !scope || workspaceOf(value) === scope.workspace.id);
   const entries = inScope.map((value) => legacyEntry(value, live[value.id], tr));
 
@@ -153,19 +169,19 @@ export default function CampaignsPanel({ language }: { language: string }) {
     setDeleteError(null);
     try {
       await deleteCampaign(targetId);
-      if (selectedId === targetId) { setNode(null); setEdit(null); }
+      if (selectedId === targetId) { setSelectedId(null); setNode(null); setEdit(null); }
       onDeleted(targetId);
       setDeleteTarget(null);
       navigate("/projects");
     } catch (cause) {
       if (cause instanceof ApiRequestError && cause.status === 404) {
-        if (selectedId === targetId) { setNode(null); setEdit(null); }
+        if (selectedId === targetId) { setSelectedId(null); setNode(null); setEdit(null); }
         onDeleted(targetId);
         setDeleteTarget(null);
         navigate("/projects");
       } else if (cause instanceof ApiRequestError && cause.status === 409) {
         setDeleteError(tr("진행 중인 프로젝트는 삭제할 수 없어요. 먼저 일시정지하거나 취소한 뒤 다시 시도하세요.", "Active projects cannot be deleted. Pause or cancel it first."));
-        void refreshCampaign(targetId);
+        readDetail(targetId);
       } else {
         setDeleteError(cause instanceof Error ? cause.message : tr("프로젝트를 삭제하지 못했습니다.", "Could not delete the project."));
       }
@@ -211,7 +227,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
       editing={drafts[`${campaign.id}:${openNode.id}`] ?? null} onDraftChange={(draft, expected) => onDraftChange(`${campaign.id}:${openNode.id}`, draft, expected)} /> } : null}
     onCloseTask={() => setNode(null)} />;
 
-  const legacyError = error && <WidgetState kind={campaigns.length ? "stale" : "error"} title={tr("프로젝트를 갱신하지 못했습니다.", "Could not refresh projects.")} description={error + (campaigns.length ? tr(" · 이전 내용을 표시 중입니다.", " · Showing the previous snapshot.") : "")} action={<Button variant="secondary" size="sm" onClick={() => void legacy.refresh()}>{tr("다시 시도", "Retry")}</Button>} />;
+  const legacyError = error && <WidgetState kind={(selectedId ? campaign : campaigns.length) ? "stale" : "error"} title={tr("프로젝트를 갱신하지 못했습니다.", "Could not refresh projects.")} description={error + ((selectedId ? campaign : campaigns.length) ? tr(" · 이전 내용을 표시 중입니다.", " · Showing the previous snapshot.") : "")} action={<Button variant="secondary" size="sm" onClick={() => { if (selectedId && listSettled) readDetail(selectedId); if (!selectedId || !campaign) readList(false); }}>{tr("다시 시도", "Retry")}</Button>} />;
   const fullEditor = editing && !phone && campaign;
   useShellFocus(!!fullEditor);
   if (fullEditor) return <section data-testid="campaigns-page" className={`${CAMPAIGN_SCOPE} h-full min-w-0 text-sm`}>
@@ -222,7 +238,6 @@ export default function CampaignsPanel({ language }: { language: string }) {
   </section>;
 
   const isKo = language === "ko";
-  const missing = selectedId && !campaign && refreshedAt !== null;
   const deleteModal = deleteTarget && <Modal
     open
     onClose={() => { if (!deleting) { setDeleteTarget(null); setDeleteError(null); } }}
@@ -248,7 +263,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
     <div className="grid min-w-0 gap-4">
       {legacyError}
       {refreshedAt === null && !error ? <WidgetState kind="loading" title={tr("프로젝트를 불러오고 있어요.", "Loading projects.")} />
-        : refreshedAt === null ? null : <ProjectList entries={entries} campaigns={inScope} workspaceName={scope?.workspace.label[isKo ? 0 : 1] ?? "AgentDesk"} loading={loading} onRefresh={() => void refresh()} isKo={isKo} tr={tr} />}
+        : refreshedAt === null ? null : <ProjectList entries={entries} campaigns={inScope} workspaceName={scope?.workspace.label[isKo ? 0 : 1] ?? "AgentDesk"} loading={loading} onRefresh={() => readList(false)} isKo={isKo} tr={tr} />}
     </div>
   </PageFrame>;
 
@@ -257,7 +272,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
       <div className="grid min-w-0 gap-3">
         {phone ? <Link to="/projects" className="flex min-h-11 w-fit items-center gap-1 text-[13px] text-[var(--fg-muted)]"><ChevronLeft size={16} aria-hidden />{tr("프로젝트", "Projects")}</Link> : null}
         {legacyError}
-        {!campaign && !error && refreshedAt === null ? <WidgetState kind="loading" title={tr("프로젝트를 불러오고 있어요.", "Loading the project.")} /> : null}
+        {!campaign && !error && !missing ? <WidgetState kind="loading" title={tr("프로젝트를 불러오고 있어요.", "Loading the project.")} /> : null}
         {missing ? <div className="grid justify-items-center gap-2 py-16 text-center"><strong className="text-[14.5px]">{tr("이 프로젝트를 찾을 수 없어요.", "This project was not found.")}</strong><Cap><Link to="/projects" className="text-[var(--accent-fg)] underline">{tr("전체 프로젝트 보기", "See all projects")}</Link></Cap></div> : null}
         {legacyDetail}
         {deleteModal}

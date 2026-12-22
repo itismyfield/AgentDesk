@@ -1,17 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { lazy, Suspense, useCallback, useMemo } from "react";
+import { Suspense, useCallback, useMemo } from "react";
 import { useSearchParams } from "react-router";
 import { getReleaseNote, getReleaseNotes } from "../../api/releaseNotes";
 import { PageFrame } from "../../app/PageFrame";
+import { lazyRoute } from "../../app/staleChunkReload";
 import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
+import { CardBoundary } from "../common/CardBoundary";
 import { Cap, cn } from "../common/KitPrimitives";
 import { Drawer } from "../common/overlay/Drawer";
 import { entriesByDay, monthDays, monthOf, releaseEntries, shiftMonth, todayKey, type CalendarEntry, type CalendarSource } from "./calendarModel";
 
-const ReleaseNoteSurface = lazy(() => import("../release-notes/ReleaseNoteSurface"));
+const ReleaseNoteSurface = lazyRoute(() => import("../release-notes/ReleaseNoteSurface"));
 
 const SOURCE_COLOR: Record<CalendarSource, string> = { release: "var(--accent)", google: "var(--ok)", record: "var(--warn)" };
 const WEEKDAYS: Array<[string, string]> = [["일", "Sun"], ["월", "Mon"], ["화", "Tue"], ["수", "Wed"], ["목", "Thu"], ["금", "Fri"], ["토", "Sat"]];
@@ -98,7 +100,7 @@ export default function CalendarPage({ isKo, isMobileViewport }: { isKo: boolean
                   <button
                     type="button"
                     aria-pressed={isSelected}
-                    aria-label={`${cell.key}, ${tr(`기록 ${items.length}개`, `${items.length} entries`)}`}
+                    aria-label={list.data ? `${cell.key}, ${tr(`기록 ${items.length}개`, `${items.length} entries`)}` : cell.key}
                     onClick={() => update({ day: cell.key, note: null })}
                     className={cn("flex border-0 bg-transparent text-xs leading-4 tabular-nums", isMobileViewport ? "min-h-13 w-full flex-col items-center gap-1 pt-1.5" : "rounded-full p-0")}
                   >
@@ -126,7 +128,7 @@ export default function CalendarPage({ isKo, isMobileViewport }: { isKo: boolean
         {isMobileViewport ? (
           <section aria-label={selectedDay} className="grid min-w-0">
             <h2 className="m-0 px-2 pb-1 text-[13.5px] font-semibold">{tr(`${Number(selectedDay.slice(5, 7))}월 ${Number(selectedDay.slice(8, 10))}일`, selectedDay)}</h2>
-            {dayEntries.length ? dayEntries.map(entryRow) : <Cap className="px-2 py-2">{list.isPending ? tr("불러오는 중이에요.", "Loading.") : tr("기록이 없어요.", "Nothing recorded.")}</Cap>}
+            {dayEntries.length ? dayEntries.map(entryRow) : <Cap className="px-2 py-2">{list.data ? tr("기록이 없어요.", "Nothing recorded.") : list.isError ? tr("기록을 읽지 못해 확인할 수 없어요.", "Records could not be read.") : tr("불러오는 중이에요.", "Loading.")}</Cap>}
           </section>
         ) : null}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--fg-muted)]">
@@ -138,9 +140,11 @@ export default function CalendarPage({ isKo, isMobileViewport }: { isKo: boolean
         {detail.isError ? (
           <SectionErrorRetry message={tr("이 노트를 불러오지 못했어요.", "Could not load this note.")} retryLabel={tr("다시 시도", "Retry")} onRetry={() => void detail.refetch()} />
         ) : detail.data ? (
-          <Suspense fallback={<SectionLoading label={tr("노트를 불러오는 중", "Loading the note")} />}>
-            <ReleaseNoteSurface note={detail.data} tr={tr} />
-          </Suspense>
+          <CardBoundary key={detail.data.id} name={tr("이 노트", "this note")} isKo={isKo}>
+            <Suspense fallback={<SectionLoading label={tr("노트를 불러오는 중", "Loading the note")} />}>
+              <ReleaseNoteSurface note={detail.data} tr={tr} />
+            </Suspense>
+          </CardBoundary>
         ) : <SectionLoading label={tr("노트를 불러오는 중", "Loading the note")} />}
       </Drawer>
     </PageFrame>

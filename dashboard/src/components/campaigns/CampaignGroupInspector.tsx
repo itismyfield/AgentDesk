@@ -65,7 +65,7 @@ export default function CampaignGroupInspector({ overview, nodes, live, chosen, 
     </aside>;
   }
 
-  const { counts, percent, total, blockedIds } = group.progress;
+  const { counts, percent, total, scope, blockedIds } = group.progress;
   /** Dependencies per neighbouring group, on the given side of this one. */
   const neighbours = (side: "source" | "target") => {
     const sums = new Map<string, number>();
@@ -76,7 +76,7 @@ export default function CampaignGroupInspector({ overview, nodes, live, chosen, 
     <InspSection className="gap-1 border-t-0">
       <Cap>{tr("그룹", "Group")}</Cap>
       <h3 className="m-0 text-base text-[var(--fg)] [overflow-wrap:anywhere]">{label(group.key)}</h3>
-      <Cap><Num>{tr(`완료 ${counts.completed}/${total} · ${percent}%`, `${counts.completed}/${total} done · ${percent}%`)}</Num></Cap>
+      <Cap><Num>{tr(`완료 ${counts.completed}/${scope} · ${percent}%`, `${counts.completed}/${scope} done · ${percent}%`)}</Num></Cap>
       <MeterBar ratio={percent / 100} tone="ok" className="mt-1" />
       {!opened && <div className="pt-2"><Button variant="primary" onClick={() => onOpenGroup(group.key)}>{tr("그룹 열기", "Open group")}</Button></div>}
     </InspSection>

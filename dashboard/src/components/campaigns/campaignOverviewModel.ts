@@ -117,10 +117,6 @@ export function ledgerRepairs(tasks: readonly OverviewTask[], tr: Tr) {
   return { count, text };
 }
 
-export function ledgerStageNames(tasks: readonly OverviewTask[], tr: Tr) {
-  return [...new Set(tasks.flatMap((task) => task.ledger ? [tr(...task.ledger.label)] : []))].join(" · ");
-}
-
 /** The assignee's agent by id, name or alias; no match means no icon. */
 export function findAgent(roster: Agent[] | null, name: string | null): Agent | undefined {
   const key = name?.trim().toLowerCase();
@@ -148,9 +144,11 @@ export function effectiveRelationCounts(nodes: ReadonlyArray<CampaignNode>, live
   const tasks = nodes.map((node) => legacyTask(node, live?.[node.id]));
   const counts = taskCounts(tasks);
   const total = nodes.length;
+  const { scope, percent } = progressOf({ done: counts.done, total, skipped: counts.skipped });
   return {
     total,
-    percent: progressOf({ done: counts.done, total, skipped: counts.skipped }).percent,
+    scope,
+    percent,
     blockedIds: new Set(tasks.filter((task) => task.attention && !task.gate && task.status !== "failed").map((task) => task.id)),
     counts: {
       completed: counts.done,
