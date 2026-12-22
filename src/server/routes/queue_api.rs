@@ -391,7 +391,8 @@ mod cancel_queue_preserve_pg_tests {
                         queue.iter().map(|x| x.message_id.get()).collect::<Vec<_>>()
                     };
                     if row == "corrupt" {
-                        let disk = load_channel_pending_queue_for_tests(&provider, "tokB", channel).0;
+                        let disk =
+                            load_channel_pending_queue_for_tests(&provider, "tokB", channel).0;
                         assert_eq!(ids(disk), [42], "{row}");
                     }
                     assert_eq!(

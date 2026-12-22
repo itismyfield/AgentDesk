@@ -141,6 +141,11 @@ impl Drop for HealthBarrier {
 }
 
 impl ChannelMailboxRegistry {
+    fn insert_fixture(&self, channel: ChannelId, handle: ChannelMailboxHandle) {
+        handle.register(channel);
+        self.handles.insert(channel, handle);
+    }
+
     pub fn queued_for_test(message_id: u64) -> super::Intervention {
         make_intervention(message_id, "queued", std::time::Instant::now())
     }
@@ -193,12 +198,12 @@ impl ChannelMailboxRegistry {
             sender,
             recovery_done: Arc::new(RecoveryDoneSignal::new()),
         };
-        self.handles.insert(channel, handle);
+        self.insert_fixture(channel, handle);
     }
 
     pub fn insert_unreachable_for_test(&self, channel_id: ChannelId) {
         let handle = closed_handle();
-        self.handles.insert(channel_id, handle);
+        self.insert_fixture(channel_id, handle);
     }
 
     pub fn insert_snapshot_until_finish_for_test(
@@ -226,7 +231,7 @@ impl ChannelMailboxRegistry {
             sender,
             recovery_done: Arc::new(RecoveryDoneSignal::new()),
         };
-        self.handles.insert(channel, handle);
+        self.insert_fixture(channel, handle);
     }
 
     /// An actor that keeps every request and answers none, so each read waits until it is cut.
@@ -243,12 +248,12 @@ impl ChannelMailboxRegistry {
             sender,
             recovery_done: Arc::new(RecoveryDoneSignal::new()),
         };
-        self.handles.insert(channel_id, handle);
+        self.insert_fixture(channel_id, handle);
     }
 
     pub fn insert_reply_dropping_for_test(&self, channel_id: ChannelId) {
         let handle = reply_dropping_handle();
-        self.handles.insert(channel_id, handle);
+        self.insert_fixture(channel_id, handle);
     }
 }
 

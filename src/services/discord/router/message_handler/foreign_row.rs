@@ -171,20 +171,30 @@ mod tests {
     ) -> (Arc<CancelToken>, Result<bool, String>) {
         let create =
             |state: &mut InflightTurnState| inflight::save_inflight_state_create_new(state);
-        promote_and_admit_with(shared, (channel, message), sources, retry, text, create).await
+        let taken = idle_queue_take_next_soft_if_ready(shared, &shared.provider, channel).await;
+        admit_promoted(
+            shared,
+            (channel, message),
+            taken,
+            sources,
+            retry,
+            text,
+            create,
+        )
+        .await
     }
 
     /// The kickoff's dequeue, then what intake does from its claim to the row create verdict.
-    async fn promote_and_admit_with(
+    async fn admit_promoted(
         shared: &Arc<SharedData>,
         (channel, message): (ChannelId, MessageId),
+        taken: crate::services::discord::queue_dispatch::MailboxTakeNextSoftOutcome,
         sources: &[MessageId],
         retry: MessageId,
         text: &str,
         create: impl FnMut(&mut InflightTurnState) -> Result<(), CreateNewInflightError>,
     ) -> (Arc<CancelToken>, Result<bool, String>) {
         let provider = shared.provider.clone();
-        let taken = idle_queue_take_next_soft_if_ready(shared, &provider, channel).await;
         let (item, _, _lease) = taken.into_intervention().expect("queued head");
         assert_eq!(item.message_id, message);
         let token = Arc::new(CancelToken::new());
@@ -406,13 +416,11 @@ mod tests {
     #[tokio::test]
     async fn a_marked_row_left_unsettled_or_taken_by_a_successor_still_refuses() {
         let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
         for (channel, blocked) in [(6_245_601, true), (6_245_602, false)] {
-            let pool = sqlx::postgres::PgPoolOptions::new()
-                .acquire_timeout(std::time::Duration::from_millis(50))
-                .connect_lazy("postgres://agentdesk@127.0.0.1:1/blocked")
-                .unwrap();
             let shared = crate::services::discord::make_shared_data_for_tests_with_storage(
-                blocked.then_some(pool),
+                blocked.then(|| pool.clone()),
             );
             let provider = shared.provider.clone();
             let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
@@ -454,9 +462,14 @@ mod tests {
                 }
                 inflight::save_inflight_state_create_new(state)
             };
-            let (_, verdict) = promote_and_admit_with(
+            let taken = idle_queue_take_next_soft_if_ready(&shared, &provider, channel).await;
+            if blocked {
+                pool.close().await;
+            }
+            let (_, verdict) = admit_promoted(
                 &shared,
                 (channel, message),
+                taken,
                 &[message],
                 message,
                 PROMPT,
@@ -472,7 +485,10 @@ mod tests {
                     verdict,
                     snapshot.cancel_token.is_none(),
                     queued_ids(&snapshot.intervention_queue),
-                    snapshot.intervention_queue.first().map(|item| item.text.as_str()),
+                    snapshot
+                        .intervention_queue
+                        .first()
+                        .map(|item| item.text.as_str()),
                     kept,
                 ),
                 (
@@ -485,5 +501,6 @@ mod tests {
                 "{case}: no spawn, claim released, prompt requeued, row kept"
             );
         }
+        db.drop().await;
     }
 }
