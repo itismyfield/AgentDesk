@@ -198,7 +198,6 @@ pub struct Snapshot {
     stamp: Option<Stamp>,
     expires: Option<DateTime<Utc>>,
     terminal: u64,
-    stop_closed: bool,
     release_stop: Option<(std::ops::Range<u64>, DateTime<Utc>)>,
 }
 impl Snapshot {
@@ -213,7 +212,6 @@ impl Snapshot {
             stamp: None,
             expires: None,
             terminal: 0,
-            stop_closed: false,
             release_stop: None,
         }
     }
@@ -238,31 +236,6 @@ impl Snapshot {
             .entries
             .get(source)
             .is_some_and(|entry| entry.revision == self.revision && entry.turn == self.turn)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn expiry_foreground(&self) -> Foreground {
-        match self.stop_closed {
-            true => Foreground::Idle,
-            false => self.foreground,
-        }
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn idle_turn_started_at(
-        &self,
-        path: &std::path::Path,
-        nonce: &str,
-    ) -> Option<DateTime<Utc>> {
-        let source = self.source.as_ref()?;
-        if self.expiry_foreground() != Foreground::Idle
-            || self.background != Background::Clear
-            || source.path != path
-            || source.nonce != nonce
-        {
-            return None;
-        }
-        self.turn.as_ref().map(|turn| turn.at)
     }
 
     /// Watch holders must not wait on authority or a collector that is waiting on authority.
@@ -605,15 +578,6 @@ fn make_snapshot(
         Foreground::Submitted => frame.turn.as_ref().map(|turn| turn.at + tools::TOOL_LEASE),
         _ => None,
     };
-    let stop_closed = foreground == Foreground::Unknown
-        && !entry.tainted
-        && !entry.tools.uncertain()
-        && frame.caught_up()
-        && frame.stopped > entry.continuation
-        && frame
-            .turn
-            .as_ref()
-            .is_some_and(|turn| frame.stopped > turn.floor);
     let coherent = !entry.tainted && frame.caught_up() && frame.turn.is_some();
     let background = if coherent {
         frame.children.state(&source)
@@ -635,7 +599,6 @@ fn make_snapshot(
         revision: entry.revision,
         stamp: Some(frame.stamp.clone()),
         terminal: frame.terminal,
-        stop_closed,
         release_stop: None,
     }
 }
