@@ -259,7 +259,8 @@ pub(super) async fn check_http_start(
             format!("thread {raw} is archived or locked"),
         ));
     }
-    match tokio::time::timeout(std::time::Duration::from_secs(5), thread.start_allowed()).await {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    match tokio::time::timeout_at(deadline, thread.start_allowed()).await {
         Ok(Ok(true)) => {}
         Ok(Ok(false)) => {
             return Some(target_error(
@@ -278,7 +279,10 @@ pub(super) async fn check_http_start(
             "thread input cannot select a separate execution",
         ));
     }
-    if let Err(error) = thread.check_ready().await {
+    let ready = tokio::time::timeout_at(deadline, thread.wait_start_ready())
+        .await
+        .unwrap_or(Err("thread_output_unready"));
+    if let Err(error) = ready {
         return Some((
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"ok":false,"status":"thread_execution_unavailable",

@@ -22,12 +22,10 @@ impl RoutineStore {
                 run_status: "succeeded",
                 action: Some("complete"),
                 result_json,
-                error: None,
                 checkpoint,
                 last_result,
                 next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                ..Default::default()
             },
         )
         .await
@@ -47,12 +45,10 @@ impl RoutineStore {
                 run_status: "skipped",
                 action: Some("skip"),
                 result_json,
-                error: None,
                 checkpoint,
                 last_result,
                 next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                ..Default::default()
             },
         )
         .await
@@ -71,14 +67,12 @@ impl RoutineStore {
                 run_status: "paused",
                 action: Some("pause"),
                 result_json,
-                error: None,
                 checkpoint,
                 last_result,
                 next_due_at: NextDueAtUpdate::Clear,
                 pause_routine: true,
-                // A script-requested pause is intentional — treat as manual so
-                // auto-resume does NOT restart it without operator intent.
                 pause_reason: Some(PAUSE_REASON_MANUAL),
+                ..Default::default()
             },
         )
         .await
@@ -95,20 +89,16 @@ impl RoutineStore {
             run_id,
             CloseRun {
                 run_status: "failed",
-                action: None,
                 result_json,
                 error: Some(error),
-                checkpoint: None,
                 last_result: Some(error),
                 next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                ..Default::default()
             },
         )
         .await
     }
 
-    #[allow(dead_code)] // public API; callers exist outside the lib (e.g. binary, integration tests)
     pub async fn fail_run_and_pause_routine(
         &self,
         run_id: &str,
@@ -119,14 +109,13 @@ impl RoutineStore {
             run_id,
             CloseRun {
                 run_status: "failed",
-                action: None,
                 result_json,
                 error: Some(error),
-                checkpoint: None,
                 last_result: Some(error),
                 next_due_at: NextDueAtUpdate::Clear,
                 pause_routine: true,
                 pause_reason: Some(PAUSE_REASON_FAILURE),
+                ..Default::default()
             },
         )
         .await
@@ -164,13 +153,11 @@ impl RoutineStore {
                 run_status: "succeeded",
                 action: Some("agent"),
                 result_json: Some(result),
-                error: None,
                 checkpoint: checkpoint
                     .map(crate::services::routines::action::checkpoint::after_confirmed_delivery),
                 last_result: Some("input_enqueued"),
                 next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                ..Default::default()
             },
             Some(input),
             false,
@@ -188,13 +175,9 @@ impl RoutineStore {
                 CloseRun {
                     run_status: "skipped",
                     action: Some("skip"),
-                    result_json: None,
-                    error: None,
-                    checkpoint: None,
-                    last_result: None,
                     next_due_at: NextDueAtUpdate::Clear,
                     pause_routine: true,
-                    pause_reason: None,
+                    ..Default::default()
                 },
                 None,
                 true,
@@ -218,12 +201,10 @@ impl RoutineStore {
                 run_status: "succeeded",
                 action: Some("agent"),
                 result_json,
-                error: None,
                 checkpoint,
                 last_result,
                 next_due_at,
-                pause_routine: false,
-                pause_reason: None,
+                ..Default::default()
             },
         )
         .await
@@ -243,15 +224,15 @@ impl RoutineStore {
                 action: Some("agent"),
                 result_json,
                 error: Some(error),
-                checkpoint: None,
                 last_result: Some(error),
                 next_due_at: if pause {
                     NextDueAtUpdate::Clear
                 } else {
-                    NextDueAtUpdate::from_optional_preserve(None)
+                    NextDueAtUpdate::Preserve
                 },
                 pause_routine: pause,
                 pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
+                checkpoint: None,
             },
         )
         .await

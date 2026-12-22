@@ -25,7 +25,7 @@ pub fn start_launched_turn(
         TurnHost::Tmux | TurnHost::Return(_) => state
             .runtime_kind
             .is_some_and(|runtime| provider_tui(provider, runtime)),
-        TurnHost::Refused(_) => false,
+        TurnHost::StreamJson | TurnHost::Refused(_) => false,
     };
     start(shared, http, provider, state, tui);
 }

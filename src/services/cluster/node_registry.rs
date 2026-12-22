@@ -28,10 +28,8 @@ pub fn online_hub(nodes: &[serde_json::Value]) -> Option<&serde_json::Value> {
 
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
 
-pub(crate) use super::capability_routing::{
-    CapabilityRouteCandidate, CapabilityRouteDecision, select_capability_route,
-};
-use super::intake_worker_capabilities::capabilities_with_runtime_state;
+pub(crate) use super::capability_routing::CapabilityRouteDecision;
+use super::intake_worker_capabilities::NodeState;
 pub use super::intake_worker_capabilities::{
     GatewayWaiterGuard, node_awaits_gateway, node_supports_intake_provider,
     node_supports_intake_request, refresh_worker_node_runtime_capabilities,
@@ -104,20 +102,6 @@ impl ClusterRuntime {
         }
         loop {
             if self.leader_epoch() != Some(epoch) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    }
-
-    // reason: the leadership-transition test exercises this wait directly.
-    #[allow(dead_code)]
-    pub(crate) async fn wait_until_leader(&self) {
-        if !self.enabled {
-            return;
-        }
-        loop {
-            if self.leader_epoch().is_some() {
                 return;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -216,14 +200,6 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
     spawn_probe(config.clone(), pool.clone(), instance_id.clone());
-    crate::services::resident_loops::spawn_resident(
-        "cluster_db_probe",
-        run_db_probe(
-            (*pool.connect_options()).clone(),
-            instance_id.clone(),
-            Duration::from_secs(config.cluster.heartbeat_interval_secs.max(1)),
-        ),
-    );
     spawn_heartbeat_loop(
         pool,
         instance_id.clone(),
@@ -353,7 +329,7 @@ fn spawn_heartbeat_loop(
             } else {
                 ClusterRole::Runner
             };
-            let capabilities = capabilities_with_runtime_state(&base_capabilities);
+            let capabilities = NodeState::new(&base_capabilities).0;
             if let Err(error) = upsert_worker_node(
                 &pool,
                 WorkerNodeRegistration {
@@ -409,64 +385,6 @@ fn spawn_heartbeat_loop(
             }
         }
     })
-}
-
-const DB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Probes DB reachability through one dedicated connection per node, outside the pool and leases.
-/// Pool reconnects cannot mask an outage from this probe.
-async fn run_db_probe(
-    options: sqlx::postgres::PgConnectOptions,
-    instance_id: String,
-    every: Duration,
-) {
-    use sqlx::Connection;
-    let options = options.application_name("agentdesk-db-probe");
-    let (mut conn, mut up, mut down_at) = (None::<sqlx::PgConnection>, true, None::<Instant>);
-    let mut tick = tokio::time::interval(every);
-    loop {
-        tick.tick().await;
-        let ok = match conn.as_mut() {
-            Some(c) => matches!(
-                tokio::time::timeout(DB_PROBE_TIMEOUT, sqlx::query("SELECT 1").execute(c)).await,
-                Ok(Ok(_))
-            ),
-            None => match tokio::time::timeout(
-                DB_PROBE_TIMEOUT,
-                sqlx::PgConnection::connect_with(&options),
-            )
-            .await
-            {
-                Ok(Ok(c)) => {
-                    conn = Some(c);
-                    true
-                }
-                _ => false,
-            },
-        };
-        if !ok {
-            conn = None;
-        }
-        if std::mem::replace(&mut up, ok) != ok {
-            let down_ms = ok
-                .then(|| down_at.take())
-                .flatten()
-                .map(|since| since.elapsed().as_millis() as u64);
-            if !ok {
-                down_at = Some(Instant::now());
-            }
-            crate::services::observability::record_cluster_event(
-                if ok {
-                    "db_recovered"
-                } else {
-                    "db_disconnected"
-                },
-                "node_registry",
-                None,
-                serde_json::json!({"instance_id": instance_id, "scope": "db_probe", "down_ms": down_ms}),
-            );
-        }
-    }
 }
 
 async fn mark_stale_worker_nodes_offline(
@@ -623,16 +541,15 @@ pub async fn list_worker_nodes(
 #[cfg(test)]
 mod tests {
     use super::{
-        AdvisoryLockLease, ClusterRole, ClusterRuntime, LeaderLease, PgPool,
-        WorkerNodeRegistration, auto_node_can_attempt_leadership, current_intake_retry_config,
-        select_capability_route,
+        AdvisoryLockLease, ClusterRole, LeaderLease, PgPool, WorkerNodeRegistration,
+        auto_node_can_attempt_leadership, current_intake_retry_config,
     };
     use crate::config::{BotConfig, ClusterIntakeRoutingMode, Config};
     use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use crate::services::cluster::placement::select_capability_route;
+
     use serde_json::json;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+
     use std::time::Duration;
 
     #[test]
@@ -661,17 +578,6 @@ mod tests {
             config.discord.bots.insert(name.clone(), bot);
             assert_eq!(auto_node_can_attempt_leadership(&config), eligible);
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn wait_until_leader_follows_late_leadership_transition() {
-        let leader_active = Arc::new(AtomicBool::new(false));
-        let runtime = ClusterRuntime::for_test_with_leader(leader_active.clone());
-        let wait = runtime.wait_until_leader();
-        tokio::pin!(wait);
-        assert!(futures::poll!(&mut wait).is_pending());
-        leader_active.store(true, Ordering::Release);
-        await_within(wait, WAIT_CAP).await;
     }
 
     fn labeled_node(id: &str, status: &str, label: &str, heartbeat: &str) -> serde_json::Value {
@@ -783,51 +689,6 @@ mod tests {
             .await
             .unwrap();
         assert!(terminated, "terminate PostgreSQL session {pid}");
-    }
-
-    #[tokio::test]
-    async fn db_probe_reports_disconnect_and_recovery_pg() {
-        let _events = crate::services::observability::async_test_runtime_lock();
-        let fixture = TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let id = format!("probe-{}", uuid::Uuid::new_v4().simple());
-        let probe = tokio::spawn(super::run_db_probe(
-            (*pool.connect_options()).clone(),
-            id.clone(),
-            Duration::from_millis(100),
-        ));
-        let probe_pid = || async {
-            sqlx::query_scalar::<_, i32>("SELECT pid FROM pg_stat_activity WHERE application_name='agentdesk-db-probe' AND datname=current_database()")
-                .fetch_optional(&pool)
-                .await
-                .unwrap()
-        };
-        let pid = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Some(pid) = probe_pid().await {
-                    break pid;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the probe opens its own session");
-        terminate(&pool, pid).await;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while cluster_events("db_recovered", &id).is_empty() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("a cut probe session is reported down, then up again");
-        let lost = cluster_events("db_disconnected", &id);
-        let back = cluster_events("db_recovered", &id);
-        assert_eq!((lost.len(), back.len()), (1, 1));
-        assert!(back[0]["down_ms"].is_u64(), "{back:?}");
-        assert_ne!(probe_pid().await, Some(pid), "the probe reconnects");
-        probe.abort();
-        pool.close().await;
-        fixture.drop().await;
     }
 
     async fn try_leader_lock(pool: &PgPool) -> Option<AdvisoryLockLease> {

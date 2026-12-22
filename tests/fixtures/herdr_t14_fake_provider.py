@@ -60,6 +60,8 @@ def wait_file(path):
 def wait_dialog_release(path):
     while not path.is_file():
         if select.select([0], [], [], 0.025)[0] and not path.is_file():
+            if not os.read(0, 1):
+                raise SystemExit(0)
             append(CASE / "early-inputs.jsonl", {"at": stamp(), "provider": PROVIDER})
             raise RuntimeError("input before release")
 
@@ -164,6 +166,8 @@ scripted = script_path.is_file()
 resumed = False
 if scripted:
     script = json.loads(script_path.read_text())
+    if script["pane_env"] == "HERDR_PANE_ID":
+        assert not os.environ.get("TMUX_PANE"), "new thread must not run in tmux"
     pane = os.environ[script["pane_env"]]
     assert pane
     executable = pathlib.Path(sys.argv[0]).resolve()
@@ -548,6 +552,11 @@ def run(events):
             joined_input(turn)
         elif kind == "wait":
             (wait_dialog_release if event.get("modal") else wait_file)(CASE / event["wait"])
+        elif kind == "interrupt":
+            ready("• Working (1s • esc to interrupt)" if PROVIDER == "codex" else "· Actioning… (4m 7s · esc to interrupt)")
+            atomic(CASE / "blocked.json", {"turn": turn})
+            assert os.read(0, 1) == b"\x1b"
+            atomic(CASE / "interrupted.json", {"turn": turn})
         elif kind == "record":
             row = stamped(event["record"])
             if PROVIDER == "claude" and row["type"] == "assistant":
@@ -619,4 +628,5 @@ try:
             break
         append(CASE / "post-inputs.jsonl", {"raw_bytes": list(extra)})
 finally:
-    termios.tcsetattr(0, termios.TCSANOW, original)
+    if os.isatty(0):
+        termios.tcsetattr(0, termios.TCSANOW, original)

@@ -121,6 +121,46 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
         let parent = ChannelId::new(9_747_101 + index as u64 * 10);
         let thread = ChannelId::new(parent.get() + 1);
         let host = HeadlessHost::with_thread(parent, thread, provider.clone()).await;
+        use crate::services::herdr_admission::{Admission, force_for_test};
+        use crate::services::tui_o::cutover::{intake_route, test_override};
+        let hosts = crate::config::session_hosts::force_for_test(
+            Some("test-node"),
+            &[(parent.get(), "test-node")],
+        );
+        let tui = intake_route::provider_kind(provider.as_str()).map(|kind| {
+            let boot = test_override::force_channels(&[(parent.get(), kind)]);
+            let root = crate::config::runtime_root().unwrap();
+            let (store, era) = crate::services::herdr_launch::o_store_for_test(
+                &root,
+                &[parent.get(), thread.get()],
+            );
+            for id in [parent.get(), thread.get()] {
+                store
+                    .open_channel(&era, id)
+                    .unwrap()
+                    .unwrap()
+                    .set_binding_checkpoint(1)
+                    .unwrap();
+            }
+            let intake = intake_route::test_probe::answer_with(move |id| {
+                if id == parent.get() {
+                    return true;
+                }
+                id == thread.get()
+                    && store.peek_binding_checkpoint(id).unwrap().is_some()
+                    && test_override::with_channels(|boot| {
+                        boot.and_then(|boot| boot.child(id))
+                            .and_then(Result::ok)
+                            .is_some_and(|child| child.candidate.confirm_store_for_test())
+                    })
+            });
+            let switch = crate::services::turn_host::force_switch_for_test(Some(true));
+            let codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
+            let writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+            let admission =
+                force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
+            (admission, writer, codex, switch, intake, boot)
+        });
         let agent = "thread-start-agent";
         sqlx::query(
             "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, $1, $2, $3)",
@@ -306,11 +346,13 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             [expected.clone(), expected]
         );
         assert_eq!(HeadlessHost::dispatches(thread), 0);
+        drop((tui, hosts));
         if index == 1 {
             host.hold_managed_row(parent);
             HeadlessHost::count_dispatches(parent);
             let input = json!({"prompt":"behind foreign row", "channel_id":parent.to_string(),
-            "origin_id":"managed-collision"})
+            "origin_id":"managed-collision", "source":"wake-watch",
+            "metadata":{"routine_id":"foreign-row-routine"}})
             .to_string();
             let queued = post(&app, &uri, &input).await;
             assert_eq!(queued.0, StatusCode::OK, "{}", queued.1);
@@ -322,6 +364,26 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             );
             host.assert_managed_row_preserved(parent).await;
             assert_eq!(HeadlessHost::dispatches(parent), 0);
+            let captured = host.capture_turn(parent, "foreign-routine");
+            HeadlessHost::count_dispatches(parent);
+            assert!(crate::services::discord::clear_inflight_state(
+                &provider,
+                parent.get()
+            ));
+            let kick = || {
+                crate::services::discord::queue_io::kick_idle_queue_channel_if_context_available(
+                    &host.shared,
+                    &provider,
+                    parent,
+                    "foreign routine row released",
+                )
+            };
+            let (_, (submitted, _)) = tokio::join!(kick(), captured);
+            assert!(submitted.contains("foreign-row-routine"), "{submitted}");
+            assert!(submitted.contains("behind foreign row"), "{submitted}");
+            kick().await;
+            assert!(queue_texts(&host.shared, parent.get()).await.is_empty());
+            assert_eq!(HeadlessHost::dispatches(parent), 1);
         }
         if index == 0 {
             HeadlessHost::count_dispatches(parent);

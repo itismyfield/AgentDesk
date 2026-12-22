@@ -43,6 +43,8 @@ pub(super) async fn resolve_channel(
         .and_then(|p| p.home_instance_id)
     };
     let ctx = Placement {
+        nodes: Default::default(),
+        agent: Default::default(),
         mode: IntakeRoutingMode::Enforce,
         provider,
         channel_id: channel,

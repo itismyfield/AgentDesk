@@ -61,9 +61,9 @@ impl HerdrLaunchHost for Launcher {
         _: &HerdrLaunchEndpoint,
         parent: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
         _: &ServerWitness,
-    ) -> Result<String, String> {
+    ) -> Result<Option<String>, String> {
         if parent.pane == "parent-pane" {
-            Ok("parent-workspace".into())
+            Ok(Some("parent-workspace".into()))
         } else {
             Err("unknown parent pane".into())
         }

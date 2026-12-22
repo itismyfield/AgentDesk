@@ -3,9 +3,12 @@ use super::{ExecutionRequirements, IntakeBlockedReason, IntakeRoutingMode};
 use serde_json::Value;
 use sqlx::PgPool;
 
-type AdmissionPolicyRow = (Option<String>, Value, Option<String>);
+pub(super) type AgentLabels = (String, String, Vec<String>);
+
+type AdmissionPolicyRow = (Option<String>, Value, Option<String>, String, Value);
 
 pub(super) struct AdmissionPolicy {
+    pub(super) agent: Option<Option<AgentLabels>>,
     pub(super) agent_id: Option<String>,
     pub(super) requirements: ExecutionRequirements,
     pub(super) agent_default: Option<String>,
@@ -17,7 +20,7 @@ pub(super) async fn for_intake(
     mode: IntakeRoutingMode,
 ) -> Result<AdmissionPolicy, IntakeBlockedReason> {
     let rows: Result<Vec<AdmissionPolicyRow>, _> = sqlx::query_as(
-        "SELECT id, execution_requirements, default_execution_node_id FROM agents
+        "SELECT id, execution_requirements, default_execution_node_id, provider,preferred_intake_node_labels FROM agents
          WHERE discord_channel_id=$1 OR discord_channel_alt=$1
             OR discord_channel_cc=$1 OR discord_channel_cdx=$1 LIMIT 2",
     )
@@ -25,9 +28,13 @@ pub(super) async fn for_intake(
     .fetch_all(pool)
     .await;
     let snapshot = match rows {
-        Ok(mut rows) if rows.len() <= 1 => {
-            Some(rows.pop().unwrap_or((None, serde_json::json!({}), None)))
-        }
+        Ok(mut rows) if rows.len() <= 1 => Some(rows.pop().unwrap_or((
+            None,
+            serde_json::json!({}),
+            None,
+            String::new(),
+            Value::Null,
+        ))),
         // A combined query must not change legacy LIMIT 1 selection or error precedence.
         Err(error) if crate::db::retryable_pg_read(&error) => {
             return Err(IntakeBlockedReason::postgres(
@@ -39,8 +46,23 @@ pub(super) async fn for_intake(
     };
     let dependency = |detail| IntakeBlockedReason::RoutingDependencyFailed { detail };
     let policy_error = |error| dependency(format!("execution policy lookup failed: {error}"));
+    let agent = snapshot.as_ref().map(|(id, _, _, provider, labels)| {
+        id.as_ref().map(|id| {
+            (
+                id.clone(),
+                provider.clone(),
+                labels
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        })
+    });
     let (agent_id, requirements, default_snapshot) = match snapshot {
-        Some((agent_id, raw, node)) => (
+        Some((agent_id, raw, node, _, _)) => (
             agent_id,
             ExecutionRequirements::parse(raw).map_err(policy_error)?,
             Some(node),
@@ -70,6 +92,7 @@ pub(super) async fn for_intake(
         ));
     }
     Ok(AdmissionPolicy {
+        agent,
         agent_id,
         requirements,
         agent_default,

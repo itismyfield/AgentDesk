@@ -83,14 +83,12 @@ fn listed_target(channel: ChannelId, parent: Option<ChannelId>) -> bool {
     is_listed(channel) || parent.is_some_and(is_listed)
 }
 
-/// Whether the legacy live offer may take a message on `channel`: a listed target that no Herdr
 pub(in crate::services::discord) fn covers(channel: ChannelId, parent: Option<ChannelId>) -> bool {
     if !listed_target(channel, parent) {
         return false;
     }
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-    let tmux = |id: ChannelId| matches!(parent_policy(id.get()), PolicyHost::Tmux);
-    tmux(channel) && parent.is_none_or(tmux)
+    parent.is_none() && matches!(parent_policy(channel.get()), PolicyHost::Tmux)
 }
 
 /// Whether the queued head may be offered to the running pane, Herdr-hosted ones included.
@@ -108,8 +106,7 @@ pub(in crate::services::discord::router) fn defer_owned_busy_view(
     channel: ChannelId,
     parent: Option<ChannelId>,
 ) -> bool {
-    !crate::services::session_host::thread_host::next_is_herdr(channel.get())
-        && owned_busy_result(owned, provider, channel, parent)
+    covers(channel, parent) && owned_busy_result(owned, provider, channel, parent)
 }
 
 /// The owner shows a queued Claude input's busy result on either host, so no marker goes first.

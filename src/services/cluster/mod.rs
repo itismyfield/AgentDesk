@@ -10,14 +10,15 @@
 
 pub mod agent_execution_node;
 pub mod attachment_transfer;
-pub mod capability_routing;
+pub mod placement;
+pub use placement as capability_routing;
 pub mod execution_capacity;
 pub mod execution_requirements;
 #[cfg(test)]
 pub(crate) mod input_fallback;
 pub mod input_fallback_config;
 pub mod intake_router_hook;
-pub(crate) mod intake_routing;
+pub(crate) use placement as intake_routing;
 pub mod intake_routing_config;
 pub mod intake_routing_telemetry;
 pub mod intake_turn;

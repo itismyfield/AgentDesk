@@ -203,9 +203,6 @@ pub(super) async fn stop_restarted(
 ) -> RestartedStop {
     use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
     use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog, bound_source};
-    if !herdr_cancel_enabled() || !herdr_stop_settlement_available() {
-        return RestartedStop::Refused;
-    }
     let Some(pool) = shared.pg_pool.as_ref() else {
         return RestartedStop::Refused;
     };
@@ -284,43 +281,52 @@ pub(super) async fn stop_restarted(
     let provider = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
         let Some(path) = binding.source.path.to_str() else {
-            return false;
+            return RestartedStop::Refused;
         };
         let current =
             || source_matches(id, &logical, &nonce, &provider, path) && identity.current();
         if !current() {
-            return false;
+            return RestartedStop::Refused;
         }
         let active = match provider {
             ProviderKind::Claude => {
                 let evidence =
                     ForegroundEvidence::observe(&logical, path, Some(&nonce), Some(&binding));
-                target.capture(-160).is_some_and(|screen| {
-                    evidence.phase(Some(&screen)) == ClaudeTuiInterruptPhase::ActiveGeneration
-                })
+                let screen = target.capture(-160);
+                match evidence.phase(screen.as_deref()) {
+                    ClaudeTuiInterruptPhase::PromptReady if screen.is_some() && current() => {
+                        return RestartedStop::Idle;
+                    }
+                    ClaudeTuiInterruptPhase::ActiveGeneration => true,
+                    _ => false,
+                }
             }
             ProviderKind::Codex => target.capture_ansi(-160).is_some_and(|screen| {
                 crate::services::codex_tui::input::herdr_turn_in_progress(&screen)
             }),
             _ => false,
         };
-        if !active || target.pin(HerdrMutation::Cancel).is_err() {
-            return false;
+        if !active
+            || !herdr_cancel_enabled()
+            || !herdr_stop_settlement_available()
+            || target.pin(HerdrMutation::Cancel).is_err()
+        {
+            return RestartedStop::Refused;
         }
         if !current() || !herdr_cancel_enabled() {
             target.discard_pin();
-            return false;
+            return RestartedStop::Refused;
         }
-        matches!(
+        RestartedStop::Observed(matches!(
             send_escape(
                 &target.pinned_key_host(),
                 HostSessionRef::herdr_pane(target.pane_id())
             ),
             Ok(HostMutation::Confirmed)
-        )
+        ))
     })
     .await;
-    RestartedStop::Observed(sent.unwrap_or(false))
+    sent.unwrap_or(RestartedStop::Refused)
 }
 
 fn unobserved() -> HerdrNotSent {

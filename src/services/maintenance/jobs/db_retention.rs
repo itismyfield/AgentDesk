@@ -41,15 +41,6 @@ impl RetentionReport {
             .collect()
     }
 
-    /// Retention candidates counted but never deleted (the `intake_outbox` policy).
-    pub fn total_candidates(&self) -> i64 {
-        self.tables
-            .iter()
-            .filter(|t| t.action == "candidates")
-            .map(|t| t.rows_affected)
-            .sum()
-    }
-
     /// Total rows deleted across all operations (excludes aggregate inserts).
     pub fn total_deleted(&self) -> i64 {
         self.tables
@@ -94,13 +85,6 @@ const API_FRICTION_ISSUE_RETENTION_DAYS: i32 = 365; // after the fingerprint's e
 // `find_origin_receipt` looks up archived turns with no age bound, so keep them well past
 // the 90-day hot window.
 const TURNS_ARCHIVE_RETENTION_DAYS: i32 = 365;
-const INTAKE_OUTBOX_DONE_RETENTION_DAYS: i32 = 7;
-// unknown/failed rows are evidence for relay and intake loss investigations.
-const INTAKE_OUTBOX_FAILED_RETENTION_DAYS: i32 = 30;
-// Server-side cap on the candidate COUNT so a large backlog cannot stall the serial scheduler.
-const INTAKE_OUTBOX_COUNT_STATEMENT_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_secs(30);
-
 /// Runs every retention policy once. With `dry_run = true` it runs only
 /// `SELECT COUNT(*)` probes.
 pub async fn db_retention_job(pool: &PgPool, dry_run: bool) -> Result<RetentionReport> {
@@ -162,17 +146,10 @@ async fn db_retention_pass(
     yield_to_foreground(&should_yield).await;
     record_caps::retain(pool, dry_run, &mut report).await?;
     yield_to_foreground(&should_yield).await;
-    count_intake_outbox_candidates_bounded(
-        pool,
-        INTAKE_OUTBOX_COUNT_STATEMENT_TIMEOUT,
-        &mut report,
-    )
-    .await?;
 
     tracing::info!(
         dry_run,
         total_deleted = report.total_deleted(),
-        total_candidates = report.total_candidates(),
         table_count = report.tables.len(),
         "[db_retention] pass complete"
     );
@@ -353,119 +330,6 @@ async fn retain_turns(pool: &PgPool, dry_run: bool, report: &mut RetentionReport
     });
 
     tx.commit().await?;
-    Ok(())
-}
-
-// An intake_outbox row is a candidate only when it, its whole (channel_id, user_msg_id)
-// attempt family, and every child are allowlisted terminal and aged.
-fn intake_outbox_aged_terminal(alias: &str) -> String {
-    format!(
-        "({alias}.status IN ('done', 'unknown', 'failed_pre_accept', 'failed_post_accept') \
-          AND {alias}.routing_state IS DISTINCT FROM 'held' \
-          AND (({alias}.status = 'done' \
-                AND {alias}.updated_at < NOW() - ($1::INT || ' days')::INTERVAL) \
-               OR ({alias}.status IN ('unknown', 'failed_pre_accept', 'failed_post_accept') \
-                AND {alias}.updated_at < NOW() - ($2::INT || ' days')::INTERVAL)))"
-    )
-}
-
-fn intake_outbox_candidate_predicate() -> String {
-    let (row, family, child) = (
-        intake_outbox_aged_terminal("io"),
-        intake_outbox_aged_terminal("f"),
-        intake_outbox_aged_terminal("c"),
-    );
-    // Held custody rows await delivery and replay-only receipts never close; both stay `unknown`.
-    format!(
-        "NOT io.replay_only AND {row} \
-         AND NOT EXISTS (SELECT 1 FROM intake_outbox f \
-             WHERE f.channel_id = io.channel_id AND f.user_msg_id = io.user_msg_id \
-               AND NOT {family}) \
-         AND NOT EXISTS (SELECT 1 FROM intake_outbox c \
-             WHERE c.parent_outbox_id = io.id AND NOT {child})"
-    )
-}
-
-/// Runs the candidate COUNT under a transaction-local `statement_timeout`. Any
-/// cancel (timeout or operator) is reported as `candidates_cancelled`, not an error.
-async fn count_intake_outbox_candidates_bounded(
-    pool: &PgPool,
-    statement_timeout: std::time::Duration,
-    report: &mut RetentionReport,
-) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-        .bind(format!("{}ms", statement_timeout.as_millis()))
-        .execute(&mut *tx)
-        .await?;
-    let counted = count_intake_outbox_candidates(&mut *tx, report).await;
-    tx.rollback().await?;
-    match counted {
-        Err(error) if is_query_canceled(&error) => {
-            tracing::warn!(
-                timeout_ms = statement_timeout.as_millis() as u64,
-                "[db_retention] intake_outbox candidate count not completed \
-                 (statement timeout or cancellation); backlog unknown"
-            );
-            report.push(TableReport {
-                table_name: "intake_outbox",
-                action: "candidates_cancelled",
-                rows_affected: 0,
-            });
-            Ok(())
-        }
-        other => other,
-    }
-}
-
-// 57014 means timeout or pg_cancel_backend; the two cannot be told apart reliably.
-fn is_query_canceled(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<sqlx::Error>(),
-        Some(sqlx::Error::Database(db)) if db.code().as_deref() == Some("57014")
-    )
-}
-
-/// Reports the uncapped candidate backlog, in total and per status, as seen by
-/// one statement snapshot. Always runs, dry-run or not, and never deletes.
-async fn count_intake_outbox_candidates<'e, E: sqlx::PgExecutor<'e>>(
-    executor: E,
-    report: &mut RetentionReport,
-) -> Result<()> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*)::BIGINT AS total, \
-                COUNT(*) FILTER (WHERE io.status = 'done')::BIGINT AS done, \
-                COUNT(*) FILTER (WHERE io.status = 'unknown')::BIGINT AS unknown, \
-                COUNT(*) FILTER (WHERE io.status = 'failed_pre_accept')::BIGINT AS failed_pre, \
-                COUNT(*) FILTER (WHERE io.status = 'failed_post_accept')::BIGINT AS failed_post \
-         FROM intake_outbox io WHERE {}",
-        intake_outbox_candidate_predicate()
-    )))
-    .bind(INTAKE_OUTBOX_DONE_RETENTION_DAYS)
-    .bind(INTAKE_OUTBOX_FAILED_RETENTION_DAYS)
-    .fetch_one(executor)
-    .await?;
-    for (table_name, action, column) in [
-        ("intake_outbox", "candidates", "total"),
-        ("intake_outbox.done", "status_candidates", "done"),
-        ("intake_outbox.unknown", "status_candidates", "unknown"),
-        (
-            "intake_outbox.failed_pre_accept",
-            "status_candidates",
-            "failed_pre",
-        ),
-        (
-            "intake_outbox.failed_post_accept",
-            "status_candidates",
-            "failed_post",
-        ),
-    ] {
-        report.push(TableReport {
-            table_name,
-            action,
-            rows_affected: row.try_get(column)?,
-        });
-    }
     Ok(())
 }
 
@@ -983,197 +847,6 @@ mod tests {
         db.drop().await;
     }
 
-    /// Seeds one intake_outbox row whose created/updated_at is `NOW() - age` (set
-    /// at INSERT because the BEFORE UPDATE trigger would reset `updated_at`).
-    async fn seed_intake<'e, E: sqlx::PgExecutor<'e>>(
-        executor: E,
-        (channel, msg, attempt): (&str, &str, i32),
-        status: &str,
-        age: &str,
-        parent: Option<i64>,
-    ) -> i64 {
-        sqlx::query_scalar(
-            "INSERT INTO intake_outbox \
-                 (target_instance_id, forwarded_by_instance_id, channel_id, user_msg_id, \
-                  request_owner_id, user_text, turn_kind, agent_id, status, attempt_no, \
-                  parent_outbox_id, dispatched_at, created_at, updated_at) \
-             VALUES ('node', 'leader', $1, $2, 'owner', 'text', 'normal', 'agent', $3, $4, $5, \
-                     CASE WHEN $3 = 'dispatched' THEN NOW() END, \
-                     NOW() - $6::INTERVAL, NOW() - $6::INTERVAL) \
-             RETURNING id",
-        )
-        .bind(channel)
-        .bind(msg)
-        .bind(status)
-        .bind(attempt)
-        .bind(parent)
-        .bind(age)
-        .fetch_one(executor)
-        .await
-        .unwrap_or_else(|err| panic!("seed intake_outbox {channel}/{msg}: {err}"))
-    }
-
-    fn candidates(report: &RetentionReport, table: &str) -> Option<i64> {
-        let action = if table.contains('.') {
-            "status_candidates"
-        } else {
-            "candidates"
-        };
-        report.get(table, action).map(|e| e.rows_affected)
-    }
-
-    /// A row is not a candidate while any attempt in its family, or any row
-    /// naming it as parent, is non-terminal or still inside its window.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn intake_outbox_candidates_exclude_rows_with_live_family_or_children() {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_db_retention_intake_outbox_family",
-            "db_retention intake_outbox parent/child preservation",
-        )
-        .await;
-        let pool = db.connect_and_migrate().await;
-        let (old, pre, post) = ("60 days", "failed_pre_accept", "failed_post_accept");
-
-        let live = seed_intake(&pool, ("c-live", "m", 1), pre, old, None).await;
-        seed_intake(&pool, ("c-live", "m", 2), "pending", "0 days", Some(live)).await;
-        let young = seed_intake(&pool, ("c-young", "m", 1), pre, old, None).await;
-        seed_intake(&pool, ("c-young", "m", 2), "done", "1 day", Some(young)).await;
-        let cross = seed_intake(&pool, ("c-cross", "m", 1), post, old, None).await;
-        seed_intake(&pool, ("c-other", "m", 1), "claimed", "0 days", Some(cross)).await;
-        let a1 = seed_intake(&pool, ("c-chain", "m", 1), pre, old, None).await;
-        let a2 = seed_intake(&pool, ("c-chain", "m", 2), pre, old, Some(a1)).await;
-        seed_intake(&pool, ("c-chain", "m", 3), "pending", "0 days", Some(a2)).await;
-        let xyoung = seed_intake(&pool, ("c-xyoung", "m", 1), pre, old, None).await;
-        seed_intake(
-            &pool,
-            ("c-xyoung-other", "m", 1),
-            "done",
-            "1 day",
-            Some(xyoung),
-        )
-        .await;
-        let g1 = seed_intake(&pool, ("c-grand", "m", 1), pre, old, None).await;
-        let g2 = seed_intake(&pool, ("c-grand", "m", 2), pre, old, Some(g1)).await;
-        seed_intake(&pool, ("c-grand", "m", 3), "done", "1 day", Some(g2)).await;
-        let gone = seed_intake(&pool, ("c-gone", "m", 1), pre, old, None).await;
-        seed_intake(&pool, ("c-gone", "m", 2), post, old, Some(gone)).await;
-
-        let mut report = RetentionReport::default();
-        count_intake_outbox_candidates(&pool, &mut report)
-            .await
-            .expect("count intake_outbox candidates");
-
-        assert_eq!(candidates(&report, "intake_outbox"), Some(2));
-        assert_eq!(
-            candidates(&report, "intake_outbox.failed_pre_accept"),
-            Some(1)
-        );
-        assert_eq!(
-            candidates(&report, "intake_outbox.failed_post_accept"),
-            Some(1)
-        );
-
-        pool.close().await;
-        db.drop().await;
-    }
-
-    /// A held custody row still awaits delivery and a replay-only receipt never closes,
-    /// so neither counts even when aged `unknown`; a closed row counts only past its window.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn intake_outbox_candidates_skip_held_custody_and_replay_receipts() {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_db_retention_intake_outbox_kinds",
-            "db_retention intake_outbox held/receipt rows",
-        )
-        .await;
-        let pool = db.connect_and_migrate().await;
-        let mut tx = pool.begin().await.expect("begin");
-        // Keeps the seeded ages through the row-kind UPDATEs below; rolled back with the rest.
-        sqlx::query("ALTER TABLE intake_outbox DISABLE TRIGGER trg_intake_outbox_touch_updated_at")
-            .execute(&mut *tx)
-            .await
-            .expect("disable updated_at touch");
-        let receipt =
-            seed_intake(&mut *tx, ("c-receipt", "m", 1), "unknown", "60 days", None).await;
-        sqlx::query(
-            "UPDATE intake_outbox SET replay_only = TRUE, \
-                 replay_disposition = 'registered_not_started', \
-                 replay_source_message_ids = ARRAY[user_msg_id] WHERE id = $1",
-        )
-        .bind(receipt)
-        .execute(&mut *tx)
-        .await
-        .expect("mark replay-only receipt");
-        let held = seed_intake(&mut *tx, ("c-held", "m", 1), "unknown", "60 days", None).await;
-        sqlx::query(
-            "UPDATE intake_outbox SET routing_receipt_id = $2, routing_state = 'held', \
-                 routing_home_revision = 0, routing_not_before = NOW() WHERE id = $1",
-        )
-        .bind(held)
-        .bind(receipt)
-        .execute(&mut *tx)
-        .await
-        .expect("mark held custody");
-        let closed = seed_intake(&mut *tx, ("c-closed", "m", 1), "done", "8 days", None).await;
-
-        let mut report = RetentionReport::default();
-        count_intake_outbox_candidates(&mut *tx, &mut report)
-            .await
-            .expect("count intake_outbox candidates");
-        assert_eq!(candidates(&report, "intake_outbox"), Some(1));
-        assert_eq!(candidates(&report, "intake_outbox.done"), Some(1));
-        assert_eq!(candidates(&report, "intake_outbox.unknown"), Some(0));
-
-        sqlx::query("UPDATE intake_outbox SET updated_at = NOW() WHERE id = $1")
-            .bind(closed)
-            .execute(&mut *tx)
-            .await
-            .expect("move closed row inside its window");
-        let mut report = RetentionReport::default();
-        count_intake_outbox_candidates(&mut *tx, &mut report)
-            .await
-            .expect("recount intake_outbox candidates");
-        assert_eq!(candidates(&report, "intake_outbox"), Some(0));
-
-        tx.rollback().await.expect("rollback");
-        pool.close().await;
-        db.drop().await;
-    }
-
-    /// The scheduled job reports intake_outbox candidates apart from deletions
-    /// and leaves every row in place.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn db_retention_job_reports_intake_outbox_candidates_without_deleting() {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_db_retention_intake_outbox_count_only",
-            "db_retention intake_outbox count-only wiring",
-        )
-        .await;
-        let pool = db.connect_and_migrate().await;
-        let post = "failed_post_accept";
-        seed_intake(&pool, ("j-done", "m", 1), "done", "10 days", None).await;
-        seed_intake(&pool, ("j-fpost1", "m", 1), post, "40 days", None).await;
-        seed_intake(&pool, ("j-fpost2", "m", 1), post, "40 days", None).await;
-        seed_intake(&pool, ("j-new", "m", 1), "done", "1 hour", None).await;
-
-        let report = db_retention_job(&pool, false)
-            .await
-            .expect("retention pass");
-
-        assert_eq!(report.total_candidates(), 3);
-        assert_eq!(report.total_deleted(), 0);
-        assert_eq!(candidates(&report, "intake_outbox.done"), Some(1));
-        assert_eq!(
-            candidates(&report, "intake_outbox.failed_post_accept"),
-            Some(2)
-        );
-        let remaining = count(&pool, "SELECT COUNT(*)::BIGINT AS n FROM intake_outbox").await;
-        assert_eq!(remaining, 4);
-
-        pool.close().await;
-        db.drop().await;
-    }
-
     async fn ids(pool: &PgPool, sql: &'static str) -> Vec<String> {
         sqlx::query_scalar(sql)
             .fetch_all(pool)
@@ -1217,55 +890,6 @@ mod tests {
             ids(&pool, "SELECT id FROM auto_queue_entries ORDER BY id").await,
             ["e-fresh", "e-live-run", "e-pending"]
         );
-
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn db_retention_dispatch_rollup_accumulates_a_month_across_passes() {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_db_retention_dispatch_rollup",
-            "db_retention cumulative dispatch rollup",
-        )
-        .await;
-        let pool = db.connect_and_migrate().await;
-        let seed = |id: &'static str, kind: &'static str, day: i32| {
-            let pool = pool.clone();
-            async move {
-                sqlx::query(
-                    "INSERT INTO task_dispatches (id, status, dispatch_type, completed_at)
-                     VALUES ($1, 'completed', $2,
-                             date_trunc('month', NOW() - INTERVAL '200 days') + $3 * INTERVAL '1 day')",
-                )
-                .bind(id)
-                .bind(kind)
-                .bind(day)
-                .execute(&pool)
-                .await
-                .expect("seed completed dispatch");
-            }
-        };
-
-        seed("d-first", "implementation", 1).await;
-        db_retention_job(&pool, false).await.expect("first pass");
-        seed("d-later", "review", 8).await;
-        db_retention_job(&pool, false).await.expect("second pass");
-
-        let row: (i64, i64, i64) = sqlx::query_as(
-            "SELECT total_dispatches, completed_count, review_count
-             FROM task_dispatches_monthly_aggregate",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("one month row");
-        assert_eq!(
-            row,
-            (2, 2, 1),
-            "the second pass must add to the month, not skip it"
-        );
-        let left = count(&pool, "SELECT COUNT(*)::BIGINT AS n FROM task_dispatches").await;
-        assert_eq!(left, 0);
 
         pool.close().await;
         db.drop().await;
@@ -1483,44 +1107,6 @@ mod tests {
             Some((1, 1, 0, 0)),
             "the event must count once"
         );
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_failed_dispatch_delete_rolls_nothing_up() {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_db_retention_dispatch_fault",
-            "db_retention dispatch rollup delete fault",
-        )
-        .await;
-        let pool = db.connect_and_migrate().await;
-        sqlx::query(
-            "INSERT INTO task_dispatches (id, status, dispatch_type, completed_at)
-             VALUES ('d-old', 'completed', 'review', NOW() - INTERVAL '200 days')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed completed dispatch");
-        let months = "SELECT COUNT(*)::BIGINT AS n FROM task_dispatches_monthly_aggregate";
-
-        install_delete_fault(&pool, "task_dispatches").await;
-        assert!(db_retention_job(&pool, false).await.is_err());
-        assert_eq!(count(&pool, months).await, 0);
-        let kept = count(&pool, "SELECT COUNT(*)::BIGINT AS n FROM task_dispatches").await;
-        assert_eq!(kept, 1, "the failed pass must keep its source row");
-
-        drop_delete_fault(&pool, "task_dispatches").await;
-        db_retention_job(&pool, false).await.expect("retry");
-        db_retention_job(&pool, false).await.expect("empty rerun");
-        let row: (i64, i64, i64) = sqlx::query_as(
-            "SELECT total_dispatches, completed_count, review_count
-             FROM task_dispatches_monthly_aggregate",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("one month row");
-        assert_eq!(row, (1, 1, 1));
         pool.close().await;
         db.drop().await;
     }

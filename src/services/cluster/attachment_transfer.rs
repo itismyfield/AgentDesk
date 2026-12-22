@@ -80,7 +80,7 @@ pub(crate) async fn worker_uploads(
 ) -> Result<uploads::PendingUploads, String> {
     let refs: Vec<uploads::BundleRef> =
         serde_json::from_value(row.attachment_refs.clone()).map_err(|e| e.to_string())?;
-    store::validate_refs(pool, &refs, &row.provider, &row.channel_id)
+    store::check_refs(pool, &refs, &row.provider, &row.channel_id, true)
         .await
         .map_err(|e| e.to_string())?;
     Ok(refs.into_iter().map(uploads::Upload::Bundle).collect())

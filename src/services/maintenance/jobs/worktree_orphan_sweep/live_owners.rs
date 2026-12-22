@@ -12,7 +12,7 @@ pub(super) async fn hosted_cwds(
 ) -> Result<Vec<(Option<String>, HostedLookup)>, sqlx::Error> {
     sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
-                status, claude_session_id, hosted_execution, cwd
+                status, claude_session_id, raw_provider_session_id, hosted_execution, cwd
          FROM sessions WHERE hosted_execution IS NOT NULL",
     )
     .try_map(|row: sqlx::postgres::PgRow| {

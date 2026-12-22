@@ -128,7 +128,6 @@ fn native_collector_case(test_name: &str, mode: u8) {
             tmux_session_name: fx.tmux.clone(),
             output_path: fx.output_path.clone(),
             input_fifo_path: String::new(),
-            watcher_thread_channel_id: None,
             cancel: Arc::new(AtomicBool::new(cancellation == 3)),
             paused: Arc::new(AtomicBool::new(false)),
             pause_epoch: Arc::new(AtomicU64::new(0)),
