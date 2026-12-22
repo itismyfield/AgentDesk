@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use adk_discord::services::discord::a2ui::OPENUI;
 
 fn sample() -> Surface {
@@ -26,6 +27,7 @@ use axum::{
     http::{Method, Uri},
 };
 use std::sync::Mutex;
+use tokio::sync::Notify;
 
 #[derive(Default)]
 struct Mock {
@@ -34,6 +36,7 @@ struct Mock {
     edits: Vec<Value>,
     delivery: Option<(Code, Value)>,
     patch: Option<Code>,
+    hold: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
 struct Fixture {
@@ -67,6 +70,17 @@ async fn fixture() -> Fixture {
         axum::Router::new().fallback(move |method: Method, uri: Uri, Json(body): Json<Value>| {
             let events = events.clone();
             async move {
+                let hold = events
+                    .lock()
+                    .unwrap()
+                    .hold
+                    .take_if(|_| uri.path() == "/api/agents/relay/turn/deliver");
+                if let Some((entered, release)) = hold {
+                    entered.notify_one();
+                    release.notified().await;
+                    events.lock().unwrap().inputs.push(body);
+                    return (Code::OK, Json(json!({"delivery":"started"})));
+                }
                 let mut m = events.lock().unwrap();
                 let mut status = Code::OK;
                 match (method, uri.path()) {
@@ -218,6 +232,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
             .unwrap()
             .is_none()
     );
+    assert!(!f.press(0, 99).await);
     let (a, b) = tokio::join!(f.press(0, 1), f.press(0, 2));
     assert_ne!(a, b);
     f.recover().await.unwrap();
@@ -280,18 +295,20 @@ async fn card_restart_after_cas_before_http_pg() {
     assert!(f.press(0, 0).await);
     f.pool.close().await;
     f.pool = f.db.connect_and_migrate().await;
-    f.mock.lock().unwrap().delivery = Some((
-        Code::SERVICE_UNAVAILABLE,
-        json!({"error":"worker_node_missing"}),
-    ));
-    assert!(f.recover().await.is_err());
-    f.check("pending", 0, "active").await;
+    for (code, error) in [
+        (Code::SERVICE_UNAVAILABLE, "worker_node_missing"),
+        (Code::ACCEPTED, "admission_pending"),
+    ] {
+        f.mock.lock().unwrap().delivery = Some((code, json!({"ok":false,"error":error})));
+        assert!(f.recover().await.is_err());
+        f.check("pending", 0, "active").await;
+    }
     f.mock.lock().unwrap().delivery = Some((Code::OK, json!({"delivery":"injected"})));
     f.recover().await.unwrap();
     f.check("confirmed", 1, "closed").await;
     {
         let m = f.mock.lock().unwrap();
-        assert_eq!(m.inputs[0], m.inputs[1]);
+        assert!(m.inputs.iter().all(|input| input == &m.inputs[0]));
         assert_eq!(m.inputs[0]["channel_id"], "42");
         let parts = &m.edits[0]["components"][0]["components"];
         assert_eq!(parts[7]["accessory"]["disabled"], true);
@@ -307,7 +324,6 @@ async fn card_unknown_does_not_mint_new_origin_pg() {
     for response in [
         json!({"delivery":"unconfirmed"}),
         json!({"error":"admission_unknown"}),
-        json!({"error":"admission_pending"}),
     ] {
         let f = fixture().await;
         assert!(f.press(0, 1).await);
@@ -317,6 +333,36 @@ async fn card_unknown_does_not_mint_new_origin_pg() {
         f.recover().await.unwrap();
         assert!(!f.press(1, 2).await);
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+        f.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn recovery_during_inflight_delivery_keeps_click_confirmed_pg() {
+    for (code, replay) in [
+        (
+            Code::ACCEPTED,
+            json!({"ok":false,"error":"admission_pending"}),
+        ),
+        (Code::OK, json!({"delivery":"started"})),
+    ] {
+        let f = fixture().await;
+        assert!(f.press(0, 1).await);
+        let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        {
+            let mut m = f.mock.lock().unwrap();
+            m.delivery = Some((code, replay));
+            m.hold = Some((entered.clone(), release.clone()));
+        }
+        let overlap = async {
+            entered.notified().await;
+            let _ = f.recover().await;
+            release.notify_one();
+        };
+        let (click, ()) =
+            await_within(async { tokio::join!(f.recover(), overlap) }, WAIT_CAP).await;
+        assert!(click.is_ok(), "delivered click reported failure: {click:?}");
+        f.check("confirmed", 1, "active").await;
         f.finish().await;
     }
 }
