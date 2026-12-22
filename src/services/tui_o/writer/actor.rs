@@ -627,8 +627,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
     }
 
-    /// With nothing owed, unsealed or open, every retained segment of a source with a decided start
-    /// is settled. The open segment stays unless the spool is full, so segment files do not churn.
     fn collect_settled(&mut self) {
         if !self.delivery_allowed() {
             return;
@@ -639,19 +637,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             || !self.owed.is_empty()
             || !self.notice_raw_independent()
             || self.deriver.tool_card_debt() > 0
-            || self.deriver.has_unsealed()
         {
             return;
         }
         let protected = self.verified.as_ref().map(super::owed::protected);
         let upload_input = self.deriver.upload_input_source();
-        let collectable = self.sources.collectable().into_iter();
+        let collectable = self.sources.collectable(&self.deriver).into_iter();
         let mut collectable = collectable.filter(|(source, _)| {
             upload_input != Some(source)
                 && !protected
                     .as_ref()
                     .is_some_and(|keys| keys.contains(&source_key(source)))
         });
+        let mut freed = false;
         for (source, keep) in collectable.by_ref() {
             if !crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(
                 self.writer.channel(),
@@ -659,6 +657,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             ) {
                 continue;
             }
+            let keep = match self.sources.certify_ended(self.writer.store(), &source) {
+                Ok(least) => keep.max(least),
+                Err(alarm) => {
+                    self.writer.stop(alarm);
+                    return;
+                }
+            };
             while self.writer.store().retained_segments(&source) > keep
                 && self.writer.store().settled_replay_allows_gc(&source)
             {
@@ -673,7 +678,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     self.writer.stop(alarm);
                     return;
                 }
+                freed = true;
             }
+        }
+        if !freed && let Some(source) = self.sources.stalled(&self.deriver) {
+            self.writer.stop(WriterAlarm::RotationStalled { source });
         }
     }
 
