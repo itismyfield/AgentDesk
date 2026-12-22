@@ -73,7 +73,7 @@ pub async fn create_issue_announcement_pg(
     };
 
     let token =
-        crate::credential::read_bot_token(crate::domain::bot_role::UtilityBotRole::Notify.alias())
+        crate::credential::read_utility_bot_token(crate::domain::bot_role::UtilityBotRole::Notify)
             .ok_or_else(|| "no notify bot token configured".to_string())?;
     let created_at = Utc::now();
     let content = render_active_card(
@@ -213,8 +213,8 @@ async fn complete_loaded_issue_announcement_pg(
     let title = event.title.as_deref().unwrap_or(&row.title);
     let content = render_completed_card(title, row, event);
     let log_key = format!("issue_announcement:{}:{}", event.repo, event.issue_number);
-    let edit_result = match crate::credential::read_bot_token(
-        crate::domain::bot_role::UtilityBotRole::Notify.alias(),
+    let edit_result = match crate::credential::read_utility_bot_token(
+        crate::domain::bot_role::UtilityBotRole::Notify,
     ) {
         Some(token) => {
             send_issue_announcement_message(

@@ -33,7 +33,7 @@ MANIFEST = {"instance_id": "inst", "head": HEAD, "root": "/nonexistent-agy-root"
             "api": {"self_url": "http://127.0.0.1:18791"},
             "profile": {"name": "agy-headless", "channels": [CHANNEL], "bots": {"antigravity": BOT, "driver": "900003"}}}
 ADMITTED = Admission(MANIFEST, {"nonce": "n1", "binary_sha256": "b" * 64},
-                     [{"name": "announce_bot_token", "application_id": ANNOUNCE}])
+                     [{"name": "command_bot_token", "application_id": ANNOUNCE}])
 
 
 def long_parts(run):
@@ -170,7 +170,7 @@ class E65Verdict(unittest.TestCase):
         for channel, text in [("900099", "ok"), (CHANNEL, "spoofed")]:
             with self.subTest(channel=channel, text=text), self.assertRaises(InstanceError):
                 client.send_announce(channel, text)
-        self.assertEqual([call[:2] for call in calls], [("announce", "POST")] * 2)
+        self.assertEqual([call[:2] for call in calls], [("command", "POST")] * 2)
 
 
 def fixture_credential_ref(field):
@@ -193,7 +193,7 @@ class CellFixture(unittest.TestCase):
             "profile": paths["profile"], "admission": paths["admission"], "resources": paths["resources"],
             "deploy_lock": str(self.root / "deploy.lock"),
             "credentials": {name: fixture_credential_ref(name) for name in
-                            ("antigravity_bot_token", "announce_bot_token", "notify_bot_token", "gemini_api_key")}}))
+                            ("antigravity_bot_token", "command_bot_token", "notify_bot_token", "gemini_api_key")}}))
 
 
     def kill_holder(self, state):
@@ -244,7 +244,7 @@ class DeployRequests(CellFixture):
         self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: pipes.append(a)), "u1")
         self.assertEqual([source for source, _, _ in pipes],
                          [["agent-op", "read", fixture_credential_ref(name)]
-                          for name in ("announce_bot_token", "antigravity_bot_token", "gemini_api_key", "notify_bot_token")])
+                          for name in ("antigravity_bot_token", "command_bot_token", "gemini_api_key", "notify_bot_token")])
         self.assertTrue(all("op://" not in " ".join(call) for call in calls))
         self.assertEqual(pipes[0][2]["PATH"].split(":")[0], str(self.root / "worktree/target/debug"))
         # Same head reuses the instance only while its credential references are unchanged.

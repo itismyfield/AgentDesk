@@ -79,7 +79,7 @@ class CellHelpers(unittest.TestCase):
                     return dict(id=str(mid), channel_id=channel, content=content, author=dict(id=author, bot=True))
 
                 def thread_api(role, method, route, body=None):
-                    self.assertEqual(role, "announce" if method == "GET" else "notify")
+                    self.assertEqual(role, "command" if method == "GET" else "notify")
                     if (method, route) == ("POST", f"/channels/{parent}/threads"):
                         self.assertEqual(body["type"], 11)
                         return dict(type=11, id=thread, parent_id=parent, owner_id=notify, name=body["name"])
@@ -151,7 +151,7 @@ class CellHelpers(unittest.TestCase):
                             text = f"[codex → claude 핸드오프]\n\n{val('--message')}\n\n──────────\n{contract}"
                             if fault != "missing-post" or want != "true":
                                 public.append(post(mid, parent, notify if fault == "wrong-bot" else announce, text))
-                            reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="announce",
+                            reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="command",
                                          prefixed=True, message_id=mid)
                     elif name == "send":
                         self.assertNotIn("--source", tail)

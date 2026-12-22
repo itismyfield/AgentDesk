@@ -4,7 +4,7 @@ use crate::domain::bot_role::UtilityBotRole;
 
 /// Actionable alerts use announce so the resident role sees the notification.
 /// Delivery stamps non-turn provenance; the worker falls back to notify.
-pub const ACTIONABLE_OPS_ALERT_BOT: &str = UtilityBotRole::Announce.alias();
+pub const ACTIONABLE_OPS_ALERT_BOT: &str = UtilityBotRole::Command.alias();
 
 pub fn is_actionable_ops_alert(source: &str, reason_code: Option<&str>) -> bool {
     matches!(

@@ -236,9 +236,9 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       root.render(
         <Step1BotConnection
           actionRow=""
-          announceBotInfo={null}
-          announceReady={false}
-          announceToken=""
+          commandBotInfo={null}
+          commandReady={false}
+          commandToken=""
           borderInput=""
           borderLight=""
           btnPrimary=""
@@ -251,8 +251,8 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
           makeInviteUrl={() => ""}
           notifyBotInfo={null}
           notifyToken=""
-          permissions={{ announce: "", provider: "", notify: "" }}
-          setAnnounceToken={() => {}}
+          permissions={{ command: "", provider: "", notify: "" }}
+          setCommandToken={() => {}}
           setProviderBots={() => {}}
           setNotifyToken={() => {}}
           step1Checklist={[]}
@@ -269,7 +269,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     expect(flowWrap.className).not.toContain("max-h-48");
     expect(flowWrap.className).toContain("max-w-[440px]");
     expect(flowWrap.textContent).toContain("AgentDesk 허브");
-    expect(flowWrap.textContent).toContain("Discord 프로바이더·통신 봇 오케스트레이션");
+    expect(flowWrap.textContent).toContain("Discord 프로바이더·커맨드 봇 오케스트레이션");
     expect(flowWrap.textContent).not.toContain("Data Analysis");
     expect(flowWrap.textContent).toContain("Antigravity");
   });

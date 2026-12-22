@@ -577,8 +577,11 @@ pub(super) fn check_credential_permissions(cfg: &config::Config) -> Check {
         bot_names.sort();
         for bot_name in bot_names {
             let label = match bot_name.as_str() {
-                "provider" | "provider_2" | "command" | "command_2" => "discord_provider_token",
-                "announce" => "discord_announce_token",
+                "provider" | "provider_2" => "discord_provider_token",
+                name if cfg.discord.unmigrated_provider_bot(name).is_some() => {
+                    "discord_provider_token"
+                }
+                "command" | "announce" => "discord_command_token",
                 "notify" => "discord_notify_token",
                 _ => "discord_bot_token",
             };

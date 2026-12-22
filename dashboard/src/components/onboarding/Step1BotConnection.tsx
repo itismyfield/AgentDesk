@@ -24,9 +24,9 @@ const TOKEN_INPUT_SEMANTICS = {
 
 interface Step1BotConnectionProps {
   actionRow: string;
-  announceBotInfo: BotInfo | null;
-  announceReady: boolean;
-  announceToken: string;
+  commandBotInfo: BotInfo | null;
+  commandReady: boolean;
+  commandToken: string;
   borderInput: string;
   borderLight: string;
   btnPrimary: string;
@@ -39,11 +39,11 @@ interface Step1BotConnectionProps {
   notifyBotInfo: BotInfo | null;
   notifyToken: string;
   permissions: {
-    announce: string;
+    command: string;
     provider: string;
     notify: string;
   };
-  setAnnounceToken: Dispatch<SetStateAction<string>>;
+  setCommandToken: Dispatch<SetStateAction<string>>;
   setProviderBots: Dispatch<SetStateAction<ProviderBotEntry[]>>;
   setNotifyToken: Dispatch<SetStateAction<string>>;
   step1Checklist: ChecklistItem[];
@@ -57,9 +57,9 @@ interface Step1BotConnectionProps {
 
 export function Step1BotConnection({
   actionRow,
-  announceBotInfo,
-  announceReady,
-  announceToken,
+  commandBotInfo,
+  commandReady,
+  commandToken,
   borderInput,
   borderLight,
   btnPrimary,
@@ -72,7 +72,7 @@ export function Step1BotConnection({
   notifyBotInfo,
   notifyToken,
   permissions,
-  setAnnounceToken,
+  setCommandToken,
   setProviderBots,
   setNotifyToken,
   step1Checklist,
@@ -84,7 +84,7 @@ export function Step1BotConnection({
   goToStep,
 }: Step1BotConnectionProps) {
   const hubTitle = tr("AgentDesk 허브", "AgentDesk Hub");
-  const hubSub = tr("Discord 프로바이더·통신 봇 오케스트레이션", "Discord Provider & Comms Orchestration");
+  const hubSub = tr("Discord 프로바이더·커맨드 봇 오케스트레이션", "Discord Provider & Command Bot Orchestration");
   const integrationItems: IntegrationFlowItem[] = [
     { name: "Discord", title: tr("봇·채널 허브", "Bots & Channels") },
     { name: "Claude", title: tr("프로바이더 봇", "Provider Bot") },
@@ -100,8 +100,8 @@ export function Step1BotConnection({
         </h2>
         <p className="mt-1 text-xs leading-5" style={{ color: "var(--th-text-muted)" }}>
           {tr(
-            "AgentDesk는 Discord 봇을 통해 AI 에이전트를 운영합니다. 각 봇의 역할이 다르므로 최소 2개(프로바이더 봇 + 통신 봇)가 필요합니다.",
-            "AgentDesk runs AI agents through Discord bots. You need at least 2 bots (Provider + Communication).",
+            "AgentDesk는 Discord 봇을 통해 AI 에이전트를 운영합니다. 각 봇의 역할이 다르므로 최소 2개(프로바이더 봇 + 커맨드 봇)가 필요합니다.",
+            "AgentDesk runs AI agents through Discord bots. You need at least 2 bots (Provider + Command).",
           )}
         </p>
       </div>
@@ -165,6 +165,9 @@ export function Step1BotConnection({
             "Runs AI sessions for agents.\nWhen a message arrives, this bot\nlaunches Claude Code or Codex CLI.",
           )} />
         </div>
+        <p data-testid="step1-provider-bot-purpose" className="text-xs leading-5" style={{ color: "var(--th-text-muted)" }}>
+          {tr("에이전트가 이 봇으로 메시지를 받고 답변을 올립니다.", "Agents receive messages and post their answers as this bot.")}
+        </p>
 
         {providerBots.map((bot, i) => (
           <div key={i} className="rounded-lg p-4 border space-y-2" style={{ borderColor: borderLight }}>
@@ -263,7 +266,7 @@ export function Step1BotConnection({
       <div className="space-y-2">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium" style={{ color: "var(--th-text-heading)" }}>
-            {tr("통신 봇", "Communication Bot")}
+            {tr("커맨드 봇", "Command Bot")}
           </span>
           <Tip text={tr(
             "에이전트들이 서로 메시지를 보낼 때 사용하는 봇입니다.\n에이전트 A가 에이전트 B에게 작업을 요청하거나\n결과를 회신할 때 이 봇을 통해 전송합니다.\n\n또한 온보딩 시 Discord 채널을 자동 생성하고,\n다른 봇들의 채널 접근 권한을 설정합니다.\n(별도의 봇이어야 메시지 충돌이 방지됩니다)",
@@ -273,21 +276,24 @@ export function Step1BotConnection({
             {tr("필수", "Required")}
           </span>
         </div>
+        <p data-testid="step1-command-bot-purpose" className="text-xs leading-5" style={{ color: "var(--th-text-muted)" }}>
+          {tr("이 봇이 보낸 메시지는 에이전트 입력이 되어 턴을 시작합니다. 에이전트 간 작업 요청과 채널 생성에 사용합니다.", "Messages from this bot become agent input and start a turn. Used for agent-to-agent requests and channel setup.")}
+        </p>
         <input
           type="password"
           {...TOKEN_INPUT_SEMANTICS}
-          aria-label={tr("통신 봇 토큰", "Communication bot token")}
-          placeholder={tr("통신 봇 토큰 붙여넣기", "Paste communication bot token")}
-          value={announceToken}
-          onChange={(event) => setAnnounceToken(event.target.value)}
+          aria-label={tr("커맨드 봇 토큰", "Command bot token")}
+          placeholder={tr("커맨드 봇 토큰 붙여넣기", "Paste command bot token")}
+          value={commandToken}
+          onChange={(event) => setCommandToken(event.target.value)}
           className={inputStyle}
           style={{ borderColor: borderInput, color: "var(--th-text-primary)" }}
         />
-        {announceBotInfo?.valid && (
+        {commandBotInfo?.valid && (
           <div className="flex items-center gap-2">
-            <span className="text-xs text-emerald-400">OK {announceBotInfo.bot_name}</span>
+            <span className="text-xs text-emerald-400">OK {commandBotInfo.bot_name}</span>
             <a
-              href={makeInviteUrl(announceBotInfo.bot_id!, permissions.announce)}
+              href={makeInviteUrl(commandBotInfo.bot_id!, permissions.command)}
               target="_blank"
               rel="noopener noreferrer"
               className="min-h-11 min-w-11 text-xs px-2 py-2 rounded-md border transition-colors hover:opacity-100"
@@ -328,6 +334,9 @@ export function Step1BotConnection({
             {tr("선택", "Optional")}
           </span>
         </div>
+        <p data-testid="step1-notify-bot-purpose" className="text-xs leading-5" style={{ color: "var(--th-text-muted)" }}>
+          {tr("알림 전용입니다. 이 봇의 메시지는 에이전트 턴을 시작하지 않습니다.", "Notifications only. Messages from this bot never start an agent turn.")}
+        </p>
         <input
           type="password"
           {...TOKEN_INPUT_SEMANTICS}
@@ -366,7 +375,7 @@ export function Step1BotConnection({
       <div className={actionRow}>
         <button type="button"
           onClick={() => void validateStep1()}
-          disabled={!providerBots[0]?.token || !announceToken || validating}
+          disabled={!providerBots[0]?.token || !commandToken || validating}
           className={btnSecondary}
           style={{
             borderColor: "color-mix(in srgb, var(--th-accent-primary) 32%, var(--th-border) 68%)",
@@ -375,7 +384,7 @@ export function Step1BotConnection({
         >
           {validating ? tr("검증 중...", "Validating...") : tr("토큰 검증", "Validate Tokens")}
         </button>
-        {providerBots[0]?.botInfo?.valid && announceBotInfo?.valid ? (
+        {providerBots[0]?.botInfo?.valid && commandBotInfo?.valid ? (
           <button type="button" onClick={() => goToStep(2)} className={btnPrimary}>
             {tr("다음", "Next")}
           </button>
@@ -385,11 +394,11 @@ export function Step1BotConnection({
           </button>
         )}
       </div>
-      {!providerBotsReady || !announceReady ? (
+      {!providerBotsReady || !commandReady ? (
         <p className="text-xs leading-5" style={{ color: "var(--th-badge-amber-text)" }}>
           {tr(
-            "이 단계 검증을 건너뛰면 Step 5에서 완료가 막힙니다. 최소한 프로바이더 봇과 통신 봇 검증, 서버 초대까지 끝내는 편이 안전합니다.",
-            "Skipping validation here will block completion in Step 5. It is safer to finish provider/communication bot validation and server invites first.",
+            "이 단계 검증을 건너뛰면 Step 5에서 완료가 막힙니다. 최소한 프로바이더 봇과 커맨드 봇 검증, 서버 초대까지 끝내는 편이 안전합니다.",
+            "Skipping validation here will block completion in Step 5. It is safer to finish provider/command bot validation and server invites first.",
           )}
         </p>
       ) : null}

@@ -103,9 +103,9 @@ pub fn ensure_runtime_layout(root: &Path) -> Result<(), String> {
 
 pub fn migrate_provider_bots(root: &Path, path: &Path, discord: &mut crate::config::DiscordConfig) {
     for (name, legacy) in crate::config::DiscordConfig::PROVIDER_SLOTS {
-        let rename = discord.bots.contains_key(legacy);
+        let rename = discord.unmigrated_provider_bot(legacy).is_some();
         if (rename && discord.bots.contains_key(name))
-            || config_merge::promote_provider_bot(root, path, name, legacy, rename).is_err()
+            || config_merge::move_bot_slot(root, path, name, legacy, rename, rename).is_err()
         {
             tracing::warn!(
                 name,
@@ -114,9 +114,32 @@ pub fn migrate_provider_bots(root: &Path, path: &Path, discord: &mut crate::conf
             );
             continue;
         }
-        if let Some(bot) = discord.bots.remove(legacy) {
+        if rename && let Some(bot) = discord.bots.remove(legacy) {
             discord.bots.insert(name.to_owned(), bot);
         }
+    }
+    let role = crate::domain::bot_role::UtilityBotRole::Command;
+    let (name, Some(legacy)) = (role.alias(), role.legacy_alias()) else {
+        return;
+    };
+    let rename = discord.bots.contains_key(legacy);
+    if discord.unmigrated_provider_bot(name).is_some()
+        || discord
+            .bots
+            .get(legacy)
+            .is_some_and(|bot| bot.provider.is_some())
+        || (rename && discord.bots.contains_key(name))
+        || config_merge::move_bot_slot(root, path, name, legacy, rename, true).is_err()
+    {
+        tracing::warn!(
+            name,
+            legacy,
+            "command bot migration deferred; keeping existing slots"
+        );
+        return;
+    }
+    if let Some(bot) = discord.bots.remove(legacy) {
+        discord.bots.insert(name.to_owned(), bot);
     }
 }
 

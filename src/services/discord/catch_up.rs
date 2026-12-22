@@ -1082,13 +1082,10 @@ mod catch_up_recovery_tests {
         };
         let existing = HashSet::new();
 
-        // Without the announce_bot_id hint the bot message is NotAllowed
-        // (no marker), proving the parameter is load-bearing.
         assert_eq!(
             classify_catch_up_message(&view, &existing, &HashSet::new(), 300, &[], None, None),
             CatchUpClassification::NotAllowed
         );
-        // With the announce_bot_id hint it recovers.
         assert_eq!(
             classify_catch_up_message(
                 &view,

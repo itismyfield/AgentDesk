@@ -79,7 +79,7 @@ def _post(ctx, invoke, marker, expect_reply, timeout, quiet):
     else:
         response = _receipt(invoke(posts.handoff_args(ctx, marker, expect_reply)), {
             "to_agent_id": ctx.to_agent, "channel_id": channel, "channel_kind": ctx.channel_kind,
-            "bot": "announce", "prefixed": True,
+            "bot": "command", "prefixed": True,
         })
         expected = posts.handoff_content(ctx.from_agent, ctx.to_agent, marker, expect_reply)
         bot = ctx.announce_bot_id

@@ -63,8 +63,7 @@ pub(super) fn production_manual_outbound_client(
 
 #[derive(Clone, Debug, Default)]
 pub struct ManualOutboundOptions {
-    /// Set by agent announce entry points after establishing caller identity.
-    pub announce_audit_actor: Option<crate::services::discord::announce_audit::AnnounceActor>,
+    pub command_audit_actor: Option<crate::services::discord::command_audit::CommandActor>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub allow_unbound_internal_channel: bool,
@@ -247,6 +246,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
     options: ManualOutboundOptions,
     caller_class: SendCallerClass,
 ) -> ManualDeliveryAttempt {
+    let bot = crate::domain::bot_role::UtilityBotRole::canonical_alias(bot);
     if rejects_untrusted_message_outbox_delivery_id(delivery_id, options.trusted_internal_outbox) {
         return Err((
             "400 Bad Request",

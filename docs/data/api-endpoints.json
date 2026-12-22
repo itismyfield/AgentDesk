@@ -1113,7 +1113,7 @@
         "type": "string"
       },
       "bot": {
-        "description": "Delivery bot: announce (default) or notify",
+        "description": "Delivery bot: command (default) or notify; announce is accepted as the former name of command",
         "location": "body",
         "required": false,
         "type": "string"
@@ -1161,7 +1161,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://127.0.0.1:8791/api/discord/bot-tokens/reload",
-    "description": "Reload announce/notify Discord utility bot tokens",
+    "description": "Reload command/notify Discord utility bot tokens",
     "error_example": {
       "request": {},
       "response": {
@@ -1176,9 +1176,9 @@
       "response": {
         "ok": true,
         "report": {
-          "announce": {
-            "bot": "announce",
-            "credential": "credential/announce_bot_token",
+          "command": {
+            "bot": "command",
+            "credential": "credential/command_bot_token",
             "previous_client_kept": false,
             "reloaded": true,
             "status": "reloaded",
@@ -1193,7 +1193,7 @@
             "status": "reloaded",
             "user_id_cache_invalidated": true
           },
-          "provider_cached_bot_token_scope": "announce/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only",
+          "provider_cached_bot_token_scope": "command/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only",
           "runtime_root_available": true,
           "scopes": {
             "provider_gateway_session": {
@@ -1213,12 +1213,12 @@
               "token_source": "discord.bots.<name>.token or credential/<name>_bot_token selected at provider runtime startup"
             },
             "utility_rest_clients": {
-              "detail": "POST /api/discord/bot-tokens/reload rebuilds announce/notify HealthRegistry REST clients in place.",
+              "detail": "POST /api/discord/bot-tokens/reload rebuilds command/notify HealthRegistry REST clients in place.",
               "live_reload_supported": true,
               "restart_required": false,
               "scope": "utility_rest_clients",
               "status": "reload_supported",
-              "token_source": "credential/announce_bot_token and credential/notify_bot_token"
+              "token_source": "credential/command_bot_token and credential/notify_bot_token"
             }
           },
           "utility_bot_user_ids_invalidated": true
@@ -1253,7 +1253,7 @@
       "request": {
         "body": {
           "message": "deploy done",
-          "mode": "announce",
+          "mode": "command",
           "role_id": "project-agentdesk"
         }
       },
@@ -1274,8 +1274,9 @@
         "type": "string"
       },
       "mode": {
-        "description": "Delivery bot: announce (default) or notify",
+        "description": "Delivery bot: command (default) or notify; announce is accepted as the former name of command",
         "enum": [
+          "command",
           "announce",
           "notify"
         ],
@@ -1860,7 +1861,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/message -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"message\":\"hello\",\"channel_kind\":\"cc\",\"prefix\":true,\"expect_reply\":true}'",
-    "description": "Send a trigger-capable agent handoff via the announce bot",
+    "description": "Send a trigger-capable agent handoff via the command bot",
     "error_example": {
       "request": {
         "body": {
@@ -1895,7 +1896,7 @@
         }
       },
       "response": {
-        "bot": "announce",
+        "bot": "command",
         "channel_id": "example-id-19d-03",
         "channel_kind": "cc",
         "message_id": "example-id-19d-12",
@@ -1967,7 +1968,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
-    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting an announce message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the announce-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
+    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting a command-bot message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the announce-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
     "error_example": {
       "request": {
         "body": {
@@ -4491,7 +4492,7 @@
   },
   {
     "category": "routines",
-    "description": "Claim and execute one routine. Agent success means one Announce input was queued with its checkpoint and run outcome committed, not a Discord post or provider response.",
+    "description": "Claim and execute one routine. Agent success means one command-bot input was queued with its checkpoint and run outcome committed, not a Discord post or provider response.",
     "example": {
       "request": {
         "path": {

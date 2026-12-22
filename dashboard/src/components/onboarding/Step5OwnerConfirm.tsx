@@ -29,8 +29,8 @@ interface ApplySummaryItem {
 
 interface Step5OwnerConfirmProps {
   actionRow: string;
-  announceBotInfo: BotInfo | null;
-  announceToken: string;
+  commandBotInfo: BotInfo | null;
+  commandToken: string;
   applySummary: ApplySummaryItem[];
   borderInput: string;
   borderLight: string;
@@ -61,8 +61,8 @@ interface Step5OwnerConfirmProps {
 
 export function Step5OwnerConfirm({
   actionRow,
-  announceBotInfo,
-  announceToken,
+  commandBotInfo,
+  commandToken,
   applySummary,
   borderInput,
   borderLight,
@@ -159,8 +159,8 @@ export function Step5OwnerConfirm({
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <span style={{ color: "var(--th-text-muted)" }}>{tr("통신 봇", "Comm")}</span>
-            <span>{announceBotInfo?.bot_name || (announceToken ? tr("설정됨", "Set") : tr("미설정", "Not set"))}</span>
+            <span style={{ color: "var(--th-text-muted)" }}>{tr("커맨드 봇", "Command")}</span>
+            <span>{commandBotInfo?.bot_name || (commandToken ? tr("설정됨", "Set") : tr("미설정", "Not set"))}</span>
           </div>
           {notifyToken && (
             <div className="flex items-center gap-2">

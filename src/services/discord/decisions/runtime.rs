@@ -26,7 +26,7 @@ pub(crate) trait DecisionRuntime: Send + Sync {
         provider: &ProviderKind,
     ) -> Result<Arc<SharedData>, Error>;
 
-    async fn announce(&self) -> Result<Arc<discord::Http>, Error>;
+    async fn command_bot(&self) -> Result<Arc<discord::Http>, Error>;
 
     async fn deliver(
         &self,

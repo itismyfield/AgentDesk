@@ -89,16 +89,16 @@ pub(crate) struct SendToAgentArgs {
     /// Required: `true` → 회신 필수, `false` → 회신 불필요.
     #[arg(long = "expect-reply", action = clap::ArgAction::Set, required = true)]
     pub(crate) expect_reply: bool,
-    /// #3556 — reserve a headless turn on the target mailbox instead of
-    /// posting an announce message. Authoritative wake-up: exits non-zero
-    /// on 409 (mailbox busy). Mutually exclusive with the default
-    /// announce-post behavior.
-    #[arg(long = "start-turn")]
+    #[arg(
+        long = "start-turn",
+        help = "Reserve a headless turn on the target mailbox instead of posting a command-bot message",
+        long_help = "Reserve a headless turn on the target mailbox instead of posting a command-bot message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default command-bot post."
+    )]
     pub(crate) start_turn: bool,
     #[arg(
         long,
         conflicts_with = "start_turn",
-        help = "Operation ID to reuse only when retrying the same announce message (not with --start-turn)"
+        help = "Operation ID to reuse only when retrying the same command-bot message (not with --start-turn)"
     )]
     pub(crate) delivery_id: Option<String>,
 }

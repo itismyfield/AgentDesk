@@ -58,7 +58,7 @@ class CellMessages:
             raise InstanceError("Discord read is outside the admitted CLI smoke cell")
         after = "" if after_id is None else f"&after={snowflake(after_id)}"
         client = discord_rest.Client(self.admitted, time.monotonic() + 10)
-        rows = client._request("announce", "GET", f"/channels/{channel_id}/messages?limit={limit}{after}")
+        rows = client._request("command", "GET", f"/channels/{channel_id}/messages?limit={limit}{after}")
         if type(rows) is not list or any(type(row) is not dict or row.get("channel_id") != channel_id for row in rows):
             raise InstanceError("Discord read returned unverified channel rows")
         return rows
@@ -213,7 +213,7 @@ def admit_cli_cell(args, *, provider, kind, require_herdr_claude=False, admissio
             raise InstanceError("declared CLI smoke channel is not a Discord guild text channel")
         snowflake(row.get("guild_id"))
     return Context(args.dev_instance_id, args.cell, root, binary, environment, args.base_url, channel, from_channel,
-                   from_agent, provider, kind, authors["announce_bot_token"], authors[provider + "_bot_token"],
+                   from_agent, provider, kind, authors["command_bot_token"], authors[provider + "_bot_token"],
                    authors["notify_bot_token"], CellMessages(admitted, channels.values()),
                    CellThreads(admitted, verify),
                    get, verify)

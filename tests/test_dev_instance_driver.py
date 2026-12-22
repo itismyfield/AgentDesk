@@ -46,7 +46,7 @@ class DriverTests(unittest.TestCase):
         self.manifest = self.fixture.prepare()
         self.root = Path(self.manifest['root'])
         self.ids = {'claude_bot_token':'900001', 'codex_bot_token':'900002',
-                    'notify_bot_token':'900003', 'announce_bot_token':'900006'}
+                    'notify_bot_token':'900003', 'command_bot_token':'900006'}
         self.tokens = {name: ('FAKE_SENTINEL_'+name).encode() for name in self.ids}
         for name, token in self.tokens.items():
             self.credential(name, token.decode())
@@ -151,7 +151,7 @@ class DriverTests(unittest.TestCase):
                         (root/"logs/dcserver.stdout.log").write_text("" if missing == "admission" else
                             "owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n")
                         return {"id":message, "channel_id":thread, "author":{"id":ids["notify_bot_token"]}}
-                    self.assertEqual(role, "announce")
+                    self.assertEqual(role, "command")
                     method_target = path.rsplit('/', 1)[1]
                     if method_target in lifecycle_inputs:
                         return lifecycle_inputs[method_target]
@@ -254,7 +254,7 @@ class DriverTests(unittest.TestCase):
 
     def test_replaced_credential_and_operating_announce_identity_are_refused(self):
         _, admission, _ = self.modules()
-        name = 'announce_bot_token'
+        name = 'command_bot_token'
         self.credential(name, 'REPLACED_SENTINEL')
         with self.assertRaises(admission.IdentityRefused):
             admission.admit(self.fixture.base, self.root.name, time.monotonic() + 10, request=self.request)
@@ -263,7 +263,7 @@ class DriverTests(unittest.TestCase):
         announce_id = '900047'
         self.ids[name] = announce_id
         metadata, _ = identity._credential(self.root, name)
-        self.observed[0].update(application_id=announce_id, **metadata)
+        self.observed[sorted(self.ids).index(name)].update(application_id=announce_id, **metadata)
         self.write_record()
         admission.admit(self.fixture.base, self.root.name, time.monotonic() + 10, request=self.request)
 
@@ -383,13 +383,13 @@ class DriverTests(unittest.TestCase):
                 if fault == (step, 'unreferenced'):
                     del post['message_reference']
                 if fault == (step, 'author'):
-                    post['author']['id'] = self.ids['announce_bot_token']
+                    post['author']['id'] = self.ids['command_bot_token']
                 if fault == (step, 'reaction') or (provider == 'claude' and step in ('followup_turn', 'post_clear_turn')):
                     inputs[mid]['reactions'] = []
                 posts[mid] = [] if fault == (step, 'absent') else [post]
                 visible_at[mid] = clock[0] + (evidence_delays or {}).get(step, 0)
                 return inputs[mid]
-            self.assertEqual(role, 'announce')
+            self.assertEqual(role, 'command')
             if '?after=' in path:
                 mid = path.partition('?after=')[2].split('&')[0]
                 return posts[mid] if clock[0] >= visible_at[mid] else []
@@ -642,7 +642,7 @@ class DriverTests(unittest.TestCase):
                         return {"id": message, "channel_id": parent, "content": sent[0],
                                 "author": {"id": self.ids["notify_bot_token"]},
                                 "reactions": [{"count": 1, "emoji": {"id": None, "name": "✅"}}]}
-                    self.assertEqual((role, path), ("announce", f"/channels/{parent}/messages?after={message}&limit=100"))
+                    self.assertEqual((role, path), ("command", f"/channels/{parent}/messages?after={message}&limit=100"))
                     return [] if case in ("no_response", "both_timeout") else [{"id": response, "type": 0, "channel_id": parent,
                         "author": {"id": self.ids["codex_bot_token" if case == "wrong_bot" else f"{provider}_bot_token"],
                                    "bot": True}, "content": sent[0]}]
@@ -950,8 +950,8 @@ class DriverTests(unittest.TestCase):
                 factory.assert_not_called();imported.assert_not_called()
         declare(original)
         operating_announce_id='900046'
-        self.ids['announce_bot_token']=operating_announce_id
-        self.observed[0]['application_id']=self.ids['announce_bot_token'];self.write_record()
+        self.ids['command_bot_token']=operating_announce_id
+        self.observed[sorted(self.ids).index('command_bot_token')]['application_id']=operating_announce_id;self.write_record()
         with mock.patch.object(admission,'OPERATING_BOT_IDS',
                                admission.OPERATING_BOT_IDS | {operating_announce_id}):
             with self.assertRaises(admission.IdentityRefused):
@@ -971,7 +971,7 @@ class DriverTests(unittest.TestCase):
         author = '900003'
         thread=client.create_thread('900004','owned');client.send_prompt(thread,'DISPATCH:synthetic')
         self.assertEqual(client.messages(thread,'900009'),[])
-        self.assertEqual([row[:2] for row in calls],[('notify','POST'),('notify','POST'),('announce','GET')])
+        self.assertEqual([row[:2] for row in calls],[('notify','POST'),('notify','POST'),('command','GET')])
         self.assertEqual(calls[0][3]['type'],11)
         self.assertEqual(calls[1][3]['allowed_mentions'],{'parse':[]})
         self.assertFalse(hasattr(client,'delete_message'));self.assertFalse(hasattr(client,'archive'))
@@ -983,9 +983,9 @@ class DriverTests(unittest.TestCase):
 
     def test_current_metadata_is_required_even_for_the_same_credential_value(self):
         _,admission,_=self.modules()
-        path=self.root/'credential/announce_bot_token'
+        path=self.root/'credential/command_bot_token'
         path.rename(self.root/'credential/old-synthetic')
-        path.write_bytes(self.tokens['announce_bot_token']);path.chmod(0o600)
+        path.write_bytes(self.tokens['command_bot_token']);path.chmod(0o600)
         (self.root/'credential/old-synthetic').unlink()
         with self.assertRaises(admission.IdentityRefused):
             admission.admit(self.fixture.base,self.root.name,time.monotonic()+10,request=self.request)
@@ -1043,7 +1043,7 @@ class DriverTests(unittest.TestCase):
             ('https://discord.com/api/v10/channels/900004/threads','POST'),
             ('https://discord.com/api/v10/channels/900008/messages?after=900009&limit=100','GET')])
         self.assertEqual(seen[0][2],'Bot '+self.tokens['notify_bot_token'].decode())
-        self.assertEqual(seen[1][2],'Bot '+self.tokens['announce_bot_token'].decode())
+        self.assertEqual(seen[1][2],'Bot '+self.tokens['command_bot_token'].decode())
 
     def test_inline_secret_arguments_are_rejected_without_echo(self):
         driver,_,_=self.modules()
@@ -1074,7 +1074,7 @@ class AgyDriverAdmissionTests(unittest.TestCase):
         fixture.setUp(); self.addCleanup(fixture.doCleanups)
         manifest = fixture.prepare(declarations.agy_profile(), agy_login=declarations.agy_login(fixture.home))
         root = Path(manifest['root'])
-        ids = {'antigravity_bot_token':declarations.TEST_ANTIGRAVITY_APP_ID, 'announce_bot_token':'900006', 'notify_bot_token':'900003'}
+        ids = {'antigravity_bot_token':declarations.TEST_ANTIGRAVITY_APP_ID, 'command_bot_token':'900006', 'notify_bot_token':'900003'}
         for name in ids:
             (root/'credential'/name).write_text('FAKE_SENTINEL_'+name); (root/'credential'/name).chmod(0o600)
         record = {'schema':1, 'instance_id':root.name, 'nonce':str(uuid.uuid4()), 'pid':43210, 'supervisor_pid':43211,

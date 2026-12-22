@@ -5,8 +5,8 @@ use serde_json::json;
 use super::super::respond::pool_unavailable;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
-use crate::services::discord::agent_handoff::{AgentAnnounceRequest, send_agent_handoff};
-use crate::services::discord::announce_audit::AnnounceActor;
+use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
+use crate::services::discord::command_audit::CommandActor;
 use crate::utils::api::bad_request;
 
 #[derive(Debug, Deserialize)]
@@ -60,7 +60,7 @@ pub async fn agent_message(
     match send_agent_handoff(
         registry,
         pool,
-        AgentAnnounceRequest {
+        AgentCommandRequest {
             from_agent_id: &body.from_agent_id,
             to_agent_id: &to_agent_id,
             message: &body.message,
@@ -69,7 +69,7 @@ pub async fn agent_message(
             expect_reply: body.expect_reply,
             delivery_id,
         },
-        AnnounceActor::from(principal.map_or(AuthStrength::None, |p| p.0.auth_strength)),
+        CommandActor::from(principal.map_or(AuthStrength::None, |p| p.0.auth_strength)),
     )
     .await
     {

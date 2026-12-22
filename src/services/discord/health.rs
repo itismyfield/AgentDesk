@@ -214,7 +214,7 @@ pub struct BotTokenReloadEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BotTokenReloadReport {
-    pub announce: BotTokenReloadEntry,
+    pub command: BotTokenReloadEntry,
     pub notify: BotTokenReloadEntry,
     pub runtime_root_available: bool,
     pub any_reloaded: bool,
@@ -230,8 +230,8 @@ pub fn bot_token_reload_scopes() -> BotTokenReloadScopes {
             status: BotTokenReloadScopeStatus::ReloadSupported,
             live_reload_supported: true,
             restart_required: false,
-            token_source: "credential/announce_bot_token and credential/notify_bot_token",
-            detail: "POST /api/discord/bot-tokens/reload rebuilds announce/notify HealthRegistry REST clients in place.",
+            token_source: "credential/command_bot_token and credential/notify_bot_token",
+            detail: "POST /api/discord/bot-tokens/reload rebuilds command/notify HealthRegistry REST clients in place.",
         },
         provider_runtime_cached_token: BotTokenReloadScope {
             scope: "provider_runtime_cached_token",
@@ -441,8 +441,8 @@ impl HealthRegistry {
     /// Snapshot the announce-role HTTP client. This role is where `Manage
     /// Messages` permissions are concentrated, so pin/unpin lifecycle code
     /// prefers it over per-provider HTTP clients.
-    pub(crate) async fn announce_http_clone(&self) -> Option<Arc<serenity::Http>> {
-        self.utility_bot_http_clone(UtilityBotRole::Announce).await
+    pub(crate) async fn command_http_clone(&self) -> Option<Arc<serenity::Http>> {
+        self.utility_bot_http_clone(UtilityBotRole::Command).await
     }
 
     pub(crate) async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
@@ -672,18 +672,18 @@ impl HealthRegistry {
 
     async fn reload_bot_tokens_inner(&self, rotation: bool) -> BotTokenReloadReport {
         let runtime_root_available = super::runtime_store::agentdesk_root().is_some();
-        let announce_runtime = self.utility_bot(UtilityBotRole::Announce);
+        let command_runtime = self.utility_bot(UtilityBotRole::Command);
         let notify_runtime = self.utility_bot(UtilityBotRole::Notify);
-        let (announce, notify) = if runtime_root_available {
+        let (command, notify) = if runtime_root_available {
             (
-                self.reload_utility_bot_token(announce_runtime, rotation)
+                self.reload_utility_bot_token(command_runtime, rotation)
                     .await,
                 self.reload_utility_bot_token(notify_runtime, rotation)
                     .await,
             )
         } else {
-            let announce = self
-                .runtime_root_unavailable_reload_entry(announce_runtime)
+            let command = self
+                .runtime_root_unavailable_reload_entry(command_runtime)
                 .await;
             let notify = self
                 .runtime_root_unavailable_reload_entry(notify_runtime)
@@ -693,17 +693,17 @@ impl HealthRegistry {
                     "reload_bot_tokens called before agentdesk runtime root is initialised"
                 );
             }
-            (announce, notify)
+            (command, notify)
         };
 
         BotTokenReloadReport {
             runtime_root_available,
-            any_reloaded: announce.reloaded || notify.reloaded,
-            utility_bot_user_ids_invalidated: announce.user_id_cache_invalidated
+            any_reloaded: command.reloaded || notify.reloaded,
+            utility_bot_user_ids_invalidated: command.user_id_cache_invalidated
                 || notify.user_id_cache_invalidated,
             scopes: bot_token_reload_scopes(),
-            provider_cached_bot_token_scope: "announce/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only",
-            announce,
+            provider_cached_bot_token_scope: "command/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only",
+            command,
             notify,
         }
     }
@@ -716,7 +716,7 @@ impl HealthRegistry {
         let role = runtime.role;
         let bot_name = role.alias();
         let credential = role.credential_label();
-        if let Some(token) = crate::credential::read_bot_token(bot_name) {
+        if let Some(token) = crate::credential::read_utility_bot_token(role) {
             let http = Arc::new(adk_runtime::services::discord_http::build_serenity_http(
                 &format!("Bot {token}"),
             ));

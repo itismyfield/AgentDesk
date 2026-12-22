@@ -6,12 +6,13 @@ fn same_credential(source: &Path, target: &Path) -> std::io::Result<bool> {
         && fs::read(source)? == fs::read(target)?)
 }
 
-pub(super) fn promote_provider_bot(
+pub(super) fn move_bot_slot(
     root: &Path,
     path: &Path,
     name: &str,
     legacy: &str,
     rename: bool,
+    link_credential: bool,
 ) -> anyhow::Result<()> {
     use crate::domain::file_sync::fsync_parent_dir;
 
@@ -20,6 +21,7 @@ pub(super) fn promote_provider_bot(
     let staged = match fs::symlink_metadata(&source) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.into()),
+        Ok(_) if !link_credential => same_credential(&source, &target).unwrap_or(false),
         Ok(metadata) => {
             anyhow::ensure!(
                 metadata.is_file()
@@ -72,7 +74,7 @@ pub(super) fn promote_provider_bot(
         && (!same_credential(&source, &target).unwrap_or(false)
             || !remove_file_if_present(&source).unwrap_or(false))
     {
-        tracing::warn!(legacy, "provider bot credential cleanup deferred");
+        tracing::warn!(legacy, "bot credential cleanup deferred");
     }
     Ok(())
 }
@@ -170,6 +172,13 @@ mod retirement_tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::read_to_string(&legacy).unwrap(), "before");
         assert_eq!(fs::read_to_string(&canonical).unwrap(), "unrelated");
+        let command = crate::domain::bot_role::UtilityBotRole::Command;
+        let utility = credential_token_path(root, "announce");
+        let read = || crate::credential::read_utility_bot_token_for(command, Some(&active));
+        assert_eq!(read(), None);
+        fs::write(&utility, "i9378-utility-fixture").unwrap();
+        assert_eq!(read().as_deref(), Some("i9378-utility-fixture"));
+        fs::remove_file(&utility).unwrap();
         fs::write(&canonical, "before").unwrap();
         let fault = FaultGuard::new(&path.canonicalize().unwrap(), Stage::Write, 28);
         assert!(startup(root, &path).bots.contains_key("command"));

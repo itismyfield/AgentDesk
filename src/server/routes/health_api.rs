@@ -662,14 +662,14 @@ pub async fn reload_discord_bot_tokens_handler(
         "runtime_root_unavailable"
     } else if report.any_reloaded {
         "reloaded"
-    } else if report.announce.previous_client_kept || report.notify.previous_client_kept {
+    } else if report.command.previous_client_kept || report.notify.previous_client_kept {
         "kept_previous_no_valid_credentials"
     } else {
         "no_valid_credentials_loaded"
     };
     tracing::info!(
         status,
-        announce = ?report.announce.status,
+        command = ?report.command.status,
         notify = ?report.notify.status,
         utility_bot_user_ids_invalidated = report.utility_bot_user_ids_invalidated,
         "operator-triggered Discord utility bot token reload completed"

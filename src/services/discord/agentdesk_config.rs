@@ -329,8 +329,9 @@ pub(super) fn agent_bot_names(config: &Config) -> HashSet<String> {
                 Some(provider) if provider_keys.contains(provider)
             ) && (matches!(
                 normalized_name.as_str(),
-                "provider" | "provider_2" | "command"
-            ) || normalized_name.starts_with("command_"));
+                "provider" | "provider_2"
+            )
+                || crate::config::DiscordConfig::is_unmigrated_provider_bot(&normalized_name, bot));
             let has_explicit_agent = normalized_agent
                 .as_deref()
                 .is_some_and(|agent_id| agent_ids.contains(agent_id));

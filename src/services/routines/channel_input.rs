@@ -40,7 +40,7 @@ pub(super) async fn enqueue(
     let input = OutboxMessage {
         target: &target,
         content: &content,
-        bot: "announce",
+        bot: crate::domain::bot_role::UtilityBotRole::Command.alias(),
         source: "routine-runtime",
         reason_code: Some("routine_input"),
         session_key: Some(&session_key),

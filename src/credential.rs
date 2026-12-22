@@ -56,6 +56,27 @@ pub fn read_bot_token(name: &str) -> Option<String> {
     read_trimmed_token(&path)
 }
 
+pub fn read_utility_bot_token(role: crate::domain::bot_role::UtilityBotRole) -> Option<String> {
+    let config = crate::config::runtime_config_optional();
+    read_utility_bot_token_for(role, config.as_ref().map(|config| &config.discord))
+}
+
+pub(crate) fn read_utility_bot_token_for(
+    role: crate::domain::bot_role::UtilityBotRole,
+    discord: Option<&crate::config::DiscordConfig>,
+) -> Option<String> {
+    let name = role.alias();
+    if discord.is_some_and(|discord| discord.unmigrated_provider_bot(name).is_some()) {
+        tracing::error!(
+            bot = name,
+            "utility bot credential refused: discord.bots.{name} is still an unmigrated provider bot"
+        );
+    } else if let Some(token) = read_bot_token(name) {
+        return Some(token);
+    }
+    role.legacy_alias().and_then(read_bot_token)
+}
+
 /// Prefer a nonblank configured token, then try the runtime credential file.
 pub fn resolve_bot_token(name: &str, configured_token: Option<&str>) -> Option<String> {
     configured_token

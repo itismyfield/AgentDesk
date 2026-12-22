@@ -10,7 +10,7 @@ use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::services::provider::ProviderKind;
 
 mod announce;
-pub(crate) use announce::{AgentAnnounceRequest, send_agent_handoff};
+pub(crate) use announce::{AgentCommandRequest, send_agent_handoff};
 mod js_handoff;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,10 +66,10 @@ impl AgentHandoffError {
         }
     }
 
-    fn announce_bot_not_configured() -> Self {
+    fn command_bot_not_configured() -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            body: json!({"error": "announce bot not configured"}),
+            body: json!({"error": "command bot not configured"}),
         }
     }
 
@@ -483,8 +483,8 @@ fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
         if let Some(detail) = detail {
             body["error"] = json!(detail);
         }
-    } else if lowered.contains("announce bot not configured") {
-        return AgentHandoffError::announce_bot_not_configured();
+    } else if lowered.contains("command bot not configured") {
+        return AgentHandoffError::command_bot_not_configured();
     } else if (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
         && lowered.contains("discord send failed")
     {
@@ -719,10 +719,10 @@ mod tests {
         }
         let error = map_send_failure(
             StatusCode::SERVICE_UNAVAILABLE,
-            json!({"ok":false,"error":"announce bot not configured"}),
+            json!({"ok":false,"error":"command bot not configured"}),
         );
         assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(error.body(), json!({"error":"announce bot not configured"}));
+        assert_eq!(error.body(), json!({"error":"command bot not configured"}));
     }
 
     // ── #3556 turn-trigger handoff ────────────────────────────────────────

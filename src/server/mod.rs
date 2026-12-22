@@ -606,6 +606,67 @@ mod message_outbox_retry_tests {
         pg_db.drop().await;
     }
 
+    #[tokio::test]
+    async fn rows_stored_for_the_announce_bot_drain_as_the_command_bot_pg() {
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
+            "agentdesk_outbox_command_alias",
+            "stored announce rows drain after the command bot rename",
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = pg_db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO message_outbox (target, content, bot)
+             VALUES ('channel:9378', 'stored before the rename', 'announce'),
+                    ('channel:9378', 'stored after the rename', DEFAULT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("store outbox rows");
+
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed_delivery = observed.clone();
+        let drained = drain_message_outbox_batch_once(&pool, Some("command-alias-drain-test"), {
+            move |row| {
+                observed_delivery
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((row.content.clone(), row.bot.clone()));
+                async move { ("200 OK".to_string(), String::new()) }
+            }
+        })
+        .await;
+
+        assert_eq!(drained, 2);
+        assert_eq!(
+            *observed.lock().unwrap_or_else(|poison| poison.into_inner()),
+            vec![
+                (
+                    "stored before the rename".to_string(),
+                    "command".to_string()
+                ),
+                ("stored after the rename".to_string(), "command".to_string()),
+            ]
+        );
+        let stored: Vec<(String, String)> =
+            sqlx::query_as("SELECT bot, status FROM message_outbox ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .expect("load drained rows");
+        assert_eq!(
+            stored,
+            vec![
+                ("announce".to_string(), "sent".to_string()),
+                ("command".to_string(), "sent".to_string()),
+            ]
+        );
+
+        pool.close().await;
+        pg_db.drop().await;
+    }
+
     /// Mutation sentinel: removing the drain loop's fence call turns this into a delivery.
     #[tokio::test]
     async fn drain_fences_superseded_circuit_row_before_delivery_pg() {

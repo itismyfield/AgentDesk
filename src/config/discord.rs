@@ -52,11 +52,26 @@ impl DiscordConfig {
     pub(crate) const PROVIDER_SLOTS: [(&str, &str); 2] =
         [("provider", "command"), ("provider_2", "command_2")];
 
+    pub fn is_unmigrated_provider_bot(name: &str, bot: &BotConfig) -> bool {
+        (name == "command" || name.starts_with("command_"))
+            && bot
+                .provider
+                .as_deref()
+                .is_some_and(|provider| !provider.trim().is_empty())
+    }
+
+    pub fn unmigrated_provider_bot(&self, name: &str) -> Option<&BotConfig> {
+        self.bots
+            .get(name)
+            .filter(|bot| Self::is_unmigrated_provider_bot(name, bot))
+    }
+
     pub fn provider_bot(&self, secondary: bool) -> Option<(&'static str, &BotConfig)> {
         let (key, legacy) = Self::PROVIDER_SLOTS[usize::from(secondary)];
-        [key, legacy]
-            .into_iter()
-            .find_map(|name| self.bots.get(name).map(|bot| (name, bot)))
+        self.bots
+            .get(key)
+            .map(|bot| (key, bot))
+            .or_else(|| Some((legacy, self.unmigrated_provider_bot(legacy)?)))
     }
 
     pub fn upsert_provider_bot(
@@ -67,6 +82,7 @@ impl DiscordConfig {
     ) -> &mut BotConfig {
         let (key, legacy) = Self::PROVIDER_SLOTS[usize::from(secondary)];
         if !self.bots.contains_key(key)
+            && self.unmigrated_provider_bot(legacy).is_some()
             && let Some(bot) = self.bots.remove(legacy)
         {
             self.bots.insert(key.to_owned(), bot);
