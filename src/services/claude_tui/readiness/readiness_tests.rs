@@ -9,7 +9,6 @@ use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-#[cfg(test)]
 
 pub struct Rig {
     _dir: tempfile::TempDir,
