@@ -529,7 +529,6 @@ expected_workflow_env = {
   "CARGO_TERM_COLOR" => "always",
   "RUSTC_WRAPPER" => "sccache",
   "SCCACHE_CACHE_SIZE" => "10G",
-  "SCCACHE_GHA_ENABLED" => "true",
   "SCCACHE_IDLE_TIMEOUT" => "0",
   "SCCACHE_GHA_RW_MODE" => "${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}",
   "POSTGRES_SERVICE_IMAGE" => "${{ vars.AGENTDESK_POSTGRES_SERVICE_IMAGE }}",
@@ -717,7 +716,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "a8fe4c61d66b2c92cdbf6c1efaebbcb82c8c57dc2307c32bb2e86a69d2e036a9",
+    "job_sha256" => "0a39f5f864491c8a8bad448ca9521ac186f0c4697e1cf60d7f3391e82d1ec3aa",
     "cargo_steps" => {
       "cargo check" => {
         "commands" => ["cargo check --workspace --all-targets"],
@@ -731,7 +730,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "52d8a9971b178ccf121f52144ac2731fbb18104478d5ff6e6ab2bf7085e9b1cf",
+    "job_sha256" => "6113059bb043ae1337dfc3cbeffab4a073eac6e6f001e4ef3bfefbe4fc9a08d1",
     "cargo_steps" => {
       "Writer namespace exact Windows targets" => {
         "commands" => ["./scripts/ci/run-writer-namespace-windows-targets.sh"],
@@ -1070,7 +1069,7 @@ errors << "#{warm_path}: push must run on main only, filtered by paths alone" un
 errors << "#{warm_path}: push paths must be exactly #{warm_paths.inspect}" unless push["paths"] == warm_paths
 errors << "#{warm_path}: must keep exactly one daily schedule (cron \"30 16 * * *\")" unless trigger["schedule"] == [{"cron" => "30 16 * * *"}]
 # The PR side is READ_ONLY on purpose, so these are asserted directly rather than compared.
-errors << "#{warm_path}: sccache must write the shared GHA cache" unless warm.dig("env", "SCCACHE_GHA_ENABLED") == "true" && warm.dig("env", "SCCACHE_GHA_RW_MODE") == "READ_WRITE"
+errors << "#{warm_path}: sccache must write the shared GHA cache" unless job.dig("env", "SCCACHE_GHA_ENABLED") == "true" && warm.dig("env", "SCCACHE_GHA_RW_MODE") == "READ_WRITE"
 errors << "#{ci_main_path}: windows_cache_warm moved to #{warm_path}; a second warm would double the Windows minutes" if cached_yaml(ci_main_path).fetch("jobs", {}).key?("windows_cache_warm")
 
 # rust-cache and sccache hash these env prefixes, so both workflows must agree.
