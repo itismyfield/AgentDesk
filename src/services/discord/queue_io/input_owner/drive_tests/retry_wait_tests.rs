@@ -857,3 +857,86 @@ async fn watched_modal_notice(channel: u64, interrupted: bool) {
         assert!(!content.contains("세션 시작 상태를 확인하지 못함"));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn input_owner_retries_silently_and_clears_a_posted_delay_after_delivery() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    for (channel, cause, reason, late) in [
+        (7_292_841, Cause::WriterBusy, "LockContended", false),
+        (
+            7_292_842,
+            Cause::SourceAuthorityBusy,
+            "source_authority_busy",
+            false,
+        ),
+        (7_292_843, Cause::TurnChanged, "TurnChanged", false),
+        (7_292_844, Cause::PaneUnavailable, "PaneUnavailable", true),
+    ] {
+        let _on = owner_input::force_pre_key_hold_for_test(channel);
+        let mailbox = owner(&registry, channel, 1).await;
+        test_clock::pin(channel, NOTICE_START);
+        let (notice, calls) = recorded(|_| answered(Ok(Some(9284))));
+        let ready = Arc::new(AtomicBool::new(false));
+        let writable = ready.clone();
+        let refused = Arc::new(AtomicBool::new(false));
+        let held = refused.clone();
+        let (sent, mut submissions) = tokio::sync::mpsc::unbounded_channel();
+        let answer = move |frame: &str| {
+            if writable.load(Ordering::SeqCst) {
+                sent.send(frame.to_owned()).unwrap();
+                return Completion::Submitted;
+            }
+            held.store(true, Ordering::SeqCst);
+            if late {
+                Completion::ReadinessHeld(NoKey::new(cause, reason))
+            } else {
+                Completion::Held(NoKey::new(cause, reason))
+            }
+        };
+        let drive = Arc::new(Drive {
+            notice: Some(notice),
+            mailbox: mailbox.clone(),
+            channel,
+            handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+            settled: None,
+        });
+        wake(drive.clone());
+        at(channel, NOTICE_START, if late { 65_000 } else { 100 }).await;
+        assert!(refused.load(Ordering::SeqCst), "{reason}");
+        assert!(submissions.try_recv().is_err());
+        if late {
+            let requests = calls.lock().unwrap();
+            assert!(
+                matches!(requests.as_slice(), [Request::Post { reply_to: Some(id), .. }]
+                if *id == original(channel, 0).message_id),
+                "{requests:?}"
+            );
+        }
+        ready.store(true, Ordering::SeqCst);
+        wake(drive);
+        assert_eq!(
+            await_within(submissions.recv(), WAIT_CAP).await.as_deref(),
+            Some("input 0"),
+            "{reason}"
+        );
+        at(channel, NOTICE_START, 125_000).await;
+        let after = snapshot(&mailbox).await;
+        assert_eq!(after["items"], json!([]), "{reason}: {after}");
+        assert!(after["head_injection"].is_null(), "{reason}: {after}");
+        assert!(
+            submissions.try_recv().is_err(),
+            "{reason}: duplicate submission"
+        );
+        let requests = calls.lock().unwrap();
+        if late {
+            assert!(
+                matches!(requests.as_slice(), [Request::Post { .. }, Request::Patch { message: 9284, content, .. }]
+                if !content.contains("기다리")),
+                "delivered but delay notice 9284 still visible: {requests:?}"
+            );
+        } else {
+            assert!(requests.is_empty(), "{reason}: {requests:?}");
+        }
+    }
+}
