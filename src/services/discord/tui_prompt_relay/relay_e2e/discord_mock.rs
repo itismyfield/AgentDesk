@@ -331,8 +331,10 @@ pub(crate) fn host_port_probe(request: &Request<Body>) -> bool {
 
 pub(crate) fn guild_discovery_response(path: &str) -> Option<Value> {
     if path == "/api/v10/users/@me/guilds" {
-        return Some(json!([{"id": GUILD_ID.to_string(), "name": "scenario", "icon": null,
-            "owner": false, "permissions": "0", "features": []}]));
+        return Some(
+            json!([{"id": GUILD_ID.to_string(), "name": "scenario", "icon": null,
+            "owner": false, "permissions": "0", "features": []}]),
+        );
     }
     (path == format!("/api/v10/guilds/{GUILD_ID}/threads/active"))
         .then(|| json!({"threads": [], "members": [], "has_more": false}))
