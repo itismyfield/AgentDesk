@@ -502,17 +502,22 @@ pub(crate) async fn recover_prompt(
     prompt: &output::RecordedPrompt,
     cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
+    observer: &mut impl RecordedObserver,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let mut update = authority.0.subscribe();
     if update.borrow().epoch() != Some(authority.1) || prompt.terminal.is_some() {
         return Ok(None);
     }
+    let delivering = tokio::sync::Mutex::new(());
+    let expired = async {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let _delivered = delivering.lock().await;
+    };
     tokio::select! {
         biased;
         _ = update.changed() => Err("agy recovery controller authority changed".into()),
-        result = tokio::time::timeout(Duration::from_secs(10), reattach_prompt(relay, prompt, cancel, authority)) => {
-            result.unwrap_or(Ok(None))
-        }
+        result = reattach_prompt(relay, prompt, cancel, authority, (observer, &delivering)) => result,
+        () = expired => Ok(None),
     }
 }
 
@@ -523,6 +528,7 @@ async fn reattach_prompt(
     prompt: &output::RecordedPrompt,
     cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
+    (observer, delivering): (&mut impl RecordedObserver, &tokio::sync::Mutex<()>),
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let (dir, header, key) = relay;
     if prompt.ownership() != (key, header.execution_nonce)
@@ -567,11 +573,31 @@ async fn reattach_prompt(
             )
         });
         loop {
-            if driver
-                .next_prompt(relay, seat.as_ref())
-                .await?
-                .is_some_and(|prompt| prompt.terminal.is_some())
             {
+                let _delivery = delivering.lock().await;
+                let current = driver
+                    .prompt_reader
+                    .as_ref()
+                    .and_then(output::PromptReader::prompt);
+                observer.observed(current.unwrap_or(prompt)).await?;
+            }
+            let ended = {
+                let next = driver.next_prompt(relay, seat.as_ref());
+                tokio::pin!(next);
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = next.as_mut() => {
+                            break result?.is_some_and(|prompt| prompt.terminal.is_some());
+                        }
+                        () = observer.background_ready() => {
+                            let _delivery = delivering.lock().await;
+                            observer.flush_background().await?;
+                        }
+                    }
+                }
+            };
+            if ended {
                 return Ok(driver
                     .prompt_reader
                     .take()
@@ -1647,9 +1673,15 @@ done"#,
         let done = await_within(
             async {
                 loop {
-                    if let Some(done) = recover_prompt(source, &open, Some(&cancel), (&gate, epoch))
-                        .await
-                        .unwrap()
+                    if let Some(done) = recover_prompt(
+                        source,
+                        &open,
+                        Some(&cancel),
+                        (&gate, epoch),
+                        &mut Observation::default(),
+                    )
+                    .await
+                    .unwrap()
                     {
                         break done;
                     }
@@ -1767,7 +1799,7 @@ done"#, [trace.to_string_lossy().into_owned()]);
             };
             assert!(prompt.terminal.is_none());
             let finished = loop {
-                if let Some(prompt) = recover_prompt((dir, header, key), &prompt, None, (&gate, gateway)).await.unwrap() {
+                if let Some(prompt) = recover_prompt((dir, header, key), &prompt, None, (&gate, gateway), &mut Observation::default()).await.unwrap() {
                     break prompt;
                 }
                 tokio::task::yield_now().await;

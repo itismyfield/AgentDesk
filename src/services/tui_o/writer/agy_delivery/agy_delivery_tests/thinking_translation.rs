@@ -1,7 +1,20 @@
+use std::io::Write;
+use std::process::Stdio;
+
+use axum::Json;
+use axum::routing::{MethodRouter, post};
+use serde_json::{Value, json};
+
+use super::super::translate::tests::serve;
 use super::*;
-use crate::services::agy_acp::relay::output::{Activity, RecordedTerminal, StopReason, TurnOutput};
+use crate::services::agy_acp::relay::output::{
+    Activity, RecordedPrompt, RecordedTerminal, StopReason, TurnOutput,
+};
+use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
+use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::shadow::THINKING_LABEL;
 use crate::services::tui_o::store::agy_delivery::{Journal, survey};
+use crate::test_support::wait::poll_within;
 
 const ENGLISH: &str = "Checking the status of the current request.";
 const KOREAN: &str = "현재 요청의 상태를 확인합니다.";
@@ -222,319 +235,272 @@ const SECOND_KO: &str = "최종 답변 전에 대기 중인 카드를 검증합�
 const SESSION: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
 struct Resumed {
-    root: tempfile::TempDir,
+    turn: Recorded,
     relay_dir: PathBuf,
-    header: crate::services::agy_acp::relay::Header,
-    fifo: PathBuf,
-    lease: TurnLease,
-    gate: OwnershipGate,
+    header: Header,
+    held: std::fs::File,
     port: Wire,
     effects: Effects,
     running: tokio::task::JoinHandle<io::Result<()>>,
 }
 
-fn update(kind: &str, text: &str) -> String {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": "session/update",
-        "params": {"sessionId": SESSION, "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}},
-    })
-    .to_string()
-}
-
-async fn resumed_turn(translated_before_restart: bool) -> Resumed {
-    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
-    use std::process::Stdio;
-
-    let root = tempfile::tempdir_in("/tmp").unwrap();
-    let relay_dir = root.path().join("relay");
-    let fifo = root.path().join("gate");
-    assert!(
-        std::process::Command::new("mkfifo")
+impl Resumed {
+    async fn new() -> Self {
+        let turn = Recorded {
+            root: tempfile::tempdir_in("/tmp").unwrap(),
+            ..Recorded::new()
+        };
+        let (root, lease) = (turn.root.path().to_owned(), turn.lease);
+        let (relay_dir, fifo) = (root.join("relay"), root.join("held"));
+        let mkfifo = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(mkfifo.unwrap().success());
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let relay = Relay::create(&relay_dir, header.clone()).unwrap();
+        let chunk = |kind: &str, text: &str| {
+            let content = json!({"type": "text", "text": text});
+            let update = json!({"sessionUpdate": kind, "content": content});
+            let params = json!({"sessionId": SESSION, "update": update});
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": params})
+        };
+        let script = format!(
+            r#"set -e
+read -r prompt
+printf '%s\n' '{}' '{}'
+read -r go < "$1"
+printf '%s\n' '{}' '{}'
+read -r go < "$1"
+printf '%s\n' '{}'"#,
+            chunk("agent_thought_chunk", ENGLISH),
+            chunk("agent_message_chunk", "Part one. "),
+            chunk("agent_thought_chunk", SECOND),
+            chunk("agent_message_chunk", "Part two."),
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}}),
+        );
+        let child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", &script, "sh"])
             .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let execution = Uuid::new_v4();
-    let header = Header::new(7, execution, "fixture".into());
-    let relay = Relay::create(&relay_dir, header.clone()).unwrap();
-    let script = format!(
-        "IFS= read -r prompt || exit 1\nprintf '%s\\n' '{}' '{}'\nIFS= read -r go < \"$1\" || exit 2\nprintf '%s\\n' '{}' '{}'\nIFS= read -r go < \"$1\" || exit 3\nprintf '%s\\n' '{}'\n",
-        update("agent_thought_chunk", ENGLISH),
-        update("agent_message_chunk", "Part one. "),
-        update("agent_thought_chunk", SECOND),
-        update("agent_message_chunk", "Part two."),
-        r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#,
-    );
-    let child = tokio::process::Command::new("/bin/sh")
-        .args(["-c", &script, "sh"])
-        .arg(&fifo)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let running = tokio::spawn(relay.run(child));
-    let lease = TurnLease {
-        revision: id(1),
-        key: TurnKey {
-            destination: id(7),
-            id: id(100),
-            nonce: Uuid::new_v4(),
-        },
-    };
-    let gate = OwnershipGate::default();
-    let epoch = gate.acquired();
-    let port = Wire::default();
-    let mut live = LiveReplay::reserve_recorded(
-        root.path(),
-        &gate,
-        epoch,
-        lease,
-        (execution, &[], None),
-        None,
-    )
-    .unwrap();
-    let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
-    let cause = controller
-        .intent(output::prompt_intent(lease.key))
-        .await
-        .unwrap()
-        .start;
-    let frame = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "session/prompt",
-        "params": {"sessionId": SESSION, "prompt": [{"type": "text", "text": "original"}]},
-    });
-    let mut raw = serde_json::to_vec(&frame).unwrap();
-    raw.push(b'\n');
-    controller
-        .accept(Action {
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut held = std::fs::File::options();
+        let resumed = Self {
+            held: held.read(true).write(true).open(fifo).unwrap(),
+            running: tokio::spawn(relay.run(child)),
+            port: Wire::default(),
+            effects: Effects::default(),
+            turn,
+            relay_dir,
+            header,
+        };
+        resumed.effects.session.set(Some(lease));
+        resumed.effects.active.set(Some(lease));
+        record_custody_scan(&root, [7]);
+        let (gate, epoch) = (&resumed.turn.gate, resumed.turn.epoch());
+        let bound = (resumed.header.execution_nonce, &[][..], None);
+        drop(LiveReplay::reserve_recorded(&root, gate, epoch, lease, bound, None).unwrap());
+        let mut controller = Controller::attach(&resumed.relay_dir, &resumed.header)
+            .await
+            .unwrap();
+        let intent = controller.intent(output::prompt_intent(lease.key)).await;
+        let text = json!([{"type": "text", "text": "original"}]);
+        let params = json!({"sessionId": SESSION, "prompt": text});
+        let frame =
+            json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": params});
+        let prompt = Action {
             key: output::prompt_action(lease.key),
-            cause,
+            cause: intent.unwrap().start,
             members: Vec::new(),
             direction: Direction::Request,
             rpc_id: Some(1.into()),
-            raw,
-        })
-        .await
-        .unwrap();
-    let mut end = controller.frontier().await.unwrap();
-    let recorded = |body: &str| {
-        output::recorded_prompt(&relay_dir, &header, lease.key)
+            raw: format!("{frame}\n").into_bytes(),
+        };
+        controller.accept(prompt).await.unwrap();
+        let prompt = resumed.recorded("Part one. ").await;
+        let mut live = resumed.live();
+        live.capture(&root, &prompt.output, None).unwrap();
+        live.drain_all(&resumed.port, &Delivery).await.unwrap();
+        drop(live);
+        assert_eq!(resumed.thoughts(), [ENGLISH]);
+        resumed
+    }
+
+    fn live(&self) -> LiveReplay<'_> {
+        let (turn, execution) = (&self.turn, self.header.execution_nonce);
+        let root = turn.root.path();
+        LiveReplay::open_recorded(root, &turn.gate, turn.epoch(), turn.lease, execution, None)
             .unwrap()
-            .filter(|prompt| prompt.output.body == body)
-    };
-    let prompt = loop {
-        if let Some(prompt) = recorded("Part one. ") {
-            break prompt;
-        }
-        end = controller.after(end).await.unwrap();
-    };
-    live.capture(root.path(), &prompt.output, None).unwrap();
-    live.drain_all(&port, &Delivery).await.unwrap();
-    if translated_before_restart {
-        assert!(
-            live.apply_translation(0, 0, format!("{THINKING_LABEL}{KOREAN}"))
-                .unwrap()
-        );
-        live.drain_all(&port, &Delivery).await.unwrap();
     }
-    drop(live);
-    release(&fifo).await;
-    while recorded("Part one. Part two.").is_none() {
-        end = controller.after(end).await.unwrap();
-    }
-    drop(controller);
-    record_custody_scan(root.path(), [7]);
-    let effects = Effects::default();
-    effects.session.set(Some(lease));
-    effects.active.set(Some(lease));
-    Resumed {
-        root,
-        relay_dir,
-        header,
-        fifo,
-        lease,
-        gate,
-        port,
-        effects,
-        running,
-    }
-}
 
-impl Resumed {
-    async fn recover_until_settled(&self) {
-        use crate::services::session_host::HostRecovery;
+    async fn recorded(&self, body: &str) -> RecordedPrompt {
+        let read = async || {
+            output::recorded_prompt(&self.relay_dir, &self.header, self.turn.key)
+                .map_err(|error| error.to_string())?
+                .filter(|prompt| prompt.output.body == body)
+                .ok_or_else(|| "prompt is still behind".to_owned())
+        };
+        poll_within(read, WAIT_CAP, body).await.unwrap()
+    }
 
-        while !recover_custody(
-            self.root.path(),
+    fn proceed(&self) {
+        (&self.held).write_all(b"go\n").unwrap();
+    }
+
+    async fn write_second(&self) {
+        self.proceed();
+        self.recorded("Part one. Part two.").await;
+    }
+
+    fn edits(&self) -> usize {
+        self.port.edits.load(Ordering::Relaxed)
+    }
+
+    fn thoughts(&self) -> Vec<String> {
+        let shown = messages(&self.port).into_iter();
+        shown
+            .filter_map(|(_, text)| text.strip_prefix(THINKING_LABEL).map(str::to_owned))
+            .collect()
+    }
+
+    async fn shows(&self, thought: &str) {
+        let shown = async || match self.thoughts() {
+            thoughts if thoughts.iter().any(|text| text == thought) => Ok(()),
+            thoughts => Err(format!("{thoughts:?}")),
+        };
+        poll_within(shown, WAIT_CAP, thought).await.unwrap();
+    }
+
+    async fn recover(&self) -> bool {
+        let host = Some(HostRecovery::SameExecution);
+        recover_custody(
+            self.turn.root.path(),
             7,
-            (
-                &self.relay_dir,
-                &self.header,
-                Some(HostRecovery::SameExecution),
-                None,
-            ),
-            &self.gate,
+            (&self.relay_dir, &self.header, host, None),
+            &self.turn.gate,
             &self.port,
             &Delivery,
             &self.effects,
         )
         .await
         .unwrap()
-        {
-            tokio::task::yield_now().await;
+    }
+
+    async fn settle(&self) {
+        let edits = self.edits();
+        while !self.recover().await {
+            assert_eq!(
+                self.edits(),
+                edits,
+                "the window closed before the turn ended"
+            );
         }
     }
 
-    fn translated_cards(&self) -> usize {
-        let path = self
-            .root
-            .path()
-            .join(format!("o_store/7/agy-delivery/{}.json", self.lease.key.id));
-        std::fs::read(path)
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-            .and_then(|state| {
-                Some(
-                    state["live"]["cards"]
-                        .as_array()?
-                        .iter()
-                        .filter(|card| card["translated_payload"].is_string())
-                        .count(),
-                )
-            })
-            .unwrap_or(0)
+    async fn assert_delivered(self, thoughts: [&str; 2], edits: usize) {
+        assert_eq!(self.thoughts(), thoughts);
+        assert_eq!(messages(&self.port)[2].1, "Part one. Part two.");
+        assert_eq!(self.edits(), edits);
+        assert_eq!(self.effects.releases.get(), 1);
+        self.running.await.unwrap().unwrap();
     }
 }
 
-async fn release(fifo: &std::path::Path) {
-    let fifo = fifo.to_owned();
-    tokio::task::spawn_blocking(move || std::fs::write(fifo, "go\n"))
-        .await
-        .unwrap()
-        .unwrap();
-}
-
-async fn serve_translator(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .await
-        .unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, server)
-}
-
-fn install_translator(url: &str) {
+async fn translate_with(handler: MethodRouter) -> impl Drop {
+    let live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (url, _) = serve(axum::Router::new().route("/completion", handler)).await;
     let mut config = crate::config::Config::default();
-    config.agy_acp.thinking_translate_endpoint = Some(url.to_owned());
+    config.agy_acp.thinking_translate_endpoint = Some(url);
     crate::config_live_reload::install(config);
+    live
+}
+
+fn korean() -> MethodRouter {
+    post(async |Json(body): Json<Value>| {
+        let second = body["prompt"].as_str().unwrap().contains(SECOND);
+        Json(json!({"content": if second { SECOND_KO } else { KOREAN }}))
+    })
 }
 
 #[tokio::test]
 async fn resumed_turn_translates_restart_backlog_and_resumed_thought_once() {
-    let _guard = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
-    await_within(
-        async {
-            let turn = resumed_turn(false).await;
-            let posted = messages(&turn.port);
-            assert_eq!(posted.len(), 1);
-            assert_eq!(posted[0].1, format!("{THINKING_LABEL}{ENGLISH}"));
-            let app = axum::Router::new().route(
-                "/completion",
-                axum::routing::post(
-                    |axum::Json(body): axum::Json<serde_json::Value>| async move {
-                        let prompt = body["prompt"].as_str().unwrap_or_default();
-                        let korean = if prompt.contains(SECOND) {
-                            SECOND_KO
-                        } else {
-                            KOREAN
-                        };
-                        axum::Json(serde_json::json!({ "content": korean }))
-                    },
-                ),
-            );
-            let (url, server) = serve_translator(app).await;
-            install_translator(&url);
-            let gate_after_translation = async {
-                while turn.translated_cards() < 2 {
-                    tokio::task::yield_now().await;
+    let _live = translate_with(korean()).await;
+    for written_after_reattach in [true, false] {
+        let resume = async {
+            let turn = Resumed::new().await;
+            if !written_after_reattach {
+                turn.write_second().await;
+            }
+            tokio::join!(turn.settle(), async {
+                turn.shows(KOREAN).await;
+                if written_after_reattach {
+                    turn.write_second().await;
                 }
-                release(&turn.fifo).await;
-            };
-            tokio::join!(turn.recover_until_settled(), gate_after_translation);
-            let delivered = messages(&turn.port);
-            assert_eq!(
-                delivered[0],
-                (posted[0].0, format!("{THINKING_LABEL}{KOREAN}"))
-            );
-            assert_eq!(delivered[1].1, format!("{THINKING_LABEL}{SECOND_KO}"));
-            assert_eq!(delivered[2].1, "Part one. Part two.");
-            assert_eq!(turn.port.edits.load(Ordering::Relaxed), 2);
-            assert_eq!(turn.effects.releases.get(), 1);
-            turn.running.await.unwrap().unwrap();
-            server.abort();
-        },
-        WAIT_CAP,
-    )
-    .await;
+                turn.shows(SECOND_KO).await;
+                turn.proceed();
+            });
+            turn.assert_delivered([KOREAN, SECOND_KO], 2).await;
+        };
+        await_within(resume, WAIT_CAP).await;
+    }
 }
 
 #[tokio::test]
 async fn resumed_turn_settles_without_waiting_for_translation_or_reediting() {
-    let _guard = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
-    await_within(
-        async {
-            let turn = resumed_turn(true).await;
-            let posted = messages(&turn.port);
-            assert_eq!(posted, [(posted[0].0, format!("{THINKING_LABEL}{KOREAN}"))]);
-            assert_eq!(turn.port.edits.load(Ordering::Relaxed), 1);
-            let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel::<String>();
-            let app = axum::Router::new().route(
-                "/completion",
-                axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-                    let requested = requested.clone();
-                    async move {
-                        let _ =
-                            requested.send(body["prompt"].as_str().unwrap_or_default().to_owned());
-                        std::future::pending::<axum::Json<serde_json::Value>>().await
-                    }
-                }),
-            );
-            let (url, server) = serve_translator(app).await;
-            install_translator(&url);
-            let mut seen = Vec::new();
-            let gate_after_request = async {
-                while !seen
-                    .last()
-                    .is_some_and(|prompt: &String| prompt.contains(SECOND))
-                {
-                    seen.push(requests.recv().await.unwrap());
-                }
-                release(&turn.fifo).await;
-            };
-            tokio::join!(turn.recover_until_settled(), gate_after_request);
-            let delivered = messages(&turn.port);
-            assert_eq!(delivered[0], posted[0]);
-            assert_eq!(delivered[1].1, format!("{THINKING_LABEL}{SECOND}"));
-            assert_eq!(delivered[2].1, "Part one. Part two.");
-            assert_eq!(turn.port.edits.load(Ordering::Relaxed), 1);
-            assert_eq!(turn.effects.releases.get(), 1);
-            while let Ok(prompt) = requests.try_recv() {
-                seen.push(prompt);
+    let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let silent = post(async move |Json(body): Json<Value>| {
+        requested.send(body["prompt"].clone()).unwrap();
+        std::future::pending::<()>().await
+    });
+    let _live = translate_with(silent).await;
+    let resume = async {
+        let turn = Resumed::new().await;
+        let mut live = turn.live();
+        let translated = format!("{THINKING_LABEL}{KOREAN}");
+        assert!(live.apply_translation(0, 0, translated).unwrap());
+        live.drain_all(&turn.port, &Delivery).await.unwrap();
+        drop(live);
+        turn.write_second().await;
+        let mut asked = String::new();
+        tokio::join!(turn.settle(), async {
+            while !asked.contains(SECOND) {
+                let request = await_within(requests.recv(), WAIT_CAP).await.unwrap();
+                asked.push_str(request.as_str().unwrap());
             }
-            assert!(seen.iter().all(|prompt| !prompt.contains(ENGLISH)));
-            turn.running.await.unwrap().unwrap();
-            server.abort();
-        },
-        WAIT_CAP,
-    )
-    .await;
+            turn.proceed();
+        });
+        assert!(!asked.contains(ENGLISH));
+        turn.assert_delivered([KOREAN, SECOND], 1).await;
+    };
+    await_within(resume, WAIT_CAP).await;
+}
+
+#[tokio::test]
+async fn recovery_window_closes_only_after_the_edit_in_flight() {
+    let _live = translate_with(korean()).await;
+    let resume = async {
+        let turn = Resumed::new().await;
+        let (finish, blocked) = tokio::sync::oneshot::channel();
+        *turn.port.blocked.lock().unwrap() = Some(blocked);
+        let window = async {
+            while turn.edits() == 0 {
+                assert!(!turn.recover().await);
+            }
+        };
+        tokio::join!(window, async {
+            let sent = async || (turn.edits() > 0).then_some(()).ok_or_else(String::new);
+            poll_within(sent, WAIT_CAP, "edit").await.unwrap();
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(10)).await;
+            tokio::time::resume();
+            tokio::task::yield_now().await;
+            finish.send(()).unwrap();
+        });
+        let drained = turn.live().drain_all(&turn.port, &Delivery).await;
+        assert_eq!(drained.unwrap(), Progress::Complete);
+        assert_eq!(turn.thoughts(), [KOREAN]);
+    };
+    await_within(resume, WAIT_CAP).await;
 }

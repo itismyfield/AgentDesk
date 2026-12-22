@@ -222,6 +222,10 @@ impl LiveTransport for Wire {
         next: &Piece,
     ) -> Post {
         self.edits.fetch_add(1, Ordering::Relaxed);
+        let block = self.blocked.lock().unwrap().take();
+        if let Some(block) = block {
+            let _ = block.await;
+        }
         let mut messages = self.messages.lock().unwrap();
         let Some(message) = messages.iter_mut().find(|item| {
             item.channel == channel
