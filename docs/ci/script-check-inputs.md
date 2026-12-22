@@ -1,6 +1,6 @@
 # Script checks 입력과 자체 시험 선택
 
-`scripts/ci-script-checks.sh`의 현재 소스 검사(a)는 모든 PR에서 실행한다. 검사기·CI 배선·스크립트 자체 시험(b)은 PR 변경 목록과 입력이 겹칠 때 실행한다. 입력을 확정하지 못한 혼합 묶음과 실제 Rust 소스에 대한 독립 oracle는 a로 유지한다. 현재 72묶음(a 56, b 16)이며 과거 76묶음에서 퇴역한 시험을 복원하지 않는다.
+`scripts/ci-script-checks.sh`의 현재 소스 검사(a)는 모든 PR에서 실행한다. 검사기·CI 배선·스크립트 자체 시험(b)은 PR 변경 목록과 입력이 겹칠 때 실행한다. 입력을 확정하지 못한 혼합 묶음과 실제 Rust 소스에 대한 독립 oracle는 a로 유지한다. 현재 검사 목록은 `SCRIPT_CHECK_LIST=1 scripts/ci-script-checks.sh`로 확인한다.
 
 선택 입력의 정본은 각 검사 파일(`scripts/ci/checks.d/*.sh`) 블록 안의 `# self-test-inputs:` 선언이고, `scripts/ci/script_check_inputs.py`가 이를 읽는다. 표의 b 경로에는 다음 공통 입력을 항상 더한다. 넓은 scripts/tests glob은 import·source·fixture 복사의 전이 의존성을 보수적으로 포함한다.
 
@@ -46,7 +46,6 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 | guards: Operator routine scripts must stay out of git (docs/source-of-truth.md) | a | `routines/**` | 0.004 | `scripts/ci/checks.d/0240-operator-routine-scripts-must-stay-out-of-git-docs-source-of.sh`; 현재 tracked routines/** |
 | guards: External toolchain draft/approval/smoke tests (#4555) | b | `scripts/**`; `tests/**` | 0.197 | `scripts/ci/checks.d/0250-external-toolchain-draft-approval-smoke-tests-4555.sh`; test_toolchain_update.py:21,215 |
 | guards: await_holding_lock ratchet guard | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 2.373 | `scripts/ci/checks.d/0270-await-holding-lock-ratchet-guard.sh`; 현재 tracked Rust ratchet |
-| guards: DeliveryJournal raw-writer allowlist | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 1.308 | `scripts/ci/checks.d/0280-deliveryjournal-raw-writer-allowlist.sh`; 현재 Rust raw-writer scanner |
 | guards: Durable frontier writer per-file call-site allowlist (#5071) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 189.969 | `scripts/ci/checks.d/0290-durable-frontier-writer-per-file-call-site-allowlist-5071.sh`; 현재 Rust manual classification oracle; test_durable_frontier_writer_call_sites.py:65,133 |
 | guards: Input thread mapping census | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 48.198 | `scripts/ci/checks.d/0300-input-thread-mapping-census.sh`; 현재 src/** mapping census |
 | guards: TUI O activation and retired panel boot wiring | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 281.903 | `scripts/ci/checks.d/0320-o-writer-activation-and-retired-panel-boot.sh`; activation 순서·실제 setup source oracle |
