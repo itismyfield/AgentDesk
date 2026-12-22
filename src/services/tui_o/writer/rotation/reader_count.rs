@@ -248,7 +248,7 @@ fn superseded_pending(events: &[BindingEvent]) -> HashMap<u64, u64> {
     for row in events {
         let pane = row.tmux_session.as_str();
         if let Some(waiting) = pending.get(pane).copied()
-            && super::super::adoption::supersedes(waiting, row)
+            && row.supersedes_pending(waiting)
         {
             dropped.insert(waiting.seq, row.seq);
             pending.remove(pane);

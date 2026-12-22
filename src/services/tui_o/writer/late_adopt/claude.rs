@@ -75,7 +75,7 @@ pub mod thread {
                 && !verified_binding(&verified, event, None)
                 && !(scope.missing_claude_transcript(payload_session_id, payload_transcript_path)
                     && events.iter().any(|next| {
-                        adoption::supersedes(event, next)
+                        next.supersedes_pending(event)
                             && protected_launch(next).is_some_and(|next_scope| {
                                 next_scope.claude_thread_writer_parent() == Some(parent)
                                     && next_scope.provider_root == scope.provider_root
