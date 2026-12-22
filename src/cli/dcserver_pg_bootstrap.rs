@@ -170,7 +170,11 @@ const LAST_SEQUENTIAL_MIGRATION: i64 = 9999;
 fn schema_ahead_detail(status: &MigrationStatus) -> Option<String> {
     let latest = *status.resolved_versions.iter().max()?;
     let ahead = &status.missing_from_resolved;
-    let drift_ceiling = latest.min(LAST_SEQUENTIAL_MIGRATION);
+    let sequential = status
+        .resolved_versions
+        .iter()
+        .filter(|version| **version <= LAST_SEQUENTIAL_MIGRATION);
+    let drift_ceiling = sequential.max().copied().unwrap_or(0);
     if ahead.is_empty() || ahead.iter().any(|version| *version <= drift_ceiling) {
         return None;
     }
@@ -507,8 +511,6 @@ mod tests {
         }
     }
 
-    /// Only versions entirely past the binary's latest are "ahead"; a gap below
-    /// it is drift that a newer deploy does not explain.
     #[test]
     fn schema_ahead_needs_every_unknown_version_past_the_latest() {
         assert!(schema_ahead_detail(&status(&[1, 2, 3], &[4, 5])).is_some());

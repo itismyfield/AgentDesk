@@ -325,16 +325,19 @@ async fn core_status_checks_are_validated_after_full_migration_pg() {
 
 fn schema_expectations() -> BTreeMap<i64, Vec<String>> {
     let dir = Path::new(crate::runtime_layout::REPO_ROOT).join("migrations/postgres/expectations");
-    std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            let version = path.file_stem().unwrap().to_str().unwrap().parse().unwrap();
-            let objects = serde_json::from_slice(&std::fs::read(&path).unwrap())
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            (version, objects)
-        })
-        .collect()
+    let mut expectations = BTreeMap::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let version = path.file_stem().unwrap().to_str().unwrap().parse().unwrap();
+        let objects = serde_json::from_slice(&std::fs::read(&path).unwrap())
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let duplicate = expectations.insert(version, objects).is_some();
+        assert!(!duplicate, "{}: duplicate version", path.display());
+    }
+    expectations
 }
 
 #[tokio::test]

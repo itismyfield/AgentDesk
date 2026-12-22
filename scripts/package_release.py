@@ -128,7 +128,8 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
     version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     head = git(root, "rev-parse", "HEAD").strip()
     dirty = bool(git(root, "status", "--porcelain", "--untracked-files=normal").strip())
-    migrations = sorted((root / "migrations/postgres").glob("*.sql"))
+    migrations = sorted((root / "migrations/postgres").glob("[0-9]*_*.sql"),
+                        key=lambda path: (int(path.name.split("_")[0]), path.name))
     generated = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     name = f"agentdesk-{system}-{arch}"
     filename = f"{name}.{'zip' if system == 'windows' else 'tar.gz'}"
