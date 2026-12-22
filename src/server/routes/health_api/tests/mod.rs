@@ -127,13 +127,6 @@ impl Drop for EnvVarGuard {
     }
 }
 
-fn write_test_bot_token(root: &Path, bot_name: &str, token: &str) {
-    crate::runtime_layout::ensure_credential_layout(root).unwrap();
-    let path = crate::runtime_layout::credential_token_path(root, bot_name);
-    crate::utils::secret_file::write_secret_file(&path, format!("{token}\n"))
-        .expect("write test bot token");
-}
-
 #[tokio::test]
 async fn discord_control_router_rejects_non_loopback_auth_token_without_bearer() {
     let mut config = crate::config::Config::default();

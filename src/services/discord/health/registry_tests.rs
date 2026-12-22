@@ -1,42 +1,5 @@
 use super::*;
-use std::{path::Path, sync::MutexGuard};
-
-struct EnvVarGuard {
-    key: String,
-    previous_value: Option<std::ffi::OsString>,
-    _lock: MutexGuard<'static, ()>,
-}
-
-impl EnvVarGuard {
-    fn set_path(key: &str, path: &Path) -> Self {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous_value = std::env::var_os(key);
-        unsafe { std::env::set_var(key, path) };
-        Self {
-            key: key.to_string(),
-            previous_value,
-            _lock: lock,
-        }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        match &self.previous_value {
-            Some(value) => unsafe { std::env::set_var(&self.key, value) },
-            None => unsafe { std::env::remove_var(&self.key) },
-        }
-    }
-}
-
-fn write_test_bot_token(root: &Path, bot_name: &str, token: &str) {
-    crate::runtime_layout::ensure_credential_layout(root).unwrap();
-    let path = crate::runtime_layout::credential_token_path(root, bot_name);
-    crate::utils::secret_file::write_secret_file(&path, format!("{token}\n"))
-        .expect("write test bot token");
-}
+use std::path::Path;
 
 #[tokio::test]
 async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
