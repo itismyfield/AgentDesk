@@ -11,8 +11,9 @@ use super::turn_summary::claude_resume_chrome_row;
 use crate::services::tui_o::shadow::capture::{Fingerprint, observation::ObservationCapture};
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify, row_key};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CapturedRecord, IDENTITY_VERSION, MAX_READ_BYTES, SAFETY_REFUSAL_IDENTITY_VERSION,
-    ShadowProvider, SourceId, THINKING_LABEL_VERSION, TURN_SUMMARY_SUFFIX, UnitKind,
+    CaptureOutcome, CapturedRecord, IDENTITY_VERSION, MAX_READ_BYTES,
+    SAFETY_REFUSAL_IDENTITY_VERSION, ShadowProvider, SourceId, THINKING_LABEL_VERSION,
+    TURN_SUMMARY_SUFFIX, UnitKind,
 };
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::SettledCoord;
@@ -89,7 +90,9 @@ impl BacklogScan {
                     }
                     let kind = match (kind, content) {
                         (UnitKind::Tool, _) => ProgressKind::Tool,
-                        (_, UnitContent::Thinking(_)) if identity_version < THINKING_LABEL_VERSION => {
+                        (_, UnitContent::Thinking(_))
+                            if identity_version < THINKING_LABEL_VERSION =>
+                        {
                             ProgressKind::LegacyThinking
                         }
                         (_, UnitContent::Thinking(_)) => ProgressKind::Thinking,
@@ -417,8 +420,10 @@ mod tests {
             path: "root.jsonl".into(),
             session_id: "s".into(),
         };
-        let prompt = |id| json!({"type":"user","sessionId":"s","uuid":id,
-            "message":{"role":"user","content":"prompt"}});
+        let prompt = |id| {
+            json!({"type":"user","sessionId":"s","uuid":id,
+            "message":{"role":"user","content":"prompt"}})
+        };
         let refused = json!({"type":"system","subtype":"model_refusal_no_fallback",
             "sessionId":"s","refusedUserMessageUuid":"u1"});
         let api = json!({"type":"assistant","sessionId":"s","uuid":"api","isApiErrorMessage":true,

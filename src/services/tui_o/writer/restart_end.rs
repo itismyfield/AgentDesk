@@ -15,8 +15,8 @@ use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, SourceCapt
 use crate::services::tui_o::shadow::identity::{RecordFact, RefusalPrompts, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, SAFETY_REFUSAL_IDENTITY_VERSION, ShadowProvider,
-    SourceAnomalyKind, SourceBinding, SourceId, UnitKey,
+    CapturedRecord, SAFETY_REFUSAL_IDENTITY_VERSION, ShadowProvider, SourceAnomalyKind,
+    SourceBinding, SourceId, UnitKey,
 };
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
@@ -368,7 +368,10 @@ pub(super) struct Projection {
 
 impl Projection {
     #[cfg(unix)]
-    pub(super) fn safety_execution_ended(&self, origin: &super::input_notices::NoticeOrigin) -> bool {
+    pub(super) fn safety_execution_ended(
+        &self,
+        origin: &super::input_notices::NoticeOrigin,
+    ) -> bool {
         self.ends.iter().any(|end| {
             end.tmux_session == origin.logical_session
                 && end.execution_nonce == origin.execution_nonce
@@ -462,7 +465,8 @@ impl Projection {
         record.hash_into(&mut window.prefix, &mut window.through);
         if let Some((value, facts)) = parsed {
             let refusal = provider == ShadowProvider::Claude
-                && window.refusal_prompts
+                && window
+                    .refusal_prompts
                     .observe(value, Some(&source.session_id), version)
                     .is_some()
                 && version >= SAFETY_REFUSAL_IDENTITY_VERSION

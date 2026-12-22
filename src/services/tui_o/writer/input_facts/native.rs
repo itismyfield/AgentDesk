@@ -408,7 +408,12 @@ mod projection {
                         closed = true;
                         false
                     }
-                    [Edge::Closed { .. } | Edge::Refused { closes_run: true, .. }] if !duration => {
+                    [
+                        Edge::Closed { .. }
+                        | Edge::Refused {
+                            closes_run: true, ..
+                        },
+                    ] if !duration => {
                         queued.closed();
                         alternate_end = true;
                         false
@@ -746,7 +751,9 @@ mod projection {
                                 native_turn_id: native_turn_id.clone(),
                             })
                         }
-                        _ if self.state != super::super::TurnState::Idle && !classification_refusal => {
+                        _ if self.state != super::super::TurnState::Idle
+                            && !classification_refusal =>
+                        {
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, value),

@@ -485,7 +485,10 @@ mod tests {
             let mut state = RefusalPrompts::default();
             assert_eq!(state.observe(&user, Some("s"), modern - 1), None);
             assert_eq!(state.observe(&api, Some("s"), modern - 1), None);
-            assert_eq!(state.observe(&refusal, Some("s"), modern).as_deref(), Some("u1"));
+            assert_eq!(
+                state.observe(&refusal, Some("s"), modern).as_deref(),
+                Some("u1")
+            );
             assert!(state.is_empty());
         }
     }
@@ -493,9 +496,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn api_error_after_refusal_does_not_prove_joined_prompt_completed() {
-        let prompt = |id: &str| serde_json::json!({
-            "type": "user", "uuid": id, "sessionId": "s", "message": {"content": "prompt"}
-        });
+        let prompt = |id: &str| {
+            serde_json::json!({
+                "type": "user", "uuid": id, "sessionId": "s", "message": {"content": "prompt"}
+            })
+        };
         let reply = serde_json::json!({
             "type": "assistant", "sessionId": "s", "message": {"stop_reason": "end_turn"}
         });
@@ -508,7 +513,8 @@ mod tests {
             "message": {"stop_reason": "overloaded"}
         });
         let mut state = RefusalPrompts::default();
-        let mut observe = |value: &Value| state.observe(value, Some("s"), SAFETY_REFUSAL_IDENTITY_VERSION);
+        let mut observe =
+            |value: &Value| state.observe(value, Some("s"), SAFETY_REFUSAL_IDENTITY_VERSION);
         for user in [prompt("u1"), prompt("u2"), reply.clone()] {
             assert_eq!(observe(&user), None);
         }
@@ -516,7 +522,10 @@ mod tests {
         assert_eq!(observe(&err), None);
         assert!(!state.may_complete(false));
         assert!(!state.may_complete(true));
-        assert_eq!(state.observe(&reply, Some("s"), SAFETY_REFUSAL_IDENTITY_VERSION), None);
+        assert_eq!(
+            state.observe(&reply, Some("s"), SAFETY_REFUSAL_IDENTITY_VERSION),
+            None
+        );
         assert!(state.may_complete(false));
     }
 

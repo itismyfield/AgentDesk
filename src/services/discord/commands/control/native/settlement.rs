@@ -120,7 +120,10 @@ pub(in super::super) async fn route_clear(
     Some(Box::pin(settlement).await)
 }
 
-fn authorize_native_clear(authority: ClearAuthority<'_>, request: uuid::Uuid) -> Result<(), &'static str> {
+fn authorize_native_clear(
+    authority: ClearAuthority<'_>,
+    request: uuid::Uuid,
+) -> Result<(), &'static str> {
     if authority.is_some() {
         check_clear_authority(authority, ClearStage::Commit(&format!("native:{request}")))?;
     }
@@ -221,9 +224,13 @@ async fn settle(
     }: ClearActions,
 ) -> Result<ClearProgress, String> {
     let provider = &shared.provider;
-    let begin_clear = || crate::services::herdr_launch::clear_epoch::begin_clear(
-        provider.as_str(), &shared.token_hash, channel.get()
-    );
+    let begin_clear = || {
+        crate::services::herdr_launch::clear_epoch::begin_clear(
+            provider.as_str(),
+            &shared.token_hash,
+            channel.get(),
+        )
+    };
     let manual_epoch = authority.is_none().then(begin_clear);
     let transition = shared
         .session_transition_locks

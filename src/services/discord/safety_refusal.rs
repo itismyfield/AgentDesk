@@ -25,7 +25,11 @@ fn parse(custom_id: &str) -> Option<(uuid::Uuid, Choice)> {
 }
 
 fn opened_owner(shared: &SharedData, channel: serenity::ChannelId) -> Option<Arc<ChannelOwner>> {
-    shared.restart.native_channel_owners.get()?.opened(channel.get())
+    shared
+        .restart
+        .native_channel_owners
+        .get()?
+        .opened(channel.get())
 }
 
 pub(super) fn reset_channel(
@@ -62,7 +66,8 @@ async fn apply(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> String {
-    const CLEAR_FAILED: &str = "새 세션으로 전환한 것을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.";
+    const CLEAR_FAILED: &str =
+        "새 세션으로 전환한 것을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.";
 
     let shared = &data.shared;
     if !check_owner(component.user.id, shared).await {
@@ -72,7 +77,10 @@ async fn apply(
     if data.provider != ProviderKind::Claude
         || shared.provider != ProviderKind::Claude
         || component.message.channel_id != channel
-        || !matches!(&component.data.kind, serenity::ComponentInteractionDataKind::Button)
+        || !matches!(
+            &component.data.kind,
+            serenity::ComponentInteractionDataKind::Button
+        )
     {
         return EXPIRED_CLEAR_CHOICE.into();
     }

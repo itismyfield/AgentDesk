@@ -414,7 +414,8 @@ impl ClaudeRefusalPrompts {
         self.stopped = false;
         if let Some(prompt) = row.prompt_id() {
             self.prompts.clear();
-            self.prompts.insert(prompt.into(), row.session_id().map(str::to_owned));
+            self.prompts
+                .insert(prompt.into(), row.session_id().map(str::to_owned));
             None
         } else if let Some(target) = row.classifier_target(session) {
             self.prompts.remove_entry(target).map(|(id, _)| id)

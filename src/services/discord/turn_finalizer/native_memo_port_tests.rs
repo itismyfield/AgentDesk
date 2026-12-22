@@ -392,7 +392,10 @@ async fn direct_safety_observations_without_tickets_post_and_retire_one_mock_car
         shadow::ShadowProvider,
         writer::{
             actor::native_input::SafetyObservation,
-            binding::{BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget},
+            binding::{
+                BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord,
+                BindingTarget,
+            },
         },
     };
 
@@ -400,7 +403,10 @@ async fn direct_safety_observations_without_tickets_post_and_retire_one_mock_car
 
     impl BindingEvents for Bound {
         fn binding_events_since(&self, _: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-            Ok((after < self.0.seq).then(|| self.0.clone()).into_iter().collect())
+            Ok((after < self.0.seq)
+                .then(|| self.0.clone())
+                .into_iter()
+                .collect())
         }
 
         fn subscribe(&self, _: u64) -> tokio::sync::watch::Receiver<u64> {
@@ -431,13 +437,21 @@ async fn direct_safety_observations_without_tickets_post_and_retire_one_mock_car
             new: BindingTarget::Source(source.clone()),
             cause: BindingCause::Startup,
             parent_hint: None,
-            evidence: BindingEvidence { hook_event: "startup".into(), received_at: now, reclaims: false },
+            evidence: BindingEvidence {
+                hook_event: "startup".into(),
+                received_at: now,
+                reclaims: false,
+            },
         },
         committed_at: now,
     }));
     let observation = |at, key: Option<&str>| SafetyObservation {
         origin: NoticeOrigin {
-            record: SourceRange { source: source.clone(), start: at, end: at + 1 },
+            record: SourceRange {
+                source: source.clone(),
+                start: at,
+                end: at + 1,
+            },
             logical_session: "pane".into(),
             binding_seq: 1,
             execution_nonce: "direct".into(),
@@ -448,10 +462,15 @@ async fn direct_safety_observations_without_tickets_post_and_retire_one_mock_car
     let port = port_for_tests(channel, shared.clone(), bindings);
     let invalidated = port.inner.safety_epoch().unwrap();
     drop(crate::services::herdr_launch::clear_epoch::begin_clear(
-        "claude", &shared.token_hash, channel,
+        "claude",
+        &shared.token_hash,
+        channel,
     ));
     port.inner
-        .safety_observations(invalidated, vec![observation(0, Some("stale#safety_classifier"))])
+        .safety_observations(
+            invalidated,
+            vec![observation(0, Some("stale#safety_classifier"))],
+        )
         .await;
     assert!(!owners.knows(channel));
     port.inner
@@ -460,7 +479,9 @@ async fn direct_safety_observations_without_tickets_post_and_retire_one_mock_car
             vec![observation(1, Some("a#safety_classifier"))],
         )
         .await;
-    let owner = owners.opened(channel).expect("direct observation opens its channel");
+    let owner = owners
+        .opened(channel)
+        .expect("direct observation opens its channel");
     assert!(owner.lock().await.settlement().attempts().next().is_none());
     assert!(requests.lock().unwrap().is_empty());
     port.inner
@@ -479,14 +500,22 @@ async fn direct_safety_observations_without_tickets_post_and_retire_one_mock_car
                 while requests.lock().unwrap().len() < n {
                     tokio::task::yield_now().await;
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
         }
     };
     wait_for(1).await;
     port.inner
-        .safety_observations(port.inner.safety_epoch().unwrap(), vec![observation(3, None)])
+        .safety_observations(
+            port.inner.safety_epoch().unwrap(),
+            vec![observation(3, None)],
+        )
         .await;
     wait_for(2).await;
-    assert_eq!(*requests.lock().unwrap(), [("POST".into(), 80_001), ("PATCH".into(), 80_001)]);
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [("POST".into(), 80_001), ("PATCH".into(), 80_001)]
+    );
     assert!(owner.lock().await.settlement().attempts().next().is_none());
 }

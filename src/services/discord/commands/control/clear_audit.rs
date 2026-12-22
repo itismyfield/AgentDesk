@@ -16,7 +16,9 @@ pub(in crate::services::discord) enum ClearCommand {
     Text,
     #[cfg(unix)]
     SafetyRefusal,
-    Http { reason: String },
+    Http {
+        reason: String,
+    },
 }
 
 impl ClearCommand {
@@ -28,7 +30,8 @@ impl ClearCommand {
         channel: ChannelId,
         actor: impl std::fmt::Display,
     ) -> anyhow::Result<ClearReport> {
-        self.run_guarded(http, shared, provider, channel, actor, None).await
+        self.run_guarded(http, shared, provider, channel, actor, None)
+            .await
     }
 
     pub(in crate::services::discord) async fn run_guarded(
@@ -48,7 +51,8 @@ impl ClearCommand {
             Self::Http { reason } => ("POST /api/channels/{id}/clear", Some(reason)),
         };
         if shared.pg_pool.is_none() && authority.is_none() {
-            return super::clear_channel_session_state(http, shared, provider, channel, command).await;
+            return super::clear_channel_session_state(http, shared, provider, channel, command)
+                .await;
         }
         let mut audit = shared.pg_pool.as_ref().map(|pool| {
             let mut audit = ClearAudit::new(pool, channel, actor, command);

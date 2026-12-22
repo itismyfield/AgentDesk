@@ -562,35 +562,48 @@ fn joined_prompt_survives_paired_classifier_refusal_and_completes() {
     let evidence = f.reopen().evidence(&registrations).unwrap();
     let executed = evidence.iter().find(|row| row.ticket == joined).unwrap();
     assert_eq!(executed.disposition, Disposition::Executed);
-    assert_eq!(facts.poll(u64::MAX).unwrap().state, super::super::TurnState::Idle);
+    assert_eq!(
+        facts.poll(u64::MAX).unwrap().state,
+        super::super::TurnState::Idle
+    );
 
     let mut deriver = UnitDeriver::new(f.binding.channel_id, ShadowProvider::Claude);
     deriver.enter_source(&f.binding.source);
     let mut offset = 0;
-    let pieces: Vec<_> = [user("u1", "first"), user("u2", "joined"), system, api.clone(), api, reply, close()]
-        .into_iter()
-        .flat_map(|value| {
-            let line = value.to_string().into_bytes();
-            let record = CapturedRecord {
-                start: offset,
-                end: offset + line.len() as u64 + 1,
-                line,
-            };
-            offset = record.end;
-            deriver.derive(&record)
-        })
-        .filter_map(|item| match item {
-            Derived::Piece(piece) => Some(piece.unit_key.native_key),
-            _ => None,
-        })
-        .collect();
+    let pieces: Vec<_> = [
+        user("u1", "first"),
+        user("u2", "joined"),
+        system,
+        api.clone(),
+        api,
+        reply,
+        close(),
+    ]
+    .into_iter()
+    .flat_map(|value| {
+        let line = value.to_string().into_bytes();
+        let record = CapturedRecord {
+            start: offset,
+            end: offset + line.len() as u64 + 1,
+            line,
+        };
+        offset = record.end;
+        deriver.derive(&record)
+    })
+    .filter_map(|item| match item {
+        Derived::Piece(piece) => Some(piece.unit_key.native_key),
+        _ => None,
+    })
+    .collect();
     assert_eq!(pieces, ["u1#safety_classifier", "reply:0"]);
 }
 
 #[test]
 fn standalone_classifier_api_refusal_has_evidence_and_is_not_an_assistant_in_v13() {
-    use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify_with_version};
     use crate::services::tui_o::shadow::IDENTITY_VERSION;
+    use crate::services::tui_o::shadow::identity::{
+        RecordFact, UnitContent, classify_with_version,
+    };
 
     let f = Fixture::new();
     let ticket = f.register("api-refusal", "prompt");
@@ -605,7 +618,16 @@ fn standalone_classifier_api_refusal_has_evidence_and_is_not_an_assistant_in_v13
     assert_eq!(evidence[0].disposition, Disposition::Cancelled);
     assert!(evidence[0].matches_classifier_closer(format!("{api}\n").as_bytes()));
     let modern = classify_with_version(ShadowProvider::Claude, &api, IDENTITY_VERSION);
-    assert!(matches!(modern.as_slice(), [RecordFact::Unit(_, _, UnitContent::Excluded("safety_classifier_refusal"))]));
+    assert!(matches!(
+        modern.as_slice(),
+        [RecordFact::Unit(
+            _,
+            _,
+            UnitContent::Excluded("safety_classifier_refusal")
+        )]
+    ));
     let old = classify_with_version(ShadowProvider::Claude, &api, 12);
-    assert!(matches!(old.as_slice(), [RecordFact::Assistant, RecordFact::Unit(_, _, UnitContent::Payload(text))] if text == "blocked"));
+    assert!(
+        matches!(old.as_slice(), [RecordFact::Assistant, RecordFact::Unit(_, _, UnitContent::Payload(text))] if text == "blocked")
+    );
 }

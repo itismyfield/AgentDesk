@@ -182,13 +182,19 @@ mod work_dispatch {
         } else if case == "unproven-api" {
             api.clone()
         } else if case == "foreign-companion" {
-            refusal.replace(r#""refusedUserMessageUuid":"own""#, r#""refusedUserMessageUuid":"previous""#)
+            refusal.replace(
+                r#""refusedUserMessageUuid":"own""#,
+                r#""refusedUserMessageUuid":"previous""#,
+            )
         } else {
             String::new()
         };
         let refusal = match case {
             "api" | "foreign-companion" => api,
-            "unproven-api" => format!("{}\n", json!({"type":"system","subtype":"turn_duration","durationMs":157})),
+            "unproven-api" => format!(
+                "{}\n",
+                json!({"type":"system","subtype":"turn_duration","durationMs":157})
+            ),
             _ => refusal,
         };
         let refusal_start = opening + between.len() as u64;
@@ -204,7 +210,11 @@ mod work_dispatch {
             opening,
             (opening, refusal_start, end),
             "own".into(),
-            if case == "unproven-api" { Disposition::Executed } else { Disposition::Cancelled },
+            if case == "unproven-api" {
+                Disposition::Executed
+            } else {
+                Disposition::Cancelled
+            },
         );
         exact_member(&owner, &id, &f, opening, end).await;
         let mut store = owner.lock().await;

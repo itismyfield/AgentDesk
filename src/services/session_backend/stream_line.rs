@@ -672,7 +672,8 @@ mod tests {
 
     #[test]
     fn recorded_refusal_closes_transcript_without_forwarding_api_error() {
-        let prompt = r#"{"type":"user","uuid":"u1","sessionId":"s","message":{"content":"prompt"}}"#;
+        let prompt =
+            r#"{"type":"user","uuid":"u1","sessionId":"s","message":{"content":"prompt"}}"#;
         let keyed = r#"{"type":"system","subtype":"model_refusal_no_fallback","refusedUserMessageUuid":"u1","sessionId":"s"}"#;
         let api = r#"{"type":"assistant","sessionId":"s","isApiErrorMessage":true,"message":{"stop_reason":"refusal","content":[{"type":"text","text":"api error"}]}}"#;
         for sequence in [vec![prompt, api], vec![prompt, keyed, api]] {

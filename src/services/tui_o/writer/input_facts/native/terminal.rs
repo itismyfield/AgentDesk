@@ -156,7 +156,8 @@ impl Evidence {
         };
         source.provider == "claude"
             && self.closer_range.is_some_and(|(start, end)| {
-                self.membership_range.is_some_and(|(_, member_end)| member_end <= start)
+                self.membership_range
+                    .is_some_and(|(_, member_end)| member_end <= start)
                     && end.checked_sub(start) == Some(bytes.len() as u64)
                     && self.range.1 == end
             })

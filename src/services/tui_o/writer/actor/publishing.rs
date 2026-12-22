@@ -249,9 +249,14 @@ where
                 if let Some(boot) = boot_backlog.take() {
                     #[cfg(unix)]
                     if provider == ShadowProvider::Claude
-                        && native.as_ref().and_then(|port| port.inner.safety_epoch()).is_some()
+                        && native
+                            .as_ref()
+                            .and_then(|port| port.inner.safety_epoch())
+                            .is_some()
                     {
-                        actor.deriver.enable_safety_observation(boot.safety_floors());
+                        actor
+                            .deriver
+                            .enable_safety_observation(boot.safety_floors());
                     }
                     actor.writer.stale_backlog =
                         Some(boot.finish(actor.writer.store(), selection.clone()));
@@ -342,13 +347,22 @@ where
         #[cfg(unix)]
         if let (Some(port), Some(epoch)) = (&native, safety_epoch) {
             let mut observations = actor.deriver.take_safety_observations();
-            if !observations.is_empty() && !actor.writer.is_stopped() && !*stop.borrow()
+            if !observations.is_empty()
+                && !actor.writer.is_stopped()
+                && !*stop.borrow()
                 && let Ok(cleared) = actor.writer.store().clear_ends()
             {
                 observations.retain(|observation| {
                     let origin = &observation.origin;
-                    actor.writer.store().cursor(&origin.record.source).is_some_and(|cursor| !cursor.retired)
-                        && !actor.deriver.restart_projection().safety_execution_ended(origin)
+                    actor
+                        .writer
+                        .store()
+                        .cursor(&origin.record.source)
+                        .is_some_and(|cursor| !cursor.retired)
+                        && !actor
+                            .deriver
+                            .restart_projection()
+                            .safety_execution_ended(origin)
                         && !cleared.iter().any(|end| {
                             end.provider == "claude"
                                 && end.tmux_session == origin.logical_session

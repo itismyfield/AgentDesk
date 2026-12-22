@@ -60,7 +60,11 @@ impl Projection {
             match edge {
                 Edge::Opened { range, .. } => runs.push(RunAnchor::opened(range.0)),
                 Edge::Closed { range, .. }
-                | Edge::Refused { range, closes_run: true, .. } => {
+                | Edge::Refused {
+                    range,
+                    closes_run: true,
+                    ..
+                } => {
                     if let Some(run) = runs.last_mut().filter(|run| run.end.is_none()) {
                         run.end = Some(range.1);
                     }

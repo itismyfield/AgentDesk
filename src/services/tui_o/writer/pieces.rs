@@ -18,8 +18,8 @@ use crate::services::tui_o::shadow::identity::{
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, IDENTITY_VERSION, SAFETY_REFUSAL_IDENTITY_VERSION, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey,
-    UnitKind,
+    CapturedRecord, IDENTITY_VERSION, SAFETY_REFUSAL_IDENTITY_VERSION, ShadowProvider, SourceId,
+    THINKING_LABEL_VERSION, UnitKey, UnitKind,
 };
 use crate::services::tui_o::store::ledger::SettledCoord;
 use crate::services::tui_turn_state::TuiTurnState;
@@ -112,7 +112,10 @@ struct LiveSafety {
 impl LiveSafety {
     fn floor(&mut self, source: &SourceId) -> &mut u64 {
         self.through
-            .entry(SourceId { dev: 0, ..source.clone() })
+            .entry(SourceId {
+                dev: 0,
+                ..source.clone()
+            })
             .or_default()
     }
 }
@@ -422,7 +425,9 @@ impl UnitDeriver {
                 };
                 terminal
                     && !row.sidechain
-                    && row.session_id().is_none_or(|session| session == source.session_id)
+                    && row
+                        .session_id()
+                        .is_none_or(|session| session == source.session_id)
                     && self
                         .classifier_prompts
                         .get(&self.source)
@@ -446,10 +451,11 @@ impl UnitDeriver {
                     && let Ok(origin) = notice_origin()
                 {
                     *live.floor(source) = record.end;
-                    live.events.push(super::actor::native_input::SafetyObservation {
-                        origin,
-                        refusal_key,
-                    });
+                    live.events
+                        .push(super::actor::native_input::SafetyObservation {
+                            origin,
+                            refusal_key,
+                        });
                 }
             }
         }
@@ -1136,9 +1142,11 @@ mod safety_observation_tests {
             ino: 2,
         };
         let prompt = |id| json!({"type":"user", "uuid":id, "message":{"content":"prompt"}});
-        let refused = |id| json!({
-            "type":"system", "subtype":"model_refusal_no_fallback", "refusedUserMessageUuid":id
-        });
+        let refused = |id| {
+            json!({
+                "type":"system", "subtype":"model_refusal_no_fallback", "refusedUserMessageUuid":id
+            })
+        };
         let api = json!({
             "type":"assistant", "uuid":"api", "isApiErrorMessage":true,
             "message":{"stop_reason":"refusal", "content":[{"type":"text","text":"refusal"}]}
@@ -1153,7 +1161,11 @@ mod safety_observation_tests {
             };
             deriver.derive_owed((&source, "one"), &record, IDENTITY_VERSION, || {
                 Ok(NoticeOrigin {
-                    record: SourceRange { source: source.clone(), start, end: start + 1 },
+                    record: SourceRange {
+                        source: source.clone(),
+                        start,
+                        end: start + 1,
+                    },
                     logical_session: "pane".into(),
                     binding_seq: 1,
                     execution_nonce: "execution".into(),
@@ -1169,7 +1181,8 @@ mod safety_observation_tests {
         row(&mut deriver, 3, &refused("uncaptured-at-boot"));
         assert!(deriver.take_safety_observations().is_empty());
         row(&mut deriver, 4, &prompt("synthetic-tail"));
-        let synthetic = deriver.without_safety(|deriver| row(deriver, 5, &refused("synthetic-tail")));
+        let synthetic =
+            deriver.without_safety(|deriver| row(deriver, 5, &refused("synthetic-tail")));
         assert!(synthetic.iter().any(|item| matches!(item,
             Derived::Piece(piece) if piece.unit_key.native_key == "synthetic-tail#safety_classifier"
         )));
@@ -1189,11 +1202,21 @@ mod safety_observation_tests {
         row(&mut deriver, 9, &ok);
         let events = deriver.take_safety_observations();
         assert_eq!(
-            events.iter().map(|event| event.refusal_key.as_deref()).collect::<Vec<_>>(),
-            [Some("first#safety_classifier"), Some("second#safety_classifier"), None],
+            events
+                .iter()
+                .map(|event| event.refusal_key.as_deref())
+                .collect::<Vec<_>>(),
+            [
+                Some("first#safety_classifier"),
+                Some("second#safety_classifier"),
+                None
+            ],
         );
         assert_eq!(
-            events.iter().map(|event| event.origin.record.start).collect::<Vec<_>>(),
+            events
+                .iter()
+                .map(|event| event.origin.record.start)
+                .collect::<Vec<_>>(),
             [7, 11, 13],
         );
     }

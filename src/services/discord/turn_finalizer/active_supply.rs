@@ -20,7 +20,9 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, NoticeOwner, SafetyEpoch, SafetyObservation, Snapshot, Terminal},
+    actor::native_input::{
+        EvidencePort, NativePort, NoticeOwner, SafetyEpoch, SafetyObservation, Snapshot, Terminal,
+    },
     binding::BindingEvents,
     input_facts::native::terminal::Tail,
     input_facts::native::{
@@ -974,7 +976,10 @@ impl EvidencePort for Port {
                 };
                 current_safety_binding(self.channel, index.events(), origin)
             };
-            if !observations.iter().any(|observation| current(&observation.origin)) {
+            if !observations
+                .iter()
+                .any(|observation| current(&observation.origin))
+            {
                 return;
             }
             let Some(owners) = self.shared.restart.native_channel_owners.get() else {
@@ -995,7 +1000,12 @@ impl EvidencePort for Port {
                 }
                 epoch.if_unchanged(|| {
                     if let Some(notice_key) = observation.refusal_key {
-                        safety_refusal_card::record_refusal(http.clone(), channel, &owner, &notice_key);
+                        safety_refusal_card::record_refusal(
+                            http.clone(),
+                            channel,
+                            &owner,
+                            &notice_key,
+                        );
                     } else {
                         safety_refusal_card::reset(http.clone(), channel, &owner);
                     }
@@ -1176,7 +1186,9 @@ mod safety_binding_tests {
     use super::*;
     use crate::services::tui_o::{
         shadow::{ShadowProvider, SourceId, SourceRange},
-        writer::binding::{BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget},
+        writer::binding::{
+            BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
+        },
     };
 
     #[test]
@@ -1209,7 +1221,11 @@ mod safety_binding_tests {
             committed_at: now,
         };
         let origin = NoticeOrigin {
-            record: SourceRange { source: source.clone(), start: 1, end: 2 },
+            record: SourceRange {
+                source: source.clone(),
+                start: 1,
+                end: 2,
+            },
             logical_session: "pane".into(),
             execution_nonce: "live".into(),
             binding_seq: 1,
@@ -1219,10 +1235,14 @@ mod safety_binding_tests {
             bound(2, "live", BindingTarget::Source(source.clone())),
         ];
         assert!(current_safety_binding(channel, &events, &origin));
-        events.push(bound(3, "live", BindingTarget::Pending {
-            payload_session_id: "pending".into(),
-            payload_transcript_path: "pending.jsonl".into(),
-        }));
+        events.push(bound(
+            3,
+            "live",
+            BindingTarget::Pending {
+                payload_session_id: "pending".into(),
+                payload_transcript_path: "pending.jsonl".into(),
+            },
+        ));
         assert!(!current_safety_binding(channel, &events, &origin));
         events.pop();
         events.push(bound(3, "replacement", BindingTarget::Source(source)));

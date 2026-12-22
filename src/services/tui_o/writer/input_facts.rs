@@ -626,8 +626,12 @@ impl InputFacts {
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            let (facts, _) =
-                scoped_facts(&self.binding, &self.state, &mut self.refusal_prompts, &value);
+            let (facts, _) = scoped_facts(
+                &self.binding,
+                &self.state,
+                &mut self.refusal_prompts,
+                &value,
+            );
             for fact in facts {
                 if self
                     .assistant_only_from

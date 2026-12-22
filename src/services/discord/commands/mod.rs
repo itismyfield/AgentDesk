@@ -78,13 +78,13 @@ pub(in crate::services::discord) use config::{
     parse_model_picker_custom_id, resolve_model_for_turn, turn_launch_settings,
     update_channel_model_override, would_channel_model_override_change,
 };
-#[cfg(unix)]
-pub(super) use control::{ClearStage, EXPIRED_CLEAR_CHOICE};
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
 pub(in crate::services::discord) use control::clear_channel_session_state;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use control::reset_channel_provider_state;
+#[cfg(unix)]
+pub(super) use control::{ClearStage, EXPIRED_CLEAR_CHOICE};
 pub(in crate::services::discord) use control::{
     ResetStart, reset_managed_process_session, reset_provider_session_if_pending,
 };

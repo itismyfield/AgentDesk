@@ -1740,10 +1740,10 @@ async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
 
 mod safety_refusal_entry {
     use super::*;
-    use adk_discord::services::discord::{native_owners::ChannelOwner, safety_refusal_card};
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     use crate::test_support::wait::{WAIT_CAP, await_within};
+    use adk_discord::services::discord::{native_owners::ChannelOwner, safety_refusal_card};
     use std::sync::atomic::AtomicU64;
 
     const CARD: u64 = 900_001;
@@ -1754,8 +1754,15 @@ mod safety_refusal_entry {
         let root_path = root.path().canonicalize().unwrap();
         let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root_path).unwrap();
         let namespace = format!("claude/{}", shared.token_hash);
-        let active = ActivationRoot::activate(&singleton, &root_path, &namespace, || Ok(())).unwrap();
-        assert!(shared.restart.native_channel_owners.set(ChannelOwners::new(active).unwrap()).is_ok());
+        let active =
+            ActivationRoot::activate(&singleton, &root_path, &namespace, || Ok(())).unwrap();
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(active).unwrap())
+                .is_ok()
+        );
         root
     }
 
@@ -1764,45 +1771,70 @@ mod safety_refusal_entry {
     }
 
     async fn card(rig: &Rig, channel: ChannelId) -> (Arc<ChannelOwner>, uuid::Uuid) {
-        let owner = rig.shared().restart.native_channel_owners.get().unwrap()
-            .channel(channel.get()).await.unwrap();
+        let owner = rig
+            .shared()
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .channel(channel.get())
+            .await
+            .unwrap();
         safety_refusal_card::record_refusal(Some(rig.ctx.http.clone()), channel, &owner, "first");
         safety_refusal_card::record_refusal(Some(rig.ctx.http.clone()), channel, &owner, "second");
-        let id = await_within(async {
-            loop {
-                for call in rig.api.take() {
-                    if call.starts_with("POST ") && call.contains(&format!("/channels/{channel}/messages ")) {
-                        let payload = body(&call);
-                        let rows = payload["components"][0]["components"].as_array().unwrap();
-                        for node in rows {
-                            let Some(buttons) = node["components"].as_array() else { continue };
-                            for button in buttons {
-                                if let Some(id) = button["custom_id"].as_str()
-                                    .and_then(|id| id.strip_prefix("sr:"))
-                                    .and_then(|id| id.strip_suffix(":continue"))
-                                {
-                                    return uuid::Uuid::parse_str(id).unwrap();
+        let id = await_within(
+            async {
+                loop {
+                    for call in rig.api.take() {
+                        if call.starts_with("POST ")
+                            && call.contains(&format!("/channels/{channel}/messages "))
+                        {
+                            let payload = body(&call);
+                            let rows = payload["components"][0]["components"].as_array().unwrap();
+                            for node in rows {
+                                let Some(buttons) = node["components"].as_array() else {
+                                    continue;
+                                };
+                                for button in buttons {
+                                    if let Some(id) = button["custom_id"]
+                                        .as_str()
+                                        .and_then(|id| id.strip_prefix("sr:"))
+                                        .and_then(|id| id.strip_suffix(":continue"))
+                                    {
+                                        return uuid::Uuid::parse_str(id).unwrap();
+                                    }
                                 }
                             }
                         }
                     }
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
-        }, WAIT_CAP).await;
-        await_within(async {
-            loop {
-                if safety_refusal_card::claim(&owner, id, MessageId::new(CARD)).is_some() {
-                    break;
+            },
+            WAIT_CAP,
+        )
+        .await;
+        await_within(
+            async {
+                loop {
+                    if safety_refusal_card::claim(&owner, id, MessageId::new(CARD)).is_some() {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
-        }, WAIT_CAP).await;
+            },
+            WAIT_CAP,
+        )
+        .await;
         (owner, id)
     }
 
     async fn click(
-        rig: &Rig, channel: ChannelId, id: uuid::Uuid, action: &str, user: u64, message_id: u64,
+        rig: &Rig,
+        channel: ChannelId,
+        id: uuid::Uuid,
+        action: &str,
+        user: u64,
+        message_id: u64,
     ) -> String {
         let mut message = discord_mock::user_message(message_id, "a card");
         message.channel_id = channel;
@@ -1814,24 +1846,38 @@ mod safety_refusal_entry {
             "guild_id":message.guild_id, "channel_id":channel.to_string(),
             "token":"test-token", "version":1, "message":message,
             "locale":"ko", "entitlements":[], "attachment_size_limit":10485760, "user":actor
-        })).unwrap();
+        }))
+        .unwrap();
         let event = serenity::FullEvent::InteractionCreate {
             interaction: serenity::Interaction::Component(component),
         };
-        Box::pin(crate::services::discord::router::handle_event(&rig.ctx, &event, &rig.data))
-            .await.unwrap();
+        Box::pin(crate::services::discord::router::handle_event(
+            &rig.ctx, &event, &rig.data,
+        ))
+        .await
+        .unwrap();
         let calls = rig.api.take();
-        let callback = calls.iter().find(|call| call.contains("/callback ")).expect("ack");
+        let callback = calls
+            .iter()
+            .find(|call| call.contains("/callback "))
+            .expect("ack");
         assert_eq!(body(callback)["type"], 5);
         assert_eq!(body(callback)["data"]["flags"], 64);
-        let reply = calls.iter().find(|call| call.contains("/webhooks/")).expect("edited ack");
+        let reply = calls
+            .iter()
+            .find(|call| call.contains("/webhooks/"))
+            .expect("edited ack");
         body(reply)["content"].as_str().unwrap().to_owned()
     }
 
     #[tokio::test]
-    async fn safety_refusal_component_wakes_continue_and_clears_selector_only_on_confirmed_clear_pg() {
+    async fn safety_refusal_component_wakes_continue_and_clears_selector_only_on_confirmed_clear_pg()
+     {
         let mut rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
-        Arc::get_mut(&mut rig.data.shared).unwrap().router_ports.owner_wake = |_, channel| {
+        Arc::get_mut(&mut rig.data.shared)
+            .unwrap()
+            .router_ports
+            .owner_wake = |_, channel| {
             WAKE_CHANNEL.store(channel.get(), Ordering::SeqCst);
         };
         rig.shared().settings.write().await.allowed_user_ids.push(2);
@@ -1839,29 +1885,75 @@ mod safety_refusal_entry {
 
         let (channel, _) = rig.channel(45, Fault::Clean).await;
         let (_, id) = card(&rig, channel).await;
-        assert!(click(&rig, channel, id, "continue", 2, CARD).await.contains("소유자만"));
-        assert!(click(&rig, channel, id, "clear", OWNER, CARD + 1).await.contains("만료"));
+        assert!(
+            click(&rig, channel, id, "continue", 2, CARD)
+                .await
+                .contains("소유자만")
+        );
+        assert!(
+            click(&rig, channel, id, "clear", OWNER, CARD + 1)
+                .await
+                .contains("만료")
+        );
         let other = ChannelId::new(channel.get() + 9);
-        assert!(click(&rig, other, id, "continue", OWNER, CARD).await.contains("만료"));
+        assert!(
+            click(&rig, other, id, "continue", OWNER, CARD)
+                .await
+                .contains("만료")
+        );
         assert_eq!(WAKE_CHANNEL.load(Ordering::SeqCst), 0);
         assert_eq!(rig.stored_selector(channel).await.as_deref(), Some("sid"));
-        assert!(click(&rig, channel, id, "continue", OWNER, CARD).await.contains("유지"));
+        assert!(
+            click(&rig, channel, id, "continue", OWNER, CARD)
+                .await
+                .contains("유지")
+        );
         assert_eq!(WAKE_CHANNEL.swap(0, Ordering::SeqCst), channel.get());
         assert_eq!(rig.stored_selector(channel).await.as_deref(), Some("sid"));
-        assert_eq!(rig.shared().mailbox(channel).snapshot().await.intervention_queue.len(), 1);
-        assert!(click(&rig, channel, id, "continue", OWNER, CARD).await.contains("만료"));
+        assert_eq!(
+            rig.shared()
+                .mailbox(channel)
+                .snapshot()
+                .await
+                .intervention_queue
+                .len(),
+            1
+        );
+        assert!(
+            click(&rig, channel, id, "continue", OWNER, CARD)
+                .await
+                .contains("만료")
+        );
         assert_eq!(WAKE_CHANNEL.load(Ordering::SeqCst), 0);
 
         let (channel, _) = rig.channel(46, Fault::Clean).await;
         let (_, id) = card(&rig, channel).await;
-        assert!(click(&rig, channel, id, "clear", OWNER, CARD).await.contains(SESSION_CLEARED_RESPONSE));
+        assert!(
+            click(&rig, channel, id, "clear", OWNER, CARD)
+                .await
+                .contains(SESSION_CLEARED_RESPONSE)
+        );
         assert_eq!(rig.stored_selector(channel).await, None);
-        assert!(rig.shared().mailbox(channel).snapshot().await.intervention_queue.is_empty());
-        assert!(click(&rig, channel, id, "clear", OWNER, CARD).await.contains("만료"));
+        assert!(
+            rig.shared()
+                .mailbox(channel)
+                .snapshot()
+                .await
+                .intervention_queue
+                .is_empty()
+        );
+        assert!(
+            click(&rig, channel, id, "clear", OWNER, CARD)
+                .await
+                .contains("만료")
+        );
         let audited: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM audit_logs WHERE action = 'reset'
              AND detail->>'reason' = 'safety_refusal_card' AND detail->>'outcome' = 'cleared'",
-        ).fetch_one(&rig.pool).await.unwrap();
+        )
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
         assert_eq!(audited, 1);
         rig.finish().await;
     }
@@ -1876,7 +1968,11 @@ mod safety_refusal_entry {
             let guard = if hold_driver {
                 owner.clear_driver.clone().lock_owned().await
             } else {
-                rig.shared().session_transition_locks.acquire(channel).await.unwrap()
+                rig.shared()
+                    .session_transition_locks
+                    .acquire(channel)
+                    .await
+                    .unwrap()
             };
             let clicked = click(&rig, channel, id, "clear", OWNER, CARD);
             let reset_then_replace = async {
@@ -1887,25 +1983,48 @@ mod safety_refusal_entry {
                     tokio::task::yield_now().await;
                 }
                 safety_refusal_card::reset(Some(rig.ctx.http.clone()), channel, &owner);
-                sqlx::query("UPDATE sessions SET claude_session_id = 'replacement' WHERE session_key = $1")
-                    .bind(rig.key(channel).await).execute(&rig.pool).await.unwrap();
+                sqlx::query(
+                    "UPDATE sessions SET claude_session_id = 'replacement' WHERE session_key = $1",
+                )
+                .bind(rig.key(channel).await)
+                .execute(&rig.pool)
+                .await
+                .unwrap();
                 let mailbox = rig.shared().mailbox(channel);
                 let new_id = MessageId::new(channel.get() + 22);
-                assert!(mailbox.enqueue(input(new_id, 7), rig.persistence()).await.enqueued);
+                assert!(
+                    mailbox
+                        .enqueue(input(new_id, 7), rig.persistence())
+                        .await
+                        .enqueued
+                );
                 drop(guard);
                 new_id
             };
             let (reply, new_id) = await_within(
-                async { tokio::join!(clicked, reset_then_replace) }, WAIT_CAP
-            ).await;
+                async { tokio::join!(clicked, reset_then_replace) },
+                WAIT_CAP,
+            )
+            .await;
             assert!(reply.contains("만료"), "held driver={hold_driver}: {reply}");
-            assert_eq!(rig.stored_selector(channel).await.as_deref(), Some("replacement"));
+            assert_eq!(
+                rig.stored_selector(channel).await.as_deref(),
+                Some("replacement")
+            );
             let snapshot = rig.shared().mailbox(channel).snapshot().await;
-            assert!(snapshot.intervention_queue.iter().any(|item| item.source_message_ids.contains(&new_id)));
+            assert!(
+                snapshot
+                    .intervention_queue
+                    .iter()
+                    .any(|item| item.source_message_ids.contains(&new_id))
+            );
         }
         let audited: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM audit_logs WHERE detail->>'reason' = 'safety_refusal_card'",
-        ).fetch_one(&rig.pool).await.unwrap();
+        )
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
         assert_eq!(audited, 0);
         rig.finish().await;
     }
@@ -1928,21 +2047,52 @@ mod safety_refusal_entry {
         assert!(!reply.contains(SESSION_CLEARED_RESPONSE));
         assert!(safety_refusal_card::claim(&owner, id, MessageId::new(CARD)).is_some());
         sqlx::query("UPDATE sessions SET claude_session_id = 'replacement' WHERE session_key = $1")
-            .bind(rig.key(channel).await).execute(&rig.pool).await.unwrap();
-        rig.shared().core.lock().await.sessions.get_mut(&channel).unwrap().session_id =
-            Some("sid".into());
+            .bind(rig.key(channel).await)
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        rig.shared()
+            .core
+            .lock()
+            .await
+            .sessions
+            .get_mut(&channel)
+            .unwrap()
+            .session_id = Some("sid".into());
         let new_id = MessageId::new(channel.get() + 23);
-        assert!(rig.shared().mailbox(channel).enqueue(input(new_id, 7), rig.persistence()).await.enqueued);
-        assert!(click(&rig, channel, id, "clear", OWNER, CARD).await.contains("만료"));
-        assert_eq!(rig.stored_selector(channel).await.as_deref(), Some("replacement"));
+        assert!(
+            rig.shared()
+                .mailbox(channel)
+                .enqueue(input(new_id, 7), rig.persistence())
+                .await
+                .enqueued
+        );
+        assert!(
+            click(&rig, channel, id, "clear", OWNER, CARD)
+                .await
+                .contains("만료")
+        );
+        assert_eq!(
+            rig.stored_selector(channel).await.as_deref(),
+            Some("replacement")
+        );
         let snapshot = rig.shared().mailbox(channel).snapshot().await;
-        assert!(snapshot.intervention_queue.iter().any(|item| item.source_message_ids.contains(&new_id)));
+        assert!(
+            snapshot
+                .intervention_queue
+                .iter()
+                .any(|item| item.source_message_ids.contains(&new_id))
+        );
 
         let shared = crate::services::discord::make_shared_data_for_tests();
         shared.settings.write().await.owner_user_id = Some(OWNER);
         shared.settings.write().await.provider = ProviderKind::Claude;
         let _no_pg_native = activate(&shared);
-        let data = Data { shared, token: rig.data.token.clone(), provider: ProviderKind::Claude };
+        let data = Data {
+            shared,
+            token: rig.data.token.clone(),
+            provider: ProviderKind::Claude,
+        };
         let rig = Rig { data, ..rig };
         for (n, entry) in [Entry::Slash, Entry::Text].into_iter().enumerate() {
             let (channel, _) = rig.channel(50 + n as u64, Fault::Clean).await;

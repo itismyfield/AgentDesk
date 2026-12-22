@@ -66,9 +66,11 @@ impl State {
     }
 
     fn claim(&mut self, choice: Uuid, message: MessageId) -> bool {
-        let Some(card) = self.card.as_mut().filter(|card| {
-            card.choice == choice && card.message == Some(message) && !card.claimed
-        }) else {
+        let Some(card) = self
+            .card
+            .as_mut()
+            .filter(|card| card.choice == choice && card.message == Some(message) && !card.claimed)
+        else {
             return false;
         };
         card.claimed = true;
@@ -80,7 +82,10 @@ impl State {
             card.choice == choice
                 && card.claimed
                 && !card.committing
-                && card.clear_target.as_deref().is_none_or(|previous| previous == target)
+                && card
+                    .clear_target
+                    .as_deref()
+                    .is_none_or(|previous| previous == target)
         }) else {
             return false;
         };
@@ -104,7 +109,11 @@ impl State {
     }
 
     fn reset_claimed(&mut self, choice: Uuid) -> Option<Card> {
-        if self.card.as_ref().is_some_and(|card| card.choice == choice && card.claimed) {
+        if self
+            .card
+            .as_ref()
+            .is_some_and(|card| card.choice == choice && card.claimed)
+        {
             self.reset()
         } else {
             None
@@ -152,7 +161,11 @@ impl Claim<'_> {
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
-        self.owner.safety_refusal.lock().unwrap().release(self.choice);
+        self.owner
+            .safety_refusal
+            .lock()
+            .unwrap()
+            .release(self.choice);
     }
 }
 
@@ -187,7 +200,14 @@ pub fn record_refusal(
     };
     let state = owner.safety_refusal.clone();
     tokio::spawn(async move {
-        let pending = || state.lock().unwrap().card.as_ref().is_some_and(|card| card.choice == choice);
+        let pending = || {
+            state
+                .lock()
+                .unwrap()
+                .card
+                .as_ref()
+                .is_some_and(|card| card.choice == choice)
+        };
         if !pending() {
             return;
         }
@@ -236,7 +256,8 @@ fn retire(http: Option<Arc<Http>>, channel: ChannelId, card: Option<Card>) {
             message: Some(message),
             ..
         }),
-    ) = (http, card) else {
+    ) = (http, card)
+    else {
         return;
     };
     tokio::spawn(async move { disable(&http, channel, choice, message).await });

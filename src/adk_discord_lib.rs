@@ -261,8 +261,6 @@ pub mod services {
         pub mod metrics;
         #[cfg(unix)]
         pub mod native_owners;
-        #[cfg(unix)]
-        pub mod safety_refusal_card;
         pub mod outbound;
         pub mod pg_wakeup;
         pub mod placeholder_cleanup;
@@ -293,6 +291,8 @@ pub mod services {
         pub mod relay_health;
         pub mod relay_owner_observability;
         pub mod replace_outcome_policy;
+        #[cfg(unix)]
+        pub mod safety_refusal_card;
         pub mod restore_context {
             pub const RESTORE_END: &str = "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
         }

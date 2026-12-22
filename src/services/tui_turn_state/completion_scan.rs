@@ -273,7 +273,11 @@ fn claude_classifier_ends_turn(
             continue;
         }
         if prior.turn_end() {
-            if row.session_id().zip(prior.session_id()).is_none_or(|(a, b)| a == b) {
+            if row
+                .session_id()
+                .zip(prior.session_id())
+                .is_none_or(|(a, b)| a == b)
+            {
                 boundary = true;
                 break;
             }
@@ -409,9 +413,11 @@ mod tests {
 
     #[test]
     fn recorded_refusal_ends_only_its_own_prompt_in_completion_scan() {
-        let prompt = |id: &str| serde_json::json!({
-            "type": "user", "uuid": id, "sessionId": "s", "message": {"content": "prompt"}
-        });
+        let prompt = |id: &str| {
+            serde_json::json!({
+                "type": "user", "uuid": id, "sessionId": "s", "message": {"content": "prompt"}
+            })
+        };
         let keyed = serde_json::json!({
             "type": "system", "subtype": "model_refusal_no_fallback",
             "sessionId": "s", "refusedUserMessageUuid": "u1"
@@ -431,7 +437,10 @@ mod tests {
             )
         };
         let verdict = |rows: &[Value]| scan_window(rows, true);
-        assert_eq!(verdict(&[prompt("u1"), api.clone()]), StrictTerminatorScan::ClassifierStopped);
+        assert_eq!(
+            verdict(&[prompt("u1"), api.clone()]),
+            StrictTerminatorScan::ClassifierStopped
+        );
         assert_eq!(
             verdict(&[prompt("u1"), keyed.clone(), api.clone()]),
             StrictTerminatorScan::ClassifierStopped
@@ -449,11 +458,14 @@ mod tests {
             StrictTerminatorScan::ClassifierNeedsPrompt
         );
         assert_eq!(
-            scan_window(&[
-                serde_json::json!({"type": "system", "subtype": "turn_duration", "sessionId": "s"}),
-                prompt("u2"),
-                api.clone(),
-            ], false),
+            scan_window(
+                &[
+                    serde_json::json!({"type": "system", "subtype": "turn_duration", "sessionId": "s"}),
+                    prompt("u2"),
+                    api.clone(),
+                ],
+                false
+            ),
             StrictTerminatorScan::ClassifierStopped
         );
         for (field, value) in [
@@ -464,11 +476,18 @@ mod tests {
         ] {
             let mut suspect = api.clone();
             suspect[field] = value;
-            assert_eq!(verdict(&[prompt("u1"), suspect]), StrictTerminatorScan::Busy, "{field}");
+            assert_eq!(
+                verdict(&[prompt("u1"), suspect]),
+                StrictTerminatorScan::Busy,
+                "{field}"
+            );
         }
         let mut wrong_reason = api;
         wrong_reason["message"]["stop_reason"] = serde_json::json!("end_turn");
-        assert_eq!(verdict(&[prompt("u1"), wrong_reason]), StrictTerminatorScan::Busy);
+        assert_eq!(
+            verdict(&[prompt("u1"), wrong_reason]),
+            StrictTerminatorScan::Busy
+        );
     }
 
     fn codex(kind: &str, turn_id: Option<&str>) -> serde_json::Value {
