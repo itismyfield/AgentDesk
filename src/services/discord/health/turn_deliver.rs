@@ -37,18 +37,6 @@ pub(crate) use inject::{
     InjectAttempt, Origin as InjectOrigin, SOURCE_OWNED, attempt as inject_human_input,
 };
 
-/// Stricter than Discord intake auth: an explicit owner is required and
-/// `allow_all_users` is never honored for remote input.
-pub(crate) fn author_allowed_for_human_input(
-    owner_user_id: Option<u64>,
-    allowed_user_ids: &[u64],
-    author_id: u64,
-) -> bool {
-    author_id != 0
-        && owner_user_id.is_some()
-        && (owner_user_id == Some(author_id) || allowed_user_ids.contains(&author_id))
-}
-
 /// Applies the existing remote-author rule before reply-obligation admission.
 pub(crate) async fn preflight_human_input(
     registry: &HealthRegistry,
@@ -79,11 +67,7 @@ pub(super) async fn authorize_on_shared(
     author_id: u64,
 ) -> Result<(), HumanInputError> {
     let settings = shared.settings.read().await;
-    if author_allowed_for_human_input(
-        settings.owner_user_id,
-        &settings.allowed_user_ids,
-        author_id,
-    ) {
+    if settings.allows_human_input(author_id) {
         Ok(())
     } else {
         Err(HumanInputError::AuthorNotAllowed)
@@ -637,14 +621,11 @@ async fn deliver_resolved(
             return (Err(unavailable), InjectObservation::default());
         }
     };
-    let allowed = {
-        let settings = shared.settings.read().await;
-        author_allowed_for_human_input(
-            settings.owner_user_id,
-            &settings.allowed_user_ids,
-            request.author_id,
-        )
-    };
+    let allowed = shared
+        .settings
+        .read()
+        .await
+        .allows_human_input(request.author_id);
     if !allowed {
         return (Err(HumanInputError::AuthorNotAllowed), Default::default());
     }

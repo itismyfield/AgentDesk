@@ -169,7 +169,7 @@ fn table_mobile_display_width_boundary() {
         (json!(["제목", "b", "c"]), json!(["한글", "2", "3"]), false),
         (json!(["제목", "b"]), json!(["한글", "x\ny"]), false),
     ] {
-        let output = super::openui::table(&headers, &json!([row])).unwrap();
+        let output = super::render::table(&headers, &json!([row])).unwrap();
         assert_eq!(output.starts_with("```"), fixed, "{output}");
         assert!(output.contains("한글"));
     }

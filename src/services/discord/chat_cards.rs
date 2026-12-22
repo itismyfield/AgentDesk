@@ -9,11 +9,15 @@ use sqlx::PgPool;
 use std::sync::{Arc, atomic::Ordering};
 
 use super::{
-    Data, Error, SharedData, agentdesk_config::channel_a2ui_enabled, health::HealthRegistry,
-    health::turn_deliver::author_allowed_for_human_input, session_runtime,
+    Data, Error, SharedData,
+    http::{dispatch_channel_edit, send_channel_payload},
+    session_runtime,
+    shared_state::health_ports::RuntimeHealth,
 };
 use crate::services::{
-    channel_roles::config_projection::{binding_provider, find_channel_binding},
+    channel_roles::config_projection::{
+        binding_provider, channel_a2ui_enabled, find_channel_binding,
+    },
     provider::ProviderKind,
     session_forwarding::encode_path_segment,
 };
@@ -30,14 +34,14 @@ fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
     Some((agent.id.clone(), binding_provider(agent, key, ch)?))
 }
 
-async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> {
+async fn logical(registry: &impl RuntimeHealth, id: ChannelId) -> Option<ChannelId> {
     if let Some(parent) = session_runtime::known_thread_parent(id) {
         return Some(parent.into());
     }
     if find_channel_binding(&crate::config::runtime_config_optional()?, id, None).is_some() {
         return Some(id);
     }
-    for shared in registry.provider_runtimes().await {
+    for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
         if let Some(http) = shared.serenity_http_or_token_fallback()
             && let Ok(Some(parent)) = session_runtime::checked_thread_parent(&http, id).await
         {
@@ -48,7 +52,7 @@ async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> 
 }
 
 pub(crate) async fn post(
-    registry: &HealthRegistry,
+    registry: &impl RuntimeHealth,
     pool: &PgPool,
     id: ChannelId,
     card: &Value,
@@ -75,7 +79,7 @@ async fn publish(
     let token = uuid::Uuid::new_v4().simple().to_string();
     let mut ids = Vec::new();
     let send = async |body: Value| {
-        http.send_message(id, vec![], &body)
+        send_channel_payload(http, id, &body)
             .await
             .map_err(|_| Code::BAD_GATEWAY)
     };
@@ -232,7 +236,7 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: Card) -> Result<
     let body = surface.card(token, card.revision, card.closed)?.message;
     let id = ChannelId::new(card.channel_id as u64);
     let message = MessageId::new(card.card_message_id as u64);
-    let sql = match http.edit_message(id, message, &body, vec![]).await {
+    let sql = match dispatch_channel_edit(http, id, message, body).await {
         Ok(_) => "UPDATE discord_chat_cards SET displayed_revision=$2 WHERE card_token=$1",
         Err(e) if matches!(super::decision_forums::status(&e), Some(403 | 404)) => {
             "UPDATE discord_chat_cards SET status='closed',expires_at=now() WHERE card_token=$1 AND revision=$2"
@@ -244,7 +248,7 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: Card) -> Result<
     Ok(())
 }
 
-pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) {
+pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<impl RuntimeHealth>) {
     let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(registry));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
@@ -289,7 +293,7 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
 async fn select(http: &Http, i: &ComponentInteraction, data: &Data) -> Result<bool, Error> {
     let user = i.user.id.get();
     let s = data.shared.settings.read().await;
-    if i.user.bot || !author_allowed_for_human_input(s.owner_user_id, &s.allowed_user_ids, user) {
+    if i.user.bot || !s.allows_human_input(user) {
         return Ok(false);
     }
     drop(s);

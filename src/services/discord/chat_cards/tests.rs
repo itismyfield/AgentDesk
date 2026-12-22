@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::DiscordBotSettings;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use adk_discord::services::discord::a2ui::OPENUI;
 
@@ -214,14 +215,14 @@ async fn a2ui_openui_card_post_and_single_delivery() {
             .unwrap(),
         1
     );
+    let owned_elsewhere = DiscordBotSettings {
+        owner_user_id: Some(2),
+        ..Default::default()
+    };
     let c = f.click(0, 1);
     assert!(
-        accept(
-            &f.pool,
-            &c,
-            "claude",
-            |_, _| author_allowed_for_human_input(Some(2), &[], 9)
-        )
+        accept(&f.pool, &c, "claude", |_, _| owned_elsewhere
+            .allows_human_input(9))
         .await
         .unwrap()
         .is_none()

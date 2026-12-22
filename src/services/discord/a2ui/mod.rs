@@ -1,7 +1,6 @@
 //! Render the A2UI 1.0 Surface subset as Discord Components V2.
 
 mod fallback;
-mod openui;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -9,8 +8,7 @@ mod tests;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub use openui::OPENUI;
-pub use render::{Control, DiscordMessage, RenderedSurface};
+pub use render::{Control, DiscordMessage, OPENUI, RenderedSurface};
 
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 

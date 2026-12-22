@@ -67,6 +67,14 @@ impl Default for DiscordBotSettings {
     }
 }
 
+impl DiscordBotSettings {
+    pub fn allows_human_input(&self, author_id: u64) -> bool {
+        author_id != 0
+            && self.owner_user_id.is_some()
+            && (self.owner_user_id == Some(author_id) || self.allowed_user_ids.contains(&author_id))
+    }
+}
+
 #[derive(Clone)]
 pub struct ModelPickerPendingState {
     pub owner_user_id: UserId,

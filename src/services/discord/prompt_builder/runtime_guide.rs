@@ -140,7 +140,7 @@ pub(super) fn append(
         crate::services::discord::session_runtime::known_thread_parent(view_model.channel_id)
             .map(ChannelId::new)
             .unwrap_or(view_model.channel_id);
-    if crate::services::discord::agentdesk_config::channel_a2ui_enabled(logical, None) {
+    if crate::services::channel_roles::config_projection::channel_a2ui_enabled(logical, None) {
         guide
             .text
             .push_str("\nInteractive Discord cards are enabled here. See `agentdesk guide cards`.");

@@ -1,5 +1,5 @@
 use super::{Surface, SurfaceError, component_index, components, fields, text};
-use crate::domain::message_split::discord_message_units;
+use crate::domain::message_split::{UnicodeWidthStr, discord_message_units};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+pub const OPENUI: &str = "https://openui.com/catalogs/channels";
 const TEXT_LIMIT: usize = 4000;
 const COMPONENT_LIMIT: usize = 40;
 
@@ -103,7 +104,7 @@ pub(super) fn message<'a>(
     let mut accent = None;
     let mut pending = vec!["root"];
     let mut parts = Vec::new();
-    let open = surface.catalog == super::OPENUI;
+    let open = surface.catalog == OPENUI;
     while let Some(id) = pending.pop() {
         let node = take(id)?;
         let part = match node["component"].as_str() {
@@ -180,7 +181,7 @@ pub(super) fn message<'a>(
                 json!({"type":1,"components":[mount(node,&mut take)?]})
             }
             _ if open => {
-                let content = super::openui::display(surface, node)?;
+                let content = openui_text(surface, node)?;
                 if content.is_empty() {
                     return Err(SurfaceError("empty display"));
                 }
@@ -225,7 +226,7 @@ fn control<'a>(
     }
     Ok(match node["component"].as_str() {
         Some("ChoicePicker") => picker(surface, node, strict)?,
-        Some("Select") if surface.catalog == super::OPENUI => picker(surface, node, strict)?,
+        Some("Select") if surface.catalog == OPENUI => picker(surface, node, strict)?,
         Some("Button") => {
             let data = fields(
                 node,
@@ -373,4 +374,76 @@ fn limited(value: &Value, limit: usize) -> Result<&str, SurfaceError> {
         return Err(SurfaceError("text exceeds the Discord component limit"));
     }
     Ok(value)
+}
+
+fn openui_text(surface: &Surface, node: &Value) -> Result<String, SurfaceError> {
+    let resolve = |value| text(surface.resolve(value)?);
+    Ok(match node["component"].as_str() {
+        Some("Header") => format!("## {}", resolve(&node["text"])?),
+        Some("Context") => format!("-# {}", resolve(&node["text"])?),
+        Some("Fields") => {
+            let mut lines = Vec::new();
+            for f in components(&node["fields"])? {
+                let key = resolve(&f["label"])?;
+                let value = resolve(&f["value"])?;
+                lines.push(format!("**{key}** {value}"));
+            }
+            lines.join("\n")
+        }
+        Some("Table") => table(
+            surface.resolve(&node["headers"])?,
+            surface.resolve(&node["rows"])?,
+        )?,
+        _ => return Err(SurfaceError("unsupported component")),
+    })
+}
+
+pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceError> {
+    let headers = components(headers)?;
+    if headers.is_empty() {
+        return Err(SurfaceError("missing table headers"));
+    }
+    let mut widths = vec![0; headers.len()];
+    let mut grid = Vec::new();
+    let mut fixed = headers.len() <= 2;
+    for row in std::iter::once(Ok(headers)).chain(components(rows)?.iter().map(components)) {
+        let row = row?;
+        if row.len() != headers.len() {
+            return Err(SurfaceError("table row width mismatch"));
+        }
+        let mut cells = Vec::new();
+        for (cell, width) in row.iter().zip(&mut widths) {
+            let s = if grid.is_empty() {
+                text(cell)?.to_owned()
+            } else {
+                cell.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| cell.to_string())
+            };
+            fixed &= !s.contains(['\n', '\r', '\t']) && !s.contains("```");
+            *width = (*width).max(s.width());
+            cells.push(s);
+        }
+        grid.push(cells);
+    }
+    let width = widths.iter().sum::<usize>() + 3 * (headers.len() - 1);
+    let mut lines = Vec::new();
+    if !fixed || width > 32 {
+        for row in &grid[1..] {
+            lines.push(format!("**{}**", row[0]));
+            for (key, value) in grid[0].iter().zip(row) {
+                lines.push(format!("- {key}: {value}"));
+            }
+        }
+        return Ok(lines.join("\n"));
+    }
+    for row in grid {
+        let mut cells = Vec::new();
+        for (s, w) in row.iter().zip(&widths) {
+            cells.push(format!("{s}{}", " ".repeat(w - s.width())));
+        }
+        lines.push(cells.join(" | "));
+    }
+    lines.insert(1, "-".repeat(width));
+    Ok(format!("```\n{}\n```", lines.join("\n")))
 }
