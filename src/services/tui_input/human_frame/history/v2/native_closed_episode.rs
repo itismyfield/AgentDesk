@@ -4,7 +4,7 @@ const PROOF: &str = "closed_episode_proof";
 const ACK: &str = "closed_episode_ack";
 
 impl Settlement {
-    pub fn closed_episode_proof(&self) -> Option<&Value> {
+    pub fn closed_episode_proof(&self) -> Option<Value> {
         self.extra.get(PROOF)
     }
 
@@ -12,9 +12,9 @@ impl Settlement {
         self.cleanup_complete
             && self.outcome.is_none()
             && self.closed_episode_proof().is_some_and(|proof| {
-                digest(&self.ticket, proof)
+                digest(&self.ticket, &proof)
                     .ok()
-                    .is_some_and(|value| self.extra.get(ACK) == Some(&value))
+                    .is_some_and(|value| self.extra.get(ACK) == Some(value))
             })
     }
 
@@ -60,7 +60,7 @@ impl Settlement {
             || proof["end"].as_u64().is_none_or(|end| end <= start)
             || self.outcome.is_some()
             || self.not_sent()
-            || self.extra.get("any_key") != Some(&Value::Bool(true))
+            || !self.extra.is_true("any_key")
             || self.extra.contains_key("foreign_prompt_barrier")
             || self.extra.contains_key("control_intent")
             || ((self.cleanup_complete || self.extra.contains_key(ACK))

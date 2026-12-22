@@ -102,6 +102,48 @@ fn history_v2_only_an_exact_not_sent_reserved_attempt_releases_its_candidate() {
 }
 
 #[test]
+fn history_v2_reopened_extended_key_releases_only_on_matching_not_sent_proof() {
+    let _root = TestRuntimeRootGuard::new();
+    let (_dir, path, history) = setup();
+    let frame = idle("ann", "7", "shared row");
+    let a = input(&key(523, &path, false), &frame);
+    let b = key(524, &path, false);
+    history.prepare("history-test", &a).unwrap();
+    history.prepare("history-test", &input(&b, &frame)).unwrap();
+    let mut disk = history.json().unwrap();
+    disk["live"][0]["registration"]["key"]["future"] = json!(true);
+    std::fs::write(&history.path, disk.to_string()).unwrap();
+    let history = Registry::at(history.path.clone());
+    let row = (&*path, 0, "codex", Some("shared"), frame.as_str());
+    let mut snapshot = projection(None, &[], std::slice::from_ref(&b));
+    let mut other = a.clone();
+    other["attempt"]["target"]["future"] = json!(true);
+    snapshot["retained_inputs"] = json!([not_sent(&other, "reserved")]);
+    history.project(&snapshot).unwrap();
+    assert_eq!(history.receipt("history-test", &b, row), None);
+    snapshot["retained_inputs"] = json!([not_sent(&a, "reserved")]);
+    history.project(&snapshot).unwrap();
+    assert_eq!(history.receipt("history-test", &b, row), Some(true));
+}
+
+#[test]
+fn history_v2_reopened_non_object_planned_attempt_allows_unrelated_receipt() {
+    let _root = TestRuntimeRootGuard::new();
+    let (_dir, path, history) = setup();
+    let frame = idle("ann", "7", "same frame");
+    let a = key(525, &path, true);
+    let b = key(526, &path, false);
+    history.prepare("history-test", &input(&a, &frame)).unwrap();
+    history.prepare("history-test", &input(&b, &frame)).unwrap();
+    let mut disk = history.json().unwrap();
+    disk["planned"][0]["key"]["attempt"] = json!("future");
+    std::fs::write(&history.path, disk.to_string()).unwrap();
+    let history = Registry::at(history.path.clone());
+    let row = (&*path, 0, "codex", Some("bound"), frame.as_str());
+    assert_eq!(history.receipt("history-test", &b, row), Some(true));
+}
+
+#[test]
 fn history_v2_unconfirmed_publication_recovers_or_refuses_a_third_state() {
     for third in [false, true] {
         let _root = TestRuntimeRootGuard::new();

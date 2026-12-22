@@ -184,6 +184,8 @@ mod tests {
                 len: 200,
                 modified: SystemTime::UNIX_EPOCH,
             },
+            local_command: Default::default(),
+            standalone_local: false,
             turn: Some(Turn {
                 floor: 10,
                 prompt: Some("root-a".into()),
@@ -201,6 +203,7 @@ mod tests {
             results: HashSet::new(),
             terminal: 0,
             stopped: 0,
+            continued: 0,
             progress: None,
             through: 200,
             partial: Vec::new(),
