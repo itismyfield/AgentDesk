@@ -232,6 +232,7 @@ pub(in crate::services::discord) fn owner_drive(
             {
                 return settled;
             }
+            let kept = front_context(&mailbox, &front).await?;
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
                 runtime.as_ref(),
                 &provider,
@@ -241,7 +242,7 @@ pub(in crate::services::discord) fn owner_drive(
             .await
             {
                 let id = ChannelId::new(channel);
-                let probe = bootstrap_probe(runtime.as_ref(), &provider, channel, None).await;
+                let probe = writer_probe(runtime.as_ref(), &provider, channel, kept.as_ref());
                 if let Some(probe) = probe {
                     held_watch::arm(channel, probe);
                 }
@@ -270,12 +271,15 @@ pub(in crate::services::discord) fn owner_drive(
                         .and_then(|owner| owner.grant_number_of(&granted)))
                 })
                 .await?;
-            let kept = front_context(&mailbox, &front).await?;
             let origin = InputOrigin::from_context(kept.as_ref());
             let synthetic = !channel_input(origin, kept.as_ref());
             let start = match &kept {
                 Some(context) if synthetic => claude_handoff::Start::Kept(context),
-                _ => claude_handoff::Start::Person,
+                context => claude_handoff::Start::Person(
+                    context
+                        .as_ref()
+                        .filter(|value| value["origin"] == "headless"),
+                ),
             };
             let shared = runtime.as_ref();
             // A handoff's own hold and the first start after it settle below like any other result.
@@ -1156,15 +1160,14 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         return Err(Failure::before_key("recovery_start_discarded"));
     }
     let typed = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let mut bootstrap = match typed {
+    let mut writer = match typed {
         Some(StartRefusal::Host(crate::services::turn_host::HerdrRefusal::OWriterNotReady)) => {
-            bootstrap_probe(
+            writer_probe(
                 Some(&shared),
                 &shared.provider,
                 channel.get(),
                 kept.as_ref(),
             )
-            .await
         }
         _ => None,
     };
@@ -1202,9 +1205,12 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             Err(error)
         }
         (_, Err(error)) if error.proof() == Refusal::BeforeKey(Cause::WriterBoot) => {
-            if let Some(probe) =
-                bootstrap_probe(Some(&shared), &shared.provider, channel.get(), None).await
-            {
+            if let Some(probe) = writer_probe(
+                Some(&shared),
+                &shared.provider,
+                channel.get(),
+                kept.as_ref(),
+            ) {
                 held_watch::arm(channel.get(), probe);
             }
             hold_start(&holder, channel, &held).await;
@@ -1216,9 +1222,8 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             }
             Err(error)
         }
-        // A canary writer the bootstrap could unblock: held until the turn host would plan it.
-        (_, Err(_)) if bootstrap.is_some() => {
-            if let Some(probe) = bootstrap.take() {
+        (_, Err(_)) if writer.is_some() => {
+            if let Some(probe) = writer.take() {
                 held_watch::arm(channel.get(), probe);
             }
             hold_start(&holder, channel, &held).await;
@@ -1234,34 +1239,63 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     }
 }
 
-/// The turn host's judgement on the key the refusal used: a kept start's own, else the channel's
-/// turn key that writer holds and user inputs are judged on. `None` off the bootstrap path.
-async fn bootstrap_probe(
+fn writer_probe(
     shared: Option<&Shared>,
     provider: &ProviderKind,
     channel: u64,
     kept: Option<&serde_json::Value>,
 ) -> Option<held_watch::ScreenProbe> {
     use crate::services::turn_host::{HeldLook, bootstrap_watched, held_look};
-    if !bootstrap_watched(provider, channel) {
+    let canary = bootstrap_watched(provider, channel);
+    if !canary && kept.is_none_or(|context| context["origin"] != "headless") {
         return None;
     }
-    let shared = shared?;
-    let id = ChannelId::new(channel);
-    let key = match kept {
-        Some(context) => {
-            let resolve = super::super::headless_turn::owner_start_session_key;
-            resolve(shared, id, context).await
-        }
-        None => crate::services::discord::adk_session::turn_session_key(shared, id, provider).await,
-    };
-    let (pool, provider) = (shared.pg_pool.clone(), provider.clone());
+    let shared = Arc::downgrade(shared?);
+    let kept = kept.cloned().map(Arc::new);
+    let provider = provider.clone();
     let runtime = tokio::runtime::Handle::current();
     Some(Box::new(move || {
-        let (pool, provider, key) = (pool.clone(), provider.clone(), key.clone());
+        let Some(shared) = shared.upgrade() else {
+            return Screen::Gone;
+        };
+        let (provider, kept) = (provider.clone(), kept.clone());
         let (sender, judged) = std::sync::mpsc::sync_channel(1);
         runtime.spawn(async move {
-            let look = held_look(pool.as_ref(), &provider, channel, key.as_deref()).await;
+            let id = ChannelId::new(channel);
+            let key = match kept.as_deref() {
+                Some(context) => {
+                    super::super::headless_turn::owner_start_session_key(&shared, id, context).await
+                }
+                None => {
+                    crate::services::discord::adk_session::turn_session_key(&shared, id, &provider)
+                        .await
+                }
+            };
+            let pool = &shared.pg_pool;
+            let look = if canary {
+                held_look(pool.as_ref(), &provider, channel, key.as_deref()).await
+            } else {
+                use crate::services::turn_host::{HerdrRefusal, intake_refusal_before_turn};
+                match intake_refusal_before_turn(pool.as_ref(), &provider, channel, || async {
+                    key
+                })
+                .await
+                {
+                    Some(HerdrRefusal::OWriterNotReady) => HeldLook::Wait,
+                    Some(
+                        HerdrRefusal::HostedRowUnreadable { .. }
+                        | HerdrRefusal::AdmissionStopped { .. },
+                    ) => HeldLook::Unread,
+                    None if matches!(
+                        intake_route::for_input_placement(provider.as_str(), channel).await,
+                        IntakeRoute::Hold(_)
+                    ) =>
+                    {
+                        HeldLook::Wait
+                    }
+                    _ => HeldLook::Ready,
+                }
+            };
             let _ = sender.send(look);
         });
         match judged.recv() {

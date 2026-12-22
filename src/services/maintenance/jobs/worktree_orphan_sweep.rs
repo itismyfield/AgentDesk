@@ -28,8 +28,8 @@ pub struct Config {
 
 impl Config {
     pub fn default_runtime() -> Self {
-        let worktrees_root = dirs::home_dir()
-            .map(|home| home.join(".adk/release/worktrees"))
+        let worktrees_root = crate::config::runtime_root()
+            .map(|root| root.join("worktrees"))
             .unwrap_or_else(|| PathBuf::from("worktrees"));
         Self {
             worktrees_root,
@@ -440,19 +440,6 @@ async fn fetch_active_dispatch_worktree_paths(pool: &PgPool) -> Result<HashSet<S
                     paths.insert(path.to_string());
                 }
             }
-        }
-    }
-
-    let pr_rows: Vec<(Option<String>,)> = sqlx::query_as(
-        "SELECT worktree_path
-         FROM pr_tracking
-         WHERE NULLIF(BTRIM(worktree_path), '') IS NOT NULL",
-    )
-    .fetch_all(pool)
-    .await?;
-    for (path,) in pr_rows {
-        if let Some(path) = path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-            paths.insert(path);
         }
     }
 
@@ -1021,35 +1008,6 @@ mod active_dispatch_worktree_keep_set_pg_tests {
         assert!(
             !kept.contains("/wt/managed-terminal"),
             "a terminal dispatch's worktree must NOT be in the active keep-set"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pr_tracking_worktree_path_is_collected() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        // pr_tracking.card_id FKs kanban_cards(id); seed the card first.
-        sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('card-1', 't')")
-            .execute(&pool)
-            .await
-            .expect("seed kanban card");
-        sqlx::query(
-            "INSERT INTO pr_tracking (card_id, worktree_path) VALUES ('card-1', '/wt/pr-tracked')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed pr_tracking row");
-
-        let kept = fetch_active_dispatch_worktree_paths(&pool)
-            .await
-            .expect("query active-dispatch worktree paths");
-        assert!(
-            kept.contains("/wt/pr-tracked"),
-            "a live pr_tracking.worktree_path must be kept"
         );
 
         pool.close().await;

@@ -89,18 +89,17 @@ async fn check_required_target(
     if requirements.is_empty() {
         return None;
     }
-    let nodes =
-        match super::node_registry::list_worker_nodes(pool, worker_heartbeat_lease_secs()).await {
-            Ok(nodes) => nodes,
-            Err(error) => return Some(required_block(error)),
-        };
+    let nodes = match ctx.nodes(pool).await {
+        Ok(nodes) => nodes,
+        Err(error) => return Some(required_block(error)),
+    };
     let Some(node) = nodes.iter().find(|n| n["instance_id"] == target) else {
         return Some(required_block(format!(
             "required target {target} is not registered"
         )));
     };
     let mut reasons = required_node_reasons(node, requirements);
-    let agent = match agent_id_and_preferred_labels(pool, ctx.policy_channel_id).await {
+    let agent = match ctx.agent(pool).await {
         Ok(Some((agent, _, _))) => agent,
         Ok(None) => String::new(),
         Err(error) => return Some(required_block(error.to_string())),
@@ -133,7 +132,10 @@ pub async fn try_route_intake(
     o_input::route(pool, ctx).await
 }
 
+use admission_policy::AgentLabels;
 struct Placement<'a> {
+    nodes: tokio::sync::OnceCell<Vec<serde_json::Value>>,
+    agent: tokio::sync::OnceCell<Option<AgentLabels>>,
     mode: IntakeRoutingMode,
     leader_instance_id: &'a str,
     provider: &'a str,
@@ -146,20 +148,33 @@ struct Placement<'a> {
     message: Option<&'a str>,
 }
 impl Placement<'_> {
+    async fn nodes(&self, pool: &PgPool) -> Result<Vec<serde_json::Value>, String> {
+        self.nodes
+            .get_or_try_init(|| {
+                super::node_registry::list_worker_nodes(pool, worker_heartbeat_lease_secs())
+            })
+            .await
+            .cloned()
+    }
+    async fn agent(&self, pool: &PgPool) -> Result<Option<AgentLabels>, sqlx::Error> {
+        self.agent
+            .get_or_try_init(|| agent_id_and_preferred_labels(pool, self.policy_channel_id))
+            .await
+            .cloned()
+    }
+
     async fn fixed_selection(
         &self,
         pool: &PgPool,
         rule: &'static str,
         requirements: &ExecutionRequirements,
     ) -> Result<audit::Selection, IntakeRouterDecision> {
-        let agent = agent_id_and_preferred_labels(pool, self.policy_channel_id)
-            .await
-            .map_err(|e| {
-                apply_observe_mode(
-                    self.mode,
-                    required_block(format!("agent lookup for {rule}: {e}")),
-                )
-            })?;
+        let agent = self.agent(pool).await.map_err(|e| {
+            apply_observe_mode(
+                self.mode,
+                required_block(format!("agent lookup for {rule}: {e}")),
+            )
+        })?;
         Ok(audit::Selection::fixed(
             agent.as_ref().map(|row| row.0.as_str()),
             rule,
@@ -181,6 +196,8 @@ type Resolution = Result<(audit::Selection, Destination), IntakeRouterDecision>;
 
 async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRouterDecision {
     let query = Placement {
+        nodes: Default::default(),
+        agent: Default::default(),
         mode: ctx.mode,
         leader_instance_id: ctx.leader_instance_id,
         provider: ctx.provider,
@@ -233,6 +250,9 @@ async fn resolve_target(
         Ok(policy) => policy,
         Err(reason) => return Err(IntakeRouterDecision::Blocked { reason }),
     };
+    if let Some(agent) = policy.agent {
+        let _ = ctx.agent.set(agent);
+    }
     let requirements = policy.requirements;
     let agent_default = policy.agent_default;
     let explicit_node_override = ctx
@@ -250,11 +270,10 @@ async fn resolve_target(
         // Disabled-but-preference-set is reported separately so Phase 5
         // operators can spot agents whose label preferences are set
         // but the global mode hasn't been flipped yet.
-        let preference_set =
-            match agent_preferred_labels_for_channel(pool, ctx.policy_channel_id).await {
-                Ok(Some(labels)) => !labels.is_empty(),
-                _ => false,
-            };
+        let preference_set = match ctx.agent(pool).await {
+            Ok(Some((_, _, labels))) => !labels.is_empty(),
+            _ => false,
+        };
         return Err(IntakeRouterDecision::RanLocal {
             reason: if preference_set {
                 RanLocalReason::DisabledButPreferenceSet
@@ -266,13 +285,13 @@ async fn resolve_target(
 
     let blocked = |reason| apply_observe_mode(ctx.mode, IntakeRouterDecision::Blocked { reason });
     let owner = if check_owner {
-        resolve_session_owner(
+        session_owner::resolve(
             pool,
             ctx.provider,
             ctx.channel_id,
             ctx.leader_instance_id,
-            worker_heartbeat_lease_secs(),
             ctx.preserve_on_cancel,
+            ctx.nodes(pool),
         )
         .await
         .map_err(|detail| blocked(IntakeBlockedReason::OwnerLookupFailed { detail }))?
@@ -443,46 +462,32 @@ async fn remote(
     // Recheck immediately before creating work, including explicit overrides
     // and sticky owners. A stalled owner stays the owner; it is never replaced
     // by an incompatible local execution because its readiness expired.
-    let readiness =
-        match super::node_registry::list_worker_nodes(pool, worker_heartbeat_lease_secs()).await {
-            Ok(nodes) => nodes
-                .iter()
-                .find(|node| node["instance_id"].as_str() == Some(target.as_str()))
-                .map(|node| {
-                    let mut report = super::readiness::evaluate_declared(
-                        node,
+    let readiness = match ctx.nodes(pool).await {
+        Ok(nodes) => nodes
+            .iter()
+            .find(|node| node["instance_id"].as_str() == Some(target.as_str()))
+            .map(|node| {
+                let mut report = super::readiness::placement_readiness(
+                    node,
+                    ctx.provider,
+                    &super::readiness::expected_auth_profile(
                         ctx.provider,
-                        &super::readiness::expected_auth_profile(
-                            ctx.provider,
-                            ctx.channel_id,
-                            agent_id,
-                        ),
-                    );
-                    if matches!(observe_target_kind, ObserveTargetKind::AgentDefault) {
-                        let verified = super::readiness::evaluate(
-                            node,
-                            ctx.provider,
-                            &super::readiness::expected_auth_profile(
-                                ctx.provider,
-                                ctx.channel_id,
-                                agent_id,
-                            ),
-                            chrono::Utc::now().timestamp_millis(),
-                        );
-                        report.eligible &= verified.eligible;
-                        report.reasons.extend(verified.reasons);
-                    }
-                    if ctx.attachments && !super::attachment_transfer::supports(node) {
-                        report.eligible = false;
-                        report
-                            .reasons
-                            .push("attachment_bundle_protocol_missing".into());
-                    }
+                        ctx.channel_id,
+                        agent_id,
+                    ),
+                    matches!(observe_target_kind, ObserveTargetKind::AgentDefault),
+                );
+                if ctx.attachments && !super::attachment_transfer::supports(node) {
+                    report.eligible = false;
                     report
-                })
-                .ok_or_else(|| "target registry row missing".to_string()),
-            Err(error) => Err(error),
-        };
+                        .reasons
+                        .push("attachment_bundle_protocol_missing".into());
+                }
+                report
+            })
+            .ok_or_else(|| "target registry row missing".to_string()),
+        Err(error) => Err(error),
+    };
     let blocked_detail = match readiness {
         Ok(report) if !report.eligible => Some(report.reasons.join(", ")),
         Ok(_) => None,
@@ -632,7 +637,7 @@ async fn route_to_instance(
 async fn agent_id_and_preferred_labels(
     pool: &PgPool,
     channel_id: &str,
-) -> Result<Option<(String, String, Vec<String>)>, sqlx::Error> {
+) -> Result<Option<AgentLabels>, sqlx::Error> {
     let row: Option<(String, String, serde_json::Value)> = sqlx::query_as(
         "SELECT id, provider, preferred_intake_node_labels FROM agents
          WHERE discord_channel_id = $1
@@ -659,16 +664,6 @@ async fn agent_id_and_preferred_labels(
         .unwrap_or_default();
 
     Ok(Some((agent_id, provider, labels)))
-}
-
-/// Variant used by the `Disabled` branch — only the labels matter.
-async fn agent_preferred_labels_for_channel(
-    pool: &PgPool,
-    channel_id: &str,
-) -> Result<Option<Vec<String>>, sqlx::Error> {
-    Ok(agent_id_and_preferred_labels(pool, channel_id)
-        .await?
-        .map(|(_, _, labels)| labels))
 }
 
 #[cfg(any(test, feature = "test-support"))]

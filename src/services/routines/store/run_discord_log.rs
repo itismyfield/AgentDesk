@@ -115,30 +115,7 @@ impl RoutineStore {
             sections,
         })
     }
-
-    pub async fn record_run_discord_message_id(
-        &self,
-        run_id: &str,
-        message_id: &str,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            r#"
-            UPDATE routine_runs
-            SET discord_message_id = $2,
-                updated_at = NOW()
-            WHERE id = $1
-            "#,
-        )
-        .bind(run_id)
-        .bind(message_id)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| run_log_query_error("record routine run discord message id", run_id, e))?;
-
-        Ok(result.rows_affected() == 1)
-    }
 }
-
 fn run_log_query_error(operation: &str, run_id: &str, error: sqlx::Error) -> Error {
     Error::msg([operation, " ", run_id, ": ", &error.to_string()].concat())
 }
