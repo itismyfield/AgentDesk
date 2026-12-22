@@ -228,7 +228,7 @@ stateDiagram-v2
 | `ContinuationOpener` | `src/services/tui_turn_state/claude_meta.rs:388` `opens_turn`이 Stop의 추가 문맥을 인식한다. |
 | `ContinuationFinishes` | `src/services/tui_turn_state/claude_meta.rs:441` `completed_reply`와 `src/services/claude_tui/readiness/mod.rs:141` `observe_terminal_completion`으로 후속 답을 확인한다. |
 | `AppendMonitorCall` | `src/services/tui_turn_state/claude_meta.rs:620` `monitor_launched_in_parent`가 바인딩된 root assistant의 Monitor 호출을 확인한다. |
-| `AppendMonitorResult` | `src/services/tui_turn_state/claude_meta.rs:635`의 root user 결과와 `src/services/tui_turn_state/claude_meta.rs:663` `monitor_launch_id`가 동일 도구 ID와 실행 결과를 증명한다. |
+| `AppendMonitorResult` | `src/services/tui_turn_state/claude_meta.rs:635`의 root user 결과와 `src/services/tui_turn_state/claude_meta.rs` `monitor_launch_id`가 동일 도구 ID와 실행 결과를 증명한다. |
 | `AppendMonitorClose` | `src/services/claude_tui/host_input/busy/herdr.rs:369` `background_parent_completed`가 현재 source의 `observe_terminal_completion`을 요구한다. |
 | `OwnerInput` | `src/services/discord/queue_io/input_owner/admission.rs:47` `admit`이 원본을 받고 `src/services/discord/queue_io/input_owner/drive.rs:443` `run_pass`가 front를 처리한다. |
 | `CheckAdmits` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:435` `hand_busy` → `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:38` `running` → `src/services/discord/queue_io/input_owner/claude_handoff.rs:670` `observe_busy` → `src/services/claude_tui/host_input/busy/herdr.rs:332` `observe`. 유휴·source 없음이면 `turn_completion_pending`을 반환한다. |
