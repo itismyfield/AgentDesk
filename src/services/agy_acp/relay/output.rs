@@ -250,6 +250,10 @@ impl TurnOutput {
                 ended,
                 model: Model {
                     name,
+                    effort: self
+                        .model
+                        .as_ref()
+                        .and_then(|model| model.effort.as_deref()),
                     ..Model::default()
                 },
                 context_pct,
@@ -316,8 +320,9 @@ impl TurnOutput {
 #[derive(Default)]
 pub struct SessionOutput<'a> {
     session: Cow<'a, str>,
-    pending: BTreeMap<u64, String>,
+    pending: BTreeMap<u64, (String, Option<String>)>,
     options: ModelOptions,
+    requested_model: Option<String>,
     pub turn: TurnOutput,
 }
 
@@ -332,12 +337,16 @@ impl<'a> SessionOutput<'a> {
     fn prompting(&self) -> bool {
         self.pending
             .values()
-            .any(|method| method == "session/prompt")
+            .any(|(method, _)| method == "session/prompt")
+    }
+
+    fn selected_model(&self) -> Option<SelectedModel> {
+        self.options.selected(self.requested_model.as_deref())
     }
 
     fn configure(&mut self, data: &Value) {
         if self.options.update(data) && self.prompting() {
-            self.turn.model = self.options.selected();
+            self.turn.model = self.selected_model();
         }
     }
 
@@ -372,11 +381,15 @@ impl<'a> SessionOutput<'a> {
                 }
                 if method == "session/prompt" && !self.prompting() {
                     self.turn = TurnOutput {
-                        model: self.options.selected(),
+                        model: self.selected_model(),
                         ..Default::default()
                     };
                 }
-                self.pending.insert(id, method);
+                let model = (method == "session/set_config_option"
+                    && params["configId"] == "model")
+                    .then(|| params["value"].as_str().map(str::to_owned))
+                    .flatten();
+                self.pending.insert(id, (method, model));
             }
             Inbound::Notification { method, params } if !sent && method == "session/update" => {
                 match wire::session_update(&params, &self.session) {
@@ -386,18 +399,21 @@ impl<'a> SessionOutput<'a> {
                 }
             }
             Inbound::Response { id, outcome } if !sent => {
-                let method = self.pending.remove(&id);
+                let Some((method, model)) = self.pending.remove(&id) else {
+                    return;
+                };
                 let Ok(result) = outcome else { return };
-                match method.as_deref() {
-                    Some("session/prompt") => {
+                self.requested_model = model.or(self.requested_model.take());
+                match method.as_str() {
+                    "session/prompt" => {
                         let tokens = TokenUsage::deserialize(&result["usage"]).ok();
                         let stop = wire::parse_stop_reason(&result);
                         self.turn.responses.insert(id, (stop, tokens));
                     }
-                    Some("session/new") if result["sessionId"] == self.session.as_ref() => {
+                    "session/new" if result["sessionId"] == self.session.as_ref() => {
                         self.configure(&result)
                     }
-                    Some("session/set_config_option" | "session/resume") => self.configure(&result),
+                    "session/set_config_option" | "session/resume" => self.configure(&result),
                     _ => {}
                 }
             }
