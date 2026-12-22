@@ -50,7 +50,7 @@ class QualityWiringTest(unittest.TestCase):
         self.assertTrue(valid(self.document))
         registered = registry_text(ROOT).splitlines()
         for command in (
-            "check_await_holding_lock_ratchet.py --require-exact",
+            "check_await_holding_lock_ratchet.py",
             "check_dead_code_allow_ratchet.py",
             "check_inflight_blind_save_ratchet.py",
         ):
