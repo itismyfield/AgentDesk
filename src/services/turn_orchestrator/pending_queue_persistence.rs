@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::queued_head::{SnapshotMeta, parse_snapshot};
+use super::queued_head::SnapshotMeta;
 use super::source_generation::PendingQueueSourceGeneration;
 use super::{
     ChannelMailboxState, Intervention, InterventionMode, QueuePersistenceContext,
@@ -14,6 +14,7 @@ use super::{
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::runtime_store;
 
+pub(super) mod queue_store;
 pub(super) mod queued_recovery;
 mod snapshot_io;
 #[cfg(unix)]
@@ -28,6 +29,8 @@ const RECOVERY_LOG_TARGET: &str = module_path!();
 /// Serializable form of a queued intervention for disk persistence.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingQueueItem {
+    #[serde(skip)]
+    pub(crate) entry: super::queued_head::QueueEntry,
     pub author_id: u64,
     #[serde(default)]
     pub author_is_bot: bool,
@@ -386,6 +389,7 @@ pub(super) fn pending_queue_item_from_intervention(
         Vec::new()
     };
     PendingQueueItem {
+        entry: Default::default(),
         author_id: intervention.author_id.get(),
         author_is_bot: intervention.author_is_bot,
         message_id: intervention.message_id.get(),
@@ -421,14 +425,9 @@ pub(super) fn pending_queue_item_from_intervention(
 /// Lets a metadata-free test write replace only a missing file or a legacy array.
 #[cfg(any(test, feature = "test-support"))]
 fn refuse_metadata_loss(path: &Path) -> Result<(), String> {
-    match fs::read_to_string(path) {
-        Ok(content) if !matches!(parse_snapshot(&content), Ok((_, None))) => {
-            Err(format!("refusing to overwrite {}", path.display()))
-        }
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("read {}: {error}", path.display()))
-        }
-        _ => Ok(()),
+    match super::queued_head::legacy(path)? {
+        (_, None) => Ok(()),
+        _ => Err(format!("refusing to overwrite {}", path.display())),
     }
 }
 
@@ -509,7 +508,7 @@ pub(super) fn persist_queue(
         persistence.dispatch_role_override,
     );
     save_channel_queue_locked(provider, token_hash, channel_id, queue, meta, role)?;
-    super::queued_head::record_write(state);
+    state.record_queue_write();
     Ok(())
 }
 
