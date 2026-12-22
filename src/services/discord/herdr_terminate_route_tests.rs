@@ -479,3 +479,84 @@ fn clear_confirms_a_sibling_retirement_without_closing_again_pg() {
         ClearFenceRace::SiblingRetired,
     );
 }
+
+#[test]
+fn clear_retires_a_live_turn_without_inflight_pg() {
+    use crate::services::discord::herdr_terminate::test_turn;
+    use crate::services::provider::ProviderKind;
+    let name = "clear_retires_a_live_turn_without_inflight_pg";
+    with_node(name, Stored::Bound, async |rig, node| {
+        let channel = ChannelId::new(CHANNEL);
+        test_turn::start_without_inflight(
+            &node.shared,
+            ProviderKind::Claude,
+            channel,
+            51,
+            "clear-active",
+        )
+        .await;
+        let request = OperatorTerminate {
+            session_key: node.key.clone(),
+            execution_nonce: herdr::EXECUTION.into(),
+        }
+        .after_retire(|_| async { TerminationResult::Retired })
+        .for_clear();
+        let result =
+            terminate_explicit_herdr_for_test(request, node.shared.clone(), &node.pool).await;
+        assert_eq!(result, TerminationResult::Retired);
+        assert_eq!(closes(rig), 1);
+        assert!(test_turn::active(&node.shared, channel).await.is_none());
+        assert_eq!(test_turn::inflight(channel), None);
+    });
+}
+
+#[test]
+fn six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg() {
+    use crate::services::discord::herdr_terminate::test_turn;
+    use crate::services::provider::ProviderKind;
+    use session_host::herdr_host::{HostedIdlePolicy, confirm_idle_cleanup_key_pg};
+    let name = "six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg";
+    with_node(name, Stored::Bound, async |rig, node| {
+        let channel = ChannelId::new(CHANNEL);
+        test_turn::start_without_inflight(
+            &node.shared,
+            ProviderKind::Claude,
+            channel,
+            51,
+            "idle-active",
+        )
+        .await;
+        node.shared
+            .mailbox(channel)
+            .age_active_turn_for_test(std::time::Duration::from_secs(6 * 3600))
+            .await;
+        sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - interval '7 hours' WHERE session_key = $1")
+            .bind(&node.key).execute(&node.pool).await.unwrap();
+        let policy = HostedIdlePolicy {
+            local_owner_enabled: |owner| owner == herdr::NODE,
+            minimum_idle_minutes: || 360,
+        };
+        let guard = confirm_idle_cleanup_key_pg(&node.pool, &node.key, Some(360), policy)
+            .await
+            .unwrap()
+            .unwrap();
+        rig.restore_shell();
+        let request = OperatorTerminate {
+            session_key: node.key.clone(),
+            execution_nonce: herdr::EXECUTION.into(),
+        }
+        .for_idle_cleanup(guard, node.pool.clone());
+        let result =
+            terminate_explicit_herdr_for_test(request, node.shared.clone(), &node.pool).await;
+        assert_eq!(result, TerminationResult::Retired);
+        assert_eq!(closes(rig), 0);
+        assert!(test_turn::active(&node.shared, channel).await.is_none());
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM sessions WHERE session_key = $1")
+                .bind(&node.key)
+                .fetch_one(&node.pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "disconnected");
+    });
+}

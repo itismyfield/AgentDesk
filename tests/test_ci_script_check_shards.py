@@ -397,7 +397,8 @@ class ActionsSupplyChainTests(unittest.TestCase):
         mock = """
 git() {
   case "$1" in
-    checkout|add|commit) return 0 ;;
+    checkout|commit) return 0 ;;
+    add) [[ "$*" == "add -- $REGEN_OUTPUTS" ]] ;;
     -c)
       if [[ "$5" == ls-remote ]]; then return 2; fi
       [[ "$*" == "-c credential.helper= -c credential.helper=!gh auth git-credential push -u origin regen-docs/abcdef0" ]]
@@ -409,11 +410,13 @@ git() {
 }
 gh() {
   [[ "$1 $2" == 'pr create' && "$GH_TOKEN" == mock-token ]]
+  [[ "$*" == *"--title chore: daily "*"--body Automated daily "* ]]
   echo open
 }
 """
         done = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", mock + final["run"]], check=False,
                               capture_output=True, text=True, env=clean_env(
+                                  REGEN_OUTPUTS="example.md scripts/example.json",
                                   GH_TOKEN="mock-token", BASE_SHA="abcdef0" + "1" * 33, SERVER_URL="https://github.example", REPOSITORY="owner/repo",
                               ))
         self.assertEqual(done.returncode, 0, done.stderr)
