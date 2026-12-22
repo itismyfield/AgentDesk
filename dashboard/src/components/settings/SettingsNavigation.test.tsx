@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsPhoneCatalog } from "./SettingsNavigation";
@@ -31,123 +31,80 @@ function makeItem(key: string, extra: Partial<CatalogItem> = {}): CatalogItem {
   };
 }
 
+const categories = [
+  { id: "context" as const, label: "컨텍스트" },
+  { id: "connections" as const, label: "연결" },
+];
+const context = makeItem("context_compact_percent", { overridden: true });
+
+async function mount(props: Partial<ComponentProps<typeof SettingsPhoneCatalog>>) {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const handlers = { onCategory: vi.fn(), onOpen: vi.fn() };
+  await act(async () => {
+    root.render(
+      <SettingsPhoneCatalog
+        categories={categories}
+        category="all"
+        heading="전체"
+        tools={<button type="button">기본값과 다름</button>}
+        groups={[{ id: "context", label: "컨텍스트", items: [context] }]}
+        narrowed={false}
+        loading={false}
+        notice={null}
+        blocks={<div data-testid="block" />}
+        tr={tr}
+        {...handlers}
+        {...props}
+      />,
+    );
+  });
+  const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  return { container, find, ...handlers, unmount: () => act(async () => root.unmount()) };
+}
+
 describe("SettingsPhoneCatalog", () => {
-  it("suppresses misleading 0 counts on category rows while config and runtime are still loading", async () => {
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    const categories = [
-      { id: "context" as const, label: "컨텍스트", count: 0 },
-      { id: "connections" as const, label: "연결", count: 0 },
-    ];
-
-    await act(async () => {
-      root.render(
-        <SettingsPhoneCatalog
-          categories={categories}
-          category="all"
-          onCategory={vi.fn()}
-          differing={[]}
-          rows={[]}
-          searching={false}
-          loading
-          notice={null}
-          blocks={null}
-          onOpen={vi.fn()}
-          tr={tr}
-        />,
-      );
-    });
-
-    const contextRow = container.querySelector('[data-testid="settings-category-context"]');
-    expect(contextRow?.textContent).toBe("컨텍스트");
-
-    await act(async () => {
-      root.render(
-        <SettingsPhoneCatalog
-          categories={[{ id: "context", label: "컨텍스트", count: 7 }]}
-          category="all"
-          onCategory={vi.fn()}
-          differing={[]}
-          rows={[]}
-          searching={false}
-          loading={false}
-          notice={null}
-          blocks={null}
-          onOpen={vi.fn()}
-          tr={tr}
-        />,
-      );
-    });
-
-    expect(container.querySelector('[data-testid="settings-category-context"]')?.textContent).toContain("7");
-    await act(async () => root.unmount());
+  it("opens on the category list and leaves settings to the next screen", async () => {
+    const view = await mount({ loading: true });
+    expect(view.find("settings-category-context")?.textContent).toBe("컨텍스트");
+    expect(view.find("settings-category-connections")).not.toBeNull();
+    expect(view.find("setting-row-context_compact_percent")).toBeNull();
+    expect(view.find("block")).toBeNull();
+    expect(view.container.textContent).toContain("기본값과 다름");
+    await act(async () => view.find("settings-category-context")!.click());
+    expect(view.onCategory).toHaveBeenCalledWith("context");
+    await view.unmount();
   });
 
-  it("renders categories above essential settings and omits differing items already shown in essential", async () => {
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    const essentialOverridden = makeItem("context_compact_percent", { category: "context", overridden: true });
-    const advancedOverridden = makeItem("rateLimitStaleSec", { source: "runtime", overridden: true });
+  it("shows one category with a way back, its rows and its blocks", async () => {
+    const view = await mount({ category: "context", heading: "컨텍스트" });
+    expect(view.find("settings-category-connections")).toBeNull();
+    expect(view.find("settings-phone-title")?.textContent).toBe("컨텍스트");
+    expect(view.find("block")).not.toBeNull();
+    const row = view.find("setting-row-context_compact_percent")!;
+    expect(row.textContent).toContain("5");
+    expect(row.textContent).toContain("기본값과 다름");
+    await act(async () => row.click());
+    expect(view.onOpen).toHaveBeenCalledWith("context_compact_percent");
+    await act(async () => view.container.querySelector<HTMLElement>('[aria-label="분류 목록으로"]')!.click());
+    expect(view.onCategory).toHaveBeenCalledWith("all");
+    await view.unmount();
+  });
 
-    await act(async () => {
-      root.render(
-        <SettingsPhoneCatalog
-          categories={[
-            { id: "usage", label: "사용량", count: 2 },
-            { id: "connections", label: "연결", count: 4 },
-          ]}
-          category="all"
-          onCategory={vi.fn()}
-          essential={[essentialOverridden]}
-          differing={[essentialOverridden, advancedOverridden]}
-          rows={[]}
-          searching={false}
-          loading={false}
-          notice={null}
-          blocks={null}
-          onOpen={vi.fn()}
-          tr={tr}
-        />,
-      );
-    });
+  it("lists matches across categories while searching and says so when there are none", async () => {
+    const found = await mount({ narrowed: true });
+    expect(found.find("setting-row-context_compact_percent")).not.toBeNull();
+    expect(found.find("settings-category-context")).toBeNull();
+    expect(found.container.querySelector("h3")?.textContent).toBe("컨텍스트");
+    expect(found.container.querySelector('[aria-label="분류 목록으로"]')).toBeNull();
+    await found.unmount();
 
-    const categoryRow = container.querySelector('[data-testid="settings-category-usage"]');
-    const essentialSection = container.querySelector('[data-testid="settings-tier-essential"]');
-    const differingSection = container.querySelector('[data-testid="settings-differing"]');
+    const none = await mount({ narrowed: true, groups: [] });
+    expect(none.container.textContent).toContain("맞는 설정이 없어요.");
+    await none.unmount();
 
-    expect(categoryRow).not.toBeNull();
-    expect(essentialSection).not.toBeNull();
-    expect(differingSection).not.toBeNull();
-    expect(
-      (categoryRow!.compareDocumentPosition(essentialSection!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-    ).toBe(true);
-
-    const essentialRow = essentialSection?.querySelector('[data-testid="setting-row-context_compact_percent"]');
-    expect(essentialRow).not.toBeNull();
-    expect(essentialRow?.querySelector("svg")).not.toBeNull();
-    expect(differingSection?.querySelector('[data-testid="setting-row-context_compact_percent"]')).toBeNull();
-    expect(differingSection?.querySelector('[data-testid="setting-row-rateLimitStaleSec"]')).not.toBeNull();
-
-    await act(async () => {
-      root.render(
-        <SettingsPhoneCatalog
-          categories={[{ id: "usage", label: "사용량", count: 2 }]}
-          category="all"
-          onCategory={vi.fn()}
-          essential={[essentialOverridden]}
-          differing={[essentialOverridden]}
-          rows={[]}
-          searching={false}
-          loading={false}
-          notice={null}
-          blocks={null}
-          onOpen={vi.fn()}
-          tr={tr}
-        />,
-      );
-    });
-
-    expect(container.querySelector('[data-testid="settings-differing"]')).toBeNull();
-    await act(async () => root.unmount());
+    const waiting = await mount({ narrowed: true, groups: [], loading: true });
+    expect(waiting.container.textContent).not.toContain("맞는 설정이 없어요.");
+    await waiting.unmount();
   });
 });

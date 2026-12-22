@@ -55,6 +55,7 @@ fn queued_intervention(message_id: u64) -> Intervention {
 
 /// Stand in for "a turn-bridge loop still owns this turn": the release gate only
 /// asks whether the row exists, so a placeholder body is enough.
+#[cfg(unix)]
 fn seed_inflight_row(channel_id: ChannelId) -> std::path::PathBuf {
     let root = crate::services::discord::inflight::inflight_runtime_root().expect("isolated root");
     let path = crate::services::discord::inflight::inflight_state_path(
@@ -498,6 +499,7 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
     .await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn issue_shape_surviving_inflight_row_holds_recovery_on_every_tick() {
     crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(

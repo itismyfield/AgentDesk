@@ -158,6 +158,7 @@ CONNECT_SEED_PATTERNS = tuple(_seed_pattern(seed) for seed in CONNECT_SEEDS)
 
 
 PG_REACH_MAX_DEPTH = 16
+USE_BINDING_MAX_PASSES = 8
 
 
 @dataclass(frozen=True)
@@ -360,55 +361,6 @@ def _impl_method_bodies(body: str, counter: list[int] | None = None) -> list[str
         end = _matching_brace(body, opening, counter) + 1
         methods.append(_mask_nested_items(body[opening:end], counter))
     return methods
-
-
-def _argument_spans(clean: str, opening: int) -> list[tuple[int, int]]:
-    """Split delimited arguments without splitting nested expressions."""
-    closers = {"(": ")", "[": "]", "{": "}"}
-    stack, spans, start = [closers[clean[opening]]], [], opening + 1
-    for offset in range(start, len(clean)):
-        char = clean[offset]
-        if char in closers:
-            stack.append(closers[char])
-        elif char == stack[-1]:
-            stack.pop()
-            if not stack:
-                return [*spans, (start, offset)]
-        elif char == "," and len(stack) == 1:
-            spans.append((start, offset))
-            start = offset + 1
-    return []
-
-
-def _parameters(clean: str, start: int, body: int) -> tuple[str | None, ...]:
-    depth = 0
-    for offset in range(start, body):
-        char = clean[offset]
-        if char == "<":
-            depth += 1
-        elif char == ">" and depth:
-            depth -= 1
-        elif char == "(" and not depth:
-            params = []
-            for left, right in _argument_spans(clean, offset):
-                if clean[left:right].strip():
-                    name = re.match(r"\s*(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:", clean[left:right])
-                    params.append(name[1] if name else None)
-            return tuple(params)
-    return ()
-
-
-def _exact_targets(clean: str, raw: str) -> list[tuple[str, int]]:
-    targets = []
-    for call in re.finditer(r"\.\s*args\s*\(\s*\[", clean):
-        args = _argument_spans(clean, call.end() - 1)
-        for index, (left, right) in enumerate(args):
-            if raw[left:right].strip() != '"--exact"':
-                continue
-            candidates = [i for i in (index + 1, index - 1) if 0 <= i < len(args)]
-            target = next((args[i] for i in candidates if not raw[slice(*args[i])].strip().startswith('"--')), None)
-            targets.append((raw[slice(*target)], left) if target else ("", left))
-    return targets
 
 
 def _transitive_closure(
@@ -624,8 +576,10 @@ def discover_pg_inventory(
     # Every module the walk reaches; a path's first segment naming a child of the current module is relative.
     known_modules: set[tuple[str, ...]] = {base for bases in inventory.modules.values() for base in bases}
     module_uses: list[tuple[tuple[str, ...], str]] = []
+    test_module_names: set[str] = set()
+    rootless: dict[tuple[tuple[str, ...], tuple[str, ...]], str] = {}
 
-    def absolute_path(module: tuple[str, ...], raw: str, aliases=None) -> tuple[str, ...]:
+    def absolute_path(module: tuple[str, ...], raw: str, aliases=None, wildcards=()) -> tuple[str, ...]:
         parts = tuple(part for part in raw.strip().split("::") if part)
         if not parts:
             return ()
@@ -642,17 +596,23 @@ def discover_pg_inventory(
             return (*alias, *parts[1:])
         if (*module, parts[0]) in known_modules:
             return (*module, *parts)
+        for base in glob_bases(module, wildcards):
+            if (*base, parts[0]) in known_modules:
+                return (*base, *parts)
+            if (alias := use_aliases.get(base, {}).get(parts[0])) and alias != parts[:1]:
+                return (*alias, *parts[1:])
+        if len(parts) > 1 and parts[0] in test_module_names and parts[:1] not in known_modules:
+            rootless.setdefault((module, parts), reaching[0])
         return parts
 
-    def import_bindings(module: tuple[str, ...], raw: str, aliases=None):
+    def import_bindings(module: tuple[str, ...], raw: str, aliases=None, wildcards=()):
         for entry in _use_tree_entries(raw):
             target_text, separator, alias = entry.partition(" as ")
             target_text = target_text.strip()
-            target = absolute_path(module, target_text, aliases)
+            target = absolute_path(module, target_text, aliases, wildcards)
             if target:
                 inherited = target_text.partition("::")[0] in (aliases or {})
-                binding = target_text.rpartition("::")[2] if inherited else target[-1]
-                yield alias.strip() if separator else binding, target, inherited
+                yield alias.strip() if separator else target_text.rpartition("::")[2], target, inherited
 
     def nested(offset: int, ranges: Iterable[tuple[int, int]]) -> bool:
         return any(start < offset < end for start, end in ranges)
@@ -739,7 +699,7 @@ def discover_pg_inventory(
             item_bodies[key] = body
             item_raw[key] = [(source[opening:opening + len(body)], rel)]
             raw_bodies[key] = [_mask_nested_items(body, brace_counter)]
-            raw_parameters[key] = [_parameters(clean, match.end(), opening)]
+            raw_parameters[key] = [pg_self_exec.parameters(clean, match.end(), opening)]
             if seed_match(body):
                 seeded.add(key)
 
@@ -778,7 +738,7 @@ def discover_pg_inventory(
                 method_body = clean[method_opening:method_end + 1]
                 item_raw.setdefault(method_key, []).append((source[method_opening:method_end + 1], rel))
                 raw_bodies.setdefault(method_key, []).append(_mask_nested_items(method_body, brace_counter))
-                raw_parameters.setdefault(method_key, []).append(_parameters(clean, method.end(), method_opening))
+                raw_parameters.setdefault(method_key, []).append(pg_self_exec.parameters(clean, method.end(), method_opening))
             if any(seed_match(method) for method in methods):
                 seeded.add(key)
 
@@ -819,20 +779,13 @@ def discover_pg_inventory(
                     "test-not-in-inventory", name,
                     f"{path.relative_to(repo_root).as_posix()}: a test the root inventory does not list"))
 
-    # Bound once every module is known, so a relative `use child::item` resolves under its module.
-    for module, raw in module_uses:
-        for binding, target, _ in import_bindings(module, raw):
-            if binding == "*":
-                wildcard_uses.setdefault(module, []).append(target[:-1])
-            else:
-                use_aliases.setdefault(module, {})[binding] = target
-
     by_path: dict[tuple[tuple[str, ...], str], set[tuple[tuple[str, ...], str, str]]] = {}
     for key in item_bodies:
         module, name, _ = key
         by_path.setdefault((module, name), set()).add(key)
 
     glob_closure: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
+    test_module_names.update(module[-1] for module in test_modules if module)
 
     def glob_bases(module: tuple[str, ...], local_wildcards=()) -> list[tuple[str, ...]]:
         """Modules a bare name can come from through `use …::*`, followed through the globs they hold."""
@@ -847,6 +800,21 @@ def discover_pg_inventory(
         if not local_wildcards:
             glob_closure[module] = seen
         return seen
+
+    for _pass in range(USE_BINDING_MAX_PASSES):
+        aliases, globs = {}, {}
+        rootless.clear()
+        for module, raw in module_uses:
+            for binding, target, _ in import_bindings(module, raw):
+                if binding == "*":
+                    globs.setdefault(module, []).append(target[:-1])
+                else:
+                    aliases.setdefault(module, {})[binding] = target
+        settled = (aliases, globs) == (use_aliases, wildcard_uses)
+        use_aliases, wildcard_uses = aliases, globs
+        glob_closure.clear()
+        if settled:
+            break
 
     lookup_memo: dict[tuple[str, ...], set[tuple[tuple[str, ...], str, str]]] = {}
 
@@ -898,7 +866,7 @@ def discover_pg_inventory(
     ) -> set[tuple[tuple[str, ...], str, str]]:
         bindings = {**use_aliases.get(module, {}), **(local_aliases or {})}
         if "::" in raw:
-            target = absolute_path(module, raw, bindings)
+            target = absolute_path(module, raw, bindings, local_wildcards)
             return lookup(target, scoped_import=scoped_import) if target else set()
         if raw in (local_aliases or {}):
             return lookup(local_aliases[raw], scoped_import=scoped_import)
@@ -940,7 +908,8 @@ def discover_pg_inventory(
         scoped_imports = {}
         visible = list(body)
         for use in _USE.finditer(body if context is None else context):
-            for binding, target, inherited in import_bindings(module, use.group("path"), use_aliases.get(module)):
+            for binding, target, inherited in import_bindings(
+                    module, use.group("path"), use_aliases.get(module), local_wildcards):
                 if binding == "*":
                     local_wildcards.append(target[:-1])
                 else:
@@ -1093,7 +1062,7 @@ def discover_pg_inventory(
             seen.add(identity)
             scope, clean, source = node(key, index)
             if key and key[2].startswith("method:") and _SELF_EXEC.search(clean) and '"--exact"' in source:
-                exact = _exact_targets(clean, source)
+                exact = pg_self_exec.exact_targets(clean, source)
                 if not exact or any(not argument_tests(expr, key, index, values, pos) for expr, pos in exact):
                     return True
             sites = raw_calls[key, index] if key else root_sites
@@ -1106,7 +1075,7 @@ def discover_pg_inventory(
                 if target not in method_needed:
                     continue
                 args = [argument_tests(source[left:right], key, index, values, opening)
-                        for left, right in _argument_spans(clean, opening)]
+                        for left, right in pg_self_exec.argument_spans(clean, opening)]
                 for child, params in enumerate(raw_parameters[target]):
                     bound = {param: args[i] if i < len(args) else set()
                              for i, param in enumerate(params) if param is not None}
@@ -1153,6 +1122,16 @@ def discover_pg_inventory(
                 f"{path}: helper calls continue past the call-depth limit, so "
                 "whether this test needs PG is undecided",
             ))
+    by_name: dict[str, list[tuple[tuple[str, ...], str, str]]] = {}
+    for key in item_bodies:
+        by_name.setdefault(key[1], []).append(key)
+    for (module, parts), reacher in rootless.items():
+        for cut in range(max(2, len(parts) - 1), len(parts) + 1):
+            for key in by_name.get(parts[cut - 1], ()):
+                item = (*key[0], key[1])
+                if (item[-cut:] == parts[:cut] and module[:len(item) - cut] == item[:-cut]
+                        and _transitive_closure({key}, seeded, edges) is not False):
+                    test_item_hits.setdefault((*module, *parts), reacher)
     if findings is not None:
         findings.extend(Finding("unloaded-workspace-crate", reacher or "helper", "::".join(target)
                                 + ": names a workspace crate whose items were not loaded")

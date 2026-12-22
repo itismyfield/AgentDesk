@@ -28,6 +28,25 @@ export function httpsUrl(value: string) {
   return u
 }
 
+function extras(env: NodeJS.ProcessEnv) {
+  const group = (...names: string[]) => {
+    const values = names.map((name) => env['ADK_MAILBOX_' + name])
+    if (values.every((v) => v === undefined)) return
+    return values.map((v) => {
+      demand(v && v.trim() === v)
+      return v
+    })
+  }
+  const routine = group('GROK_URL', 'GROK_KEY', 'GROK_OWNER', 'GROK_CLIENT_ID')
+  const oheasy = group('PICKLE_BIN', 'PICKLE_HOME')
+  if (routine) demand(!isIP(httpsUrl(routine[0]).hostname.replace(/^\[|\]$/g, '')) && /^[\x21-\x7e]+$/.test(routine[1]))
+  if (oheasy) demand(oheasy.every(isAbsolute))
+  return {
+    grok: routine && { url: routine[0], key: routine[1], owner: routine[2], client: routine[3] },
+    pickle: oheasy && { bin: oheasy[0], home: oheasy[1], userHome: env.HOME, path: env.PATH },
+  }
+}
+
 export function config(env: NodeJS.ProcessEnv) {
   const get = (k: string) => {
     const v = env['ADK_MAILBOX_' + k]
@@ -68,6 +87,7 @@ export function config(env: NodeJS.ProcessEnv) {
     service,
     client: get('CLIENT'),
     clientSecret: get('CLIENT_SECRET'),
+    ...extras(env),
   }
 }
 

@@ -66,6 +66,8 @@ class LandingRegeneration(unittest.TestCase):
         self.write("scripts/check_crate_cfg_test.py", "")
         self.write("scripts/check_cfg_not_test_ratchet.py", "")
         self.write("scripts/check_try_get_swallow_ratchet.py", "")
+        self.write("scripts/check_dead_code_allow_ratchet.py", "")
+        self.write("scripts/check_error_string_ratchet.py", "")
         self.write("docs/architecture/layers.md", "manual layers\n")
         self.write("docs/generated/README.md", "manual readme\n")
         self.write(".gitattributes", "docs/generated/route-inventory.md merge=regen-inventory\n")
@@ -213,6 +215,10 @@ p.write_text(json.dumps(data)+'\\n')
     def test_landing_prunes_merged_try_get_swallow_baseline(self) -> None:
         name = "scripts/try_get_swallow_baseline.json"
         checker = "scripts/check_try_get_swallow_ratchet.py"
+        merged_checks = [[f"scripts/check_{kind}_ratchet.py", "--prune"]
+                         for kind in ("try_get_swallow", "dead_code_allow", "error_string")]
+        merged_files = {name, "scripts/dead_code_allow_occurrences.json", "scripts/dead_code_inner_allow_occurrences.json",
+                        "scripts/error_string_baseline.json"}
         self.run_regen()
         self.write(checker, "from pathlib import Path\nfrom scripts.check_try_get_swallow_ratchet import main\n"
                    "raise SystemExit(main(root=Path.cwd()))\n")
@@ -231,7 +237,9 @@ p.write_text(json.dumps(data)+'\\n')
         self.git("merge", "-m", "Refs #9106", "lane")
         with patch.dict(os.environ, PYTHONPATH=str(ROOT), TEST_LANE_BASELINE_REF="HEAD^1", GFP_EVENT_NAME=""):
             report = self.run_regen()
-            self.assertIn([checker, "--prune"], report["commands"])
+            for command in merged_checks:
+                self.assertIn(command, report["commands"])
+            self.assertLessEqual(merged_files, report["files"].keys())
             self.assertEqual(self.git("diff", "--name-only", "HEAD").stdout.splitlines(), [name])
             self.assertEqual(json.loads((self.root / name).read_text()), {"schema_version": 1, "count": 0})
             self.run_regen()
@@ -243,7 +251,11 @@ p.write_text(json.dumps(data)+'\\n')
             self.git("switch", "--detach", head)
             with patch.dict(os.environ, GFP_EVENT_NAME="pull_request", GFP_CANDIDATE_SHA=candidate.stdout.strip(),
                             GFP_BASE_SHA=base, GFP_HEAD_SHA=head):
-                self.assertEqual(self.run_regen(check=True, pr_head=True)["status"], "REGEN_OK")
+                report = self.run_regen(check=True, pr_head=True)
+                self.assertEqual(report["status"], "REGEN_OK")
+                for command in merged_checks:
+                    self.assertNotIn(command, report["commands"])
+                self.assertTrue(merged_files.isdisjoint(report["files"]))
 
     def test_merge_check_accepts_generated_conflicts_without_staging(self) -> None:
         self.merge_fixture()

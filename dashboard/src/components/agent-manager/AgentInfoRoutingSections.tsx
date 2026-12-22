@@ -2,13 +2,14 @@ import { useState } from "react";
 import type * as api from "../../api";
 import type { Agent, DispatchedSession } from "../../types";
 import type { DiscordBinding } from "../../api/client";
-import { getProviderMeta } from "../../app/providerTheme";
-import { Badge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
 import { Cap } from "../common/KitPrimitives";
+import { SessionState } from "./AgentInfoProfileSections";
 import type { Translator } from "./types";
 import {
   AgentDetailSection,
+  DETAIL_LIST_CLASS,
+  DETAIL_ROW_CLASS,
   DiscordDeepLinkChip,
   DiscordSummaryLabel,
   SectionEmpty,
@@ -28,7 +29,6 @@ import {
 type ChannelLookup = (channelId: string | null | undefined) => api.DiscordChannelInfo | null;
 type ParentLookup = (channelInfo: api.DiscordChannelInfo | null | undefined) => api.DiscordChannelInfo | null;
 
-const rowClass = "flex min-w-0 items-start gap-2.5 rounded-(--r-md) px-3 py-2 shadow-[inset_0_0_0_1px_var(--line-soft)]";
 const FINISHED_PAGE = 20;
 const RAW_SNOWFLAKE_RE = /^#?(\d{15,22})$/;
 
@@ -67,8 +67,6 @@ function ConnectionSummaryLabel({
   );
 }
 
-/** Connections: Discord routes and live sessions. Finished sessions (hundreds on busy agents) stay a count and open
- * twenty at a time, without Discord lookups. */
 export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, resolveChannel, resolveParent, onRetrySessions }: {
   tr: Translator;
   fold: DetailFold;
@@ -96,7 +94,7 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
     const working = isTurnSession(session);
     const waitingBg = open && session.status === "awaiting_bg";
     return (
-      <li key={session.id} className={rowClass}>
+      <li key={session.id} className={DETAIL_ROW_CLASS}>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1">
             <ConnectionSummaryLabel summary={target} tr={tr} />
@@ -104,20 +102,20 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
           </div>
           <div className="mt-0.5 truncate text-xs text-(--fg-muted)">{session.session_info || session.model || "AgentDesk session"}</div>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-          <Badge tone="neutral">{getProviderMeta(session.provider).label}</Badge>
-          <Badge tone={working ? "success" : waitingBg ? "warning" : "neutral"} dot={open} live={working}>
-            {working ? tr("작업중", "Working") : waitingBg ? tr("백그라운드 대기", "Background wait") : open ? tr("대기", "Idle") : closedLabel(session.status)}
-          </Badge>
-        </div>
+        <SessionState
+          provider={session.provider}
+          tone={open ? (working ? "info" : waitingBg ? "warn" : "neutral") : undefined}
+          label={working ? tr("작업 중", "Working") : waitingBg ? tr("백그라운드 대기", "Background wait") : open ? tr("대기", "Idle") : closedLabel(session.status)}
+        />
       </li>
     );
   };
 
   return (
     <AgentDetailSection title={tr("연결", "Connections")} summary={summary} fold={fold} testId="agent-detail-connections">
+      {bindings.length > 0 ? <Cap>{tr("Discord 채널", "Discord channels")}</Cap> : null}
       {bindings.length > 0 ? (
-        <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        <ul className={DETAIL_LIST_CLASS}>
           {bindings.map((binding) => {
             const source = inferBindingSource(binding);
             const channelInfo = resolveChannel(binding.channelId);
@@ -128,7 +126,7 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
               : null;
             const counterRawId = counter ? extractRawChannelSnowflake(counter.title) : null;
             return (
-              <li key={`${binding.channelId}:${source}`} className={`${rowClass} items-center`}>
+              <li key={`${binding.channelId}:${source}`} className={`${DETAIL_ROW_CLASS} items-center`}>
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-1">
                     <ConnectionSummaryLabel summary={target} tr={tr} />
@@ -147,7 +145,7 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
                     </div>
                   ) : null}
                 </div>
-                <Badge tone="purple">{bindingSourceLabel(source)}</Badge>
+                <Cap className="shrink-0">{bindingSourceLabel(source)}</Cap>
               </li>
             );
           })}
@@ -164,12 +162,15 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
       ) : live.length === 0 ? (
         <SectionEmpty>{tr("지금 열린 세션이 없어요", "No open sessions right now")}</SectionEmpty>
       ) : (
-        <ul className="m-0 flex list-none flex-col gap-1.5 p-0">{live.map((session) => sessionRow(session, true))}</ul>
+        <>
+          <Cap className="mt-1">{tr("열린 세션", "Open sessions")}</Cap>
+          <ul className={DETAIL_LIST_CLASS}>{live.map((session) => sessionRow(session, true))}</ul>
+        </>
       )}
       {finished.length > 0 && shown > 0 ? (
         <>
           <Cap>{tr(`끝난 세션 ${finished.length}개`, `${finished.length} finished sessions`)}</Cap>
-          <ul className="m-0 flex list-none flex-col gap-1.5 p-0" data-testid="agent-detail-finished">
+          <ul className={DETAIL_LIST_CLASS} data-testid="agent-detail-finished">
             {finished.slice(0, shown).map((session) => sessionRow(session, false))}
           </ul>
         </>
@@ -192,7 +193,6 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
   );
 }
 
-/** Source of truth: the ids and name the server keys on, the RoleMap note, and the personality prompt. */
 export function AgentSourceSection({ agent, tr, fold, roleMap }: { agent: Agent; tr: Translator; fold: DetailFold; roleMap: boolean }) {
   const rows = [
     { label: tr("에이전트 ID", "Agent ID"), value: agent.id },
@@ -210,12 +210,7 @@ export function AgentSourceSection({ agent, tr, fold, roleMap }: { agent: Agent;
         ))}
       </dl>
       {roleMap ? (
-        <p className="m-0 rounded-(--r-md) bg-[color-mix(in_oklch,var(--warn)_12%,var(--bg-1))] px-3 py-2 text-xs leading-5 text-(--fg-dim)">
-          {tr(
-            "RoleMap 경로가 있으면 Discord source-of-truth는 role_map 우선으로 봅니다.",
-            "When RoleMap exists, role_map is treated as the Discord source-of-truth.",
-          )}
-        </p>
+        <Cap>{tr("Discord 경로는 role_map을 먼저 따라요.", "Discord routes follow role_map first.")}</Cap>
       ) : null}
     </AgentDetailSection>
   );

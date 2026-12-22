@@ -7,7 +7,6 @@ import { z } from "zod";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
 import { Button } from "../../kit/free/button-clean";
 import { Checkbox } from "../../kit/free/checkbox-clean";
-import { AlertDialog } from "../../kit/free/dialog-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { Select } from "../../kit/free/select-clean";
 import { TextField } from "../../kit/free/text-field-clean";
@@ -15,6 +14,8 @@ import AgentPersona from "../AgentPersona";
 import EmojiPicker from "./EmojiPicker";
 import AgentPromptEditor, { hasMaskedPromptValue } from "./AgentPromptEditor";
 import { AgentDetailGate, AgentOverlay, type DetailPending } from "./AgentOverlay";
+import { useDraftLeaveGuard } from "../../lib/useDraftLeaveGuard";
+import { DiscardEditsDialog } from "./DiscardEditsDialog";
 import type { FormData } from "./types";
 
 const agentFormSchema = z.object({
@@ -42,9 +43,10 @@ export default function AgentFormModal({
   const formValues = watch();
   const providerCatalog = useProviderCatalog(formValues.cli_provider);
   const [confirmMaskedSave, setConfirmMaskedSave] = useState(false);
-  const [confirmAuditOpen, setConfirmAuditOpen] = useState(false);
+  const guard = useDraftLeaveGuard(isDirty);
+  const close = () => guard.confirmLeave(onClose);
 
-  useEffect(() => { reset(form); setConfirmMaskedSave(false); setConfirmAuditOpen(false); }, [form, reset]);
+  useEffect(() => { reset(form); setConfirmMaskedSave(false); }, [form, reset]);
 
   const maskGuardActive = isEdit && hasMaskedPromptValue(formValues.prompt_content) && formValues.prompt_content !== form.prompt_content;
   const saveBlockedByMask = maskGuardActive && !confirmMaskedSave;
@@ -57,28 +59,27 @@ export default function AgentFormModal({
     if (isEdit && hasMaskedPromptValue(values.prompt_content) && values.prompt_content !== form.prompt_content && !confirmMaskedSave) return;
     await onSave({ ...form, ...values, cli_provider: values.cli_provider as FormData["cli_provider"] });
   });
+  const openAudit = () => {
+    onClose();
+    if (!agentId) return;
+    const target = `/agents/prompts?agent=${encodeURIComponent(agentId)}`;
+    if (inRouter) navigate(target);
+    else window.location.assign(target);
+  };
   const handleNavigateAudit = () => {
     if (isDirty) {
-      setConfirmAuditOpen(true);
+      guard.confirmLeave(openAudit);
       return false;
     }
     onClose();
     return true;
-  };
-  const confirmNavigateAudit = () => {
-    setConfirmAuditOpen(false);
-    onClose();
-    if (!agentId) return;
-    const target = `/audit?agent=${encodeURIComponent(agentId)}`;
-    if (inRouter) navigate(target);
-    else window.location.assign(target);
   };
   const title = isEdit ? tr("에이전트 수정", "Edit agent") : tr("새 에이전트", "New agent");
 
   return (
     <>
       <AgentOverlay
-        as="form" variant="sheet" ariaLabelledBy="agent-modal-title" onClose={onClose} onSubmit={handleSave}
+        as="form" variant="sheet" ariaLabelledBy="agent-modal-title" onClose={close} onSubmit={handleSave}
         widthClassName="sm:max-w-4xl" testId="agent-form-overlay"
         pending={pending} gate={<AgentDetailGate pending={pending} tr={tr} onRetry={onRetry} />}
         header={
@@ -88,7 +89,7 @@ export default function AgentFormModal({
               <h2 id="agent-modal-title" className="m-0 text-[15px] font-semibold leading-6 text-(--fg)">{title}</h2>
               {formValues.name.trim() ? <p className="m-0 truncate text-xs leading-4 text-(--fg-muted)">{formValues.name.trim()}</p> : null}
             </div>
-            <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={onClose} />
+            <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={close} />
           </div>
         }
         footer={
@@ -101,7 +102,7 @@ export default function AgentFormModal({
               />
             ) : null}
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <Button variant="secondary" size="md" onClick={onClose}>{tr("취소", "Cancel")}</Button>
+              <Button variant="secondary" size="md" onClick={close}>{tr("취소", "Cancel")}</Button>
               <Button type="submit" variant="primary" size="md" loading={saving} disabled={saving || !formValues.name.trim() || saveBlockedByMask}>
                 {saving ? tr("저장하는 중…", "Saving…") : isEdit ? tr("저장", "Save") : tr("에이전트 추가", "Add agent")}
               </Button>
@@ -146,16 +147,7 @@ export default function AgentFormModal({
           )}
         </div>
       </AgentOverlay>
-      <AlertDialog
-        open={confirmAuditOpen}
-        onOpenChange={setConfirmAuditOpen}
-        danger
-        title={tr("저장하지 않은 수정 내용이 있어요.", "Discard unsaved changes?")}
-        description={tr("닫고 프롬프트 감사 화면으로 이동할까요?", "Discard unsaved changes and open prompt audit?")}
-        confirmLabel={tr("닫고 이동", "Discard & open")}
-        cancelLabel={tr("계속 편집", "Keep editing")}
-        onConfirm={confirmNavigateAudit}
-      />
+      <DiscardEditsDialog guard={guard} tr={tr} />
     </>
   );
 }

@@ -39,7 +39,7 @@ function getReducedMotionSnapshot(): boolean {
 
 const STATE_DOT: Record<PersonaState, string> = {
   idle: "bg-[var(--th-text-muted)]",
-  working: "bg-[var(--th-accent-success)]",
+  working: "bg-[var(--info)]",
   waiting: "bg-[var(--th-accent-warn)] animate-persona-breathe motion-reduce:animate-none",
   error: "bg-[var(--th-accent-danger)]",
   offline: "border border-[var(--th-text-muted)] bg-[var(--th-bg-surface)]",
@@ -185,7 +185,7 @@ export default function AgentPersona({ agent, state, size = 32, animated, classN
       {resolvedState === "working" ? (
         <span
           aria-hidden
-          className="pointer-events-none absolute -inset-px animate-[spin_1.6s_linear_infinite] rounded-full border-2 border-transparent border-t-[var(--th-accent-success)] motion-reduce:animate-none"
+          className="pointer-events-none absolute -inset-px animate-[spin_1.6s_linear_infinite] rounded-full border-2 border-transparent border-t-[var(--info)] motion-reduce:animate-none"
         />
       ) : null}
       <span

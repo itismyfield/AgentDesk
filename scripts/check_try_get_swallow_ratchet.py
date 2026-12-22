@@ -139,6 +139,8 @@ def main(argv=None, root: Path = ROOT) -> int:
         raised = previous is not None and baseline > previous
         hits = collect(root)
         actual = sum(map(len, hits.values()))
+        if actual < baseline:
+            print(f"NOTE: try_get swallow count decreased: {baseline} -> {actual}")
         if args.prune and not raised and actual < baseline:
             with TemporaryDirectory(dir=baseline_path.parent) as directory:
                 temporary = Path(directory) / baseline_path.name
@@ -153,8 +155,6 @@ def main(argv=None, root: Path = ROOT) -> int:
     problems = []
     if actual > baseline:
         problems.append("propagate try_get errors instead of adding fallback chains")
-    elif actual < baseline:
-        problems.append(f"lower {BASELINE} to {actual}")
     if raised:
         problems.append("baseline cannot increase")
     status = "FAIL" if problems else "PASS"

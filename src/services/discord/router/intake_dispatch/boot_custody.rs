@@ -3,12 +3,10 @@ use super::{
     IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, SourceDisposition,
     TransientIntake, intake_route,
 };
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::queue_io;
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::ownership::GatewayOwnership;
-use crate::services::tui_o::{cutover, ownership, writer::host};
+use crate::services::tui_o::{cutover, cutover::intake_route::check_hold, ownership, writer::host};
 
 mod retry {
     use std::path::{Path, PathBuf};
@@ -670,55 +668,6 @@ pub(in crate::services::discord) fn watch_notice_sources(
     }
 }
 
-fn writer_kind(provider: &str) -> Option<RuntimeHandoffKind> {
-    match provider {
-        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
-        "codex" => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    }
-}
-
-/// Gateway custody and channel execution use independent gates on managed hosts.
-pub(super) fn check_hold(provider: &str, channel: u64, detail: &str) -> Result<(), &'static str> {
-    if intake_route::fresh_input_refused(detail) {
-        return Err("fresh_input_refused");
-    }
-    match ownership::gate(provider).current() {
-        GatewayOwnership::Owned { .. } => {}
-        GatewayOwnership::Lost => return Err("gateway_lost"),
-        GatewayOwnership::Unknown => return Err("gateway_unknown"),
-        GatewayOwnership::ExecutionOwned { .. } => return Err("not_gateway_owner"),
-    }
-    if host::channel_startup_failure(channel).is_some() {
-        return Err("startup_failed");
-    }
-    let snapshot = cutover::boot_snapshot().ok_or("boot_snapshot_missing")?;
-    if !writer_kind(provider).is_some_and(|kind| snapshot.kind(channel) == Some(kind)) {
-        return Err("writer_kind_mismatch");
-    }
-    let Some(permit) = snapshot
-        .execution(channel)
-        .and_then(|view| view.permit.ok())
-    else {
-        if snapshot.execution(channel).is_some() {
-            return Err("execution_unverified");
-        }
-        return intake_route::prelaunch_reserved(channel)
-            .then_some(())
-            .ok_or("execution_missing");
-    };
-    if permit.identity.provider() != provider
-        || permit.identity.raw_channel_id() != channel.to_string()
-    {
-        return Err("execution_identity_mismatch");
-    }
-    match permit.gate().current() {
-        GatewayOwnership::Lost => Err("execution_lost"),
-        GatewayOwnership::Unknown => Err("execution_unknown"),
-        GatewayOwnership::Owned { .. } | GatewayOwnership::ExecutionOwned { .. } => Ok(()),
-    }
-}
-
 fn priority_generation(reason: TransientIntake, channel: u64) -> Option<u64> {
     (reason == TransientIntake::WriterStarting)
         .then(|| host::process_readiness().hosted_by(channel))
@@ -786,9 +735,9 @@ async fn custody_authority(
     {
         return Ok(Custody::Ordinary);
     }
-    let Some(snapshot) = cutover::boot_snapshot()
-        .filter(|boot| writer_kind(provider).is_some_and(|kind| boot.kind(channel) == Some(kind)))
-    else {
+    let Some(snapshot) = cutover::boot_snapshot().filter(|boot| {
+        intake_route::provider_kind(provider).is_some_and(|kind| boot.kind(channel) == Some(kind))
+    }) else {
         return Ok(Custody::Unconfirmed);
     };
     let published = node_registry::SELF_INSTANCE_ID.get().map(String::as_str);
@@ -1043,7 +992,7 @@ async fn refuse(
     let reason = IntakeBlockedReason::RoutingDependencyFailed {
         detail: detail.clone(),
     };
-    super::notify_blocked_intake(deps, submission, &reason).await;
+    super::notify_blocked_intake(deps, submission, &reason, None).await;
     Err(detail.into())
 }
 
