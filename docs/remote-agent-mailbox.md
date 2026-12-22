@@ -37,6 +37,19 @@ The home worker scans every three seconds even when another node leads. It binds
 
 The channel, guild and bot come from the original row. Message outbox IDs determine ownership, not a reserved agent name. The shared stored-nonce sender suppresses mentions and embeds and never substitutes a different bot or destination. An interrupted Discord post is held rather than blindly redriven. An accepted outbox entry is not proof that Discord displayed it. A minute-based sweep prunes settled request and answer bodies after seven days; ID ownership and hashes remain. The outbox retains its normal retention policy.
 
-External transport, subscriptions and service authorization belong to the separate driver. Neither a live Dot, GrokBot, Pickle or Muse exchange nor provider execution is certified by the local protocol tests.
+External transport, subscriptions and service authorization belong to the separate driver.
+
+## Verification level by service
+
+No service has completed a live exchange. Local protocol tests use fake receivers and do not certify provider execution. Checked 2026-12-22.
+
+| Service label | Wake | Read and answer | Driver code | Evidence for the external side | Live exchange |
+| --- | --- | --- | --- | --- | --- |
+| `dot` (default) | Signed MCP Events webhook, at most two retries | MCP tools | Present, off by default | Documentation only: [MCP Events](https://developers.openai.com/plugins/build/mcp-events) | Not verified |
+| `grokbot` | [Routine webhook](https://docs.grok.com/grok-bot/routine-triggers), one attempt | Same MCP tools through [GrokBot MCP](https://docs.grok.com/grok-bot/mcp) | Present, off by default | Documentation only. Whether a routine can call MCP tools without approval is not documented | Not verified |
+| `pickle` | OhEasy `send`, one attempt | OhEasy `wait`, marked replies only | Present, off by default | Unofficial CLI. Source of [`401793089b`](https://github.com/fivetaku/oheasy/tree/401793089b) (0.7.1) read, not run | Not verified |
+| `muse` | None | None | Absent, registration gets 403 | No approved path. Remote connector support is unconfirmed | Not verified |
+
+Raise a level only after a real read and final in a test channel, and record the date and measured latency.
 
 See the [optional local sidecar](../sidecars/remote-agent-mailbox/README.md) and its [operator approval checklist](design/remote-agent-sidecar-cautions.md#operator-decisions-before-live-use) before considering public exposure, IdP registration or an external account.

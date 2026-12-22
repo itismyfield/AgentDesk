@@ -81,7 +81,6 @@ export function useEditorHistory({ active, enabled = true, editorUrl, onBack }: 
     const onMarked = token !== null && currentEditorToken() === token;
     if (pushedRef.current && live.current && onMarked) {
       pushedRef.current = false;
-      window.history.replaceState(stripEditorMarks(window.history.state), "");
       window.history.back();
     } else {
       pushedRef.current = false;

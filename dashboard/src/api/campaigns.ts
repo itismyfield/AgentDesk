@@ -154,80 +154,19 @@ export type CampaignNodeLive = z.infer<typeof campaignNodeLiveSchema>;
 export type CampaignLaunchEntry = z.infer<typeof launchOrderEntrySchema>;
 export type CampaignPriorityStall = z.infer<typeof priorityStallEntrySchema>;
 
-const homeNodeSchema = z.object({
-  id: z.string().min(1),
-  title: z.string().min(1),
-  assignee: nullableText,
-  issue_url: nullableText,
-});
-const nodeCountSchema = z.number().int().nonnegative();
-const homeCampaignDigestSchema = z.object({
-  id: z.string().min(1),
-  title: z.string().min(1),
-  status: campaignStatusSchema,
-  auto_queue: z.boolean().default(false),
-  updated_at: z.string(),
-  node_total: nodeCountSchema,
-  node_counts: z.record(campaignNodeStatusSchema, nodeCountSchema),
-  pending_approvals: z.array(homeNodeSchema.extend({ updated_at: z.string() })),
-  running_nodes: z.array(homeNodeSchema.extend({
-    stage: z.string().nullable().default("").transform((stage) => stage ?? ""),
-  })).default([]),
-  running_ledger: z.record(z.string(), z.object({ phase, attempts })).optional(),
-});
-
-export type HomeLegacyCampaignSummary = z.infer<typeof homeCampaignDigestSchema>;
-
-const homeCampaignListResponseSchema = z.object({
-  campaigns: z.array(homeCampaignDigestSchema),
-});
 export type CampaignListInput = WireInput<typeof campaignListResponseSchema, Wire.CampaignListResponse | Wire.CampaignSummaryList>;
 export type CampaignDetailInput = WireInput<typeof campaignGetResponseSchema, Wire.CampaignDetailResponse>;
 export type CampaignSaveInput = WireInput<typeof campaignSaveResponseSchema, Wire.CampaignWriteResponse>;
 
-const parsedListPages = new WeakSet<object>();
-const campaignListParser = {
-  parse(value: unknown) {
-    const parsed = campaignListResponseSchema.parse(value);
-    parsedListPages.add(parsed);
-    return parsed;
-  },
-};
 /** Campaign id, then node id. */
 export type CampaignLive = Record<string, Record<string, CampaignNodeLive>>;
 
-export async function getCampaigns(options: { view: "home" }): Promise<{
-  campaigns: HomeLegacyCampaignSummary[];
-  live: CampaignLive;
-}>;
-export async function getCampaigns(options?: { view?: "summary" }): Promise<{
-  campaigns: Campaign[];
-  live: CampaignLive;
-}>;
-export async function getCampaigns(options?: { view?: "summary" | "home" }): Promise<{
-  campaigns: Campaign[] | HomeLegacyCampaignSummary[];
-  live: CampaignLive;
-}> {
-  if (options?.view === "home") {
-    const campaigns = new Map<string, HomeLegacyCampaignSummary>();
-    const limit = 100;
-    for (let offset = 0; ; offset += limit) {
-      const result = await request(
-        `/api/campaigns?limit=${limit}&offset=${offset}&view=digest`,
-        { suppressErrorToast: true },
-        homeCampaignListResponseSchema,
-      );
-      for (const campaign of result.campaigns) campaigns.set(campaign.id, campaign);
-      if (result.campaigns.length < limit) return { campaigns: Array.from(campaigns.values()), live: {} };
-    }
-  }
+export async function getCampaigns(): Promise<{ campaigns: Campaign[]; live: CampaignLive }> {
   const campaigns = new Map<string, Campaign>();
   const live: CampaignLive = {};
   const limit = 100;
   for (let offset = 0; ; offset += limit) {
-    const raw = await request(`/api/campaigns?limit=${limit}&offset=${offset}&view=summary`, { suppressErrorToast: true, shareInflight: false }, campaignListParser);
-    // Re-parse when a 304 ETag hit returned a payload cached by the lightweight home parser.
-    const result = parsedListPages.has(raw) ? raw : campaignListParser.parse(raw);
+    const result = await request(`/api/campaigns?limit=${limit}&offset=${offset}&view=summary`, { suppressErrorToast: true }, campaignListResponseSchema);
     for (const campaign of result.campaigns) campaigns.set(campaign.id, campaign);
     Object.assign(live, result.live);
     if (result.campaigns.length < limit) return { campaigns: Array.from(campaigns.values()), live };

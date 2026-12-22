@@ -197,7 +197,7 @@ pub(crate) async fn admit_queued_intake(
             // A queued local-path upload can never become portable through
             // retry. Notify once and consume it instead of front-requeueing it
             // forever without user-visible recovery guidance.
-            super::notice::notify_blocked_intake(deps, &submission, &reason).await;
+            super::notice::notify_blocked_intake(deps, &submission, &reason, None).await;
             let _ = super::super::super::mailbox_abandon_pending_dispatch(
                 deps.shared,
                 &submission.provider,
