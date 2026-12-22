@@ -1,6 +1,6 @@
 # 끝난 세션 출력 사본 정리 (#10217)
 
-코드 SHA: 수정 전 `2c2b2332da33d0ead5070e2326eb42d0b5754d6a`, 수정 후 `418621133d59209dc3d7237a7fd1ed0138d3a672`.
+코드 SHA: 수정 전 `2c2b2332da33d0ead5070e2326eb42d0b5754d6a`, 수정 후 `234f7cfdd3f1675a181a42a61ea420d2ef7ef53d`.
 
 채널의 출력 사본(spool)은 64 MiB 조각으로 쌓이고 1 GiB에서 새 기록을 거절한다.
 수정 전에는 끝난 원본도 마지막 조각을 하나씩 남겼고, 봉인되지 않은 문장이 하나라도 있으면
@@ -10,7 +10,7 @@
 | 원본 | 상태 |
 |---|---|
 | `done` | 마지막 행이나 늦게 정산된 행이 정산 증명에 없다. `held`가 참이면 게시를 보류한 입력 알림이 장부에 남아 있다. |
-| `only` | 봉인 기록 없이 끝나 예고된 본문의 유일한 사본을 갖는다. |
+| `only` | 봉인 기록이나 턴 종료 행 없이 끝나, 예고된 본문이나 턴 시작 행의 유일한 사본을 갖는다. |
 | `fork` | 쓰는 중인 원본과 `child`의 부모다. |
 | `child` | 갈라져 나온 원본이다. `prefix`가 참일 때만 증명을 완성할 수 있다. |
 | `live` | 문장 중간이다. 봉인 기록은 상한에 자리가 나야 들어온다. |
@@ -18,6 +18,7 @@
 | 모델 동작 | 제품 코드 |
 |---|---|
 | `Collect` | `writer/actor.rs`의 `collect_settled`, `writer/rotation.rs`의 `collectable`, `store/spool.rs`의 `gc_oldest_segment` |
+| `Sealed` | `writer/pieces.rs`의 `needs_rows_of`. 미봉인 본문, 열린 턴, 분류기 프롬프트, 재시작 종료 이력을 원본별로 본다. |
 | `Certified` | `writer/rotation/missing_park.rs`의 `certify_ended`, `store/spool/replay.rs`의 `backfill_replay` |
 | `Release` | `writer/actor/notice_work.rs`의 `prepare_notices`가 임자를 확인한 알림을 대기열에 다시 넣는다. |
 | `Retire`, `Clear` | `writer/rotation/readers.rs`의 `tend`, `writer/rotation.rs`의 바인딩 적용 |
@@ -30,7 +31,7 @@
 stateDiagram-v2
     [*] --> 읽는중
     읽는중 --> 끝남: 전환 뒤 10초 조용함
-    끝남 --> 조각유지: 보류된 알림, 봉인 안 된 본문, 부모·후보, 증명 없는 갈래
+    끝남 --> 조각유지: 보류된 알림, 봉인 안 된 본문, 열린 턴, 부모·후보, 증명 없는 갈래
     조각유지 --> 증명완성: 막던 조건이 풀림
     끝남 --> 증명완성: 미게시 없음
     증명완성 --> 조각0개: 정리 기록 뒤 삭제
@@ -64,6 +65,8 @@ TLC 1.7.4, `scripts/ci/statecharts_tlc.py`, 이 모델의 구성만: **10/10 일
   상한에 닿은 채 문장 중간에서 전환하면 종전처럼 `RotationStalled`로 멈춘다. 기록은 남는다.
 - 비울 수 있는 끝난 원본이 보류된 알림을 가진 하나뿐일 때도 같은 자리에서 `RotationStalled`로 멈춘다.
 - 쓰는 중인 원본 하나가 상한을 채우고 문장이 끝내 봉인되지 않는 경우는 풀지 않는다.
+- 턴을 닫지 못하고 끝난 원본은 늦은 종료 행에 시작 행이 필요하므로 조각을 모두 남긴다. 모델은 이 이력을
+  `only`의 `open` 하나로 줄여 다루고, 늦은 종료 행의 게시는 Rust 시험이 확인한다.
 - 조각 경계, 파일 지문, 정산 증명의 형식은 Rust 시험이 확인한다.
 
 [모델](WriterSpoolGc.tla)
