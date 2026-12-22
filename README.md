@@ -13,8 +13,8 @@ AgentDesk lets you run multiple AI coding agents as a coordinated team. Each age
 Prepare a running PostgreSQL server and an empty database used only by this installation. The installer does not install PostgreSQL or create the database. The server creates its tables on first start, so do not point a test install at a database that another AgentDesk uses.
 
 ```bash
-export AGENTDESK_INSTALL_DATABASE_URL='postgres://user:password@127.0.0.1:5432/dbname'
-curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/install.sh |
+  AGENTDESK_INSTALL_DATABASE_URL='postgres://user:password@127.0.0.1:5432/dbname' bash
 ```
 
 Percent-encode special characters in the user name, password, and database name. URL options such as `?sslmode=` are not supported. A new install stops before changing anything if the URL is missing or invalid. When `config/agentdesk.yaml` already exists, the installer ignores the URL and leaves the file unchanged.

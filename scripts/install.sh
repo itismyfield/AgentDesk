@@ -390,8 +390,9 @@ if (
     or "?" in url
     or "#" in url
     or "/" in parts.path[1:]
+    or re.search(r"%(?![0-9A-Fa-f]{2})", url)
     or not port
-    or not re.fullmatch(r"[A-Za-z0-9._:-]+", fields["host"])
+    or not re.fullmatch(r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?", parts.netloc.rpartition("@")[2])
     or not fields["dbname"]
     or not fields["user"]
     or not all(str(value).isprintable() for value in fields.values())
