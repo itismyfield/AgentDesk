@@ -102,62 +102,12 @@ async fn resolve_agent_id_from_channel_name_pg(
     None
 }
 
-async fn resolve_agent_id_from_dispatch_id_pg(pool: &PgPool, dispatch_id: &str) -> Option<String> {
-    let agent_id = sqlx::query("SELECT to_agent_id FROM task_dispatches WHERE id = $1")
-        .bind(dispatch_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|row| row.try_get::<Option<String>, _>("to_agent_id").ok())
-        .flatten();
-    resolve_known_agent_id_pg(pool, agent_id.as_deref()).await
-}
-
 async fn resolve_agent_id_from_thread_channel_id_pg(
     pool: &PgPool,
     thread_channel_id: &str,
 ) -> Option<String> {
     let thread_channel_id = normalize_thread_channel_id(Some(thread_channel_id))?;
-    if let Some(agent_id) = resolve_agent_id_from_channel_name_pg(pool, &thread_channel_id).await {
-        return Some(agent_id);
-    }
-
-    let dispatch_agent_id = sqlx::query(
-        "SELECT to_agent_id
-         FROM task_dispatches
-         WHERE thread_id = $1
-           AND NULLIF(TRIM(to_agent_id), '') IS NOT NULL
-         ORDER BY created_at DESC
-         LIMIT 1",
-    )
-    .bind(thread_channel_id.as_str())
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .and_then(|row| row.try_get::<Option<String>, _>("to_agent_id").ok())
-    .flatten();
-    if let Some(agent_id) = resolve_known_agent_id_pg(pool, dispatch_agent_id.as_deref()).await {
-        return Some(agent_id);
-    }
-
-    let card_agent_id = sqlx::query(
-        "SELECT assigned_agent_id
-         FROM kanban_cards
-         WHERE active_thread_id = $1
-           AND NULLIF(TRIM(assigned_agent_id), '') IS NOT NULL
-         ORDER BY updated_at DESC
-         LIMIT 1",
-    )
-    .bind(thread_channel_id.as_str())
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .and_then(|row| row.try_get::<Option<String>, _>("assigned_agent_id").ok())
-    .flatten();
-    resolve_known_agent_id_pg(pool, card_agent_id.as_deref()).await
+    resolve_agent_id_from_channel_name_pg(pool, &thread_channel_id).await
 }
 
 /// Agent of the parent session, found by the parent key through its primary or alias locator.
@@ -202,9 +152,9 @@ async fn resolve_agent_id_from_thread_parent_pg(
 async fn load_session_context_pg(
     pool: &PgPool,
     session_key: &str,
-) -> Option<(Option<String>, Option<String>, Option<String>)> {
+) -> Option<(Option<String>, Option<String>)> {
     sqlx::query(
-        "SELECT agent_id, thread_channel_id, active_dispatch_id
+        "SELECT agent_id, thread_channel_id
          FROM sessions
          WHERE session_key = $1",
     )
@@ -217,7 +167,6 @@ async fn load_session_context_pg(
         Some((
             row.try_get("agent_id").ok()?,
             row.try_get("thread_channel_id").ok()?,
-            row.try_get("active_dispatch_id").ok()?,
         ))
     })
 }
@@ -256,8 +205,6 @@ pub(super) async fn resolve_agent_id_for_session_pg(
     resolve_session_agent_pg(pool, evidence).await
 }
 
-/// Explicit, stored, channel and dispatch evidence decide first; a thread session with none
-/// of them belongs to its parent's agent.
 pub async fn resolve_session_agent_pg(
     pool: &PgPool,
     evidence: SessionAgentEvidence<'_>,
@@ -267,7 +214,7 @@ pub async fn resolve_session_agent_pg(
         session_key,
         session_name,
         thread_channel_id,
-        dispatch_id,
+        dispatch_id: _,
         channel_id,
         parent_channel_id,
     } = evidence;
@@ -291,18 +238,16 @@ pub async fn resolve_session_agent_pg(
         session_key.and_then(parse_thread_channel_id_from_session_key);
     let provided_thread_channel_id = normalize_thread_channel_id(thread_channel_id);
 
-    let (session_agent_id, session_thread_channel_id, session_dispatch_id) =
-        if let Some(session_key) = session_key {
-            load_session_context_pg(pool, session_key)
-                .await
-                .unwrap_or((None, None, None))
-        } else {
-            (None, None, None)
-        };
+    let (session_agent_id, session_thread_channel_id) = if let Some(session_key) = session_key {
+        load_session_context_pg(pool, session_key)
+            .await
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
     let session_agent_id = normalize_nonempty(session_agent_id.as_deref());
     let session_thread_channel_id =
         normalize_thread_channel_id(session_thread_channel_id.as_deref());
-    let session_dispatch_id = normalize_nonempty(session_dispatch_id.as_deref());
 
     if let Some(agent_id) = session_agent_id {
         return Some(agent_id);
@@ -316,15 +261,6 @@ pub async fn resolve_session_agent_pg(
             .map(|(parent, _)| parent)
             .unwrap_or(channel_name);
         if let Some(agent_id) = resolve_agent_id_from_channel_name_pg(pool, channel_name).await {
-            return Some(agent_id);
-        }
-    }
-
-    for dispatch_id in [dispatch_id, session_dispatch_id.as_deref()]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(agent_id) = resolve_agent_id_from_dispatch_id_pg(pool, dispatch_id).await {
             return Some(agent_id);
         }
     }
