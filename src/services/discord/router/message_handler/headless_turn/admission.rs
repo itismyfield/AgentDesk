@@ -53,14 +53,12 @@ pub(super) async fn owner_start(
         channel_hint,
         dm,
     };
+    let mut context = provenance.json(&turn_id);
+    if reservation.preserve_prompt_whitespace {
+        context["preserve_prompt_whitespace"] = true.into();
+    }
     let admit = super::super::provider_dispatch::owner_admit_start;
-    let intake = admit(
-        shared,
-        channel,
-        (&turn_id, prompt),
-        provenance.json(&turn_id),
-    )
-    .await?;
+    let intake = admit(shared, channel, (&turn_id, prompt), context).await?;
     Some(match intake {
         Intake::Accepted => Ok(HeadlessTurnStartOutcome::accepted(turn_id)),
         Intake::Pending(pending) => Err(HeadlessTurnStartError::Conflict(pending.to_string())),
