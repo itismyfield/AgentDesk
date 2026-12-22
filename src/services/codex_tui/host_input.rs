@@ -1,8 +1,9 @@
 use std::process::Output;
 use std::time::Duration;
 
-use super::input::{PROMPT_READY_CANCELLED_ERROR, TuiInputAction};
+use super::input::TuiInputAction;
 pub(crate) use crate::services::claude_tui::host_input::InputTarget;
+pub(crate) use crate::services::claude_tui::host_input::LegacyInput::Codex as LEGACY_INPUT;
 pub(crate) use crate::services::claude_tui::host_input::{
     InputRefusal, InputRun, LegacyTmuxGate, MutationGate, PlanRun, Protocol, StopCause,
 };
@@ -85,31 +86,6 @@ pub(crate) fn run_herdr(
     .run(actions, |_, _, _| Ok(()))
 }
 
-/// True when the gate, not a send, stopped the run; such a stop is never retried.
-pub(crate) fn refused_by_gate(run: &InputRun) -> bool {
-    matches!(
-        run,
-        InputRun::Refused(_)
-            | InputRun::Indeterminate {
-                cause: StopCause::Refused(_),
-                ..
-            }
-    )
-}
-
-pub(crate) fn refusal_error(run: &InputRun) -> String {
-    match run {
-        InputRun::Indeterminate { .. } => format!("codex tui input held after mutation: {run:?}"),
-        _ => format!("codex tui input refused before mutation: {run:?}"),
-    }
-}
-
-/// The `Result` legacy tmux callers read, with their original error text.
-pub(crate) fn legacy_result(run: InputRun) -> Result<(), String> {
-    run.into_legacy_for(PROMPT_READY_CANCELLED_ERROR, |stopped, _| {
-        refusal_error(stopped)
-    })
-}
 /// Submit one guarded prompt; the caller holds the composer lock across these steps.
 pub(crate) fn run_prompt_submission_legacy(
     session_name: &str,
@@ -234,7 +210,7 @@ pub(crate) fn run_prompt_submission_guarded(
 pub(crate) fn legacy_keys(session_name: &str, keys: &[HostKey]) -> Result<Output, String> {
     with_legacy(|gate| {
         gate.admit(session_name)
-            .map_err(|refusal| refusal_error(&InputRun::Refused(refusal)))?;
+            .map_err(|refusal| LEGACY_INPUT.refusal(&InputRun::Refused(refusal)))?;
         legacy_target(session_name, Protocol::Codex).submit_plan(SubmitPayload::Keys(keys))
     })
 }
@@ -322,17 +298,6 @@ pub(super) mod tests {
     fn persisted_case(marker: &str) -> Option<(TargetHost, InputRefusal)> {
         let kind = HostKind::from_persisted(marker)?;
         Some((known(kind), InputRefusal::Unsupported(kind)))
-    }
-
-    #[test]
-    fn persisted_input_refuses_legacy_and_rejects_unregistered_markers() {
-        assert!(persisted_case("unregistered-host").is_none());
-        let (host, refusal) = persisted_case("process").expect("legacy marker");
-        let InputRefusal::Unsupported(kind) = refusal else {
-            panic!("legacy host must be unsupported");
-        };
-        assert_eq!(kind.as_str(), "process");
-        assert_eq!(resolved(host), InputTarget::Refused(refusal));
     }
 
     pub(in crate::services::codex_tui) fn non_tmux_cases() -> [(InputTarget, InputRefusal); 4] {
@@ -456,8 +421,8 @@ pub(super) mod tests {
             assert_eq!(stopped.enter_attempted, enter_attempted, "{plan:?}");
             assert_eq!(stopped.composer_mutated, confirmed > 0, "{plan:?}");
             assert_eq!(shared.borrow().sends, at + 1, "{plan:?}: nothing after it");
-            assert!(!refused_by_gate(&stopped.run));
-            assert_eq!(legacy_result(stopped.run), Err(error.to_string()));
+            assert!(stopped.run.gate_refusal().is_none());
+            assert_eq!(LEGACY_INPUT.result(stopped.run), Err(error.to_string()));
         }
 
         // Production submit: a lost literal ACK is reported before Enter, with no Enter.
@@ -618,6 +583,10 @@ pub(super) mod tests {
 
     #[test]
     fn non_tmux_targets_get_no_keys() {
+        assert!(persisted_case("unregistered-host").is_none());
+        assert!(
+            matches!(persisted_case("process"), Some((_, InputRefusal::Unsupported(kind))) if kind.as_str() == "process")
+        );
         let plan = [
             TuiInputAction::Literal("x".to_string()),
             TuiInputAction::Enter,
@@ -628,6 +597,12 @@ pub(super) mod tests {
             let run = run_plan(&target, &LegacyTmuxGate, &plan, None, Protocol::Codex);
             assert_eq!(run.run, InputRun::Refused(refusal));
             assert!(guard.calls().is_empty(), "{refusal:?}: no key");
+            assert_eq!(
+                LEGACY_INPUT.result(run.run),
+                Err(format!(
+                    "codex tui input refused before mutation: Refused({refusal:?})"
+                ))
+            );
         }
     }
 }
