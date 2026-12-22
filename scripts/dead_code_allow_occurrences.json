@@ -1,5 +1,5 @@
 {
-  "src/adk_engine_lib.rs": 2,
+  "src/adk_engine_lib.rs": 1,
   "src/adk_runtime_lib.rs": 9,
   "src/cli/dcserver.rs": 1,
   "src/cli/doctor/orchestrator/fd_headroom.rs": 1,
@@ -10,7 +10,6 @@
   "src/db/relay_dead_letter.rs": 1,
   "src/error.rs": 1,
   "src/server/routes/agents_crud.rs": 1,
-  "src/server/routes/messages.rs": 1,
   "src/services/agent_protocol.rs": 4,
   "src/services/claude/tui_session_launch.rs": 1,
   "src/services/claude_tui/composer_lock.rs": 2,

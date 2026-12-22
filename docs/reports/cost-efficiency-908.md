@@ -113,8 +113,7 @@ conclusions about steady-state savings.
 ## How to refresh this report
 
 1. Wait at least 7 days after the maintenance job has been live in
-   production (`memory.memento_consolidation` visible in
-   `/api/cron-jobs` with `state.last_status="ok"`).
+   production.
 2. Pull the relevant observability snapshots:
    - `memento_consolidation_completed` (this PR)
    - `memento_recall_completed`, `memento_call_metrics_snapshot`

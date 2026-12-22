@@ -8,270 +8,6 @@ use serde_json::json;
 use std::{io::Read, net::SocketAddr};
 use tower::ServiceExt;
 
-#[test]
-fn quota_contract_projects_local_cli_observations() {
-    use super::local_quotas::local_response;
-    use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, CswapError};
-
-    let unknown = serde_json::to_value(local_response(
-        "test-node".into(),
-        None,
-        Err(CswapError::NotInstalled),
-        None,
-        None,
-    ))
-    .unwrap();
-    for provider in unknown["providers"].as_array().unwrap() {
-        assert_eq!(provider["status"], "unavailable");
-        assert_eq!(provider["accounts"], json!([]));
-    }
-
-    let now = chrono::Utc::now();
-    let claude = ClaudeAccountsResponse {
-        schema_version: 1,
-        status: ClaudeAccountsStatus::UsageDataStale,
-        hostname: "test-node".into(),
-        instance_id: None,
-        fetched_at: now,
-        served_at: now,
-        cache_ttl_seconds: 60,
-        usage_data_stale: true,
-        stale_reason: Some("token-fixture".into()),
-        active_account_number: Some(3),
-        accounts: serde_json::from_value(json!([{
-            "number": 3, "active": true, "email": "fixture@example.test",
-            "usage": {
-                "fiveHour": {"pct": 0, "resetsAt": "2026-12-04T00:00:00Z"},
-                "scoped": [{"name": "Fable", "pct": 12.5, "resetsAt": "invalid"}]
-            }
-        }]))
-        .unwrap(),
-    };
-    let codex = serde_json::from_value(json!([{
-        "provider": "openai", "type": "codex", "id": "fixture@example.test", "paused": false,
-        "quota": {"shortPercent": 0, "shortWindowSeconds": 18000, "shortResetAt": 1796342400,
-            "weeklyResetAt": 0, "updatedAt": 1_796_342_400_000_i64},
-        "credits": {"balance": "124.75"}, "label": "token-fixture"
-    }]))
-    .unwrap();
-    let antigravity = serde_json::from_value(json!([{
-        "provider": "google-antigravity", "type": "oauth", "id": "fixture-slot", "active": true,
-        "quota": {"fiveHourPercent": 0, "weeklyPercent": 0}
-    }]))
-    .unwrap();
-    let response = serde_json::to_value(local_response(
-        "test-node".into(),
-        Some("fixture-node".into()),
-        Ok(claude),
-        Some(codex),
-        Some(antigravity),
-    ))
-    .unwrap();
-    assert_eq!(response["hostname"], "test-node");
-    assert_eq!(response["instance_id"], "fixture-node");
-    let providers = response["providers"].as_array().unwrap();
-    assert_eq!(providers[0]["status"], "stale");
-    let claude = &providers[0]["accounts"][0];
-    assert_eq!(claude["slot_id"], "3");
-    assert_eq!(claude["label"], "#3");
-    assert!(claude["paused"].is_null());
-    assert_eq!(
-        claude["windows"],
-        json!({
-            "5h": {"unit":"percent", "used":0.0, "resets_at_kst":"2026-12-04T09:00:00+09:00"},
-            "7d": {"unit":"percent", "used":null, "resets_at_kst":null},
-            "fable_7d": {"unit":"percent", "used":12.5, "resets_at_kst":null}
-        })
-    );
-    let codex = &providers[1]["accounts"][0];
-    assert_eq!(codex["paused"], false);
-    assert_eq!(
-        codex["windows"]["credits"],
-        json!({
-            "unit":"credits", "used":null, "balance":124.75, "resets_at_kst":null
-        })
-    );
-    assert_eq!(codex["windows"]["5h"], claude["windows"]["5h"]);
-    assert_eq!(codex["windows"]["7d"], claude["windows"]["7d"]);
-    assert!(codex["measured_at"].is_string());
-    for (entry, name) in providers[2..]
-        .iter()
-        .zip(["antigravity_claude", "antigravity_gemini"])
-    {
-        assert_eq!(entry["provider"], name);
-        assert_eq!(
-            entry["accounts"][0]["windows"]["usage"],
-            json!({
-                "unit":"percent", "used":null, "resets_at_kst":null
-            })
-        );
-        assert!(entry["accounts"][0]["measured_at"].is_null());
-    }
-    for private in ["fixture@example.test", "token-fixture", "fixture-slot"] {
-        assert!(!response.to_string().contains(private));
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn quota_overview_preserves_reachable_nodes_when_a_peer_fails() {
-    use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-    use axum::{Json, response::IntoResponse, routing::get};
-    use serde_json::Value;
-
-    const TOKEN: &str = "quota-fixture-token";
-    const PATH: &str = "/api/quotas/overview";
-    const PRIVATE: &str = "quota-fixture@example.test";
-
-    let fixture = await_within(TestPostgresDb::create(), WAIT_CAP).await;
-    let pool = await_within(fixture.connect_and_migrate(), WAIT_CAP).await;
-    let measured =
-        json!({"unit":"percent", "used":0.0, "resets_at_kst":"2026-12-04T09:00:00+09:00"});
-    let unknown = json!({"unit":"percent", "used":null, "resets_at_kst":null});
-    let credits = json!({"unit":"credits", "used":null, "balance":124.75, "resets_at_kst":null});
-    let healthy = json!({
-        "instance_id": "failed-peer", "hostname": PRIVATE, "cli_output": PRIVATE,
-        "providers": [
-            {"provider":"claude", "status":"stale", "accounts":[{
-                "slot_id":"7", "label":PRIVATE, "email":PRIVATE, "active":true,
-                "windows":{"5h":measured, "7d":unknown, (PRIVATE):unknown}
-            }]},
-            {"provider":"codex", "status":"ok", "accounts":[{
-                "slot_id":"a".repeat(64), "label":"#1", "paused":false,
-                "windows":{"5h":measured, "7d":unknown, "credits":credits}
-            }]},
-            {"provider":"antigravity_claude", "status":"ok", "accounts":[{
-                "slot_id":PRIVATE, "label":PRIVATE, "windows":{"usage":unknown}
-            }]},
-            {"provider":"antigravity_gemini", "status":"unavailable", "accounts":[]}
-        ]
-    });
-    for (stall, lookup_status, lookup_error) in [
-        (false, "unsupported", Value::Null),
-        (true, "lookup_failed", json!("timeout")),
-    ] {
-        let listener = await_within(tokio::net::TcpListener::bind("127.0.0.1:0"), WAIT_CAP)
-            .await
-            .unwrap();
-        let address = listener.local_addr().unwrap();
-        let _loopback = allow_loopback_for_test(address);
-        let origin = format!("http://{address}");
-        let peer_body = healthy.clone();
-        let peer = Router::new().route(
-            "/api/quotas/local",
-            get(move |headers: HeaderMap| {
-                let peer_body = peer_body.clone();
-                async move {
-                    assert_eq!(
-                        headers[header::AUTHORIZATION].to_str().unwrap(),
-                        format!("Bearer {TOKEN}")
-                    );
-                    assert_eq!(headers["x-agentdesk-forwarded-by"], "local-node");
-                    match headers["x-agentdesk-session-owner"].to_str().unwrap() {
-                        "healthy-peer" => Json(peer_body).into_response(),
-                        "failed-peer" if stall => std::future::pending().await,
-                        "failed-peer" => (StatusCode::NOT_FOUND, PRIVATE).into_response(),
-                        id => panic!("unexpected quota request for {id}"),
-                    }
-                }
-            }),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
-        let mut state = pg_route_state(pool.clone(), Some(TOKEN));
-        state.cluster_instance_id = Some("local-node".into());
-        let config = Arc::make_mut(&mut state.config);
-        for (id, hostname) in [
-            ("local-node", "local-host"),
-            ("healthy-peer", "healthy-host"),
-            ("failed-peer", "failed-host"),
-        ] {
-            config.cluster.nodes.insert(
-                id.into(),
-                crate::config::ClusterNodeConfig {
-                    trusted_forward_origin: Some(origin.clone()),
-                    allow_private_forwarding: true,
-                    allow_insecure_http_forwarding: true,
-                    ..Default::default()
-                },
-            );
-            await_within(
-                sqlx::query(
-                    "INSERT INTO worker_nodes(instance_id,hostname,status,capabilities,last_heartbeat_at)
-                     VALUES ($1,$2,'online',$3,NOW())
-                     ON CONFLICT (instance_id) DO UPDATE SET capabilities=$3,last_heartbeat_at=NOW()",
-                )
-                .bind(id)
-                .bind(hostname)
-                .bind(json!({"agentdesk_api":{"base_url":origin,"node_probe_v1":true}}))
-                .execute(&pool),
-                WAIT_CAP,
-            )
-            .await
-            .unwrap();
-        }
-        let app = Router::new().nest("/api", compose_api_router(state.clone()).with_state(state));
-        let mut req = request("GET", PATH, "192.0.2.2:1234", "");
-        req.headers_mut().insert(
-            header::AUTHORIZATION,
-            format!("Bearer {TOKEN}").parse().unwrap(),
-        );
-        let response = await_within(app.clone().oneshot(req), WAIT_CAP)
-            .await
-            .unwrap();
-        server.abort();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        let unauthorized = await_within(
-            app.oneshot(request("GET", PATH, "192.0.2.2:1234", "")),
-            WAIT_CAP,
-        )
-        .await
-        .unwrap();
-        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
-
-        let bytes = await_within(to_bytes(response.into_body(), 1_000_000), WAIT_CAP)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(!std::str::from_utf8(&bytes).unwrap().contains(PRIVATE));
-        assert_eq!(body["registry_status"], "ok");
-        let nodes = body["nodes"].as_array().unwrap();
-        assert_eq!(nodes.len(), 3);
-        let node = |id: &str| nodes.iter().find(|node| node["instance_id"] == id).unwrap();
-        assert_eq!(node("local-node")["lookup_status"], "reached");
-        assert_eq!(node("local-node")["providers"].as_array().unwrap().len(), 4);
-        let reached = node("healthy-peer");
-        assert_eq!(reached["hostname"], "healthy-host");
-        assert_eq!(reached["lookup_status"], "reached");
-        let providers = &reached["providers"];
-        assert_eq!(providers[0]["status"], "stale");
-        assert_eq!(providers[0]["accounts"][0]["label"], "#7");
-        assert_eq!(
-            providers[0]["accounts"][0]["windows"],
-            json!({"5h":measured,"7d":unknown})
-        );
-        assert_eq!(
-            providers[1]["accounts"][0]["windows"],
-            json!({"5h":measured,"7d":unknown,"credits":credits})
-        );
-        assert_eq!(providers[2]["accounts"][0]["label"], "#1");
-        assert_eq!(
-            providers[2]["accounts"][0]["windows"],
-            json!({"usage":unknown})
-        );
-        assert_eq!(providers[3]["status"], "unavailable");
-        let failed = node("failed-peer");
-        assert_eq!(failed["hostname"], "failed-host");
-        assert_eq!(failed["lookup_status"], lookup_status);
-        assert_eq!(failed["lookup_error"], lookup_error);
-        assert_eq!(failed.get("providers"), Some(&Value::Null));
-    }
-    await_within(pool.close(), WAIT_CAP).await;
-    await_within(fixture.drop(), WAIT_CAP).await;
-}
-
 pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> AppState {
     let mut config = crate::config::Config::default();
     if let Some(auth_token) = auth_token {
@@ -569,140 +305,6 @@ fn claude_accounts_public_response_omits_raw_identity() {
 }
 
 #[tokio::test]
-async fn search_requires_auth_and_redacts_results_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    sqlx::raw_sql(
-        r#"
-        INSERT INTO agents (id, name, name_ko) VALUES
-            ('search-contract', 'Exact agent', NULL),
-            ('search-contract-prefix', 'Prefix agent', NULL),
-            ('other-agent', 'Another agent', '이름 search-contract');
-        INSERT INTO campaigns (id, revision, document) VALUES
-            ('search-campaign', 1, '{"id":"search-campaign","revision":1,
-                "title":"search-contract legacy","status":"active"}');
-        INSERT INTO routines (id, script_ref, name) VALUES
-            ('routine-owner@example.test', 'fixture.js', 'search-contract routine');
-        INSERT INTO agents (id, name)
-            SELECT 'cap-agent-' || n, 'cap-check agent' FROM generate_series(1, 12) n;
-        INSERT INTO campaigns (id, revision, document)
-            SELECT id, 1, jsonb_build_object('id', id, 'revision', 1, 'title', 'cap-check legacy')
-            FROM (SELECT 'cap-legacy-' || n AS id FROM generate_series(1, 12) n) fixture;
-        INSERT INTO routines (id, script_ref, name)
-            SELECT 'cap-routine-' || n, 'fixture.js', 'cap-check routine' FROM generate_series(1, 12) n;
-        "#,
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let app = app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
-    let get = async |path: &str, authenticated: bool| {
-        let mut req = request("GET", path, "192.168.1.7:1", "");
-        if authenticated {
-            req.headers_mut().insert(
-                header::AUTHORIZATION,
-                "Bearer fixture-token".parse().unwrap(),
-            );
-        }
-        app.clone().oneshot(req).await.unwrap()
-    };
-    let path = "/api/search?q=SEARCH-contract";
-    let started = std::time::Instant::now();
-    let response = get(path, true).await;
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
-    assert_eq!(response.status(), StatusCode::OK);
-    eprintln!("search fixture first request {elapsed_ms:.2} ms (target 50 ms)");
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let raw = std::str::from_utf8(&body).unwrap();
-    for sensitive in ["routine-owner@example.test"] {
-        assert!(!raw.contains(sensitive));
-    }
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let results = body["results"].as_array().unwrap();
-    assert_eq!(results.len(), 5);
-    let ids: Vec<_> = results
-        .iter()
-        .filter(|hit| hit["kind"] == "agent")
-        .map(|hit| hit["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        ids,
-        ["search-contract", "search-contract-prefix", "other-agent"]
-    );
-    assert_eq!(results[0]["id"], "search-contract");
-    for (kind, source, id, title) in [
-        (
-            "campaign",
-            Some("legacy"),
-            "search-campaign",
-            "search-contract legacy",
-        ),
-        ("routine", None, "***@***", "search-contract routine"),
-    ] {
-        assert!(
-            results.iter().any(|hit| {
-                hit["kind"] == kind
-                    && hit["source"].as_str() == source
-                    && hit["id"] == id
-                    && hit["title"] == title
-            }),
-            "missing {kind} result"
-        );
-    }
-    assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
-
-    let started = std::time::Instant::now();
-    let warm_status = get(path, true).await.status();
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
-    assert_eq!(warm_status, StatusCode::OK);
-    eprintln!("search fixture warm request {elapsed_ms:.2} ms (target 50 ms)");
-
-    for path in ["/api/search?q=%20%20", "/api/search?q=%25_"] {
-        let response = get(path, true).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["results"], json!([]));
-    }
-
-    let response = get("/api/search?q=cap-check", true).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let results = body["results"].as_array().unwrap();
-    assert_eq!(results.len(), 30);
-    for kind in ["agent", "campaign", "routine"] {
-        assert!(results.iter().filter(|hit| hit["kind"] == kind).count() <= 10);
-    }
-
-    let response = get("/api/docs?format=flat", true).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert!(
-        body["endpoints"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|endpoint| {
-                endpoint["path"] == "/api/search"
-                    && endpoint["method"] == "GET"
-                    && endpoint["params"]["q"]["location"] == "query"
-            })
-    );
-
-    pool.close().await;
-    let response = get(path, true).await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(body["code"], "database");
-    fixture.drop().await;
-}
-
-#[tokio::test]
 async fn session_audit_logs_filters_and_counts_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -783,11 +385,7 @@ async fn tailnet_read_and_control_route_matrix_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let reads = [
-        "/api/health/detail",
-        "/api/doctor/startup/latest",
-        "/api/message-outbox/failed?ids=1",
-    ];
+    let reads = ["/api/health/detail", "/api/doctor/startup/latest"];
     // Valid extractor bodies let each request reach the handler's access gate.
     let controls = [
         (
@@ -800,16 +398,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
             "/api/discord/send-to-agent",
             "{}",
             StatusCode::SERVICE_UNAVAILABLE,
-        ),
-        (
-            "/api/discord/bot-tokens/reload",
-            "{}",
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
-        (
-            "/api/message-outbox/failed/redrive",
-            r#"{"ids":[],"idempotency_key":"fixture","reason":"fixture","dry_run":true}"#,
-            StatusCode::BAD_REQUEST,
         ),
     ];
     let mut failures = Vec::new();
@@ -1473,10 +1061,9 @@ mod pg_less_contracts {
         let (_, before) = call(&app.router, "GET", detail, "").await;
         let requests = [
             (
-                "GET",
+                "PATCH",
                 "/api/campaigns/private-a/nodes/private-b?q=private-c",
             ),
-            ("GET", "/api/campaigns/private-d/nodes/private-e"),
             ("PATCH", "/api/campaigns/private-f/nodes/private-g"),
         ];
         for (method, path) in requests {
@@ -1530,29 +1117,19 @@ mod pg_less_contracts {
     async fn pg_less_simple_error_bodies() {
         use StatusCode as S;
         assert_cases(vec![
-            ("GET", "/api/maintenance/jobs", "", S::SERVICE_UNAVAILABLE, pool_503()),
-            ("GET", "/api/home/kpi-trends", "", S::SERVICE_UNAVAILABLE, pool_503()),
-            ("GET", "/api/prompt-manifest/retention", "", S::SERVICE_UNAVAILABLE, pool_503()),
+            (
+                "GET",
+                "/api/prompt-manifest/retention",
+                "",
+                S::SERVICE_UNAVAILABLE,
+                pool_503(),
+            ),
             (
                 "POST",
                 "/api/sessions/s-1/resume-previous",
                 "{}",
                 S::INTERNAL_SERVER_ERROR,
                 pool_503(),
-            ),
-            (
-                "GET",
-                "/api/session-termination-events",
-                "",
-                S::OK,
-                json!({"error": "PostgreSQL pool unavailable for termination events", "events": []}),
-            ),
-            (
-                "GET",
-                "/api/github-issues",
-                "",
-                S::OK,
-                json!({"issues": [], "repo": "", "error": "query param 'repo' is required"}),
             ),
             (
                 "POST",
@@ -1569,21 +1146,26 @@ mod pg_less_contracts {
                 json!({"status": "error", "error": "description is required"}),
             ),
             (
-                "GET",
-                "/api/channels/870000000000000001/monitoring",
-                "",
-                S::OK,
-                json!({"status": "ok", "active_count": 0, "entries": []}),
-            ),
-            (
                 "POST",
                 "/api/decision",
                 "{",
                 S::BAD_REQUEST,
                 json!({"error": "decision_no_answer", "reason": "invalid_request"}),
             ),
-            ("GET", "/api/discord/bindings", "", S::OK, json!({"bindings": []})),
-            ("POST", "/api/discord/send-dm", "{}", S::NOT_FOUND, Value::Null),
+            (
+                "GET",
+                "/api/discord/bindings",
+                "",
+                S::OK,
+                json!({"bindings": []}),
+            ),
+            (
+                "POST",
+                "/api/discord/send-dm",
+                "{}",
+                S::NOT_FOUND,
+                Value::Null,
+            ),
         ])
         .await;
     }
@@ -1594,14 +1176,6 @@ mod pg_less_contracts {
         let pool = || app_error("postgres pool unavailable", "config");
         assert_cases(vec![
             ("GET", "/api/stats", "", S::SERVICE_UNAVAILABLE, pool()),
-            ("GET", "/api/messages", "", S::SERVICE_UNAVAILABLE, pool()),
-            (
-                "POST",
-                "/api/messages",
-                r#"{"receiver_type":"agent","content":"c"}"#,
-                S::SERVICE_UNAVAILABLE,
-                pool(),
-            ),
             (
                 "GET",
                 "/api/agents/a-1/prompt-audit",
@@ -1615,13 +1189,6 @@ mod pg_less_contracts {
                 "",
                 S::SERVICE_UNAVAILABLE,
                 pool(),
-            ),
-            (
-                "GET",
-                "/api/search?q=x",
-                "",
-                S::INTERNAL_SERVER_ERROR,
-                app_error("search database unavailable", "database"),
             ),
             (
                 "GET",
@@ -1764,11 +1331,9 @@ mod pg_less_contracts {
     }
 
     #[tokio::test]
-    async fn pg_less_docs_and_cron_bodies() {
+    async fn pg_less_docs_bodies() {
         use StatusCode as S;
         assert_cases(vec![
-            ("GET", "/api/cron-jobs", "", S::OK, json!({"jobs":[]})),
-            ("GET", "/api/agents/a-1/cron", "", S::OK, json!({"jobs":[]})),
             (
                 "GET",
                 "/api/docs/no-such-segment",

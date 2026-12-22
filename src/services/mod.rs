@@ -28,7 +28,6 @@ pub use adk_engine::services::health_diagnostics;
 pub(crate) use adk_engine::services::imsg_reply;
 pub use adk_engine::services::maintenance;
 pub(crate) use adk_engine::services::message_outbox_circuit_authority;
-pub use adk_engine::services::message_outbox_recovery;
 pub use adk_runtime::services::disk_monitor;
 pub use adk_runtime::services::git;
 pub(crate) use adk_runtime::services::herdr_admission;
@@ -69,7 +68,6 @@ pub mod observability {
 }
 pub use adk_engine::services::onboarding;
 pub use adk_engine::services::operator_connectors;
-pub use adk_engine::services::pr_summary;
 #[cfg(test)]
 pub use adk_engine::services::queue;
 pub use adk_engine::services::routines;

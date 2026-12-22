@@ -258,13 +258,6 @@ pub async fn agent_diag(
             "oldest_child_spawned_at": oldest_child_spawned_at,
             "children": child_inventory,
             "tmux_relay_adoption": unsupported,
-            // #tui-hook-ttl-buffer (TSK-P1-003 surfaced early per the missing
-            // output-schema contract): additive, process-global snapshot of the
-            // in-memory hook registry. New top-level field — existing diag
-            // consumers are unaffected. Shape is `HookRegistrySnapshot`
-            // (keys_tracked, buffered_event_count, claimed_keys, *_total
-            // counters, keys_with_unclaimed_stop). `null` only if serialization
-            // fails (it cannot for this plain struct).
             "hook_registry": serde_json::to_value(
                 crate::services::claude_tui::hook_registry::global_snapshot()
             ).ok(),

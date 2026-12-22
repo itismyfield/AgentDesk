@@ -5,7 +5,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 
 use super::AppState;
@@ -16,11 +15,6 @@ use crate::services::github_issue_creation::{
     GitHubIssueCreateRequest, IssueAnnouncementSync, IssueAnnouncementSyncOptions,
     IssueCreationError, create_github_issue_with_side_effects, resolve_known_agent_id_pg,
 };
-
-#[derive(Debug, Deserialize)]
-pub struct RegisterRepoBody {
-    pub id: String,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -677,54 +671,6 @@ Write-Error "unexpected gh args: $Rest"; exit 2
 
 fn database_error(error: impl std::fmt::Display) -> AppError {
     AppError::database(error.to_string())
-}
-
-fn repo_json(row: &PgRow) -> Value {
-    json!({
-        "id": row.try_get::<String, _>("id").unwrap_or_default(),
-        "display_name": row.try_get::<Option<String>, _>("display_name").ok().flatten(),
-        "sync_enabled": row.try_get::<Option<bool>, _>("sync_enabled").ok().flatten().unwrap_or(true),
-        "last_synced_at": row.try_get::<Option<String>, _>("last_synced_at").ok().flatten(),
-    })
-}
-
-/// GET /api/github/repos
-pub async fn list_repos(State(state): State<AppState>) -> AppResult<Reply> {
-    let pool = respond::require_config_pool(state.pg_pool_ref())?;
-    let rows = sqlx::query(
-        "SELECT id, display_name, sync_enabled, last_synced_at::text AS last_synced_at
-         FROM github_repos
-         ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    let items: Vec<Value> = rows.iter().map(repo_json).collect();
-    Ok(respond::ok(json!({"repos": items})))
-}
-
-/// POST /api/github/repos
-pub async fn register_repo(
-    State(state): State<AppState>,
-    Json(body): Json<RegisterRepoBody>,
-) -> AppResult<Reply> {
-    if body.id.is_empty() || !body.id.contains('/') {
-        return Err(AppError::bad_request("id must be in 'owner/repo' format"));
-    }
-    let pool = respond::require_config_pool(state.pg_pool_ref())?;
-    crate::db::postgres::register_repo(pool, &body.id)
-        .await
-        .map_err(database_error)?;
-    let row = sqlx::query(
-        "SELECT id, display_name, sync_enabled, last_synced_at::text AS last_synced_at
-         FROM github_repos
-         WHERE id = $1",
-    )
-    .bind(&body.id)
-    .fetch_one(pool)
-    .await
-    .map_err(database_error)?;
-    Ok((StatusCode::CREATED, Json(json!({"repo": repo_json(&row)}))))
 }
 
 /// POST /api/github/repos/:owner/:repo/sync

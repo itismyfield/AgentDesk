@@ -23,7 +23,7 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
         ..Default::default()
     };
     append_provider_auth_profile_at(&path, "work", profile).unwrap();
-    set_channel_auth_profile_at(&path, "42", Some(" work ")).unwrap();
+    set_agent_auth_profile_at(&path, "coder", Some(" work ")).unwrap();
     set_provider_primary_profile_at(&path, "codex", "work").unwrap();
     let loaded = read_org_schema(&path).unwrap().unwrap();
     assert_eq!(
@@ -32,7 +32,7 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
             .iter()
             .find(|binding| binding.channel_id.as_deref() == Some("42"))
             .unwrap()
-            .channel_profile
+            .agent_profile
             .as_deref(),
         Some("work")
     );
@@ -53,14 +53,14 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
         "default"
     );
     assert!(
-        set_channel_auth_profile_at(&path, "42", Some("missing"))
+        set_agent_auth_profile_at(&path, "coder", Some("missing"))
             .unwrap_err()
             .contains("unknown auth_profile")
     );
     assert_eq!(fs::read(&path).unwrap(), content);
     assert!(remove_provider_auth_profile_at(&path, "work", "codex").is_err());
     assert_eq!(fs::read(&path).unwrap(), content);
-    set_channel_auth_profile_at(&path, "42", Some(" default ")).unwrap();
+    set_agent_auth_profile_at(&path, "coder", Some(" default ")).unwrap();
     set_provider_primary_profile_at(&path, "codex", "default").unwrap();
     remove_provider_auth_profile_at(&path, "work", "codex").unwrap();
     let loaded = read_org_schema(&path).unwrap().unwrap();
@@ -71,7 +71,7 @@ fn repository_preserves_org_extensions_and_rejects_unknown_profiles_without_writ
             .iter()
             .find(|binding| binding.channel_id.as_deref() == Some("42"))
             .unwrap()
-            .channel_profile
+            .agent_profile
             .as_deref(),
         Some("default")
     );

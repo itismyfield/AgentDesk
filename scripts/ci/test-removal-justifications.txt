@@ -21,20 +21,74 @@
 # Vitest buildSetupBody / buildDuplicateBody > preserves department_id null when unset | removed | #8466: the duplicate request no longer carries department_id, and the server inherits it from the source agent.
 adk-discord services::discord::formatting::restart_marker::tests::rejected_restart_marker_edit_reposts_once_after_reclaiming_continuations | removed | [platform=windows] The test calls the Unix-only tmux_restart_handoff module, which causes E0433 when compiling adk-discord lib tests for Windows. The test remains enabled on Linux and macOS (Refs #8705).
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::issue_4313_prompt_policy_contract | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
+adk-engine api_caller_observability::tests::identity_consumption_fields_projection_excludes_authorization | removed | #10111: 루틴 삭제 API 전용 호출자 감사 기록 삭제
+adk-engine api_caller_observability::tests::manager_channel_flag_requires_matching_claimed_header | removed | #10111: 루틴 삭제 API 전용 호출자 감사 기록 삭제
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
+adk-engine services::message_outbox_recovery_tests::* | removed | #10111: 실패 알림 재발송 API와 감사 표 삭제
+adk-engine services::pr_summary::tests::* | removed | #10111: PR 요약 API와 캐시 삭제
+adk-engine services::routines::store::tests::routine_delete_scope_gate_preserves_typed_audit_projection | removed | #10111: 루틴 삭제 API 전용 판정 함수 삭제
+adk-engine services::routines::store::tests::routine_hard_delete_gate_allows_only_detached_without_inflight | removed | #10111: 루틴 삭제 API 전용 판정 함수 삭제
+adk-engine services::routines::store::tests::routine_hard_delete_gate_rejects_inflight_signals | removed | #10111: 루틴 삭제 API 전용 판정 함수 삭제
+adk-engine services::routines::store::tests::routine_hard_delete_scope_gate_fails_closed_for_owned_routine | removed | #10111: 루틴 삭제 API 전용 판정 함수 삭제
+adk-runtime config::cluster_semaphore_config_tests::* | removed | #10111: 작업 청구 API 전용 semaphore·동시 실행 수 설정 삭제
 adk-runtime config::snapshot_reader_tests::snapshot_facades_keep_published_value_and_preserve_boot_fallback | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime db::cluster::task_semaphores::tests::* | removed | #10111: 작업 청구 API 전용 semaphore 삭제
+adk-runtime services::claude_tui::hook_registry::tests::deliver_before_claim_replays_once | removed | #10111: /tui/wait 삭제로 훅 재생·청구 경로 삭제, 만료 정리는 expired_events_are_swept가 본다
+adk-runtime services::claude_tui::hook_registry::tests::expired_events_are_swept_and_not_replayed | removed | #10111: /tui/wait 삭제로 훅 재생·청구 경로 삭제, 만료 정리는 expired_events_are_swept가 본다
+adk-runtime services::claude_tui::tui_relay::tests::* | removed | #10111: /tui/send·/tui/wait 삭제
+adk-runtime services::cluster::node_registry::tests::preferred_label_order_beats_newer_heartbeat | removed | #10111: 작업 청구 API 전용 노드 선택 함수 삭제
+adk-runtime services::cluster::node_registry::tests::preferred_label_ranks_online_match_but_falls_back_to_online_candidate | removed | #10111: 작업 청구 API 전용 노드 선택 함수 삭제
+adk-runtime services::cluster::routing_constraint::tests::* | removed | #10111: 라우팅 진단 API와 제약 평가 삭제
+adk-runtime services::cluster::task_claims::config_read::config_read_tests::* | removed | #10111: 작업 청구 API 삭제
+adk-runtime services::cluster::task_claims::replay_tests::* | removed | #10111: 작업 청구 API 삭제
+adk-runtime services::cluster::task_claims::task_dispatch_claims_pg_tests::* | removed | #10111: 작업 청구 API 삭제
+adk-runtime services::memory::memento_throttle::forget_ratio_tests::* | removed | #10111: 기억 삭제 API 전용 통계 삭제
 adk-runtime services::tui_o::store::codex_provenance::p5a2_tests::p5a2_schema1_readback_is_owned_and_read_only | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::codex_provenance::submit_floor::tests::s2b1a_strict_old_reader_rejects_schema2_and_unknown_schema1_without_writes | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::ledger::operator_resume_tests::operator_resume_invalid_and_duplicate_records_neither_grant_nor_violate | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::store::restart_end::tests::failed_first_write_can_be_retried_without_an_end_or_duplicate | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_migration_cohort_still_floors_unfrozen_sources | removed | [platform=windows] The test requires the Unix-only crate::services::tui_o::writer::test_support::Harness, so it cannot compile on Windows. #[cfg(unix)] keeps it enabled on Linux and macOS (Refs #9064).
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
+agentdesk krx_db_tests::canonical_identity_pg::hosted_execution_bulk_cleanup_keeps_live_and_unknown_rows_pg | removed | #10111: 끊긴 세션 일괄 정리 API 삭제
+agentdesk krx_db_tests::canonical_identity_pg::hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg | removed | #10111: 끊긴 세션 일괄 정리 API 삭제
+agentdesk server::control_plane_auth_tests::tui_send_allows_loopback_without_bearer_when_protected | removed | #10111: /tui/send 삭제, 훅 경로 인증 시험은 남긴다
+agentdesk server::control_plane_auth_tests::tui_send_rejects_unauthenticated_non_loopback_when_protected | removed | #10111: /tui/send 삭제, 훅 경로 인증 시험은 남긴다
+agentdesk server::control_plane_auth_tests::tui_send_rejects_unauthenticated_non_loopback_when_unconfigured | removed | #10111: /tui/send 삭제, 훅 경로 인증 시험은 남긴다
+agentdesk server::control_plane_auth_tests::tui_send_valid_input_with_valid_auth_returns_success | removed | #10111: /tui/send 삭제, 훅 경로 인증 시험은 남긴다
+agentdesk server::database_fixture_invariant_tests::tests::cluster_fixtures_do_not_substitute_a_value_for_a_missing_base | removed | #10111: 검사하던 네 cluster 시험 장치가 삭제된 파일에 있었다
+agentdesk server::database_fixture_invariant_tests::tests::cluster_fixtures_have_no_private_base_url_builder | removed | #10111: 검사하던 네 cluster 시험 장치가 삭제된 파일에 있었다
+agentdesk server::database_fixture_invariant_tests::tests::cluster_fixtures_never_hardcode_a_database_server_address | removed | #10111: 검사하던 네 cluster 시험 장치가 삭제된 파일에 있었다
+agentdesk server::database_fixture_invariant_tests::tests::cluster_fixtures_read_the_shared_base_url_helper | removed | #10111: 검사하던 네 cluster 시험 장치가 삭제된 파일에 있었다
+agentdesk server::issue_specs::issue_specs_pg_tests::* | removed | #10111: 이슈 명세 API 삭제
+agentdesk server::issue_specs::tests::* | removed | #10111: 이슈 명세 API 삭제
+agentdesk server::multinode_regression::multinode_regression_pg_tests::* | removed | #10111: 작업 청구·자원 잠금 API 삭제, 리더 잠금은 node_registry 시험이 본다
+agentdesk server::outbox_actionable_delivery::routine_incident_pg_tests::a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_pg | removed | #10111: 재발송 API 삭제로 a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg로 바꿨다
+agentdesk server::resource_locks::resource_locks_pg_tests::* | removed | #10111: 자원 잠금 API 삭제
 agentdesk server::routes::agents_turn_deliver::pg_tests::a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
 agentdesk server::routes::agents_turn_deliver::pg_tests::an_external_tui_turn_row_is_busy_for_start_and_deliver_pg | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::routes::api_transport_tests::pg_less_contracts::pg_less_docs_and_cron_bodies | removed | i10111-fx-mm-2-mm (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::routes::api_transport_tests::pg_less_docs_and_cron_bodies | removed | #10111: /api/agents/{id}/cron 삭제로 cron 경우를 빼고 pg_less_docs_bodies로 이름을 바꿨다
+agentdesk server::routes::api_transport_tests::quota_contract_projects_local_cli_observations | removed | #10111: 할당량·검색 API 삭제
+agentdesk server::routes::api_transport_tests::quota_overview_preserves_reachable_nodes_when_a_peer_fails | removed | #10111: 할당량·검색 API 삭제
+agentdesk server::routes::api_transport_tests::search_requires_auth_and_redacts_results_pg | removed | #10111: 할당량·검색 API 삭제
+agentdesk server::routes::docs::tests::root_docs_and_help_routes_keep_top_level_contract | removed | #10111: /api/help·세션 종료 기록 API 삭제, 문서 첫 화면은 root_docs_route_keeps_top_level_contract가 본다
+agentdesk server::routes::docs::tests::session_termination_events_docs_include_filters_and_response_shape | removed | #10111: /api/help·세션 종료 기록 API 삭제, 문서 첫 화면은 root_docs_route_keeps_top_level_contract가 본다
+agentdesk server::routes::health_api::tests::discord_bot_token_reload_router_rejects_non_loopback_auth_token_without_bearer | removed | #10111: 봇 토큰 재적재 API 삭제
+agentdesk server::routes::health_api::tests::discord_bot_token_reload_router_rejects_non_loopback_without_auth_token | removed | #10111: 봇 토큰 재적재 API 삭제
+agentdesk server::routes::health_api::tests::discord_bot_token_reload_router_reports_missing_or_invalid_credentials | removed | #10111: 봇 토큰 재적재 API 삭제
+agentdesk server::routes::health_api::tests::discord_bot_token_reload_router_reports_success_without_exposing_tokens | removed | #10111: 봇 토큰 재적재 API 삭제
+agentdesk server::routes::health_api::tests::health_detail_reports_provider_runtime_bot_token_restart_required | removed | #10111: 봇 토큰 재적재 API 삭제
+agentdesk server::routes::memory_api::request_body_tests::memory_recall_forget_handlers_use_local_when_memento_runtime_unavailable | removed | #10111: 기억 삭제 API 삭제, 조회는 memory_recall_handler_uses_local_when_memento_runtime_unavailable이 본다
+agentdesk server::routes::message_outbox::tests::* | removed | #10111: 실패 알림 재발송 API와 감사 표 삭제
+agentdesk server::routes::pr_summary::tests::* | removed | #10111: PR 요약 API와 캐시 삭제
+agentdesk server::routes::stats::memento_feedback_stats_pg_tests::load_memento_feedback_counts_returns_persisted_writer_values_pg | removed | #10111: memento 통계 API 삭제
+agentdesk server::test_phase_runs::tests::* | removed | #10111: 시험 단계 실행 API 삭제
 agentdesk server::worker_registry::registry::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::dl_misc_test_host::codex_verified_tests::actual_fresh_selector_uses_canary_proof_and_other_channels_keep_newest_mtime | removed | keep-tui_prompt_dedupe-rw-fx-mm (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::dl_misc_test_host::tui_o_exact_pg_tests::exact_ack_pg_waits_for_commit_barrier | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_turn_finalizer_tests::residue_tests::issue_shape_surviving_inflight_row_holds_recovery_on_every_tick | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::completion::work_dispatch::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk services::discord::health::tests::reload_bot_tokens_keeps_previous_client_when_credential_is_missing | removed | #10111: 봇 토큰 재적재 API 삭제
+agentdesk services::discord::health::tests::reload_bot_tokens_reports_success_and_invalidates_user_id_cache | removed | #10111: 봇 토큰 재적재 API 삭제
 agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::codex_custody::takeover::claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg | removed | [platform=windows] Posting receipt verification uses the Unix-only delivery_evidence module. Unix coverage retained (Refs #8464).
 agentdesk services::discord::tui_prompt_relay::synthetic_orphan_reclaim::tests::pending_start_reclaim_orphan_fn_uses_real_ordering_for_session_bound_orphan | removed | landing train item (landing train): test removed by the item, justification row restored at assembly

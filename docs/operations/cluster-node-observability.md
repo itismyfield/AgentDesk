@@ -138,8 +138,7 @@ previous capture when a refresh fails. Browser credentials use the common
 dashboard authentication and cache invalidation path.
 
 `GET /api/sessions/{numeric_id}/output?lines=100` resolves the authoritative
-session owner and uses the existing forwarding/fencing path. The old
-`/tmux-output` endpoint is retained as an alias. Responses include `backend`,
+session owner and uses the existing forwarding/fencing path. Responses include `backend`,
 `output_format`, `available`, `alive`, `unavailable_reason`, `captured_at_ms` and
 `truncated`, alongside the existing session metadata and `recent_output`.
 

@@ -40,7 +40,6 @@ pub struct SpyState {
     pub sends: usize,
     pub assert_composer_lock: Option<String>,
     pub captures_after_send: Option<VecDeque<Option<String>>>,
-    pub absent: bool,
     pub cancel_on: Option<(&'static str, usize, std::sync::Arc<CancelToken>)>,
     pub on_send: Option<SendHook>,
     pub on_alive: Option<SendHook>,
@@ -64,7 +63,6 @@ impl Default for SpyState {
             sends: 0,
             assert_composer_lock: None,
             captures_after_send: None,
-            absent: false,
             cancel_on: None,
             on_send: None,
             on_alive: None,
@@ -126,11 +124,6 @@ impl Spy {
         !state.dead
     }
 
-    pub(crate) fn present(&mut self) -> bool {
-        let mut state = self.0.borrow_mut();
-        state.record("present".to_string());
-        !state.absent
-    }
 
     #[cfg(unix)]
     pub(crate) fn retire(&mut self, reason_code: &str, reason: &str) {

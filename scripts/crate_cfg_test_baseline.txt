@@ -57,8 +57,6 @@
 ["src/services/claude_tui/hook_bundle.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn write_claude_hook_settings ( path : & Path , config : & HookBundleConfig ) - > Result < ( ) , String >", "site", 1]
 ["src/services/claude_tui/hook_bundle.rs", "cfg-test-item", "# [ cfg ( test ) ] use std : : path : : Path ;", "site", 1]
 ["src/services/claude_tui/hook_registry.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn buffered_bytes ( & self , key : & RegistryKey ) - > usize", "site", 1]
-["src/services/claude_tui/hook_registry.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn claim ( & self , key : RegistryKey ) - > Vec < HookEvent >", "site", 1]
-["src/services/claude_tui/hook_registry.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn unregister ( & self , key : & RegistryKey )", "site", 1]
 ["src/services/claude_tui/hook_relay.rs", "cfg-test-item", "# [ cfg ( all ( test , unix ) ) ] use ordered_queue : : relay_queue_dir ;", "site", 1]
 ["src/services/claude_tui/hook_relay.rs", "cfg-test-item", "# [ cfg ( test ) ] const FAILURE_MARKER_PARENT_TEST_ENV : & str = \"AGENTDESK_HOOK_RELAY_FAILURE_MARKER_PARENT_TEST\" ;", "site", 1]
 ["src/services/claude_tui/hook_relay.rs", "cfg-test-item", "# [ cfg ( test ) ] const FAILURE_MARKER_TEST_ELAPSED_PATH_ENV : & str = \"AGENTDESK_HOOK_RELAY_FAILURE_MARKER_TEST_ELAPSED_PATH\" ;", "site", 1]

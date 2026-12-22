@@ -61,27 +61,7 @@ pub struct RegisteredSession {
     pub last_seen_at: DateTime<Utc>,
 }
 
-impl RegisteredSession {
-    /// JSON projection for the `/api/cluster/sessions` diagnostic endpoint.
-    /// `MatchedChannel` and `ProviderKind` are not `serde::Serialize`-derived
-    /// upstream (provider is an enum with stringly-typed variants), so we hand-
-    /// roll the projection here rather than coupling the matcher module to
-    /// serde.
-    pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "matched": {
-                "channel_id": self.matched.channel_id,
-                "agent_id": self.matched.agent_id,
-                "provider": self.matched.provider.as_str(),
-                "expected_session_name": self.matched.expected_session_name,
-                "expected_rollout_path": self.matched.expected_rollout_path,
-            },
-            "instance_id": self.instance_id,
-            "first_seen_at": self.first_seen_at,
-            "last_seen_at": self.last_seen_at,
-        })
-    }
-}
+impl RegisteredSession {}
 
 /// Mutation events published on the registry's broadcast channel. The E3
 /// supervisor will use these to know when to spawn or stop a watcher.

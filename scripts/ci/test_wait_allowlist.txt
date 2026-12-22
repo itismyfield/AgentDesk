@@ -20,7 +20,6 @@ src/services/claude_tui/hook_server/rehydration_ingress_tests.rs
 src/services/claude_tui/hosting/warm_followup_owner_tests.rs
 src/services/claude_tui/input/first_key_gate_tests.rs
 src/services/claude_tui/input/submission_tests.rs
-src/services/claude_tui/tui_relay.rs
 src/services/codex.rs
 src/services/codex/startup_update_tests.rs
 src/services/codex_tui/rollout_tail.rs
