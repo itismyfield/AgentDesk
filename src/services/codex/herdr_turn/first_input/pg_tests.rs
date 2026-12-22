@@ -44,9 +44,15 @@ fn clear_between_codex_submit_check_and_effect_sends_no_keys_pg() {
     run_case(Case::ClearChecked);
 }
 
+#[test]
+fn cold_codex_herdr_owned_first_input_waits_for_ready_composer_pg() {
+    run_case(Case::BootEcho);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Submitted,
+    BootEcho,
     PendingLookup,
     CommitRefused,
     RestoreRefused,
@@ -112,8 +118,17 @@ fn run_case(case: Case) {
     };
     rt.block_on(sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)")
         .bind(format!("codex/cold-token/{NODE}:{}", owner.logical_key)).bind("cold-token").bind("7272392").bind(serde_json::to_value(&record).unwrap()).execute(&pool)).unwrap();
-    rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
-        "text":"earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace","revision":1,"truncated":false}}));
+    let screen = |text: &str| {
+        json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
+            "text":text,"revision":1,"truncated":false}})
+    };
+    let echoes = if case == Case::BootEcho { 3 } else { 0 };
+    rig.answer_sequence(
+        "pane.read",
+        std::iter::repeat_n(screen("bash-5.2$ exec /tmp/codex\n"), echoes).chain([screen(
+            "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace",
+        )]),
+    );
     let turn = CodexHerdrTurn {
         pool: &pool,
         owner,
@@ -376,6 +391,20 @@ fn run_case(case: Case) {
     assert!(
         not_held(nonce).is_err(),
         "Codex hold stays until observer binds its Source"
+    );
+    let requests = rig.requests();
+    let reads_before_send = requests
+        .iter()
+        .take_while(|r| {
+            !r["method"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("pane.send"))
+        })
+        .filter(|r| r["method"] == "pane.read")
+        .count();
+    assert!(
+        reads_before_send > echoes,
+        "owned first input waits past the booting shell echo: {reads_before_send} reads"
     );
     let sends = rig.sends();
     assert_eq!(
