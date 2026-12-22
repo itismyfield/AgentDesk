@@ -103,7 +103,8 @@ pub(in super::super) async fn route_clear(
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
     }
-    Some(settle(shared, channel, &owner, existing_only, command, actions).await)
+    let settlement = settle(shared, channel, &owner, existing_only, command, actions);
+    Some(Box::pin(settlement).await)
 }
 
 fn progress(store: &ChannelStore, request: uuid::Uuid) -> Result<&ClearProgress, String> {
