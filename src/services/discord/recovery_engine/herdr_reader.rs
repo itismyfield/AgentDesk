@@ -813,7 +813,9 @@ pub async fn first_input_hold(
     if !scope.route_current() {
         return route_unknown(channel.get()).then_some(FirstInputHold::Reconnect);
     }
-    let Some(held) = transition.map(Arc::clone) else {
+    let free = || shared.transition_locks().lock(channel).try_lock_owned();
+    let held = transition.cloned().or_else(|| free().ok().map(Arc::new));
+    let Some(held) = held else {
         let Ok(held) = shared.transition_locks().acquire(channel).await else {
             return Some(FirstInputHold::Reconnect);
         };

@@ -150,12 +150,18 @@ fn write(
             })?,
     );
     let target = target()?;
-    let ready = composer_ready(&target, cancel, COMPOSER_READY_WAIT);
+    composer_ready(&target, cancel, COMPOSER_READY_WAIT).map_err(|stop| match stop {
+        stop if !owned => String::from(stop).into(),
+        ComposerStop::Modal => {
+            let target = target.clone();
+            modal_hold(logical, move || composer_screen(&target))
+        }
+        ComposerStop::Wait(composer::WaitStop::Cancelled) => owned_hold("cancelled"),
+        ComposerStop::Wait(composer::WaitStop::TimedOut) => owned_hold("composer_not_ready"),
+    })?;
     if owned {
-        owned_composer(&target, cancel, || owned_hold("Modal"))?
-    } else {
-        ready?;
-    };
+        owned_composer(logical, &target, cancel)?;
+    }
     restore().inspect_err(|_| {
         if owned {
             crate::services::claude_tui::owner_input::vetoed("pending_restore_refused");
