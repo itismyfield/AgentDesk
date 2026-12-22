@@ -741,6 +741,21 @@ mod fake_discord {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_rowless_clear_within_five_seconds_and_stop_pg() {
+        await_within(Scenario::clear_active_turn("claude", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_rowless_clear_and_stop_pg() {
+        await_within(Scenario::clear_active_turn("codex", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_thread_rowless_clear_and_stop_pg() {
+        await_within(Scenario::clear_active_turn("claude", true), WAIT_CAP).await;
+    }
+
     #[tokio::test]
     async fn i9743_split_reply_recovers_lost_tail_once() {
         let (first, last) = ("a".repeat(1980), "b".repeat(30));
@@ -1867,8 +1882,8 @@ mod fake_discord {
             async {
                 let t = completed_agy_turn().await;
                 let replies = [
-                    t.agy_slash("clear", "fixture-agy-clear").await,
-                    t.agy_slash("clear", "fixture-agy-clear-again").await,
+                    t.slash("clear", "fixture-agy-clear").await,
+                    t.slash("clear", "fixture-agy-clear-again").await,
                 ];
                 assert_eq!(
                     replies,
@@ -1889,15 +1904,15 @@ mod fake_discord {
         await_within(
             async {
                 let t = completed_agy_turn().await;
-                let clear = t.agy_slash("clear", "fixture-agy-clear").await;
+                let clear = t.slash("clear", "fixture-agy-clear").await;
                 assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
-                let idle = t.agy_slash("stop", "fixture-agy-idle-stop").await;
+                let idle = t.slash("stop", "fixture-agy-idle-stop").await;
                 assert_eq!(idle, "중지할 활성 턴이 없어요.");
 
                 let dir = t.agy_delivery_dir();
                 let permissions = fs::metadata(&dir).unwrap().permissions();
                 fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
-                let held = t.agy_slash("stop", "fixture-agy-unverified-stop").await;
+                let held = t.slash("stop", "fixture-agy-unverified-stop").await;
                 fs::set_permissions(dir, permissions).unwrap();
                 assert!(held.contains("중지하지 않았어요"), "{held}");
                 assert!(!held.contains("턴은 계속 진행돼요"), "{held}");
@@ -1931,7 +1946,7 @@ mod fake_discord {
                     t.evidence.join("stoppable9802").is_file()
                 })
                 .await;
-                let stop = t.agy_slash("stop", "fixture-agy-first-stop").await;
+                let stop = t.slash("stop", "fixture-agy-first-stop").await;
                 assert!(stop.starts_with("중지하고 있어요..."), "{stop}");
                 t.visible("Antigravity 실행 실패").await;
                 t.until("cancelled turn released", || {
@@ -1945,7 +1960,7 @@ mod fake_discord {
                     t.evidence.join("clearable9802").is_file()
                 })
                 .await;
-                let clear = t.agy_slash("clear", "fixture-agy-clear").await;
+                let clear = t.slash("clear", "fixture-agy-clear").await;
                 assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
                 t.until("cleared turn has no open custody", || {
                     t.agy_journal(&second).is_some_and(|state| {
@@ -1953,7 +1968,7 @@ mod fake_discord {
                     })
                 })
                 .await;
-                let idle = t.agy_slash("stop", "fixture-agy-idle-stop").await;
+                let idle = t.slash("stop", "fixture-agy-idle-stop").await;
                 assert!(idle.starts_with("중지할 활성 턴이 없어요."), "{idle}");
                 t.send("after9802");
                 t.visible("accepted9802").await;
