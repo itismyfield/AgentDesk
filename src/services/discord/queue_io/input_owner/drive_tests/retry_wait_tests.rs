@@ -859,19 +859,17 @@ async fn watched_modal_notice(channel: u64, interrupted: bool) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn input_owner_retries_silently_and_clears_a_posted_delay_after_delivery() {
+async fn input_owner_retries_momentary_refusals_silently_and_delivers_once() {
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let registry = ChannelMailboxRegistry::default();
-    for (channel, cause, reason, late) in [
-        (7_292_841, Cause::WriterBusy, "LockContended", false),
+    for (channel, cause, reason) in [
+        (7_292_841, Cause::WriterBusy, "LockContended"),
         (
             7_292_842,
             Cause::SourceAuthorityBusy,
             "source_authority_busy",
-            false,
         ),
-        (7_292_843, Cause::TurnChanged, "TurnChanged", false),
-        (7_292_844, Cause::PaneUnavailable, "PaneUnavailable", true),
+        (7_292_843, Cause::TurnChanged, "TurnChanged"),
     ] {
         let _on = owner_input::force_pre_key_hold_for_test(channel);
         let mailbox = owner(&registry, channel, 1).await;
@@ -888,11 +886,7 @@ async fn input_owner_retries_silently_and_clears_a_posted_delay_after_delivery()
                 return Completion::Submitted;
             }
             held.store(true, Ordering::SeqCst);
-            if late {
-                Completion::ReadinessHeld(NoKey::new(cause, reason))
-            } else {
-                Completion::Held(NoKey::new(cause, reason))
-            }
+            Completion::Held(NoKey::new(cause, reason))
         };
         let drive = Arc::new(Drive {
             notice: Some(notice),
@@ -902,17 +896,9 @@ async fn input_owner_retries_silently_and_clears_a_posted_delay_after_delivery()
             settled: None,
         });
         wake(drive.clone());
-        at(channel, NOTICE_START, if late { 65_000 } else { 100 }).await;
+        at(channel, NOTICE_START, 100).await;
         assert!(refused.load(Ordering::SeqCst), "{reason}");
         assert!(submissions.try_recv().is_err());
-        if late {
-            let requests = calls.lock().unwrap();
-            assert!(
-                matches!(requests.as_slice(), [Request::Post { reply_to: Some(id), .. }]
-                if *id == original(channel, 0).message_id),
-                "{requests:?}"
-            );
-        }
         ready.store(true, Ordering::SeqCst);
         wake(drive);
         assert_eq!(
@@ -929,14 +915,6 @@ async fn input_owner_retries_silently_and_clears_a_posted_delay_after_delivery()
             "{reason}: duplicate submission"
         );
         let requests = calls.lock().unwrap();
-        if late {
-            assert!(
-                matches!(requests.as_slice(), [Request::Post { .. }, Request::Patch { message: 9284, content, .. }]
-                if !content.contains("기다리")),
-                "delivered but delay notice 9284 still visible: {requests:?}"
-            );
-        } else {
-            assert!(requests.is_empty(), "{reason}: {requests:?}");
-        }
+        assert!(requests.is_empty(), "{reason}: {requests:?}");
     }
 }

@@ -57,6 +57,7 @@ mod scenario {
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_agentdesk").into())
     }
 
+    const NOTIFY_BOT_ID: u64 = crate::mock_support::BOT_ID + 3;
     const THREAD_ID: u64 = CHANNEL_ID + 20;
     pub(crate) const FAKE_E2E_WAIT_CAP: Duration = Duration::from_secs(60);
     pub(crate) const FAKE_E2E_OUTER_CAP: Duration =
@@ -321,6 +322,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if name == "new-thread" && kind != "antigravity" {
                 config["runtime"]["herdr_cancel_enabled"] = json!(true);
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
+                config["discord"]["bots"]["provider"]["auth"] =
+                    json!({"allowed_bot_ids":[NOTIFY_BOT_ID]});
             }
             if name == "idle-first-http-retained" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(false);
@@ -1296,6 +1299,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             });
             let thread = name == "new-thread";
             if thread {
+                steps["alert9284"] = json!({"answer":"notified9284"});
                 steps["upload9284"] = json!({"answer":"attached9284"});
                 steps["http9284"] = json!({"answer":"accepted9284"});
             }
@@ -1322,25 +1326,33 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let mut markers = vec!["cold9747", "followup9284"];
             let mut answers = vec!["delivered9284"];
             if thread {
+                let mut alert =
+                    discord_mock::history_message_json(t.mock.message_id(), "alert9284", true);
+                alert["author"] =
+                    crate::mock_support::discord_user_json(NOTIFY_BOT_ID, "notify", true);
+                let alert = t.dispatch_input(alert);
+                t.visible("notified9284").await;
+                t.until("bot turn closed", || closed(3)).await;
+                t.assert_injection_delay(&alert, "alert9284");
                 let mut message =
                     discord_mock::history_message_json(t.mock.message_id(), "upload9284", false);
                 let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
                 message["attachments"] = json!([{"id":"940632600000060","filename":"one.txt","size":3,"url":url,"proxy_url":url}]);
                 let upload = t.dispatch_input(message);
                 t.visible("attached9284").await;
-                t.until("attachment turn closed", || closed(3)).await;
+                t.until("attachment turn closed", || closed(4)).await;
                 t.assert_injection_delay(&upload, "upload9284");
                 assert!(
-                    t.receipts("inputs")[2]["prompt"]
+                    t.receipts("inputs")[3]["prompt"]
                         .as_str()
                         .unwrap()
                         .contains("one.txt")
                 );
                 t.http_prompt("http9284", "fixture-9284", "accepted9284", false)
                     .await;
-                t.until("HTTP follow-up closed", || closed(4)).await;
-                markers.extend(["upload9284", "http9284"]);
-                answers.extend(["attached9284", "accepted9284"]);
+                t.until("HTTP follow-up closed", || closed(5)).await;
+                markers.extend(["alert9284", "upload9284", "http9284"]);
+                answers.extend(["notified9284", "attached9284", "accepted9284"]);
             }
             t.assert_inputs(&markers);
             let inputs = t.receipts("inputs");
