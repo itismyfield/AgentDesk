@@ -22,6 +22,8 @@ pub use user_receipt::{PaneIdentity, UserReceipt};
 
 #[path = "input/startup_dialog.rs"]
 mod draft_hold;
+#[cfg(unix)]
+pub(crate) use draft_hold::HerdrTrust;
 pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
 
 use crate::services::provider::{CancelToken, cancel_requested};

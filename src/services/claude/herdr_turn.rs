@@ -631,7 +631,7 @@ fn session_started(
     runtime: &Handle,
     hooks: &mut broadcast::Receiver<HookEvent>,
     (session_id, nonce, resume): (&str, &str, bool),
-    exited: &mut dyn FnMut() -> bool,
+    startup: &mut dyn FnMut() -> Result<bool, String>,
 ) -> Result<(), String> {
     let deadline = Instant::now() + SESSION_START_WAIT;
     let timed_out = |detail: &str| {
@@ -660,7 +660,7 @@ fn session_started(
                 return Ok(());
             }
             Ok(Err(RecvError::Closed)) => return Err("herdr turn: hook events closed".into()),
-            _ if exited() => {
+            _ if startup()? => {
                 let detail =
                     format!("herdr turn: provider exited before SessionStart of {session_id}");
                 return Err(timed_out(&detail));

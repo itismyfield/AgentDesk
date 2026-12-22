@@ -90,7 +90,6 @@ pub(super) fn prepare(
         owner_first,
     )?;
     session_prompt::record(launch_config.system_prompt.as_deref(), resume);
-    project_trust::record_before_launch(claude_home, working_dir_path);
     let launch_script_path = session_files.launch_script_path.clone();
     *prepared_session_files = Some(session_files);
     let script = std::fs::read_to_string(&launch_script_path)

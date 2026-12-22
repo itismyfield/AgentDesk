@@ -5,6 +5,8 @@ use std::path::Path;
 /// dialog-specific marker line and never fires on the footer alone.
 const DIALOG_FOOTER_MARKER: &str = "Enter to confirm";
 const RESUME_FROM_SUMMARY_MARKER: &str = "Resume from summary";
+const FOLDER: &str = "Trust this folder?";
+const REPOSITORY: &str = "Trust this repository?";
 const WORKSPACE_TRUST_MARKER: &str = "Quick safety check";
 const WORKSPACE_TRUST_PATH_HEADER: &str = "Accessing workspace:";
 const RATE_LIMIT_FALLBACK_LIMIT_MARKER: &str = "You've hit your usage limit for the current model";
@@ -61,6 +63,11 @@ fn rsplit_once_ascii_icase<'a>(haystack: &'a str, needle: &str) -> Option<(&'a s
 pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStartupDialog> {
     if !contains_ascii_icase(pane_tail, DIALOG_FOOTER_MARKER) {
         return None;
+    }
+    if let Some((_, workspace)) = confirmation_at_bottom(pane_tail).and_then(trust_heading) {
+        return Some(ClaudeStartupDialog::WorkspaceTrust {
+            workspace: workspace.into(),
+        });
     }
     if contains_ascii_icase(pane_tail, RESUME_FROM_SUMMARY_MARKER) {
         return Some(ClaudeStartupDialog::ResumeFromSummary);
@@ -131,8 +138,29 @@ pub(crate) fn startup_dialog_at_bottom(capture: &str, scan_lines: usize) -> Opti
     Some(match detect_claude_startup_dialog(tail)? {
         ClaudeStartupDialog::ResumeFromSummary => RESUME_FROM_SUMMARY_MARKER,
         ClaudeStartupDialog::RateLimitFallback => RATE_LIMIT_FALLBACK_OPTION_MARKER,
-        ClaudeStartupDialog::WorkspaceTrust { .. } => WORKSPACE_TRUST_MARKER,
+        ClaudeStartupDialog::WorkspaceTrust { .. } => {
+            trust_heading(tail).map_or(WORKSPACE_TRUST_MARKER, |(heading, _)| heading)
+        }
     })
+}
+
+fn trust_heading(capture: &str) -> Option<(&'static str, &str)> {
+    let rows = capture
+        .lines()
+        .map(str::trim)
+        .filter(|row| !row.is_empty())
+        .rev();
+    let mut path = "";
+    for row in rows {
+        if let Some(heading) = [FOLDER, REPOSITORY]
+            .into_iter()
+            .find(|title| row.eq_ignore_ascii_case(title))
+        {
+            return Some((heading, path));
+        }
+        path = row;
+    }
+    None
 }
 
 #[derive(PartialEq, Eq)]
@@ -159,9 +187,14 @@ impl<'a> TrustMenu<'a> {
                 })
                 .map_or(choice, |(_, label)| label)
         });
+        let accept = match trust_heading(body) {
+            Some((_, path)) if !Path::new(path).is_dir() => return None,
+            Some((REPOSITORY, _)) => "Yes, I trust this repository",
+            _ => "Yes, I trust this folder",
+        };
         let yes = labels
             .iter()
-            .position(|label| label.eq_ignore_ascii_case("Yes, I trust this folder"))?;
+            .position(|label| label.eq_ignore_ascii_case(accept))?;
         if !labels[1 - yes].eq_ignore_ascii_case("No, exit") {
             return None;
         }
@@ -192,15 +225,25 @@ impl<'a> TrustMenu<'a> {
 /// else — the observed case being `/` from a missing channel→workspace
 /// mapping — is a spawn-config bug that must surface as an error, not get
 /// rubber-stamped into a root-trusted Claude.
-pub(crate) fn workspace_trust_auto_accept_allowed(workspace: &str, home: Option<&Path>) -> bool {
+fn workspace_trust_auto_accept_allowed(workspace: &str, home: Option<&Path>) -> bool {
     let Some(home) = home else {
         return false;
     };
-    if workspace.is_empty() {
+    let path = Path::new(workspace);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
         return false;
     }
-    let workspace = Path::new(workspace);
-    workspace.is_absolute() && workspace.starts_with(home)
+    match (path.canonicalize(), home.canonicalize()) {
+        (Ok(path), Ok(home)) => path != home && path.starts_with(home),
+        (Err(error), _) if error.kind() == std::io::ErrorKind::NotFound => {
+            path != home && path.starts_with(home)
+        }
+        _ => false,
+    }
 }
 
 /// The trust dialog renders the workspace path on its own line below the

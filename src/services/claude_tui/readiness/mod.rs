@@ -4,7 +4,7 @@ mod closed_turn;
 pub mod compact;
 #[cfg(unix)]
 pub use source::adopt_awaiting_clear;
-mod dialog;
+pub(super) mod dialog;
 mod evidence;
 pub mod idle;
 mod restored_reply;

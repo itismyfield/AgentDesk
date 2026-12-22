@@ -8,8 +8,8 @@ use crate::services::provider::CancelToken;
 use crate::services::tui_input::submission_tmux::guarded::PaneIdentity;
 use std::time::{Duration, Instant};
 
-const MAX_DISMISSALS: usize = 5;
-const SETTLE: Duration = Duration::from_millis(500);
+pub(in crate::services::claude_tui) const MAX_DISMISSALS: usize = 5;
+pub(in crate::services::claude_tui) const SETTLE: Duration = Duration::from_millis(500);
 
 pub(super) struct DialogWait {
     readiness: PromptReadinessKind,

@@ -62,12 +62,12 @@ pub(super) fn fresh(
     }
 }
 
-pub(super) fn watch<'a>(
+pub(super) fn watch_startup<'a>(
     turn: &'a HerdrTurn<'_>,
     runtime: &'a Handle,
     ports: &'a dyn HerdrTurnPorts,
     nonce: &'a str,
-) -> impl FnMut() -> bool + 'a {
+) -> impl FnMut() -> Result<bool, String> + 'a {
     let record_of = move || match runtime.block_on(load(turn.pool, &turn.owner)) {
         HostedLookup::Found(found) => match found.record {
             HostedRecord::Known(record) if record.execution_nonce == nonce => Some(record),
@@ -76,12 +76,22 @@ pub(super) fn watch<'a>(
         _ => None,
     };
     let mut execution = None;
+    let mut trust = crate::services::claude_tui::input::HerdrTrust::default();
     move || {
         if execution.is_none() {
             execution = record_of();
         }
-        execution
-            .as_ref()
-            .is_some_and(|record| ports.provider_exited(record))
+        let Some(record) = &execution else {
+            return Ok(false);
+        };
+        if ports.provider_exited(record) {
+            return Ok(true);
+        }
+        if !trust.finished()
+            && let Ok(target) = super::gate(record)
+        {
+            trust.poll(&target, turn.cancel.as_deref())?;
+        }
+        Ok(false)
     }
 }

@@ -553,6 +553,25 @@ impl TuiInputAction {
     }
 }
 
+#[cfg(unix)]
+pub(super) fn herdr_trust_key(
+    target: &HerdrTarget,
+    key: HostKey,
+    cancel: Option<&CancelToken>,
+) -> Result<(), String> {
+    writer(
+        target.pane_id(),
+        target,
+        AuthorizedHostTarget::herdr(target),
+        cancel,
+        Protocol::Claude {
+            post_paste_settle: POST_PASTE_BUFFER_SETTLE,
+        },
+    )
+    .apply(Step::Key(key))
+    .map_err(|run| format!("Claude trust key failed: {run:?}"))
+}
+
 /// A plan on a Herdr pane: its own gate admits each write and pins the server for it.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn run_herdr(

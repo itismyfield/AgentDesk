@@ -79,30 +79,90 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
                 _ => Err("Claude workspace trust key was not confirmed".into()),
             }
         };
-        let changed =
-            || "Claude workspace trust menu or pane changed before confirmation".to_owned();
+        confirm_selection(menu, read, send, settle)
+    })
+}
+
+fn confirm_selection(
+    menu: &TrustMenu<'_>,
+    read: impl Fn() -> Option<String>,
+    send: impl Fn(HostKey) -> Result<(), String>,
+    settle: Duration,
+) -> Result<bool, String> {
+    let changed = || "Claude workspace trust menu or pane changed before confirmation".to_owned();
+    let shown = read().ok_or_else(changed)?;
+    if TrustMenu::read(&shown).as_ref() != Some(menu) {
+        return Err(changed());
+    }
+    let direction = match menu.selection_order() {
+        std::cmp::Ordering::Less => Some(HostKey::Down),
+        std::cmp::Ordering::Greater => Some(HostKey::Up),
+        std::cmp::Ordering::Equal => None,
+    };
+    if let Some(direction) = direction {
+        send(direction)?;
+        std::thread::sleep(settle);
         let shown = read().ok_or_else(changed)?;
-        if TrustMenu::read(&shown).as_ref() != Some(menu) {
+        let shown = TrustMenu::read(&shown).ok_or_else(changed)?;
+        if &shown == menu {
+            return Ok(false);
+        }
+        if !menu.confirmed_by(&shown) {
             return Err(changed());
         }
-        let direction = match menu.selection_order() {
-            std::cmp::Ordering::Less => Some(HostKey::Down),
-            std::cmp::Ordering::Greater => Some(HostKey::Up),
-            std::cmp::Ordering::Equal => None,
+    }
+    send(HostKey::Enter)?;
+    Ok(true)
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct HerdrTrust {
+    attempts: usize,
+    confirmed: bool,
+}
+
+#[cfg(unix)]
+impl HerdrTrust {
+    pub(crate) fn finished(&self) -> bool {
+        self.confirmed
+            || self.attempts >= crate::services::claude_tui::readiness::dialog::MAX_DISMISSALS
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        target: &crate::services::session_host::HerdrTarget,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), String> {
+        use crate::services::claude_tui::startup_dialog::{
+            StartupDialogPlan, plan_startup_dialog_response,
         };
-        if let Some(direction) = direction {
-            send(direction)?;
-            std::thread::sleep(settle);
-            let shown = read().ok_or_else(changed)?;
-            let shown = TrustMenu::read(&shown).ok_or_else(changed)?;
-            if &shown == menu {
-                return Ok(false);
-            }
-            if !menu.confirmed_by(&shown) {
-                return Err(changed());
-            }
+        let Some(capture) = target.capture(-80) else {
+            return Ok(());
+        };
+        let Some(dialog @ ClaudeStartupDialog::WorkspaceTrust { .. }) =
+            detect_claude_startup_dialog(&capture)
+        else {
+            return Ok(());
+        };
+        let Some(menu) = TrustMenu::read(&capture) else {
+            return Ok(());
+        };
+        if plan_startup_dialog_response(&dialog) != StartupDialogPlan::ConfirmWorkspaceTrust {
+            return Err("Claude refused workspace trust outside the operator home".into());
         }
-        send(HostKey::Enter)?;
-        Ok(true)
-    })
+        let read = || {
+            target
+                .capture(-80)
+                .filter(|shown| detect_claude_startup_dialog(shown).as_ref() == Some(&dialog))
+        };
+        self.attempts += 1;
+        self.confirmed = confirm_selection(
+            &menu,
+            read,
+            |key| host_input::herdr_trust_key(target, key, cancel),
+            crate::services::claude_tui::readiness::dialog::SETTLE,
+        )?;
+        Ok(())
+    }
 }
