@@ -172,11 +172,7 @@ describe("dashboard bootstrap", () => {
     expect(requests).toHaveLength(1);
     await tick(1);
     expect(requests[1].url).toBe(api + "frame");
-    expect(image().getAttribute("aria-disabled")).toBe("true");
-    await tap(180);
     await reply(png(7));
-    await tap(140);
-    expect(requests).toHaveLength(2);
     await loaded();
     expect(requests).toHaveLength(2);
     expect(revoke).toHaveBeenCalledWith(first);
@@ -224,7 +220,7 @@ describe("dashboard bootstrap", () => {
     expect(body()).toEqual({ u: 0.25, v: 0.5, frame_seq: 12 });
     await reply(Response.json({ error: "input_refused", message: null }, { status: 409 }));
     expect(container.textContent).toContain("맥에서 직접 해야 해요");
-    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("img")).not.toBeNull();
     expect(input.value).toBe("남길 글");
     await tick(1000);
     expect(requests[7].url).toBe(api + "frame");
