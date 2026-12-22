@@ -2,8 +2,6 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use sqlx::Row;
 
-use crate::domain::automation_contract::PIPELINE_STAGE_ID;
-
 use super::{
     RoutineStore, bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
 };
@@ -50,8 +48,6 @@ impl RoutineStore {
         const CAP_API_FRICTION: i64 = 15;
         const CAP_OUTBOX: i64 = 10;
         const CAP_ROUTINE_RUNS: i64 = 25;
-        const CAP_KANBAN: i64 = 10;
-        const CAP_DISPATCHES: i64 = 10;
         const CAP_SESSION: i64 = 10;
         const CAP_AUDIT_LOGS: i64 = 10;
 
@@ -64,8 +60,6 @@ impl RoutineStore {
         let run_obs = self
             .fetch_routine_run_observations(current_script_ref, CAP_ROUTINE_RUNS)
             .await;
-        let kanban_obs = self.fetch_kanban_stale_observations(CAP_KANBAN).await;
-        let dispatch_obs = self.fetch_dispatch_retry_observations(CAP_DISPATCHES).await;
         let session_obs = self.fetch_session_pattern_observations(CAP_SESSION).await;
         let audit_obs = self.fetch_audit_log_observations(CAP_AUDIT_LOGS).await;
 
@@ -76,8 +70,6 @@ impl RoutineStore {
             friction_obs.into(),
             outbox_obs.into(),
             run_obs.into(),
-            kanban_obs.into(),
-            dispatch_obs.into(),
             session_obs.into(),
             audit_obs.into(),
         ];
@@ -371,151 +363,6 @@ impl RoutineStore {
         run_obs
     }
 
-    /// Source 5: kanban_cards stale or blocked.
-    async fn fetch_kanban_stale_observations(&self, cap: i64) -> Vec<serde_json::Value> {
-        let kanban_rows = match sqlx::query(
-            r#"
-            SELECT id,
-                   COALESCE(NULLIF(TRIM(title), ''), id) AS title,
-                   status,
-                   COALESCE(assigned_agent_id, '') AS assigned_agent_id,
-                   blocked_reason,
-                   GREATEST(updated_at, created_at) AS last_seen_at,
-                   EXTRACT(EPOCH FROM (NOW() - GREATEST(updated_at, created_at))) / 3600.0
-                       AS stuck_hours
-            FROM kanban_cards
-            WHERE status NOT IN ('done', 'cancelled', 'archived', 'detached')
-              AND (pipeline_stage_id IS NULL OR pipeline_stage_id != $1)
-              AND GREATEST(updated_at, created_at) < NOW() - INTERVAL '24 hours'
-              AND (
-                    blocked_reason IS NOT NULL
-                    OR GREATEST(updated_at, created_at) < NOW() - INTERVAL '48 hours'
-                  )
-            ORDER BY GREATEST(updated_at, created_at) ASC
-            LIMIT $2
-            "#,
-        )
-        .bind(PIPELINE_STAGE_ID)
-        .bind(cap)
-        .fetch_all(&*self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, error = %error, "skipping kanban stale observation source");
-                Vec::new()
-            }
-        };
-
-        let mut kanban_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &kanban_rows {
-            let card_id: String = row.try_get("id").unwrap_or_default();
-            let title: String = row.try_get("title").unwrap_or_default();
-            let status: String = row.try_get("status").unwrap_or_default();
-            let assigned: String = row.try_get("assigned_agent_id").unwrap_or_default();
-            let blocked_reason: Option<String> = row.try_get("blocked_reason").ok().flatten();
-            let last_seen_at: DateTime<Utc> =
-                row.try_get("last_seen_at").unwrap_or_else(|_| Utc::now());
-            let stuck_hours: f64 = row.try_get("stuck_hours").unwrap_or(0.0);
-            let stuck_days = (stuck_hours / 24.0).round() as u32;
-            let summary = if let Some(ref reason) = blocked_reason {
-                format!(
-                    "kanban blocked: {} ({}d, agent={}) — {}",
-                    truncate_chars(&title, 80),
-                    stuck_days,
-                    assigned,
-                    truncate_chars(reason, 80)
-                )
-            } else {
-                format!(
-                    "kanban stale: {} ({}d stuck in {}, agent={})",
-                    truncate_chars(&title, 80),
-                    stuck_days,
-                    status,
-                    assigned
-                )
-            };
-            let weight: u8 = if blocked_reason.is_some() { 2 } else { 1 };
-            // Group by status so multiple stale cards accumulate under one candidate
-            // (per-card signature would never reach evidence_count >= 5 gate)
-            let sig_group = if blocked_reason.is_some() {
-                "blocked"
-            } else {
-                &status
-            };
-            kanban_obs.push(serde_json::json!({
-                "timestamp": last_seen_at.to_rfc3339(),
-                "source": "kanban_stale",
-                "category": "kanban-flow",
-                "signature": format!("kanban-stale:{sig_group}"),
-                "summary": truncate_chars(&summary, 240),
-                "weight": weight,
-                "occurrences": stuck_days.clamp(1, 50),
-                "evidence_ref": format!("kanban_cards:{card_id}"),
-            }));
-        }
-        kanban_obs
-    }
-
-    /// Source 6: task_dispatches high-retry.
-    async fn fetch_dispatch_retry_observations(&self, cap: i64) -> Vec<serde_json::Value> {
-        let dispatch_rows = match sqlx::query(
-            r#"
-            SELECT id,
-                   COALESCE(NULLIF(TRIM(title), ''), id) AS title,
-                   from_agent_id,
-                   to_agent_id,
-                   status,
-                   retry_count,
-                   GREATEST(updated_at, created_at) AS last_seen_at
-            FROM task_dispatches
-            WHERE retry_count >= 2
-              AND status IN ('failed', 'error', 'pending', 'in_progress')
-              AND GREATEST(updated_at, created_at) > NOW() - INTERVAL '24 hours'
-            ORDER BY retry_count DESC, GREATEST(updated_at, created_at) DESC
-            LIMIT $1
-            "#,
-        )
-        .bind(cap)
-        .fetch_all(&*self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, error = %error, "skipping dispatch retry observation source");
-                Vec::new()
-            }
-        };
-
-        let mut dispatch_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &dispatch_rows {
-            let dispatch_id: String = row.try_get("id").unwrap_or_default();
-            let title: String = row.try_get("title").unwrap_or_default();
-            let from_agent: String = row.try_get("from_agent_id").unwrap_or_default();
-            let to_agent: String = row.try_get("to_agent_id").unwrap_or_default();
-            let status: String = row.try_get("status").unwrap_or_default();
-            let retry_count: i64 = row.try_get("retry_count").unwrap_or(0);
-            let last_seen_at: DateTime<Utc> =
-                row.try_get("last_seen_at").unwrap_or_else(|_| Utc::now());
-            let summary = format!(
-                "dispatch {status} ×{retry_count} retries: {} ({from_agent}→{to_agent})",
-                truncate_chars(&title, 100)
-            );
-            dispatch_obs.push(serde_json::json!({
-                "timestamp": last_seen_at.to_rfc3339(),
-                "source": "dispatch_retry",
-                "category": "dispatch-retry",
-                "signature": format!("dispatch-retry:{from_agent}:{to_agent}:{status}"),
-                "summary": truncate_chars(&summary, 240),
-                "weight": 2,
-                "occurrences": (retry_count as u64).clamp(1, 50),
-                "evidence_ref": format!("task_dispatches:{dispatch_id}"),
-            }));
-        }
-        dispatch_obs
-    }
-
-    /// Source 7: session_transcripts repeated error patterns per agent.
     async fn fetch_session_pattern_observations(&self, cap: i64) -> Vec<serde_json::Value> {
         let session_rows = match sqlx::query(
             r#"
@@ -582,48 +429,20 @@ impl RoutineStore {
         session_obs
     }
 
-    /// Source 8: audit/log signals grouped by action/source.
     async fn fetch_audit_log_observations(&self, cap: i64) -> Vec<serde_json::Value> {
         let audit_rows = match sqlx::query(
             r#"
-            WITH grouped_logs AS (
-                SELECT 'audit_logs' AS source_table,
-                       COALESCE(NULLIF(entity_type, ''), 'unknown') AS entity_type,
-                       COALESCE(NULLIF(action, ''), 'updated') AS action,
-                       COALESCE(NULLIF(actor, ''), 'system') AS actor,
-                       COUNT(*)::BIGINT AS occurrence_count,
-                       MAX(timestamp) AS last_seen_at
-                FROM audit_logs
-                WHERE timestamp > NOW() - INTERVAL '24 hours'
-                GROUP BY COALESCE(NULLIF(entity_type, ''), 'unknown'),
-                         COALESCE(NULLIF(action, ''), 'updated'),
-                         COALESCE(NULLIF(actor, ''), 'system')
-                HAVING COUNT(*) >= 3
-
-                UNION ALL
-
-                SELECT 'kanban_audit_logs' AS source_table,
-                       'kanban_card' AS entity_type,
-                       CONCAT(
-                           COALESCE(NULLIF(from_status, ''), 'unknown'),
-                           '->',
-                           COALESCE(NULLIF(to_status, ''), 'unknown')
-                       ) AS action,
-                       COALESCE(NULLIF(source, ''), 'system') AS actor,
-                       COUNT(*)::BIGINT AS occurrence_count,
-                       MAX(created_at) AS last_seen_at
-                FROM kanban_audit_logs
-                WHERE created_at > NOW() - INTERVAL '24 hours'
-                GROUP BY CONCAT(
-                             COALESCE(NULLIF(from_status, ''), 'unknown'),
-                             '->',
-                             COALESCE(NULLIF(to_status, ''), 'unknown')
-                         ),
-                         COALESCE(NULLIF(source, ''), 'system')
-                HAVING COUNT(*) >= 3
-            )
-            SELECT source_table, entity_type, action, actor, occurrence_count, last_seen_at
-            FROM grouped_logs
+            SELECT COALESCE(NULLIF(entity_type, ''), 'unknown') AS entity_type,
+                   COALESCE(NULLIF(action, ''), 'updated') AS action,
+                   COALESCE(NULLIF(actor, ''), 'system') AS actor,
+                   COUNT(*)::BIGINT AS occurrence_count,
+                   MAX(timestamp) AS last_seen_at
+            FROM audit_logs
+            WHERE timestamp > NOW() - INTERVAL '24 hours'
+            GROUP BY COALESCE(NULLIF(entity_type, ''), 'unknown'),
+                     COALESCE(NULLIF(action, ''), 'updated'),
+                     COALESCE(NULLIF(actor, ''), 'system')
+            HAVING COUNT(*) >= 3
             ORDER BY occurrence_count DESC, last_seen_at DESC
             LIMIT $1
             "#,
@@ -641,7 +460,6 @@ impl RoutineStore {
 
         let mut audit_obs: Vec<serde_json::Value> = Vec::new();
         for row in &audit_rows {
-            let source_table: String = row.try_get("source_table").unwrap_or_default();
             let entity_type: String = row.try_get("entity_type").unwrap_or_default();
             let action: String = row.try_get("action").unwrap_or_default();
             let actor: String = row.try_get("actor").unwrap_or_default();
@@ -649,17 +467,17 @@ impl RoutineStore {
             let last_seen_at: DateTime<Utc> =
                 row.try_get("last_seen_at").unwrap_or_else(|_| Utc::now());
             let summary = format!(
-                "{source_table} repeated {entity_type}:{action} by {actor} ×{occurrence_count}"
+                "audit_logs repeated {entity_type}:{action} by {actor} ×{occurrence_count}"
             );
             audit_obs.push(serde_json::json!({
                 "timestamp": last_seen_at.to_rfc3339(),
                 "source": "audit_log",
                 "category": "log-signal",
-                "signature": format!("log-signal:{source_table}:{entity_type}:{action}:{actor}"),
+                "signature": format!("log-signal:audit_logs:{entity_type}:{action}:{actor}"),
                 "summary": truncate_chars(&summary, 240),
                 "weight": if occurrence_count >= 5 { 2 } else { 1 },
                 "occurrences": (occurrence_count as u32).clamp(1, 50),
-                "evidence_ref": format!("audit_logs:{source_table}:{entity_type}:{action}:{actor}"),
+                "evidence_ref": format!("audit_logs:audit_logs:{entity_type}:{action}:{actor}"),
             }));
         }
         audit_obs

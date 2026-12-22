@@ -92,9 +92,11 @@ fn claude_stdio(text: &str) -> Vec<StdioCommand> {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
     };
-    value["mcpServers"]
-        .as_object()
-        .into_iter()
+    let projects = value["projects"].as_object().into_iter();
+    projects
+        .flat_map(|projects| projects.values())
+        .chain([&value])
+        .filter_map(|scope| scope["mcpServers"].as_object())
         .flat_map(|servers| servers.values())
         .filter_map(|server| {
             if (!server["type"].is_null() && server["type"] != "stdio")

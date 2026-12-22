@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 
-_manifest_latest_migration_name() {
+_manifest_source_field() {
     local manifest="${RELEASE_SOURCE_ROLLBACK_RECORD:-$ADK_REL/runtime/release-source.json}"
     [ -f "$manifest" ] || return 1
-    python3 - "$manifest" <<'PY' 2>/dev/null
+    python3 - "$manifest" "$1" <<'PY' 2>/dev/null
 import json
 import sys
 
@@ -12,7 +12,7 @@ try:
         data = json.load(handle)
 except Exception:
     sys.exit(1)
-value = data.get("latest_postgres_migration") or ""
+value = data.get(sys.argv[2]) or ""
 if not value:
     sys.exit(1)
 print(value)
@@ -20,19 +20,26 @@ PY
 }
 
 _migration_floor_may_advance() {
-    local new_path new_name old_name
+    local new_path new_name old_name old_head added
     new_path="$(_latest_postgres_migration_path 2>/dev/null || true)"
     if [ -z "$new_path" ]; then
         echo "  ⚠ [migration-floor] cannot resolve the latest migration under $REPO/migrations/postgres — assuming it may advance" >&2
         return 0
     fi
     new_name="$(basename "$new_path")"
-    old_name="$(_manifest_latest_migration_name || true)"
+    old_name="$(_manifest_source_field latest_postgres_migration || true)"
     if [ -z "$old_name" ]; then
         echo "  ⚠ [migration-floor] no previous-deploy migration record ($ADK_REL/runtime/release-source.json) — assuming ${new_name} may advance" >&2
         return 0
     fi
-    _migration_advanced "$new_name" "$old_name"
+    _migration_advanced "$new_name" "$old_name" && return 0
+    old_head="$(_manifest_source_field repo_head || true)"
+    if [ -z "$old_head" ] || ! added="$(git -C "$REPO" diff --name-only --no-renames --diff-filter=A \
+        "$old_head" -- ':(glob)migrations/postgres/*.sql' 2>/dev/null)"; then
+        echo "  ⚠ [migration-floor] cannot compare migrations with the previous deploy (${old_head:-no repo_head}) — assuming they may advance" >&2
+        return 0
+    fi
+    [ -n "$added" ]
 }
 
 _rollback_would_brick_on_migration() {
