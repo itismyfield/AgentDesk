@@ -262,7 +262,8 @@ async fn render(
     let starter = parsed(&request.publication.forum_message_id)?;
     let mentions = discord::CreateAllowedMentions::new();
     let buttons = buttons(request, &request.button_handles, disabled);
-    let message = layout(request, &sections, &buttons, mentions);
+    let mut message = json!(layout(request, &sections, &buttons, mentions));
+    message["content"] = Value::Null;
     crate::services::discord::http::dispatch_channel_edit(http, thread, starter, message).await?;
     discussion::rendered(pool, request.request_id, &text).await?;
     Ok(thread)
