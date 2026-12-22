@@ -28,7 +28,7 @@ pub struct TestInstance {
     environment: environment::Environment,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TestTmuxHost {
     pub socket: PathBuf,
