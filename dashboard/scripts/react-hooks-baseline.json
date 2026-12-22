@@ -48,7 +48,6 @@
   "[\"kit/pro/handoff-swimlanes.tsx\",\"HandoffSwimlanes\",\"exhaustive-deps\",\"useEffect\",\"dismiss\"]": 1,
   "[\"kit/pro/inline-diff.tsx\",\"InlineDiff\",\"exhaustive-deps\",\"useEffect\",\"closeSheet\"]": 1,
   "[\"kit/pro/inline-diff.tsx\",\"InlineDiff\",\"exhaustive-deps\",\"useLayoutEffect\",\"clearState\"]": 1,
-  "[\"kit/pro/integration-settings.tsx\",\"IntegrationSettings\",\"exhaustive-deps\",\"useEffect\",\"optionId\"]": 1,
   "[\"kit/pro/petri-net.tsx\",\"PetriNet\",\"exhaustive-deps\",\"useEffect\",\"places\"]": 1,
   "[\"kit/pro/pii-redaction.tsx\",\"PiiRedaction\",\"exhaustive-deps\",\"useEffect\",\"runScan\"]": 1,
   "[\"kit/pro/provider-status.tsx\",\"ProviderStatus\",\"exhaustive-deps\",\"useEffect\",\"triggerRefresh\"]": 1,
