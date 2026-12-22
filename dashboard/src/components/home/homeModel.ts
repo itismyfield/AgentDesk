@@ -1,4 +1,4 @@
-import type { HomeLegacyCampaignSummary } from "../../api/campaigns";
+import type { Campaign, CampaignNode, CampaignNodeStatus } from "../../api/campaigns";
 import type { RoutineRecord } from "../../api/routines";
 import type { HealthResponse, RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { formatRelativeTime } from "../../app/shellFormatting";
@@ -18,15 +18,31 @@ import { withInferredLinkedAgents } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import { cardTitle, coerceTimestampMs } from "../agent-manager/kanban-utils";
+import { isLedgerHumanApprovalPending } from "../campaigns/campaignOverviewModel";
 import { campaignLocationQuery } from "../campaigns/relationsEditorModel";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
 import { progressOf } from "../projects/progress";
+import { workspaceOf, type WorkspaceId } from "../projects/workspaces";
 
 export type Tr = (ko: string, en: string) => string;
 export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
 
-export type HomeLegacySummary = HomeLegacyCampaignSummary;
+export interface HomeLegacySummary extends Pick<Campaign, "id" | "title" | "status" | "updated_at"> {
+  workspace: WorkspaceId;
+  node_total: number;
+  node_counts: Record<CampaignNodeStatus, number>;
+  pending_approvals: Array<Pick<CampaignNode, "id" | "title" | "assignee" | "issue_url" | "updated_at">>;
+}
+
+export function summarizeCampaign(campaign: Campaign): HomeLegacySummary {
+  const { id, title, status, updated_at, nodes } = campaign;
+  const node_counts: HomeLegacySummary["node_counts"] = { pending: 0, running: 0, blocked: 0, completed: 0, failed: 0, skipped: 0 };
+  for (const node of nodes) node_counts[node.status] += 1;
+  const pending_approvals = status === "completed" || status === "cancelled" ? [] : nodes.filter((node) =>
+    node.status !== "completed" && node.status !== "skipped" && isLedgerHumanApprovalPending(node.stage, node.next_action, node.blocker));
+  return { id, title, status, updated_at, workspace: workspaceOf(campaign), node_total: nodes.length, node_counts, pending_approvals };
+}
 
 export const CAMPAIGNS_PATH = "/projects";
 
