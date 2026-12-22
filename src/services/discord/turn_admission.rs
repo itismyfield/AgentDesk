@@ -45,12 +45,12 @@ fn has_operational_alert_provenance(text: &str) -> bool {
 
 pub fn is_allowed_turn_sender(
     allowed_bot_ids: &[u64],
-    announce_bot_id: Option<u64>,
+    command_bot_id: Option<u64>,
     author_id: u64,
     author_is_bot: bool,
     text: &str,
 ) -> bool {
-    if announce_bot_id.is_some_and(|id| id == author_id) {
+    if command_bot_id.is_some_and(|id| id == author_id) {
         if has_operational_alert_provenance(text) {
             return false;
         }
@@ -242,10 +242,10 @@ mod allowed_turn_sender_tests {
     }
 }
 
-pub async fn resolve_announce_bot_user_id(shared: &SharedData) -> Option<u64> {
+pub async fn resolve_command_bot_user_id(shared: &SharedData) -> Option<u64> {
     let registry = shared.health_registry()?;
     registry
-        .utility_bot_user_id(crate::domain::bot_role::UtilityBotRole::Announce)
+        .utility_bot_user_id(crate::domain::bot_role::UtilityBotRole::Command)
         .await
 }
 

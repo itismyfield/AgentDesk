@@ -99,7 +99,7 @@ mod tests {
             "status": "healthy",
             "version": "9.9.9",
             "providers": [
-                {"name": "announce", "connected": true},
+                {"name": "command", "connected": true},
                 {"name": "cc", "connected": false},
             ],
         });
@@ -119,7 +119,7 @@ mod tests {
         assert_eq!(out["server"]["version"], "9.9.9");
         assert_eq!(out["discord"]["available"], true);
         assert_eq!(out["discord"]["total"], 2);
-        assert_eq!(out["discord"]["connected"], json!(["announce"]));
+        assert_eq!(out["discord"]["connected"], json!(["command"]));
         assert_eq!(out["discord"]["offline"], json!(["cc"]));
         let (total, working) = session_tallies(sessions["sessions"].as_array().unwrap());
         assert_eq!((total, working), (6, 3));

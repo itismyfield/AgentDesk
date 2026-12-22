@@ -715,7 +715,7 @@ async fn agent_routine_enqueues_one_input_in_the_bound_channel_or_a_new_thread_p
             assert_eq!(
                 rows,
                 vec![(
-                    "announce".into(),
+                    "command".into(),
                     format!("channel:{expected}"),
                     "<@410> brief".into(),
                     "routine_input".into()

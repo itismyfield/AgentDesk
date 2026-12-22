@@ -5,14 +5,14 @@ use super::{
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
-use crate::services::discord::announce_audit::AnnounceActor;
+use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, send_message_with_backends_and_delivery_options,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-pub(crate) struct AgentAnnounceRequest<'a> {
+pub(crate) struct AgentCommandRequest<'a> {
     pub(crate) from_agent_id: &'a str,
     pub(crate) to_agent_id: &'a str,
     pub(crate) message: &'a str,
@@ -25,10 +25,10 @@ pub(crate) struct AgentAnnounceRequest<'a> {
 pub(crate) async fn send_agent_handoff(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
-    request: AgentAnnounceRequest<'_>,
-    audit_actor: AnnounceActor,
+    request: AgentCommandRequest<'_>,
+    audit_actor: CommandActor,
 ) -> Result<AgentHandoffResponse, AgentHandoffError> {
-    let AgentAnnounceRequest {
+    let AgentCommandRequest {
         from_agent_id,
         to_agent_id,
         message,
@@ -85,11 +85,11 @@ pub(crate) async fn send_agent_handoff(
         &target,
         &content,
         from_agent_id,
-        UtilityBotRole::Announce.alias(),
+        UtilityBotRole::Command.alias(),
         None,
         delivery_id,
         ManualOutboundOptions {
-            announce_audit_actor: Some(audit_actor),
+            command_audit_actor: Some(audit_actor),
             ..Default::default()
         },
     )
@@ -111,7 +111,7 @@ pub(crate) async fn send_agent_handoff(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        bot: UtilityBotRole::Announce.alias(),
+        bot: UtilityBotRole::Command.alias(),
         prefixed: prefix,
     })
 }

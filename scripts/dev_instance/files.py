@@ -12,8 +12,8 @@ import uuid
 from pathlib import Path
 
 
-LIVE_CREDENTIAL_NAMES = frozenset({"claude_bot_token", "codex_bot_token", "announce_bot_token", "notify_bot_token"})
-AGY_CREDENTIAL_NAMES = frozenset({"antigravity_bot_token", "announce_bot_token", "notify_bot_token"})
+LIVE_CREDENTIAL_NAMES = frozenset({"claude_bot_token", "codex_bot_token", "command_bot_token", "notify_bot_token"})
+AGY_CREDENTIAL_NAMES = frozenset({"antigravity_bot_token", "command_bot_token", "notify_bot_token"})
 # Optional agy provider key beside the bot tokens; it is never probed on Discord.
 AGY_PROVIDER_CREDENTIAL_NAMES = frozenset({"gemini_api_key"})
 # Each live profile admits exactly one of these credential sets.

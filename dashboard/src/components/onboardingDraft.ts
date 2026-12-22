@@ -50,9 +50,9 @@ export interface OnboardingDraft {
   updatedAtMs: number;
   step: number;
   providerBots: ProviderBotEntry[];
-  announceToken: string;
+  commandToken: string;
   notifyToken: string;
-  announceBotInfo: BotInfo | null;
+  commandBotInfo: BotInfo | null;
   notifyBotInfo: BotInfo | null;
   providerStatuses: Record<string, ProviderStatus>;
   selectedTemplate: string | null;
@@ -105,9 +105,9 @@ interface ServerOnboardingDraft {
   updated_at_ms?: number;
   step?: number;
   provider_bots?: ServerOnboardingDraftProviderBot[];
-  announce_token?: string;
+  command_token?: string;
   notify_token?: string;
-  announce_bot_info?: ServerOnboardingDraftBotInfo | null;
+  command_bot_info?: ServerOnboardingDraftBotInfo | null;
   notify_bot_info?: ServerOnboardingDraftBotInfo | null;
   provider_statuses?: Record<string, ProviderStatus>;
   selected_template?: string | null;
@@ -152,7 +152,11 @@ function normalizeProviderBots(parsed: Partial<OnboardingDraft>["providerBots"])
   return bots.length > 0 ? bots : [{ provider: "claude", token: "", botInfo: null }];
 }
 
-type StoredOnboardingDraft = Partial<OnboardingDraft> & { commandBots?: ProviderBotEntry[] };
+type StoredOnboardingDraft = Partial<OnboardingDraft> & {
+  commandBots?: ProviderBotEntry[];
+  announceToken?: string;
+  announceBotInfo?: BotInfo | null;
+};
 
 export function normalizeOnboardingDraft(parsed: StoredOnboardingDraft | null | undefined): OnboardingDraft | null {
   if (!parsed || parsed.version !== 1) return null;
@@ -161,9 +165,9 @@ export function normalizeOnboardingDraft(parsed: StoredOnboardingDraft | null | 
     updatedAtMs: typeof parsed.updatedAtMs === "number" ? parsed.updatedAtMs : 0,
     step: typeof parsed.step === "number" ? parsed.step : 1,
     providerBots: normalizeProviderBots(parsed.providerBots ?? parsed.commandBots),
-    announceToken: parsed.announceToken ?? "",
+    commandToken: parsed.commandToken ?? parsed.announceToken ?? "",
     notifyToken: parsed.notifyToken ?? "",
-    announceBotInfo: normalizeBotInfo(parsed.announceBotInfo),
+    commandBotInfo: normalizeBotInfo(parsed.commandBotInfo ?? parsed.announceBotInfo),
     notifyBotInfo: normalizeBotInfo(parsed.notifyBotInfo),
     providerStatuses: parsed.providerStatuses ?? {},
     selectedTemplate: parsed.selectedTemplate ?? null,
@@ -186,7 +190,7 @@ export function isMeaningfulOnboardingDraft(draft: OnboardingDraft | null | unde
   return (
     draft.step > 1 ||
     draft.providerBots.some((bot) => Boolean(bot.token.trim())) ||
-    Boolean(draft.announceToken.trim()) ||
+    Boolean(draft.commandToken.trim()) ||
     Boolean(draft.notifyToken.trim()) ||
     Object.keys(draft.providerStatuses).length > 0 ||
     Boolean(draft.selectedTemplate) ||
@@ -229,9 +233,9 @@ export function serverDraftToLocalDraft(serverDraft: ServerOnboardingDraft | nul
             botInfo: normalizeBotInfo(entry.bot_info),
           }))
         : undefined,
-    announceToken: serverDraft.announce_token ?? "",
+    commandToken: serverDraft.command_token ?? "",
     notifyToken: serverDraft.notify_token ?? "",
-    announceBotInfo: normalizeBotInfo(serverDraft.announce_bot_info),
+    commandBotInfo: normalizeBotInfo(serverDraft.command_bot_info),
     notifyBotInfo: normalizeBotInfo(serverDraft.notify_bot_info),
     providerStatuses: serverDraft.provider_statuses ?? {},
     selectedTemplate: serverDraft.selected_template ?? null,
@@ -307,8 +311,8 @@ export function restoreServerDraftTokens(
         restored.providerBots = [...restored.providerBots, { ...localBot }];
       }
     }
-    if (!restored.announceToken && localDraft.announceToken) {
-      restored.announceToken = localDraft.announceToken;
+    if (!restored.commandToken && localDraft.commandToken) {
+      restored.commandToken = localDraft.commandToken;
     }
     if (!restored.notifyToken && localDraft.notifyToken) {
       restored.notifyToken = localDraft.notifyToken;

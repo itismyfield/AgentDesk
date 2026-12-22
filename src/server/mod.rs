@@ -484,7 +484,7 @@ mod message_outbox_retry_tests {
             crate::services::message_outbox::OutboxMessage {
                 target: "channel:123",
                 content: "hello",
-                bot: "notify",
+                bot: "announce",
                 source: "system",
                 reason_code: None,
                 session_key: None,
@@ -495,6 +495,7 @@ mod message_outbox_retry_tests {
         .expect("new message outbox row");
         let claimed = super::claim_pending_message_outbox_batch_pg(&pool, "old-owner").await;
         assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].bot, "command");
 
         sqlx::query(
             "UPDATE message_outbox
