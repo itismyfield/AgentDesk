@@ -38,7 +38,7 @@ pub(crate) enum LatencyWindow {
 }
 
 impl LatencyWindow {
-    fn parse(raw: Option<&str>) -> Option<Self> {
+    pub(super) fn parse(raw: Option<&str>) -> Option<Self> {
         match raw.map(str::trim).unwrap_or("24h") {
             "24h" => Some(Self::Day),
             "7d" => Some(Self::Week),
@@ -46,14 +46,14 @@ impl LatencyWindow {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Day => "24h",
             Self::Week => "7d",
         }
     }
 
-    fn span_secs(self) -> i64 {
+    pub(super) fn span_secs(self) -> i64 {
         match self {
             Self::Day => 24 * HOUR_SECS,
             Self::Week => 7 * 24 * HOUR_SECS,

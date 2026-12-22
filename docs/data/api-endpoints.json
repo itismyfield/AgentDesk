@@ -1829,6 +1829,145 @@
     "path": "/api/agents/{id}/timeline"
   },
   {
+    "category": "agents",
+    "description": "Observed time in milliseconds over a rolling window ending at as_of (millisecond precision). Tool execution takes precedence over work, then non-record-only human decisions, then observed session idle. Gaps are unknown, not idle. The five durations sum to window_ms. Untimed calls count in coverage but are never estimated. Read-only PostgreSQL snapshot, 60s cache and ETag.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": "missing-agent"
+        }
+      },
+      "response": {
+        "error": "agent not found"
+      },
+      "scenario": "not_found",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "id": "sample-agent"
+        },
+        "query": {
+          "window": "24h"
+        }
+      },
+      "response": {
+        "agent_id": "sample-agent",
+        "as_of": "2026-12-23T01:00:00Z",
+        "coverage": {
+          "decisions_count": 1,
+          "tool_timed_count": 1,
+          "tool_untimed_count": 2,
+          "turns_count": 1
+        },
+        "idle_ms": 3600000,
+        "source": "turns+session_transcripts+decision_requests+sessions",
+        "timezone": "Asia/Seoul",
+        "tool_calls_ms": 15000,
+        "unknown_ms": 82680000,
+        "waiting_human_ms": 60000,
+        "window": "24h",
+        "window_end": "2026-12-23T01:00:00Z",
+        "window_ms": 86400000,
+        "window_start": "2026-12-22T01:00:00Z",
+        "working_ms": 45000
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Agent ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "window": {
+        "description": "24h (default) or 7d",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/time-split"
+  },
+  {
+    "category": "agents",
+    "description": "Top 20 tools (transcript tool_use) or skills (recorded skill_usage) for this agent. Each series includes zero-filled Asia/Seoul calendar days, oldest first. Ties are sorted by name. Unmeasured tool durations do not affect call counts. Read-only PostgreSQL snapshot, 60s cache and ETag.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": "missing-agent"
+        }
+      },
+      "response": {
+        "error": "agent not found"
+      },
+      "scenario": "not_found",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "id": "sample-agent"
+        },
+        "query": {
+          "days": 2,
+          "kind": "tool"
+        }
+      },
+      "response": {
+        "agent_id": "sample-agent",
+        "as_of": "2026-12-23T01:00:00Z",
+        "dates": [
+          "2026-12-22",
+          "2026-12-23"
+        ],
+        "days": 2,
+        "kind": "tool",
+        "series": [
+          {
+            "daily": [
+              2,
+              1
+            ],
+            "name": "Read",
+            "today_calls": 1,
+            "total_calls": 3
+          }
+        ],
+        "source": "session_transcripts.events_json",
+        "timezone": "Asia/Seoul"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "days": {
+        "description": "Default 14; clamped to 1–90 calendar days including today",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "id": {
+        "description": "Agent ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "kind": {
+        "description": "tool (default) or skill",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/tool-activity"
+  },
+  {
     "category": "dispatches",
     "description": "List sessions",
     "method": "GET",

@@ -1009,6 +1009,214 @@ mod telemetry_latency_range {
     }
 }
 
+#[tokio::test]
+async fn agent_time_split_and_tool_activity_contract_pg() {
+    use chrono::{DateTime, Duration, Timelike, Utc};
+    use chrono_tz::Asia::Seoul;
+    use serde_json::Value;
+
+    async fn read(app: &Router, path: &str) -> Value {
+        let (status, _, bytes) = get(app, path, "identity", None).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "agentdesk_metrics",
+        "agent time split and tool activity",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let app = app(root.path(), pool.clone(), None, "0.0.0.0");
+    let now = Utc::now();
+    let base = now.with_second(0).unwrap().with_nanosecond(0).unwrap() - Duration::days(1);
+    let yesterday = now.with_timezone(&Seoul).date_naive() - Duration::days(1);
+    let midnight = yesterday
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_local_timezone(Seoul)
+        .unwrap()
+        .to_utc();
+    sqlx::query(
+        r#"INSERT INTO agents (id, name, discord_channel_cc, discord_channel_cdx, provider_channels) VALUES
+           ('test-8555', 'Test', '1001', '1002', '{"antigravity":"1003"}'),
+           ('empty-8555', 'Empty', NULL, NULL, NULL)"#,
+    ).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO turns (turn_id, agent_id, channel_id, thread_id, started_at, finished_at, duration_ms)
+         SELECT turn, agent, channel, thread, $1::timestamptz + lo * interval '30 minutes',
+                $1::timestamptz + hi * interval '30 minutes', duration FROM (VALUES
+            ('edge','test-8555','1001',NULL,-2,4,NULL::bigint),
+            ('parallel','test-8555','1002',NULL,6,10,NULL),
+            ('agy',NULL,'1003',NULL,8,12,NULL),
+            ('thread','test-8555','1002','5000',11,13,NULL),
+            ('duration',NULL,'other','1002',14,14,1800000),
+            ('foreign','another','1003',NULL,16,18,NULL)) v(turn,agent,channel,thread,lo,hi,duration)",
+    ).bind(base).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, agent_id, channel_id, created_at, events_json)
+         VALUES ('edge','test-8555','1001',$1::timestamptz - interval '1 millisecond',$2),
+                ('parallel',NULL,'1002',$1,$3), ('foreign','another','1003',$1,$3)",
+    )
+    .bind(midnight)
+    .bind(json!([
+        {"kind":"tool_use","tool_name":" Agent ","offset_ms":7200000,"exec_ms":60000},
+        {"kind":"tool_use","tool_name":"Bash","offset_ms":7200000},
+        {"kind":"tool_result","tool_name":"Agent"}
+    ]))
+    .bind(json!([{"kind":"tool_use","tool_name":"Bash"}]))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id, target_channel_id,
+            request_ref, idempotency_key, payload_sha256, capability_sha256, title, context,
+            created_at, closed_at, conclusion, record_only)
+         SELECT gen_random_uuid(), 'test-8555', '1001', '1001', label, label, '', '', label, '',
+            $1::timestamptz + lo * interval '1 hour', $1::timestamptz + hi * interval '1 hour', 'done', rec
+         FROM (VALUES ('wait',6,8,false),('excluded',9,10,true)) v(label,lo,hi,rec)",
+    ).bind(base).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (agent_id, created_at, last_heartbeat)
+         VALUES ('test-8555',$1::timestamptz + interval '5 hours',$1::timestamptz + interval '10 hours')",
+    ).bind(base).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO skill_usage (agent_id, skill_id, used_at)
+         VALUES ('test-8555','/triage',$1::timestamptz - interval '1 millisecond'),
+                ('test-8555','triage',$1),('another','other',$1)",
+    )
+    .bind(midnight)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let split_path = "/api/agents/test-8555/time-split";
+    let (status, headers, bytes) = get(&app, split_path, "identity", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-analytics-cache"], "miss");
+    let split: Value = serde_json::from_slice(&bytes).unwrap();
+    let start: DateTime<Utc> = serde_json::from_value(split["window_start"].clone()).unwrap();
+    let end: DateTime<Utc> = serde_json::from_value(split["window_end"].clone()).unwrap();
+    let hour = 3_600_000;
+    assert_eq!(end - start, Duration::days(1));
+    assert_eq!(split["window_ms"], 24 * hour);
+    assert_eq!(
+        split["working_ms"],
+        (base + Duration::hours(2) - start).num_milliseconds() + 4 * hour - 60_000
+    );
+    assert_eq!(split["tool_calls_ms"], 60_000);
+    assert_eq!(split["waiting_human_ms"], hour);
+    assert_eq!(split["idle_ms"], 2 * hour);
+    assert_eq!(
+        split["coverage"],
+        json!({"turns_count":5,"tool_timed_count":1,"tool_untimed_count":2,"decisions_count":1})
+    );
+    assert_eq!(
+        [
+            "working_ms",
+            "tool_calls_ms",
+            "waiting_human_ms",
+            "idle_ms",
+            "unknown_ms"
+        ]
+        .map(|key| split[key].as_i64().unwrap())
+        .iter()
+        .sum::<i64>(),
+        24 * hour
+    );
+    let (status, hit, bytes) = get(
+        &app,
+        split_path,
+        "identity",
+        Some(headers[header::ETAG].to_str().unwrap()),
+    )
+    .await;
+    if status == StatusCode::OK {
+        let rotated: Value = serde_json::from_slice(&bytes).unwrap();
+        let rotated_end: DateTime<Utc> =
+            serde_json::from_value(rotated["window_end"].clone()).unwrap();
+        assert_ne!(rotated_end.timestamp() / 60, end.timestamp() / 60);
+        assert_eq!(
+            get(
+                &app,
+                split_path,
+                "identity",
+                Some(hit[header::ETAG].to_str().unwrap())
+            )
+            .await
+            .0,
+            StatusCode::NOT_MODIFIED
+        );
+    } else {
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert_eq!(hit["x-analytics-cache"], "hit");
+        assert!(bytes.is_empty());
+    }
+    let empty = read(&app, "/api/agents/empty-8555/time-split?window=7d").await;
+    assert_eq!(empty["unknown_ms"], 7 * 24 * hour);
+    assert_eq!(empty["idle_ms"], 0);
+    assert_eq!(empty["coverage"]["turns_count"], 0);
+    sqlx::query("DELETE FROM agents WHERE id = 'empty-8555'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        get(
+            &app,
+            "/api/agents/empty-8555/time-split?window=7d",
+            "identity",
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    for (suffix, names) in [("", vec!["Bash", "Agent"]), ("&kind=skill", vec!["triage"])] {
+        let path = format!("/api/agents/test-8555/tool-activity?days=14{suffix}");
+        let matrix = read(&app, &path).await;
+        assert_eq!(matrix["agent_id"], "test-8555");
+        assert_eq!(matrix["timezone"], "Asia/Seoul");
+        let dates = matrix["dates"].as_array().unwrap();
+        let rows = matrix["series"].as_array().unwrap();
+        assert_eq!(dates.len(), 14);
+        assert_eq!(rows.len(), names.len());
+        let i = dates
+            .iter()
+            .position(|date| *date == json!(yesterday))
+            .unwrap();
+        for (row, name) in rows.iter().zip(names) {
+            assert_eq!(row["name"], name);
+            let mut expected = vec![0; 14];
+            expected[i - 1] = 1;
+            expected[i] = i64::from(name != "Agent");
+            assert_eq!(row["daily"], json!(expected));
+            assert_eq!(row["total_calls"], expected.iter().sum::<i64>());
+            assert_eq!(row["today_calls"], expected[13]);
+        }
+    }
+    for (path, status) in [
+        ("/api/agents/missing-8555/time-split", StatusCode::NOT_FOUND),
+        (
+            "/api/agents/missing-8555/tool-activity",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/agents/test-8555/time-split?window=3d",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/agents/test-8555/tool-activity?kind=foo",
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(get(&app, path, "identity", None).await.0, status);
+    }
+    drop(app);
+    pool.close().await;
+    db.drop().await;
+}
+
 /// Route contract without Postgres: every case pins the status and the whole JSON body.
 mod pg_less_contracts {
     use super::*;
