@@ -54,9 +54,12 @@ pub async fn execute_claimed_script_run(
         .await;
     }
     let from_hook = hook_trigger.is_some();
-    let mut trigger = hook_trigger;
+    let mut trigger = match hook_trigger {
+        None => store.decision_answer(&claimed).await?,
+        hook => hook,
+    };
     let mut quiet_until = None;
-    if !from_hook
+    if trigger.is_none()
         && let Ok(script) = &script
         && script.metadata.get("check").is_some()
     {
@@ -218,40 +221,7 @@ async fn finish_tick(
     let mut action = match action {
         Ok(action) => action,
         Err(error) => {
-            let diagnostic = error.to_string();
-            let (public_reason, result_json) =
-                public_tick_failure(&diagnostic, &claimed.script_ref);
-            tracing::error!(
-                routine_run_id = %claimed.run_id,
-                routine_script = %claimed.script_ref,
-                error = %diagnostic,
-                "routine tick evaluation failed"
-            );
-            let closed = if terminal_failure_should_pause(pause_on_terminal_failure) {
-                store
-                    .fail_run_and_pause_routine(
-                        &claimed.run_id,
-                        &public_reason,
-                        result_json.clone(),
-                    )
-                    .await?
-            } else {
-                store
-                    .fail_run(&claimed.run_id, &public_reason, result_json.clone(), None)
-                    .await?
-            };
-            if !closed {
-                return Ok(None);
-            }
-            return Ok(Some(RoutineRunOutcome {
-                run_id: claimed.run_id,
-                routine_id: claimed.routine_id,
-                script_ref: claimed.script_ref,
-                action: "error".to_string(),
-                status: "failed".to_string(),
-                result_json,
-                error: Some(public_reason),
-            }));
+            return fail_tick(store, claimed, error, pause_on_terminal_failure).await;
         }
     };
     run_diagnostics::action(

@@ -4,6 +4,33 @@ use uuid::Uuid;
 
 use super::requests::RequestRow;
 
+pub const EXPIRED: &str = "decision_expired";
+
+pub async fn close_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let due: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT r.request_id FROM decision_requests r
+         WHERE r.closed_at IS NULL AND r.expires_at <= NOW()
+           AND NOT EXISTS (SELECT 1 FROM decision_input_events s
+                           WHERE s.request_id = r.request_id AND s.kind = 'selection')
+         ORDER BY r.request_id FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let closed = sqlx::query(
+        "UPDATE decision_requests r SET closed_at = NOW(), conclusion = $2, uploads = '{}'
+         WHERE r.request_id = ANY($1)
+           AND NOT EXISTS (SELECT 1 FROM decision_input_events s
+                           WHERE s.request_id = r.request_id AND s.kind = 'selection')",
+    )
+    .bind(&due)
+    .bind(EXPIRED)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(closed.rows_affected())
+}
+
 pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT r.request_id FROM decision_requests r

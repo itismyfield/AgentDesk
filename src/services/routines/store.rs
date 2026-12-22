@@ -4,6 +4,8 @@ mod terminal_outcomes;
 use anyhow::{Error, Result, anyhow};
 mod automation_inventory;
 
+mod decision_wait;
+pub use decision_wait::{DecisionWait, PAUSE_REASON_DECISION};
 mod definition_writes;
 mod execution_modes;
 mod hook;
@@ -215,7 +217,7 @@ impl RoutineStore {
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
-              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
               AND updated_at < $1
             ORDER BY updated_at ASC
             LIMIT 500
@@ -563,6 +565,7 @@ struct CloseRun<'a> {
     next_due_at: NextDueAtUpdate,
     pause_routine: bool,
     pause_reason: Option<&'a str>,
+    decision: Option<&'a DecisionWait>,
 }
 
 impl RoutineStore {

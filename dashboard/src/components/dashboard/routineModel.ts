@@ -244,6 +244,7 @@ export function statusLabel(routine: RoutineRecord, t: TFunction): string {
   if (routine.status === "paused") {
     if (routine.pause_reason === "completed") return t({ ko: "완료", en: "Completed", ja: "完了", zh: "已完成" });
     if (routine.pause_reason === "expired") return t({ ko: "만료", en: "Expired", ja: "期限切れ", zh: "已过期" });
+    if (routine.pause_reason === "decision") return t({ ko: "결정 대기", en: "Awaiting decision", ja: "決定待ち", zh: "等待决定" });
     return t({ ko: "일시정지", en: "Paused", ja: "一時停止", zh: "已暂停" });
   }
   if (routine.status === "detached") {

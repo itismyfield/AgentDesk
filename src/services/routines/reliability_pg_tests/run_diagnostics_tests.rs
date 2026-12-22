@@ -248,7 +248,7 @@ async fn i8117_failed_paused_notices_are_safe_and_nonturn_pg() {
                 .unwrap();
         } else {
             store
-                .pause_after_run(&claimed.run_id, None, None, Some("raw-error-fixture"))
+                .pause_after_run(&claimed.run_id, None, None, Some("raw-error-fixture"), None)
                 .await
                 .unwrap();
         }

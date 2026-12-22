@@ -59,6 +59,9 @@ pub(super) async fn routine_upkeep_loop(
         let routines_config = crate::config_live_reload::current()
             .map(|cfg| cfg.routines.clone())
             .unwrap_or_else(|| routines_config.clone());
+        if let Err(error) = store.settle_decision_waits().await {
+            tracing::warn!(target: TRACING_TARGET, %error, "routine decision settlement failed");
+        }
         if routines_config.max_due_per_tick > 0
             && boot.elapsed() >= Duration::from_secs(routines_config.startup_grace_secs)
             && let Err(error) = store.seed_due_schedules().await
@@ -164,10 +167,13 @@ pub(super) async fn routine_upkeep_loop(
                 if !grace.is_zero() {
                     wait = wait.min(grace);
                 }
-                for due in [deadlines.lease, deadlines.expiry, deadlines.auto_resume]
-                    .into_iter()
-                    .flatten()
-                {
+                let due = [
+                    deadlines.lease,
+                    deadlines.expiry,
+                    deadlines.auto_resume,
+                    deadlines.decision,
+                ];
+                for due in due.into_iter().flatten() {
                     wait = wait.min(deadline_delay(now, due, tick));
                 }
                 if stale_after.is_some() {
@@ -367,6 +373,7 @@ struct SchedulerDeadlines {
     stale_alert: Option<DateTime<Utc>>,
     stale_paused: bool,
     auto_resume: Option<DateTime<Utc>>,
+    decision: Option<DateTime<Utc>>,
 }
 
 async fn scheduler_deadlines(
@@ -386,11 +393,14 @@ async fn scheduler_deadlines(
                  ORDER BY lease_expires_at LIMIT 1) AS lease,
                 (SELECT MIN(updated_at) + ($1::bigint * INTERVAL '1 second')
                  FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
-                   AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+                   AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
                    AND updated_at >= NOW() - ($1::bigint * INTERVAL '1 second')) AS stale_alert,
                 EXISTS (SELECT 1 FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
-                        AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+                        AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
                         AND updated_at < NOW() - ($1::bigint * INTERVAL '1 second')) AS stale_paused,
+                (SELECT MIN(q.expires_at) FROM decision_requests q
+                 JOIN routine_runs rr ON rr.decision_request_id = q.request_id
+                 WHERE rr.status = 'paused' AND q.closed_at IS NULL) AS decision,
                 (SELECT MIN(updated_at) + ($2::bigint * INTERVAL '1 second')
                  FROM routines WHERE $2 IS NOT NULL AND status = 'paused' AND pause_reason = 'failure'
                    AND (expires_at IS NULL OR expires_at > clock_timestamp())

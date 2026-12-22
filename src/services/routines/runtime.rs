@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sqlx::{Column, Postgres, Row, Type, postgres::PgRow};
 use std::collections::HashSet;
 
-use super::action::RoutineAction;
+use super::action::{DecisionAsk, RoutineAction};
 use super::discord_log::RoutineDiscordLogger;
 use super::discord_port::RoutineBotHttpPort;
 use super::loader::{
@@ -16,8 +16,10 @@ use super::loader::{
     ROUTINE_TICK_ERROR_PUBLIC_REASON, RoutineScriptLoader, RoutineTickAgent, RoutineTickContext,
     RoutineTickRoutine, RoutineTickRun,
 };
+use super::provider_choice::{AgentProviderChannels, ProviderChoice, channel_snowflake};
 use super::run_diagnostics::{self, RunEntryPath};
-use super::store::{ClaimedRoutineRun, RoutineStore, terminal_failure_should_pause};
+use super::store::{ClaimedRoutineRun, DecisionWait, RoutineStore, terminal_failure_should_pause};
+use crate::db::decisions::requests;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RoutineRunOutcome {
@@ -455,6 +457,84 @@ fn expired_outcome(claimed: ClaimedRoutineRun) -> RoutineRunOutcome {
     }
 }
 
+async fn decision_wait(
+    store: &RoutineStore,
+    claimed: &ClaimedRoutineRun,
+    ask: DecisionAsk,
+) -> Result<DecisionWait> {
+    let Some(agent_id) = claimed.agent_id.clone() else {
+        anyhow::bail!("routine agent is required to ask a decision");
+    };
+    let title = ask.title.trim().to_string();
+    if title.is_empty() {
+        anyhow::bail!("decision title is required");
+    }
+    if ask.expires_at <= chrono::Utc::now() {
+        anyhow::bail!("decision expiresAt must be in the future");
+    }
+    let asked: Vec<requests::AskedOption> =
+        serde_json::from_value(ask.options).context("decision options are invalid")?;
+    let request_ref = format!("routine:{}/{}", claimed.routine_id, claimed.run_id);
+    let posted_with = [
+        title.as_str(),
+        ask.context.as_str(),
+        agent_id.as_str(),
+        request_ref.as_str(),
+    ];
+    let options = requests::stored_options(&asked, &posted_with)
+        .map_err(|rule| anyhow::anyhow!("decision ask refused: {rule}"))?;
+    let channels = AgentProviderChannels::load(store.pool(), &agent_id).await?;
+    let route = channels.route(&agent_id, &ProviderChoice::default())?;
+    let channel_id = channel_snowflake(&route.channel)
+        .ok_or_else(|| anyhow::anyhow!("invalid routine decision channel"))?;
+    Ok(DecisionWait {
+        agent_id,
+        channel_id,
+        request_ref,
+        title,
+        context: ask.context,
+        options,
+        expires_at: ask.expires_at,
+    })
+}
+
+async fn fail_tick(
+    store: &RoutineStore,
+    claimed: ClaimedRoutineRun,
+    error: anyhow::Error,
+    pause_on_terminal_failure: bool,
+) -> Result<Option<RoutineRunOutcome>> {
+    let diagnostic = error.to_string();
+    let (public_reason, result_json) = public_tick_failure(&diagnostic, &claimed.script_ref);
+    tracing::error!(
+        routine_run_id = %claimed.run_id,
+        routine_script = %claimed.script_ref,
+        error = %diagnostic,
+        "routine tick evaluation failed"
+    );
+    let closed = if terminal_failure_should_pause(pause_on_terminal_failure) {
+        store
+            .fail_run_and_pause_routine(&claimed.run_id, &public_reason, result_json.clone())
+            .await?
+    } else {
+        store
+            .fail_run(&claimed.run_id, &public_reason, result_json.clone(), None)
+            .await?
+    };
+    if !closed {
+        return Ok(None);
+    }
+    Ok(Some(RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: "error".to_string(),
+        status: "failed".to_string(),
+        result_json,
+        error: Some(public_reason),
+    }))
+}
+
 async fn close_action(
     store: &RoutineStore,
     bot_http: Option<&dyn RoutineBotHttpPort>,
@@ -528,7 +608,17 @@ async fn close_action(
             result_json,
             checkpoint,
             last_result,
+            decision,
         } => {
+            let decision = match decision {
+                Some(ask) => match decision_wait(store, &claimed, ask).await {
+                    Ok(wait) => Some(wait),
+                    Err(error) => {
+                        return fail_tick(store, claimed, error, pause_on_terminal_failure).await;
+                    }
+                },
+                None => None,
+            };
             let result_json =
                 result_json.or_else(|| reason.as_ref().map(|reason| json!({ "reason": reason })));
             let closed = store
@@ -537,6 +627,7 @@ async fn close_action(
                     result_json.clone(),
                     checkpoint,
                     last_result.as_deref().or(reason.as_deref()),
+                    decision.as_ref(),
                 )
                 .await?;
             if !closed {

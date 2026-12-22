@@ -2,7 +2,19 @@ pub(super) mod checkpoint;
 
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::{Map, Value};
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionAsk {
+    pub title: String,
+    #[serde(default)]
+    pub context: String,
+    pub options: Value,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: DateTime<Utc>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RoutineAction {
@@ -24,6 +36,7 @@ pub enum RoutineAction {
         result_json: Option<Value>,
         checkpoint: Option<Value>,
         last_result: Option<String>,
+        decision: Option<DecisionAsk>,
     },
     Agent {
         prompt: String,
@@ -79,12 +92,16 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             })
         }
         "pause" => {
-            reject_unknown_keys(obj, &["reason", "result"])?;
+            reject_unknown_keys(obj, &["reason", "result", "decision"])?;
             Ok(RoutineAction::Pause {
                 reason: optional_string(obj, "reason")?,
                 result_json: optional_value(obj, "result"),
                 checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
+                decision: optional_value(obj, "decision")
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|e| anyhow!("RoutineAction.decision is invalid: {e}"))?,
             })
         }
         "agent" => {

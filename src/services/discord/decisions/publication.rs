@@ -296,11 +296,18 @@ fn status(request: &RequestRow) -> String {
             at.timestamp()
         )
     });
-    let ended = (request.closed_at).map(|at| format!("요청자가 종료함 · <t:{}:f>", at.timestamp()));
+    let ended = (request.closed_at).map(|at| {
+        let by = match request.conclusion.as_deref() {
+            Some(discussion::EXPIRED) => "기한 만료",
+            _ => "요청자가 종료함",
+        };
+        format!("{by} · <t:{}:f>", at.timestamp())
+    });
     let lines: Vec<String> = chosen.into_iter().chain(ended).collect();
-    match lines.is_empty() {
-        true => "선택 대기 중".into(),
-        false => lines.join("\n"),
+    match (lines.is_empty(), request.expires_at) {
+        (true, Some(due)) => format!("선택 대기 중 · 기한 <t:{}:f>", due.timestamp()),
+        (true, None) => "선택 대기 중".into(),
+        (false, _) => lines.join("\n"),
     }
 }
 

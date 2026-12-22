@@ -16,6 +16,7 @@ pub const OPEN_ISSUES_REFRESHED_AT_KEY: &str = "github_sync.open_issues_refreshe
 #[serde(rename_all = "snake_case")]
 pub enum StaleReason {
     WaitSatisfied,
+    WaitRejected,
     Overdue,
     BlockedWithoutWait,
 }
@@ -45,6 +46,12 @@ pub struct OpenIssueWithoutNode {
 
 pub type ClosedIssueWaits = HashMap<String, HashSet<String>>;
 
+#[derive(Default)]
+pub struct SettledWaits {
+    satisfied: ClosedIssueWaits,
+    rejected: ClosedIssueWaits,
+}
+
 #[derive(sqlx::FromRow)]
 struct SnapshotRow {
     repo_id: String,
@@ -58,12 +65,14 @@ struct SnapshotRow {
 pub fn stale_nodes(
     campaign: &Campaign,
     now: DateTime<Utc>,
-    closed_issue_waits: &ClosedIssueWaits,
+    settled: &SettledWaits,
 ) -> Vec<StaleNode> {
     if campaign.status != CampaignStatus::Active {
         return Vec::new();
     }
-    let closed_issues = closed_issue_waits.get(&campaign.id);
+    let settled_in = |waits: &ClosedIssueWaits, node: &str| {
+        (waits.get(&campaign.id)).is_some_and(|ids| ids.contains(node))
+    };
     let statuses: HashMap<&str, NodeStatus> = campaign
         .nodes
         .iter()
@@ -105,8 +114,12 @@ pub fn stale_nodes(
                     blocked
                         && (node.wait.as_ref().is_some_and(|wait| {
                             wait_satisfied(wait, &statuses, now) || deploy_wait(wait)
-                        }) || closed_issues.is_some_and(|ids| ids.contains(&node.id))),
+                        }) || settled_in(&settled.satisfied, &node.id)),
                     StaleReason::WaitSatisfied,
+                ),
+                (
+                    blocked && settled_in(&settled.rejected, &node.id),
+                    StaleReason::WaitRejected,
                 ),
                 (
                     node.due_at.is_some_and(|due| due < now),
@@ -145,7 +158,72 @@ fn wait_satisfied(
     }
 }
 
-pub async fn closed_issue_waits(
+pub async fn settled_waits(
+    pool: &PgPool,
+    campaigns: &[Campaign],
+    owner_id: Option<u64>,
+) -> Result<SettledWaits, CampaignError> {
+    let mut settled = SettledWaits {
+        satisfied: closed_issue_waits(pool, campaigns).await?,
+        rejected: ClosedIssueWaits::new(),
+    };
+    let mut waiting = Vec::new();
+    for campaign in campaigns
+        .iter()
+        .filter(|c| c.status == CampaignStatus::Active)
+    {
+        for node in campaign.nodes.iter().map(|node| &node.input) {
+            let request = (node.wait.as_ref())
+                .filter(|wait| {
+                    node.status == NodeStatus::Blocked && wait.kind == WaitKind::Decision
+                })
+                .and_then(|wait| uuid::Uuid::parse_str(&wait.reference).ok());
+            if let Some(request) = request {
+                let sha = node.head_sha.as_deref().unwrap_or("-");
+                let bound = format!("campaign:{}/{}@r{}/{sha}", campaign.id, node.id, node.round);
+                waiting.push(((&campaign.id, &node.id), request, bound));
+            }
+        }
+    }
+    if waiting.is_empty() {
+        return Ok(settled);
+    }
+    let requests: Vec<uuid::Uuid> = waiting.iter().map(|(_, request, _)| *request).collect();
+    let bound: Vec<&str> = waiting.iter().map(|(_, _, bound)| bound.as_str()).collect();
+    let answered: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT k.idx, s.event_id IS NOT NULL AND o.option_key IS DISTINCT FROM $4
+         FROM UNNEST($1::UUID[], $2::TEXT[]) WITH ORDINALITY AS k(request_id, request_ref, idx)
+         JOIN decision_requests r
+           ON r.request_id = k.request_id AND r.request_ref = k.request_ref
+         LEFT JOIN decision_input_events s
+                ON s.request_id = r.request_id AND s.kind = 'selection'
+         LEFT JOIN decision_options o
+                ON o.request_id = r.request_id AND o.ordinal = s.option_ordinal
+         WHERE s.actor_user_id = $3 OR (s.event_id IS NULL AND r.closed_at IS NOT NULL)",
+    )
+    .bind(&requests)
+    .bind(&bound)
+    .bind(owner_id.map(|id| id.to_string()))
+    .bind(crate::db::decisions::requests::REJECT_KEY)
+    .fetch_all(pool)
+    .await?;
+    for (idx, approved) in answered {
+        let Some(((campaign_id, node_id), _, _)) =
+            (usize::try_from(idx - 1).ok()).and_then(|idx| waiting.get(idx))
+        else {
+            continue;
+        };
+        let waits = match approved {
+            true => &mut settled.satisfied,
+            false => &mut settled.rejected,
+        };
+        let nodes = waits.entry((*campaign_id).clone()).or_default();
+        nodes.insert((*node_id).clone());
+    }
+    Ok(settled)
+}
+
+async fn closed_issue_waits(
     pool: &PgPool,
     campaigns: &[Campaign],
 ) -> Result<ClosedIssueWaits, CampaignError> {

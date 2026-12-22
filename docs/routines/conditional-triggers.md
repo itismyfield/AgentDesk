@@ -69,3 +69,39 @@ A duplicate delivery returns 200 with `action: "skip"`, `reason: "duplicate_deli
 ## Deployment
 
 Put the script and executable on eligible scheduler nodes before enabling the routine or redirecting its webhook sender. An in-flight tick uses the script loaded at dispatch for metadata and evaluation; nodes can briefly pick different versions while loaders refresh. The token hash and delivery window are stored under `routines.runner.$adk.hook` and omitted from routine and run responses.
+
+## Ask the operator and wait for the answer
+
+A tick can stop the routine until the operator answers in the agent's Decision forum:
+
+```js
+agentdesk.routines.register({
+  name: "Nightly deploy",
+  tick(ctx) {
+    if (ctx.trigger?.source === "decision") {
+      if (ctx.trigger.outcome !== "selected") return { action: "skip", reason: ctx.trigger.outcome };
+      return { action: "agent", prompt: `Deploy with option ${ctx.trigger.option_key}` };
+    }
+    return {
+      action: "pause",
+      decision: {
+        title: "Deploy tonight?",
+        context: "Verification passed; the window closes at 02:00.",
+        options: [{ label: "Go", key: "go" }, { label: "Reject", key: "reject" }],
+        expiresAt: "2026-12-23T02:00:00+09:00",
+      },
+    };
+  },
+});
+```
+
+`decision` needs a routine with `agent_id`, a `title`, two to five `options` and an `expiresAt` in the future (RFC 3339). Options follow the Decision ask rules (`label`, optional `key`, `detail` and `recommendation_percent`; 1,400 UTF-16 units in total). A broken rule fails the run like any invalid action. The request, its link to the run and the routine's `pause_reason: "decision"` commit together; a rejected checkpoint or an expired routine stores no request. The Decision worker posts the request to the forum of the agent's primary channel.
+
+Routine upkeep settles the wait on its next pass (a selection wakes it at once) and again after a restart:
+
+- A selected option ends the waiting run as `succeeded` and makes the routine due now.
+- The reserved option key `reject`, a passed `expiresAt` without a selection and a forum post Discord definitively refused end the waiting run as `skipped` with `result.reason` `decision_rejected`, `decision_expired` or `decision_post_failed`. The routine returns to `enabled` on its schedule; without a schedule it waits for a manual run.
+- A selection committed before the deadline is processed wins over expiry.
+- If an operator paused or resumed the routine meanwhile, or a later run exists, only the old run ends and the routine is left as it is.
+
+The next ticks receive `ctx.trigger = {source: "decision", outcome, option_key, label, request_id}` with `outcome` `selected`, `rejected`, `expired` or `post_failed` (`option_key` and `label` only when an option was chosen) instead of a check result, until one run ends as `succeeded`, `skipped` or `paused`. A failed or interrupted tick therefore sees the answer again. Hook-started runs keep their hook payload. A routine waiting for a decision is not reported as stale-paused.

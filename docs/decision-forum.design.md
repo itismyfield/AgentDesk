@@ -17,6 +17,9 @@
 - reply와 close의 본문 필드는 `body`다. close는 별도 idempotency key 없이 결론 본문으로 같은 호출을 가린다. 다른 결론은 409 `decision_already_closed`다.
 - 결론은 답글로 올리고 starter에는 "요청자가 종료함"을 표시한다.
 - 아직 시작할 수 없는 대상은 예약하지 않고 기다린다.
+- 루틴 run도 같은 요청 테이블과 포럼으로 묻는다. 루틴 스크립트의 `pause` 액션이 `decision`을 실으면 서버가 run 종료와 같은 트랜잭션에서 `record_only` 요청을 저장하고(`ref`는 `routine:<루틴>/<run>`), 게시는 15초 작업자가 한다. 요청자 capability를 가진 쪽이 없으므로 reply·close API 대상이 아니다.
+- 요청에는 `expires_at`(루틴이 준 기한)이 있을 수 있다. 기한이 지나고 선택이 없으면 루틴 upkeep이 요청 행을 잠근 뒤 선택 유무를 다시 읽고 결론 `decision_expired`로 닫는다. 먼저 commit된 선택은 만료로 덮이지 않는다. starter에는 대기 중 "기한", 닫힌 뒤 "기한 만료"를 표시한다.
+- 거절은 예약 옵션 키 `reject`다. 루틴과 캠페인 stale 판정이 이 키를 거절로 읽는다.
 
 ## 설계
 

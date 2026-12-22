@@ -129,6 +129,12 @@ impl RoutineStore {
         } else {
             None
         };
+        let decision_request_id = match close.decision {
+            Some(wait) if !expired && checkpoint_size_error.is_none() => {
+                Some(wait.store(&mut tx).await?)
+            }
+            _ => None,
+        };
         let should_update_next_due_at = terminal.is_some()
             || (!from_hook
                 && (close.next_due_at.should_update() || scheduled_next_due_at.is_some()));
@@ -163,7 +169,11 @@ impl RoutineStore {
         .bind(terminal.is_some() || close.pause_routine)
         .bind(run_id)
         .bind(should_update_next_due_at)
-        .bind(terminal.or(close.pause_reason))
+        .bind(
+            terminal
+                .or(decision_request_id.map(|_| PAUSE_REASON_DECISION))
+                .or(close.pause_reason),
+        )
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow!("close run {run_id}: update routine {routine_id}: {e}"))?;
@@ -196,6 +206,7 @@ impl RoutineStore {
                 finished_at = NOW(),
                 lease_expires_at = NULL,
                 next_retry_at = NULL,
+                decision_request_id = $6,
                 updated_at = NOW()
             WHERE id = $1
               AND status = 'running'
@@ -206,6 +217,7 @@ impl RoutineStore {
         .bind(if expired { Some("skip") } else { close.action })
         .bind(&result_json)
         .bind(if expired { None } else { error })
+        .bind(decision_request_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow!("close run {run_id}: update run: {e}"))?;

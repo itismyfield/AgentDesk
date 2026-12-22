@@ -612,8 +612,50 @@ async fn asking_routine(
     store.attach_routine(routine).await.unwrap().id
 }
 
+async fn waiting_run(pool: &PgPool, routine_id: &str) -> (String, Option<String>, uuid::Uuid) {
+    sqlx::query_as(
+        "SELECT status, result_json->>'reason', decision_request_id FROM routine_runs
+         WHERE routine_id = $1 ORDER BY started_at LIMIT 1",
+    )
+    .bind(routine_id)
+    .fetch_one(pool)
+    .await
+    .expect("the run that asked")
+}
+
+async fn owner_selects(pool: &PgPool, routine_id: &str, ordinal: i16) {
+    use crate::db::decisions::{discussion, requests};
+    let (_, _, id) = waiting_run(pool, routine_id).await;
+    let thread = id.as_u128() as u64;
+    assert!(
+        requests::begin_publication(pool, id, 11, 12, 13, &[])
+            .await
+            .unwrap()
+    );
+    let posted = requests::PublicationOutcome::Disabled {
+        thread_id: thread,
+        message_id: thread,
+    };
+    assert!(
+        requests::settle_publication(pool, id, posted)
+            .await
+            .unwrap()
+    );
+    let request = requests::load(pool, id).await.unwrap().unwrap();
+    assert!(request.record_only);
+    assert!(
+        discussion::admit(pool, &request, (7001, thread), Some(ordinal), "")
+            .await
+            .unwrap()
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
+    use crate::db::decisions::requests;
+    use crate::services::routines::execute_claimed_script_run;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
@@ -628,7 +670,7 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
     let first = store(&pool);
     let hour = 3_600_000;
 
-    asking_routine(&first, &loader, temp.path(), "chosen", hour).await;
+    let chosen = asking_routine(&first, &loader, temp.path(), "chosen", hour).await;
     let (_, asked) = run_due_tick(&first, &loader, None, None, 10, false)
         .await
         .unwrap();
@@ -639,6 +681,130 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
         .await
         .unwrap();
     assert_eq!(requests, 1);
+    let held = first.get_routine(&chosen).await.unwrap().unwrap();
+    assert_eq!(
+        (held.status.as_str(), held.pause_reason.as_deref()),
+        ("paused", Some("decision"))
+    );
+    assert_eq!(first.settle_decision_waits().await.unwrap(), 0);
+    owner_selects(&pool, &chosen, 1).await;
+    let restarted = store(&pool);
+    assert_eq!(restarted.settle_decision_waits().await.unwrap(), 1);
+    assert_eq!(restarted.settle_decision_waits().await.unwrap(), 0);
+    let (_, resumed) = run_due_tick(&restarted, &loader, None, None, 10, false)
+        .await
+        .unwrap();
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert_eq!(resumed[0].status, "succeeded");
+    let answer = &resumed[0].result_json.as_ref().unwrap()["answer"];
+    let (_, reason, request_id) = waiting_run(&pool, &chosen).await;
+    assert_eq!(reason.as_deref(), Some("decision_selected"));
+    assert_eq!(
+        *answer,
+        json!({"source": "decision", "outcome": "selected", "option_key": "go",
+               "label": "진행", "request_id": request_id})
+    );
+    let (_, again) = run_due_tick(&restarted, &loader, None, None, 10, false)
+        .await
+        .unwrap();
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(restarted.list_runs(&chosen, 5).await.unwrap().len(), 2);
+
+    let refused = asking_routine(&restarted, &loader, temp.path(), "refused", hour).await;
+    let (_, asked) = run_due_tick(&restarted, &loader, None, None, 10, false)
+        .await
+        .unwrap();
+    assert_eq!(asked[0].status, "paused", "{asked:?}");
+    owner_selects(&pool, &refused, 2).await;
+    assert_eq!(restarted.settle_decision_waits().await.unwrap(), 1);
+    let (status, reason, _) = waiting_run(&pool, &refused).await;
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("skipped", Some("decision_rejected"))
+    );
+    restarted.seed_due_schedules().await.unwrap();
+    let back = restarted.get_routine(&refused).await.unwrap().unwrap();
+    assert_eq!((back.status.as_str(), back.pause_reason), ("enabled", None));
+    assert!(back.next_due_at.is_some_and(|due| due > Utc::now()));
+    let manual = restarted.claim_run_now(&refused).await.unwrap().unwrap();
+    let told = execute_claimed_script_run(&restarted, &loader, None, manual, false, None)
+        .await
+        .unwrap()
+        .expect("the run after the rejection");
+    assert_eq!(
+        told.result_json.unwrap()["answer"]["outcome"],
+        "rejected",
+        "the next run learns the rejection"
+    );
+
+    let lapsed = asking_routine(&restarted, &loader, temp.path(), "lapsed", 3_000).await;
+    let late = asking_routine(&restarted, &loader, temp.path(), "late", 3_000).await;
+    let (_, asked) = run_due_tick(&restarted, &loader, None, None, 10, false)
+        .await
+        .unwrap();
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().all(|run| run.status == "paused"), "{asked:?}");
+    owner_selects(&pool, &late, 1).await;
+    poll_within(
+        async || {
+            let past: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM decision_requests WHERE expires_at <= NOW()",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            (past == 2)
+                .then_some(())
+                .ok_or_else(|| format!("{past} of 2 deadlines passed"))
+        },
+        WAIT_CAP,
+        "both short deadlines pass",
+    )
+    .await
+    .unwrap();
+    assert_eq!(restarted.settle_decision_waits().await.unwrap(), 2);
+    let (status, reason, expired) = waiting_run(&pool, &lapsed).await;
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("skipped", Some("decision_expired"))
+    );
+    let expired = requests::load(&pool, expired).await.unwrap().unwrap();
+    assert_eq!(expired.conclusion.as_deref(), Some("decision_expired"));
+    let back = restarted.get_routine(&lapsed).await.unwrap().unwrap();
+    assert_eq!((back.status.as_str(), back.pause_reason), ("enabled", None));
+    let (status, reason, kept) = waiting_run(&pool, &late).await;
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("succeeded", Some("decision_selected"))
+    );
+    let kept = requests::load(&pool, kept).await.unwrap().unwrap();
+    assert_eq!((kept.selected_option, kept.closed_at), (Some(1), None));
+
+    let tight = RoutineStore::new_with_timezone_and_checkpoint_limit(
+        Arc::new(pool.clone()),
+        "Asia/Seoul",
+        8,
+    );
+    let oversized = asking_routine(&restarted, &loader, temp.path(), "oversized", hour).await;
+    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let manual = tight.claim_run_now(&oversized).await.unwrap().unwrap();
+    execute_claimed_script_run(&tight, &loader, None, manual, false, None)
+        .await
+        .unwrap();
+    let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before, "a rejected checkpoint stores no request");
+    let stopped = tight.get_routine(&oversized).await.unwrap().unwrap();
+    assert_eq!(stopped.pause_reason.as_deref(), Some("manual"));
+    assert_eq!(
+        tight.list_runs(&oversized, 1).await.unwrap()[0].status,
+        "failed"
+    );
 
     pool.close().await;
     db.drop().await;

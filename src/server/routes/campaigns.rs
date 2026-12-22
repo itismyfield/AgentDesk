@@ -12,7 +12,7 @@ use super::AppState;
 pub(super) mod dashboard_response;
 pub(super) mod deploy_checks;
 use crate::db::campaigns::issue_sync::{DriftEntry, drift_entries};
-use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
+use crate::db::campaigns::stale::{open_issues_without_node, settled_waits, stale_nodes};
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use dashboard_response::{
@@ -143,6 +143,7 @@ pub async fn list(
     let limit = i64::from(query.limit.unwrap_or(100).clamp(1, 500));
     let offset = i64::from(query.offset.unwrap_or(0));
     let pool = state.require_pg_pool()?;
+    let owner_id = state.config.discord.owner_id;
     let body = match query.view {
         ListView::Digest => serialized(&CampaignDigestListResponse {
             campaigns: campaigns::list_digest(pool, limit, offset)
@@ -153,7 +154,7 @@ pub async fn list(
         }),
         ListView::Full => {
             let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
-            let (live, issue_drift, stale) = list_annotations(pool, &campaigns).await?;
+            let (live, issue_drift, stale) = list_annotations(pool, &campaigns, owner_id).await?;
             serialized(&CampaignListResponse {
                 campaigns,
                 live,
@@ -170,7 +171,7 @@ pub async fn list(
                     .map_err(error)?
                     .into_iter()
                     .unzip();
-            let (live, issue_drift, stale) = list_annotations(pool, &campaigns).await?;
+            let (live, issue_drift, stale) = list_annotations(pool, &campaigns, owner_id).await?;
             serialized(&CampaignSummaryListResponse {
                 campaigns: documents,
                 live,
@@ -187,6 +188,7 @@ pub async fn list(
 async fn list_annotations(
     pool: &sqlx::PgPool,
     campaigns: &[campaigns::Campaign],
+    owner_id: Option<u64>,
 ) -> AppResult<(
     CampaignLive,
     BTreeMap<String, Vec<DriftEntry>>,
@@ -203,7 +205,9 @@ async fn list_annotations(
         })
         .collect();
     let now = chrono::Utc::now();
-    let closed = closed_issue_waits(pool, campaigns).await.map_err(error)?;
+    let closed = settled_waits(pool, campaigns, owner_id)
+        .await
+        .map_err(error)?;
     let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
     let nodes = campaigns
         .iter()
@@ -232,7 +236,8 @@ pub async fn get(
         .map_err(error)?;
     let live = live.remove(&campaign.id).unwrap_or_default();
     let issue_drift = drift_entries(&campaign);
-    let closed = closed_issue_waits(pool, std::slice::from_ref(&campaign))
+    let owner_id = state.config.discord.owner_id;
+    let closed = settled_waits(pool, std::slice::from_ref(&campaign), owner_id)
         .await
         .map_err(error)?;
     let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed);

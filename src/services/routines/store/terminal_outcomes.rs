@@ -3,8 +3,8 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::{
-    CloseOutcome, CloseRun, NextDueAtUpdate, PAUSE_REASON_FAILURE, PAUSE_REASON_MANUAL,
-    RoutineStore,
+    CloseOutcome, CloseRun, DecisionWait, NextDueAtUpdate, PAUSE_REASON_FAILURE,
+    PAUSE_REASON_MANUAL, RoutineStore,
 };
 
 impl RoutineStore {
@@ -60,6 +60,7 @@ impl RoutineStore {
         result_json: Option<Value>,
         checkpoint: Option<Value>,
         last_result: Option<&str>,
+        decision: Option<&DecisionWait>,
     ) -> Result<bool> {
         self.close_run(
             run_id,
@@ -72,6 +73,7 @@ impl RoutineStore {
                 next_due_at: NextDueAtUpdate::Clear,
                 pause_routine: true,
                 pause_reason: Some(PAUSE_REASON_MANUAL),
+                decision,
                 ..Default::default()
             },
         )
@@ -232,7 +234,7 @@ impl RoutineStore {
                 },
                 pause_routine: pause,
                 pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
-                checkpoint: None,
+                ..Default::default()
             },
         )
         .await
