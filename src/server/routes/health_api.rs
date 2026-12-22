@@ -719,22 +719,20 @@ pub async fn card_handler(
     let Some(pool) = state.pg_pool_ref() else {
         return standalone_rejection();
     };
-    let channel = &body["channel_id"];
-    let Some(id) = channel
-        .as_u64()
-        .or_else(|| channel.as_str()?.parse().ok())
-        .filter(|id| *id > 0 && *id <= i64::MAX as u64)
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"invalid_channel"})),
-        )
-            .into_response();
+    let channel = ChannelId::deserialize(&body["channel_id"]).ok();
+    let Some(id) = channel.filter(|id| id.get() <= i64::MAX as u64) else {
+        let error = serde_json::json!({"error":"invalid_channel"});
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     };
-    match crate::services::discord::chat_cards::post(registry,pool,ChannelId::new(id),&body["card"]).await{
-        Ok(receipt)=>Json(receipt).into_response(),
-        Err(status)=>(status,Json(serde_json::json!({"ok":false,"error":match status{
-            StatusCode::FORBIDDEN=>"card_channel_disabled",StatusCode::BAD_REQUEST=>"invalid_card",_=>"card_post_failed"
-        }}))).into_response()
+    match crate::services::discord::chat_cards::post(registry, pool, id, &body["card"]).await {
+        Ok(receipt) => Json(receipt).into_response(),
+        Err(status) => {
+            let error = match status {
+                StatusCode::FORBIDDEN => "card_channel_disabled",
+                StatusCode::BAD_REQUEST => "invalid_card",
+                _ => "card_post_failed",
+            };
+            (status, Json(serde_json::json!({"ok":false,"error":error}))).into_response()
+        }
     }
 }

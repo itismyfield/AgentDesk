@@ -59,102 +59,66 @@ impl Control {
     }
 }
 
-enum Part {
-    Display(Value),
-    Row(Vec<RowControl>),
-    Section(String, RowControl),
-}
-
-struct RowControl {
-    id: String,
-    payload: Value,
-    control: Control,
-}
-
 pub(super) fn validate(surface: &Surface) -> Result<(), SurfaceError> {
-    parts(surface, true).map(|_| ())
+    message(surface, |_, i| i.to_string(), true, false).map(drop)
 }
 
-pub(super) fn message(
-    surface: &Surface,
-    mut custom_id: impl FnMut(&str) -> String,
+pub(super) fn message<'a>(
+    surface: &'a Surface,
+    mut custom_id: impl FnMut(&'a Value, usize) -> String,
     strict: bool,
+    disabled: bool,
 ) -> Result<RenderedSurface, SurfaceError> {
-    let mut components = Vec::new();
-    let mut controls = HashMap::new();
-    let mut mount = |RowControl {
-                         id,
-                         mut payload,
-                         control,
-                     }: RowControl| {
-        let id = custom_id(&id);
-        if id.is_empty() || discord_message_units(&id) > 100 {
-            return Err(SurfaceError("custom ID must have 1–100 UTF-16 units"));
-        }
-        payload["custom_id"] = json!(id);
-        if controls.insert(id, control).is_some() {
-            return Err(SurfaceError("duplicate custom ID"));
-        }
-        Ok(payload)
-    };
-    for part in parts(surface, strict)? {
-        components.push(match part {
-            Part::Display(payload) => payload,
-            Part::Row(row) => {
-                let children = row
-                    .into_iter()
-                    .map(&mut mount)
-                    .collect::<Result<Vec<_>, _>>()?;
-                json!({"type":1,"components":children})
-            }
-            Part::Section(content, button) => {
-                let accessory = mount(button)?;
-                json!({"type":9,"components":[{"type":10,"content":content}],"accessory":accessory})
-            }
-        });
-    }
-    let mut message = DiscordMessage::container(components, json!({"parse":[]}));
-    if let Some(root) = surface
-        .nodes
-        .iter()
-        .find(|n| n["id"] == "root" && n["component"] == "Card")
-        && let Some(accent) = root.get("accent_color")
-    {
-        if !accent.as_u64().is_some_and(|v| v <= 0xffffff) {
-            return Err(SurfaceError("invalid accent color"));
-        }
-        message.components[0]["accent_color"] = accent.clone();
-    }
-    Ok(RenderedSurface { message, controls })
-}
-
-fn parts(surface: &Surface, strict: bool) -> Result<Vec<Part>, SurfaceError> {
     if !surface.model.is_object() {
         return Err(SurfaceError("data model must be an object"));
     }
-    let index = component_index(&surface.nodes)?;
-    let mut seen = HashSet::new();
+    let mut index = component_index(&surface.nodes)?;
     let mut take = |id: &str| {
-        let (&key, &position) = index
-            .get_key_value(id)
-            .ok_or(SurfaceError("missing component"))?;
-        if !seen.insert(key) {
-            return Err(SurfaceError("repeated component"));
-        }
-        Ok(&surface.nodes[position])
+        index
+            .remove(id)
+            .map(|pos| &surface.nodes[pos])
+            .ok_or(SurfaceError("missing or repeated component"))
     };
+    let mut controls = HashMap::new();
+    let mut mount =
+        |node: &'a Value, take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>| {
+            let (mut payload, control) = control(surface, node, take, strict)?;
+            let id = custom_id(node, controls.len());
+            if id.is_empty() || discord_message_units(&id) > 100 || controls.contains_key(&id) {
+                return Err(SurfaceError("invalid or duplicate custom ID"));
+            }
+            payload["custom_id"] = json!(id);
+            if disabled {
+                payload["disabled"] = json!(true);
+            }
+            controls.insert(id, control);
+            Ok(payload)
+        };
+    let mut characters = 0;
+    let mut display = |content: &str| {
+        characters += discord_message_units(content);
+        json!({"type":10,"content":content})
+    };
+    let mut sections = 0;
+    let mut accent = None;
     let mut pending = vec!["root"];
     let mut parts = Vec::new();
     let open = surface.catalog == super::OPENUI;
     while let Some(id) = pending.pop() {
         let node = take(id)?;
         let part = match node["component"].as_str() {
-            Some("Card") if open => {
-                if id != "root" {
-                    parts.push(Part::Display(json!({"type":14})));
-                }
-                if let Some(title) = node.get("title") {
-                    parts.push(display(format!("### {}", text(surface.resolve(title)?)?))?);
+            Some("Card" | "Column") if open || node["component"] == "Column" => {
+                if node["component"] == "Column" {
+                    fields(node, &["id", "component", "children"], &[])?;
+                } else {
+                    if id == "root" {
+                        accent = node.get("accent_color");
+                    } else {
+                        parts.push(json!({"type":14}));
+                    }
+                    if let Some(title) = node.get("title") {
+                        parts.push(display(&format!("### {}", text(surface.resolve(title)?)?)));
+                    }
                 }
                 for child in components(&node["children"])?.iter().rev() {
                     pending.push(text(child)?);
@@ -167,27 +131,23 @@ fn parts(surface: &Surface, strict: bool) -> Result<Vec<Part>, SurfaceError> {
                     let line = text(surface.resolve(item.get("text").unwrap_or(item))?)?;
                     if let Some(action) = item.get("action") {
                         if !lines.is_empty() {
-                            parts.push(display(lines.join("\n"))?);
+                            parts.push(display(&lines.join("\n")));
                             lines.clear();
                         }
-                        let button = control(surface, take(text(action)?)?, &mut take, strict)?;
-                        if !matches!(button.control, Control::Button { .. }) {
+                        let button = mount(take(text(action)?)?, &mut take)?;
+                        if button["type"] != 2 {
                             return Err(SurfaceError("expected list button"));
                         }
-                        parts.push(Part::Section(line.to_owned(), button));
+                        sections += 1;
+                        parts.push(
+                            json!({"type":9,"components":[display(line)],"accessory":button}),
+                        );
                     } else {
                         lines.push(format!("- {line}"));
                     }
                 }
                 if !lines.is_empty() {
-                    parts.push(display(lines.join("\n"))?);
-                }
-                continue;
-            }
-            Some("Column") => {
-                fields(node, &["id", "component", "children"], &[])?;
-                for child in components(&node["children"])?.iter().rev() {
-                    pending.push(text(child)?);
+                    parts.push(display(&lines.join("\n")));
                 }
                 continue;
             }
@@ -200,37 +160,33 @@ fn parts(surface: &Surface, strict: bool) -> Result<Vec<Part>, SurfaceError> {
                 let mut row = Vec::with_capacity(children.len());
                 for child in children {
                     let node = take(text(child)?)?;
-                    row.push(control(surface, node, &mut take, strict)?);
+                    row.push(mount(node, &mut take)?);
                 }
-                if row.len() > 1
-                    && row
-                        .iter()
-                        .any(|item| matches!(item.control, Control::ChoicePicker { .. }))
-                {
+                if row.len() > 1 && row.iter().any(|item| item["type"] == 3) {
                     return Err(SurfaceError("a picker must occupy its own row"));
                 }
-                Part::Row(row)
+                json!({"type":1,"components":row})
             }
             Some("Divider") => {
                 fields(node, &["id", "component"], &["axis"])?;
                 if node.get("axis").is_some_and(|axis| axis != "horizontal") {
                     return Err(SurfaceError("only horizontal dividers are supported"));
                 }
-                Part::Display(json!({"type": 14}))
+                json!({"type": 14})
             }
-            Some("Text") => {
-                let content = label(surface, node, if strict { TEXT_LIMIT } else { usize::MAX })?;
-                Part::Display(json!({"type": 10, "content": content}))
+            Some("Text") => display(label(surface, node, usize::MAX)?),
+            Some("Image") => image(surface, node)?,
+            Some("Button" | "ChoicePicker" | "Select") => {
+                json!({"type":1,"components":[mount(node,&mut take)?]})
             }
-            Some("Image") => Part::Display(image(surface, node)?),
-            Some("Button" | "ChoicePicker") => {
-                Part::Row(vec![control(surface, node, &mut take, strict)?])
-            }
-            Some("Select") if open => Part::Row(vec![control(surface, node, &mut take, strict)?]),
             _ if open => {
-                parts.push(display(super::openui::display(surface, node)?)?);
+                let content = super::openui::display(surface, node)?;
+                if content.is_empty() {
+                    return Err(SurfaceError("empty display"));
+                }
+                parts.push(display(&content));
                 if node["component"] == "Header" && node["separator"] == true {
-                    parts.push(Part::Display(json!({"type":14})));
+                    parts.push(json!({"type":14}));
                 }
                 continue;
             }
@@ -238,50 +194,36 @@ fn parts(surface: &Surface, strict: bool) -> Result<Vec<Part>, SurfaceError> {
         };
         parts.push(part);
     }
-    let mut count = 1;
-    let mut characters = 0;
-    for part in &parts {
-        count += 1;
-        match part {
-            Part::Display(payload) => {
-                characters += discord_message_units(payload["content"].as_str().unwrap_or(""))
-            }
-            Part::Row(row) => count += row.len(),
-            Part::Section(line, _) => {
-                count += 2;
-                characters += discord_message_units(line);
-            }
-        }
-    }
+    let count = 1 + parts.len() + controls.len() + sections;
     if strict && (count > COMPONENT_LIMIT || characters > TEXT_LIMIT) {
         return Err(SurfaceError("oversized Discord message"));
     }
     if parts.is_empty() {
         return Err(SurfaceError("empty Discord message"));
     }
-    Ok(parts)
-}
-
-fn display(content: String) -> Result<Part, SurfaceError> {
-    if content.is_empty() {
-        return Err(SurfaceError("empty display"));
+    let mut message = DiscordMessage::container(parts, json!({"parse":[]}));
+    if let Some(color) = accent {
+        if !color.as_u64().is_some_and(|v| v <= 0xffffff) {
+            return Err(SurfaceError("invalid accent color"));
+        }
+        message.components[0]["accent_color"] = color.clone();
     }
-    Ok(Part::Display(json!({"type":10,"content":content})))
+    Ok(RenderedSurface { message, controls })
 }
 
 fn control<'a>(
     surface: &Surface,
     node: &Value,
-    take: &mut impl FnMut(&str) -> Result<&'a Value, SurfaceError>,
+    take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>,
     strict: bool,
-) -> Result<RowControl, SurfaceError> {
+) -> Result<(Value, Control), SurfaceError> {
     if ["oneShot", "submitOnSelect"]
         .iter()
         .any(|key| node.get(*key).is_some_and(|v| !v.is_boolean()))
     {
         return Err(SurfaceError("invalid control flag"));
     }
-    let (payload, control) = match node["component"].as_str() {
+    Ok(match node["component"].as_str() {
         Some("ChoicePicker") => picker(surface, node, strict)?,
         Some("Select") if surface.catalog == super::OPENUI => picker(surface, node, strict)?,
         Some("Button") => {
@@ -308,11 +250,6 @@ fn control<'a>(
             )
         }
         _ => return Err(SurfaceError("expected a button or choice picker")),
-    };
-    Ok(RowControl {
-        id: text(&node["id"])?.to_owned(),
-        payload,
-        control,
     })
 }
 

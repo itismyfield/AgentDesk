@@ -1,3 +1,4 @@
+pub use unicode_width::UnicodeWidthStr;
 mod literal_code_block;
 pub mod semantic_boundaries;
 pub use literal_code_block::bounded_raw_code_block_notice;

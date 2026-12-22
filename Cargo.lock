@@ -63,7 +63,6 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
- "unicode-width",
  "url",
  "uuid",
  "zstd",

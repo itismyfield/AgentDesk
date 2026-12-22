@@ -3,20 +3,15 @@ use serde_json::Value;
 
 pub(super) fn render_markdown(container: &Value) -> Vec<String> {
     const PREFIX: &str = "-# 📇 카드 텍스트 보기\n";
-    fn collect(node: &Value, out: &mut Vec<String>) {
-        for key in ["content", "label", "placeholder"] {
-            if let Some(s) = node[key].as_str() {
-                out.push(s.to_owned());
+    fn collect<'a>(node: &'a Value, out: &mut Vec<&'a str>) {
+        for path in ["/content", "/label", "/placeholder", "/items/0/media/url"] {
+            if let Some(text) = node.pointer(path).and_then(Value::as_str) {
+                out.push(text);
             }
         }
-        if let Some(url) = node.pointer("/items/0/media/url").and_then(Value::as_str) {
-            out.push(url.to_owned());
-        }
         for key in ["components", "options"] {
-            if let Some(children) = node[key].as_array() {
-                for child in children {
-                    collect(child, out);
-                }
+            for child in node[key].as_array().into_iter().flatten() {
+                collect(child, out);
             }
         }
         if let Some(button) = node.get("accessory") {
