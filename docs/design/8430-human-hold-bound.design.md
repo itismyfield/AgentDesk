@@ -84,7 +84,7 @@ terminal이 빠진 상류 원인도 있다. 02:47:35에 watcher instance 7이 �
 | C5 | src/services/discord/recovery_engine/runtime.rs:370,382 | reregister_active_turn_from_inflight | 행으로 lease 재부착 | C4와 같다 |
 | C6 | TO:2408-2436 | FinishTurn | 채널 범위 해제(식별자 없음) | 상한은 쓰지 않는다 |
 | C7 | TO:2445-2463; turn_orchestrator/episode_identity.rs:117-141 | FinishTurnIfMatches / release_turn_lease_if_matches | message id + nonce + started_before CAS | **상한 해제의 기본 도구** |
-| C8 | TO:2465; witnessed_release.rs:53,76 | release_witnessed_episode | 관찰된 episode 해제 | 대안(쓰지 않음) |
+| C8 | turn_orchestrator | release_witnessed_episode (삭제됨) | 관찰된 episode 해제 | 대안(쓰지 않음) |
 | C9 | TO:2484; src/services/discord/mailbox_finish.rs:116-151 | FinishCancelledTurn | 취소된 lease 해제 | Cancel 경로 |
 | C10 | TO:2487; clear_channel.rs:25,113; src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | Clear | lease + 큐 + head 전부 비움 | 상한은 쓰지 않는다(큐 손실) |
 | C11 | TO:1827-1939; src/services/discord/mailbox_stop.rs:5 | CancelActiveTurn | token cancel 표시(해제 아님) | `!stop` 전제 |
@@ -128,7 +128,7 @@ terminal이 빠진 상류 원인도 있다. 02:47:35에 watcher instance 7이 �
 | D4 | src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:51-78 | hold_identity | pane identity 재판독, D1·D2로 끝남 | 아니오 | 아니오 | D1과 같다 |
 | D5 | src/services/turn_orchestrator/queued_head/v2/retained.rs:206-247 ← src/services/discord/queue_io/input_owner/effect.rs:130 | retain_not_sent | NotSent가 증명됐으나 깨끗이 정리할 수 없음 | 아니오 | 재시작 때만(:341-353) | 보관이지 유실은 아니다. 특정 안내만 추가 |
 | D6 | src/services/turn_orchestrator/queued_head/v2/retained.rs:69-84 | tick head retain | 확인 기한이 지난 head(unconfirmed) | 아니오 | 아니오(중복 위험) | 특정 안내만 추가 |
-| D7 | src/services/turn_orchestrator/queued_head/v2/start_failure.rs:60-161 ← provider_dispatch/start_failure.rs:258-261, OI:1063-1075 | start_failed | `owner_start_failed` | 아니오 | 아니오 | 특정 안내 |
+| D7 | src/services/turn_orchestrator/queued_head/v2/start_failure.rs ← provider_dispatch/start_failure.rs:258-261, OI:1063-1075 | start_failed | `owner_start_failed` | 아니오 | 아니오 | 특정 안내 |
 | D8 | src/services/turn_orchestrator/queued_head/v2/claude_handoff.rs:196-239 | handoff_held / retain_held | handoff 예산 소진 | 아니오 | 아니오 | 특정 안내 |
 | D9 | foreign_row.rs:75-99 → OI:1121 → src/services/discord/queue_io/input_owner/drive.rs:113-118 | admit | another turn's durable inflight row(i8372) | **안내 없음**, stalled | 아니오 | 보류로 바꾸고 상한이 다룬다(§6.5) |
 | D10 | src/services/turn_orchestrator/queued_head/v2/clear.rs:154-190, v2/control.rs:367-395 | clear_all / clear_waiting | 사용자 `/clear`가 대기 front를 취소 | 개별 안내 없음 | 아니오 | 사용자 명시 동작이라 범위 밖(현행 유지) |
@@ -187,7 +187,7 @@ capture 성공 ∧ capture.trim() 비어 있지 않음
 ∧ screen.composer == Composer::Empty  (Text·Unread는 아님. Unread는 Unknown)
 ```
 
-이 조건은 legacy steering이 이미 쓰는 조건(src/services/codex/herdr_turn/busy.rs:57-62, `composer != Empty || attachments`면 거부)과 같다. tmux Codex의 `judge_in`과 두 호스트의 `read_native_end`는 transcript·실행 근거로만 쓴다. 따라서 Codex 한 회는 "공통 화면 gate 양성 ∧ transcript·실행 근거 양성"이다.
+설계 당시 legacy steering과 같이 `composer != Empty || attachments`면 거부한다. 현재 Herdr의 화면 판정 경로는 `src/services/codex/herdr_turn/busy.rs`의 `inject`에서 `codex_tui/busy_inject.rs`의 `admit`으로 이어진다. tmux Codex의 `judge_in`과 두 호스트의 `read_native_end`는 transcript·실행 근거로만 쓴다. 따라서 Codex 한 회는 "공통 화면 gate 양성 ∧ transcript·실행 근거 양성"이다.
 
 - **연속 Idle**: 상한 시각(머리가 처음 보류된 뒤 180초)이 지난 뒤, 2초 간격 판독 3회가 모두 `Idle`이어야 한다(창 4초 이상). 화면 근거와 transcript 근거가 **둘 다** 양성이어야 한 회로 센다. `NotIdle` 또는 `Unknown`이 한 번이라도 나오면 횟수를 0으로 되돌린다.
 - **관측 실패는 상한 미적용**(안전 방향). 상한은 30초 뒤 다시 시도한다(§5). 상한 시각이 지나도 계속 Idle이 아니면 한 번만 "보류 중" 안내를 낸다(§6.6). 정리는 하지 않는다.

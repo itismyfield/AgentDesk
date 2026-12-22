@@ -39,11 +39,11 @@ verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 verify_helper_hash scripts/ci/actions_supply_chain.rb 22cccaab780e3934388c4236891b8d9bf932bfd798a4cd6f1d750addebcd0223 || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a26161fc8cc1c99a59e5a3f470ca207c85c4ff3c0bc2203 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py c39fa376a6aaa2ee443b2d1a5d91b248d034120b7aab0aee5765978441cafe15 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 032ccdb3bb7e011e2e6f144fd4563f0e495cbbce3f6c6a3dea946ddaef1dbc60 || exit 1
-verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 2081b1dbd585d6c0430d01548d2c50836d860b070aea7b1402c088aabbc4c974 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 48ce50e80ab89b6e50df5ff27178ee2141124f9ee8e594334d55cac46d01b9b6 || exit 1
+verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
@@ -654,9 +654,11 @@ setup_specs = {
   },
   "Cache Cargo dependencies for lib inventory" => {
     "uses" => "Swatinem/rust-cache",
-    "cache-targets" => false,
+    "if" => "runner.environment == 'github-hosted'",
+    "cache-targets" => true,
     "cache-bin" => false,
-    "shared-key" => "cargo-dependencies-v2",
+    "shared-key" => "cargo-target-debug0-v1",
+    "save-if" => false,
   },
 }
 setup_specs.each do |name, spec|
@@ -679,7 +681,7 @@ setup_specs.each do |name, spec|
   end
   spec.each do |key, expected|
     next if key == "uses" || key == "toolchain"
-    unless step.dig("with", key) == expected
+    unless (key == "if" ? step["if"] : step.dig("with", key)) == expected
       warn "#{path}: Script checks #{name.inspect} must retain #{key}=#{expected.inspect}"
       exit 1
     end

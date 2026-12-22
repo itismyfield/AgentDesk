@@ -54,30 +54,16 @@ pub(crate) enum WaitStop {
 pub(crate) fn wait_for<T>(
     cancel: Option<&CancelToken>,
     timeout: Duration,
-    mut observe: impl FnMut() -> ControlFlow<T>,
+    observe: impl FnMut() -> ControlFlow<T>,
 ) -> Result<T, WaitStop> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if cancel_requested(cancel) {
-            return Err(WaitStop::Cancelled);
-        }
-        if Instant::now() >= deadline {
-            return Err(WaitStop::TimedOut);
-        }
-        if let ControlFlow::Break(result) = observe() {
-            return Ok(result);
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(WaitStop::TimedOut);
-        }
-        if cancel_requested(cancel) {
-            return Err(WaitStop::Cancelled);
-        }
-        std::thread::sleep(remaining.min(COMPOSER_POLL));
-    }
+    crate::services::tui_input::poll::poll_until_deadline(
+        Instant::now() + timeout,
+        COMPOSER_POLL,
+        observe,
+        || cancel_requested(cancel).then_some(WaitStop::Cancelled),
+        WaitStop::TimedOut,
+    )
 }
-
 fn observation(capture: Option<&str>) -> ControlFlow<bool> {
     let Some(pane) = capture else {
         return ControlFlow::Continue(());

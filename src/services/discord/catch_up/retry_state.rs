@@ -427,10 +427,10 @@ pub(super) fn finish_hold_scan(
 pub(super) fn hold_utility_resolution(
     expired: bool,
     resolution: super::super::health::UtilityBotUserIdResolution,
-    ambiguous_announce: Option<u64>,
+    ambiguous_command: Option<u64>,
 ) -> super::super::health::UtilityBotUserIdResolution {
     use super::super::health::UtilityBotUserIdResolution::{Resolved, Unavailable, Unconfigured};
-    match (expired, resolution, ambiguous_announce) {
+    match (expired, resolution, ambiguous_command) {
         (true, Unavailable, Some(author)) => Resolved(author),
         (true, Unavailable, None) => Unconfigured,
         _ => resolution,

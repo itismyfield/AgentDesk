@@ -22,7 +22,6 @@ status = 128 - status if status < 0 else status
 out = Path(os.environ["RUNNER_TEMP"]) / "nextest"
 paths = {
     "archive-list": [*out.glob("lib-tests*.tar.zst"), out / "universe.json"],
-    "source-compare": [out / "compare.json"],
     "timing-fetch": [Path(command[-1]) / "timings.json"],
     "plan": [out / "plan/plan.json"],
 }.get(phase, [])

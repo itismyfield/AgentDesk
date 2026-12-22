@@ -212,13 +212,9 @@ pub fn proves_not_sent(
                 && entry.input.phase == HeadPhase::Reserved
                 && key.matches(&entry.input)
         }) || snapshot
-            .refused_inputs
-            .iter()
-            .any(|entry| entry.input == key)
-            || (include_rolled_back
-                && snapshot
-                    .unkeyed_attempts
-                    .iter()
-                    .any(|entry| entry.key == key))
+            .closed
+            .refusals()
+            .any(|entry| entry.input.matches(&key))
+            || (include_rolled_back && snapshot.closed.unkeyed().any(|entry| entry.key == key))
     })
 }

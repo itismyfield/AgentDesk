@@ -221,7 +221,7 @@ mod tests {
         let utility = MockDiscord::start().await;
         let registry = HealthRegistry::new();
         registry
-            .register_http("announce".to_owned(), utility.http.clone())
+            .register_http("command".to_owned(), utility.http.clone())
             .await;
         let target = RoutineInputTarget {
             owner_http: owner.http.clone(),

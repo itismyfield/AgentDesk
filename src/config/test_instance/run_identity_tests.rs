@@ -6,7 +6,7 @@ const RUN_MODE: &str = "I3A_RUN_IDENTITY_MODE";
 const NAMES: [&str; 4] = [
     "claude_bot_token",
     "codex_bot_token",
-    "announce_bot_token",
+    "command_bot_token",
     "notify_bot_token",
 ];
 
