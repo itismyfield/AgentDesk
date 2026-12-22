@@ -306,6 +306,53 @@ const OWN_ROW: &str =
 const RAW_TAIL: &str =
     r#"{"type":"system","subtype":"turn_duration","sessionId":"native","probe":"A"}"#;
 
+pub(super) async fn bound_herdr_session(
+    shared: &SharedData,
+    channel: u64,
+    target: &serde_json::Value,
+) {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return;
+    };
+    let mut owner = test_support::owner(&channel.to_string());
+    owner.discord_token_hash.clone_from(&shared.token_hash);
+    owner.provider = shared.provider.as_str().into();
+    owner.logical_key = target["owner"].as_str().unwrap().into();
+    owner.runtime_root = target["root"].as_str().unwrap().into();
+    let nonce = target["execution_nonce"].as_str().unwrap();
+    let mut hosted = test_support::record(&owner, nonce, HostedState::Bound);
+    hosted
+        .expected
+        .as_mut()
+        .unwrap()
+        .binding_provider
+        .clone_from(&owner.provider);
+    insert_bound_session(pool, &hosted).await;
+}
+
+async fn insert_bound_session(
+    pool: &sqlx::PgPool,
+    hosted: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+) {
+    let owner = &hosted.owner;
+    let channel = &owner.channel_id;
+    sqlx::query(
+        "INSERT INTO sessions
+         (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution)
+         VALUES ($1, $5, 'idle', 'discord_channel', $2, $3, $4)",
+    )
+    .bind(format!("{}/{}/{}:fixture-{channel}", owner.provider, owner.discord_token_hash, owner.owner_node))
+    .bind(&owner.discord_token_hash)
+    .bind(channel)
+    .bind(serde_json::to_value(hosted).unwrap())
+    .bind(&owner.provider)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig, channel: u64) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLocation, HostedState, test_support,
@@ -329,18 +376,7 @@ async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig,
         pane_id: PANE.into(),
     });
     hosted.expected = Some(rig.expected(NONCE));
-    sqlx::query(
-        "INSERT INTO sessions
-         (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution)
-         VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)",
-    )
-    .bind(format!("claude/{}/{NODE}:fixture-{channel}", shared.token_hash))
-    .bind(&shared.token_hash)
-    .bind(&channel)
-    .bind(serde_json::to_value(hosted).unwrap())
-    .execute(pool)
-    .await
-    .unwrap();
+    insert_bound_session(pool, &hosted).await;
     rig.show_panes(&[]);
     rig.exists(PROVIDER, false);
 }
@@ -1849,13 +1885,15 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
     for (index, age_ms) in [21 * 86_400_000, 1_000].into_iter().enumerate() {
         let channel = 9054400 + index as u64;
         let message = ((now_ms - age_ms - 1_420_070_400_000) as u64) << 22 | 19;
+        let target = effect_target(&root);
+        bound_herdr_session(&shared, channel, &target).await;
         let (f, id, owner) = effect_fixture_at(
             &shared,
             &root.join(format!("runtime/withdraw-{channel}.json")),
             channel,
             message,
             true,
-            effect_target(&root),
+            target,
         )
         .await;
         b2b_active(&f, &shared).await;
