@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SkillUsageCard, buildAgentSkillCallSlices } from "./StatsAgentCards";
+import { SkillUsageCard, buildAgentSkillCalls } from "./StatsAgentCards";
 import { msg, type AgentSkillRow, type SkillUsageRow } from "./statsModel";
 
 const koT = (messages: ReturnType<typeof msg>) => messages.ko;
@@ -19,7 +19,7 @@ const AGENT_SKILL_ROWS: AgentSkillRow[] = [
   { id: "3", agentId: "obiseo", agentName: "Obiseo", skillName: "memento", description: "Memory", calls: 10 },
 ];
 
-describe("SkillUsageCard AgentTimeSplit", () => {
+describe("SkillUsageCard", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -35,61 +35,44 @@ describe("SkillUsageCard AgentTimeSplit", () => {
     container.remove();
   });
 
+  const row = (id: string) => container.querySelector<HTMLButtonElement>(`[data-share-row="${id}"]`)!;
+  const show = (t: typeof koT, byAgentRows: AgentSkillRow[] = AGENT_SKILL_ROWS) => act(async () =>
+    root.render(<SkillUsageCard t={t} loading={false} rows={SKILL_ROWS} byAgentRows={byAgentRows} windowCalls={64} />));
+
   it("aggregates agent call shares accurately", () => {
-    expect(buildAgentSkillCallSlices(AGENT_SKILL_ROWS)).toEqual([
-      { id: "adk-cc", label: "adk-cc", ms: 30 },
-      { id: "obiseo", label: "Obiseo", ms: 10 },
+    expect(buildAgentSkillCalls(AGENT_SKILL_ROWS)).toEqual([
+      { id: "adk-cc", label: "adk-cc", value: 30 },
+      { id: "obiseo", label: "Obiseo", value: 10 },
     ]);
+    expect(buildAgentSkillCalls([{ ...AGENT_SKILL_ROWS[0], calls: 0 }, { ...AGENT_SKILL_ROWS[1], calls: Number.NaN }])).toEqual([]);
   });
 
-  it("renders compact AgentTimeSplit with explicit call units in ko/en and omits when zero", async () => {
-    await act(async () => {
-      root.render(
-        <SkillUsageCard
-          t={koT}
-          loading={false}
-          rows={SKILL_ROWS}
-          byAgentRows={AGENT_SKILL_ROWS}
-          windowCalls={50}
-        />,
-      );
-    });
+  it("shows skill shares of all calls and agent shares, with details inside the row", async () => {
+    await show(koT);
+    expect(row("memento").getAttribute("aria-label")).toBe("memento, 32회, 50%");
+    expect(row("review").getAttribute("aria-label")).toBe("review, 18회, 28%");
+    expect(row("adk-cc").getAttribute("aria-label")).toBe("adk-cc, 30회, 75%");
+    expect(row("obiseo").getAttribute("aria-label")).toBe("Obiseo, 10회, 25%");
 
-    const split = container.querySelector<HTMLElement>('[data-testid="stats-agent-time-split"]');
-    expect(split).not.toBeNull();
-    expect(split!.textContent).toContain("에이전트별 호출 비중 (상위 조합 합계)");
-    expect(split!.textContent).toContain("40회");
-    expect(split!.textContent).toContain("75%");
-    expect(split!.textContent).toContain("25%");
+    expect(container.textContent).not.toContain("Memory context");
+    await act(async () => row("memento").click());
+    expect(row("memento").getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("Memory context");
 
-    await act(async () => {
-      root.render(
-        <SkillUsageCard
-          t={enT}
-          loading={false}
-          rows={SKILL_ROWS}
-          byAgentRows={AGENT_SKILL_ROWS}
-          windowCalls={50}
-        />,
-      );
-    });
+    await act(async () => row("adk-cc").click());
+    const agents = container.querySelector<HTMLElement>('[data-testid="stats-skill-agents"]')!;
+    expect(Array.from(agents.querySelectorAll("li li"), (el) => el.textContent)).toEqual(["memento20회", "review10회"]);
+    await act(async () => row("adk-cc").click());
+    expect(agents.querySelectorAll("li li")).toHaveLength(0);
+  });
 
-    const enSplit = container.querySelector<HTMLElement>('[data-testid="stats-agent-time-split"]')!;
-    expect(enSplit.textContent).toContain("Agent call share (top pairs)");
-    expect(enSplit.textContent).toContain("40 calls");
-    expect(enSplit.textContent).not.toMatch(/[가-힣]/);
-
-    await act(async () => {
-      root.render(
-        <SkillUsageCard
-          t={enT}
-          loading={false}
-          rows={SKILL_ROWS}
-          byAgentRows={[]}
-          windowCalls={50}
-        />,
-      );
-    });
-    expect(container.querySelector('[data-testid="stats-agent-time-split"]')).toBeNull();
+  it("keeps English copy free of Korean and drops the agent list without agent calls", async () => {
+    await show(enT);
+    expect(container.textContent).toContain("Calls by agent");
+    expect(row("adk-cc").textContent).toContain("30 calls");
+    expect(container.textContent).not.toMatch(/[가-힣]/);
+    await show(enT, []);
+    expect(container.querySelector('[data-testid="stats-skill-agents"]')).toBeNull();
+    expect(row("memento")).not.toBeNull();
   });
 });
