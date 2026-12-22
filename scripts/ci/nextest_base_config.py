@@ -40,9 +40,8 @@ def _filter_ids(expr, ids):
     return matches
 
 
-def _serial_groups(cfg, universe):
-    """Test IDs of each max-threads = 1 group, in override order; every group runs as its own serial line."""
-    pending, serial = set(universe), {}
+def _serial_ids(cfg, universe):
+    pending, serial = set(universe), set()
     for index, override in enumerate(cfg["profile"]["ci"].get("overrides", []), 1):
         if "test-group" not in override:
             continue
@@ -53,12 +52,11 @@ def _serial_groups(cfg, universe):
         except (IndexError, KeyError, TypeError, ValueError, re.error, RecursionError):
             print(f"::warning::unsupported nextest group filter in CI override {index}; "
                   f"treating {len(pending)} remaining tests as serial", file=sys.stderr)
-            serial.setdefault(override["test-group"], set()).update(pending)
-            break
+            return serial | pending
         if cfg.get("test-groups", {}).get(override["test-group"], {}).get("max-threads") == 1:
-            serial.setdefault(override["test-group"], set()).update(matches)
+            serial.update(matches)
         pending -= matches
-    return tuple(serial.values())
+    return serial
 
 
 def _check_base_config(cfg):
@@ -85,4 +83,4 @@ def base_config(base_text, universe):
     hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
     if len(hits) != 1:
         raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
-    return (tuple(lines), hits[0]), _serial_groups(cfg, universe), test_threads
+    return (tuple(lines), hits[0]), _serial_ids(cfg, universe), test_threads
