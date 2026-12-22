@@ -47,23 +47,29 @@ async fn a_repeated_headless_start_is_admitted_once_under_its_reservation() {
     let turn_id = format!("discord:{channel}:9100000000000000042");
     let woken = Arc::new(AtomicUsize::new(0));
     let mut tickets = Vec::new();
+    let prompt = "  leading space\n\n  원문  \n";
+    let origin_id = "routine:123:run:456";
+    let mut provenance = HeadlessProvenance {
+        owner: (1, "routine-runtime"),
+        source: Some("routine-runtime"),
+        metadata: Some(json!({"human_input":{"origin_id":origin_id}})),
+        channel_hint: Some("adk-cc"),
+        dm: Some(false),
+    }
+    .json(&turn_id);
+    provenance["preserve_prompt_whitespace"] = true.into();
     for _ in 0..2 {
-        let (original, ticket) = synthetic_original(&turn_id, channel, "headless", 1).unwrap();
+        let (original, ticket) = original(&mailbox, (&turn_id, channel, prompt), &mut provenance)
+            .await
+            .unwrap();
+        assert_eq!(original.text, prompt);
         tickets.push(ticket.clone());
-        let provenance = HeadlessProvenance {
-            owner: (1, "api"),
-            source: Some("http"),
-            metadata: Some(json!({"k":"v"})),
-            channel_hint: Some("adk-cc"),
-            dm: Some(false),
-        }
-        .json(&turn_id);
         let origin = (Execution::LocalTui, InputOrigin::HttpStart);
         let started = admit_synthetic(
             drive(&mailbox, channel, woken.clone()),
             origin,
             (&original, ticket),
-            provenance,
+            provenance.clone(),
             async { Ok(()) },
         );
         assert_eq!(started.await, Some(Intake::Accepted));
@@ -74,12 +80,33 @@ async fn a_repeated_headless_start_is_admitted_once_under_its_reservation() {
         1,
         "one admission for one reservation"
     );
-    let (original, ticket) = synthetic_original(&turn_id, channel, "headless", 1).unwrap();
-    assert_eq!(original.message_id, 9_100_000_000_000_000_042);
-    let context = mailbox.v2_admission_context(original, ticket.as_str().into());
-    let context = context.await.unwrap().unwrap();
-    assert_eq!(context["request_owner_name"], "api");
-    assert_eq!(context["channel_name_hint"], "adk-cc");
-    assert_eq!(context["metadata"]["k"], "v");
+    let (replayed, ticket) = original(&mailbox, (&turn_id, channel, prompt), &mut provenance)
+        .await
+        .unwrap();
+    let (message, _) =
+        InputOrigin::stable_identity(channel, Some("routine-runtime"), provenance.get("metadata"))
+            .unwrap();
+    assert_eq!(replayed.message_id, message);
+    let joined = crate::services::turn_orchestrator::joined_intervention(
+        replayed.clone(),
+        &[],
+        (std::time::SystemTime::now(), std::time::Instant::now()),
+    );
+    assert_eq!(joined.text, prompt);
+    assert!(
+        original(
+            &mailbox,
+            (&turn_id, channel, prompt.trim()),
+            &mut provenance
+        )
+        .await
+        .is_err()
+    );
+    let saved = mailbox.v2_admission_context(replayed, ticket.as_str().into());
+    let saved = saved.await.unwrap().unwrap();
+    assert_eq!(saved["request_owner_name"], "routine-runtime");
+    assert_eq!(saved["channel_name_hint"], "adk-cc");
+    assert_eq!(saved["preserve_prompt_whitespace"], true);
+    assert_eq!(saved["metadata"]["human_input"]["origin_id"], origin_id);
     assert!(synthetic_original("discord:1:x", channel, "headless", 1).is_err());
 }

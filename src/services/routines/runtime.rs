@@ -558,40 +558,60 @@ async fn close_action(
             last_result,
             next_due_at,
         } => {
-            let enqueued = super::channel_input::enqueue(
+            use super::channel_input::InputOutcome;
+            use super::store::CloseOutcome;
+            let delivery = super::channel_input::deliver(
                 store,
                 bot_http,
                 &claimed,
                 prompt,
-                checkpoint,
-                last_result,
-                next_due_at,
+                checkpoint.as_ref(),
             )
             .await;
-            let (status, result_json, error) = match enqueued {
-                Ok(super::channel_input::InputOutcome::Enqueued(result)) => {
-                    ("succeeded", result, None)
-                }
-                Ok(super::channel_input::InputOutcome::Expired) => {
-                    return Ok(Some(expired_outcome(claimed)));
-                }
-                Ok(super::channel_input::InputOutcome::Unchanged) => return Ok(None),
-                Err(error) => {
-                    if store.expire_run_if_due(&claimed.run_id).await? {
-                        return Ok(Some(expired_outcome(claimed)));
+            let (closed, status, result_json, error) = match delivery {
+                InputOutcome::Accepted(mut result) => {
+                    if let Some(last_result) = last_result {
+                        result["script_last_result"] = json!(last_result);
                     }
-                    let error = error.to_string();
-                    let result_json = json!({ "error": error });
+                    let closed = store
+                        .complete_agent_input(
+                            &claimed.run_id,
+                            result.clone(),
+                            checkpoint,
+                            next_due_at,
+                        )
+                        .await?;
+                    (closed, "succeeded", result, None)
+                }
+                InputOutcome::Failed {
+                    error,
+                    result,
+                    claimed_input,
+                } => {
                     let pause = terminal_failure_should_pause(pause_on_terminal_failure);
-                    if !store
-                        .fail_agent_run(&claimed.run_id, &error, Some(result_json.clone()), pause)
+                    let closed = store
+                        .fail_agent_run(
+                            &claimed.run_id,
+                            &error,
+                            Some(result.clone()),
+                            pause,
+                            claimed_input,
+                        )
+                        .await?;
+                    (closed, "failed", result, Some(error))
+                }
+                InputOutcome::Inactive => {
+                    return Ok(store
+                        .expire_run_if_due(&claimed.run_id)
                         .await?
-                    {
-                        return Ok(None);
-                    }
-                    ("failed", result_json, Some(error))
+                        .then(|| expired_outcome(claimed)));
                 }
             };
+            match closed {
+                CloseOutcome::Closed => {}
+                CloseOutcome::Expired => return Ok(Some(expired_outcome(claimed))),
+                CloseOutcome::Unchanged => return Ok(None),
+            }
             Ok(Some(RoutineRunOutcome {
                 run_id: claimed.run_id,
                 routine_id: claimed.routine_id,
