@@ -81,8 +81,8 @@ pub(in crate::services::discord) async fn notice(
 }
 
 /// The channel's execution to end: `None` when none runs, refused while one is still starting.
-pub(in crate::services::discord::commands) async fn live(
-    shared: &SharedData,
+async fn live(
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<Option<Box<Target>>, String> {

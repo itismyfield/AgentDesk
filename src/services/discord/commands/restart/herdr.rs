@@ -185,7 +185,7 @@ impl Target {
 const UNPLACED: &str = "세션을 재시작하지 않았습니다. 새 세션의 생성 응답을 아직 확인하지 못했습니다.\n메시지를 보내면 기존 경로가 이 상태를 해결합니다.";
 
 pub(in crate::services::discord::commands) async fn select(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Selected {

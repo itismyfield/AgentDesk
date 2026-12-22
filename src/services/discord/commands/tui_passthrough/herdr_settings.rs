@@ -8,7 +8,12 @@ use serde_json::Value;
 
 use super::super::config::{herdr_claude_tui, provider_settings::ProviderSettingsExt};
 use super::SharedData;
-use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+};
 use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, host_input, input};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
@@ -25,24 +30,37 @@ pub(super) fn command_wait() -> Duration {
 }
 
 type Target = (HerdrTarget, String, String);
-type Identity = (Option<String>, Option<String>, Option<String>);
+
+async fn recorded(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> HostedLookup {
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return HostedLookup::Unknown("pane 소유 기록 DB 없음".into());
+    };
+    let identity = CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: &shared.token_hash,
+        channel_id: &channel.get().to_string(),
+    };
+    let provider = provider.as_str();
+    load_hosted_execution_pg(pool, HostedLookupKey::Canonical { provider, identity }).await
+}
 
 pub(in crate::services::discord::commands) async fn dormant(
     shared: &SharedData,
     channel: ChannelId,
 ) -> bool {
-    #[cfg(unix)]
-    {
-        let provider = ProviderKind::Claude;
-        let live = super::super::effort_restart::live_execution;
-        herdr_claude_tui(&provider, channel, true)
-            && matches!(live(shared, &provider, channel).await, Ok(None))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (shared, channel);
-        false
-    }
+    let provider = ProviderKind::Claude;
+    herdr_claude_tui(&provider, channel, true)
+        && match recorded(shared, &provider, channel).await {
+            HostedLookup::Missing => true,
+            HostedLookup::Found(row) => {
+                matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Retired)
+            }
+            _ => false,
+        }
 }
 
 pub(super) async fn save_dormant_effort(
@@ -89,33 +107,27 @@ async fn identity(
     ))
 }
 
-#[cfg(unix)]
 async fn recorded_identity(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
-) -> Result<Identity, String> {
-    let live = super::super::effort_restart::live_execution(shared, provider, channel)
-        .await?
-        .ok_or("live pane 세션 없음")?;
-    let (native, cwd): (Option<String>, Option<String>) =
-        sqlx::query_as("SELECT claude_session_id, cwd FROM sessions WHERE session_key = $1")
-            .bind(&live.key)
-            .fetch_one(&live.pool)
-            .await
-            .map_err(|e| format!("pane 실행 메타데이터: {e}"))?;
+) -> Result<(Option<String>, Option<String>, Option<String>), String> {
+    let missing = "live pane 세션 없음";
+    let pool = shared.pg_pool.as_ref().ok_or(missing)?;
+    let HostedLookup::Found(row) = recorded(shared, provider, channel).await else {
+        return Err(missing.into());
+    };
+    let HostedRecord::Known(record) = &row.record else {
+        return Err(missing.into());
+    };
+    let ids = row
+        .provider_session_ids(pool)
+        .await
+        .map_err(|e| format!("pane 실행 메타데이터: {e}"))?
+        .ok_or(missing)?;
     let parse = crate::services::provider::parse_provider_and_channel_from_tmux_name;
-    let name = parse(&live.record.owner.logical_key).map(|(_, name)| name);
-    Ok((native, cwd, name))
-}
-
-#[cfg(not(unix))]
-async fn recorded_identity(
-    _: &SharedData,
-    _: &ProviderKind,
-    _: ChannelId,
-) -> Result<Identity, String> {
-    Err("live pane 세션 없음".into())
+    let name = parse(&record.owner.logical_key).map(|(_, name)| name);
+    Ok((ids.claude_session_id, ids.cwd, name))
 }
 
 async fn target(shared: &SharedData, channel: ChannelId) -> Result<Target, String> {
