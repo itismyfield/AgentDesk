@@ -15,6 +15,8 @@ use crate::services::message_outbox::{
 
 const BODY_LIMIT: usize = 1_800;
 
+type FollowupRow = (Uuid, Uuid, Option<String>, bool);
+
 #[derive(Debug)]
 pub(crate) enum Refused {
     NotOwner,
@@ -191,28 +193,30 @@ pub(crate) async fn close(
 }
 
 pub(super) async fn notify_settled(pool: &PgPool, id: Uuid) -> Result<(), Error> {
-    let settled: Vec<(String, String)> = sqlx::query_as(
-        "SELECT e.source_message_id, a.state FROM decision_input_events e
+    let settled: Vec<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT COALESCE(e.source_message_id, e.event_id::TEXT), e.source_message_id, a.state
+         FROM decision_input_events e
          JOIN decision_delivery_attempts a USING (event_id)
          WHERE e.request_id = $1 AND e.kind = 'opinion'
            AND a.state IN ('delivered', 'failed', 'unknown_closed')
            AND a.detail IS DISTINCT FROM 'request_closed'
            AND NOT EXISTS (SELECT 1 FROM decision_followups f
                            WHERE f.request_id = $1 AND f.kind = 'notice'
-                             AND f.idempotency_key = e.source_message_id)",
+                             AND f.idempotency_key =
+                                 COALESCE(e.source_message_id, e.event_id::TEXT))",
     )
     .bind(id)
     .fetch_all(pool)
     .await?;
-    for (message, state) in settled {
+    for (key, message, state) in settled {
         let body = match state.as_str() {
             "delivered" => "의견 전달됨",
             "failed" => "의견을 전달하지 못함 · 다시 남겨 주세요",
             _ => "의견 전달 여부 확인 불가",
         };
         let mut tx = pool.begin().await?;
-        let notice = ("notice", message.as_str());
-        (queue(&mut tx, id, notice, body, Some(&message)).await)
+        let notice = ("notice", key.as_str());
+        (queue(&mut tx, id, notice, body, message.as_deref()).await)
             .map_err(|error| format!("decision notice: {error:?}"))?;
         tx.commit().await?;
     }
@@ -253,15 +257,15 @@ pub(crate) async fn send(
     outbox_id: i64,
     body: &str,
 ) -> (String, String) {
-    let found: Result<Option<(Uuid, Uuid, Option<String>)>, _> = sqlx::query_as(
-        "SELECT request_id, followup_id, reference_message_id FROM decision_followups
-         WHERE outbox_id = $1",
+    let found: Result<Option<FollowupRow>, _> = sqlx::query_as(
+        "SELECT request_id, followup_id, reference_message_id, kind <> 'notice'
+         FROM decision_followups WHERE outbox_id = $1",
     )
     .bind(outbox_id)
     .fetch_optional(pool)
     .await;
     let deferred = |error: String| ("409 Conflict".to_string(), error);
-    let (request, followup, reference) = match found {
+    let (request, followup, reference, pings) = match found {
         Ok(Some(found)) => found,
         Ok(None) => {
             return (
@@ -275,7 +279,14 @@ pub(crate) async fn send(
         Ok(lock) => lock,
         Err(error) => return deferred(error.to_string()),
     };
-    let sent = post(registry, pool, (request, followup), reference, body).await;
+    let sent = post(
+        registry,
+        pool,
+        (request, followup),
+        (reference, pings),
+        body,
+    )
+    .await;
     if let Err(error) = lock.unlock().await {
         tracing::warn!(%error, "decision lock release failed; the session end frees it");
     }
@@ -308,7 +319,7 @@ async fn post(
     registry: &dyn DecisionRuntime,
     pool: &PgPool,
     (request, followup): (Uuid, Uuid),
-    reference: Option<String>,
+    (reference, pings): (Option<String>, bool),
     body: &str,
 ) -> Result<discord::Message, Post> {
     let request = requests::load(pool, request)
@@ -329,12 +340,13 @@ async fn post(
     }
     let thread = publication::open_thread(registry, &ctx.http, &request).await?;
     let footer = footer(followup);
-    let (reply_to, text, pinged) = match reference {
-        Some(reply_to) => {
-            let reply_to = publication::parsed(&Some(reply_to))?;
-            (Some(reply_to), format!("{body}\n{footer}"), None)
-        }
-        None => (None, format!("<@{owner}> {body}\n{footer}"), Some(owner)),
+    let reply_to = match reference {
+        Some(_) => Some(publication::parsed(&reference)?),
+        None => None,
+    };
+    let (text, pinged) = match pings {
+        true => (format!("<@{owner}> {body}\n{footer}"), Some(owner)),
+        false => (format!("{body}\n{footer}"), None),
     };
     crate::services::discord::http::send_channel_message_pinging_only(
         &ctx.http, thread, &text, reply_to, pinged,

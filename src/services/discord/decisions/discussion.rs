@@ -2,7 +2,7 @@ use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 
 use super::{followup, publication, runtime};
-use crate::db::decisions::discussion as store;
+use crate::db::decisions::discussion::{self as store, Admission, Source};
 use crate::db::decisions::requests::{self, Lifecycle, RequestRow};
 use crate::services::discord::{Data, Error, SharedData};
 
@@ -18,11 +18,14 @@ pub(in crate::services::discord) async fn component(
     }
     let ack = click.defer_ephemeral(ctx).await;
     let answer = match select(click, &data.shared).await {
-        Ok(true) => "선택을 기록했습니다.",
-        Ok(false) => "이 요청에서는 선택을 받을 수 없습니다.",
+        Ok(Selection::Recorded) => "선택을 기록했습니다.".to_owned(),
+        Ok(Selection::Previous(ordinal, label)) => {
+            format!("이미 기록된 선택은 {ordinal}번 「{label}」입니다.")
+        }
+        Ok(Selection::Refused) => "이 요청에서는 선택을 받을 수 없습니다.".to_owned(),
         Err(error) => {
             tracing::warn!(%error, interaction = %click.id, "decision selection not recorded");
-            "선택 기록을 확인하지 못했습니다. 다시 시도해 주세요."
+            "선택 기록을 확인하지 못했습니다. 다시 시도해 주세요.".to_owned()
         }
     };
     ack?;
@@ -31,19 +34,26 @@ pub(in crate::services::discord) async fn component(
     Ok(true)
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Selection {
+    Recorded,
+    Previous(i16, String),
+    Refused,
+}
+
 pub(super) async fn select(
     click: &discord::ComponentInteraction,
     shared: &SharedData,
-) -> Result<bool, Error> {
+) -> Result<Selection, Error> {
     let owner = publication::owner(shared).await;
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(false);
+        return Ok(Selection::Refused);
     };
     if click.user.bot || owner != Some(click.user.id) {
-        return Ok(false);
+        return Ok(Selection::Refused);
     }
     let Some(request) = requests::of_thread(pool, click.channel_id.get()).await? else {
-        return Ok(false);
+        return Ok(Selection::Refused);
     };
     let known = |id: &Option<String>, seen: u64| id.as_deref() == Some(seen.to_string().as_str());
     let starter = known(
@@ -52,13 +62,21 @@ pub(super) async fn select(
     ) && known(&request.provider_bot_id, click.message.author.id.get())
         && known(&request.provider_application_id, click.application_id.get());
     let index = (request.button_handles.iter()).position(|id| *id == click.data.custom_id);
-    match index.filter(|_| starter) {
-        Some(index) => {
-            let source = (click.user.id.get(), click.id.get());
-            admit(pool, &request, source, Some(index), "").await
+    let Some(index) = index.filter(|_| starter) else {
+        return Ok(Selection::Refused);
+    };
+    let input = (click.user.id.get(), Source::Discord(click.id.get()));
+    Ok(match admit(pool, &request, input, Some(index), "").await? {
+        Admission::Recorded(_) => Selection::Recorded,
+        Admission::AlreadySelected(ordinal) => {
+            let option = request
+                .options
+                .get(usize::try_from(ordinal - 1)?)
+                .ok_or("decision option unavailable")?;
+            Selection::Previous(ordinal, option.label.clone())
         }
-        None => Ok(false),
-    }
+        _ => Selection::Refused,
+    })
 }
 
 pub(in crate::services::discord) async fn reply(
@@ -88,9 +106,10 @@ async fn record(
     {
         return Ok(());
     }
-    let source = (message.author.id.get(), message.id.get());
+    let source = Source::Discord(message.id.get());
     let index = classify(request, said);
-    admit(pool, request, source, index, &message.content).await?;
+    let input = (message.author.id.get(), source);
+    admit(pool, request, input, index, &message.content).await?;
     Ok(())
 }
 
@@ -135,13 +154,13 @@ pub(super) fn classify(request: &RequestRow, said: &str) -> Option<usize> {
     })
 }
 
-pub(super) async fn admit(
+pub(crate) async fn admit(
     pool: &PgPool,
     request: &RequestRow,
-    source: (u64, u64),
+    input: (u64, Source),
     index: Option<usize>,
     said: &str,
-) -> Result<bool, Error> {
+) -> Result<Admission, Error> {
     let (request_ref, title) = (&request.request_ref, &request.title);
     let text = match index {
         Some(index) => {
@@ -159,9 +178,9 @@ pub(super) async fn admit(
         None => format!("[사용자 의견 ref={request_ref}] {title} → 선택지 밖 의견: {said}"),
     };
     let ordinal = index.map(|index| index as i16 + 1);
-    let admitted = store::admit(pool, request, source, ordinal, &text).await?;
-    if admitted {
+    let admission = store::admit(pool, request, input, ordinal, &text).await?;
+    if matches!(admission, Admission::Recorded(_)) {
         runtime::wake();
     }
-    Ok(admitted)
+    Ok(admission)
 }
