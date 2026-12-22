@@ -44,7 +44,7 @@ export default function ProjectList({ entries, campaigns, workspaceName, loading
                     to={`/projects${campaignLocationQuery({ mode: "legacy", campaign: entry.id, node: null })}`}
                     className={cn("flex min-h-12 min-w-0 items-center gap-x-4 gap-y-1 border-t border-[var(--line-soft)] px-3 py-2.5 first:border-t-0 max-[899px]:flex-wrap sm:px-4", ROW_HOVER_CLASS)}
                   >
-                    <StatusDot tone={entry.attention ? "warn" : bucket === "running" ? "info" : bucket === "done" ? "ok" : "neutral"} />
+                    <StatusDot tone={entry.attention ? "warn" : bucket === "running" ? "info" : entry.status === "completed" ? "ok" : "neutral"} />
                     <span className="grid min-w-0 flex-1">
                       <span className="truncate text-[13.5px] leading-5 font-medium text-[var(--fg)]">{entry.title}</span>
                       <Cap className="truncate">{[entry.statusLabel, entry.attention].filter(Boolean).join(" · ")}</Cap>

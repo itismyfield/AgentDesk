@@ -124,10 +124,7 @@ export function HomeRoutinesCard({ tr, isKo, className }: { tr: Tr; isKo: boolea
             return (
               <Row as="li" key={row.key} density="sm" data-testid={`home-routine-${row.key}`}>
                 <Cap className="w-11 shrink-0 font-display tabular-nums">{formatClock(row.at)}</Cap>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm leading-5" title={row.routine.name}>{row.routine.name}</span>
-                  {purpose !== row.routine.name ? <Cap className="mt-0.5 block truncate" title={purpose}>{purpose}</Cap> : null}
-                </span>
+                <span className="min-w-0 flex-1 truncate text-sm leading-5" title={row.routine.name}>{purpose}</span>
                 <Chip tone={row.tone}>{row.chip}</Chip>
               </Row>
             );
