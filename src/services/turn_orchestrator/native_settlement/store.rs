@@ -118,6 +118,8 @@ pub struct ChannelStore {
     size: usize,
     lineage: Option<uuid::Uuid>,
     slot: Arc<Slot>,
+    #[cfg(unix)]
+    pub(super) evidence: Mutex<Option<(u64, super::phase::EvidenceList)>>,
 }
 
 impl ChannelStore {
@@ -223,6 +225,8 @@ impl ChannelStore {
                 size: bytes.len(),
                 lineage,
                 slot,
+                #[cfg(unix)]
+                evidence: Mutex::default(),
             },
             digest,
         ))
