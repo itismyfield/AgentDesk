@@ -23,7 +23,7 @@ pub(super) fn stamp(source: &Source, file: &std::fs::File) -> Result<Fingerprint
     let path = Fingerprint::path(&id).map_err(|(_, detail)| detail)?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     let open = Fingerprint::of(&meta).map_err(|e| e.to_string())?;
-    if path != open {
+    if (path.dev, path.ino) != (open.dev, open.ino) {
         return Err("native tail path names another file".into());
     }
     Ok(open)
@@ -36,7 +36,8 @@ pub(super) fn still_holds(
 ) -> Result<bool, String> {
     #[cfg(any(test, feature = "test-support"))]
     read_probe::after_read(&[]).map_err(|e| e.to_string())?;
-    Ok(stamp(source, file)? == *before)
+    let now = stamp(source, file)?;
+    Ok(now == *before || now.len > before.len)
 }
 
 /// Reads exactly `through..EOF` once; a stamp or byte that differs from the capture discards it.
