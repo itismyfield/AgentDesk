@@ -7,7 +7,7 @@ mod code_mode;
 #[cfg(test)]
 mod redact_boundary_tests;
 
-fn tool_key(name: &str) -> String {
+pub(crate) fn tool_key(name: &str) -> String {
     name.trim()
         .strip_prefix("functions.")
         .unwrap_or(name.trim())
@@ -16,14 +16,16 @@ fn tool_key(name: &str) -> String {
 
 pub fn class(name: &str) -> String {
     let key = tool_key(name);
-    if key.starts_with("mcp__") {
+    if key.starts_with("mcp__") || key == "call_mcp_tool" {
         return "MCP".into();
     }
     match key.as_str() {
         "bash" | "shell" | "shell_command" | "command_execution" | "exec" | "exec_command"
         | "run_cmd" | "run_command" => "Bash",
         "read" | "read_file" | "read_text_file" => "Read",
-        "edit" | "multiedit" | "multi_edit" | "notebookedit" | "apply_patch" => "Edit",
+        "edit" | "multiedit" | "multi_edit" | "notebookedit" | "apply_patch" | "edit_file" => {
+            "Edit"
+        }
         "write" | "write_file" => "Write",
         "grep" | "rg" | "search_files" => "Grep",
         "glob" | "find_files" => "Glob",
@@ -868,27 +870,27 @@ pub fn description_text(description: &str, reject_credentials: bool) -> Option<S
     text_masked(&masked, 60)
 }
 
+fn mcp_summary(server: &str, tool: &str) -> Option<String> {
+    let valid = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.');
+    if [server, tool]
+        .iter()
+        .any(|id| !(1..=80).contains(&id.len()) || !id.chars().all(valid))
+    {
+        return None;
+    }
+    text(&format!("{server} · {tool}"), 100)
+}
+
 pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<String> {
     if input.len() > 262_144 {
         return None;
     }
     let key = tool_key(name);
-    if class(name) == "MCP" {
-        let original = name
-            .trim()
-            .strip_prefix("functions.")
-            .unwrap_or(name.trim());
+    if key.starts_with("mcp__") {
+        let name = name.trim();
+        let original = name.strip_prefix("functions.").unwrap_or(name);
         let (server, tool) = original.get(5..)?.split_once("__")?;
-        if [server, tool].iter().any(|part| {
-            part.is_empty()
-                || part.len() > 80
-                || !part
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
-        }) {
-            return None;
-        }
-        return text(&format!("{server} · {tool}"), 100);
+        return mcp_summary(server, tool);
     }
     if key == "apply_patch" {
         return patch_summary(input, cwd);
@@ -901,12 +903,20 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
     }
     let cwd = field(&value, &["workdir", "cwd"]).or(cwd);
     match class(name).as_str() {
+        "MCP" if key == "call_mcp_tool" => {
+            mcp_summary(value["ServerName"].as_str()?, value["ToolName"].as_str()?)
+        }
+        _ if key == "manage_task" => match value["Action"].as_str()? {
+            action @ ("list" | "kill" | "status" | "send_input") => text(action, 60),
+            _ => None,
+        },
         "Bash" => match field(&value, &["description"]) {
             Some(description) => description_text(description, true),
             None => shell_text(field(&value, &["command", "cmd"])?, cwd),
         },
         "Read" | "Edit" | "Write" => {
-            let path = path_text(field(&value, &["file_path", "path", "notebook_path"])?, cwd)?;
+            let paths = ["file_path", "path", "Path", "notebook_path"];
+            let path = path_text(field(&value, &paths)?, cwd)?;
             Some(match edit_counts(&value) {
                 Some((added, removed)) => format!("{path} (+{added} −{removed})"),
                 None => path,
