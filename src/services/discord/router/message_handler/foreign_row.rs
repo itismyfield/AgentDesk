@@ -43,20 +43,29 @@ pub(super) enum Headless<T> {
     Queued,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartCustody {
+    Caller,
+    Http,
+    Exact,
+}
+
 pub(super) async fn admit_headless(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &InflightTurnState,
     cancel_token: &Arc<CancelToken>,
     mut created: Result<(), CreateNewInflightError>,
-    http_input: bool,
+    custody: StartCustody,
 ) -> Result<Headless<bool>, HeadlessTurnStartError> {
     if legacy_conflict(&created, state.channel_id)
         && receipt_settle::settle_marked_row(shared, provider, state.channel_id).await
     {
         created = crate::services::discord::inflight::save_inflight_state_create_new(state);
     }
-    if http_input && let Err(CreateNewInflightError::Internal(error)) = &created {
+    if custody != StartCustody::Caller
+        && let Err(CreateNewInflightError::Internal(error)) = &created
+    {
         crate::services::discord::mailbox_finish::unwind_unstarted_turn(
             shared,
             ChannelId::new(state.channel_id),
@@ -80,7 +89,7 @@ pub(super) async fn admit_headless(
         }
         return Ok(Headless::Proceed(saved));
     }
-    if http_input {
+    if custody == StartCustody::Http {
         defer_foreign(shared, provider, state, cancel_token)
             .await
             .map_err(HeadlessTurnStartError::Internal)?;
@@ -89,6 +98,9 @@ pub(super) async fn admit_headless(
     let channel = ChannelId::new(state.channel_id);
     crate::services::discord::mailbox_finish::unwind_unstarted_turn(shared, channel, cancel_token)
         .await;
+    if custody == StartCustody::Exact {
+        return Err(HeadlessTurnStartError::original_start_deferred());
+    }
     Err(HeadlessTurnStartError::Conflict(format!(
         "another turn's durable inflight row holds channel {}",
         state.channel_id
@@ -273,7 +285,15 @@ mod tests {
         );
         state.turn_nonce = token.turn_nonce().map(str::to_owned);
         let created = inflight::save_inflight_state_create_new(&state);
-        let result = admit_headless(&shared, &provider, &state, &token, created, true).await;
+        let result = admit_headless(
+            &shared,
+            &provider,
+            &state,
+            &token,
+            created,
+            StartCustody::Http,
+        )
+        .await;
         assert!(
             result.is_ok(),
             "headless start refused after restart: {result:?}"

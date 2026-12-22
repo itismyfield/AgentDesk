@@ -10,12 +10,8 @@ pub struct Fixture {
     pub pool: PgPool,
     id: OwnerIdentity,
     generation: i64,
-    pending: i64,
 }
 impl Fixture {
-    async fn new(channel: u64) -> Self {
-        Self::with_native(channel, None).await
-    }
     pub async fn with_native(channel: u64, native: Option<Value>) -> Self {
         Self::with_native_provider(channel, "claude", native).await
     }
@@ -107,7 +103,6 @@ impl Fixture {
             pool,
             id,
             generation: 0,
-            pending,
         }
     }
     pub async fn row(&self) -> Record {
@@ -236,11 +231,11 @@ async fn held_replan_avoids_duplicate_custody_lock_pg() {
 async fn owner_cleanup_protected_pending_preserves_body_and_reuses_deadline_for_next_input_pg() {
     use crate::db::{intake_outbox, replay_disposition::write};
     use crate::services::cluster::intake_router_hook::owner_record::input_start;
-    let fx = Fixture::new(73369207).await;
+    let fx = Fixture::with_native(73369207, None).await;
     let original = fx.row().await;
     let receipt: i64 =
         sqlx::query_scalar("SELECT routing_receipt_id FROM intake_outbox WHERE id=$1")
-            .bind(fx.pending)
+            .bind(original.routing_cleanup.pending)
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -273,7 +268,7 @@ async fn owner_cleanup_protected_pending_preserves_body_and_reuses_deadline_for_
     assert_eq!(restored.routing_cleanup_deadline, deadline);
     let old: (String, String) =
         sqlx::query_as("SELECT routing_state,user_text FROM intake_outbox WHERE id=$1")
-            .bind(fx.pending)
+            .bind(original.routing_cleanup.pending)
             .fetch_one(&fx.pool)
             .await
             .unwrap();

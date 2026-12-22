@@ -9,7 +9,7 @@ pub(in crate::services::discord::router::message_handler) async fn begin(
     inflight: &mut InflightTurnState,
     input: CanonicalInput,
     mut projection: PreparedEffectProjection,
-    continuation: Option<RetryPermit>,
+    continuation: Option<(RetryPermit, impl std::future::Future<Output = bool>)>,
     scope: super::super::super::provider_dispatch::replay_scope::Scope,
 ) -> Result<(ReplayStart, bool), StartStop> {
     let channel = ChannelId::new(inflight.channel_id);
@@ -21,7 +21,7 @@ pub(in crate::services::discord::router::message_handler) async fn begin(
         }
         return Ok((ReplayStart::legacy(), false));
     }
-    let Some(retry) = continuation else {
+    let Some((retry, row_ready)) = continuation else {
         return match shared.pg_pool.as_ref() {
             Some(pool) => admission::legacy_start(pool, &input)
                 .await
@@ -48,7 +48,7 @@ pub(in crate::services::discord::router::message_handler) async fn begin(
     if !replay_policy::live::permits_exact_retry(provider, scope.driver, scope.runtime) {
         return Err(StartStop::Consumed);
     }
-    if crate::services::discord::inflight::load_inflight_state(provider, channel.get()).is_some() {
+    if !row_ready.await {
         return Err(StartStop::Deferred(
             "another turn's owner holds the channel".into(),
         ));

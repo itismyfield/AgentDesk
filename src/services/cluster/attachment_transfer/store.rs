@@ -190,6 +190,15 @@ pub async fn validate_refs(
     provider: &str,
     channel: &str,
 ) -> Result<(), ReadError> {
+    check_refs(pool, refs, provider, channel, false).await
+}
+pub(super) async fn check_refs(
+    pool: &PgPool,
+    refs: &[BundleRef],
+    provider: &str,
+    channel: &str,
+    verify_body: bool,
+) -> Result<(), ReadError> {
     if refs.len() > MAX_FILES {
         return Err(ReadError::Rejected(
             "too many attachment bundles in one turn".into(),
@@ -202,13 +211,32 @@ pub async fn validate_refs(
                 "attachment reference belongs to another provider/channel".into(),
             ));
         }
-        let bundle = load(pool, reference).await?;
-        total += bundle
-            .as_bundle()
-            .entries
-            .iter()
-            .map(|entry| entry.bytes.len())
-            .sum::<usize>();
+        total += if verify_body {
+            load(pool, reference)
+                .await?
+                .as_bundle()
+                .entries
+                .iter()
+                .map(|entry| entry.bytes.len())
+                .sum::<usize>()
+        } else {
+            let (manifest,len):(serde_json::Value,i32)=sqlx::query_as("SELECT manifest,octet_length(payload) FROM intake_attachment_bundles WHERE id=$1 AND provider=$2 AND channel_id=$3 AND user_msg_id=$4 AND (expires_at > NOW() OR intake_routing_bundle_pinned(id))")
+            .bind(reference.bundle_id).bind(&reference.identity.provider).bind(&reference.identity.channel_id).bind(&reference.identity.user_msg_id).fetch_optional(pool).await?
+            .ok_or_else(|| ReadError::Rejected("attachment bundle missing, expired or identity mismatch; resend the original files".into()))?;
+            let entries: Vec<Entry> =
+                serde_json::from_value(manifest).map_err(|e| ReadError::Rejected(e.to_string()))?;
+            if entries.is_empty()
+                || entries.len() > MAX_FILES
+                || entries.len() != reference.source_count as usize
+                || entries.iter().any(|e| {
+                    e.len > MAX_FILE_BYTES || e.filename.is_empty() || e.filename.len() > 1024
+                })
+                || entries.iter().map(|e| e.len).sum::<usize>() != len as usize
+            {
+                return Err(ReadError::Rejected("invalid attachment manifest".into()));
+            }
+            len as usize
+        };
         if total > MAX_BUNDLE_BYTES {
             return Err(ReadError::Rejected(
                 "merged attachment turn exceeds 24 MiB".into(),

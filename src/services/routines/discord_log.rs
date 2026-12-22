@@ -88,6 +88,7 @@ impl RoutineDiscordLogger {
             event.reason_code(),
             &format!("routine:{}:{}", routine.id, event.reason_code()),
             &routine_lifecycle_message(routine, event),
+            None,
         )
         .await
     }
@@ -162,6 +163,7 @@ impl RoutineDiscordLogger {
                     recovered.routine_id, recovered.run_id
                 ),
                 &message,
+                None,
             )
             .await
         } else {
@@ -195,8 +197,6 @@ impl RoutineDiscordLogger {
         paused_for_secs: i64,
         dedupe_ttl_secs: i64,
     ) -> RoutineDiscordLogStatus {
-        let message = stale_paused_message(routine, paused_for_secs);
-        let session_key = stale_paused_session_key(&routine.id);
         match self.routine_attention_in_thread(store, routine).await {
             Ok(true) => {}
             Ok(false) => return RoutineDiscordLogStatus::skipped(),
@@ -211,14 +211,9 @@ impl RoutineDiscordLogger {
         {
             return self
                 .log_actionable_to_routine_target_with_ttl(
-                    Some(store),
-                    &routine.id,
-                    &routine.name,
-                    routine.agent_id.as_deref(),
-                    routine.discord_thread_id.as_deref(),
-                    STALE_PAUSED_REASON_CODE,
-                    &session_key,
-                    &message,
+                    store,
+                    routine,
+                    paused_for_secs,
                     dedupe_ttl_secs,
                 )
                 .await;
@@ -234,6 +229,29 @@ impl RoutineDiscordLogger {
         RoutineDiscordLogStatus::skipped()
     }
 
+    async fn log_actionable_to_routine_target_with_ttl(
+        &self,
+        store: &RoutineStore,
+        routine: &RoutineRecord,
+        paused_for_secs: i64,
+        dedupe_ttl_secs: i64,
+    ) -> RoutineDiscordLogStatus {
+        let message = stale_paused_message(routine, paused_for_secs);
+        let session_key = stale_paused_session_key(&routine.id);
+        self.log_to_routine_target(
+            Some(store),
+            &routine.id,
+            &routine.name,
+            routine.agent_id.as_deref(),
+            routine.discord_thread_id.as_deref(),
+            STALE_PAUSED_REASON_CODE,
+            &session_key,
+            &message,
+            Some(dedupe_ttl_secs),
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn log_to_routine_target(
         &self,
@@ -245,6 +263,7 @@ impl RoutineDiscordLogger {
         reason_code: &str,
         session_key: &str,
         content: &str,
+        alert_ttl: Option<i64>,
     ) -> RoutineDiscordLogStatus {
         let target = match self
             .resolve_routine_log_target(
@@ -261,56 +280,31 @@ impl RoutineDiscordLogger {
             Err(error) => return RoutineDiscordLogStatus::failed(error),
         };
 
-        self.log_to_target(
-            &target.target,
-            &target.bot,
-            reason_code,
-            session_key,
-            content,
-        )
-        .await
-    }
-
-    /// Like [`Self::log_to_routine_target`] but with an explicit dedupe TTL,
-    /// for periodic alerts (e.g. the stale-paused stall) that must not re-fire
-    /// every tick (#3564).
-    #[allow(clippy::too_many_arguments)]
-    async fn log_actionable_to_routine_target_with_ttl(
-        &self,
-        store: Option<&RoutineStore>,
-        routine_id: &str,
-        routine_name: &str,
-        agent_id: Option<&str>,
-        discord_thread_id: Option<&str>,
-        reason_code: &str,
-        session_key: &str,
-        content: &str,
-        dedupe_ttl_secs: i64,
-    ) -> RoutineDiscordLogStatus {
-        let target = match self
-            .resolve_routine_log_target(
-                store,
-                routine_id,
-                routine_name,
-                agent_id,
-                discord_thread_id,
-            )
-            .await
-        {
-            Ok(Some(target)) => target,
-            Ok(None) => return RoutineDiscordLogStatus::skipped(),
-            Err(error) => return RoutineDiscordLogStatus::failed(error),
+        use crate::services::message_outbox::{
+            OutboxMessage, enqueue_outbox_pg, enqueue_outbox_pg_with_ttl,
         };
-
-        self.log_to_target_with_ttl(
-            &target.target,
-            crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT,
-            reason_code,
-            session_key,
+        let message = OutboxMessage {
+            target: &target.target,
             content,
-            dedupe_ttl_secs,
-        )
-        .await
+            bot: if alert_ttl.is_some() {
+                crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
+            } else {
+                &target.bot
+            },
+            source: "routine-runtime",
+            reason_code: Some(reason_code),
+            session_key: Some(session_key),
+        };
+        let result = match alert_ttl {
+            Some(ttl) => enqueue_outbox_pg_with_ttl(&self.pool, message, ttl).await,
+            None => enqueue_outbox_pg(&self.pool, message).await,
+        };
+        match result {
+            Ok(_) => RoutineDiscordLogStatus::ok(),
+            Err(error) => RoutineDiscordLogStatus::failed(format!(
+                "failed to enqueue routine discord log: {error}"
+            )),
+        }
     }
 
     async fn resolve_routine_log_target(
@@ -469,68 +463,6 @@ impl RoutineDiscordLogger {
             .await
             .map_err(|error| anyhow!("persist routine discord_thread_id failed: {error}"))?;
         Ok((format!("channel:{thread_id_string}"), bot))
-    }
-
-    async fn log_to_target(
-        &self,
-        target: &str,
-        bot: &str,
-        reason_code: &str,
-        session_key: &str,
-        content: &str,
-    ) -> RoutineDiscordLogStatus {
-        match crate::services::message_outbox::enqueue_outbox_pg(
-            &self.pool,
-            crate::services::message_outbox::OutboxMessage {
-                target,
-                content,
-                bot,
-                source: "routine-runtime",
-                reason_code: Some(reason_code),
-                session_key: Some(session_key),
-            },
-        )
-        .await
-        {
-            Ok(_) => RoutineDiscordLogStatus::ok(),
-            Err(error) => RoutineDiscordLogStatus::failed(format!(
-                "failed to enqueue routine discord log: {error}"
-            )),
-        }
-    }
-
-    /// Like [`Self::log_to_target`] but with an explicit dedupe TTL so periodic
-    /// alerts can dedupe over a long window (#3564). The default `log_to_target`
-    /// path uses the 5-minute lifecycle TTL, which is far too short for a 30s
-    /// tick that re-evaluates every stuck routine every cycle.
-    async fn log_to_target_with_ttl(
-        &self,
-        target: &str,
-        bot: &str,
-        reason_code: &str,
-        session_key: &str,
-        content: &str,
-        dedupe_ttl_secs: i64,
-    ) -> RoutineDiscordLogStatus {
-        match crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
-            &self.pool,
-            crate::services::message_outbox::OutboxMessage {
-                target,
-                content,
-                bot,
-                source: "routine-runtime",
-                reason_code: Some(reason_code),
-                session_key: Some(session_key),
-            },
-            dedupe_ttl_secs,
-        )
-        .await
-        {
-            Ok(_) => RoutineDiscordLogStatus::ok(),
-            Err(error) => RoutineDiscordLogStatus::failed(format!(
-                "failed to enqueue routine discord log: {error}"
-            )),
-        }
     }
 
     async fn persist_run_log_status(

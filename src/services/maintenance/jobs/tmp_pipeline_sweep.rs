@@ -1,26 +1,14 @@
-//! `storage.tmp_pipeline_sweep` — daily cleanup of stale pipeline directories
-//! directly under `/private/tmp`.
-//!
-//! The basename whitelist is a safety boundary: only `adk-*` and
-//! `agentdesk-*` directories can become candidates. Unrelated `/private/tmp`
-//! content, including orchestration scratchpads, never reaches age, owner, or
-//! removal logic.
-
 use crate::services::git::worktree_cleanup::{PreservedCounts, record_preserved};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-#[cfg(unix)]
-mod cgb2;
-mod runtime_results;
-
+use super::runtime_results;
 use super::worktree_orphan_sweep::{
     collect_live_host_paths, has_live_host_owner, remove_orphan_worktree,
 };
 
-const ALLOWED_TMP_BASE: &str = "/private/tmp";
 const APPROVED_NAME_PREFIXES: &[&str] = &["adk-", "agentdesk-"];
 const DEFAULT_MIN_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const MINIMUM_MIN_AGE: Duration = Duration::from_secs(60 * 60);
@@ -29,22 +17,16 @@ const MAX_ACTIVITY_WALK_ENTRIES: usize = 1_024;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The only directory scanned; entries below its direct children are never
-    /// enumerated as independent cleanup candidates.
     pub tmp_root: PathBuf,
-    /// Approved pipeline-directory prefixes. Values outside the fixed safety
-    /// whitelist are ignored by [`is_sweep_candidate`].
     pub name_prefixes: Vec<String>,
-    /// Minimum inactive age before a candidate is eligible for removal.
     pub min_age: Duration,
-    /// Identify removable candidates without deleting them.
     pub dry_run: bool,
 }
 
 impl Config {
     pub fn default_runtime() -> Self {
         Self {
-            tmp_root: PathBuf::from("/private/tmp"),
+            tmp_root: std::env::temp_dir(),
             name_prefixes: APPROVED_NAME_PREFIXES
                 .iter()
                 .map(|prefix| (*prefix).to_string())
@@ -57,38 +39,24 @@ impl Config {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SweepReport {
-    /// Whitelisted direct-child directories whose activity time was inspected.
     pub scanned: u64,
     pub keep_active: u64,
     pub keep_fresh: u64,
-    /// Direct children rejected before candidate processing by the basename
-    /// prefix hard gate.
     pub keep_non_matching: u64,
     pub removed: u64,
     pub errors: u64,
     pub preserved: PreservedCounts,
 }
-
-/// True only for an approved configured prefix. The fixed approved-prefix check
-/// prevents a broad or empty config value from widening the deletion boundary.
 pub(crate) fn is_sweep_candidate(basename: &str, prefixes: &[String]) -> bool {
     APPROVED_NAME_PREFIXES.iter().any(|approved| {
         prefixes.iter().any(|configured| configured == approved) && basename.starts_with(approved)
     })
 }
-
-/// True when `last_activity` is more than `min_age` before `now`. A future or
-/// otherwise incomparable timestamp is treated as fresh so it cannot authorize
-/// deletion.
 pub(crate) fn is_stale(last_activity: SystemTime, now: SystemTime, min_age: Duration) -> bool {
     now.duration_since(last_activity)
         .map(|age| age > min_age)
         .unwrap_or(false)
 }
-
-/// True when a canonical root is the approved base itself or lies below it.
-/// [`Path::starts_with`] compares path components, so `/private/tmpfoo` does not
-/// match `/private/tmp`.
 pub(crate) fn tmp_root_within_allowed_base(canonical_root: &Path, canonical_base: &Path) -> bool {
     canonical_root.starts_with(canonical_base)
 }
@@ -96,23 +64,15 @@ pub(crate) fn tmp_root_within_allowed_base(canonical_root: &Path, canonical_base
 fn effective_min_age(configured_min_age: Duration) -> Duration {
     configured_min_age.max(MINIMUM_MIN_AGE)
 }
-
-/// The pure deletion decision after candidate, age, and live-owner checks.
 pub(crate) fn should_remove(candidate: bool, stale: bool, has_live_owner: bool) -> bool {
     candidate && stale && !has_live_owner
 }
 
 pub async fn run(config: Config, pool: Option<&sqlx::PgPool>) -> Result<()> {
     let dry_run = config.dry_run;
-    #[cfg(unix)]
-    let tmp_root = config.tmp_root.clone();
     tokio::task::spawn_blocking(move || {
         if !dry_run && let Some(root) = crate::config::runtime_root() {
             runtime_results::sweep(&root, SystemTime::now());
-        }
-        #[cfg(unix)]
-        if let Err(error) = cgb2::sweep(&tmp_root, dry_run) {
-            tracing::warn!(%error, "cgb2 retention stopped on filesystem error");
         }
     })
     .await?;
@@ -137,13 +97,13 @@ pub async fn run(config: Config, pool: Option<&sqlx::PgPool>) -> Result<()> {
 async fn run_inner(config: &Config, pool: Option<&sqlx::PgPool>) -> Result<SweepReport> {
     let mut report = SweepReport::default();
 
-    let canonical_base = match std::fs::canonicalize(ALLOWED_TMP_BASE) {
+    let canonical_base = match std::fs::canonicalize(std::env::temp_dir()) {
         Ok(path) => path,
         Err(error) => {
             tracing::warn!(
                 target: "maintenance",
                 job = "storage.tmp_pipeline_sweep",
-                allowed_tmp_base = ALLOWED_TMP_BASE,
+                allowed_tmp_base = ?std::env::temp_dir(),
                 error = %error,
                 "failed to canonicalize approved tmp pipeline sweep base; skipping"
             );
@@ -224,9 +184,6 @@ async fn run_inner(config: &Config, pool: Option<&sqlx::PgPool>) -> Result<Sweep
             report.keep_non_matching = report.keep_non_matching.saturating_add(1);
             continue;
         };
-
-        // This is intentionally the first candidate filter. Non-matching paths
-        // never enter directory, age, ownership, or removal handling.
         if !is_sweep_candidate(basename, &config.name_prefixes) {
             report.keep_non_matching = report.keep_non_matching.saturating_add(1);
             continue;
@@ -246,8 +203,6 @@ async fn run_inner(config: &Config, pool: Option<&sqlx::PgPool>) -> Result<Sweep
                 continue;
             }
         };
-        // A symlink is not a direct-child directory for this job. This also
-        // keeps the cleanup boundary from traversing to a target outside tmp.
         if !file_type.is_dir() {
             continue;
         }
@@ -309,15 +264,9 @@ struct ActivityWalk {
     last_activity: SystemTime,
     traversal_errors: u64,
 }
-
-/// Identify recursion targets from the uncached lstat metadata result.
 fn is_real_directory(metadata: &std::fs::Metadata) -> bool {
     metadata.file_type().is_dir()
 }
-
-/// Return the latest modification time in a bounded, non-symlink-following
-/// walk of `dir`. Exceeding either bound returns a fresh timestamp so the
-/// caller keeps the candidate rather than deleting it.
 fn bounded_recursive_last_activity(dir: &Path) -> std::io::Result<ActivityWalk> {
     bounded_recursive_last_activity_with_limits(
         dir,
@@ -397,11 +346,6 @@ fn bounded_recursive_last_activity_with_probe(
             if modified > latest {
                 latest = modified;
             }
-
-            // Recurse only when this lstat result identifies a real directory;
-            // never use a cached DirEntry type for that decision. A path can
-            // still change between lstat and read_dir, but the remaining window
-            // is bounded and read-only; deletion remains candidate-root-only.
             if is_real_directory(&metadata) {
                 if depth >= max_depth {
                     return Ok(ActivityWalk {
@@ -434,66 +378,6 @@ mod tests {
         APPROVED_NAME_PREFIXES, bounded_recursive_last_activity, is_stale, is_sweep_candidate,
         tmp_root_within_allowed_base,
     };
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn runtime_hygiene_tmp_sweep_keeps_fresh_resources_and_live_sockets() {
-        use std::os::unix::net::UnixListener;
-
-        let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let runtime = tempfile::tempdir().unwrap();
-        let guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", runtime.path());
-        let sockets = temp
-            .path()
-            .join(format!("tmux-{}", unsafe { libc::geteuid() }));
-        fs::create_dir(&sockets).unwrap();
-        fs::set_permissions(
-            &sockets,
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
-        let stale = sockets.join("cgb2-1");
-        let live = sockets.join("cgb2-2");
-        let fresh = sockets.join("cgb2-3");
-        drop(UnixListener::bind(&stale).unwrap());
-        let listener = UnixListener::bind(&live).unwrap();
-        drop(UnixListener::bind(&fresh).unwrap());
-        let old = SystemTime::now() - Duration::from_secs(25 * 60 * 60);
-        set_mtime_nofollow(&stale, old);
-        set_mtime_nofollow(&live, old);
-        let stale_dir = temp.path().join("cgb2-fixture");
-        let live_dir = temp.path().join("cgb2-live-fixture");
-        let fresh_dir = temp.path().join("cgb2-recent");
-        for dir in [&stale_dir, &live_dir] {
-            fs::create_dir(dir).unwrap();
-            fs::write(dir.join("receiver.py"), "").unwrap();
-            set_mtime(dir.join("receiver.py"), old);
-        }
-        let nested = live_dir.join(sockets.file_name().unwrap());
-        fs::create_dir(&nested).unwrap();
-        fs::set_permissions(&nested, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-        let nested_socket = nested.join("cgb2-4");
-        let nested_listener = UnixListener::bind(&nested_socket).unwrap();
-        set_mtime_nofollow(&nested_socket, old);
-        for path in [&stale_dir, &live_dir, &nested] {
-            set_mtime(path, old);
-        }
-        fs::create_dir(&fresh_dir).unwrap();
-
-        super::run(
-            super::Config {
-                tmp_root: temp.path().into(),
-                ..super::Config::default_runtime()
-            },
-            None,
-        )
-        .await
-        .unwrap();
-
-        assert!(live.exists() && fresh.exists() && fresh_dir.exists() && nested_socket.exists());
-        assert!(!stale.exists() && !stale_dir.exists());
-        drop((listener, nested_listener, guard));
-    }
 
     #[tokio::test]
     async fn runtime_hygiene_daily_maintenance_prunes_old_result_files() {

@@ -122,11 +122,10 @@ fn gateway_provider_reasons(
     profile: &str,
 ) -> Vec<String> {
     let mut reasons = provider_reasons(evidence, profile);
-    if provider.registry_entry().is_some_and(|entry| {
-        entry.auth.credential_paths.is_empty()
-            && entry.auth.env_keys.is_empty()
-            && entry.auth.auth_check_argv.is_none()
-    }) {
+    if provider
+        .registry_entry()
+        .is_some_and(|entry| !has_credential_detector(&entry.auth))
+    {
         reasons.retain(|reason| reason != "provider_credentials_missing");
     }
     reasons
@@ -152,7 +151,7 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
     tokio::task::spawn_blocking(move || {
         let catalog = provider_auth_profile::queries::provider_auth_catalog();
         gateway_provider_reasons(
-            collect_provider(&provider, &catalog).as_ref(),
+            collect_fresh_provider(&provider, &catalog).ok().as_ref(),
             &provider,
             &profile,
         )
@@ -294,10 +293,26 @@ pub(crate) fn expected_auth_profile(provider: &str, channel: &str, agent: &str) 
 /// Rolling upgrades keep legacy nodes on their existing contract. A modern
 /// node advertises the protocol even while its first probe is still pending.
 pub(crate) fn evaluate_declared(node: &Value, provider: &str, profile: &str) -> ReadinessReport {
+    placement_readiness(node, provider, profile, false)
+}
+pub(crate) fn placement_readiness(
+    node: &Value,
+    provider: &str,
+    profile: &str,
+    required: bool,
+) -> ReadinessReport {
     if node
         .pointer("/capabilities/execution_readiness_version")
         .is_none()
     {
+        if required {
+            return evaluate(
+                node,
+                provider,
+                profile,
+                chrono::Utc::now().timestamp_millis(),
+            );
+        }
         return ReadinessReport {
             eligible: true,
             reasons: Vec::new(),
@@ -771,43 +786,6 @@ fn credential_profiles(
         profiles.insert(profile_id.clone(), present);
     }
     profiles
-}
-
-fn collect_provider(
-    kind: &ProviderKind,
-    catalog: &HashMap<String, ProviderAuthProfileDef>,
-) -> Option<ProviderEvidence> {
-    let probe = readiness_probe(kind)?;
-    Some(ProviderEvidence {
-        cli_installed: probe.resolution.resolved_path.is_some(),
-        cli_usable: probe.version.is_some() && probe.probe_failure_kind.is_none(),
-        version: probe.version.map(|v| v.chars().take(256).collect()),
-        failure: probe.probe_failure_kind,
-        credential_profiles: credential_profiles(kind, catalog, probe.credential_present),
-        authentication_verified: false,
-        quota_verified: false,
-    })
-}
-
-fn readiness_probe(kind: &ProviderKind) -> Option<crate::services::provider::ProviderRuntimeProbe> {
-    if *kind != ProviderKind::Claude
-        || !crate::config::test_instance::environment::claude_login_enabled()
-    {
-        return kind.probe_runtime();
-    }
-    let entry = kind.registry_entry()?;
-    let binary = platform::probe_provider_binary_version(entry.capabilities.binary_name);
-    Some(crate::services::provider::ProviderRuntimeProbe {
-        provider: kind.clone(),
-        capabilities: entry.capabilities,
-        resolution: binary.resolution,
-        version: binary.version_output,
-        probe_failure_kind: binary.probe_failure_kind,
-        skipped_candidate_failures: binary.skipped_candidate_failures,
-        credential_present: crate::config::test_instance::environment::claude_login_presence()
-            .unwrap_or(false),
-        credential_source: None,
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]

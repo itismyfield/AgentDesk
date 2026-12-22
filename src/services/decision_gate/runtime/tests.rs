@@ -109,28 +109,29 @@ async fn server(
     let endpoint = format!("http://{}/v1beta/decisions", listener.local_addr().unwrap());
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
-    let handle = tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            observed.fetch_add(1, Ordering::SeqCst);
-            let body = body.clone();
-            tokio::spawn(async move {
-                let data: serde_json::Value =
-                    serde_json::from_str(&read_request(&mut stream).await).unwrap();
-                assert_eq!(data["model"], "gemini-decision-2");
-                assert!(data["questions"]["q"].is_object());
-                let location = if status == 302 {
-                    "Location: /v1beta/decisions\r\n"
-                } else {
-                    ""
-                };
-                let reply = format!(
-                    "HTTP/1.1 {status} fixture\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(reply.as_bytes()).await;
-            });
+    use axum::http::{HeaderMap, Method, StatusCode, header};
+    let path = "/v1beta/decisions";
+    let handler = move |method: Method, headers: HeaderMap, bytes: axum::body::Bytes| {
+        observed.fetch_add(1, Ordering::SeqCst);
+        let body = body.clone();
+        async move {
+            assert_eq!(method, Method::POST);
+            assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+            assert!(headers.contains_key("x-goog-api-key"));
+            let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(data["model"], "gemini-decision-2");
+            assert!(data["questions"]["q"].is_object());
+            let mut response = HeaderMap::new();
+            response.insert(header::CONNECTION, "close".parse().unwrap());
+            if status == 302 {
+                response.insert(header::LOCATION, path.parse().unwrap());
+            }
+            (StatusCode::from_u16(status).unwrap(), response, body)
         }
+    };
+    let app = axum::Router::new().route(path, axum::routing::any(handler));
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
     });
     (endpoint, calls, handle)
 }

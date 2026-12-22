@@ -82,14 +82,59 @@ pub(super) async fn headless_session_key(
     build_adk_session_key(shared, channel, provider, None).await
 }
 
-/// The session key a kept start's headless turn runs under, built as that turn builds it.
+pub(super) async fn planned_session_key(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    provider: &ProviderKind,
+    hint: Option<&str>,
+    metadata: Option<&serde_json::Value>,
+    cold_parent: Option<&str>,
+) -> Option<String> {
+    use crate::services::discord::session_locator;
+    let Some(name) = hint.filter(|name| !name.trim().is_empty()) else {
+        return headless_session_key(shared, channel, provider).await;
+    };
+    if cold_parent.is_none()
+        && let Some(key) = headless_session_key(shared, channel, provider).await
+    {
+        return Some(key);
+    }
+    let logical = provider.build_tmux_session_name(name);
+    let preferred = build_namespaced_session_key(&shared.token_hash, provider, &logical);
+    let resolved;
+    let parent = if let Some(parent) = cold_parent {
+        parent
+    } else if let Some(expected) = metadata_parent_channel_id(metadata) {
+        let ctx = shared.http.cached_serenity_ctx.get()?;
+        resolved = session_runtime::resolve_thread_parent(&ctx.http, channel).await?;
+        if resolved.0 != expected {
+            return None;
+        }
+        resolved.1.as_deref()?
+    } else {
+        return session_locator::channel_key(shared, provider, channel.get(), preferred).await;
+    };
+    if name != session_runtime::synthetic_thread_channel_name(parent, channel) {
+        return None;
+    }
+    session_locator::verified_thread_key(shared, provider, channel.get(), preferred).await
+}
+
 #[cfg(unix)]
 pub(in crate::services::discord) async fn owner_start_session_key(
     shared: &Arc<SharedData>,
     channel: ChannelId,
-    _: &serde_json::Value,
+    context: &serde_json::Value,
 ) -> Option<String> {
-    headless_session_key(shared, channel, &shared.provider).await
+    planned_session_key(
+        shared,
+        channel,
+        &shared.provider,
+        context["channel_name_hint"].as_str(),
+        context.get("metadata"),
+        None,
+    )
+    .await
 }
 
 /// A kept start's channel key, and whether its verified thread determines the physical pane.

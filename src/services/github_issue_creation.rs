@@ -1,47 +1,11 @@
 use serde::Serialize;
 use sqlx::PgPool;
-use std::future::Future;
-use std::pin::Pin;
 
 use crate::github::{self, CreatedIssue};
 use crate::services::issue_announcements::{
     IssueAnnouncementCreate, IssueAnnouncementCreated, IssueCompletionEvent, IssueCompletionKind,
     complete_issue_announcement_pg, create_issue_announcement_pg,
 };
-
-type IssueCreatorFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<CreatedIssue, String>> + Send + 'a>>;
-
-trait IssueCreator: Send + Sync {
-    fn gh_available(&self) -> bool;
-
-    fn create_issue<'a>(&'a self, request: &'a GitHubIssueCreateRequest) -> IssueCreatorFuture<'a>;
-}
-
-#[derive(Debug, Default)]
-struct GhCliIssueCreator;
-
-impl IssueCreator for GhCliIssueCreator {
-    fn gh_available(&self) -> bool {
-        github::gh_available()
-    }
-
-    fn create_issue<'a>(&'a self, request: &'a GitHubIssueCreateRequest) -> IssueCreatorFuture<'a> {
-        Box::pin(async move {
-            if request.labels.is_empty() {
-                github::create_issue(&request.repo, &request.title, &request.body).await
-            } else {
-                github::create_issue_with_labels(
-                    &request.repo,
-                    &request.title,
-                    &request.body,
-                    &request.labels,
-                )
-                .await
-            }
-        })
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -205,25 +169,29 @@ pub async fn create_github_issue_with_side_effects(
     pool: Option<&PgPool>,
     request: GitHubIssueCreateRequest,
 ) -> Result<GitHubIssueCreationResult, IssueCreationError> {
-    let creator = GhCliIssueCreator;
-    create_github_issue_with_creator(pool, request, &creator).await
-}
-
-async fn create_github_issue_with_creator(
-    pool: Option<&PgPool>,
-    mut request: GitHubIssueCreateRequest,
-    creator: &dyn IssueCreator,
-) -> Result<GitHubIssueCreationResult, IssueCreationError> {
-    if !creator.gh_available() {
+    if !github::gh_available() {
         return Err(IssueCreationError::GhUnavailable);
     }
-
-    request.labels = normalize_labels(&request.labels);
-    let issue = creator
-        .create_issue(&request)
+    let result = if request.labels.is_empty() {
+        github::create_issue(&request.repo, &request.title, &request.body).await
+    } else {
+        github::create_issue_with_labels(
+            &request.repo,
+            &request.title,
+            &request.body,
+            &request.labels,
+        )
         .await
-        .map_err(IssueCreationError::GitHub)?;
+    };
+    finish_creation(pool, request, result.map_err(IssueCreationError::GitHub)).await
+}
 
+async fn finish_creation(
+    pool: Option<&PgPool>,
+    request: GitHubIssueCreateRequest,
+    issue: Result<CreatedIssue, IssueCreationError>,
+) -> Result<GitHubIssueCreationResult, IssueCreationError> {
+    let issue = issue?;
     let announcement = sync_issue_announcement(pool, &request, &issue).await;
 
     Ok(GitHubIssueCreationResult {
@@ -369,52 +337,12 @@ fn trim_non_empty(value: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[derive(Debug)]
-    struct FakeIssueCreator {
-        available: bool,
-        result: Result<CreatedIssue, String>,
+    fn created() -> Result<CreatedIssue, IssueCreationError> {
+        Ok(CreatedIssue {
+            number: 3742,
+            url: "https://github.com/itismyfield/AgentDesk/issues/3742".into(),
+        })
     }
-
-    impl IssueCreator for FakeIssueCreator {
-        fn gh_available(&self) -> bool {
-            self.available
-        }
-
-        fn create_issue<'a>(
-            &'a self,
-            _request: &'a GitHubIssueCreateRequest,
-        ) -> IssueCreatorFuture<'a> {
-            Box::pin(async move { self.result.clone() })
-        }
-    }
-
-    fn fake_creator() -> FakeIssueCreator {
-        FakeIssueCreator {
-            available: true,
-            result: Ok(CreatedIssue {
-                number: 3742,
-                url: "https://github.com/itismyfield/AgentDesk/issues/3742".to_string(),
-            }),
-        }
-    }
-
-    fn fake_creator_unavailable() -> FakeIssueCreator {
-        FakeIssueCreator {
-            available: false,
-            result: Ok(CreatedIssue {
-                number: 1,
-                url: "https://github.com/itismyfield/AgentDesk/issues/1".to_string(),
-            }),
-        }
-    }
-
-    fn fake_creator_failure(error: impl Into<String>) -> FakeIssueCreator {
-        FakeIssueCreator {
-            available: true,
-            result: Err(error.into()),
-        }
-    }
-
     #[tokio::test]
     async fn standard_creation_reports_enabled_sync_outcomes_without_live_github() {
         let request = GitHubIssueCreateRequest::new(
@@ -432,7 +360,7 @@ mod tests {
             },
         ));
 
-        let result = create_github_issue_with_creator(None, request, &fake_creator())
+        let result = finish_creation(None, request, created())
             .await
             .expect("fake issue creation should succeed");
 
@@ -457,7 +385,7 @@ mod tests {
             reason,
         );
 
-        let result = create_github_issue_with_creator(None, request, &fake_creator())
+        let result = finish_creation(None, request, created())
             .await
             .expect("fake issue creation should succeed");
 
@@ -483,7 +411,7 @@ mod tests {
             },
         ));
 
-        let error = create_github_issue_with_creator(None, request, &fake_creator_unavailable())
+        let error = finish_creation(None, request, Err(IssueCreationError::GhUnavailable))
             .await
             .expect_err("unavailable gh must fail before sync side effects");
 
@@ -506,9 +434,13 @@ mod tests {
             },
         ));
 
-        let error = create_github_issue_with_creator(None, request, &fake_creator_failure("boom"))
-            .await
-            .expect_err("gh create failure must map to the shared GitHub error");
+        let error = finish_creation(
+            None,
+            request,
+            Err(IssueCreationError::GitHub("boom".into())),
+        )
+        .await
+        .expect_err("gh create failure must map to the shared GitHub error");
 
         assert_eq!(error, IssueCreationError::GitHub("boom".to_string()));
     }
