@@ -128,3 +128,32 @@ pub fn is_claude_compact_summary(raw: &Value) -> bool {
 pub(crate) fn claude_sidechain_record(raw: &Value) -> bool {
     raw["isSidechain"] == true
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LocalCommand(Option<String>);
+
+impl LocalCommand {
+    pub(crate) fn observe(&mut self, row: &Value, first: bool) -> bool {
+        let parent = self.0.take();
+        if row["type"] == "user"
+            && row["isMeta"] != true
+            && row["message"]["content"]
+                .as_str()
+                .is_some_and(|text| text.trim_start().starts_with('/'))
+        {
+            self.0 = row["uuid"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
+        }
+        Self::output(row) && (first || parent.is_some_and(|id| row["parentUuid"] == id))
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn output(row: &Value) -> bool {
+        row["type"] == "system" && row["subtype"] == "local_command"
+    }
+}
