@@ -1019,6 +1019,12 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
                    WHERE table_schema='public' AND table_name=split_part($1,'.',1)
                      AND column_name=split_part($1,'.',2) AND is_nullable='NO')"
             }
+            "column_default" => {
+                "SELECT EXISTS(SELECT 1 FROM information_schema.columns
+                   WHERE table_schema='public' AND table_name=split_part($1,'.',1)
+                     AND column_name=split_part($1,'.',2)
+                     AND column_default=quote_literal(split_part($1,'.',3)) || '::text')"
+            }
             "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
             "enum" => {
                 "SELECT EXISTS(SELECT 1 FROM pg_enum
