@@ -886,7 +886,7 @@ pub mod regression_tests {
                 started_at: chrono::Utc::now(),
             };
             let (sender, receiver) = std::sync::mpsc::channel();
-            observe(&turn, &runtime.handle(), submitted, sender).unwrap();
+            observe(&turn, &runtime.handle(), submitted, sender, None::<fn(&str, &serde_json::Value)>).unwrap();
             let frames: Vec<_> = receiver.try_iter().collect();
             assert!(
                 !frames

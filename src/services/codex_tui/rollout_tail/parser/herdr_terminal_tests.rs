@@ -358,7 +358,12 @@ fn managed_codex_error_uses_bound_turn_and_stops_before_next_turn() {
     let prompt = "[User: test (ID: 42)] run one turn";
     let lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let reservation = dedupe::reserve_discord_handoff("codex", logical, prompt);
-    let options = || super::super::discord_handoff_tail_options(logical, Some(prompt));
+    let options = || RolloutTailOptions {
+        tmux_session_name: Some(logical.into()),
+        discord_origin_prompt: Some(prompt.into()),
+        terminal_range_eligible: true,
+        ..Default::default()
+    };
     let completed = NativeTerminalKind::Completed;
     let error = CodexTurnError {
         message: "quota".into(),

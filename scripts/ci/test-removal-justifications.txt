@@ -968,3 +968,5 @@ adk-discord services::discord::krx_tui_o_test_host::host_start::s2a::s1w_actual_
 adk-discord services::discord::inflight::rebind_reap::tests::runtime_watcher_nested_probes_are_isolated | removed | #8705: runtime watcher probes retired. Rebind owner, expiry and progress guards remain covered.
 adk-discord services::discord::inflight::rebind_reap::tests::runtime_watcher_proven_dead_preserves_probe_error | removed | #8705: runtime watcher probes retired. Rebind owner, expiry and progress guards remain covered.
 adk-discord services::discord::inflight::rebind_reap::tests::runtime_watcher_proven_dead_skips_probes_without_session | removed | #8705: runtime watcher probes retired. Rebind owner, expiry and progress guards remain covered.
+adk-runtime services::herdr_launch::runtime_marker::tests::i8069_live_tui_marker_is_preserved_on_private_tmux | removed | #8705: tmux ownership retired. Live Herdr and successor nonce preservation remain covered.
+adk-runtime services::herdr_launch::runtime_marker::tests::claude_fresh_move_keeping_tmux_is_unchanged | removed | #8705: tmux ownership retired. Live Herdr and successor nonce preservation remain covered.

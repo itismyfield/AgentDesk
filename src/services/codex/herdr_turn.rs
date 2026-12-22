@@ -707,7 +707,7 @@ pub(super) fn verified_composer_for_test(
     target: &HerdrTarget,
     wait: Duration,
 ) -> Result<String, String> {
-    composer_ready(target, None, wait)
+    composer_ready(target, None, wait, ".")
 }
 
 #[cfg(all(test, unix))]

@@ -68,7 +68,7 @@ fn body(id: &str, text: &str) -> Vec<u8> {
     line
 }
 
-fn append(path: &Path, bytes: &[u8]) {
+fn append(path: &std::path::Path, bytes: &[u8]) {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
     file.write_all(bytes).unwrap();
