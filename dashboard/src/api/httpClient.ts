@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import type { DashboardResponses } from "./generated/dashboardResponses";
 import { credentialScope, onCredentialChange, requireAuthentication } from "./authState";
 
@@ -19,6 +20,8 @@ const INITIAL_BACKOFF_MS = 500;
 export interface Parser<T> {
   parse(value: unknown): T;
 }
+
+export type WireInput<Schema extends z.ZodType, Response extends z.input<Schema>> = Response;
 
 // ── GET deduplication ──
 const inflightGets = new Map<string, Promise<unknown>>();
