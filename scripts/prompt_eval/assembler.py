@@ -14,10 +14,10 @@ RULES = {
     "prompts/shared-agent-rules.md": ("shared_agent_rules", "{{rules}}"),
     "prompts/channel-role-binding.md": ("role_binding_contract", ""),
     "prompts/longterm-memory.md": ("longterm_memory_contract", ""),
+    "prompts/tool-output-efficiency.md": ("tool_output_efficiency", ""),
 }
 SLOTS = {
     "prompts/agentdesk-runtime-guide.md": "agentdesk_runtime_guide",
-    "prompts/tool-output-efficiency.md": "tool_output_efficiency",
     **{path: name for path, (name, _) in RULES.items()},
 }
 SHA = re.compile(r"[0-9a-f]{40}")
