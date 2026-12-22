@@ -74,8 +74,8 @@ zstd = { version = "=0.13.4", default-features = false, optional = true }
 
 [dev-dependencies]
 adk-base = { path = "../adk-base", features = ["test-support"] }
-adk-engine = { path = "../adk-engine", features = ["test-support"] }
-adk-runtime = { path = "../adk-runtime", features = ["test-support"] }
+adk-engine = { path = "../adk-engine", features = ["test-support", "dashboard-ts"] }
+adk-runtime = { path = "../adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "../adk-test-support" }
 axum = { version = "0.8", features = ["ws", "macros"] }
 filetime = "0.2"

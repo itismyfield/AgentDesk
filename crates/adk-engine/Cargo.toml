@@ -71,7 +71,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 
 [dev-dependencies]
 adk-base = { path = "../adk-base", features = ["test-support"] }
-adk-runtime = { path = "../adk-runtime", features = ["test-support"] }
+adk-runtime = { path = "../adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "../adk-test-support" }
 filetime = "0.2"
 proptest = { version = "1.11", default-features = false, features = ["std"] }

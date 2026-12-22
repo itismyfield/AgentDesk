@@ -2180,6 +2180,26 @@ class UpperArchiveFeatureParity(unittest.TestCase):
                     frontier.append(dep)
         return {name: enabled.get(name, set()) for name in built}
 
+    def test_workspace_member_dev_deps_match_root_test_features(self):
+        packages = rts.workspace_packages(ROOT)
+        root = packages[0][1]
+        members = {manifest["package"]["name"]: manifest for _, manifest in packages}
+        root_features = {spec.get("package", name): set(spec.get("features", ()))
+                         for name, spec in self.deps(root, ("dev-dependencies",))}
+        shared = members.keys() & root_features.keys()
+        root_build = self.features(members, [root["package"]["name"]])
+        for _, manifest in packages[1:]:
+            member = manifest["package"]["name"]
+            for name, spec in self.deps(manifest, ("dev-dependencies",)):
+                package = spec.get("package", name)
+                if package in shared:
+                    with self.subTest(member=member, dev_dependency=package):
+                        self.assertEqual(set(spec.get("features", ())), root_features[package])
+            build = self.features(members, [member])
+            for package in sorted(shared & root_build.keys() & build.keys()):
+                with self.subTest(member=member, built_dependency=package):
+                    self.assertEqual(build[package], root_build[package])
+
     def test_upper_archives_share_the_root_feature_set(self):
         import tomllib
         workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
