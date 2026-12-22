@@ -660,7 +660,7 @@ fn moved_rule_templates_match_pre_move_bodies() {
             PromptSection::RoleBinding,
             "[Channel Role Binding]\n\
              The following role definition is authoritative for this Discord channel.\n\
-             You MUST answer as this role, stay within its scope, and follow its response contract.\n\
+             Answer as this role and stay within its scope.\n\
              Do NOT override it with a generic assistant persona or by inferring a different role from repository files,\n\
              unless the user explicitly asks you to audit or compare role definitions.",
             &[],
