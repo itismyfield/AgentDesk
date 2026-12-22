@@ -10,7 +10,7 @@ const CODE_CLASS = "m-0 overflow-auto rounded-[var(--r-sm)] border border-[var(-
 function unavailableReason(status: ClusterJoinInstructions["status"] | undefined, tr: SettingsTr): string {
   if (status === "cluster_disabled") return tr("허브에서 공유 PostgreSQL과 클러스터를 켠 뒤 다시 열어 주세요.", "Enable the shared PostgreSQL database and cluster on the hub, then reopen this guide.");
   if (status === "tailnet_origin_unavailable") return tr("허브에 Tailnet 주소를 정해 주세요. 다른 머신에서 보고 있다면 등록된 주소와 같아야 해요.", "Configure the hub’s tailnet address. When viewing from another node, its trusted origin must match the hub’s registration.");
-  if (status === "postgres_target_unavailable") return tr("새 머신이 쓸 공유 PostgreSQL 주소와 DB 이름을 확인하지 못했어요.", "No shared PostgreSQL TCP host and database name are available for the new device.");
+  if (status === "postgres_target_unavailable") return tr("공유 PostgreSQL이 Tailnet 주소에서 듣고 있지 않아요. DB 머신의 listen_addresses에 그 머신의 Tailnet 주소를 직접 적어 주세요.", "The shared PostgreSQL database is not listening on a tailnet address. Name the database device’s tailnet address explicitly in its listen_addresses.");
   return tr("지금 켜져 있는 허브를 확인하지 못했어요.", "No single online hub is confirmed.");
 }
 

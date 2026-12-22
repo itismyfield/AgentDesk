@@ -143,7 +143,6 @@ pub fn build_system_prompt(
     channel_id: ChannelId,
     token: &str,
     role_binding: Option<&RoleBinding>,
-    queued_turn: bool,
     profile: DispatchProfile,
     shared_knowledge: Option<&str>,
     longterm_catalog: Option<&str>,
@@ -159,7 +158,6 @@ pub fn build_system_prompt(
         channel_id,
         token,
         role_binding,
-        queued_turn,
         PromptProfiles::foreground(profile),
         shared_knowledge,
         longterm_catalog,
@@ -182,7 +180,6 @@ pub fn build_system_prompt_with_manifest(
     memory_scope_channel_id: ChannelId,
     token: &str,
     role_binding: Option<&RoleBinding>,
-    queued_turn: bool,
     profiles: PromptProfiles,
     shared_knowledge: Option<&str>,
     longterm_catalog: Option<&str>,
@@ -525,16 +522,6 @@ pub fn build_system_prompt_with_manifest(
             &mut system_prompt_owned,
             &mut prompt_manifest_layers,
             "api_friction_guidance",
-            None,
-        );
-    }
-    if queued_turn
-        && let Some(rule) = render_section(PromptSection::QueuedTurnRules, view_model.bindings())
-    {
-        rule.append_to(
-            &mut system_prompt_owned,
-            &mut prompt_manifest_layers,
-            "queued_turn_rules",
             None,
         );
     }

@@ -136,7 +136,7 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
         &root.join("runtime/command.json"),
         8289004,
         false,
-        target(&root, "fixture-pane", "incarnation-1"),
+        receipt_target(&live, &root, 8289004).await,
     )
     .await;
     let text = pasted_frame();
@@ -207,7 +207,7 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
         &root.join("runtime/absorb.json"),
         8487004,
         false,
-        target(&root, "fixture-pane", "incarnation-1"),
+        receipt_target(&live, &root, 8487004).await,
     )
     .await;
     let mut transcript = File::options()
@@ -282,7 +282,7 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
             &root.join(format!("runtime/ownerless-{channel}.json")),
             channel,
             false,
-            target(&root, "fixture-pane", "incarnation-1"),
+            receipt_target(&shared, &root, channel).await,
         )
         .await;
         let mut transcript = File::options()
@@ -332,6 +332,12 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
     db.drop().await;
 }
 
+async fn receipt_target(shared: &SharedData, root: &Path, channel: u64) -> Value {
+    let target = target(root, "fixture-pane", "incarnation-1");
+    super::terminal::bound_herdr_session(shared, channel, &target).await;
+    target
+}
+
 fn target(root: &Path, logical: &str, execution: &str) -> Value {
     json!({"host":"herdr", "root":root, "owner":logical, "execution_nonce":execution})
 }
@@ -347,7 +353,7 @@ async fn receipt_primary(
         &root.join(format!("runtime/receipt-{channel}.json")),
         channel,
         true,
-        target(root, "fixture-pane", "incarnation-1"),
+        receipt_target(shared, root, channel).await,
     )
     .await;
     let (turn, token) = b2b_active(&f, shared).await;
@@ -430,7 +436,7 @@ async fn registered_primary(
         channel,
         message,
         true,
-        target(root, "fixture-pane", "incarnation-1"),
+        receipt_target(shared, root, channel).await,
         Some(crate::services::discord::turn_finalizer::native_effects::execution_context(&input)),
     )
     .await
@@ -852,7 +858,7 @@ async fn receipt_pane(
     pool: &sqlx::PgPool,
     rig: &HerdrRig,
     dir: &Path,
-) -> (host::ManagedWriterHandle, oneshot::Receiver<()>) {
+) -> (host::ManagedWriterHandle, oneshot::Receiver<()>, Value) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLocation, HostedState, test_support,
     };
@@ -990,7 +996,11 @@ async fn receipt_pane(
             }
         }
     });
-    (writer, rx)
+    (
+        writer,
+        rx,
+        target(Path::new(&owner.runtime_root), &owner.logical_key, nonce),
+    )
 }
 
 async fn reserve_receipt(
@@ -1014,7 +1024,7 @@ async fn reserve_receipt(
             0,
             frame.into(),
             Some(source.session_id.clone()),
-            Some("fixture-pane".into()),
+            Some(source.target["owner"].as_str().unwrap().into()),
             Some(source.transcript.display().to_string()),
             None,
             source.offset,
@@ -1094,12 +1104,12 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
     let (proxy, gateway, server) = discord_mock::start(mock).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     discord::ready_gateway_for_test(&shared, ctx);
-    let (writer, entered) = receipt_pane(&shared, &pool, rig, dir).await;
+    let (writer, entered, target) = receipt_pane(&shared, &pool, rig, dir).await;
     let mut transcript = File::create(root.join("kickoff.jsonl")).unwrap();
     let (dev, ino) =
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
     let mut source = crate::domain::human_input::native_source::Source {
-        target: target(&base, "fixture-pane", "incarnation-1"),
+        target,
         provider: "claude".into(),
         session_id: "native".into(),
         transcript: root.join("kickoff.jsonl"),

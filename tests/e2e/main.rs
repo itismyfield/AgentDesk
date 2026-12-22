@@ -3,6 +3,9 @@
 //! Spawns a real AgentDesk server on a random port, runs the full API lifecycle,
 //! and verifies responses. No Discord integration required.
 
+#[cfg(target_os = "linux")]
+use adk_runtime::config;
+
 mod smoke_test;
 
 #[path = "../../src/config/runtime_root_guard/test_process.rs"]
@@ -1786,6 +1789,109 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(test.count("old9054"), 0);
         }
 
+        async fn retain_prior_execution(
+            &self,
+            queue: &std::path::Path,
+            namespace: &str,
+            mut target: Value,
+        ) {
+            use adk_engine::services::turn_orchestrator::{
+                ChannelMailboxRegistry,
+                native_settlement::{
+                    AttemptId, Command, Disposition, EffectCapture, EffectReason, Outcome,
+                    boot::ActivationRoot,
+                },
+            };
+            let path = self.root.path();
+            let _root = crate::config::set_agentdesk_root_for_test(path);
+            let owned = adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
+            let root = ActivationRoot::activate_with(&owned, path, namespace, |_| Ok(())).unwrap();
+            let mut store = root.open(self.channel).unwrap();
+            let mailbox = ChannelMailboxRegistry::default()
+                .handle(serenity::all::ChannelId::new(self.channel));
+            mailbox
+                .v2_adopt(queue.to_owned(), namespace.to_owned())
+                .await
+                .unwrap();
+            target["execution_nonce"] = json!("previous-execution");
+            for n in 0..6 {
+                let message = self.mock.message_id();
+                let channel = self.channel;
+                let attempt = serde_json::from_value(json!({
+                    "nonce":format!("held-{n}"), "provider":"codex", "target":target,
+                    "source":{"kind":"pre_source"}
+                }))
+                .unwrap();
+                let (key, item) = mailbox
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        let item = serde_json::from_value(json!({
+                            "author_id":USER_ID,"message_id":message,"channel_id":channel,
+                            "text":format!("prior9054-{n}"),"queued_generation":1
+                        }))
+                        .unwrap();
+                        assert!(owner.enqueue(&item)?);
+                        let key = owner
+                            .reserve_unit(attempt, |item| Some(("a".into(), item.text.clone())))?;
+                        Ok((key, item))
+                    })
+                    .await
+                    .unwrap();
+                store
+                    .with_first_key(
+                        store.settlement().epoch(),
+                        &mailbox,
+                        &key,
+                        &item,
+                        |_, _, _| (),
+                    )
+                    .await
+                    .unwrap();
+                let id = AttemptId {
+                    namespace: namespace.to_owned(),
+                    key: key.attempt.nonce.clone(),
+                };
+                store.retain_native_custody(&mailbox, &id).await.unwrap();
+                if n >= 2 {
+                    let proof = (n == 2).then(|| {
+                        let mut ticket = json!(store.native_ticket(&id).unwrap());
+                        ticket["source"] = json!({
+                            "target":target, "provider":"codex", "session_id":"prior9054",
+                            "transcript":path.join("prior9054.jsonl"), "file":[1,2], "offset":0
+                        });
+                        json!({"evidence":{"namespace":namespace,"ticket":ticket,
+                            "range":[0,1],"disposition":"withdrawn_not_executed"},
+                            "transcript_digest":null})
+                    });
+                    store
+                        .publish_effect(
+                            id,
+                            Command::CommitOutcome(if n == 2 {
+                                Outcome {
+                                    disposition: Disposition::Withdrawn,
+                                    range: Some([0, 1]),
+                                }
+                            } else {
+                                Outcome {
+                                    disposition: Disposition::Transferred,
+                                    range: None,
+                                }
+                            }),
+                            EffectCapture {
+                                row: None,
+                                proof,
+                                joined: vec![],
+                                origins: vec![],
+                                confirmed_at: chrono::Utc::now(),
+                                reason: EffectReason::Outcome,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+
         pub(crate) async fn clear_settled_native_held() {
             use adk_runtime::utils::discord::discord_token_hash;
 
@@ -1858,22 +1964,59 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
 
             test.drain().await;
+            let message_ids = |test: &Self| {
+                test.mock
+                    .messages
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let before = message_ids(&test);
+            test.retain_prior_execution(
+                &queue,
+                &format!("codex/{hash}"),
+                retained["input"]["attempt"]["target"].clone(),
+            )
+            .await;
             let mut snapshot = read(&queue).unwrap();
             snapshot["terminal_identities"]
                 .as_array_mut()
                 .unwrap()
                 .retain(|entry| entry["identity"]["primary"] != id);
-            snapshot["retained_inputs"] = json!([retained]);
+            let entries = snapshot["retained_inputs"].as_array_mut().unwrap();
+            assert_eq!(entries.len(), 6);
+            entries.push(retained.clone());
             fs::write(&queue, serde_json::to_vec(&snapshot).unwrap()).unwrap();
             test.restart().await;
             test.expect_idle_queue_hold(true).await;
-            test.send("!clear");
-            test.visible("세션을 초기화했어요.").await;
+            let after_boot = read(&queue).unwrap();
+            assert_eq!(message_ids(&test), before);
+            test.assert_inputs(&["held9054"]);
+            let command = test.send("!clear");
+            let command_id = command["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
+            test.until("clear response", || {
+                test.count("세션을 초기화했어요.") > 0
+                    || test.count("세션 정리를 아직 확인하지 못했어요.") > 0
+            })
+            .await;
+            assert_eq!(test.count("세션을 초기화했어요."), 1);
+            assert_eq!(after_boot["retained_inputs"], json!([retained]));
+            let after = message_ids(&test);
+            let mut replies = after.difference(&before).filter(|&&id| id != command_id);
+            let reply = replies.next().unwrap();
+            assert_eq!(
+                test.mock.messages.lock().unwrap()[reply].reply_to,
+                Some(command_id)
+            );
+            assert!(replies.next().is_none());
             assert_eq!(read(&queue).unwrap()["retained_inputs"], json!([]));
             test.expect_idle_queue_hold(false).await;
 
             test.restart().await;
             test.expect_idle_queue_hold(false).await;
+            assert_eq!(message_ids(&test), after);
             test.mock.dispatch.send(event).unwrap();
             let fresh = test.send("next9054");
             test.visible("fresh9054").await;
