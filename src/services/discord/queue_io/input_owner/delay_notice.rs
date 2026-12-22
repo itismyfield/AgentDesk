@@ -45,24 +45,6 @@ impl DelayNotice {
         Self { send }
     }
 
-    pub(super) fn delivered(&self, channel: u64, message: u64) {
-        let send = self.send.clone();
-        tokio::spawn(async move {
-            let content = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-                "✅ 대기 중이던 입력을 세션에 전달했습니다.",
-            );
-            if let Err(error) = send(Request::Patch {
-                channel,
-                message,
-                content,
-            })
-            .await
-            {
-                tracing::warn!(channel_id = channel, message_id = message, %error, "delay notice update failed");
-            }
-        });
-    }
-
     /// Posts and edits through Discord HTTP only; no database is needed.
     pub fn discord(shared: Arc<SharedData>) -> Self {
         Self::new(Arc::new(move |request| {
@@ -201,15 +183,10 @@ pub(super) fn spawn(drive: Arc<Drive>, claimed: HoldNoticeRequest) {
         };
         let recorded = drive.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            if claimed.delivered(owner) {
-                return Ok(claimed.edit.or(posted));
-            }
-            owner.finish_hold_notice(&claimed, posted)?;
-            Ok(None)
+            owner.finish_hold_notice(&claimed, posted)
         });
         match recorded.await {
-            Ok(Some(message)) => notice.delivered(drive.channel, message),
-            Ok(None) => arm_deadline(drive),
+            Ok(_) => arm_deadline(drive),
             Err(error) => {
                 tracing::warn!(channel_id = drive.channel, %error, "delay notice unrecorded")
             }

@@ -68,22 +68,12 @@ pub async fn recover_owner(
 pub(super) async fn drive_state(
     handle: &ChannelMailboxHandle,
     notices: bool,
-) -> (
-    Option<crate::services::turn_orchestrator::queued_head::v2::DriveState>,
-    Vec<u64>,
-) {
+) -> Option<crate::services::turn_orchestrator::queued_head::v2::DriveState> {
     handle
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("no input owner")?;
-            let delivered = if notices {
-                owner.take_delivered_notices()
-            } else {
-                Vec::new()
-            };
-            Ok((owner.drive_state(notices), delivered))
-        })
+        .v2_request(move |slot| Ok(slot.as_ref().and_then(|owner| owner.drive_state(notices))))
         .await
-        .unwrap_or_default()
+        .ok()
+        .flatten()
 }
 
 #[cfg(all(test, unix))]

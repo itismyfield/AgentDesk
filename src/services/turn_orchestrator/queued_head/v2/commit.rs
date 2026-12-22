@@ -87,20 +87,13 @@ impl Owner {
             }
             return self.recover();
         }
-        self.install_committed(candidate, next);
-        Ok(())
-    }
-
-    fn install_committed(&mut self, bytes: String, next: SnapshotV2) {
-        if self.warming {
-            self.collect_delivered_notices(&next);
-        }
-        self.bytes = Some(bytes);
+        self.bytes = Some(candidate);
         self.snapshot = next;
         #[cfg(unix)]
         self.drive_changes.send_replace(());
         self.last_success_sequence = self.last_success_sequence.saturating_add(1);
         self.warm |= std::mem::take(&mut self.warming);
+        Ok(())
     }
 
     pub fn recover(&mut self) -> Result<(), String> {
@@ -134,7 +127,12 @@ impl Owner {
                 return Err("candidate directory sync unavailable".into());
             }
             let (bytes, snapshot) = self.pending.take().ok_or("candidate disappeared")?;
-            self.install_committed(bytes, snapshot);
+            self.bytes = Some(bytes);
+            self.snapshot = snapshot;
+            #[cfg(unix)]
+            self.drive_changes.send_replace(());
+            self.last_success_sequence = self.last_success_sequence.saturating_add(1);
+            self.warm |= std::mem::take(&mut self.warming);
             self.project_slots();
             Ok(())
         } else if actual == self.bytes {

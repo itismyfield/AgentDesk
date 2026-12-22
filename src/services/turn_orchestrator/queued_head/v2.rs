@@ -74,7 +74,6 @@ pub struct Owner {
     first_key_approved: Option<AttemptRef>,
     /// The uncapped original a grant started timing and that start; never persisted.
     granted: Option<(RefusedMember, u64)>,
-    delivered_notices: Vec<u64>,
     modal_notice: Option<(RefusedMember, std::sync::Weak<hold_notice::ModalWait>)>,
     /// Hold episodes already at their cap at boot and still awaiting a readiness judgement.
     unread_boot_holds: Option<Vec<(RefusedMember, u64)>>,
@@ -282,7 +281,6 @@ impl Owner {
             due_refused: None,
             first_key_approved: None,
             granted: None,
-            delivered_notices: Vec::new(),
             modal_notice: None,
             unread_boot_holds: None,
             claim_number: 0,
