@@ -239,7 +239,7 @@ enum ReachabilityVerdict {
 | **I14는 컴파일러 강제가 아니다** (`InflightTurnState`가 `pub(in crate::services::discord)`) | **"컴파일러가 강제한다" 철회.** 대체 수단 3택 중 **소스 게이트**를 채택: `scripts/check_reachability_row_independence.py` — `health/reachability/**`의 `use` 구문에 `inflight::` 경로가 나오면 CI 실패. `check_contract_symbol_refs.py`와 같은 장르다. **이것은 린트이지 타입 증명이 아니다**라고 문서에 명시. 진짜 강제를 원하면 별도 crate 분리가 필요하고 그건 범위 밖 |
 | **I15도 타입 제약이 아니다** (`plan_relay_recovery`가 단일 상태에서 파괴적 action 직접 산출) | **주장 하향 + 실제 수단 명시.** `RelayRecoveryActionKind`의 파괴적 variant를 private 생성자 뒤로 옮기고, 그 생성자를 가진 모듈(`relay_recovery::destructive`)을 `reachability`가 import하지 못하게 한다(위 소스 게이트가 같이 검사). 이는 **리팩터 비용이 있는 실제 제약**이며, 하지 않을 경우 I15는 **규율(convention)** 임을 명시한다 |
 | **성공→commit 크래시 창을 false `Unreachable`로 만듦** | `TransportUnknown` 신설 (§-1.3b). 알람 문구에 **"수동 재배달 금지"** 명시 |
-| **"DB migration 불요"를 GO 근거로 쓰지 마라** | 표현 하향: *"이번 관측 슬라이스는 DB를 건드리지 않는다."* host-local sidecar는 **cluster authority가 아니다** [`relay-live-state-taxonomy.md:17-20, 52-74`]. 다중 노드에서 이 판정은 **호스트 로컬 관측**일 뿐이며, 계약 §Task-32의 canonical authority로 승격하려면 PG 마이그레이션 + `immutable-checksums.json` 등록이 필요하다. **GO 근거 목록에서 삭제** |
+| **"DB migration 불요"를 GO 근거로 쓰지 마라** | 표현 하향: *"이번 관측 슬라이스는 DB를 건드리지 않는다."* host-local sidecar는 **cluster authority가 아니다** [`relay-live-state-taxonomy.md:17-20, 52-74`]. 다중 노드에서 이 판정은 **호스트 로컬 관측**일 뿐이며, 계약 §Task-32의 canonical authority로 승격하려면 PG 마이그레이션이 필요하다. **GO 근거 목록에서 삭제** |
 | **워치독 `unreachable`을 즉시 최종 권위로 승격 금지** | **수용.** 현재 워치독은 bounded read(`--limit 100`)라 pagination 불완전·edit/delete·stale transcript 선택으로 false `unreachable` 가능. **개정**: sidecar 스키마에 `generation_mtime_ns` / `spawn_nonce` / `transcript_file_id` / `watchdog_epoch` / `read_complete: bool` 를 넣고, ① `read_complete=false` → **`Unknown`** (권위 없음), ② 화신 identity가 현재와 불일치 → **무시**, ③ 일치 + `read_complete=true` 일 때만 **동일 화신 내에서 단조 악화** 권위. **freshness 기반이 아니라 identity-gated monotonicity** |
 | **B1 fixture 사각지대** (Python이 `(epoch, text)`만 반환, byte offset·CRLF·partial line·multi-byte slicing 없음) | **수용 — B1 범위 확대.** 양쪽이 canonical schema `(generation, start, end, identity, reason)` 를 내도록 **Python 측 `assistant_blocks_from_lines`를 확장**해야 한다 [확인 `relay_watchdog.py:1321-1333` 현재 스키마 부족]. 게이트에 **뮤테이션 테스트** 포함: 한쪽 구현만 바꾸면 반드시 실패. partial line / CRLF / multi-byte 경계 / rotation 좌표를 fixture에 포함 |
 | **의무 0 blind spot** | §-1.4 말미에서 재작성 — `Reachable` 선언에 화신 생존 양성 증거 요구 |
@@ -1170,12 +1170,11 @@ typed outcome 원칙(`Delivered`/`FreshDelivered`/`NotDelivered`/`Unknown`)과 �
 **DB 마이그레이션 불필요** [제안 근거]: 의무 원장과 외부 판정 sidecar는
 `completed_turn_ledger` / `delivery_record`와 동일한 파일 sidecar 패턴
 (`runtime/<subtree>/<provider>/<channel>.json`, flock + `atomic_write`)
-[확인 `completed_turn_ledger.rs:24-31`]. 따라서
-`migrations/postgres/immutable-checksums.json` 등록 **불요**.
+[확인 `completed_turn_ledger.rs:24-31`].
 
 다만 계약 §Task-32가 요구하는 *canonical durable admission store*(PostgreSQL)로
-의무 원장을 승격하는 순간에는 마이그레이션이 필요하며,
-**그때는 `migrations/postgres/immutable-checksums.json` 체크섬 등록이 동반 요구사항**이다.
+의무 원장을 승격하는 순간에는 마이그레이션과
+`migrations/postgres/expectations/` 기대값 파일이 필요하다.
 본 설계는 그 승격을 **범위 밖**으로 둔다 (호스트 로컬 sidecar는
 `relay-live-state-taxonomy.md`가 정의한 host-local 등급 그대로).
 
@@ -1439,7 +1438,7 @@ range 집합**을 산출해야 하며, 불일치는 CI 실패다.
 | 항목 | 판정 | 사유 |
 |---|---|---|
 | **S7 (미커버 range 재배달)** | **NO-GO (범위 밖)** | 핫파일 접촉 불가피. `tmux_watcher.rs` 경유 시 #4229 W7b 선행 필수(여유 2줄), `session_relay_sink.rs` 경유 시 #3016 직렬 단독. `relay_auto_heal.rs` redrive 재사용 가능성은 **미검증 [추정]**. **검출이 수용 기준이므로 S7 없이 목표 달성** |
-| **의무 원장의 PostgreSQL 승격** | **NO-GO (범위 밖)** | 계약 §Task-32의 canonical durable admission store는 별도 과제. 승격 시 `migrations/postgres/immutable-checksums.json` 등록이 동반 요구사항 (§8.5) |
+| **의무 원장의 PostgreSQL 승격** | **NO-GO (범위 밖)** | 계약 §Task-32의 canonical durable admission store는 별도 과제. 승격 시 마이그레이션이 필요하다 (§8.5) |
 | **`#4081 fingerprint`의 배달 증거 승격** | **NO-GO** | 오판 이력 [확인 `turn_identity.rs:333`]. dedup 권한으로만 유지 (§2.3-3) |
 | **워치독의 in-band 흡수** | **NO-GO** | #4381의 핵심 성질(릴레이가 죽어도 알림이 도착)이 소멸. 단방향 sidecar 인테이크로 권위만 부여 (§5) |
 | **S1 시점의 임계값 하드코딩** | **NO-GO** | 근거 없는 값. 관측 후 확정 (§3.4, §A6) |

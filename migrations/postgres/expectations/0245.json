@@ -1,0 +1,8 @@
+[
+  "column:decision_publications.button_handles",
+  "column:decision_publications.scan_cursor",
+  "column:decision_requests.conclusion",
+  "column:decision_input_events.source_message_id",
+  "index:idx_decision_input_events_request",
+  "column:decision_followups.outbox_id"
+]
