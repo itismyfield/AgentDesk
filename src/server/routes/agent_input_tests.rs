@@ -1150,8 +1150,16 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(600)).await;
         tokio::time::resume();
+        let expired = await_within(
+            stream
+                .by_ref()
+                .skip_while(|message| std::future::ready(matches!(message, Ok(Message::Ping(_)))))
+                .next(),
+            WAIT_CAP,
+        )
+        .await;
         assert!(
-            matches!(await_within(stream.next(),WAIT_CAP).await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4001)
+            matches!(expired, Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 4001)
         );
         for (router, link) in [(&app, &expiring), (&restarted, &expiring), (&app, &link)] {
             let response = send(
