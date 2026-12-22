@@ -117,12 +117,8 @@ impl crate::services::discord::busy_followup_retry_store::FollowupRetryRow for I
         &self.followup_pending_uploads
     }
     fn followup_origin_id(&self) -> Option<&str> {
-        match self.input_origin_ids.as_slice() {
-            [origin] if self.source_message_ids.len() <= 1 => Some(origin),
-            [_, reference] if self.source_message_ids.len() <= 1
-                && crate::services::agents::origin_metadata::is_receipt_reference(reference) => Some(reference),
-            _ => None,
-        }
+        use crate::services::agents::origin_metadata::single_receipt_origin;
+        single_receipt_origin(&self.input_origin_ids, self.source_message_ids.len())
     }
     fn followup_preserve_on_cancel(&self) -> bool {
         self.followup_preserve_on_cancel

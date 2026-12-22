@@ -152,7 +152,12 @@ pub async fn cancel_delegation(
     if let Some(execution) = expected_execution_id {
         body["expected_execution_id"] = execution.into();
     }
-    request_body(Method::POST, &format!("/api/turns/{channel_id}/cancel"), &body).await
+    request_body(
+        Method::POST,
+        &format!("/api/turns/{channel_id}/cancel"),
+        &body,
+    )
+    .await
 }
 
 pub async fn hook_session(

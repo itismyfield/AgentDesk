@@ -755,7 +755,10 @@ impl ChannelMailboxHandle {
         .ok_or_else(|| "mailbox unreachable".to_owned())?
     }
 
-    pub async fn legacy_owed_drops(&self, acknowledge: Vec<OwedDrop>) -> Result<Vec<OwedDrop>, String> {
+    pub async fn legacy_owed_drops(
+        &self,
+        acknowledge: Vec<OwedDrop>,
+    ) -> Result<Vec<OwedDrop>, String> {
         self.request(|reply| ChannelMailboxMsg::LegacyOwedDrops { acknowledge, reply })
             .await
             .map_err(|_| "mailbox unreachable".to_owned())?
@@ -2021,14 +2024,26 @@ fn input_mailbox_step(
             }
             let _ = reply.send(cancel_result);
         }
-        ChannelMailboxMsg::CancelQueuedByOrigin { origin_id, receipt_reference, persistence, reply } => {
+        ChannelMailboxMsg::CancelQueuedByOrigin {
+            origin_id,
+            receipt_reference,
+            persistence,
+            reply,
+        } => {
             let result = queue_cancellation::cancel_legacy_delegation(
-                &mut state, channel_id, receipt_reference.as_deref().unwrap_or(&origin_id), persistence,
+                &mut state,
+                channel_id,
+                receipt_reference.as_deref().unwrap_or(&origin_id),
+                persistence,
             );
             let _ = reply.send(result);
         }
         ChannelMailboxMsg::LegacyOwedDrops { acknowledge, reply } => {
-            let _ = reply.send(queue_cancellation::legacy_owed_drops(&mut state, channel_id, &acknowledge));
+            let _ = reply.send(queue_cancellation::legacy_owed_drops(
+                &mut state,
+                channel_id,
+                &acknowledge,
+            ));
         }
         ChannelMailboxMsg::FinishTurn { persistence, reply } => {
             episode_identity::finish_turn(&mut state, channel_id, Some(persistence), reply);

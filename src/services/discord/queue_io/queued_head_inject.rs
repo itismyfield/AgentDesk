@@ -186,9 +186,10 @@ pub async fn try_busy(
 }
 
 pub(super) fn starts_next_turn(item: &Intervention) -> bool {
-    item.source_message_queued_generations.iter().any(|source| {
-        source.origin.as_deref() == Some("http_start")
-    }) && super::input_owner::origin::next_turn_reply_context(item.reply_context.as_deref())
+    item.source_message_queued_generations
+        .iter()
+        .any(|source| source.origin.as_deref() == Some("http_start"))
+        && super::input_owner::origin::next_turn_reply_context(item.reply_context.as_deref())
 }
 
 fn preparation_veto(veto: &str) -> bool {

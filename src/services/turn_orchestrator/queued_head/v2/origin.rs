@@ -125,7 +125,8 @@ pub fn waiting_origin(
         .filter(|path| path.is_dir());
     let marker = format!("{channel}.dispatch");
     let item_names = |item: &super::super::PendingQueueItem| {
-        item.source_message_queued_generations.iter()
+        item.source_message_queued_generations
+            .iter()
             .any(|source| source.origin_id.as_deref() == Some(origin))
     };
     for namespace in std::iter::once(dir).chain(dirs) {
@@ -141,11 +142,18 @@ pub fn waiting_origin(
             Some(SnapshotRead::ReadOnlyV2(snapshot)) => snapshot,
             legacy => {
                 if let Some(SnapshotRead::Legacy(items, meta)) = legacy {
-                    if let Some(owed) = meta.as_ref().and_then(|meta| owed(&meta.owed_drop_receipts)) {
+                    if let Some(owed) = meta
+                        .as_ref()
+                        .and_then(|meta| owed(&meta.owed_drop_receipts))
+                    {
                         return Ok(Some(Waiting::Owed(owed)));
                     }
                     let head = meta.as_ref().and_then(|m| m.head_injection.as_ref());
-                    if items.iter().chain(head.map(|h| &h.original)).any(item_names) {
+                    if items
+                        .iter()
+                        .chain(head.map(|h| &h.original))
+                        .any(item_names)
+                    {
                         return Ok(Some(Waiting::Accepted));
                     }
                 }
@@ -153,7 +161,8 @@ pub fn waiting_origin(
                     let path = namespace.join(&marker);
                     match std::fs::read_to_string(&path) {
                         Ok(raw) => {
-                            let item = serde_json::from_str(&raw).map_err(|error| format!("parse {}: {error}", path.display()))?;
+                            let item = serde_json::from_str(&raw)
+                                .map_err(|error| format!("parse {}: {error}", path.display()))?;
                             if item_names(&item) {
                                 return Ok(Some(Waiting::Accepted));
                             }

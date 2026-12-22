@@ -12,7 +12,11 @@ use crate::db::turns::{OriginReceipt, TerminalOutcome, find_agent_input_receipt}
 
 /// Checks a caller-supplied origin without changing its spelling.
 pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
-    if origin_id.is_some_and(|origin| [ORIGIN_PREFIX, "dlg-wake:", "dlg-stale:"].into_iter().any(|prefix| origin.trim().starts_with(prefix))) {
+    if origin_id.is_some_and(|origin| {
+        [ORIGIN_PREFIX, "dlg-wake:", "dlg-stale:"]
+            .into_iter()
+            .any(|prefix| origin.trim().starts_with(prefix))
+    }) {
         return Err("origin_id_reserved");
     }
     Ok(())
@@ -102,7 +106,10 @@ pub async fn lookup(
 }
 
 pub(super) async fn lookup_channels(
-    pool: &PgPool, agent_id: &str, origin_id: &str, channels: &[OriginChannel],
+    pool: &PgPool,
+    agent_id: &str,
+    origin_id: &str,
+    channels: &[OriginChannel],
     use_execution_destination: bool,
 ) -> Result<Option<InputResult>, String> {
     let waiting = queued(origin_id, channels);
@@ -224,7 +231,9 @@ pub struct TerminalDetails {
 }
 
 fn final_answer_in(
-    turn_id: &str, provider: Option<&str>, events: &Value,
+    turn_id: &str,
+    provider: Option<&str>,
+    events: &Value,
 ) -> Result<FinalAnswer, AnswerAbsenceReason> {
     let provider = provider.ok_or(AnswerAbsenceReason::MalformedTranscript)?;
     let message = headless_final_message(provider, events)?;
@@ -246,7 +255,8 @@ fn final_answer_in(
 }
 
 pub(super) fn receipt_destination<'a>(turn_id: &'a str, channel_id: &'a str) -> &'a str {
-    turn_id.strip_prefix("discord:")
+    turn_id
+        .strip_prefix("discord:")
         .and_then(|rest| rest.split_once(':').map(|(channel, _)| channel))
         .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
         .unwrap_or(channel_id)
@@ -283,7 +293,11 @@ async fn load_transcript(
     .map_err(|error| format!("read final answer record failed: {error}"))?;
     Ok(match rows.len() {
         0 => Err(AnswerAbsenceReason::TranscriptMissing),
-        1 => rows.into_iter().next().flatten().ok_or(AnswerAbsenceReason::MalformedTranscript),
+        1 => rows
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or(AnswerAbsenceReason::MalformedTranscript),
         _ => Err(AnswerAbsenceReason::MalformedTranscript),
     })
 }
@@ -291,15 +305,31 @@ async fn load_transcript(
 fn structured_declaration(text: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(text).ok()?;
     [
-        "status", "summary", "artifacts", "unresolved_items", "blocked",
-        "next_human_action", "attempted_methods",
-    ].iter().any(|key| value.get(*key).is_some()).then_some(value)
+        "status",
+        "summary",
+        "artifacts",
+        "unresolved_items",
+        "blocked",
+        "next_human_action",
+        "attempted_methods",
+    ]
+    .iter()
+    .any(|key| value.get(*key).is_some())
+    .then_some(value)
 }
 
 fn last_structured_declaration(events: &Value) -> Option<Value> {
-    events.as_array()?.iter().rev()
+    events
+        .as_array()?
+        .iter()
+        .rev()
         .take_while(|event| event.get("kind").and_then(Value::as_str) != Some("user"))
-        .filter(|event| matches!(event.get("kind").and_then(Value::as_str), Some("assistant" | "result")))
+        .filter(|event| {
+            matches!(
+                event.get("kind").and_then(Value::as_str),
+                Some("assistant" | "result")
+            )
+        })
         .find_map(|event| structured_declaration(event.get("content")?.as_str()?))
 }
 
@@ -311,7 +341,8 @@ pub async fn terminal_details(
     use AnswerAbsenceReason::{ErrorResultEvent, TerminalCancelled, TerminalEmpty, TerminalFailed};
 
     let outcome = receipt.terminal_outcome.as_str();
-    let (answer, answer_absence_reason, declaration) = if outcome == TerminalOutcome::Empty.as_str() {
+    let (answer, answer_absence_reason, declaration) = if outcome == TerminalOutcome::Empty.as_str()
+    {
         (None, Some(TerminalEmpty), None)
     } else {
         let transcript = load_transcript(pool, receipt, agent_id).await?;
@@ -327,8 +358,15 @@ pub async fn terminal_details(
             },
             "failed" | "cancelled" => (
                 None,
-                Some(if outcome == "failed" { TerminalFailed } else { TerminalCancelled }),
-                transcript.ok().as_ref().and_then(last_structured_declaration),
+                Some(if outcome == "failed" {
+                    TerminalFailed
+                } else {
+                    TerminalCancelled
+                }),
+                transcript
+                    .ok()
+                    .as_ref()
+                    .and_then(last_structured_declaration),
             ),
             _ => (None, Some(AnswerAbsenceReason::MalformedTranscript), None),
         }

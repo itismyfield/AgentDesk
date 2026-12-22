@@ -190,12 +190,18 @@ pub fn headless_final_message<'a>(
     }
 
     let before_result = &events[..index];
-    let (assistant_index, assistant) = before_result.iter().enumerate().rfind(|(_, event)| {
-        ["assistant", "user", "tool_use", "tool_result", "error"]
-            .iter()
-            .any(|kind| is(event, kind))
-    }).ok_or(MalformedTranscript)?;
-    let answer = successful_assistant_text(assistant).ok_or(MalformedTranscript)?.trim();
+    let (assistant_index, assistant) = before_result
+        .iter()
+        .enumerate()
+        .rfind(|(_, event)| {
+            ["assistant", "user", "tool_use", "tool_result", "error"]
+                .iter()
+                .any(|kind| is(event, kind))
+        })
+        .ok_or(MalformedTranscript)?;
+    let answer = successful_assistant_text(assistant)
+        .ok_or(MalformedTranscript)?
+        .trim();
     if answer.is_empty() {
         return Err(EmptyBody);
     }
@@ -212,7 +218,8 @@ pub fn headless_final_message<'a>(
             .filter(|event| is(event, "assistant"))
             .try_fold(text, |rest, event| {
                 rest.strip_prefix(successful_assistant_text(event)?)
-            }).ok_or(MalformedTranscript)?;
+            })
+            .ok_or(MalformedTranscript)?;
         if !remaining.is_empty() {
             return Err(MalformedTranscript);
         }

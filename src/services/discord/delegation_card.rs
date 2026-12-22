@@ -98,7 +98,12 @@ impl DelegationControl for Loopback {
         super::internal_api::get_input_result(agent_id, origin_id).await
     }
 
-    async fn stop(&self, channel_id: &str, origin_id: &str, expected_execution_id: Option<&str>) -> Result<Value, String> {
+    async fn stop(
+        &self,
+        channel_id: &str,
+        origin_id: &str,
+        expected_execution_id: Option<&str>,
+    ) -> Result<Value, String> {
         super::internal_api::cancel_delegation(channel_id, origin_id, expected_execution_id).await
     }
 }

@@ -21,7 +21,9 @@ use crate::services::discord::queue_io::input_owner::drive::{
 use crate::services::discord::queue_io::input_owner::effect::{
     self, BusyClaude, BusyCodex, BusyCodexHerdr, Clock, CodexInput, PreparedPayload,
 };
-use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin, next_turn_only};
+use crate::services::discord::queue_io::input_owner::origin::{
+    Execution, InputOrigin, next_turn_only,
+};
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure, NoKey, Refusal,
 };
@@ -478,20 +480,25 @@ async fn hold_for_next_turn(
     claim: Option<u64>,
 ) -> Failure {
     let front = front.clone();
-    let held = mailbox.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("V2 not adopted")?;
-        let current = match claim {
-            Some(number) => owner.owns_claim(&front, number),
-            None => owner.grant_number_of(&front).is_some(),
-        };
-        if current {
-            owner.end_episode_for_turn(&front)?;
-            owner.hold_front(&front)?;
-        }
-        Ok(())
-    }).await;
+    let held = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            let current = match claim {
+                Some(number) => owner.owns_claim(&front, number),
+                None => owner.grant_number_of(&front).is_some(),
+            };
+            if current {
+                owner.end_episode_for_turn(&front)?;
+                owner.hold_front(&front)?;
+            }
+            Ok(())
+        })
+        .await;
     match held {
-        Ok(()) => Failure::veto(NoKey::new(Cause::OwnerRefused, "delegation_waits_for_next_turn")),
+        Ok(()) => Failure::veto(NoKey::new(
+            Cause::OwnerRefused,
+            "delegation_waits_for_next_turn",
+        )),
         Err(error) => Failure::before_key(error),
     }
 }

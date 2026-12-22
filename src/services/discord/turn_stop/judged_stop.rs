@@ -367,19 +367,26 @@ impl ChannelStop {
         let reason = "delegation_stop";
         let provider = &shared.provider;
         let mailbox = shared.mailbox_peek(channel).ok_or("execution_mismatch")?;
-        let snapshot = mailbox.try_snapshot().await.map_err(|_| "stop_unconfirmed")?;
+        let snapshot = mailbox
+            .try_snapshot()
+            .await
+            .map_err(|_| "stop_unconfirmed")?;
         let token = snapshot.cancel_token.ok_or("execution_mismatch")?;
         if snapshot.active_user_message_id != Some(message)
             || snapshot.active_turn_nonce.as_deref() != Some(nonce)
             || token.turn_nonce() != Some(nonce)
-            || !shared.mailbox_peek(channel).is_some_and(|current| current.same_actor(&mailbox))
+            || !shared
+                .mailbox_peek(channel)
+                .is_some_and(|current| current.same_actor(&mailbox))
         {
             return Err("execution_mismatch");
         }
         #[cfg(unix)]
         if token.herdr_interrupt_state().is_some() {
             let stop = super::codex_stop_delivery::herdr_command_stop;
-            return Ok(CommandStop::Herdr(stop(shared, provider, channel, &token, reason).await));
+            return Ok(CommandStop::Herdr(
+                stop(shared, provider, channel, &token, reason).await,
+            ));
         }
         let name = token.tmux_session_name();
         let stop = Self::judge_token(shared, provider, channel, mailbox, token, None, name);

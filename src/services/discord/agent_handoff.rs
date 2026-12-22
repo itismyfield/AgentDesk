@@ -412,12 +412,16 @@ pub(crate) async fn start_agent_handoff_turn(
         let contract = if expect_reply == Some(true) {
             format!(
                 "정상 완료 상세 보고만 한 번 제출하세요. 요청 채널은 서버가 원 위임으로 검증합니다: agentdesk send-to-agent --from <self> --to {} --message <report> --expect-reply false --delegation-origin <origin>. origin은 다음 JSON 값입니다: {}. 부분·실패·중단·빈 결과는 별도 회신하지 마세요.",
-                delegation.requester_agent, serde_json::json!(delegation.origin.id())
+                delegation.requester_agent,
+                serde_json::json!(delegation.origin.id())
             )
         } else {
             "작업 결과는 이 턴의 최종 응답으로 남기세요. 요청자에게 별도 회신하거나 접수·결과 카드를 게시하지 마세요.".to_owned()
         };
-        (std::borrow::Cow::Owned(format!("{prompt}\n\n{contract}")), None)
+        (
+            std::borrow::Cow::Owned(format!("{prompt}\n\n{contract}")),
+            None,
+        )
     } else {
         (std::borrow::Cow::Borrowed(prompt), expect_reply)
     };

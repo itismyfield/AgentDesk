@@ -94,15 +94,26 @@ impl HealthRegistry {
         origin: &str,
         receipt_reference: Option<&str>,
     ) -> Result<bool, String> {
-        let runtime = self.waiting_input_runtime(channel_id, provider, false, Some(receipt_reference.unwrap_or(origin))).await.map_err(|error| {
-            match error {
+        let runtime = self
+            .waiting_input_runtime(
+                channel_id,
+                provider,
+                false,
+                Some(receipt_reference.unwrap_or(origin)),
+            )
+            .await
+            .map_err(|error| match error {
                 WaitingInputsError::Ambiguous(_) => "ambiguous waiting runtime".to_owned(),
-                WaitingInputsError::RuntimeConflict(name) => format!("ambiguous {name} waiting runtime"),
+                WaitingInputsError::RuntimeConflict(name) => {
+                    format!("ambiguous {name} waiting runtime")
+                }
                 WaitingInputsError::Unreadable(error) => error,
-            }
-        })?;
-        let Some((_, shared)) = runtime else { return Ok(false); };
-        super::super::queue_io::cancel_queued_origin(&shared, channel_id, origin, receipt_reference).await
+            })?;
+        let Some((_, shared)) = runtime else {
+            return Ok(false);
+        };
+        super::super::queue_io::cancel_queued_origin(&shared, channel_id, origin, receipt_reference)
+            .await
     }
 
     /// Per provider name, the runtime owning the channel as `/api/turns` picks it, kept when it holds

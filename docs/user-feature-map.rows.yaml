@@ -987,7 +987,7 @@ host_parity:
     verdict: 다름
     owner: '#8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b'
     evidence: '`src/services/discord/commands/tui_passthrough.rs:80,341`, `src/services/discord/commands/fast_mode.rs:54,107`,
-      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:183,282`'
+      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:246,271`'
   - feature_id: effort-model
     scope: Codex 메시지 본문 `/model`
     tmux: Codex local 컴포저 안내

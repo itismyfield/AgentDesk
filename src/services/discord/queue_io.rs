@@ -107,17 +107,29 @@ pub(super) async fn cancel_queued_origin(
             None => None,
         };
         if let Some(store) = guard.as_mut() {
-            store.revoke_waiting_origin_reservation(&mailbox, origin.clone(), reference.clone())
-                .await.map_err(|error| format!("{error:?}"))?;
+            store
+                .revoke_waiting_origin_reservation(&mailbox, origin.clone(), reference.clone())
+                .await
+                .map_err(|error| format!("{error:?}"))?;
         }
-        mailbox.cancel_queued_by_origin(origin, reference, persistence).await?
+        mailbox
+            .cancel_queued_by_origin(origin, reference, persistence)
+            .await?
     };
     #[cfg(not(unix))]
-    let result = mailbox.cancel_queued_by_origin(origin, reference, persistence).await?;
+    let result = mailbox
+        .cancel_queued_by_origin(origin, reference, persistence)
+        .await?;
     if result.removed.is_none() {
         return Ok(false);
     }
-    super::receipt_settle::settle_v2_drops(shared.pg_pool.as_ref(), &mailbox, provider.as_str(), channel).await;
+    super::receipt_settle::settle_v2_drops(
+        shared.pg_pool.as_ref(),
+        &mailbox,
+        provider.as_str(),
+        channel,
+    )
+    .await;
     apply_queue_exit_feedback(shared, channel, &result.queue_exit_events).await;
     waiting_inputs::record_cancelled(shared, channel, &result.queue_exit_events).await;
     Ok(true)

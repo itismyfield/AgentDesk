@@ -113,7 +113,6 @@ async fn f1_direct_cancel_refuses_the_envelope_before_the_service_and_keeps_lega
     }
 }
 
-
 #[tokio::test(flavor = "current_thread")]
 async fn scoped_stop_never_falls_back_to_an_unfenced_cancel() {
     let app = app();
@@ -123,22 +122,42 @@ async fn scoped_stop_never_falls_back_to_an_unfenced_cancel() {
     let proof = r#"{"delegation_origin_id":"delegated-input"}"#;
     super::CANCEL_SERVICE_ENTRIES.with(|count| count.set(0));
     for (uri, body) in [
-        (path.to_string(), r#"{"expected_execution_id":"discord:9:3"}"#),
+        (
+            path.to_string(),
+            r#"{"expected_execution_id":"discord:9:3"}"#,
+        ),
         (path.to_string(), r#"{"delegation_origin_id":null}"#),
-        (path.to_string(), r#"[{"delegation_origin_id":"delegated-input"}]"#),
+        (
+            path.to_string(),
+            r#"[{"delegation_origin_id":"delegated-input"}]"#,
+        ),
         (path.to_string(), r#"{"delegation_origin_id":"incomplete"#),
         (format!("{path}?force=true"), proof),
         (format!("{path}?expected_execution_id=discord:9:3"), "{}"),
     ] {
-        assert_eq!(post(&app, &uri, &auth, body).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            post(&app, &uri, &auth, body).await.0,
+            StatusCode::BAD_REQUEST
+        );
     }
     let headers = [auth[0], ("x-agent-id", "unrelated")];
     assert_eq!(
-        post(&app, path, &headers, r#"{"delegation_origin_id":"delegated-input","requester_agent_id":"secretary"}"#).await.0,
+        post(
+            &app,
+            path,
+            &headers,
+            r#"{"delegation_origin_id":"delegated-input","requester_agent_id":"secretary"}"#
+        )
+        .await
+        .0,
         StatusCode::FORBIDDEN,
     );
-    assert!(matches!(post_from_peer(&app, path, &[], proof, "127.0.0.1:1234").await.0,
-        StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED));
+    assert!(matches!(
+        post_from_peer(&app, path, &[], proof, "127.0.0.1:1234")
+            .await
+            .0,
+        StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED
+    ));
     assert_eq!(super::CANCEL_SERVICE_ENTRIES.with(|count| count.get()), 0);
 }
 
@@ -781,7 +800,6 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     db.drop().await;
 }
 
-
 #[tokio::test]
 async fn delegation_cancel_rechecks_one_origin_and_only_stops_the_observed_execution() {
     use std::cell::RefCell;
@@ -792,7 +810,12 @@ async fn delegation_cancel_rechecks_one_origin_and_only_stops_the_observed_execu
 
     let proof = "verified-origin";
     let accepted = || Some(InputResult::Accepted { channel_id: 101 });
-    let running = || Some(InputResult::Running { channel_id: 101, execution_id: "discord:101:12".into() });
+    let running = || {
+        Some(InputResult::Running {
+            channel_id: 101,
+            execution_id: "discord:101:12".into(),
+        })
+    };
     let terminal = Some(InputResult::Terminal(OriginReceipt {
         provider: Some("claude".into()),
         turn_id: "discord:101:12".into(),
@@ -800,21 +823,74 @@ async fn delegation_cancel_rechecks_one_origin_and_only_stops_the_observed_execu
         terminal_outcome: "cancelled".into(),
         terminal_confirmed_at: chrono::Utc::now(),
     }));
-    let wrong_channel = Some(InputResult::Running { channel_id: 102, execution_id: "discord:102:13".into() });
+    let wrong_channel = Some(InputResult::Running {
+        channel_id: 102,
+        execution_id: "discord:102:13".into(),
+    });
     for (reads, expected, removed, answer, trace) in [
-        (vec![accepted(), running()], None, false, "stopping", vec![proof, "cancel-waiting", proof, "discord:101:12"]),
-        (vec![accepted(), terminal], None, false, "already_terminal", vec![proof, "cancel-waiting", proof]),
-        (vec![accepted(), accepted()], None, false, "stop_unconfirmed", vec![proof, "cancel-waiting", proof]),
-        (vec![accepted(), None], None, false, "stop_unconfirmed", vec![proof, "cancel-waiting", proof]),
-        (vec![accepted(), wrong_channel], None, false, "stop_unconfirmed", vec![proof, "cancel-waiting", proof]),
-        (vec![accepted()], None, true, "cancelled", vec![proof, "cancel-waiting"]),
-        (vec![running()], Some("discord:101:9"), false, "execution_mismatch", vec![proof]),
-        (vec![running()], Some("discord:101:12"), false, "stopping", vec![proof, "discord:101:12"]),
+        (
+            vec![accepted(), running()],
+            None,
+            false,
+            "stopping",
+            vec![proof, "cancel-waiting", proof, "discord:101:12"],
+        ),
+        (
+            vec![accepted(), terminal],
+            None,
+            false,
+            "already_terminal",
+            vec![proof, "cancel-waiting", proof],
+        ),
+        (
+            vec![accepted(), accepted()],
+            None,
+            false,
+            "stop_unconfirmed",
+            vec![proof, "cancel-waiting", proof],
+        ),
+        (
+            vec![accepted(), None],
+            None,
+            false,
+            "stop_unconfirmed",
+            vec![proof, "cancel-waiting", proof],
+        ),
+        (
+            vec![accepted(), wrong_channel],
+            None,
+            false,
+            "stop_unconfirmed",
+            vec![proof, "cancel-waiting", proof],
+        ),
+        (
+            vec![accepted()],
+            None,
+            true,
+            "cancelled",
+            vec![proof, "cancel-waiting"],
+        ),
+        (
+            vec![running()],
+            Some("discord:101:9"),
+            false,
+            "execution_mismatch",
+            vec![proof],
+        ),
+        (
+            vec![running()],
+            Some("discord:101:12"),
+            false,
+            "stopping",
+            vec![proof, "discord:101:12"],
+        ),
     ] {
         let mut reads = reads.into_iter();
         let calls = RefCell::new(Vec::new());
         let result = super::delegation::cancel_verified(
-            "101", 101, expected,
+            "101",
+            101,
+            expected,
             || {
                 calls.borrow_mut().push(proof.to_owned());
                 ready(Ok(reads.next().expect("unexpected origin lookup")))
@@ -827,11 +903,17 @@ async fn delegation_cancel_rechecks_one_origin_and_only_stops_the_observed_execu
                 calls.borrow_mut().push(execution);
                 ready(Ok(serde_json::json!({"turn_status":"stopping"})))
             },
-        ).await;
+        )
+        .await;
         match result {
             Ok((status, axum::Json(body))) => {
                 assert_eq!(status, StatusCode::OK);
-                assert_eq!(body.get("status").or_else(|| body.get("turn_status")).unwrap(), answer);
+                assert_eq!(
+                    body.get("status")
+                        .or_else(|| body.get("turn_status"))
+                        .unwrap(),
+                    answer
+                );
             }
             Err(error) => assert!(error.to_string().contains(answer), "{error:?} != {answer}"),
         }

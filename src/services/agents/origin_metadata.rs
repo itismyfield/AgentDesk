@@ -42,3 +42,11 @@ pub fn is_receipt_reference(reference: &str) -> bool {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
 }
+
+pub fn single_receipt_origin(origins: &[String], source_count: usize) -> Option<&str> {
+    match origins {
+        [origin] if source_count <= 1 => Some(origin),
+        [_, reference] if source_count <= 1 && is_receipt_reference(reference) => Some(reference),
+        _ => None,
+    }
+}

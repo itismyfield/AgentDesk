@@ -6,12 +6,12 @@ The queue owns a waiting origin. A stop cannot downgrade an execution mismatch t
 
 | Transition | Production boundary |
 | --- | --- |
-| ObserveWaiting / Start | `src/server/routes/agents_input_result.rs:30` resolves the recorded target. `src/services/agents/input_result.rs:104` reads only its queued input, inflight execution and terminal receipt; other inputs retain their normal binding lookup. |
+| ObserveWaiting / Start | `src/server/routes/agents_input_result.rs:30` resolves the recorded target. `src/services/agents/input_result.rs:108` reads only its queued input, inflight execution and terminal receipt; other inputs retain their normal binding lookup. |
 | CancelWaiting | `src/services/discord/health/waiting_inputs.rs:90` resolves the owning runtime; `src/services/discord/queue_io.rs:85` asks the mailbox to remove exactly one origin and record its owed cancellation. |
-| QueueMiss / RefreshFence | `src/server/routes/queue_api/delegation.rs:67` re-reads once after a queue miss. A new running result supplies the only admissible execution fence; a terminal is a no-op. |
-| Rotate / CancelExecution | `src/server/routes/queue_api/delegation.rs:34` checks requester, recorded target and supplied execution. `src/services/discord/turn_stop/judged_stop.rs:361` checks the active message, token and nonce before any local stop effect. Replacement invalidates the old fence. |
-| Finish | `src/services/agents/input_result.rs:306` separates receipt outcome, validated answer and absence reason. `src/db/session_transcripts/event.rs:132` validates the terminal transcript boundary. |
-| Publish / CheckDeadline | `src/services/agents/delegation.rs:781` publishes the one server result to the verified requester. `src/services/agents/delegation.rs:1037` checks the deadline and never cancels the worker; `src/server/routes/agents.rs:1033` submits a stable next-turn input. |
+| QueueMiss / RefreshFence | `src/server/routes/queue_api/delegation.rs:95` re-reads once after a queue miss. A new running result supplies the only admissible execution fence; a terminal is a no-op. |
+| Rotate / CancelExecution | `src/server/routes/queue_api/delegation.rs:48` checks requester, recorded target and supplied execution. `src/services/discord/turn_stop/judged_stop.rs:361` checks the active message, token and nonce before any local stop effect. Replacement invalidates the old fence. |
+| Finish | `src/services/agents/input_result.rs:336` separates receipt outcome, validated answer and absence reason. `src/db/session_transcripts/event.rs:132` validates the terminal transcript boundary. |
+| Publish / CheckDeadline | `src/services/agents/delegation.rs:881` publishes the one server result to the verified requester. `src/services/agents/delegation.rs:1184` checks the deadline and never cancels the worker; `src/server/routes/agents.rs:1097` submits a stable next-turn input. |
 
 TLC 1.7.4: six selected configurations, six matched (`STEP_RC=0`). The normal model reached 1,392 distinct states and held the five invariants and `SettlementPublishes`. The negative controls reached the intended rule only:
 

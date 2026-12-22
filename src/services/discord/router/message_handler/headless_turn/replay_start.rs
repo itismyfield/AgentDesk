@@ -123,7 +123,9 @@ impl Request<'_> {
             self.queued_context()?,
         );
         if *self.provider == ProviderKind::Antigravity
-            && let Some(proof) = crate::services::agents::origin_metadata::metadata_receipt_origins(self.metadata).last()
+            && let Some(proof) =
+                crate::services::agents::origin_metadata::metadata_receipt_origins(self.metadata)
+                    .last()
         {
             entry.source_message_queued_generations[0].origin_id = Some(proof);
         }

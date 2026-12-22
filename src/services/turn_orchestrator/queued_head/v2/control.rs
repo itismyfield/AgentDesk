@@ -295,21 +295,20 @@ pub struct ClearedWaiting {
 }
 
 impl Owner {
-    fn origin_index(
-        &self,
-        origin: &str,
-        reference: Option<&str>,
-    ) -> Result<Option<usize>, String> {
+    fn origin_index(&self, origin: &str, reference: Option<&str>) -> Result<Option<usize>, String> {
         let proof = reference.unwrap_or(origin);
-        let named = |bind: &AdmissionBind| super::origin::origins_of(bind).any(|value| value == proof);
+        let named =
+            |bind: &AdmissionBind| super::origin::origins_of(bind).any(|value| value == proof);
         let mut matches = (0..self.snapshot.items.len())
             .filter(|&index| self.snapshot.queued_binds(index).any(named));
         let first = matches.next();
-        if matches.next().is_some() || first.is_some_and(|index| {
-            self.snapshot.queued_binds(index).any(|bind| {
-                !named(bind) && super::origin::origins_of(bind).next().is_some()
+        if matches.next().is_some()
+            || first.is_some_and(|index| {
+                self.snapshot
+                    .queued_binds(index)
+                    .any(|bind| !named(bind) && super::origin::origins_of(bind).next().is_some())
             })
-        }) {
+        {
             return Err("ambiguous queued delegation origin".into());
         }
         Ok(first)
@@ -335,7 +334,9 @@ impl Owner {
     ) -> Result<CancelQueuedMessageResult, String> {
         self.recover()?;
         let first = untried(self);
-        let index = self.origin_index(origin, reference)?.filter(|at| *at >= first);
+        let index = self
+            .origin_index(origin, reference)?
+            .filter(|at| *at >= first);
         let removed = if let Some(at) = index {
             let mut next = self.snapshot.clone();
             let item = next.take_cancelled(at, super::origin::now_ms());
@@ -344,16 +345,29 @@ impl Owner {
             if revoke {
                 self.revoke_front();
             }
-            Some(pending_queue_item_to_intervention(item, SystemTime::now(), Instant::now()))
+            Some(pending_queue_item_to_intervention(
+                item,
+                SystemTime::now(),
+                Instant::now(),
+            ))
         } else {
             None
         };
-        let queue_exit_events = removed.iter().cloned().map(|item| {
-            crate::services::turn_orchestrator::QueueExitEvent::new(
-                item, crate::services::turn_orchestrator::QueueExitKind::Cancelled,
-            )
-        }).collect();
-        Ok(CancelQueuedMessageResult { removed, queue_exit_events, persistence_error: None })
+        let queue_exit_events = removed
+            .iter()
+            .cloned()
+            .map(|item| {
+                crate::services::turn_orchestrator::QueueExitEvent::new(
+                    item,
+                    crate::services::turn_orchestrator::QueueExitKind::Cancelled,
+                )
+            })
+            .collect();
+        Ok(CancelQueuedMessageResult {
+            removed,
+            queue_exit_events,
+            persistence_error: None,
+        })
     }
 
     #[cfg(unix)]

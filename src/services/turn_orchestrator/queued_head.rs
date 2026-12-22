@@ -125,7 +125,9 @@ pub struct SnapshotMeta {
 
 impl SnapshotMeta {
     pub(crate) fn is_set(&self) -> bool {
-        self.head_injection.is_some() || !self.terminal_identities.is_empty() || !self.owed_drop_receipts.is_empty()
+        self.head_injection.is_some()
+            || !self.terminal_identities.is_empty()
+            || !self.owed_drop_receipts.is_empty()
     }
 }
 
@@ -404,7 +406,10 @@ pub(super) fn release_for_clear(
     let previous = std::mem::take(&mut state.queued_head);
     let owned = previous.adopted.as_ref() == Some(&key);
     let (terminal_identities, owed_drop_receipts) = match owned {
-        true => (previous.meta.terminal_identities, previous.meta.owed_drop_receipts),
+        true => (
+            previous.meta.terminal_identities,
+            previous.meta.owed_drop_receipts,
+        ),
         false => Default::default(),
     };
     state.queued_head = HeadLedger {

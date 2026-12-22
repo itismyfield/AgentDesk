@@ -511,6 +511,15 @@ mod leader_takeover_tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let origin = "dlg:7000001:0123456789abcdef:worker-a";
+        record_target(
+            &pool,
+            Some(&serde_json::json!({"human_input":{"origin_id":origin}})),
+            7_340_901,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let caller = "late-caller";
         seed_agent(&pool, "requester", Some("7000002"), None).await;
         let mut pending = handoff_origin(&pool, "requester", "worker-a", true, Some(caller), None)

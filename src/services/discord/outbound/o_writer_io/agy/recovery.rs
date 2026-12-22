@@ -64,7 +64,9 @@ impl crate::services::discord::SharedData {
             return Ok(None);
         };
         if !turn.restarted
-            || expected.is_some_and(|(id, nonce)| turn.lease.key.id.get() != id || turn.lease.key.nonce != nonce)
+            || expected.is_some_and(|(id, nonce)| {
+                turn.lease.key.id.get() != id || turn.lease.key.nonce != nonce
+            })
         {
             return Ok(Some(false));
         }

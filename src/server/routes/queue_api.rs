@@ -100,22 +100,42 @@ pub async fn cancel_turn(
                 .with_context("code", "home_stop_envelope_on_cancel"),
         );
     }
-    if query.expected_execution_id.is_some() || query.requester_agent_id.is_some() || query.delegation_origin_id.is_some() {
+    if query.expected_execution_id.is_some()
+        || query.requester_agent_id.is_some()
+        || query.delegation_origin_id.is_some()
+    {
         return Err(AppError::bad_request("delegation_fence_requires_json"));
     }
     if let Some(scope) = delegation::parse(&body)? {
         let authorized = match caller {
             Ok(super::auth::HumanInputCaller::ServerToken) => true,
-            Ok(super::auth::HumanInputCaller::LocalProcess) => scope.requester_agent_id.is_some()
-                || headers.get(axum::http::header::ORIGIN).or_else(|| headers.get(axum::http::header::REFERER))
-                    .and_then(|v| v.to_str().ok()).is_some_and(|v|
-                        crate::utils::loopback_url::is_loopback_url(v, Some(state.config.server.port))),
+            Ok(super::auth::HumanInputCaller::LocalProcess) => {
+                scope.requester_agent_id.is_some()
+                    || headers
+                        .get(axum::http::header::ORIGIN)
+                        .or_else(|| headers.get(axum::http::header::REFERER))
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| {
+                            crate::utils::loopback_url::is_loopback_url(
+                                v,
+                                Some(state.config.server.port),
+                            )
+                        })
+            }
             Err(_) => false,
         };
-        if !authorized || headers.get("x-agent-id").is_some_and(|header| {
-            scope.requester_agent_id.as_deref().is_none_or(|id| Some(id.trim()) != header.to_str().ok().map(str::trim))
-        }) {
-            return Ok(super::respond::fail(StatusCode::FORBIDDEN, "caller_not_allowed"));
+        if !authorized
+            || headers.get("x-agent-id").is_some_and(|header| {
+                scope
+                    .requester_agent_id
+                    .as_deref()
+                    .is_none_or(|id| Some(id.trim()) != header.to_str().ok().map(str::trim))
+            })
+        {
+            return Ok(super::respond::fail(
+                StatusCode::FORBIDDEN,
+                "caller_not_allowed",
+            ));
         }
         if query.force || scope.force {
             return Err(AppError::bad_request("delegation_force_not_allowed"));

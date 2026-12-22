@@ -116,15 +116,18 @@ impl QueueService {
         channel_id: &str,
         expected_execution_id: &str,
     ) -> ServiceResult<Value> {
-        let mismatch = || ServiceError::conflict("execution_mismatch").with_context("code", "execution_mismatch");
-        let (channel, message) = parse_execution_fence(channel_id, expected_execution_id)
-            .ok_or_else(mismatch)?;
+        let mismatch = || {
+            ServiceError::conflict("execution_mismatch").with_context("code", "execution_mismatch")
+        };
+        let (channel, message) =
+            parse_execution_fence(channel_id, expected_execution_id).ok_or_else(mismatch)?;
         let registry = health_registry.ok_or_else(|| {
             ServiceError::conflict("stop_unconfirmed").with_context("code", "stop_unconfirmed")
         })?;
-        registry.cancel_execution(channel, message).await.map_err(|code| {
-            ServiceError::conflict(code).with_context("code", code)
-        })
+        registry
+            .cancel_execution(channel, message)
+            .await
+            .map_err(|code| ServiceError::conflict(code).with_context("code", code))
     }
 
     /// Cancels `channel_id`'s turn: `force` hard-kills it or, with terminate on, retires its Herdr
@@ -524,8 +527,13 @@ fn parse_execution_fence(
     let (named_channel, message) = execution.strip_prefix("discord:")?.split_once(':')?;
     let channel_id = channel.parse::<std::num::NonZeroU64>().ok()?;
     let message_id = message.parse::<std::num::NonZeroU64>().ok()?;
-    (channel == named_channel && channel == channel_id.to_string() && message == message_id.to_string())
-        .then_some((ChannelId::from(channel_id), poise::serenity_prelude::MessageId::from(message_id)))
+    (channel == named_channel
+        && channel == channel_id.to_string()
+        && message == message_id.to_string())
+    .then_some((
+        ChannelId::from(channel_id),
+        poise::serenity_prelude::MessageId::from(message_id),
+    ))
 }
 
 async fn herdr_live_turn_stop<R: QueueCancelPort>(

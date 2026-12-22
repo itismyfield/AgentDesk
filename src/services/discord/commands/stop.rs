@@ -146,12 +146,19 @@ pub(crate) async fn run_execution_cancel(
     message: poise::serenity_prelude::MessageId,
 ) -> Result<serde_json::Value, &'static str> {
     let mut witness = None;
-    for provider in [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::Antigravity] {
-        let row = super::super::inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .map_err(|_| "stop_unconfirmed")?;
-        if let Some(row) = row.filter(|row| row.channel_id == channel.get()
-            && row.user_msg_id == message.get() && row.terminal_receipt.is_none())
-        {
+    for provider in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
+        let row =
+            super::super::inflight::load_inflight_state_read_only_result(&provider, channel.get())
+                .map_err(|_| "stop_unconfirmed")?;
+        if let Some(row) = row.filter(|row| {
+            row.channel_id == channel.get()
+                && row.user_msg_id == message.get()
+                && row.terminal_receipt.is_none()
+        }) {
             let nonce = row.turn_nonce.ok_or("stop_unconfirmed")?;
             if witness.replace((provider, nonce)).is_some() {
                 return Err("stop_unconfirmed");
@@ -159,13 +166,22 @@ pub(crate) async fn run_execution_cancel(
         }
     }
     let (provider, nonce) = witness.ok_or("execution_mismatch")?;
-    let shared = registry.shared_for_provider_on_channel(&provider, channel).await
+    let shared = registry
+        .shared_for_provider_on_channel(&provider, channel)
+        .await
         .ok_or("stop_unconfirmed")?;
     #[cfg(unix)]
     if provider == ProviderKind::Antigravity
-        && !shared.has_active_recorded_mailbox(channel.get()).await.map_err(|_| "stop_unconfirmed")? {
+        && !shared
+            .has_active_recorded_mailbox(channel.get())
+            .await
+            .map_err(|_| "stop_unconfirmed")?
+    {
         let nonce = uuid::Uuid::parse_str(&nonce).map_err(|_| "stop_unconfirmed")?;
-        return match shared.cancel_restarted_agy_for(channel.get(), Some((message.get(), nonce))).await {
+        return match shared
+            .cancel_restarted_agy_for(channel.get(), Some((message.get(), nonce)))
+            .await
+        {
             Ok(Some(true)) => Ok(serde_json::json!({
                 "ok": true, "turn_status": "stopping", "lifecycle_path": "recorded-acp-cancel"
             })),
@@ -173,11 +189,19 @@ pub(crate) async fn run_execution_cancel(
         };
     }
     let stop = turn_stop::ChannelStop::stop_execution(&shared, channel, message, &nonce).await?;
-    let reply = StopReply { stop, cancelled_herdr: None };
+    let reply = StopReply {
+        stop,
+        cancelled_herdr: None,
+    };
     let mut wire = reply.wire();
-    let accepted = matches!(wire["outcome"].as_str(), Some("already_stopping" | "completed"))
-        || wire["effect_started"] == true
-        || matches!(wire["intent"].as_str(), Some("recorded" | "already_recorded"));
+    let accepted = matches!(
+        wire["outcome"].as_str(),
+        Some("already_stopping" | "completed")
+    ) || wire["effect_started"] == true
+        || matches!(
+            wire["intent"].as_str(),
+            Some("recorded" | "already_recorded")
+        );
     if !accepted {
         return Err("stop_unconfirmed");
     }

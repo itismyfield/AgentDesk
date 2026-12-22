@@ -402,7 +402,10 @@ pub async fn find_agent_input_receipt(
 }
 
 pub async fn find_delegation_receipt(
-    pool: &PgPool, origin_id: &str, agent_id: &str, channel_ids: &[String],
+    pool: &PgPool,
+    origin_id: &str,
+    agent_id: &str,
+    channel_ids: &[String],
 ) -> Result<Option<OriginReceipt>> {
     origin_receipt(pool, origin_id, agent_id, channel_ids, true, true).await
 }

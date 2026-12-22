@@ -172,14 +172,12 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     for (turn, ended, agent, channel) in ends {
         let turn_id = format!("discord:{channel}:{turn}");
         end_turn(&pool, &turn_id, ended, TerminalOutcome::Completed).await;
-        sqlx::query(
-            "UPDATE turns SET agent_id = NULLIF($2, '') WHERE turn_id = $1",
-        )
-        .bind(&turn_id)
-        .bind(agent)
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("UPDATE turns SET agent_id = NULLIF($2, '') WHERE turn_id = $1")
+            .bind(&turn_id)
+            .bind(agent)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     let partial = json!({
         "status":"partial", "summary":"Draft ready", "blocked":true,
@@ -206,22 +204,33 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
             &format!("discord:7340901:{message}"),
             &[invalid.as_str()],
             TerminalOutcome::Completed,
-        ).await;
+        )
+        .await;
     }
     let wrong_reference = format!("dlg:ref:{}", "0".repeat(64));
     let invalid_id = "invalid-proof";
-    let (invalid_metadata, _) = admit_origin(
-        &pool, "requester", "worker-a", true, Some(invalid_id), None,
-    ).await.unwrap();
+    let (invalid_metadata, _) =
+        admit_origin(&pool, "requester", "worker-a", true, Some(invalid_id), None)
+            .await
+            .unwrap();
     let valid_reference = metadata_receipt_origins(invalid_metadata.as_ref())
-        .find(|origin| is_receipt_reference(origin)).unwrap();
+        .find(|origin| is_receipt_reference(origin))
+        .unwrap();
     sqlx::query("INSERT INTO kv_meta (key, value) SELECT $1, value FROM kv_meta WHERE key = $2")
-        .bind(&wrong_reference).bind(valid_reference).execute(&pool).await.unwrap();
+        .bind(&wrong_reference)
+        .bind(valid_reference)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO audit_logs (entity_type, entity_id, action, actor) VALUES ('delegation_target', $1, 'channel=7340901', 'agent-handoff')")
         .bind(&wrong_reference).execute(&pool).await.unwrap();
     end_turn(
-        &pool, "discord:7340901:17", &[invalid_id, &wrong_reference], TerminalOutcome::Completed,
-    ).await;
+        &pool,
+        "discord:7340901:17",
+        &[invalid_id, &wrong_reference],
+        TerminalOutcome::Completed,
+    )
+    .await;
     let result = lookup(&pool, "worker-a", &caller_id, &[]).await.unwrap();
     assert!(
         matches!(result, Some(InputResult::Terminal(receipt)) if receipt.turn_id == caller_turn)
@@ -247,7 +256,13 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
 
     assert_eq!(publish_result_cards(&pool).await.unwrap(), 6);
     let refused = [
-        not_its_worker.clone(), stray, unrecorded, caller_id.clone(), misdirected, untrusted, ambiguous,
+        not_its_worker.clone(),
+        stray,
+        unrecorded,
+        caller_id.clone(),
+        misdirected,
+        untrusted,
+        ambiguous,
         invalid_id.to_string(),
     ];
     assert_eq!(withheld().await, refused);
@@ -414,7 +429,10 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
         );
     }
     assert_eq!(*control.stopped.lock().unwrap(), ["9"]);
-    assert_eq!(control.fences.lock().unwrap().last().unwrap().as_deref(), Some("discord:9:12"));
+    assert_eq!(
+        control.fences.lock().unwrap().last().unwrap().as_deref(),
+        Some("discord:9:12")
+    );
     let (_, retry) = admit_origin(&pool, "sec", "worker-a", true, supplied, None)
         .await
         .unwrap();
@@ -471,7 +489,9 @@ async fn delegation_reserved_origins_do_not_block_result_cards_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    record_target(&pool, metadata.as_ref(), 7_340_901, None, None).await.unwrap();
+    record_target(&pool, metadata.as_ref(), 7_340_901, None, None)
+        .await
+        .unwrap();
     let carried = metadata_origin_id(metadata.as_ref()).unwrap();
     end_turn(
         &pool,
@@ -530,9 +550,17 @@ impl DelegationControl for FakeControl {
             .clone()
             .ok_or("input_result_unavailable".into())
     }
-    async fn stop(&self, channel_id: &str, origin: &str, expected: Option<&str>) -> Result<Value, String> {
+    async fn stop(
+        &self,
+        channel_id: &str,
+        origin: &str,
+        expected: Option<&str>,
+    ) -> Result<Value, String> {
         assert!(!origin.is_empty());
-        self.fences.lock().unwrap().push(expected.map(str::to_owned));
+        self.fences
+            .lock()
+            .unwrap()
+            .push(expected.map(str::to_owned));
         self.stops.fetch_add(1, Ordering::SeqCst);
         self.stopped.lock().unwrap().push(channel_id.to_string());
         Ok(self.answer.lock().unwrap().clone().unwrap_or_default())
@@ -584,7 +612,10 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
             .contains("중단을 요청했습니다")
     );
     assert_eq!(*control.stopped.lock().unwrap(), ["9"]);
-    assert_eq!(control.fences.lock().unwrap().last().unwrap().as_deref(), Some("discord:9:12"));
+    assert_eq!(
+        control.fences.lock().unwrap().last().unwrap().as_deref(),
+        Some("discord:9:12")
+    );
     let refused = json!({"turn_status": "refused", "intent": "not_recorded"});
     *control.answer.lock().unwrap() = Some(refused);
     let kept = press(Click::Stop, 7, 42).await;
@@ -607,12 +638,26 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
 #[tokio::test(flavor = "current_thread")]
 async fn card_stop_cancels_accepted_delegation_only() {
     let origin = DelegationOrigin::new(42, "worker-a").unwrap();
-    let actor = Actor { owner: Some(7), user: 7, channel: 42 };
+    let actor = Actor {
+        owner: Some(7),
+        user: 7,
+        channel: 42,
+    };
     let control = FakeControl::default();
-    *control.state.lock().unwrap() = Some(json!({"consumption":"accepted","channel_id":"9","terminal":null}));
-    assert!(click_reply(&control, Click::Stop, &origin, &actor).await.contains("중단을 요청했습니다"));
-    *control.state.lock().unwrap() = Some(json!({"consumption":"consumed","channel_id":"9","terminal":null}));
-    assert!(click_reply(&control, Click::Stop, &origin, &actor).await.contains("중단하지 않았습니다"));
+    *control.state.lock().unwrap() =
+        Some(json!({"consumption":"accepted","channel_id":"9","terminal":null}));
+    assert!(
+        click_reply(&control, Click::Stop, &origin, &actor)
+            .await
+            .contains("중단을 요청했습니다")
+    );
+    *control.state.lock().unwrap() =
+        Some(json!({"consumption":"consumed","channel_id":"9","terminal":null}));
+    assert!(
+        click_reply(&control, Click::Stop, &origin, &actor)
+            .await
+            .contains("중단하지 않았습니다")
+    );
     assert_eq!(*control.stopped.lock().unwrap(), ["9"]);
     assert_eq!(control.fences.lock().unwrap().as_slice(), &[None]);
 }
@@ -699,13 +744,29 @@ async fn single_reporter_contract_deduplicates_accept_result_and_worker_reply_pg
     let wake = |wake: RequesterWake| {
         let acknowledged = wake.origin != "dlg-wake:worker-start-7";
         wakes.lock().unwrap().push(wake);
-        std::future::ready(if acknowledged { Ok(true) } else { Err("admission unknown".into()) })
+        std::future::ready(if acknowledged {
+            Ok(true)
+        } else {
+            Err("admission unknown".into())
+        })
     };
     let mut expected = Vec::new();
-    for report_by in [ReportBy::ServerCard, ReportBy::Secretary, ReportBy::WorkerDirect] {
+    for report_by in [
+        ReportBy::ServerCard,
+        ReportBy::Secretary,
+        ReportBy::WorkerDirect,
+    ] {
         for (outcome, body, label) in [
-            (TerminalOutcome::Completed, Some("Verified payload"), "✅ 완료"),
-            (TerminalOutcome::Completed, Some(r#"{"status":"partial","summary":"Verified payload"}"#), "⚠️ 부분 결과"),
+            (
+                TerminalOutcome::Completed,
+                Some("Verified payload"),
+                "✅ 완료",
+            ),
+            (
+                TerminalOutcome::Completed,
+                Some(r#"{"status":"partial","summary":"Verified payload"}"#),
+                "⚠️ 부분 결과",
+            ),
             (TerminalOutcome::Failed, None, "❌ 실패"),
             (TerminalOutcome::Cancelled, None, "⏹ 중단됨"),
             (TerminalOutcome::Empty, None, "∅ 빈 응답"),
@@ -713,24 +774,54 @@ async fn single_reporter_contract_deduplicates_accept_result_and_worker_reply_pg
             let serial = expected.len() + 1;
             let origin = format!("worker-start-{serial}");
             let mut prepared = handoff_origin_with_reporting(
-                &pool, "sec", "worker-a", true, Some(&origin), None,
-                (Some((7_000_002, ProviderKind::Claude)), Reporting { report_by, next_check_at: None }),
-            ).await.unwrap();
+                &pool,
+                "sec",
+                "worker-a",
+                true,
+                Some(&origin),
+                None,
+                (
+                    Some((7_000_002, ProviderKind::Claude)),
+                    Reporting {
+                        report_by,
+                        next_check_at: None,
+                    },
+                ),
+            )
+            .await
+            .unwrap();
             let delegation = prepared.delegation.take().unwrap();
             record_target_with_reporting(
-                &pool, prepared.metadata.as_ref(), 7_340_901, None,
-                prepared.route.as_mut(), Some(&delegation),
-            ).await.unwrap();
+                &pool,
+                prepared.metadata.as_ref(),
+                7_340_901,
+                None,
+                prepared.route.as_mut(),
+                Some(&delegation),
+            )
+            .await
+            .unwrap();
             prepared.route.unwrap().commit().await.unwrap();
             let post = || async { Ok(accepted.fetch_add(1, Ordering::SeqCst) as u64 + 1) };
-            let first = accept_card_once(&pool, &delegation.origin, post()).await.unwrap();
-            assert_eq!(accept_card_once(&pool, &delegation.origin, post()).await.unwrap(), first);
-            let rejected = stage_worker_report(&pool, "other-worker", "sec", &origin, "Do not disclose");
+            let first = accept_card_once(&pool, &delegation.origin, post())
+                .await
+                .unwrap();
+            assert_eq!(
+                accept_card_once(&pool, &delegation.origin, post())
+                    .await
+                    .unwrap(),
+                first
+            );
+            let rejected =
+                stage_worker_report(&pool, "other-worker", "sec", &origin, "Do not disclose");
             assert_eq!(rejected.await.unwrap_err().0, 403);
-            let staged = stage_worker_report(&pool, "worker-a", "sec", &origin, "Direct detail").await;
+            let staged =
+                stage_worker_report(&pool, "worker-a", "sec", &origin, "Direct detail").await;
             if report_by == ReportBy::WorkerDirect {
                 staged.unwrap();
-                stage_worker_report(&pool, "worker-a", "sec", &origin, "Repeated detail").await.unwrap();
+                stage_worker_report(&pool, "worker-a", "sec", &origin, "Repeated detail")
+                    .await
+                    .unwrap();
             } else {
                 assert_eq!(staged.unwrap_err().0, 403);
             }
@@ -740,7 +831,10 @@ async fn single_reporter_contract_deduplicates_accept_result_and_worker_reply_pg
             end_turn(&pool, &turn_id, &ids, outcome).await;
             if let Some(body) = body {
                 sqlx::query("UPDATE turns SET provider = 'claude' WHERE turn_id = $1")
-                    .bind(&turn_id).execute(&pool).await.unwrap();
+                    .bind(&turn_id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
                 sqlx::query(
                     "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, provider, events_json)
                      VALUES ($1, '7340901', 'worker-a', 'claude', $2)",
@@ -755,33 +849,63 @@ async fn single_reporter_contract_deduplicates_accept_result_and_worker_reply_pg
         }
     }
     assert_eq!(accepted.load(Ordering::SeqCst), 15);
-    assert_eq!(publish_result_card_batch(&pool, &wake).await.unwrap(), (15, 0));
-    assert_eq!(publish_result_card_batch(&pool, &wake).await.unwrap(), (0, 0));
+    assert_eq!(
+        publish_result_card_batch(&pool, &wake).await.unwrap(),
+        (15, 0)
+    );
+    assert_eq!(
+        publish_result_card_batch(&pool, &wake).await.unwrap(),
+        (0, 0)
+    );
     for (origin, report_by, label, has_detail) in expected {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT target, content FROM message_outbox WHERE dedupe_key = $1",
-        ).bind(format!("delegation-result:{origin}")).fetch_all(&pool).await.unwrap();
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT target, content FROM message_outbox WHERE dedupe_key = $1")
+                .bind(format!("delegation-result:{origin}"))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "channel:7000002");
         assert!(rows[0].1.contains(label), "{}", rows[0].1);
         assert_eq!(rows[0].1.contains("Verified payload"), has_detail);
-        let direct: Vec<(String, String)> = sqlx::query_as(
-            "SELECT target, content FROM message_outbox WHERE dedupe_key = $1",
-        ).bind(format!("delegation-direct:{origin}")).fetch_all(&pool).await.unwrap();
+        let direct: Vec<(String, String)> =
+            sqlx::query_as("SELECT target, content FROM message_outbox WHERE dedupe_key = $1")
+                .bind(format!("delegation-direct:{origin}"))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         if report_by == ReportBy::WorkerDirect && label == "✅ 완료" {
-            assert_eq!(direct, [("channel:7000002".to_owned(), "Direct detail".to_owned())]);
+            assert_eq!(
+                direct,
+                [("channel:7000002".to_owned(), "Direct detail".to_owned())]
+            );
         } else {
             assert!(direct.is_empty());
         }
 
         assert_eq!(
-            wakes.lock().unwrap().iter().filter(|wake| wake.origin == format!("dlg-wake:{origin}")).count(),
-            if origin == "worker-start-7" { 2 } else { usize::from(report_by == ReportBy::Secretary) },
+            wakes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|wake| wake.origin == format!("dlg-wake:{origin}"))
+                .count(),
+            if origin == "worker-start-7" {
+                2
+            } else {
+                usize::from(report_by == ReportBy::Secretary)
+            },
         );
     }
     let refused = |_| std::future::ready(Ok(false));
-    assert_eq!(publish_result_card_batch(&pool, &refused).await.unwrap(), (0, 0));
-    assert_eq!(publish_result_card_batch(&pool, &refused).await.unwrap(), (0, 0));
+    assert_eq!(
+        publish_result_card_batch(&pool, &refused).await.unwrap(),
+        (0, 0)
+    );
+    assert_eq!(
+        publish_result_card_batch(&pool, &refused).await.unwrap(),
+        (0, 0)
+    );
     let fallback: Vec<(String, String)> = sqlx::query_as(
         "SELECT reason_code, content FROM message_outbox
           WHERE dedupe_key IN ('delegation-result:worker-start-7', 'delegation-detail:worker-start-7')
@@ -803,20 +927,54 @@ async fn stale_delegation_wakes_requester_once_without_auto_cancel_pg() {
     let pool = db.connect_and_migrate().await;
     crate::db::agents::insert_agent_channels_for_tests(&pool, "sec", Some("7000001"), None).await;
     let past = chrono::Utc::now() - chrono::Duration::minutes(1);
-    for (serial, deadline) in [past, past, chrono::Utc::now() + chrono::Duration::hours(1), past].into_iter().enumerate() {
+    for (serial, deadline) in [
+        past,
+        past,
+        chrono::Utc::now() + chrono::Duration::hours(1),
+        past,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let prepared = handoff_origin_with_reporting(
-            &pool, "sec", "worker-a", true, None, None,
-            (None, Reporting { report_by: ReportBy::ServerCard, next_check_at: Some(deadline) }),
-        ).await.unwrap();
+            &pool,
+            "sec",
+            "worker-a",
+            true,
+            None,
+            None,
+            (
+                None,
+                Reporting {
+                    report_by: ReportBy::ServerCard,
+                    next_check_at: Some(deadline),
+                },
+            ),
+        )
+        .await
+        .unwrap();
         let delegation = prepared.delegation.as_ref().unwrap();
         record_target_with_reporting(
-            &pool, prepared.metadata.as_ref(), 7_340_901, None, None, Some(delegation),
-        ).await.unwrap();
+            &pool,
+            prepared.metadata.as_ref(),
+            7_340_901,
+            None,
+            None,
+            Some(delegation),
+        )
+        .await
+        .unwrap();
         if serial != 3 {
             record_admitted_target(&pool, delegation).await.unwrap();
         }
         if serial == 1 {
-            end_turn(&pool, "discord:7340901:40", &[&delegation.origin.id()], TerminalOutcome::Cancelled).await;
+            end_turn(
+                &pool,
+                "discord:7340901:40",
+                &[&delegation.origin.id()],
+                TerminalOutcome::Cancelled,
+            )
+            .await;
             sqlx::query(
                 "WITH retired AS (DELETE FROM turns WHERE turn_id = 'discord:7340901:40' RETURNING *)
                  INSERT INTO turns_archive (turn_id, channel_id, agent_id, provider, started_at, finished_at,
@@ -837,7 +995,9 @@ async fn stale_delegation_wakes_requester_once_without_auto_cancel_pg() {
     };
     publish_stale_delegations(&pool, &ambiguous).await.unwrap();
     let premature: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox")
-        .fetch_one(&pool).await.unwrap();
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(premature, 0);
     publish_stale_delegations(&pool, &wake).await.unwrap();
     pool.close().await;
@@ -849,7 +1009,10 @@ async fn stale_delegation_wakes_requester_once_without_auto_cancel_pg() {
     let counts: (i64, i64) = sqlx::query_as(
         "SELECT (SELECT COUNT(*) FROM audit_logs WHERE entity_type = 'delegation_stale'),
                 (SELECT COUNT(*) FROM turns WHERE terminal_outcome = 'cancelled')",
-    ).fetch_one(&pool).await.unwrap();
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(counts, (1, 0));
     pool.close().await;
     db.drop().await;

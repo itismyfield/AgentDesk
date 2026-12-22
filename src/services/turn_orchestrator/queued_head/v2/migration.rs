@@ -29,7 +29,10 @@ pub(super) fn legacy(items: Vec<PendingQueueItem>, meta: Option<Box<SnapshotMeta
             preparation_hold: None,
             legacy_attempt: head.attempt.clone(),
         });
-    let owed_drop_receipts = meta.as_ref().map(|meta| meta.owed_drop_receipts.clone()).unwrap_or_default();
+    let owed_drop_receipts = meta
+        .as_ref()
+        .map(|meta| meta.owed_drop_receipts.clone())
+        .unwrap_or_default();
     SnapshotV2 {
         version: 2,
         owed_drop_receipts,

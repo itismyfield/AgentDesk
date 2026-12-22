@@ -123,24 +123,48 @@ async fn cancel_queued_by_origin_owes_only_the_matching_delegation() {
     let reference = format!("dlg:ref:{}", "a".repeat(64));
     admit(&handle, channel, 41, Some(minted)).await;
     admit(&handle, channel, 42, Some(public)).await;
-    assert!(handle.cancel_queued_by_origin(public.into(), Some(reference.clone()), None)
-        .await.unwrap().removed.is_none());
+    assert!(
+        handle
+            .cancel_queued_by_origin(public.into(), Some(reference.clone()), None)
+            .await
+            .unwrap()
+            .removed
+            .is_none()
+    );
     let context = json!({"origin":"headless","metadata":{
         "human_input":{"origin_id":public},"delegation_receipt_ref":reference
     }});
-    handle.v2_admit_ticket_with_context(original(channel, 43), "bound-43".into(), context)
-        .await.unwrap();
-    let cancelled = handle.cancel_queued_by_origin(public.into(), Some(reference.clone()), None)
-        .await.unwrap().removed.unwrap();
+    handle
+        .v2_admit_ticket_with_context(original(channel, 43), "bound-43".into(), context)
+        .await
+        .unwrap();
+    let cancelled = handle
+        .cancel_queued_by_origin(public.into(), Some(reference.clone()), None)
+        .await
+        .unwrap()
+        .removed
+        .unwrap();
     assert_eq!(cancelled.message_id.get(), 43);
-    assert!(matches!(waiting(channel, &reference), Some(Waiting::Owed(ref item))
-        if item.message_id == 43 && item.outcome == crate::db::turns::TerminalOutcome::Cancelled));
+    assert!(
+        matches!(waiting(channel, &reference), Some(Waiting::Owed(ref item))
+        if item.message_id == 43 && item.outcome == crate::db::turns::TerminalOutcome::Cancelled)
+    );
     assert_eq!(waiting(channel, minted), Some(Waiting::Accepted));
-    let cancelled = handle.cancel_queued_by_origin(minted.into(), None, None)
-        .await.unwrap().removed.unwrap();
+    let cancelled = handle
+        .cancel_queued_by_origin(minted.into(), None, None)
+        .await
+        .unwrap()
+        .removed
+        .unwrap();
     assert_eq!(cancelled.message_id.get(), 41);
-    assert!(handle.cancel_queued_by_origin(minted.into(), None, None)
-        .await.unwrap().removed.is_none());
+    assert!(
+        handle
+            .cancel_queued_by_origin(minted.into(), None, None)
+            .await
+            .unwrap()
+            .removed
+            .is_none()
+    );
     let disk = on_disk(&path);
     let remaining = disk["items"].as_array().unwrap();
     assert_eq!(remaining.len(), 1);
@@ -156,30 +180,62 @@ async fn recorded_acp_legacy_queue_removes_and_owes_only_verified_origins() {
     };
     let _root = TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_340_310);
-    let persistence = QueuePersistenceContext::new(&ProviderKind::Antigravity, "agy-origin-cancel", None);
+    let persistence =
+        QueuePersistenceContext::new(&ProviderKind::Antigravity, "agy-origin-cancel", None);
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(channel);
     let active = std::sync::Arc::new(CancelToken::new());
-    assert!(mailbox.try_start_turn(active.clone(), poise::serenity_prelude::UserId::new(1), MessageId::new(90)).await);
+    assert!(
+        mailbox
+            .try_start_turn(
+                active.clone(),
+                poise::serenity_prelude::UserId::new(1),
+                MessageId::new(90)
+            )
+            .await
+    );
     let minted = "dlg:17:0123456789abcdef:agy-worker";
     let reference = format!("dlg:ref:{}", "b".repeat(64));
     let proof = |origin| waiting_origin("antigravity", channel.get(), origin).unwrap();
-    for (id, origin) in [(51, minted), (52, "caller-public"), (53, reference.as_str())] {
+    for (id, origin) in [
+        (51, minted),
+        (52, "caller-public"),
+        (53, reference.as_str()),
+    ] {
         let item = original(channel.get(), id);
-        let mut item = pending_queue_item_to_intervention(item, std::time::SystemTime::now(), std::time::Instant::now());
+        let mut item = pending_queue_item_to_intervention(
+            item,
+            std::time::SystemTime::now(),
+            std::time::Instant::now(),
+        );
         let mut source = SourceMessageQueuedGeneration::user_instruction(MessageId::new(id), 5);
         source.origin_id = Some(origin.into());
         source.origin = Some("http_start".into());
         item.source_message_queued_generations = vec![source];
         assert!(mailbox.enqueue(item, persistence.clone()).await.enqueued);
     }
-    for (origin, reference, id) in [(minted, None, 51), ("caller-public", Some(reference.clone()), 53)] {
+    for (origin, reference, id) in [
+        (minted, None, 51),
+        ("caller-public", Some(reference.clone()), 53),
+    ] {
         let exact = reference.as_deref().unwrap_or(origin);
         assert_eq!(proof(exact), Some(Waiting::Accepted));
-        let result = mailbox.cancel_queued_by_origin(origin.into(), reference.clone(), Some(persistence.clone())).await.unwrap();
+        let result = mailbox
+            .cancel_queued_by_origin(origin.into(), reference.clone(), Some(persistence.clone()))
+            .await
+            .unwrap();
         assert_eq!(result.removed.unwrap().message_id.get(), id);
-        assert!(matches!(proof(exact), Some(Waiting::Owed(ref owed)) if owed.message_id == id && owed.outcome == crate::db::turns::TerminalOutcome::Cancelled));
-        assert!(mailbox.cancel_queued_by_origin(origin.into(), reference, Some(persistence.clone())).await.unwrap().removed.is_none());
+        assert!(
+            matches!(proof(exact), Some(Waiting::Owed(ref owed)) if owed.message_id == id && owed.outcome == crate::db::turns::TerminalOutcome::Cancelled)
+        );
+        assert!(
+            mailbox
+                .cancel_queued_by_origin(origin.into(), reference, Some(persistence.clone()))
+                .await
+                .unwrap()
+                .removed
+                .is_none()
+        );
     }
     assert!(!active.cancelled.load(std::sync::atomic::Ordering::Acquire));
     let remaining = mailbox.snapshot().await.intervention_queue;
@@ -188,7 +244,13 @@ async fn recorded_acp_legacy_queue_removes_and_owes_only_verified_origins() {
     assert_eq!(proof("caller-public"), Some(Waiting::Accepted));
 
     let restored = ChannelMailboxRegistry::default().handle(channel);
-    assert!(restored.hydrate_pending_queue_from_disk(persistence).await.persistence_error.is_none());
+    assert!(
+        restored
+            .hydrate_pending_queue_from_disk(persistence)
+            .await
+            .persistence_error
+            .is_none()
+    );
     let owed = restored.legacy_owed_drops(Vec::new()).await.unwrap();
     assert_eq!(owed.len(), 2);
     assert!(restored.legacy_owed_drops(owed).await.unwrap().is_empty());

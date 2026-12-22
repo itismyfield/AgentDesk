@@ -24,7 +24,9 @@ pub async fn start_headless_agent_turn(
 ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
     let mut reservation = reserve_headless_agent_turn(channel_id);
     if matches!(
-        metadata.as_ref().and_then(|m| m["interrupt_policy"].as_str()),
+        metadata
+            .as_ref()
+            .and_then(|m| m["interrupt_policy"].as_str()),
         Some("queue_next_turn" | "inject_running")
     ) {
         reservation.inner = reservation.inner.http_start();

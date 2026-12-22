@@ -299,8 +299,11 @@ impl SupervisedWorkerRegistry {
                             let pool = wake_pool.clone();
                             async move {
                                 crate::server::routes::agents::wake_delegation_requester(
-                                    &pool, registry.as_deref(), wake,
-                                ).await
+                                    &pool,
+                                    registry.as_deref(),
+                                    wake,
+                                )
+                                .await
                             }
                         },
                     )
