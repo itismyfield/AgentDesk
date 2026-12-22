@@ -7,6 +7,7 @@ use crate::services::cluster::intake_router_hook::owner_record::output::{Artifac
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
 use crate::services::tui_o::store::{StoreError, damage};
+use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -22,6 +23,7 @@ pub struct Plan {
 /// The footer after a completed body; it reports progress, not the reply.
 pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
+pub(super) const DONE_SPLIT_VERSION: u32 = 2;
 pub(super) const STEERING_NOTICE: &str =
     "작업 중에 접수한 추가 입력 중 처리하지 못한 것이 있습니다. 자동으로 다시 보내지 않았습니다.";
 
@@ -109,12 +111,17 @@ impl Plan {
                 conversation,
                 body,
                 sha256,
-                split_version: 1,
+                split_version: version @ (1 | DONE_SPLIT_VERSION),
             } if !conversation.is_nil() && !body.trim().is_empty() && hash(body) == *sha256 => {
-                fingerprint.update([1]);
+                fingerprint.update([*version as u8]);
                 fingerprint.update(conversation.as_bytes());
                 fingerprint.update(sha256);
-                (split_with_source_ranges(body), DONE_FOOTER)
+                let pieces = if *version == DONE_SPLIT_VERSION && is_no_reply_only(body) {
+                    Vec::new()
+                } else {
+                    split_with_source_ranges(body)
+                };
+                (pieces, DONE_FOOTER)
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
             Terminal::Failed => (Vec::new(), FAILED_FOOTER),
