@@ -108,7 +108,15 @@ describe("dashboard bootstrap", () => {
     vi.useFakeTimers();
     const id = "Abcd_0123456789-abcdAQ";
     const path = `/handoff/${id}`;
-    const api = `/api/handoffs/${id}/`;
+    const api = `/api/handoff/${id}/`;
+    let socket: { onmessage?: (message: { data: Blob }) => void };
+    vi.stubGlobal("WebSocket", class {
+      onmessage?: (message: { data: Blob }) => void;
+      close = vi.fn();
+      constructor() { socket = this; }
+    });
+    const push = async () => act(async () => { socket.onmessage!({ data: new Blob(["jpeg"]) }); });
+    const accepted = () => reply(new Response(null, { status: 204 }));
     const requests: { url: string; init: RequestInit; respond: (response: Response) => void }[] = [];
     let active = 0;
     let peak = 0;
@@ -120,12 +128,12 @@ describe("dashboard bootstrap", () => {
     const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     const reply = async (response: Response) => act(async () => { requests.at(-1)!.respond(response); });
     const image = () => container.querySelector("img")!;
-    const png = () => new Response("png", { headers: {
-      "Content-Type": "image/png", "x-px-w": "800", "x-px-h": "400",
+    const jpeg = () => new Response("jpeg", { headers: {
+      "Content-Type": "image/jpeg", "x-px-w": "800", "x-px-h": "400",
     } });
     const loaded = async () => act(async () => { image().dispatchEvent(new Event("load")); });
     const frame = async () => {
-      await reply(png());
+      await reply(jpeg());
       await loaded();
     };
     const button = (name: string) =>
@@ -134,7 +142,10 @@ describe("dashboard bootstrap", () => {
     const body = () => JSON.parse(String(requests.at(-1)!.init.body));
     const tap = async (y: number) => act(async () => {
       image().getBoundingClientRect = () => new DOMRect(10, 20, 320, 320);
-      image().dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 90, clientY: y }));
+      image().setPointerCapture = vi.fn();
+      for (const type of ["pointerdown", "pointerup"]) {
+        image().dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 90, clientY: y }));
+      }
     });
     container = document.createElement("div");
     container.id = "root";
@@ -148,7 +159,7 @@ describe("dashboard bootstrap", () => {
       const count = requests.length;
       await act(async () => { await import("./main"); });
       await tick(0);
-      expect(requests.slice(count).map((r) => r.url)).toEqual(url === path ? [api + "frame"] : []);
+      expect(requests.slice(count).map((r) => r.url)).toEqual(url === path ? [api + "screen"] : []);
       expect(fetchDashboardBootstrap).not.toHaveBeenCalled();
       expect(container.querySelector("#dashboard-token")).toBeNull();
     };
@@ -171,27 +182,27 @@ describe("dashboard bootstrap", () => {
     await tap(45);
     expect(requests).toHaveLength(1);
     await tick(1);
-    expect(requests[1].url).toBe(api + "frame");
-    await reply(png());
+    await push();
     await loaded();
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(1);
     expect(revoke).toHaveBeenCalledWith(first);
     await tap(140);
-    expect(requests[2].url).toBe(api + "input");
-    expect.soft(requests[2].init).toMatchObject(postInit);
+    expect(requests[1].url).toBe(api + "input");
+    expect.soft(requests[1].init).toMatchObject(postInit);
     expect(body()).toEqual({ u: 0.25, v: 0.25 });
     const previous = image().src;
     await tick(350);
-    await frame();
+    await accepted();
+    await push();
+    await loaded();
     expect(image().src).not.toBe(previous);
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(2);
     await tap(180);
     expect(body()).toEqual({ u: 0.25, v: 0.5 });
     await tick(320);
-    await reply(png());
+    await accepted();
     await tick(100);
-    await loaded();
-    expect(container.textContent).toContain("420 ms");
+    expect(container.textContent).toContain("320 ms");
 
     const input = container.querySelector("input")!;
     const type = async (value: string) => act(async () => {
@@ -204,16 +215,16 @@ describe("dashboard bootstrap", () => {
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
     });
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(3);
     await click("보내기");
     expect(body()).toEqual({ text: "한글" });
-    await frame();
+    await accepted();
     expect(input.value).toBe("");
     await click("Tab");
     expect(body()).toEqual({ key: "Tab" });
     await tick(2200);
-    expect(requests).toHaveLength(6);
-    await frame();
+    expect(requests).toHaveLength(5);
+    await accepted();
     await type("남길 글");
     await tap(180);
     expect(body()).toEqual({ u: 0.25, v: 0.5 });
@@ -222,30 +233,30 @@ describe("dashboard bootstrap", () => {
     expect(container.querySelector("img")).not.toBeNull();
     expect(input.value).toBe("남길 글");
     await tick(1000);
-    expect(requests[7].url).toBe(api + "frame");
-    await frame();
+    await push();
+    await loaded();
     expect(container.textContent).toContain("맥에서 직접 해야 해요");
     await tap(140);
     expect(body()).toEqual({ u: 0.25, v: 0.25 });
-    await frame();
+    await accepted();
     expect(container.textContent).not.toContain("맥에서 직접 해야 해요");
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     await tick(3000);
-    expect(requests).toHaveLength(9);
+    expect(requests).toHaveLength(7);
     hidden.mockReturnValue(false);
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     await tick(1000);
-    expect(requests[9].url).toBe(api + "frame");
+    expect(requests[7].url).toBe(api + "screen");
+    await frame();
     await type("남은 글");
     const done = button("다 했어요");
     await act(async () => { done.click(); done.click(); });
-    expect(requests).toHaveLength(10);
-    await reply(png());
-    expect(requests[10].url).toBe(api + "done");
-    expect.soft(requests[10].init).toMatchObject(postInit);
+    expect(requests).toHaveLength(9);
+    expect(requests[8].url).toBe(api + "done");
+    expect.soft(requests[8].init).toMatchObject(postInit);
     await tick(3000);
-    expect(requests).toHaveLength(11);
+    expect(requests).toHaveLength(9);
     await reply(Response.json({ ok: true, resume_status: "delivered" }));
     expect(container.textContent).toContain("전달했어요");
     await stopped();
@@ -301,7 +312,7 @@ describe("dashboard bootstrap", () => {
     const last = requests.at(-1)!;
     await mount(path + "?bad");
     expect(last.init.signal?.aborted).toBe(true);
-    await reply(png());
+    await reply(jpeg());
     await stopped();
     expect(peak).toBe(1);
   });
