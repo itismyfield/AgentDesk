@@ -218,6 +218,31 @@ fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> Reconn
 }
 
 #[test]
+fn a_first_input_outwaits_another_holder_of_its_channel_transition_pg() {
+    use crate::services::discord::ChannelId;
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    let fx = Fixture::new("transition-held", None);
+    let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+    forget_launched_process(&fx, &nonce);
+    fx.rig.show_panes(&[PANE]);
+    let shared = restarted_runtime(&fx);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&restart_hosts(&fx, CHANNEL));
+    let _registry = fx.rig.registry_on_this_thread();
+    let _runtime = fx.rt.enter();
+    let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
+    reconnect_restarted_herdr_with_shared(&shared, &provider);
+    fx.rt.block_on(async {
+        let locks = &shared.session_transition_locks;
+        let held = locks.acquire(channel).await.unwrap();
+        let mut waits = std::pin::pin!(first_input_waits(&shared, &provider, channel));
+        let early = tokio::time::timeout(Duration::from_millis(500), waits.as_mut()).await;
+        assert!(early.is_err(), "judged under another holder: {early:?}");
+        drop(held);
+        assert!(!waits.await);
+    });
+}
+
+#[test]
 fn a_live_row_outside_the_restart_route_is_refused_once_pg() {
     let fx = Fixture::new("refused-route-once", None);
     let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
