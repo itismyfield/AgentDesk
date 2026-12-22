@@ -400,8 +400,6 @@ pub mod services {
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use inflight::save_inflight_state;
-        #[cfg(test)]
-        use mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before;
         #[cfg(any(test, feature = "test-support"))]
         pub use mailbox_finish::{mailbox_clear_channel, mailbox_finish_judged_turn};
         pub(in crate::services::discord) use mailbox_finish::{
