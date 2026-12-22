@@ -137,7 +137,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         }
         let identified = row.record_session(&mut tail.native)?;
         let local_end = local_command.observe(&record, record_start == 0);
-        if local_command.pending() && tail.end == End::None && !tail.empty {
+        if local_command.pending() && tail.end == End::None && (tail.activity > 0 || start > 0) {
             local_command = LocalCommand::default();
         }
         let step = compaction.step(row);
@@ -314,11 +314,35 @@ fn timestamp(record: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
 }
 
 #[cfg(test)]
-#[test]
-fn local_command_during_tool_does_not_prove_readiness() {
-    let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl");
-    let command = include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), format!("{tool}{command}")).unwrap();
-    assert_eq!(read(file.path()).unwrap().end, End::None);
+mod tests {
+    use super::*;
+
+    const COMMAND: &str =
+        include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
+
+    fn end_of(rows: &str) -> End {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), rows).unwrap();
+        read(file.path()).unwrap().end
+    }
+
+    #[test]
+    fn local_command_during_tool_does_not_prove_readiness() {
+        let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl");
+        assert_eq!(end_of(&format!("{tool}{COMMAND}")), End::None);
+    }
+
+    #[test]
+    fn first_local_command_after_session_metadata_proves_readiness() {
+        let metadata = concat!(
+            r#"{"type":"last-prompt","sessionId":"010fc561-79d3-414b-86db-2c86b8acb843"}"#,
+            "\n",
+            r#"{"type":"mode","mode":"normal","sessionId":"010fc561-79d3-414b-86db-2c86b8acb843"}"#,
+            "\n",
+            r#"{"type":"permission-mode","permissionMode":"default","sessionId":"010fc561-79d3-414b-86db-2c86b8acb843"}"#,
+            "\n",
+        );
+        assert_eq!(end_of(metadata), End::None);
+        assert_eq!(end_of(&format!("{metadata}{COMMAND}")), End::Hard);
+    }
 }
