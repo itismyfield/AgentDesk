@@ -66,6 +66,10 @@ pub struct Tool {
     pub path: Option<String>,
     pub query: Option<String>,
     pub url: Option<String>,
+    pub mcp_server: Option<String>,
+    pub mcp_tool: Option<String>,
+    pub task_action: Option<String>,
+    pub steps_only: bool,
 }
 
 impl Tool {
@@ -85,17 +89,31 @@ impl Tool {
         self.cwd = native.cwd.or(self.cwd.take());
         let input = |keys: &[&str]| first_text(&[(call.raw_input, keys)]).map(wire::bounded);
         self.title = call.title.map(wire::bounded).or(self.title.take());
-        if let Some(name) = update["name"].as_str() {
-            self.name = Some(wire::bounded(name));
-        }
+        let named = update["name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty());
+        let ids = ["edit_file", "call_mcp_tool", "manage_task", "update_steps"];
+        let title = call.title.filter(|name| ids.contains(name));
+        self.name = named
+            .map(wire::bounded)
+            .or(self.name.take())
+            .or_else(|| title.map(str::to_owned));
         let paths = [
             "AbsolutePath",
             "TargetFile",
             "SearchPath",
             "path",
             "file_path",
+            "Path",
         ];
         self.path = input(&paths).or(self.path.take());
+        self.mcp_server = input(&["ServerName"]).or(self.mcp_server.take());
+        self.mcp_tool = input(&["ToolName"]).or(self.mcp_tool.take());
+        self.task_action = input(&["Action"]).or(self.task_action.take());
+        self.steps_only |= call
+            .raw_input
+            .as_object()
+            .is_some_and(|raw| raw.len() == 1 && raw.get("steps").is_some_and(Value::is_array));
         self.query = input(&["Query", "Pattern", "query", "pattern"]).or(self.query.take());
         self.url = input(&["Url", "url"]).or(self.url.take());
         if let Ok(locations) = Vec::deserialize(&update["locations"]) {
@@ -103,9 +121,11 @@ impl Tool {
         }
     }
 
-    fn card(&self) -> String {
-        let name = match self.name.as_deref().filter(|name| !name.trim().is_empty()) {
+    fn card(&self, finished: bool) -> Option<String> {
+        let name = match self.name.as_deref() {
+            Some("update_steps") => return None,
             Some(name) => name,
+            None if self.steps_only => return None,
             None => match self.kind.as_deref() {
                 Some("execute") => "Bash",
                 Some("read") => "Read",
@@ -113,6 +133,7 @@ impl Tool {
                 Some("write") => "Write",
                 Some("search") => "Grep",
                 Some("fetch") => "WebFetch",
+                _ if !finished && self.title.as_deref().is_none_or(str::is_empty) => return None,
                 _ => "",
             },
         };
@@ -121,6 +142,9 @@ impl Tool {
             _ => None,
         };
         let input = json!({
+            "ServerName": self.mcp_server,
+            "ToolName": self.mcp_tool,
+            "Action": self.task_action,
             "command": self.command,
             "path": self.path.as_deref().or_else(|| location.map(|item| item.path.as_str())),
             "offset": location
@@ -135,7 +159,8 @@ impl Tool {
             Some("cancelled" | "canceled") => '·',
             _ => '?',
         };
-        render_activity_tool(name, &input.to_string(), self.cwd.as_deref(), status)
+        let cwd = self.cwd.as_deref();
+        Some(render_activity_tool(name, &input.to_string(), cwd, status))
     }
 }
 
@@ -185,6 +210,7 @@ impl TurnOutput {
                 })
                 .map_or(0, |index| index + 1)
         };
+        let tool_card = |id: &str| self.tools.get(id).and_then(|tool| tool.card(finished));
         let mut rendered = Vec::new();
         let mut activity = self.activity[..end].iter().enumerate().peekable();
         while let Some((ordinal, (body_offset, item))) = activity.next() {
@@ -200,7 +226,7 @@ impl TurnOutput {
                     }
                     render_activity_thought(&block)
                 }
-                Activity::Tool(id) => self.tools.get(id).map(Tool::card).into_iter().collect(),
+                Activity::Tool(id) => tool_card(id).into_iter().collect(),
             };
             rendered.extend(payloads.into_iter().enumerate().map(|(piece, payload)| {
                 RenderedActivity {
