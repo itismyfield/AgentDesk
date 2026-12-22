@@ -184,6 +184,10 @@ fn requeued(owner: &mut Owner, pick: impl Fn(&RetainedInput) -> bool) -> Snapsho
     next
 }
 
+pub(super) fn cancel_first(owner: &mut Owner, message_id: MessageId) -> CancelQueuedMessageResult {
+    cancel(owner, QueuedCancelTarget::FirstMatch(message_id))
+}
+
 /// Takes only the cancelled original; an unrelated retained input stays where it is.
 pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQueuedMessageResult {
     let (message_id, reject_ambiguous) = match target {

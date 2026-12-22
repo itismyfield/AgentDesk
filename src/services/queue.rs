@@ -176,9 +176,11 @@ impl QueueService {
             {
                 return Ok(response);
             }
+            let conflict = |reason: &str| {
+                ServiceError::conflict(reason).with_context("channel_id", channel_id)
+            };
             if unverified {
-                return Err(ServiceError::conflict("delegation_execution_unconfirmed")
-                    .with_context("channel_id", channel_id));
+                return Err(conflict("delegation_execution_unconfirmed"));
             }
 
             let pool = self.pg_pool.as_ref().ok_or_else(|| {
@@ -204,11 +206,10 @@ impl QueueService {
                     forward_context.cluster_instance_id.as_deref(),
                 )
             {
-                return Err(ServiceError::conflict(
-                    "forwarded cancel owner changed before local mutation",
-                )
-                .with_context("channel_id", channel_id)
-                .with_context("forward_fence", body));
+                return Err(
+                    conflict("forwarded cancel owner changed before local mutation")
+                        .with_context("forward_fence", body),
+                );
             }
 
             let channel_target = self.resolve_cancel_turn_channel_target(channel_id).await?;
