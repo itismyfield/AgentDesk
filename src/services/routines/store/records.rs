@@ -26,6 +26,7 @@ pub struct RoutineRecord {
     /// - `Some("manual")` → set by `pause_routine` (operator-initiated).
     /// - `None` → pre-existing row (unknown cause; treated conservatively as manual).
     pub pause_reason: Option<String>,
+    pub post_prompt: bool,
     pub wake_on_check: bool,
     pub one_shot: bool,
     pub expires_at: Option<DateTime<Utc>>,

@@ -55,6 +55,11 @@ pub(in crate::services::discord) async fn start_owner_headless(
     let reservation = super::super::super::turn_start::owner_headless_turn(MessageId::new(
         owner.front().1.message_id,
     ));
+    let reservation = if context["preserve_prompt_whitespace"] == true {
+        reservation.preserving_prompt_whitespace()
+    } else {
+        reservation
+    };
     Box::pin(start_reserved_headless_turn_admitted(
         ctx,
         channel,

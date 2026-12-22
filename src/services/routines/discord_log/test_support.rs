@@ -15,6 +15,7 @@ pub fn routine_with_thread(
         name: "Routine".to_string(),
         status: "enabled".to_string(),
         execution_strategy: execution_strategy.to_string(),
+        post_prompt: true,
         schedule: None,
         next_due_at: None,
         last_run_at: None,
@@ -36,6 +37,13 @@ pub fn routine_with_thread(
 mod tests {
     use std::sync::Arc;
 
+    use anyhow::Result;
+    use futures::future::BoxFuture;
+
+    use crate::services::routines::discord_port::{
+        RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome, RoutineTurnStartRequest,
+    };
+
     use super::super::{
         RoutineBotHttpPort, resolve_available_log_bot, resolve_routine_thread_http,
         routine_log_bot_candidates,
@@ -51,27 +59,28 @@ mod tests {
                 _: &'a str,
                 _: u64,
                 _: bool,
-            ) -> futures::future::BoxFuture<
-                'a,
-                anyhow::Result<crate::services::routines::discord_port::RoutineInputTarget>,
-            > {
-                Box::pin(async {
-                    Ok(
-                        crate::services::routines::discord_port::RoutineInputTarget {
-                            mention: None,
-                            thread_http: None,
-                        },
-                    )
-                })
+            ) -> BoxFuture<'a, Result<RoutineInputTarget>> {
+                panic!("log fallback must not resolve a routine input target")
             }
 
-            fn resolve<'a>(
+            fn post_notice<'a>(
                 &'a self,
-                bot: &'a str,
-            ) -> futures::future::BoxFuture<
-                'a,
-                crate::services::routines::discord_port::RoutineBotHttpResult,
-            > {
+                _: &'a RoutineInputTarget,
+                _: u64,
+                _: String,
+            ) -> BoxFuture<'a, Result<u64>> {
+                panic!("log fallback must not post a routine input notice")
+            }
+
+            fn start_agent_turn<'a>(
+                &'a self,
+                _: &'a RoutineInputTarget,
+                _: RoutineTurnStartRequest,
+            ) -> BoxFuture<'a, Result<RoutineTurnStartOutcome>> {
+                panic!("log fallback must not start an agent turn")
+            }
+
+            fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
                 Box::pin(async move {
                     self.0.lock().unwrap().push(bot.to_string());
                     if bot == "notify" {

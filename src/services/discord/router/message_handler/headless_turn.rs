@@ -48,11 +48,12 @@ async fn start_reserved_headless_turn_admitted(
             "DM turn targets are retired".into(),
         ));
     }
-    let prompt = match decision_drain::is_approved(prompt) {
-        true => prompt,
-        false => prompt.trim(),
+    let prompt = if decision_drain::is_approved(prompt) || reservation.preserve_prompt_whitespace {
+        prompt
+    } else {
+        prompt.trim()
     };
-    if prompt.is_empty() {
+    if prompt.is_empty() || (reservation.preserve_prompt_whitespace && prompt.trim().is_empty()) {
         return Err(HeadlessTurnStartError::Internal(
             "prompt is required".to_string(),
         ));

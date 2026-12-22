@@ -20,7 +20,7 @@ use crate::services::discord::outbound::message::{DiscordOutboundMessage, Outbou
 use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
 use crate::services::discord::outbound::{
     DISCORD_HARD_LIMIT_CHARS, DISCORD_SAFE_LIMIT_CHARS, DiscordOutboundClient, OutboundDedupClaim,
-    OutboundDedupReservation, OutboundDedupWait, OutboundDeduper,
+    OutboundDedupReservation, OutboundDedupWait, OutboundDeduper, outbound_fingerprint,
 };
 
 #[cfg(test)]
@@ -208,6 +208,7 @@ pub(super) trait ManualOutboundClient: DiscordOutboundClient {
         target_channel: &str,
         content: &str,
         summary: Option<&str>,
+        nonce: Option<&str>,
     ) -> Result<String, DispatchMessagePostError>;
 }
 
@@ -228,6 +229,7 @@ impl ManualOutboundClient for SerenityManualOutboundClient {
         target_channel: &str,
         content: &str,
         summary: Option<&str>,
+        nonce: Option<&str>,
     ) -> Result<String, DispatchMessagePostError> {
         let channel_id = target_channel
             .parse::<u64>()
@@ -239,11 +241,13 @@ impl ManualOutboundClient for SerenityManualOutboundClient {
                 )
             })?;
         let (inline, attachment) = build_long_message_attachment(content, summary);
-        self.post_attachment(
-            channel_id,
-            CreateMessage::new().content(inline).add_file(attachment),
-        )
-        .await
+        let mut message = CreateMessage::new().content(inline).add_file(attachment);
+        if let Some(nonce) = nonce {
+            message = message
+                .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
+                .enforce_nonce(true);
+        }
+        self.post_attachment(channel_id, message).await
     }
 }
 
@@ -266,6 +270,9 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
         Continue(reservation) => reservation,
         Break(outcome) => return outcome,
     };
+    let create_nonce = delivery_id.and_then(|delivery_id| {
+        headless_nonce::headless_delivery_nonce(headless_nonce_enabled, source, delivery_id)
+    });
     let content_len = crate::services::discord::formatting::discord_message_units(content);
     let result = if let Some(attachment) = attachment {
         image_delivery::deliver(client, notification, attachment).await
@@ -277,6 +284,7 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
             bot,
             content,
             summary,
+            create_nonce.as_deref(),
         )
         .await
     } else {
@@ -291,10 +299,9 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
             channel_id,
             bot,
             content,
-            source,
             summary,
             delivery_id,
-            headless_nonce_enabled,
+            create_nonce,
             content_len > DISCORD_SAFE_LIMIT_CHARS,
         )
         .await
@@ -403,10 +410,9 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
     target_label: &str,
     bot: &str,
     content: &str,
-    source: &str,
     summary: Option<&str>,
     delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-    headless_nonce_enabled: bool,
+    create_nonce: Option<String>,
     preserve_inline_content: bool,
 ) -> ManualDeliveryOutcome {
     let policy = if preserve_inline_content {
@@ -434,9 +440,6 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
                 "manual:no-idempotency".to_string(),
             )
         });
-    let create_nonce = delivery_id.and_then(|delivery_id| {
-        headless_nonce::headless_delivery_nonce(headless_nonce_enabled, source, delivery_id)
-    });
     let mut outbound_msg =
         DiscordOutboundMessage::new(correlation_id, semantic_event_id, content, target, policy);
     if let Some(nonce) = create_nonce {
@@ -517,13 +520,14 @@ async fn deliver_oversize<C: ManualOutboundClient>(
     bot: &str,
     content: &str,
     summary: Option<&str>,
+    create_nonce: Option<&str>,
 ) -> ManualDeliveryOutcome {
     let failed = |error: DispatchMessagePostError| ManualDeliveryOutcome::Failed {
         detail: error.to_string(),
     };
     if UtilityBotRole::from_alias(bot).is_some_and(UtilityBotRole::uses_attachment_for_oversize) {
         return client
-            .post_text_attachment(channel_id, content, summary)
+            .post_text_attachment(channel_id, content, summary, create_nonce)
             .await
             .map(|message_id| ManualDeliveryOutcome::Sent {
                 message_id,
@@ -533,8 +537,20 @@ async fn deliver_oversize<C: ManualOutboundClient>(
     }
     let mut message_id = String::new();
     let confirmed = reservation.map_or(0, |r| r.confirmed);
-    for chunk in split_message(content).into_iter().skip(confirmed) {
-        message_id = match client.post_message(channel_id, &chunk).await {
+    for (index, chunk) in split_message(content)
+        .into_iter()
+        .enumerate()
+        .skip(confirmed)
+    {
+        let posted = if let Some(base_nonce) = create_nonce {
+            let nonce = outbound_fingerprint(&[base_nonce, &index.to_string()]);
+            client
+                .post_message_with_nonce(channel_id, &chunk, &nonce, true)
+                .await
+        } else {
+            client.post_message(channel_id, &chunk).await
+        };
+        message_id = match posted {
             Ok(id) if !id.trim().is_empty() => id,
             Ok(_) => {
                 return ManualDeliveryOutcome::Failed {
