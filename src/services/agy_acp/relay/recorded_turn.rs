@@ -522,7 +522,7 @@ async fn drive_with_cancel<T>(
     result
 }
 
-pub(crate) async fn recover_prompt(
+pub async fn recover_prompt(
     relay: Source<'_>,
     prompt: &output::RecordedPrompt,
     cancel: Option<&Arc<CancelToken>>,
