@@ -105,11 +105,11 @@ impl Case {
         let Some(input) = &slot.input else {
             return slot;
         };
-        let refs = &input.refs;
+        let (refs, names) = (&input.refs, &input.candidates);
         let refs = refs.iter().map(|r| (&r.stage, &r.key, &r.output, &r.hash));
         let spec = (&self.spec.body, &self.spec.acceptance, &self.spec.input);
         let spec = stage.role().map(|_| digest(&spec));
-        slot.digest = digest(&(&stage.digest, refs.collect::<Vec<_>>(), spec));
+        slot.digest = digest(&(&stage.digest, refs.collect::<Vec<_>>(), names, spec));
         let reset = self.reset(&stage.id, key);
         let mine = |run: &Run| run.at(&stage.id, key) && run.input_digest == slot.digest;
         for (index, run) in self.runs.iter().enumerate().filter(|(_, run)| mine(run)) {

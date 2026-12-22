@@ -4,15 +4,20 @@ type Script = fn(&mut Flow, Uuid) -> Option<Value>;
 
 const ORDERS: u64 = 20;
 
-fn every_order(name: &str, script: Script, want: &[(&str, usize, usize)]) {
+fn every_order(name: &str, script: Script, want: &str) {
     for seed in 0..ORDERS {
         let mut flow = Flow::new(name, seed);
         let status = flow.drive(script);
         assert_eq!(status, ItemStatus::Done, "{:#?}", flow.trace());
-        for (place, least, most) in want {
-            let works = flow.works(place);
-            let ranged = (*least..=*most).contains(&works);
-            assert!(ranged, "{place} {works} {:#?}", flow.trace());
+        for each in want.split(", ") {
+            let (place, works) = each.split_once(' ').unwrap();
+            let (least, most) = works.split_once('-').unwrap_or((works, works));
+            let ranged = least.parse().unwrap()..=most.parse().unwrap();
+            assert!(
+                ranged.contains(&flow.works(place)),
+                "{each} {:#?}",
+                flow.trace()
+            );
         }
         finished(&flow);
     }
@@ -74,20 +79,9 @@ fn finished(flow: &Flow) {
 
 #[test]
 fn code_runs_every_stage_once_with_or_without_a_design() {
-    let once: Vec<_> = [
-        "design",
-        "implement",
-        "review",
-        "land",
-        "ci",
-        "merge",
-        "deploy",
-        "verify",
-        "close",
-    ]
-    .map(|stage| (stage, 1, 1))
-    .to_vec();
-    every_order("code", |_, _| None, &once);
+    let once =
+        "design 1, implement 1, review 1, land 1, ci 1, merge 1, deploy 1, verify 1, close 1";
+    every_order("code", |_, _| None, once);
     for seed in 0..ORDERS {
         let mut flow = Flow::new("code", seed);
         flow.case.spec.skip = vec!["design".to_owned()];
@@ -102,34 +96,17 @@ fn code_repairs_only_what_the_failed_check_looked_at() {
     every_order(
         "code",
         |flow, id| nth(flow, id, "precheck", 1).then(|| flow.bad(id, "default", &[])),
-        &[
-            ("implement", 2, 2),
-            ("precheck", 2, 2),
-            ("review", 1, 1),
-            ("land", 1, 1),
-            ("ci", 1, 1),
-        ],
+        "implement 2, precheck 2, review 1, land 1, ci 1",
     );
     every_order(
         "code",
         |flow, id| nth(flow, id, "pre_devverify", 1).then(|| flow.bad(id, "default", &[])),
-        &[
-            ("implement", 2, 2),
-            ("pre_devverify", 2, 2),
-            ("review", 1, 1),
-            ("land", 1, 1),
-        ],
+        "implement 2, pre_devverify 2, review 1, land 1",
     );
     every_order(
         "code",
         |flow, id| nth(flow, id, "review", 1).then(|| flow.bad(id, "default", &[])),
-        &[
-            ("implement", 2, 2),
-            ("review", 2, 2),
-            ("land", 1, 2),
-            ("ci", 1, 2),
-            ("merge", 1, 1),
-        ],
+        "implement 2, review 2, land 1-2, ci 1-2, merge 1",
     );
     every_order(
         "code",
@@ -137,7 +114,7 @@ fn code_repairs_only_what_the_failed_check_looked_at() {
             let fails = nth(flow, id, "review", 1) || nth(flow, id, "review", 2);
             fails.then(|| flow.bad(id, "default", &[]))
         },
-        &[("implement", 3, 3), ("review", 2, 2), ("merge", 1, 1)],
+        "implement 3, review 2, merge 1",
     );
 }
 
@@ -182,17 +159,12 @@ fn code_reruns_only_ci_for_known_causes_then_blames_the_change() {
     every_order(
         "code",
         |flow, id| nth(flow, id, "ci", 1).then(|| flow.bad(id, "common", &[])),
-        &[
-            ("ci", 2, 2),
-            ("implement", 1, 1),
-            ("land", 1, 1),
-            ("devverify", 1, 1),
-        ],
+        "ci 2, implement 1, land 1, devverify 1",
     );
     every_order(
         "code",
         |flow, id| nth(flow, id, "ci", 1).then(|| flow.bad(id, "runner", &[])),
-        &[("ci", 2, 2), ("implement", 1, 1), ("land", 1, 1)],
+        "ci 2, implement 1, land 1",
     );
     every_order(
         "code",
@@ -201,18 +173,12 @@ fn code_reruns_only_ci_for_known_causes_then_blames_the_change() {
             2 if nth(flow, id, "ci", 2) => Some(flow.bad(id, "default", &[])),
             _ => None,
         },
-        &[("ci", 3, 3), ("implement", 2, 2), ("review", 1, 1)],
+        "ci 3, implement 2, review 1",
     );
     every_order(
         "code",
         |flow, id| nth(flow, id, "ci", 1).then(|| flow.bad(id, "rebuild", &[])),
-        &[
-            ("ci", 2, 2),
-            ("land", 2, 2),
-            ("devverify", 1, 2),
-            ("implement", 1, 1),
-            ("review", 1, 1),
-        ],
+        "ci 2, land 2, devverify 1-2, implement 1, review 1",
     );
 }
 
@@ -221,34 +187,17 @@ fn code_repeats_the_loop_when_main_or_the_release_is_broken() {
     every_order(
         "code",
         |flow, id| nth(flow, id, "deploy", 1).then(|| flow.bad(id, "main_red", &[])),
-        &[
-            ("implement", 2, 2),
-            ("merge", 2, 2),
-            ("deploy", 2, 2),
-            ("verify", 1, 1),
-            ("review", 1, 1),
-        ],
+        "implement 2, merge 2, deploy 2, verify 1, review 1",
     );
     every_order(
         "code",
         |flow, id| nth(flow, id, "verify", 1).then(|| flow.bad(id, "default", &[])),
-        &[
-            ("implement", 2, 2),
-            ("merge", 2, 2),
-            ("deploy", 2, 2),
-            ("verify", 2, 2),
-            ("close", 1, 1),
-        ],
+        "implement 2, merge 2, deploy 2, verify 2, close 1",
     );
     every_order(
         "code",
         |flow, id| nth(flow, id, "verify", 1).then(|| flow.bad(id, "not_deployed", &[])),
-        &[
-            ("implement", 1, 1),
-            ("merge", 1, 1),
-            ("deploy", 2, 2),
-            ("verify", 2, 2),
-        ],
+        "implement 1, merge 1, deploy 2, verify 2",
     );
 }
 
@@ -317,21 +266,17 @@ fn the_limit_asks_once_and_the_answer_decides() {
 
 #[test]
 fn concept_art_redraws_and_registers_the_picked_draft() {
-    every_order(
-        "concept_art",
-        |_, _| None,
-        &[("draw", 1, 1), ("evaluate", 1, 1), ("register", 1, 1)],
-    );
+    every_order("concept_art", |_, _| None, "draw 1, evaluate 1, register 1");
     every_order(
         "concept_art",
         |flow, id| nth(flow, id, "inspect", 1).then(|| flow.bad(id, "default", &[])),
-        &[("draw", 2, 2), ("inspect", 2, 2), ("evaluate", 1, 1)],
+        "draw 2, inspect 2, evaluate 1",
     );
     let fails: Script = |flow, id| {
         let failed = flow.run(id).stage_id == "evaluate" && flow.case.round(flow.run(id)) <= 3;
         failed.then(|| flow.bad(id, "default", &[]))
     };
-    every_order("concept_art", fails, &[("draw", 4, 4), ("evaluate", 4, 4)]);
+    every_order("concept_art", fails, "draw 4, evaluate 4");
 }
 
 #[test]
@@ -356,32 +301,17 @@ fn video_redoes_only_the_failed_scene() {
                 nth(flow, id, "frame_check[s02]", 1) || nth(flow, id, "frame_review[s02]", 1);
             fails.then(|| flow.bad(id, "default", &[]))
         },
-        &[
-            ("frame[s02]", 3, 3),
-            ("frame[s01]", 1, 1),
-            ("clip[s02]", 1, 1),
-            ("clip[s03]", 1, 1),
-        ],
+        "frame[s02] 3, frame[s01] 1, clip[s02] 1, clip[s03] 1",
     );
     every_order(
         "youtube_video",
         |flow, id| nth(flow, id, "voice_check[s02]", 1).then(|| flow.bad(id, "default", &[])),
-        &[
-            ("voice[s02]", 2, 2),
-            ("voice[s01]", 1, 1),
-            ("clip[s02]", 1, 1),
-            ("compose", 1, 1),
-        ],
+        "voice[s02] 2, voice[s01] 1, clip[s02] 1, compose 1",
     );
     every_order(
         "youtube_video",
         |flow, id| nth(flow, id, "clip_review[s02]", 1).then(|| flow.bad(id, "frame", &[])),
-        &[
-            ("frame[s02]", 2, 2),
-            ("clip[s02]", 2, 2),
-            ("clip[s01]", 1, 1),
-            ("compose", 1, 1),
-        ],
+        "frame[s02] 2, clip[s02] 2, clip[s01] 1, compose 1",
     );
 }
 
@@ -390,22 +320,12 @@ fn video_judges_after_the_merge_can_blame_one_scene() {
     every_order(
         "youtube_video",
         |flow, id| nth(flow, id, "compose_check", 1).then(|| flow.bad(id, "voice", &["s03"])),
-        &[
-            ("voice[s03]", 2, 2),
-            ("voice[s01]", 1, 1),
-            ("clip[s03]", 1, 1),
-            ("compose", 2, 2),
-        ],
+        "voice[s03] 2, voice[s01] 1, clip[s03] 1, compose 2",
     );
     every_order(
         "youtube_video",
         |flow, id| nth(flow, id, "edit_review", 1).then(|| flow.bad(id, "clip", &["s01"])),
-        &[
-            ("clip[s01]", 2, 2),
-            ("clip[s02]", 1, 1),
-            ("compose", 2, 2),
-            ("edit", 2, 2),
-        ],
+        "clip[s01] 2, clip[s02] 1, compose 2, edit 2",
     );
     every_order(
         "youtube_video",
@@ -415,12 +335,7 @@ fn video_judges_after_the_merge_can_blame_one_scene() {
             }
             None
         },
-        &[
-            ("edit", 2, 2),
-            ("edit_review", 2, 2),
-            ("approve", 2, 2),
-            ("compose", 1, 1),
-        ],
+        "edit 2, edit_review 2, approve 2, compose 1",
     );
 }
 

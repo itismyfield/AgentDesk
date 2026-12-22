@@ -3,20 +3,24 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::board::{Board, Case};
-use super::definition::{Stage, option};
+use super::definition::{Price, Stage, option};
 use super::run::{Ask, Run};
 
 const MARGIN: f64 = 1.25;
 
 impl Case {
+    pub(super) fn paid(&self, stage: &Stage) -> Option<&Price> {
+        self.tools.get(&stage.tool()?.tool)?.paid.as_ref()
+    }
+
     pub(super) fn price(&self, stage: &Stage, element: Option<&Value>) -> Option<f64> {
-        let price = self.tools.get(&stage.tool()?.tool)?.paid.as_ref()?;
+        let price = self.paid(stage)?;
         let amount = match &price.per {
-            Some(field) => element.and_then(|element| element[field].as_f64()),
-            None => Some(1.0),
+            Some(field) => element?[field].as_f64()?,
+            None => 1.0,
         };
-        let whole = self.definition.budget_usd.unwrap_or_default();
-        Some(amount.map_or(whole, |amount| price.usd * stage.drafts() as f64 * amount))
+        let usd = price.usd * stage.drafts() as f64 * amount;
+        (usd.is_finite() && usd > 0.0).then_some(usd)
     }
 
     pub fn spent_usd(&self) -> f64 {
@@ -26,32 +30,38 @@ impl Case {
             .sum()
     }
 
-    fn needed_usd(&self, board: &Board) -> BTreeMap<&str, f64> {
+    fn needed_usd(&self, board: &Board) -> Result<BTreeMap<&str, f64>, String> {
         let mut needed = BTreeMap::new();
-        let mut add = |stage, usd: Option<f64>| {
-            if let Some(usd) = usd {
-                *needed.entry(stage).or_insert(0.0) += usd;
-            }
-        };
         let costly = |run: &&Run| run.open() || run.started_at.is_some();
         for run in self.runs.iter().filter(costly) {
-            add(&*run.stage_id, run.cost_usd.or(run.estimate_usd));
+            if let Some(usd) = run.cost_usd.or(run.estimate_usd) {
+                *needed.entry(&*run.stage_id).or_insert(0.0) += usd;
+            }
         }
         for stage in &self.definition.stages {
             for (key, slot) in board.slots(&stage.id).into_iter().flatten() {
                 let counted =
                     |run: &Run| run.at(&stage.id, key) && run.open() && run.estimate_usd.is_some();
-                let left = slot.made.is_none() && !slot.exempt;
+                let left = slot.made.is_none() && !slot.exempt && self.paid(stage).is_some();
                 if left && !self.runs.iter().any(counted) {
-                    add(&stage.id, self.price(stage, slot.element.as_ref()));
+                    let usd = self.price(stage, slot.element.as_ref());
+                    let usd = usd.ok_or_else(|| format!("{}[{key}]", stage.name))?;
+                    *needed.entry(&stage.id).or_insert(0.0) += usd;
                 }
             }
         }
-        needed
+        Ok(needed)
     }
 
     pub(super) fn budget(&self, board: &Board) -> Option<Ask> {
-        let needed = self.needed_usd(board);
+        let needed = match self.needed_usd(board) {
+            Ok(needed) => needed,
+            Err(place) => {
+                let fix = "금액을 계산할 수 없습니다. 목록을 고친 뒤 다시 계산하세요.";
+                let options = vec![option("retry", "다시 계산"), option("stop", "중단")];
+                return Some(Ask::new(format!("{place}의 {fix}"), options));
+            }
+        };
         let need: f64 = needed.values().sum();
         let covers = |cap: Option<f64>| cap.is_some_and(|cap| need <= cap + 1e-6);
         if covers(self.cap_usd) || covers(self.paid_cap_usd) {
