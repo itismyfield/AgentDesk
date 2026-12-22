@@ -1136,6 +1136,7 @@ mod tests {
         shared
             .turn_view_reconciler
             .record_test_reactions(Arc::new(serenity::Http::new("")));
+        let before_recovery = shared.turn_view_reconciler.ops().len();
         let mut typing = shared.inflight_signals.subscribe();
         let mut typing_ended = |key: TurnKey| {
             std::iter::from_fn(|| typing.try_recv().ok()).any(|event| {
@@ -1279,6 +1280,7 @@ mod tests {
             .turn_view_reconciler
             .ops()
             .into_iter()
+            .skip(before_recovery)
             .filter(|op| op.add && op.emoji == '➕')
             .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
             .collect::<Vec<_>>();
