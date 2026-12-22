@@ -1,6 +1,6 @@
 use std::path::Path;
 
-pub(super) fn read<T>(
+pub(in crate::services::turn_orchestrator) fn read<T>(
     path: &Path,
     decode: impl FnOnce(&str) -> Result<T, String>,
 ) -> Result<Option<T>, String> {

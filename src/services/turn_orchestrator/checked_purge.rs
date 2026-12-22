@@ -51,7 +51,7 @@ mod herdr {
         PendingQueueItem, load_channel_pending_dispatch_marker_checked, pending_queue_file_path,
         pending_queue_item_from_intervention, remove_channel_pending_dispatch_marker,
     };
-    use super::super::queued_head::{SnapshotMeta, meta_value, record_write};
+    use super::super::queued_head::{SnapshotMeta, meta_value};
     use super::*;
 
     /// The queue and dispatch reservation a cancel read from the actor before asking to purge it.
@@ -397,7 +397,7 @@ mod herdr {
         if let Err(error) = persist_queue(state, channel_id, persistence) {
             let saved = published(state, channel_id, persistence, &previous);
             if saved == Some(true) {
-                record_write(state);
+                state.record_queue_write();
                 let len = state.intervention_queue.len();
                 let failed = Some((PurgeStage::SavedWithError, error));
                 return CheckedPurge {

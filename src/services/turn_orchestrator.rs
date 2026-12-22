@@ -46,7 +46,6 @@ mod pending_queue_persistence;
 pub mod policy_close;
 mod queue_cancellation;
 mod queue_enqueue;
-mod queue_store;
 pub mod queued_head;
 mod recovery_kickoff;
 #[cfg(test)]

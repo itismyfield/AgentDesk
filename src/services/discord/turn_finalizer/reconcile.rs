@@ -195,15 +195,13 @@ async fn reconcile_guarded_finish_residues(
         }
 
         let admission = ledger.get_mut(&exact_key).filter(|_| same_terminal_episode);
-        let admitted = admission.is_some();
-        let release = super::guarded_finish_residue::release;
-        let released = release(shared, channel_id, &residue, admitted).await;
-        if released {
-            if let Some(entry) = admission {
-                entry.completion_admission.note_mailbox_released();
-                entry.finalized_at = Some(Instant::now());
-                publish_claimed_queue_eligible(shared, entry);
-            }
+        if super::guarded_finish_residue::release(shared, channel_id, &residue).await {
+            super::completion_admission::publish_residual_release(
+                shared,
+                channel_id,
+                residue.active_user_msg_id,
+                admission,
+            );
             shared
                 .turn_finalizer
                 .guarded_finish_residues()

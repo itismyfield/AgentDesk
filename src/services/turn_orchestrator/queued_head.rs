@@ -164,7 +164,10 @@ pub mod v2_types;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use super::pending_queue_persistence::queued_recovery::read_catalog;
 pub(super) fn legacy(path: &Path) -> Result<(Vec<PendingQueueItem>, Option<SnapshotMeta>), String> {
-    Ok(super::queue_store::read(path, parse_snapshot)?.unwrap_or_default())
+    Ok(
+        super::pending_queue_persistence::queue_store::read(path, parse_snapshot)?
+            .unwrap_or_default(),
+    )
 }
 
 pub(super) fn parse_snapshot(
@@ -341,10 +344,12 @@ pub(super) fn meta_value(meta: &SnapshotMeta) -> Option<serde_json::Value> {
 }
 
 /// After a queue write landed: its metadata is what disk holds, and the namespace is trusted again.
-pub(super) fn record_write(state: &mut ChannelMailboxState) {
-    state.queued_head.persisted_meta = meta_value(&state.queued_head.meta);
-    if let Some(namespace) = &state.queued_head.adopted {
-        state.remint_fence.trust_queue(namespace);
+impl ChannelMailboxState {
+    pub(super) fn record_queue_write(&mut self) {
+        self.queued_head.persisted_meta = meta_value(&self.queued_head.meta);
+        if let Some(namespace) = &self.queued_head.adopted {
+            self.remint_fence.trust_queue(namespace);
+        }
     }
 }
 

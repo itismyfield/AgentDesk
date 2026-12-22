@@ -14,6 +14,7 @@ use super::{
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::runtime_store;
 
+pub(super) mod queue_store;
 pub(super) mod queued_recovery;
 mod snapshot_io;
 #[cfg(unix)]
@@ -507,7 +508,7 @@ pub(super) fn persist_queue(
         persistence.dispatch_role_override,
     );
     save_channel_queue_locked(provider, token_hash, channel_id, queue, meta, role)?;
-    super::queued_head::record_write(state);
+    state.record_queue_write();
     Ok(())
 }
 

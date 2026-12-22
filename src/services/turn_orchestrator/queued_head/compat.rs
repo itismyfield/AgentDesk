@@ -149,7 +149,7 @@ pub fn inspect(content: &str) -> Result<SnapshotRead, String> {
 pub(in crate::services::turn_orchestrator) fn read(
     path: &Path,
 ) -> Result<Option<SnapshotRead>, String> {
-    super::super::queue_store::read(path, inspect)
+    super::super::pending_queue_persistence::queue_store::read(path, inspect)
 }
 
 pub(crate) fn ownerless(provider: &ProviderKind) -> bool {

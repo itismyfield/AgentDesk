@@ -150,7 +150,6 @@ pub(super) async fn release(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     residue: &GuardedFinishResidue,
-    managed: bool,
 ) -> bool {
     let owned_role_override = super::cleanup::snapshot_role_override(shared, channel_id);
     let finish = super::super::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_without_completion(
@@ -166,15 +165,6 @@ pub(super) async fn release(
         return false;
     };
 
-    use super::super::turn_completion_events::{
-        TurnCompletionEvent, publish_turn_completion_event,
-    };
-    let turn = Some(residue.active_user_msg_id);
-    let event = if managed {
-        TurnCompletionEvent::mailbox_released(channel_id, turn)
-    } else {
-        TurnCompletionEvent::queue_eligible(channel_id, turn)
-    };
     if residue.allow_completion_cleanup && !residue.terminal_was_cancel {
         token.mark_completion_cleanup();
     }
@@ -185,10 +175,8 @@ pub(super) async fn release(
     super::cleanup::kick_thread_parents_after_turn_release(shared, &residue.provider, channel_id)
         .await;
 
-    let has_pending = finish.has_pending;
-    if !has_pending {
+    if !finish.has_pending {
         super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
     }
-    publish_turn_completion_event(shared, event);
     true
 }

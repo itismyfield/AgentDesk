@@ -347,7 +347,7 @@ fn write_cleared_files(
     });
     let namespace = super::remint_fence::namespace(persistence);
     if published {
-        queued_head::record_write(state);
+        state.record_queue_write();
     } else if unlinked {
         state.remint_fence.trust_queue(&namespace);
     }
