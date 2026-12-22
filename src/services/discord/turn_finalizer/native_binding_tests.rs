@@ -248,6 +248,43 @@ fn write_transcript(path: &Path, session: &str) {
     std::fs::write(path, format!("{user}\n{end}\n")).unwrap();
 }
 
+async fn bound_herdr_session(shared: &SharedData, channel: u64, target: &serde_json::Value) {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return;
+    };
+    let mut owner = test_support::owner(&channel.to_string());
+    owner.discord_token_hash.clone_from(&shared.token_hash);
+    owner.provider = shared.provider.as_str().into();
+    owner.logical_key = target["owner"].as_str().unwrap().into();
+    owner.runtime_root = target["root"].as_str().unwrap().into();
+    let nonce = target["execution_nonce"].as_str().unwrap();
+    let mut hosted = test_support::record(&owner, nonce, HostedState::Bound);
+    hosted
+        .expected
+        .as_mut()
+        .unwrap()
+        .binding_provider
+        .clone_from(&owner.provider);
+    sqlx::query(
+        "INSERT INTO sessions
+         (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution)
+         VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $5)",
+    )
+    .bind(format!(
+        "{}/{}/{}:fixture-{channel}",
+        owner.provider, owner.discord_token_hash, owner.owner_node
+    ))
+    .bind(&owner.provider)
+    .bind(&owner.discord_token_hash)
+    .bind(&owner.channel_id)
+    .bind(test_support::wire(&hosted))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 impl Fixture {
     async fn new() -> Self {
         Self::for_host(crate::config::TestRuntimeRootGuard::new(), None, "herdr").await
@@ -271,6 +308,9 @@ impl Fixture {
         };
         let target =
             json!({"host": host, "owner": logical, "root": target_root, "execution_nonce": nonce});
+        if host == "herdr" {
+            bound_herdr_session(&shared, channel, &target).await;
+        }
         let (mailbox, key, original) = reserve(&shared, channel, target, &session, &path).await;
         let owner = shared
             .restart
