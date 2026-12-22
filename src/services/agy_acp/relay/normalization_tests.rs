@@ -439,6 +439,18 @@ fn named_tool(id: &str, name: &str, raw_input: Value) -> Value {
 
 #[test]
 fn agy_card_edit_file_shows_only_the_safe_target_path() {
+    use crate::domain::tool_summary::safe_tool_summary;
+
+    for (name, input) in [
+        ("edit_file", r#"{"Path":"/work/src/lib.rs"}"#),
+        ("edit_file", r#"{"file_path":"/work/src/lib.rs"}"#),
+        ("read_file", r#"{"Path":"/work/src/lib.rs"}"#),
+    ] {
+        assert_eq!(
+            safe_tool_summary(name, input, None).as_deref(),
+            Some("…/src/lib.rs")
+        );
+    }
     let mut log = Recording::new();
     let turn = log.append(&[
         prompt(1),
@@ -450,6 +462,27 @@ fn agy_card_edit_file_shows_only_the_safe_target_path() {
     assert_eq!(cards.len(), 2);
     assert_eq!(cards[0].payload, "-# ▸ Edit  …/src/lib.rs  ?");
     assert_eq!(cards[1].payload, "-# ▸ Edit  [비공개 파일]  ?");
+}
+
+#[test]
+fn agy_normalized_step_updates_never_publish_cards() {
+    let mut log = Recording::new();
+    let turn = log.append(&[
+        prompt(1),
+        named_tool("plan", " functions.Update_Steps ", json!({})),
+        update(json!({"sessionUpdate":"tool_call","toolCallId":"title","title":"functions.UPDATE_STEPS","kind":"other"})),
+        named_tool("edit", "edit_file", json!({"Path":"next.rs"})),
+    ]);
+    for finished in [false, true] {
+        let cards = turn.render_activity(finished);
+        assert_eq!(
+            cards
+                .iter()
+                .map(|card| card.payload.as_str())
+                .collect::<Vec<_>>(),
+            ["-# ▸ Edit  next.rs  ?"]
+        );
+    }
 }
 
 #[test]

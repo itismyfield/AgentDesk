@@ -507,6 +507,77 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
 }
 
 #[tokio::test]
+async fn deferred_tool_precedes_later_cards_across_a_hidden_thought() {
+    use crate::services::agy_acp::relay::output::{
+        Activity, RecordedTerminal, StopReason, Tool, TurnOutput,
+    };
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let wire = Wire::default();
+    let mut live = LiveReplay::reserve_recorded(
+        root,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        (Uuid::new_v4(), &[], None),
+        None,
+    )
+    .unwrap();
+    ToolCardSwitch::Thinking.set(root, 7, false, 456).unwrap();
+    ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
+
+    let mut output = TurnOutput::default();
+    output.tools.insert(
+        "late".into(),
+        Tool {
+            kind: Some("other".into()),
+            status: Some("pending".into()),
+            ..Default::default()
+        },
+    );
+    output.tools.insert(
+        "edit".into(),
+        Tool {
+            name: Some("edit_file".into()),
+            path: Some("next.rs".into()),
+            ..Default::default()
+        },
+    );
+    output.activity.extend([
+        (0, Activity::Tool("late".into())),
+        (0, Activity::Thought("step".into())),
+        (0, Activity::Tool("edit".into())),
+    ]);
+    output.body.push_str("ok");
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+
+    let late = output.tools.get_mut("late").unwrap();
+    late.name = Some("call_mcp_tool".into());
+    late.mcp_server = Some("docs".into());
+    late.mcp_tool = Some("list_files".into());
+    late.status = Some("completed".into());
+    let end = (10, RecordedTerminal::Stop(StopReason::EndTurn));
+    live.capture(root, &output, Some(&end)).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+
+    let posted = wire.messages.lock().unwrap();
+    assert_eq!(
+        posted
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>(),
+        [r"-# ▸ MCP  docs · list\_files  ✓", "-# ▸ Edit  next.rs  ?"]
+    );
+}
+
+#[tokio::test]
 async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     use crate::services::agy_acp::relay::output::{
         Activity, RecordedTerminal, StopReason, Tool, TurnOutput,
