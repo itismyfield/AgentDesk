@@ -76,7 +76,7 @@
 - CLI: `agentdesk decision ask --json-file <path|->`, `get <id>`, `reply <ref> "<답>" [--request-id]`, `close <ref> "<결론>" [--request-id]`. ref는 현재 requester scope에서만 해석하고 모호하면 `ambiguous_ref`다.
 - ask 응답: 201=해당 interface 활성까지 확인, 202=저장·게시·비활성 준비 중, 4xx=검증·권한, 502/503=확정 외부 실패·미준비. 같은 key/hash/cap은 같은 request, 다른 payload/cap은 409다. 초기 게시 확정 실패는 자동 재POST하지 않는다.
 - reply는 Open/Selecting/Closed 모두 허용하고 논리 상태를 바꾸지 않는다. close는 Open/Selecting을 Closed로 만든다. 같은 close key/body는 같은 결과, 다른 결론의 같은 key는 409, 이미 결론이 있으면 `already_concluded`다. 공개 choose/retry/force/reopen API는 없다.
-- 글은 제목·배경·결정 이유·선택별 결과/비용/위험·Gemini 추천 %·agent/ref·owner 멘션·상태로 그 글만 읽어도 이해되게 쓴다. 2,000 UTF-16 unit 한도를 넘으면 422로 돌린다. Gemini %는 helper가 주고 서버는 범위·합계만 검사한다. 미확보면 "추천 확인 불가"다.
+- 글은 제목·배경·결정 이유·선택별 결과/비용/위험·Gemini 추천 %·agent/ref·owner 멘션·상태로 그 글만 읽어도 이해되게 쓴다. 제목·맥락·선택지·agent/ref 합이 1,400 UTF-16 unit을 넘으면 422로 돌린다(Components V2 글 한도 4,000 안). 맥락, 선택지별 Section(제목 줄·설명·accessory 버튼), 작은 글씨 상태 줄을 Separator로 나눈다. Gemini %는 helper가 주고 서버는 범위·합계만 검사한다. 미확보면 "추천 확인 불가"다.
 
 ### 6. 게시·버튼·물리 lifecycle
 
