@@ -33,10 +33,7 @@ impl SnapshotV2 {
             let Some(message_id) = self.items.get(index).map(|item| item.message_id) else {
                 continue;
             };
-            let origins = (self.admission_binds.iter())
-                .filter(|b| matches!(b.at, BindAt::Queued { index: at, .. } if at == index))
-                .flat_map(origins_of)
-                .collect();
+            let origins = self.queued_binds(index).flat_map(origins_of).collect();
             self.owe(message_id, origins, outcome, at_ms);
         }
     }
@@ -151,10 +148,10 @@ pub fn waiting_origin(
         if let Some(owed) = owed.find(|owed| names(&owed.origins)) {
             return Ok(Some(Waiting::Owed(owed.clone())));
         }
-        let len = snapshot.items.len();
-        let waits = snapshot.admission_binds.iter().any(|b| {
+        let waits = snapshot.binds().any(|b| {
             let live = match b.at {
-                BindAt::Queued { index, .. } => index < len,
+                BindAt::Queued { .. } => true,
+                BindAt::Slot { .. } => false,
                 BindAt::Settled { .. } => false,
                 BindAt::Opaque => !snapshot.closes_opaque_bind(&b.receipt),
                 BindAt::Attempt { .. } => true,

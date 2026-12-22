@@ -6,7 +6,7 @@ and PRs from `land/` use one wave of 12 workers. Other PRs can still run the
 scope wave first. Eligible first attempts disable input-based skips for script
 self-tests and publish the audited plan and worker records under the tested
 tree SHA. GitHub must report a successful audit, an upload receipt, and green
-build, worker, non-lib, lint and script shard jobs before CI can use a proof.
+build, worker, fake E2E, non-lib, lint and script shard jobs before CI can use a proof.
 
 ## CI PR
 
@@ -39,7 +39,7 @@ reuse because the matched tree already contains them.
 
 CI Main independently audits the first-attempt worker records as data. It
 checks the landed user feature map and publishes one `nextest-reused` bundle
-before skipping the normal sweep. The bundle records the original execution
+before skipping the normal sweep, fake E2E included. The bundle records the original execution
 identity, binds the inventory baseline to the landed SHA, and keeps the
 original JUnit timings. The baseline is retained for 14 days, and timing
 lookup uses the last seven days. Base comparison keeps its exact-SHA lookup,

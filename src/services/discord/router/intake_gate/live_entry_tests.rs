@@ -1076,7 +1076,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 }
                 let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
                 registry
-                    .set_utility_bot_user_id_for_tests(UtilityBotRole::Announce, announce.get())
+                    .set_utility_bot_user_id_for_tests(UtilityBotRole::Command, announce.get())
                     .await;
                 let notify = serenity::UserId::new(parent.get() + 23);
                 registry

@@ -12,6 +12,7 @@ use poise::serenity_prelude as serenity;
 
 #[derive(Debug)]
 pub(in crate::services::discord::router) struct QueuedTransitionBusyHandoff {
+    pub(in crate::services::discord::router) held_channel: Option<serenity::ChannelId>,
     pub(in crate::services::discord::router) owned_uploads:
         crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 }
@@ -28,7 +29,7 @@ mod admission;
 pub(in crate::services::discord::router) use admission::turn_mode_uploads;
 pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
-mod boot_custody;
+pub(in crate::services::discord::router) mod boot_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) mod boot_probe;
 #[cfg(any(test, feature = "test-support"))]
