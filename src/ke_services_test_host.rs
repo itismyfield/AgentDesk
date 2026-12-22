@@ -22,7 +22,3 @@ mod capture_stress_tests;
 #[cfg(unix)]
 #[path = "high_risk_recovery.rs"]
 pub(crate) mod high_risk_recovery;
-
-#[cfg(unix)]
-#[path = "services/tui_input/owned_launch_tests.rs"]
-mod owned_launch;

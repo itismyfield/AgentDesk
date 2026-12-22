@@ -1,7 +1,7 @@
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-
+use std::process::Stdio;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -483,6 +483,7 @@ pub(super) fn start_ordered_hook_relay_worker(queue_dir: &Path) -> Result<(), St
     let encoded = serde_json::to_string(&request)
         .map_err(|err| format!("serialize non-wait hook relay worker handoff: {err}"))?;
     let mut command = super::reentry_command("non-wait hook relay worker")?;
+    command.stdout(Stdio::null());
     #[cfg(test)]
     command.args([
         "--ignored",

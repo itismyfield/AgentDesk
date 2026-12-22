@@ -640,6 +640,7 @@ fn handoff_hook_relay_failure(
     let encoded = serde_json::to_string(&request)
         .map_err(|err| format!("serialize hook relay failure marker handoff: {err}"))?;
     let mut command = reentry_command("hook relay failure marker worker")?;
+    command.stdout(Stdio::null());
     #[cfg(test)]
     command.args([
         "--ignored",
@@ -1451,7 +1452,6 @@ fn spawn_reentry_worker(
         .env(set, encoded)
         .env_remove(clear)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn_reaping()
         .map_err(|err| format!("start {label}: {err}"))?;
