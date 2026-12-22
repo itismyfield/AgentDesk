@@ -254,7 +254,7 @@ mod tests {
         let archive = |id: Uuid| root.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl.zst"));
         let [closed, recent, open, bound, child, nested, mismatch, broken] =
             [1, 2, 3, 4, 5, 6, 7, 8].map(Uuid::from_u128);
-        let stamp = |path: &std::path::Path, days| {
+        let stamp = |path: &std::path::Path, days: u64| {
             fs::File::open(path)
                 .unwrap()
                 .set_modified(now - Duration::from_secs(days * 86_400))
