@@ -29,7 +29,10 @@ use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_fenced,
     terminate_herdr_once,
 };
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, MailboxUnreachable};
+use crate::services::turn_orchestrator::native_settlement::{AttemptId, OriginalGroup};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, ChannelMailboxSnapshot, MailboxUnreachable,
+};
 use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
@@ -184,6 +187,30 @@ impl CapturedTurn {
     pub fn nonce(&self) -> Option<&str> {
         self.snapshot.turn_nonce.as_deref()
     }
+
+    fn matches(&self, snapshot: &ChannelMailboxSnapshot) -> bool {
+        snapshot
+            .cancel_token
+            .as_ref()
+            .is_some_and(|token| Arc::ptr_eq(token, &self.token))
+            && snapshot.active_turn_nonce.as_deref() == self.nonce()
+            && snapshot.active_user_message_id.map(|id| id.get()) == Some(self.key.user_msg_id)
+    }
+}
+
+async fn same_turn(turn: Option<&CapturedTurn>, actor: Option<&ChannelMailboxHandle>) -> bool {
+    match (turn, actor) {
+        (None, None) => true,
+        (None, Some(now)) => matches!(now.cancel_token().await, Ok(None)),
+        (Some(turn), Some(now)) => {
+            now.same_actor(&turn.mailbox)
+                && now
+                    .try_snapshot()
+                    .await
+                    .is_ok_and(|state| turn.matches(&state))
+        }
+        (Some(_), None) => false,
+    }
 }
 fn recorded_turn_open(channel: ChannelId, id: u64, nonce: &str) -> bool {
     let (Some(root), Ok(nonce)) = (crate::config::runtime_root(), uuid::Uuid::parse_str(nonce))
@@ -222,18 +249,29 @@ pub async fn capture_turn(
         .active_turn_nonce
         .filter(|n| !n.is_empty())
         .ok_or("active turn has no nonce")?;
-    let row =
-        super::inflight::load_inflight_state_read_only(provider, channel.get()).filter(|row| {
-            row.effective_finalizer_turn_id() == id && row.turn_nonce.as_deref() == Some(&nonce)
-        });
+    if token.turn_nonce() != Some(nonce.as_str()) {
+        return Err("active turn token differs".into());
+    }
+    let row = super::inflight::load_inflight_state_read_only_result(provider, channel.get())?;
     let mut snapshot = match &row {
-        Some(row) => SyntheticClaimSnapshot::from_row(row),
-        None if *provider == ProviderKind::Antigravity
-            && recorded_turn_open(channel, id, &nonce) =>
+        Some(row)
+            if row.effective_finalizer_turn_id() == id
+                && row.turn_nonce.as_deref() == Some(&nonce) =>
         {
+            SyntheticClaimSnapshot::from_row(row)
+        }
+        Some(_) => return Err("active turn differs from captured row".into()),
+        None => {
+            if state.active_turn_kind.is_background()
+                || matches!(provider, ProviderKind::Unsupported(_))
+            {
+                return Err("unsupported active turn without a row".into());
+            }
+            if *provider == ProviderKind::Antigravity && !recorded_turn_open(channel, id, &nonce) {
+                return Err("active turn differs from delivery record".into());
+            }
             SyntheticClaimSnapshot::for_recorded(id, &nonce)
         }
-        None => return Err("active turn has no matching captured custody evidence".into()),
     };
     snapshot.recovery_actor = Some(Arc::downgrade(&token));
     let dispatch_id = row.and_then(|row| row.dispatch_id);
@@ -625,12 +663,8 @@ async fn terminate_with_scope(
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
-    if matches!(&proof, ExplicitProof::Idle(_))
-        && (record.state != HostedState::Bound || turn.is_some())
-    {
-        return Err(Refused(
-            "idle cleanup requires an unoccupied bound execution".into(),
-        ));
+    if matches!(&proof, ExplicitProof::Idle(_)) && record.state != HostedState::Bound {
+        return Err(Refused("idle cleanup requires a bound execution".into()));
     }
     let placed_pending = record.state == HostedState::Pending
         && record.expected.is_none()
@@ -659,17 +693,32 @@ async fn terminate_with_scope(
     };
     // An unreadable or replaced actor is a changed turn, never an idle channel.
     let actor = shared.mailbox_peek(channel);
-    let same_turn = match (&turn, &actor) {
-        (None, None) => true,
-        (None, Some(now)) => matches!(now.cancel_token().await, Ok(None)),
-        (Some(turn), Some(now)) => {
-            now.same_actor(&turn.mailbox)
-                && matches!(now.cancel_token().await, Ok(Some(active)) if Arc::ptr_eq(&active, &turn.token))
-        }
-        (Some(_), None) => false,
-    };
-    if !same_turn {
+    if !same_turn(turn.as_ref(), actor.as_ref()).await {
         return Err(Refused("turn changed under transition".into()));
+    }
+    let idle = match &proof {
+        ExplicitProof::Idle(guard) => Some((request.session_key.as_str(), guard)),
+        _ => None,
+    };
+    let idle_group = match (idle, &turn) {
+        (Some(_), Some(turn)) => idle_native_group(&shared, turn, record).await,
+        _ => None,
+    };
+    let expired = |authorized: bool| {
+        idle_channel_expired(
+            &shared,
+            actor.as_ref(),
+            &provider,
+            channel,
+            turn.as_ref().zip(idle.map(|(_, guard)| guard.minutes())),
+            idle_group
+                .as_ref()
+                .filter(|_| authorized)
+                .map(|(_, group)| group),
+        )
+    };
+    if idle.is_some() && !expired(true).await {
+        return Err(Refused("idle channel is occupied or recent".into()));
     }
     let captured = turn.as_ref().and_then(|turn| turn.dispatch_id.as_ref());
     if expected
@@ -708,7 +757,9 @@ async fn terminate_with_scope(
     };
     let retired = record.state == HostedState::Retired;
     #[cfg(unix)]
-    let native_claim = if provider == ProviderKind::Claude && proof != ExplicitProof::Clear {
+    let native_provider = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
+    #[cfg(unix)]
+    let native_claim = if native_provider && proof != ExplicitProof::Clear {
         use super::native_owners::control::{self, Authority};
         match turn.as_ref() {
             Some(turn) => match control::begin_end(
@@ -766,17 +817,23 @@ async fn terminate_with_scope(
             }
             CloseTarget::Retired => {}
             CloseTarget::Recorded(target) => {
-                let idle = match &proof {
-                    ExplicitProof::Idle(guard) => Some((request.session_key.as_str(), guard)),
-                    _ => None,
-                };
                 end_recorded(
                     target,
                     (pool, &row, record),
                     (&fence, unsent),
                     idle,
                     idle_only.then_some((shared.as_ref(), &provider, channel)),
-                    || idle_channel_unoccupied(&shared, actor.as_ref(), &provider, channel),
+                    || {
+                        #[cfg(unix)]
+                        let authorized = idle_group.as_ref().is_some_and(|(id, _)| {
+                            native_claim
+                                .as_ref()
+                                .is_some_and(|claim| claim.attempt() == id)
+                        });
+                        #[cfg(not(unix))]
+                        let authorized = false;
+                        expired(authorized)
+                    },
                 )
                 .await?;
             }
@@ -795,9 +852,7 @@ async fn terminate_with_scope(
         return Err(error);
     }
     #[cfg(unix)]
-    let native_result = if provider == ProviderKind::Claude
-        || (provider == ProviderKind::Codex && proof == ExplicitProof::Clear)
-    {
+    let native_result = if native_provider {
         settle_owned_termination(&shared, channel, &row, record, turn.as_ref(), native_claim)
             .await?
     } else {
@@ -999,17 +1054,17 @@ async fn settle_owned_termination(
         let id = claim.attempt().clone();
         claim.record_ended().await.map_err(failure)?;
         let turn = turn.ok_or_else(|| failure("native terminated turn is unconfirmed".into()))?;
-        let row = super::inflight::load_inflight_state_read_only_result(
-            &ProviderKind::Claude,
-            channel.get(),
-        )
-        .map_err(failure)?
-        .filter(|row| {
-            row.turn_nonce.as_deref() == turn.nonce()
-                && row.hosted_execution_nonce.as_deref() == Some(execution.execution_nonce.as_str())
-        })
-        .ok_or_else(|| failure("native terminated row changed".into()))?;
-        (owners.effects().cancel)(&owner, &id, &row)
+        let row =
+            super::inflight::load_inflight_state_read_only_result(&shared.provider, channel.get())
+                .map_err(failure)?;
+        if row.as_ref().is_some_and(|row| {
+            row.effective_finalizer_turn_id() != turn.key.user_msg_id
+                || row.turn_nonce.as_deref() != turn.nonce()
+                || row.hosted_execution_nonce.as_deref() != Some(execution.execution_nonce.as_str())
+        }) {
+            return Err(failure("native terminated row changed".into()));
+        }
+        (owners.effects().cancel)(&owner, &id, row.as_ref())
             .await
             .map_err(failure)?;
         (owners.effects().drive)(shared, &owner, &id)
@@ -1078,16 +1133,42 @@ where
     retire_confirmed(pool, row, record).await
 }
 
-async fn idle_channel_unoccupied(
+async fn idle_native_group(
+    shared: &SharedData,
+    turn: &CapturedTurn,
+    record: &HostedExecution,
+) -> Option<(AttemptId, OriginalGroup)> {
+    let owners = shared.restart.native_channel_owners.get()?;
+    let owner = owners.existing(turn.key.channel_id.get()).await.ok()??;
+    let state = owner.lock().await;
+    let settlement = state.settlement();
+    let mut matching = settlement.attempts().filter_map(|(id, attempt)| {
+        let fence = settlement.control_fence(id)?;
+        let episode = fence.episode();
+        if episode.user_message_id != turn.key.user_msg_id
+            || Some(episode.turn_nonce.as_str()) != turn.nonce()
+            || fence.execution_nonce() != record.execution_nonce
+        {
+            return None;
+        }
+        Some((id.clone(), attempt.attribution.as_ref()?.original_group()))
+    });
+    let group = matching.next()?;
+    matching.next().is_none().then_some(group)
+}
+
+async fn idle_channel_expired(
     shared: &SharedData,
     mailbox: Option<&ChannelMailboxHandle>,
     provider: &ProviderKind,
     channel: ChannelId,
+    expiring: Option<(&CapturedTurn, u64)>,
+    group: Option<&OriginalGroup>,
 ) -> bool {
     let current = shared.mailbox_peek(channel);
     let same_actor = match (mailbox, &current) {
         (Some(old), Some(current)) => old.same_actor(current),
-        (None, None) => true,
+        (None, None) => expiring.is_none(),
         _ => false,
     };
     if !same_actor {
@@ -1097,18 +1178,44 @@ async fn idle_channel_unoccupied(
         let Ok(snapshot) = mailbox.try_snapshot().await else {
             return false;
         };
-        if snapshot.cancel_token.is_some()
-            || snapshot.active_turn_nonce.is_some()
-            || snapshot.active_user_message_id.is_some()
+        let expired = match expiring {
+            None => {
+                snapshot.cancel_token.is_none()
+                    && snapshot.active_turn_nonce.is_none()
+                    && snapshot.active_user_message_id.is_none()
+            }
+            Some((turn, minutes)) => {
+                turn.matches(&snapshot)
+                    && snapshot.turn_started_at.is_some_and(|start| {
+                        (chrono::Utc::now() - start).num_minutes()
+                            >= i64::try_from(minutes).unwrap_or(i64::MAX)
+                    })
+            }
+        };
+        if !expired
             || snapshot.pending_user_dispatch.is_some()
             || snapshot.clear_takes_injection_reservation
-            || snapshot
-                .v2_queue
-                .is_some_and(|(depth, held)| depth != 0 || held)
+            || snapshot.v2_queue.is_some_and(|(depth, _)| depth != 0)
             || !snapshot.intervention_queue.is_empty()
             || snapshot.recovery_started_at.is_some()
         {
             return false;
+        }
+        if snapshot.v2_queue.is_some_and(|(_, held)| held) {
+            let Some(group) = group.cloned() else {
+                return false;
+            };
+            if !mailbox
+                .v2_request(move |slot| {
+                    Ok(slot
+                        .as_ref()
+                        .is_some_and(|owner| owner.holds_only_native_group(&group)))
+                })
+                .await
+                .unwrap_or(false)
+            {
+                return false;
+            }
         }
     }
     matches!(
@@ -1510,10 +1617,9 @@ pub mod test_turn {
     use serenity::model::id::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
-    /// Turn `nonce` holds `channel` on message `id`, with matching inflight evidence and a live
-    /// finalizer entry, as a running watcher-owned turn leaves them.
-    pub async fn start(
+    pub async fn start_without_inflight(
         shared: &Arc<SharedData>,
+        provider: ProviderKind,
         channel: ChannelId,
         id: u64,
         nonce: &str,
@@ -1528,11 +1634,21 @@ pub mod test_turn {
             .turn_finalizer
             .register_start_with_completion_admission(
                 key(shared, channel, id, nonce),
-                ProviderKind::Claude,
+                provider,
                 RelayOwnerKind::Watcher,
                 CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
                 shared,
             );
+        token
+    }
+
+    pub async fn start(
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        id: u64,
+        nonce: &str,
+    ) -> Arc<CancelToken> {
+        let token = start_without_inflight(shared, ProviderKind::Claude, channel, id, nonce).await;
         let mut row = InflightTurnState::new(
             ProviderKind::Claude,
             channel.get(),
