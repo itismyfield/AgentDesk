@@ -173,7 +173,8 @@ async fn admit(
         .discord_user_id
         .parse()
         .map_err(|_| AppError::internal("session has no Discord user"))?;
-    let input = (actor, Source::Dashboard { idempotency_key });
+    let by = (actor, owner.user.name.as_str());
+    let input = (by, Source::Dashboard { idempotency_key });
     discussion::admit(pool, request, input, index, text)
         .await
         .map_err(database_unavailable)

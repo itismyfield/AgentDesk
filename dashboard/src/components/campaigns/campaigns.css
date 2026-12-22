@@ -14,12 +14,7 @@
 .campaigns-panel :is(button, select, input, textarea):not(:where([class^="aui-"], [class*=" aui-"], [class^="aui-"] *, [class*=" aui-"] *)):focus-visible { outline: 2px solid var(--th-accent-info); outline-offset: -2px; }
 .campaigns-panel label:not(:where([class^="aui-"], [class*=" aui-"], [class^="aui-"] *, [class*=" aui-"] *)) { display: grid; gap: 5px; font-size: 11px; color: var(--th-text-muted); }
 .campaigns-panel :is(input, select, textarea):not(:where([class^="aui-"], [class*=" aui-"], [class^="aui-"] *, [class*=" aui-"] *)) { min-width: 0; width: 100%; }
-.campaign-freshness { color: var(--th-text-muted); font-size: 11px; }
-.campaign-handoff-result { flex-basis: 100%; color: var(--th-text-muted); }
 .campaign-description, .campaign-next p, .campaign-node-detail li { white-space: pre-wrap; overflow-wrap: anywhere; }
-.campaigns-panel .campaign-check { display: flex; gap: 6px; align-items: center; min-height: 34px; white-space: nowrap; }
-.campaigns-panel .campaign-check input { width: 15px; height: 15px; accent-color: var(--th-badge-sky-text); }
-.campaign-filter-note { color: var(--th-text-primary); margin-bottom: 10px; }
 .campaign-node-detail { display: grid; gap: 14px; }
 .campaign-next { padding: 12px; border-radius: 8px; background: color-mix(in srgb, var(--th-accent-info) 8%, var(--th-card-bg)); }
 .campaign-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -41,13 +36,7 @@
 .campaign-inspector ul, .campaign-connections ol { padding-left: 16px; list-style: disc; font-size: 11px; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .campaign-graph :is(.react-flow__edge-path, .react-flow__node) { transition: none; animation: none; } }
 @media (max-width: 899px), (pointer: coarse) {
-  .campaigns-panel .campaign-check { min-height: 44px; }
   .campaigns-panel button:not(:where([class^="aui-"], [class*=" aui-"], [class^="aui-"] *, [class*=" aui-"] *)) { min-height: 44px; }
-  .campaigns-panel :is(.campaign-tie-toolbar, .campaign-tie-list) button, .campaigns-panel .campaign-tie-list .campaign-check { min-height: 44px; }
-  .campaigns-panel .campaign-tie-list .campaign-check input { width: 20px; height: 20px; }
-}
-@media (max-width: 899px) {
-  .campaign-tie-panel { padding-bottom: env(safe-area-inset-bottom, 0px); }
 }
 @media (max-width: 600px) {
   .campaigns-panel { gap: 10px; }

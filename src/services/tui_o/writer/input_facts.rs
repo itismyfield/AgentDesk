@@ -1,5 +1,6 @@
 //! Dormant input adapter: replay O's parent transcript facts without storing turn state.
 
+use crate::services::agent_protocol::claude_record::LocalCommand;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -94,6 +95,7 @@ pub struct InputFacts {
     binding: SourceBinding,
     capture: Capture,
     boundaries: Vec<Boundary>,
+    local_command: LocalCommand,
     tracker: TurnTracker,
     state: TurnState,
     halted: Option<String>,
@@ -171,6 +173,7 @@ impl InputFacts {
             binding,
             capture,
             boundaries: Vec::new(),
+            local_command: LocalCommand::default(),
             tracker: TurnTracker::starting_at(offset),
             state: TurnState::Unknown,
             halted: None,
@@ -623,7 +626,13 @@ impl InputFacts {
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            for fact in scoped_facts(&self.binding, &self.state, &value) {
+            for fact in scoped_facts(
+                &self.binding,
+                &self.state,
+                &value,
+                &mut self.local_command,
+                record.start == 0,
+            ) {
                 if self
                     .assistant_only_from
                     .is_some_and(|start| start <= record.start)
@@ -816,7 +825,30 @@ fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
     }
 }
 
-fn scoped_facts(binding: &SourceBinding, state: &TurnState, value: &Value) -> Vec<RecordFact> {
+fn scoped_facts(
+    binding: &SourceBinding,
+    state: &TurnState,
+    value: &Value,
+    command: &mut LocalCommand,
+    first: bool,
+) -> Vec<RecordFact> {
+    if binding.provider == ShadowProvider::Claude
+        && command.observe(value, first)
+        && value["sessionId"]
+            .as_str()
+            .is_none_or(|id| id == binding.source.session_id)
+    {
+        if first {
+            return vec![RecordFact::Idle(None)];
+        }
+        if let TurnState::Open {
+            native_turn_id: Some(open),
+        } = state
+            && value["parentUuid"] == open.as_str()
+        {
+            return vec![RecordFact::Idle(Some(open.clone()))];
+        }
+    }
     if binding.provider == ShadowProvider::Claude
         && let TurnState::Open {
             native_turn_id: Some(open),

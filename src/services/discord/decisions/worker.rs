@@ -5,6 +5,7 @@ use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::publication::Audience;
 use super::runtime::{DecisionRuntime, LOCK, WAKE, binding};
 use super::{discussion as replies, followup, publication};
 use crate::db::decisions::discussion;
@@ -103,8 +104,7 @@ async fn process_locked(
     id: Uuid,
 ) -> Result<(), Error> {
     use PublicationState::{Disabled, Pending, Posting};
-    let (Some((bot, app)), Some(owner)) = (identity(shared), publication::owner(shared).await)
-    else {
+    let Some((bot, app)) = identity(shared) else {
         return Ok(());
     };
     let ctx = shared
@@ -117,13 +117,16 @@ async fn process_locked(
         request.ok_or_else(|| Error::from("decision request unavailable"))
     };
     let mut request = load().await?;
+    let Some(audience) = Audience::of(shared, &request).await else {
+        return Ok(());
+    };
     if request.publication.publication == Pending && request.closed_at.is_none() {
         let (logical, provider) = binding(pool, &request).await?;
         let bound = registry.bound(logical, &provider).await?;
         if !std::ptr::eq(bound.as_ref(), shared) {
             return Ok(());
         }
-        publication::publish(pool, registry, ctx, &request, owner).await?;
+        publication::publish(pool, registry, ctx, &request, audience.recipient).await?;
         request = load().await?;
     }
     let own = (Some(bot.to_string()), Some(app.to_string()));
@@ -143,7 +146,7 @@ async fn process_locked(
         return Ok(());
     }
     if request.scan_due
-        && let Err(error) = replies::catch_up(pool, &ctx.http, &request, owner).await
+        && let Err(error) = replies::catch_up(pool, &ctx.http, &request, audience).await
     {
         tracing::warn!(%id, %error, "decision replies left for the next scan");
     }
@@ -154,7 +157,8 @@ async fn process_locked(
     }
     followup::notify_settled(pool, id).await?;
     let request = load().await?;
-    let projected = publication::project(pool, registry, &ctx.http, &request, owner).await;
+    let projected =
+        publication::project(pool, registry, &ctx.http, &request, audience.recipient).await;
     if request.lifecycle == Lifecycle::Closed && projected.is_err() {
         tracing::warn!(%id, "decision thread left open for its next moderation");
     }

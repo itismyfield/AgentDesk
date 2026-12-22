@@ -6,7 +6,6 @@ export type {
   AgentAnchor,
   AgentAnchorsResponse as AgentAnchors,
   PromptAuditOrigin as AuditOrigin,
-  PromptAuditResponse as PromptAudit,
   PromptAuditSection as PromptSection,
   PromptAuditSource as PromptSource,
 } from "./generated/dashboardResponses";
