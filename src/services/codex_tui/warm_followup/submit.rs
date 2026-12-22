@@ -48,13 +48,13 @@ pub fn settle_submit(
                 error,
                 tmux_pane_alive = snapshot.tmux_pane_alive,
                 capture_available = snapshot.capture_available,
-                composer_marker_detected = snapshot.composer_marker_detected,
+                composer_marker_detected = snapshot.prompt_marker_detected,
                 "Codex TUI warm follow-up submit unconfirmed; refusing cold replay"
             );
             CodexWarmFollowupOutcome::Terminal(Err(error))
         }
         CodexFollowupPromptSubmitOutcome::Refused { run } => {
-            CodexWarmFollowupOutcome::Terminal(Err(host_input::refusal_error(&run)))
+            CodexWarmFollowupOutcome::Terminal(Err(host_input::LEGACY_INPUT.refusal(&run)))
         }
     };
     Some(settled)

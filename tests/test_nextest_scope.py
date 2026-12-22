@@ -88,7 +88,8 @@ class ScopeTests(unittest.TestCase):
 
     def test_shared_input(self):
         self.assert_fallback(self.decision({"Cargo.toml": "[workspace]"}), "shared-input")
-        for path in ("justfile", "package.json", "package-lock.json", ".github/workflows/ci-pr.yml"):
+        for path in ("justfile", "package.json", "package-lock.json", ".github/workflows/ci-pr.yml",
+                     "native/macos/sc_capture.m"):
             with self.subTest(path=path):
                 previous = git(self.root, "rev-parse", "HEAD").strip()
                 files = {path: "changed", "src/caller.rs": f'const BUILD: &str = "{path}";'}

@@ -525,7 +525,8 @@ mod bootstrap_tests {
         ) {
             return;
         }
-        tokio::runtime::Builder::new_current_thread()
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
             .enable_all()
             .build()
             .unwrap()
@@ -557,7 +558,9 @@ mod bootstrap_tests {
                 assert_eq!(submitted.submissions(), 1);
                 let row = poll_within(
                     async || {
-                        if pending::pending_synthetic_start_present("claude", channel) {
+                        if pending::pending_synthetic_start_present("claude", channel)
+                            || !pending::records_for_channel("claude", channel).is_empty()
+                        {
                             return Err("pending start still held".into());
                         }
                         inflight::load_inflight_state_read_only(&fixture.provider, channel)
@@ -573,7 +576,6 @@ mod bootstrap_tests {
                     row.effective_relay_owner_kind(),
                     inflight::RelayOwnerKind::Watcher
                 );
-                assert!(pending::records_for_channel("claude", channel).is_empty());
                 assert_eq!(submitted.cancel_and_join_all().await.len(), 1);
             });
     }

@@ -122,15 +122,10 @@ pub fn register_provider_session(
                 Ok(Some(context)) => {
                     binding_events::codex::read_ownership(&context).is_ok_and(|fold| {
                         fold.verified.is_some_and(|proof| {
-                            let binding = TuiRuntimeBinding {
-                                runtime_kind: RuntimeHandoffKind::CodexTui,
-                                output_path: proof.source.path.display().to_string(),
-                                session_id: Some(proof.source.session_id.clone()),
-                                relay_output_path: None,
-                                input_fifo_path: None,
-                                last_offset: 0,
-                                relay_last_offset: Some(0),
-                            };
+                            let binding = TuiRuntimeBinding::codex_claim(
+                                &proof.source.path,
+                                Some(&proof.source.session_id),
+                            );
                             proof.source.session_id == provider_session_id
                                 && codex_verified::consumer_allowed(authority, &binding)
                         })
