@@ -332,9 +332,9 @@ async fn post(
         .cached_serenity_ctx
         .get()
         .ok_or("decision bot unavailable")?;
-    let owner = publication::owner(&shared)
-        .await
-        .ok_or("decision owner unavailable")?;
+    let recipient = (publication::Audience::of(&shared, &request).await)
+        .ok_or("decision owner unavailable")?
+        .recipient;
     if request.lifecycle == requests::Lifecycle::Closed {
         discussion::reopen_moderation(pool, request.request_id).await?;
     }
@@ -345,7 +345,7 @@ async fn post(
         None => None,
     };
     let (text, pinged) = match pings {
-        true => (format!("<@{owner}> {body}\n{footer}"), Some(owner)),
+        true => (format!("<@{recipient}> {body}\n{footer}"), Some(recipient)),
         false => (format!("{body}\n{footer}"), None),
     };
     crate::services::discord::http::send_channel_message_pinging_only(

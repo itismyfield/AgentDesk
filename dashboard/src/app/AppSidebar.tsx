@@ -5,6 +5,7 @@ import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import { getServerVersion } from "../api/settingsRuntime";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 import { ROW_HOVER_CLASS, StatusDot, cn, type DotTone } from "../components/common/KitPrimitives";
+import { useOpenDecisions } from "../components/decisions/decisionModel";
 import { WorkspaceSwitcher } from "../components/projects/WorkspaceSwitcher";
 import { useProjectScope } from "../components/projects/workspaces";
 import type { HomeLegacySummary } from "../components/home/homeModel";
@@ -118,7 +119,7 @@ export function AppSidebar({
   const { search } = useLocation();
   const version = useQuery({ queryKey: ["shell", "server-version"], queryFn: getServerVersion, staleTime: Infinity, retry: false }).data;
   const toggleLabel = collapsed ? tr("사이드바 펼치기", "Expand sidebar") : tr("사이드바 접기", "Collapse sidebar");
-  const waiting = scope?.projects.reduce((sum, project) => sum + project.pending_approvals.length, 0) ?? 0;
+  const waiting = useOpenDecisions().data?.open_count ?? 0;
   const projectOpen = currentRouteId === "projects" && !collapsed && Boolean(
     scope?.projects.some((project) => project.id === new URLSearchParams(search).get("campaign")),
   );

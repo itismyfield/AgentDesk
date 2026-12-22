@@ -1,3 +1,4 @@
+import { randomHex } from "../../lib/randomHex";
 import { NO_TIES, rawEdgeId, type GraphViewSettings, type RawEdgeKey } from "./campaignGraphRouting";
 
 /** A user's tie operation; each committed command is one undo unit. */
@@ -8,14 +9,7 @@ export type TieCommand =
   | { kind: "detach"; tieId: string; edge: RawEdgeKey }
   | { kind: "clear" };
 
-/**
- * A fresh random id per tie, never derived from the ties present: a removed tie's id coming back would let
- * a stale move from another tab land on a different tie. getRandomValues also works outside secure contexts.
- */
-function newTieId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(8));
-  return `tie-${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-}
+const newTieId = () => `tie-${randomHex(8)}`;
 
 /** Drops members that left the definition and ties left without members; hidden edges stay because `present` is the full definition. */
 export function pruneTies(view: GraphViewSettings, present: readonly RawEdgeKey[]): GraphViewSettings {

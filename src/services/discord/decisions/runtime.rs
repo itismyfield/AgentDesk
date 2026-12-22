@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use async_trait::async_trait;
+use futures::future::BoxFuture;
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 use tokio::sync::Notify;
@@ -18,23 +18,22 @@ pub(super) fn wake() {
     WAKE.notify_waiters();
 }
 
-#[async_trait]
 pub(crate) trait DecisionRuntime: Send + Sync {
-    async fn bound(
-        &self,
+    fn bound<'a>(
+        &'a self,
         logical: discord::ChannelId,
-        provider: &ProviderKind,
-    ) -> Result<Arc<SharedData>, Error>;
+        provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Result<Arc<SharedData>, Error>>;
 
-    async fn command(&self) -> Result<Arc<discord::Http>, Error>;
+    fn command(&self) -> BoxFuture<'_, Result<Arc<discord::Http>, Error>>;
 
-    async fn deliver(
-        &self,
-        pool: &PgPool,
+    fn deliver<'a>(
+        &'a self,
+        pool: &'a PgPool,
         channels: (discord::ChannelId, discord::ChannelId),
-        provider: &ProviderKind,
+        provider: &'a ProviderKind,
         pending: Vec<(Uuid, String)>,
-    ) -> Result<(), Error>;
+    ) -> BoxFuture<'a, Result<(), Error>>;
 }
 
 pub(super) async fn binding(

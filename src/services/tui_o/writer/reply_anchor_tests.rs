@@ -48,16 +48,16 @@ fn registrations(
 ) -> Vec<super::super::input_facts::native::Registration> {
     let mut registrations = f.history.native_evidence_registrations().unwrap();
     for registration in &mut registrations {
-        let nonce = registration.ticket.key["attempt"]["nonce"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let nonce = registration.ticket.key.nonce().unwrap().to_owned();
         let id = anchors
             .iter()
             .find(|(n, _)| *n == nonce)
             .map(|(_, id)| *id)
             .unwrap();
-        std::sync::Arc::make_mut(registration).ticket.key["identity"]["primary"] = json!(id);
+        let ticket = &mut std::sync::Arc::make_mut(registration).ticket;
+        let mut key = ticket.key.to_value();
+        key["identity"]["primary"] = json!(id);
+        ticket.key = key.into();
     }
     registrations
 }

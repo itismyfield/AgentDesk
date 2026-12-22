@@ -767,13 +767,18 @@ impl UnitDeriver {
     pub(super) fn ready_to_certify(&self, source: &SourceId) -> bool {
         !self.has_unsealed()
             && self.tool_card_debt() == 0
-            && self
+            && self.upload_input_source().is_none()
+            && !self.needs_rows_of(source)
+    }
+
+    pub(super) fn needs_rows_of(&self, source: &SourceId) -> bool {
+        self.seals.unsealed_from(source)
+            || self
                 .summary
                 .as_ref()
-                .is_none_or(|run| !run.needs_source_history(&source.path))
-            && self.upload_input_source().is_none()
-            && !self.classifier_prompts.contains_key(&Some(source.clone()))
-            && !self.restart.needs_source_history(source)
+                .is_some_and(|run| run.needs_source_history(&source.path))
+            || self.classifier_prompts.contains_key(&Some(source.clone()))
+            || self.restart.needs_source_history(source)
     }
 
     pub(super) fn replay_closed_at(&self, key: &str, through: u64) -> bool {

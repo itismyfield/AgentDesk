@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 
 use super::api::{CatchUpFetchCursor, CatchUpFetchRequest};
@@ -383,75 +384,85 @@ impl TestCatchUpApi {
     }
 }
 
-#[async_trait::async_trait]
 impl CatchUpDiscordApi for TestCatchUpApi {
-    async fn current_user_id(&self) -> Result<Option<u64>, String> {
-        Ok(self.current_user_id)
+    fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
+        Box::pin(async move { Ok(self.current_user_id) })
     }
 
-    async fn resolve_runtime_channel_binding_status(
-        &self,
-        _provider: &ProviderKind,
-        _channel_id: ChannelId,
-    ) -> RuntimeChannelBindingStatus {
-        RuntimeChannelBindingStatus::Owned
-    }
-
-    async fn fetch_messages(
-        &self,
-        _channel_id: ChannelId,
-        _request: CatchUpFetchRequest,
-    ) -> Result<Vec<serenity::Message>, String> {
-        let call = self.fetch_calls.fetch_add(1, Ordering::Relaxed);
-        if let Some(fetches) = &self.scripted_fetches {
-            return fetches
-                .lock()
-                .expect("scripted fetch lock")
-                .pop_front()
-                .expect("scripted fetch response");
-        }
-        Ok(if call > 0 {
-            self.phase2_messages
-                .as_ref()
-                .unwrap_or(&self.messages)
-                .clone()
-        } else {
-            self.messages.clone()
+    fn resolve_runtime_channel_binding_status<'a>(
+        &'a self,
+        _provider: &'a ProviderKind,
+        channel_id: ChannelId,
+    ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
+        Box::pin(async move {
+            let _ = (channel_id,);
+            RuntimeChannelBindingStatus::Owned
         })
     }
 
-    async fn cleanup_recovered_catch_up_hourglass(
+    fn fetch_messages(
         &self,
-        _shared: &Arc<super::SharedData>,
-        _channel_id: ChannelId,
-        _message_id: MessageId,
-    ) {
+        channel_id: ChannelId,
+        request: CatchUpFetchRequest,
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+        Box::pin(async move {
+            let _ = (channel_id, request);
+            let call = self.fetch_calls.fetch_add(1, Ordering::Relaxed);
+            if let Some(fetches) = &self.scripted_fetches {
+                return fetches
+                    .lock()
+                    .expect("scripted fetch lock")
+                    .pop_front()
+                    .expect("scripted fetch response");
+            }
+            Ok(if call > 0 {
+                self.phase2_messages
+                    .as_ref()
+                    .unwrap_or(&self.messages)
+                    .clone()
+            } else {
+                self.messages.clone()
+            })
+        })
     }
 
-    async fn record_too_old_dead_letter(
-        &self,
-        pool: Option<&sqlx::PgPool>,
+    fn cleanup_recovered_catch_up_hourglass<'a>(
+        &'a self,
+        _shared: &'a Arc<super::SharedData>,
+        channel_id: ChannelId,
+        message_id: MessageId,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let _ = (channel_id, message_id);
+        })
+    }
+
+    fn record_too_old_dead_letter<'a>(
+        &'a self,
+        pool: Option<&'a sqlx::PgPool>,
         record: crate::db::relay_dead_letter::RelayDeadLetterRecord,
-    ) -> Option<crate::db::relay_dead_letter::TooOldRecordOutcome> {
-        self.dead_letters
-            .lock()
-            .expect("dead-letter capture lock")
-            .push(record.clone());
-        if self.fail_dead_letter {
-            return None;
-        }
-        if pool.is_some() {
-            crate::db::relay_dead_letter::record_too_old(pool, record).await
-        } else {
-            Some(crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted)
-        }
+    ) -> BoxFuture<'a, Option<crate::db::relay_dead_letter::TooOldRecordOutcome>> {
+        Box::pin(async move {
+            self.dead_letters
+                .lock()
+                .expect("dead-letter capture lock")
+                .push(record.clone());
+            if self.fail_dead_letter {
+                return None;
+            }
+            if pool.is_some() {
+                crate::db::relay_dead_letter::record_too_old(pool, record).await
+            } else {
+                Some(crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted)
+            }
+        })
     }
 
-    async fn utility_bot_user_ids(
-        &self,
-        _shared: &super::SharedData,
-    ) -> (UtilityBotUserIdResolution, UtilityBotUserIdResolution) {
-        (self.command_resolution, self.notify_resolution)
+    fn utility_bot_user_ids<'a>(
+        &'a self,
+        _shared: &'a super::SharedData,
+    ) -> BoxFuture<'a, (UtilityBotUserIdResolution, UtilityBotUserIdResolution)> {
+        Box::pin(async move { (self.command_resolution, self.notify_resolution) })
     }
 }
 

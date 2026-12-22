@@ -6,6 +6,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::super::{
@@ -15,7 +16,7 @@ use super::RelayLaunch;
 use crate::services::agy_acp::{
     model::ModelOptions,
     protocol,
-    recorded_steering::SteeringSeat,
+    recorded_steering::{SteeringSeat, active},
     relay::{
         idle::{self, Activity},
         journal::{LOG, invalid},
@@ -521,7 +522,7 @@ async fn drive_with_cancel<T>(
     result
 }
 
-pub(crate) async fn recover_prompt(
+pub async fn recover_prompt(
     relay: Source<'_>,
     prompt: &output::RecordedPrompt,
     cancel: Option<&Arc<CancelToken>>,
@@ -560,7 +561,10 @@ async fn reattach_prompt(
         .await
         .map_err(|error| error.to_string())?
     else {
-        return Ok(None);
+        return match active(key.destination.get()).and_then(|seat| seat.recovered(header, key)) {
+            Some(progress) => observe_recovered(relay, progress, observer).await,
+            None => Ok(None),
+        };
     };
     let (prefix, pending, cancelling, ended) =
         restore_control(relay, controller.barrier().end, Some(prompt))
@@ -592,38 +596,88 @@ async fn reattach_prompt(
                 cancel.cloned(),
             )
         });
-        driver.read_prompt(relay).await?;
-        loop {
-            if let Some(current) = driver
-                .prompt_reader
-                .as_ref()
-                .and_then(output::PromptReader::prompt)
-                .filter(|prompt| prompt.terminal.is_none())
-            {
-                observer.observed(current).await?;
+        let gate = crate::services::tui_o::ownership::gate("antigravity");
+        if cancel.is_none()
+            && let Some(registered) = &seat
+            && std::ptr::eq(gate.as_ref(), authority.0)
+        {
+            let gateway = authority.1;
+            let mut update = gate.subscribe();
+            if update.borrow().epoch() != Some(gateway) {
+                return Err("agy recovery controller authority changed".into());
             }
-            let ended = {
-                let next = driver.next_prompt(relay, seat.as_ref());
-                tokio::pin!(next);
-                loop {
-                    tokio::select! {
-                        biased;
-                        result = next.as_mut() => {
-                            break result?.is_some_and(|prompt| prompt.terminal.is_some());
-                        }
-                        () = observer.background_ready() => observer.flush_background().await?,
-                    }
+            let (advanced, progress) = watch::channel(());
+            registered.publish(progress.clone());
+            let (dir, header) = (dir.to_owned(), header.clone());
+            tokio::spawn(async move {
+                let mut driver = Driver {
+                    cancel: None,
+                    authority: (&gate, gateway),
+                    ..driver
+                };
+                let mut advanced = Advanced(advanced);
+                let lost = tokio::select! {
+                    biased;
+                    _ = update.changed() => Some("agy recovery controller authority changed".into()),
+                    result = driver.follow_recovered((&dir, &header, key), seat.as_ref(), &mut advanced) => result.err(),
+                };
+                if let Some(error) = lost {
+                    tracing::warn!(channel = key.destination.get(), %error, "agy recovered prompt lost its controller");
                 }
-            };
-            if ended {
-                return Ok(driver
-                    .prompt_reader
-                    .take()
-                    .and_then(|reader| reader.into_result().0));
-            }
+                drop(seat);
+                drop(advanced);
+            });
+            return observe_recovered(relay, progress, observer).await;
         }
+        driver
+            .follow_recovered(relay, seat.as_ref(), observer)
+            .await
     };
     drive_with_cancel(relay, &control, cancel.map(Arc::as_ref), authority, forward).await
+}
+
+struct Advanced(watch::Sender<()>);
+
+impl RecordedObserver for Advanced {
+    async fn discard(&mut self, _: &str) -> Result<(), String> {
+        Err("agy recovered prompt keeps its recorded selector".into())
+    }
+
+    async fn bind(&mut self, _: &str) -> Result<(), String> {
+        Err("agy recovered prompt keeps its recorded selector".into())
+    }
+
+    async fn observed(&mut self, _: &output::RecordedPrompt) -> Result<(), String> {
+        self.0.send_replace(());
+        Ok(())
+    }
+}
+
+async fn observe_recovered(
+    relay: Source<'_>,
+    mut progress: watch::Receiver<()>,
+    observer: &mut impl RecordedObserver,
+) -> Result<Option<output::RecordedPrompt>, String> {
+    let mut previous = None;
+    let mut driven = true;
+    loop {
+        let reader = read_prompt(previous.take(), relay).await?;
+        if !driven {
+            let prompt = reader.into_result().0;
+            return Ok(prompt.filter(|prompt| prompt.terminal.is_some()));
+        }
+        if let Some(open) = reader.prompt().filter(|prompt| prompt.terminal.is_none()) {
+            observer.observed(open).await?;
+        }
+        previous = Some(reader);
+        driven = loop {
+            tokio::select! {
+                biased;
+                advanced = progress.changed() => break advanced.is_ok(),
+                () = observer.background_ready() => observer.flush_background().await?,
+            }
+        };
+    }
 }
 
 async fn restore_control(
@@ -825,6 +879,44 @@ struct Driver<'a> {
 }
 
 impl Driver<'_> {
+    async fn follow_recovered(
+        &mut self,
+        relay: Source<'_>,
+        seat: Option<&SteeringSeat>,
+        observer: &mut impl RecordedObserver,
+    ) -> Result<Option<output::RecordedPrompt>, String> {
+        self.read_prompt(relay).await?;
+        loop {
+            if let Some(current) = self
+                .prompt_reader
+                .as_ref()
+                .and_then(output::PromptReader::prompt)
+                .filter(|prompt| prompt.terminal.is_none())
+            {
+                observer.observed(current).await?;
+            }
+            let ended = {
+                let next = self.next_prompt(relay, seat);
+                tokio::pin!(next);
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = next.as_mut() => {
+                            break result?.is_some_and(|prompt| prompt.terminal.is_some());
+                        }
+                        () = observer.background_ready() => observer.flush_background().await?,
+                    }
+                }
+            };
+            if ended {
+                return Ok(self
+                    .prompt_reader
+                    .take()
+                    .and_then(|reader| reader.into_result().0));
+            }
+        }
+    }
+
     async fn send(
         &mut self,
         key: String,

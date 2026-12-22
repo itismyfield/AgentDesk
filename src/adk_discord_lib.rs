@@ -310,6 +310,7 @@ pub mod services {
         pub mod skills_scan;
         pub mod status_panel_orphan_store;
         pub mod status_panel_singleton_store;
+        pub mod subagent_events;
         pub mod task_notification_delivery;
         pub mod task_supervisor;
         pub mod terminal_delivery_custody;

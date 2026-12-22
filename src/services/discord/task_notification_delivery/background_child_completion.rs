@@ -1,7 +1,7 @@
 //! Closes background children from the native completion records in a Claude
 //! transcript, whether or not a turn was running when each record was written.
 
-use std::io::{BufRead, Seek, SeekFrom};
+use super::super::subagent_events::read_complete_lines;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -260,39 +260,6 @@ fn read_child_completions(path: &Path, start: u64) -> std::io::Result<(Vec<Child
         }
     })?;
     Ok((completions, end))
-}
-
-pub fn read_complete_lines(
-    path: &Path,
-    start: u64,
-    limit: u64,
-    mut record: impl FnMut(u64, &str),
-) -> std::io::Result<u64> {
-    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
-    let mut offset = start.saturating_sub(1);
-    reader.seek(SeekFrom::Start(offset))?;
-    let mut line = Vec::new();
-    if start > 0 {
-        // Unless the byte before `start` ends a record, `start` is mid-record
-        // (an EOF taken mid-write) and that partial record is skipped.
-        let read = reader.read_until(b'\n', &mut line)?;
-        if line.last() != Some(&b'\n') {
-            return Ok(start);
-        }
-        offset += read as u64;
-    }
-    while offset < limit {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)?;
-        if line.last() != Some(&b'\n') {
-            break;
-        }
-        if let Ok(line) = std::str::from_utf8(&line) {
-            record(offset, line);
-        }
-        offset += read as u64;
-    }
-    Ok(offset)
 }
 
 /// A terminal `<task-notification>` naming its launching tool call, delivered

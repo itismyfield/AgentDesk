@@ -71,7 +71,7 @@ pub(super) fn foreign_prompt(
     };
     let target = &owner.ticket.source.as_ref().ok_or(())?.target;
     let same_execution = |r: &&Registration| {
-        r.ticket.channel_id == binding.channel_id && r.ticket.key["attempt"]["target"] == *target
+        r.ticket.channel_id == binding.channel_id && r.ticket.key.targets(target)
     };
     if registrations.iter().filter(same_execution).any(|r| {
         r.matches(binding)

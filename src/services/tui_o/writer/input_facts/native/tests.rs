@@ -78,7 +78,7 @@ impl Fixture {
             }
         });
         let ticket = Ticket {
-            key,
+            key: key.into(),
             channel_id: self.binding.channel_id,
             source: Some(source),
             owning_episode,
