@@ -524,17 +524,23 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
-        recorded_sealed_exit(false, None, None).await;
+        recorded_sealed_exit(false, None, None, None).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn agy_drain_restart_settles_delivery_and_admits_the_next_input_pg() {
-        recorded_sealed_exit(true, None, None).await;
+        recorded_sealed_exit(true, None, None, None).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg() {
-        Box::pin(recorded_sealed_exit(true, Some(100_000_833_900_004), None)).await;
+        Box::pin(recorded_sealed_exit(
+            true,
+            Some(100_000_833_900_004),
+            None,
+            None,
+        ))
+        .await;
         let metadata = serde_json::json!({"human_input":{"origin_id":"acp-http-steer"}});
         let (id, _) =
             crate::services::discord::queue_io::input_owner::origin::InputOrigin::stable_identity(
@@ -543,7 +549,7 @@ mod tests {
                 Some(&metadata),
             )
             .unwrap();
-        Box::pin(recorded_sealed_exit(true, Some(id), None)).await;
+        Box::pin(recorded_sealed_exit(true, Some(id), None, None)).await;
     }
 
     async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
@@ -655,12 +661,89 @@ mod tests {
         use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
         for id in [100_000_833_900_002, SYNTHETIC_KEY_BASE + 2] {
             for restart in [false, true] {
-                recorded_sealed_exit(restart, None, Some(id)).await;
+                recorded_sealed_exit(restart, None, Some(id), None).await;
             }
         }
     }
 
-    async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: Option<u64>) {
+    #[tokio::test(flavor = "current_thread")]
+    async fn restarted_channel_and_thread_steer_between_recovery_passes_then_start_once_pg() {
+        for logical in [833_900_001, 833_900_099] {
+            Box::pin(recorded_sealed_exit(
+                true,
+                Some(100_000_833_900_004),
+                None,
+                Some(logical),
+            ))
+            .await;
+        }
+    }
+
+    async fn recover_live(
+        shared: &Arc<SharedData>,
+        root: &std::path::Path,
+        gate: &OwnershipGate,
+        dir: &std::path::Path,
+        header: &crate::services::agy_acp::relay::Header,
+        logical: u64,
+    ) {
+        use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
+        use crate::services::agy_acp::recorded_steering::active;
+        use crate::services::session_host::HostRecovery;
+        use crate::services::tui_o::writer::agy_delivery::recover_custody;
+
+        let channel = header.destination;
+        assert!(!shared.has_active_recorded_mailbox(channel).await.unwrap());
+        let sink = AcpSink::default();
+        let leases = ChannelLeases::from_shared(shared.clone());
+        let projection = AgyProjection(shared.clone());
+        let recover = || {
+            recover_custody(
+                root,
+                channel,
+                (dir, header, Some(HostRecovery::SameExecution), None),
+                gate,
+                &sink,
+                &leases,
+                &projection,
+            )
+        };
+        loop {
+            let pass = recover();
+            tokio::pin!(pass);
+            tokio::select! {
+                result = &mut pass => {
+                    assert!(!result.unwrap());
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                () = async {
+                    while active(channel).is_none() {
+                        tokio::task::yield_now().await;
+                    }
+                } => {}
+            }
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(11)).await;
+            tokio::time::resume();
+            assert!(!pass.await.unwrap());
+            break;
+        }
+        assert!(custody_open(channel));
+        let seat = active(channel).expect("the recovery timeout must not release an active prompt");
+        assert!(!recover().await.unwrap());
+        assert!(Arc::ptr_eq(&seat, &active(channel).unwrap()));
+        if logical != channel {
+            assert!(active(logical).is_none());
+        }
+    }
+
+    async fn recorded_sealed_exit(
+        restart: bool,
+        bot: Option<u64>,
+        completion_key: Option<u64>,
+        restart_live: Option<u64>,
+    ) {
         use super::super::super::intake_gate::busy_inject::payload_tests;
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner,
@@ -773,22 +856,36 @@ mod tests {
             nonce: nonce.parse().unwrap(),
         };
         let channel_name = channel.to_string();
+        let logical = restart_live.unwrap_or(channel.get());
         let _hosts = crate::config::session_hosts::force_for_test(
             Some("agy-fixture"),
-            &[(channel.get(), "agy-fixture")],
+            &[(logical, "agy-fixture")],
         )
         .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
-        assert!(recorded_endpoint(channel.get(), channel.get()).is_some());
+        assert!(recorded_endpoint(channel.get(), logical).is_some());
         let config = serde_json::from_value(json!({
             "server": {},
             "agents": [{"id": "fixture", "name": "Fixture", "channels":{
-                "antigravity": {"id": channel_name, "runtime":"tui"}
+                "antigravity": {"id": logical.to_string(), "runtime":"tui"}
             }}],
-            "tui_o": {"writer":{"channels":[channel.get()],"all_tui":false}},
+            "tui_o": {"writer":{"channels":[logical],"all_tui":false}},
         }))
         .unwrap();
         let snapshot = BootChannels::validate(&config).unwrap();
-        assert!(snapshot.agy_target(channel.get()).is_some());
+        if logical != channel.get() {
+            let thread = serde_json::from_value(json!({
+                "id":channel_name, "parent_id":logical.to_string(), "type":11, "name":"fixture"
+            }))
+            .unwrap();
+            assert!(snapshot.record_agy_thread(&thread));
+        }
+        assert_eq!(
+            snapshot
+                .agy_target(channel.get())
+                .unwrap()
+                .logical_channel(),
+            logical
+        );
         let _selection = cutover::test_override::force_boot(snapshot);
         let fixture = |generation| {
             let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -881,6 +978,7 @@ mod tests {
         let (person_message, _) = crate::services::discord::queue_io::input_owner::origin::InputOrigin::imessage_identity(
             channel.get(), Some("imessage"), steering_person.metadata.as_ref(),
         ).unwrap();
+        let mut replacement = None;
         await_within(async {
         let child = payload_tests::acp_child(execution, answered);
         let running = tokio::spawn(relay.run(child));
@@ -895,8 +993,20 @@ mod tests {
             cause, output::prompt_action(turn), Direction::Request, Some(1.into()),
             json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId": execution}}),
         )).await.unwrap();
+        let mut completion = Some(controller);
         if let Some(id) = bot {
-            let _seat = steering_tests::seat(&mut controller, &relay_dir, &header, turn, gateway).await;
+            let _seat = if restart_live.is_some() {
+                drop(completion.take());
+                replacement = Some(boot(true));
+                shared = fixture(process_generation());
+                shared.restart.reconcile_done.store(true, Ordering::Release);
+                Box::pin(recover_live(
+                    &shared, root.path(), &gate, &relay_dir, &header, logical,
+                )).await;
+                None
+            } else {
+                Some(steering_tests::seat(completion.as_mut().unwrap(), &relay_dir, &header, turn, gateway).await)
+            };
             if id >= crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE {
                 Box::pin(steer_http(&shared, channel, id)).await;
             } else {
@@ -910,7 +1020,7 @@ mod tests {
                 WriterSelection {
                     root: root.path().to_owned(),
                     destination: channel.get(),
-                    logical_channel: channel.get(),
+                    logical_channel: logical,
                     generation: NonZeroU64::MIN,
                 },
                 ImessageSource::from_guid("steering-fixture").unwrap(),
@@ -926,6 +1036,10 @@ mod tests {
                 }
             })).await;
         }
+        let mut controller = match completion {
+            Some(controller) => controller,
+            None => Controller::attach(&relay_dir, &header).await.unwrap(),
+        };
         let cause = controller.intent(json!({"kind":"complete_fixture"})).await.unwrap().start;
         if let Err(error) = controller.accept(send(
             cause, "fixture-complete".into(), Direction::Notification, None,
@@ -937,14 +1051,27 @@ mod tests {
         if let Some(id) = bot {
             steering_tests::assert_steered(&relay_dir, &header, turn, id);
             steering_tests::assert_steered(&relay_dir, &header, turn, person_message);
+            if restart_live.is_some() {
+                use crate::services::agy_acp::relay::{Prefix, Record};
+                let mut log = Prefix::open(&relay_dir, &header).unwrap();
+                let end = log.durable_end().unwrap();
+                let mut members = Vec::new();
+                while let Some(entry) = log.next_until(end).unwrap() {
+                    if let Record::Accepted { action, .. } = entry.record {
+                        members.extend(action.members);
+                    }
+                }
+                assert_eq!(members, [id, person_message].map(|message| crate::db::turns::discord_turn_id(channel.get(), message)));
+            }
         }
     }, WAIT_CAP).await;
 
-        let _replacement = restart.then(|| boot(true));
-        if restart {
+        if restart && replacement.is_none() {
+            replacement = Some(boot(true));
             assert!(shared.restart.current_generation < process_generation());
             shared = fixture(process_generation());
         }
+        let _replacement = replacement;
         boot_recovery::scan_journal_custody(&provider).unwrap();
         if restart {
             assert!(!idle_clear(root.path(), channel.get(), execution));
@@ -1132,7 +1259,12 @@ mod tests {
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
 
         if answered {
+            assert!(!custody_open(channel.get()));
+            assert!(crate::services::agy_acp::recorded_steering::active(channel.get()).is_none());
             let next = MessageId::new(original.get() + 1);
+            if restart_live.is_some() {
+                assert!(candidate(&shared, &provider, (channel, next), false).is_some());
+            }
             let token = Arc::new(CancelToken::new());
             assert!(start_next(&shared, channel, token, user, next, None).await);
             gate.close();
