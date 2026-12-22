@@ -490,7 +490,7 @@ pub(super) fn start_ordered_hook_relay_worker(queue_dir: &Path) -> Result<(), St
         "services::claude_tui::hook_relay::tests::non_wait_relay_worker_subprocess_entry",
     ]);
     super::spawn_reentry_worker(
-        command,
+        &mut command,
         encoded,
         NON_WAIT_RELAY_WORKER_ENV,
         FAILURE_MARKER_WORKER_ENV,

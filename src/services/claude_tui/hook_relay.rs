@@ -647,7 +647,7 @@ fn handoff_hook_relay_failure(
         "services::claude_tui::hook_relay::tests::failure_marker_worker_subprocess_entry",
     ]);
     spawn_reentry_worker(
-        command,
+        &mut command,
         encoded,
         FAILURE_MARKER_WORKER_ENV,
         NON_WAIT_RELAY_WORKER_ENV,
@@ -1440,13 +1440,13 @@ fn reentry_command(label: &str) -> Result<Command, String> {
 }
 
 fn spawn_reentry_worker(
-    mut command: Command,
+    command: &mut Command,
     encoded: String,
     set: &str,
     clear: &str,
     label: &str,
 ) -> Result<(), String> {
-    crate::config::test_instance::configure_reentry_command(&mut command)?;
+    crate::config::test_instance::configure_reentry_command(command)?;
     let child = command
         .env(set, encoded)
         .env_remove(clear)
