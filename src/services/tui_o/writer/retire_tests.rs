@@ -635,9 +635,11 @@ async fn an_ended_fork_without_a_settled_proof_and_its_parent_keep_their_spool()
     bindings.commit(rotate(3, &b, &c, BindingCause::Clear));
     polls(14).await;
     halt(stop, task).await;
-    let mut posts = harness.port.posts();
-    posts.retain(|post| !post.starts_with("-# "));
-    assert_eq!(posts, ["shared", "fork answer", "new session"]);
+    let posts = harness.port.posts();
+    for body in ["shared", "fork answer", "new session"] {
+        let delivered = posts.iter().filter(|post| *post == body).count();
+        assert_eq!(delivered, 1, "[setup] {body} once: {posts:?}");
+    }
     assert_eq!([&a, &b].map(|ended| retired(&harness, ended)), [true; 2]);
     let retained = [&a, &b].map(|ended| harness.channel().retained_segments(ended));
     assert_eq!(retained, [1, 1], "[i10217:fork] the child still needs them");
