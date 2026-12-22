@@ -958,11 +958,11 @@ pub(in crate::services::discord) async fn handle_event(
                     checkpoint();
                 }
             } else if settle_checkpoint {
-                super::dispatch_live_text_intake(&deps, submission, checkpoint)
+                super::dispatch_live_text_intake(&deps, submission, Box::new(checkpoint))
                     .instrument(trace)
                     .await?;
             } else if o_selected {
-                super::intake_dispatch::dispatch_o_hold_intake(&deps, submission, checkpoint)
+                super::intake_dispatch::dispatch_o_hold_intake(&deps, submission, Box::new(checkpoint))
                     .instrument(trace)
                     .await?;
             } else {
