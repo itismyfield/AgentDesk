@@ -1263,7 +1263,7 @@ mod tests {
         for id in bot.into_iter().flat_map(|id| [id, person_message]) {
             use crate::db::turns::{discord_turn_id, find_origin_receipt};
             let origin = discord_turn_id(channel.get(), id);
-            let receipt = find_origin_receipt(&pool, &origin, "", &[channel.to_string()])
+            let receipt = find_origin_receipt(&pool, &origin, "", &[logical.to_string()])
                 .await
                 .unwrap()
                 .unwrap();
