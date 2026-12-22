@@ -102,6 +102,17 @@ pub async fn finalize_and_drain_queued_turns(
                     .lock(channel_id)
                     .try_lock_owned()
                 {
+                    Ok(transition_guard)
+                        if (shared_owned.router_ports.promote_readiness_blocked)(
+                            &shared_owned,
+                            &bot_owner_provider,
+                            channel_id,
+                        )
+                        .await =>
+                    {
+                        drop(transition_guard);
+                        MailboxTakeNextSoftOutcome::default()
+                    }
                     Ok(transition_guard) => {
                         super::super::queue_dispatch::mailbox_take_next_automatic_under_transition(
                             &shared_owned,
@@ -234,6 +245,19 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     type TestGatewayFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+    fn hosted_queue(busy: bool) -> Arc<SharedData> {
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .router_ports
+            .promote_readiness_blocked = if busy {
+            |_, _, _| Box::pin(async { true })
+        } else {
+            |_, _, _| Box::pin(async { false })
+        };
+        shared
+    }
 
     struct FailingQueuedDispatchGateway;
     struct DisconnectedGateway;
@@ -529,11 +553,7 @@ mod tests {
     #[tokio::test]
     async fn busy_host_keeps_the_original_queued_before_finalizer_dispatch_4270() {
         let runtime = crate::config::TestRuntimeRootGuard::new();
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .router_ports
-            .promote_readiness_blocked = |_, _, _| Box::pin(async { true });
+        let shared = hosted_queue(true);
         shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
         shared.restart.global_finalizing.store(1, Ordering::Relaxed);
         let channel = ChannelId::new(4_270_701);
@@ -575,7 +595,7 @@ mod tests {
     fn session_transition_fences_finalizer_dequeue_and_preserves_fifo_4794() {
         let tmp = tempfile::tempdir().expect("runtime root");
         let _root_guard = crate::config::set_agentdesk_root_for_test(tmp.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = hosted_queue(false);
 
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -676,7 +696,7 @@ mod tests {
     fn stale_queue_flag_skips_capped_retry_and_dispatches_unrelated_backlog_4893() {
         let tmp = tempfile::tempdir().expect("runtime root");
         let _root_guard = crate::config::set_agentdesk_root_for_test(tmp.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = hosted_queue(false);
 
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -751,7 +771,7 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let shared = crate::services::discord::make_shared_data_for_tests();
+                let shared = hosted_queue(false);
                 shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
                 shared.restart.global_finalizing.store(1, Ordering::Relaxed);
                 let provider = ProviderKind::Claude;
@@ -802,7 +822,7 @@ mod tests {
         let _runtime = crate::config::TestRuntimeRootGuard::new();
         let root = tempfile::tempdir().unwrap();
         let _binding = BindingRoot::enter(root.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = hosted_queue(false);
         let provider = ProviderKind::Claude;
         let user = r#"{"type":"user","uuid":"a","message":{"content":"direct"}}"#;
         let end = r#"{"type":"system","subtype":"turn_duration"}"#;

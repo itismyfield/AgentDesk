@@ -13,7 +13,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     promote_readiness_blocked: |_, _, _| unexpected_port("promote_readiness_blocked"),
     admit_and_finish_queued: |_, _, _| unexpected_port("admit_and_finish_queued"),
     start_exact_retry: |_, _, _, _| unexpected_port("start_exact_retry"),
-    defer_promoted_dispatch: |_, _, _, _, _| unexpected_port("defer_promoted_dispatch"),
     queued_head_inject_covers: |_, _| unexpected_port("queued_head_inject_covers"),
     watch_queued_parent: |_, _, _, _| unexpected_port("watch_queued_parent"),
     queued_head_ready: |_, _| unexpected_port("queued_head_ready"),
