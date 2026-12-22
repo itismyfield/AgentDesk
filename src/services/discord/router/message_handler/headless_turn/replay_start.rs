@@ -1,19 +1,21 @@
 //! Headless starts keep their reservation, source and prepared side inputs across an exact retry.
-use super::super::foreign_row::Headless;
+use super::super::foreign_row::{Headless, StartCustody};
 use super::super::provider_dispatch::replay_scope;
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::gateway::{DiscordGateway, HeadlessExactGateway, TurnGateway};
 use crate::services::discord::health::turn_deliver;
+use crate::services::discord::inflight::CreateNewInflightError;
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::replay_policy::{self, ExactHandoff, ExactRetry};
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, PreparedEffectProjection, ReplayPreflight, ReplayStart, StartStop,
 };
 use crate::services::turn_host::HerdrRefusal;
+use tokio::time::Instant as RetryDeadline;
 
-tokio::task_local! { static REENTRY: Arc<OwnedRequest>; }
+tokio::task_local! { static REENTRY: (Arc<OwnedRequest>, std::cell::Cell<RetryDeadline>); }
 
 pub(super) struct Request<'a> {
     pub ctx: &'a serenity::Context,
@@ -148,25 +150,15 @@ impl Request<'_> {
             self.shared.pg_pool.as_ref(),
             self.provider,
             self.channel.get(),
-            || async {
-                if let (Some(parent), Some(name)) = (cold_parent_name, self.channel_hint)
-                    && name == session_runtime::synthetic_thread_channel_name(parent, self.channel)
-                {
-                    let logical = self.provider.build_tmux_session_name(name);
-                    let preferred = build_namespaced_session_key(
-                        &self.shared.token_hash,
-                        self.provider,
-                        &logical,
-                    );
-                    return crate::services::discord::session_locator::verified_thread_key(
-                        self.shared,
-                        self.provider,
-                        self.channel.get(),
-                        preferred,
-                    )
-                    .await;
-                }
-                headless_session_key(self.shared, self.channel, self.provider).await
+            || {
+                planned_session_key(
+                    self.shared,
+                    self.channel,
+                    self.provider,
+                    self.channel_hint,
+                    self.metadata,
+                    cold_parent_name,
+                )
             },
         )
         .await
@@ -191,7 +183,11 @@ impl Request<'_> {
         #[cfg(unix)]
         if !bypass_unsupported
             && let Some(logical) = local_channel
-            && !matches!(refusal, Some(HerdrRefusal::HostedRowUnreadable { .. }))
+            && match &refusal {
+                None | Some(HerdrRefusal::ProviderUnsupported { .. }) => true,
+                Some(HerdrRefusal::HostedRowUnreadable { .. }) => false,
+                _ => !self.reservation.http_input,
+            }
             && super::super::agy_recorded::expects_recorded_writer(
                 self.provider,
                 self.channel,
@@ -263,27 +259,27 @@ impl Request<'_> {
         state: &mut InflightTurnState,
         cancel: &Arc<CancelToken>,
         parent: Option<u64>,
-        http_input: bool,
+        custody: StartCustody,
     ) -> Result<
         Headless<Option<super::super::provider_dispatch::AgyForeground>>,
         HeadlessTurnStartError,
     > {
         use super::super::provider_dispatch::AgyForeground;
         AgyForeground::stamp_http(state);
-        let created = crate::services::discord::inflight::save_inflight_state_create_new(state);
+        let created = create_inflight_for_start(state, cancel).await;
         let Headless::Proceed(saved) = super::super::foreign_row::admit_headless(
             self.shared,
             self.provider,
             state,
             cancel,
             created,
-            http_input,
+            custody,
         )
         .await?
         else {
             return Ok(Headless::Queued);
         };
-        if http_input && saved {
+        if custody == StartCustody::Http && saved {
             super::super::intake_turn::inflight_create_log::record_turn_start_origin(
                 self.shared,
                 self.provider,
@@ -423,7 +419,7 @@ impl Request<'_> {
         token: &Arc<CancelToken>,
     ) -> Result<Option<ReplayStart>, HeadlessTurnStartError> {
         let reply = prepared.reply;
-        match self.admit(state, prepared).await {
+        match self.admit(state, prepared, token).await {
             Ok((start, fresh)) => {
                 if fresh {
                     *session_id = None;
@@ -437,6 +433,9 @@ impl Request<'_> {
                 unwind_unstarted_turn(self.shared, self.channel, token).await;
                 match stop {
                     StartStop::Consumed => Ok(None),
+                    StartStop::Deferred(reason) if retrying() => {
+                        Err(HeadlessTurnStartError::Internal(reason))
+                    }
                     StartStop::Deferred(reason) => Err(HeadlessTurnStartError::Conflict(reason)),
                 }
             }
@@ -467,9 +466,9 @@ impl Request<'_> {
 
     async fn preflight(&self) -> Result<(), StartStop> {
         if retrying() {
-            return if REENTRY
-                .with(|old| old.provider == *self.provider && old.agent.as_deref() == self.agent)
-            {
+            return if REENTRY.with(|(old, _)| {
+                old.provider == *self.provider && old.agent.as_deref() == self.agent
+            }) {
                 Ok(())
             } else {
                 Err(StartStop::Deferred("headless exact owner changed".into()))
@@ -504,6 +503,7 @@ impl Request<'_> {
         &self,
         inflight: &mut InflightTurnState,
         prepared: Prepared<'_>,
+        token: &Arc<CancelToken>,
     ) -> Result<(ReplayStart, bool), StartStop> {
         let channel = self.channel.to_string();
         let Some(retry) = replay_policy::take_continuation() else {
@@ -522,7 +522,7 @@ impl Request<'_> {
             .session_key
             .ok_or_else(|| StartStop::Deferred("headless session is unbound".into()))?;
         if REENTRY
-            .try_with(|old| old.session_key.as_str() != session_key || old.cwd != prepared.cwd)
+            .try_with(|(old, _)| old.session_key.as_str() != session_key || old.cwd != prepared.cwd)
             .unwrap_or(false)
         {
             return Err(StartStop::Deferred(
@@ -578,7 +578,16 @@ impl Request<'_> {
             inflight,
             input,
             projection,
-            Some(retry),
+            Some((retry, async {
+                match current_retry() {
+                    Some((old, deadline)) => old.wait_ready(deadline, Some(token)).await,
+                    None => crate::services::discord::inflight::load_inflight_state(
+                        self.provider,
+                        self.channel.get(),
+                    )
+                    .is_none(),
+                }
+            })),
             scope,
         )
         .await
@@ -722,20 +731,12 @@ impl OwnedRequest {
         {
             return ExactHandoff::Refused;
         }
-        if !wait_for_retry_owner(
-            &self.shared,
-            &self.provider,
-            channel,
-            self.receipt,
-            self.reservation.user_msg_id.get(),
-        )
-        .await
-        {
-            return ExactHandoff::Refused;
-        }
-        let context = Arc::clone(&self);
+        let deadline = RetryDeadline::now() + std::time::Duration::from_secs(30);
         REENTRY
-            .scope(context, async {
+            .scope((Arc::clone(&self), std::cell::Cell::new(deadline)), async {
+                if !self.wait_ready(deadline, None).await {
+                    return ExactHandoff::Refused;
+                }
                 let start = super::start_reserved_headless_turn_with_owner(
                     &self.ctx,
                     channel,
@@ -755,43 +756,215 @@ impl OwnedRequest {
                     start,
                 );
                 let (result, handoff) = replay_policy::hand_over(retry.permit, start).await;
-                if let Err(error) = result {
-                    tracing::warn!(%error, "headless exact start refused");
+                match result {
+                    Ok(outcome) if outcome.status == crate::services::turn_orchestrator::HeadlessTurnStartStatus::Started => handoff,
+                    Err(error) => {
+                        tracing::warn!(%error, "headless exact start refused");
+                        ExactHandoff::Refused
+                    }
+                    Ok(_) => ExactHandoff::Refused,
                 }
-                handoff
             })
             .await
     }
+
+    async fn wait_ready(&self, deadline: RetryDeadline, held: Option<&Arc<CancelToken>>) -> bool {
+        wait_for_retry_owner(
+            &self.shared,
+            &self.provider,
+            self.channel,
+            (
+                self.receipt,
+                self.reservation.user_msg_id.get(),
+                &self.sources,
+            ),
+            deadline,
+            held,
+        )
+        .await
+    }
 }
 
-/// Waits for the previous owner to retire; beginning still needs the exact permit.
+fn current_retry() -> Option<(Arc<OwnedRequest>, RetryDeadline)> {
+    REENTRY
+        .try_with(|(old, clock)| (Arc::clone(old), clock.get()))
+        .ok()
+}
+
+async fn await_owner_change(
+    events: &mut tokio::sync::broadcast::Receiver<
+        crate::services::discord::turn_completion_events::TurnCompletionEvent,
+    >,
+    channel: ChannelId,
+    deadline: RetryDeadline,
+) -> bool {
+    let now = RetryDeadline::now();
+    if now >= deadline {
+        return false;
+    }
+    let next_check = (now + std::time::Duration::from_millis(50)).min(deadline);
+    while let Ok(Ok(event)) = tokio::time::timeout_at(next_check, events.recv()).await {
+        if event.channel_id == channel {
+            break;
+        }
+    }
+    RetryDeadline::now() < deadline
+}
+
 pub(super) async fn wait_for_retry_owner(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    receipt: i64,
-    message: u64,
+    (receipt, message, sources): (i64, u64, &[u64]),
+    mut deadline: RetryDeadline,
+    held: Option<&Arc<CancelToken>>,
 ) -> bool {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut events = shared.turn_completion_events.subscribe();
     loop {
-        let busy = crate::services::discord::mailbox_snapshot(shared, channel)
-            .await
-            .cancel_token
-            .is_some();
-        let prior =
-            crate::services::discord::inflight::load_inflight_state(provider, channel.get());
-        if prior.as_ref().is_some_and(|prior| {
-            prior.replay_receipt_id != Some(receipt) || prior.user_msg_id != message
-        }) {
+        let Ok(snapshot) = shared.mailbox(channel).try_snapshot().await else {
+            return false;
+        };
+        let busy = if let Some(held) = held {
+            if held.cancelled.load(std::sync::atomic::Ordering::SeqCst)
+                || !snapshot
+                    .cancel_token
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, held))
+                || snapshot.active_user_message_id.map(|id| id.get()) != Some(message)
+            {
+                return false;
+            }
+            false
+        } else {
+            snapshot.cancel_token.is_some()
+        };
+        let Ok(prior) = crate::services::discord::inflight::load_inflight_state_read_only_result(
+            provider,
+            channel.get(),
+        ) else {
+            return false;
+        };
+        let overlaps = |id| id == message || sources.contains(&id);
+        if let Some(id) = snapshot.active_user_message_id
+            && id.get() != message
+            && (overlaps(id.get())
+                || snapshot
+                    .active_absorbed_source_ids
+                    .iter()
+                    .any(|id| overlaps(id.get())))
+        {
             return false;
         }
-        if !busy && prior.is_none() {
+        if let Some(prior) = &prior {
+            if prior.channel_id != channel.get()
+                || prior.provider != provider.as_str()
+                || held.is_some_and(|token| {
+                    token.turn_nonce().is_some()
+                        && prior.turn_nonce.as_deref() == token.turn_nonce()
+                })
+            {
+                return false;
+            }
+            let same_message = prior.user_msg_id == message;
+            let same_receipt = prior.replay_receipt_id == Some(receipt);
+            if same_message != same_receipt
+                || (!same_message
+                    && (overlaps(prior.user_msg_id)
+                        || prior.source_message_ids.iter().copied().any(overlaps)))
+            {
+                return false;
+            }
+        } else if !busy {
             return true;
         }
-        if tokio::time::Instant::now() >= deadline {
+        if held.is_none()
+            && let (Some(token), Some(id), Some(owner)) = (
+                snapshot.cancel_token.as_ref(),
+                snapshot.active_user_message_id,
+                snapshot.active_request_owner,
+            )
+            && id.get() != message
+            && !token.cancelled.load(std::sync::atomic::Ordering::SeqCst)
+            && token.turn_nonce().is_some()
+            && token.turn_nonce() == snapshot.active_turn_nonce.as_deref()
+            && prior.as_ref().is_none_or(|row| {
+                row.user_msg_id == id.get()
+                    && row.request_owner_user_id == owner.get()
+                    && row.turn_nonce.as_deref() == token.turn_nonce()
+            })
+        {
+            let wait = super::super::turn_lifecycle::token_released;
+            let started = RetryDeadline::now();
+            let mailbox = shared.mailbox(channel);
+            let check = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                wait(shared, channel, &mailbox, token),
+            )
+            .await;
+            if matches!(check, Ok(Err(_))) {
+                return false;
+            }
+            deadline += started.elapsed();
+            let _ = REENTRY.try_with(|(_, clock)| clock.set(deadline));
+            continue;
+        }
+        if !await_owner_change(&mut events, channel, deadline).await {
             return false;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+pub(super) async fn wait_for_claim<F, T, E>(mut claim: impl FnMut() -> F) -> Result<T, E>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    let Some((old, _)) = current_retry() else {
+        return claim().await;
+    };
+    let mut events = old.shared.turn_completion_events.subscribe();
+    loop {
+        let error = match claim().await {
+            Ok(held) => return Ok(held),
+            Err(error) => error,
+        };
+        if !old
+            .wait_ready(REENTRY.with(|(_, clock)| clock.get()), None)
+            .await
+            || !await_owner_change(
+                &mut events,
+                old.channel,
+                REENTRY.with(|(_, clock)| clock.get()),
+            )
+            .await
+        {
+            return Err(error);
+        }
+    }
+}
+
+async fn create_inflight_for_start(
+    state: &InflightTurnState,
+    token: &Arc<CancelToken>,
+) -> Result<(), CreateNewInflightError> {
+    let create = crate::services::discord::inflight::save_inflight_state_create_new;
+    let Some((old, deadline)) = current_retry() else {
+        return create(state);
+    };
+    loop {
+        if !old.wait_ready(deadline, Some(token)).await {
+            return Err(CreateNewInflightError::Internal(
+                "exact retry lost inflight ownership".into(),
+            ));
+        }
+        match create(state) {
+            Err(CreateNewInflightError::AlreadyExists) if RetryDeadline::now() < deadline => {}
+            Err(CreateNewInflightError::AlreadyExists) => {
+                return Err(CreateNewInflightError::Internal(
+                    "exact retry inflight ownership timed out".into(),
+                ));
+            }
+            result => return result,
+        }
     }
 }
 
@@ -800,12 +973,14 @@ pub(super) fn retrying() -> bool {
 }
 
 pub(super) fn reply(current: Option<String>) -> Option<String> {
-    REENTRY.try_with(|old| old.reply.clone()).unwrap_or(current)
+    REENTRY
+        .try_with(|(old, _)| old.reply.clone())
+        .unwrap_or(current)
 }
 
 pub(super) fn take_uploads(current: &mut PendingUploads) -> PendingUploads {
     REENTRY
-        .try_with(|old| old.uploads.clone())
+        .try_with(|(old, _)| old.uploads.clone())
         .unwrap_or_else(|_| std::mem::take(current))
 }
 

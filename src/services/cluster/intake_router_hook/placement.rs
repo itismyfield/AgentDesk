@@ -30,32 +30,31 @@ pub(super) async fn route_by_preference(
     // routing. It is a single value shared by the agent's cc and cdx
     // channels, so on a paired agent it disagrees with the bot that is
     // actually handling this message. `ctx.provider` is that bot.
-    let (agent_id, _agent_provider, preferred_labels) =
-        match agent_id_and_preferred_labels(pool, ctx.policy_channel_id).await {
-            Ok(Some((agent_id, provider, labels))) => (agent_id, provider, labels),
-            Ok(None) => {
-                if !requirements.is_empty() || preferred_node.is_some() {
-                    return Err(required_block(
-                        "agent disappeared while validating execution requirements".into(),
-                    ));
-                }
-                return Err(apply_observe_mode(
-                    ctx.mode,
-                    IntakeRouterDecision::RanLocal {
-                        reason: RanLocalReason::NoAgentForChannel,
-                    },
+    let (agent_id, _agent_provider, preferred_labels) = match ctx.agent(pool).await {
+        Ok(Some((agent_id, provider, labels))) => (agent_id, provider, labels),
+        Ok(None) => {
+            if !requirements.is_empty() || preferred_node.is_some() {
+                return Err(required_block(
+                    "agent disappeared while validating execution requirements".into(),
                 ));
             }
-            Err(error) => {
-                if !requirements.is_empty() || preferred_node.is_some() {
-                    return Err(required_block(error.to_string()));
-                }
-                return Err(apply_observe_mode(
-                    ctx.mode,
-                    preferred_label_dependency_fallback(format!("agent lookup: {error}")),
-                ));
+            return Err(apply_observe_mode(
+                ctx.mode,
+                IntakeRouterDecision::RanLocal {
+                    reason: RanLocalReason::NoAgentForChannel,
+                },
+            ));
+        }
+        Err(error) => {
+            if !requirements.is_empty() || preferred_node.is_some() {
+                return Err(required_block(error.to_string()));
             }
-        };
+            return Err(apply_observe_mode(
+                ctx.mode,
+                preferred_label_dependency_fallback(format!("agent lookup: {error}")),
+            ));
+        }
+    };
 
     if preferred_labels.is_empty() && requirements.is_empty() && !capacity_aware {
         return Err(apply_observe_mode(
@@ -68,12 +67,7 @@ pub(super) async fn route_by_preference(
 
     let auth_profile = readiness::expected_auth_profile(ctx.provider, ctx.channel_id, &agent_id);
     let mut waiting_for_first_evidence = false;
-    let mut candidates = match crate::services::cluster::node_registry::list_worker_nodes(
-        pool,
-        worker_heartbeat_lease_secs(),
-    )
-    .await
-    {
+    let mut candidates = match ctx.nodes(pool).await {
         Ok(mut nodes) => {
             if capacity_aware {
                 execution_capacity::rank(&mut nodes, preferred_node);
@@ -87,17 +81,13 @@ pub(super) async fn route_by_preference(
                 {
                     return false;
                 }
-                let mut reasons =
-                    readiness::evaluate_declared(node, ctx.provider, &auth_profile).reasons;
-                if reasons.is_empty() && preferred_node.is_some() {
-                    reasons = readiness::evaluate(
-                        node,
-                        ctx.provider,
-                        &auth_profile,
-                        chrono::Utc::now().timestamp_millis(),
-                    )
-                    .reasons;
-                }
+                let mut reasons = readiness::placement_readiness(
+                    node,
+                    ctx.provider,
+                    &auth_profile,
+                    preferred_node.is_some(),
+                )
+                .reasons;
                 reasons.extend(required_node_reasons(node, requirements));
                 if reasons.is_empty() {
                     return true;
@@ -232,12 +222,7 @@ pub(super) async fn route_node_override_without_owner(
             },
         )
     };
-    let nodes = crate::services::cluster::node_registry::list_worker_nodes(
-        pool,
-        worker_heartbeat_lease_secs(),
-    )
-    .await
-    .map_err(|_| unavailable())?;
+    let nodes = ctx.nodes(pool).await.map_err(|_| unavailable())?;
     let target_online = nodes.iter().any(|node| {
         node.get("instance_id").and_then(|value| value.as_str()) == Some(target)
             && node

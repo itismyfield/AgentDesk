@@ -164,3 +164,47 @@ fn rowless_writer_thread_first_input_releases_after_writer_resumes_pg() {
         assert!(intake.posts.to(THREAD_PARENT).is_empty());
     });
 }
+
+#[test]
+fn cold_thread_http_start_resumes_when_writer_recovers_pg() {
+    let fx = Fixture::new("cold-thread-writer", None);
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let hosting = HostingFixture::new();
+    let intake = Intake::thread(&fx, &started, THREAD_PARENT, false);
+    hosting.install();
+    answer_input(&fx, &intake, &started);
+    intake.runtime.block_on(async {
+        let app = thread_app(&fx, &intake).await;
+        intake
+            .shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .remove(&ChannelId::new(CHANNEL));
+        intake.writer_gate.uncertain_for_test();
+        let (status, body) = call_target(
+            &app,
+            "start",
+            "cold-thread-writer",
+            "imessage",
+            Some(CHANNEL),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "accepted");
+        tokio::time::timeout(LIMIT, async {
+            use discord::queue_io::input_owner::held_watch;
+            while !held_watch::has_watch(CHANNEL) || held_watch::armed(CHANNEL) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("writer hold under observation");
+        intake.writer_gate.acquired();
+        completed(&intake, 1).await;
+        assert!(intake.posts.to(THREAD_PARENT).is_empty());
+    });
+}

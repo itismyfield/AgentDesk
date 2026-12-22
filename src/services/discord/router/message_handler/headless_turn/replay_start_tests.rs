@@ -14,12 +14,20 @@ fn child(name: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy)]
+enum Reader {
+    Done,
+    Broken,
+}
+
+type IdleReport = (Option<String>, bool);
+
 pub(crate) struct Host {
     pub(crate) shared: Arc<SharedData>,
     pub(crate) registry: Arc<health::HealthRegistry>,
     pub(crate) pool: sqlx::PgPool,
     pub(crate) mock: discord_mock::DiscordMockState,
-    terminal_ack: Arc<std::sync::Mutex<Option<String>>>,
+    terminal_ack: Arc<std::sync::Mutex<Option<IdleReport>>>,
     servers: Vec<tokio::task::JoinHandle<()>>,
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
@@ -125,8 +133,8 @@ impl Host {
                         let channel = body.channel_id.clone();
                         let fenced = query.expected_turn_nonce.is_some();
                         let result = hook_session_with_query(state, query, body).await;
-                        if terminal && fenced && result.is_ok() {
-                            *confirmed.lock().unwrap() = channel;
+                        if terminal {
+                            *confirmed.lock().unwrap() = Some((channel, fenced && result.is_ok()));
                         }
                         if terminal
                             && std::env::var("ADK_TEST_REPLAY_PEER_ROLE").ok().as_deref()
@@ -321,7 +329,17 @@ impl Host {
         channel: ChannelId,
         phase: &str,
     ) -> impl Future<Output = (String, Option<String>)> {
+        self.capture_with_reader(channel, phase, None)
+    }
+
+    fn capture_with_reader(
+        &self,
+        channel: ChannelId,
+        phase: &str,
+        reader: Option<Reader>,
+    ) -> impl Future<Output = (String, Option<String>)> {
         use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
+        use crate::services::discord::replay_policy::live::{Seen, TerminalKind};
         use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
         let response = format!("fixture answer {channel} {phase}");
         let answer = input_result::set_result(channel.get(), response.clone());
@@ -338,6 +356,25 @@ impl Host {
                 .expect("provider dispatch")
                 .unwrap();
             let input = submitted.await.unwrap();
+            if let Some(reader) = reader {
+                let token = self
+                    .shared
+                    .mailbox(channel)
+                    .snapshot()
+                    .await
+                    .cancel_token
+                    .unwrap();
+                let live = token.replay_attempt().unwrap();
+                match reader {
+                    Reader::Done => {
+                        live.record(Seen::Terminal(TerminalKind::Done));
+                        live.record(Seen::StdoutEof);
+                        live.record(Seen::Exited { waited: true });
+                        live.record(Seen::StderrDrained);
+                    }
+                    Reader::Broken => live.record(Seen::Broken),
+                }
+            }
             release.send(()).unwrap();
             tokio::time::timeout(wait, bridge_completed)
                 .await
@@ -358,7 +395,8 @@ impl Host {
             assert_eq!(self.mock.visible_delivery_count(wire), 1, "{response}");
             assert_eq!(
                 self.terminal_ack.lock().unwrap().take(),
-                Some(channel.to_string()),
+                (!matches!(reader, Some(Reader::Broken)))
+                    .then(|| (Some(channel.to_string()), true)),
                 "unconfirmed terminal session update for {response}"
             );
             (input.prompt, input.session_id)
@@ -392,6 +430,362 @@ impl Host {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn exact_retry_waits_for_foreign_turn_arriving_during_retirement() {
+    use crate::services::discord::{inflight, make_shared_data_for_tests};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(9_747_991);
+    let put = |message, receipt, token: Option<&CancelToken>| {
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel.get(),
+            None,
+            7,
+            message,
+            0,
+            "reserved input".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        row.replay_receipt_id = receipt;
+        row.turn_nonce = token.and_then(CancelToken::turn_nonce).map(str::to_owned);
+        inflight::save_inflight_state_create_new(&row).unwrap();
+    };
+    let wait = || {
+        replay_start::wait_for_retry_owner(
+            &shared,
+            &provider,
+            channel,
+            (31, 101, &[103]),
+            tokio::time::Instant::now() + Duration::from_secs(30),
+            None,
+        )
+    };
+    put(101, Some(31), None);
+    let mut ready = Box::pin(wait());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(60), ready.as_mut())
+            .await
+            .is_err()
+    );
+    assert!(inflight::clear_inflight_state(&provider, channel.get()));
+    let other = Arc::new(CancelToken::new());
+    assert!(
+        crate::services::discord::mailbox_try_start_turn(
+            &shared,
+            channel,
+            other.clone(),
+            UserId::new(7),
+            MessageId::new(102),
+        )
+        .await
+    );
+    put(102, Some(32), Some(&other));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(31), ready.as_mut())
+            .await
+            .is_err()
+    );
+    let foreign = inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
+    assert_eq!(
+        (foreign.user_msg_id, foreign.replay_receipt_id),
+        (102, Some(32))
+    );
+    assert!(inflight::clear_inflight_state(&provider, channel.get()));
+    let finished = crate::services::discord::mailbox_finish::mailbox_finish_turn_if_matches(
+        &shared,
+        &provider,
+        channel,
+        MessageId::new(102),
+    )
+    .await;
+    assert!(
+        finished
+            .removed_token
+            .is_some_and(|token| Arc::ptr_eq(&token, &other))
+    );
+    assert!(ready.await);
+    put(102, Some(32), None);
+    assert!(!wait().await);
+    assert!(inflight::clear_inflight_state(&provider, channel.get()));
+    put(103, Some(33), None);
+    assert!(!wait().await);
+    assert!(inflight::clear_inflight_state(&provider, channel.get()));
+    put(101, Some(32), None);
+    assert!(!wait().await);
+    assert!(inflight::clear_inflight_state(&provider, channel.get()));
+    let token = Arc::new(CancelToken::new());
+    assert!(
+        crate::services::discord::mailbox_try_start_turn(
+            &shared,
+            channel,
+            token.clone(),
+            UserId::new(7),
+            MessageId::new(101),
+        )
+        .await
+    );
+    let held = || {
+        replay_start::wait_for_retry_owner(
+            &shared,
+            &provider,
+            channel,
+            (31, 101, &[103]),
+            tokio::time::Instant::now() + Duration::from_secs(30),
+            Some(&token),
+        )
+    };
+    put(102, Some(32), None);
+    let mut claimed = Box::pin(held());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(60), claimed.as_mut())
+            .await
+            .is_err()
+    );
+    assert!(inflight::clear_inflight_state(&provider, channel.get()));
+    assert!(claimed.await);
+    put(101, Some(31), Some(&token));
+    assert!(
+        !tokio::time::timeout(Duration::from_millis(60), held())
+            .await
+            .unwrap()
+    );
+    assert!(inflight::clear_inflight_state(&provider, channel.get()));
+    token
+        .cancelled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(!held().await);
+    assert_eq!(shared.mailbox(channel).snapshot().await.queue_depth(), 0);
+}
+
+async fn stored_retry(
+    host: &Host,
+    request: &replay_start::Request<'_>,
+    key: &str,
+    session: Option<&str>,
+) -> (
+    i64,
+    String,
+    crate::services::discord::replay_policy::RetryPermit,
+) {
+    use crate::db::replay_disposition::write::{self, BeginFrom, EffectProjection};
+    use crate::services::discord::replay_policy::live::{RawObservation, Seen};
+    use crate::services::discord::replay_policy::permit::EffectTarget;
+    use crate::services::discord::replay_policy::{self, ReplayDecision};
+    use crate::services::discord::router::intake_dispatch::replay_admission as admission;
+    let channel = request.channel;
+    let mut input = admission::discord_input(
+        "claude",
+        channel.get(),
+        request.reservation.user_msg_id().get(),
+        [],
+        request.text,
+    );
+    input.request_key = format!(
+        "headless:claude:{channel}:{}",
+        request.reservation.turn_id(channel)
+    );
+    input.owner_id = request.owner.get().to_string();
+    let registered = write::register_or_reuse(&host.pool, &input, "p4-old-node")
+        .await
+        .unwrap();
+    let previous = registered.episode_nonce.unwrap();
+    let target = EffectTarget::ProviderStart {
+        provider: "claude".into(),
+        channel: channel.to_string(),
+    }
+    .key();
+    let old = write::begin(
+        &host.pool, registered.id, BeginFrom::Registered { nonce: &previous },
+        &EffectProjection {
+            effect_target: &target,
+            input_hash: "previous-start-input",
+            binding: &serde_json::json!({"driver_scope":"legacy-prompt","runtime_scope":"owned_direct"}),
+        },
+        replay_policy::incarnation(),
+    ).await.unwrap().into_parts().0;
+    sqlx::query("INSERT INTO sessions(session_key,channel_id,provider,status,current_replay_receipt_id,replay_episode_nonce,claude_session_id,identity_kind,discord_token_hash) VALUES($1,$2,'claude','turn_active',$3,$4,$5,'discord_channel',$6)")
+        .bind(key).bind(channel.to_string()).bind(registered.id).bind(&previous).bind(session).bind(&host.shared.token_hash)
+        .execute(&host.pool).await.unwrap();
+    let mut observation = RawObservation::for_attempt(&old);
+    for seen in [
+        Seen::StdoutEof,
+        Seen::Exited { waited: true },
+        Seen::StderrDrained,
+    ] {
+        observation.record(seen);
+    }
+    let ReplayDecision::AllowStartupRetry(retry) =
+        replay_policy::decide_stale(&host.pool, Some(old), &observation, None).await
+    else {
+        panic!("the persisted attempt must yield an exact continuation");
+    };
+    (registered.id, previous, retry)
+}
+
+#[test]
+fn protected_http_reentry_after_independent_release_executes_its_successor_once_pg() {
+    let name = concat!(
+        module_path!(),
+        "::protected_http_reentry_after_independent_release_executes_its_successor_once_pg"
+    );
+    if !child(name) {
+        return;
+    }
+    protected_reentry(Reader::Done);
+}
+
+#[test]
+fn protected_http_reentry_with_broken_reader_withholds_idle_pg() {
+    if child(concat!(
+        module_path!(),
+        "::protected_http_reentry_with_broken_reader_withholds_idle_pg"
+    )) {
+        protected_reentry(Reader::Broken);
+    }
+}
+
+fn protected_reentry(reader: Reader) {
+    intake_replay_rt().block_on(async {
+        use crate::services::discord::replay_policy::{ExactHandoff, ExactRetry};
+        use crate::services::discord::{inflight, mailbox_try_start_turn};
+        let channel = ChannelId::new(9_747_992);
+        let provider = ProviderKind::Claude;
+        let host = Host::new(&[channel]).await;
+        let owner = UserId::new(7);
+        let text = "preserve the exact http input";
+        let reservation = crate::services::discord::router::reserve_headless_turn().http_start();
+        let message = reservation.user_msg_id();
+        let request = replay_start::Request {
+            ctx: host.shared.http.cached_serenity_ctx.get().unwrap(),
+            shared: &host.shared,
+            provider: &provider,
+            agent: None,
+            channel,
+            text,
+            owner,
+            owner_name: "caller",
+            token: "test-token",
+            source: Some("api"),
+            metadata: None,
+            channel_hint: None,
+            dm_hint: None,
+            reservation,
+        };
+        let key = headless_session_key(&host.shared, channel, &provider)
+            .await
+            .unwrap();
+        let (receipt, previous, permit) = stored_retry(&host, &request, &key, None).await;
+        let next = permit.next_nonce().to_owned();
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel.get(),
+            None,
+            owner.get(),
+            message.get(),
+            0,
+            text.into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        row.session_key = Some(key);
+        row.replay_receipt_id = Some(receipt);
+        let gateway = request.gateway(
+            &mut row,
+            &Vec::new(),
+            host._workspace.path().to_str().unwrap(),
+            &crate::services::turn_host::TurnHost::Tmux,
+        );
+        let foreign = MessageId::new(9_747_993);
+        let other = Arc::new(CancelToken::new());
+        assert!(mailbox_try_start_turn(&host.shared, channel, other.clone(), owner, foreign).await);
+        let mut occupied = row.clone();
+        occupied.user_msg_id = foreign.get();
+        occupied.turn_nonce = other.turn_nonce().map(str::to_owned);
+        occupied.replay_receipt_id = None;
+        inflight::save_inflight_state_create_new(&occupied).unwrap();
+        Host::count_dispatches(channel);
+        let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
+            Arc::new(host.pool.clone()),
+            Some(host.registry.clone()),
+        ));
+        let capture = host.capture_with_reader(channel, "successor", Some(reader));
+        let mut reentry = gateway.schedule_exact_retry_with_history(
+            channel,
+            ExactRetry {
+                user_message_id: message,
+                sources: vec![],
+                request_owner: owner,
+                text: text.into(),
+                reply_context: None,
+                permit,
+            },
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), reentry.as_mut())
+                .await
+                .is_err()
+        );
+        let occupied = inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
+        assert!(matches!(
+            inflight::clear_inflight_state_for_snapshot(&provider, &occupied),
+            inflight::GuardedClearOutcome::Cleared
+        ));
+        crate::services::discord::mailbox_finish::mailbox_finish_turn_if_matches(
+            &host.shared,
+            &provider,
+            channel,
+            foreign,
+        )
+        .await;
+        let limit = Duration::from_secs(20);
+        assert_eq!(
+            tokio::time::timeout(limit, reentry).await.unwrap(),
+            ExactHandoff::Started
+        );
+        let successor = inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
+        assert_eq!(
+            (successor.user_msg_id, successor.replay_receipt_id),
+            (message.get(), Some(receipt))
+        );
+        let lineage: (String, String) = sqlx::query_as(
+            "SELECT replay_retry_of_nonce, replay_episode_nonce FROM intake_outbox WHERE id=$1",
+        )
+        .bind(receipt)
+        .fetch_one(&host.pool)
+        .await
+        .unwrap();
+        assert_eq!(lineage, (previous, next));
+        let (prompt, session) = capture.await;
+        assert!(prompt.contains(text));
+        assert!(session.is_none());
+        assert_eq!(Host::dispatches(channel), 1);
+        let disposition: String =
+            sqlx::query_scalar("SELECT replay_disposition FROM intake_outbox WHERE id=$1")
+                .bind(receipt)
+                .fetch_one(&host.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            disposition,
+            match reader {
+                Reader::Done => "classified_normal",
+                Reader::Broken => "withheld",
+            }
+        );
+        outbox.abort();
+        host.close().await;
+    });
+}
+
 #[test]
 fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
     let name = concat!(
@@ -402,10 +796,7 @@ fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
         return;
     }
     intake_replay_rt().block_on(async {
-        use crate::db::replay_disposition::write::{self, BeginFrom, EffectProjection};
-        use crate::services::discord::replay_policy::{self, ExactHandoff, ReplayDecision};
-        use crate::services::discord::replay_policy::live::{RawObservation, Seen};
-        use crate::services::discord::replay_policy::permit::EffectTarget;
+        use crate::services::discord::replay_policy::{self, ExactHandoff};
         use crate::services::discord::router::intake_dispatch::replay_admission as admission;
         use replay_start::{Prepared, Request};
         let channel = ChannelId::new(7_330_412);
@@ -432,33 +823,7 @@ fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
             dm_hint: None,
             reservation,
         };
-        let mut input = admission::discord_input("claude", channel.get(), message, [], text);
-        input.request_key = format!("headless:claude:{channel}:{}", reservation.turn_id(channel));
-        input.owner_id = owner.get().to_string();
-        let registered = write::register_or_reuse(&host.pool, &input, "p4-old-node").await.unwrap();
-        let previous = registered.episode_nonce.as_deref().unwrap();
-        let target = EffectTarget::ProviderStart { provider: "claude".into(), channel: channel.to_string() }.key();
-        let old = write::begin(
-            &host.pool, registered.id, BeginFrom::Registered { nonce: previous },
-            &EffectProjection {
-                effect_target: &target,
-                input_hash: "previous-start-input",
-                binding: &serde_json::json!({"driver_scope":"legacy-prompt","runtime_scope":"owned_direct"}),
-            },
-            replay_policy::incarnation(),
-        ).await.unwrap().into_parts().0;
-        sqlx::query("INSERT INTO sessions(session_key,channel_id,provider,status,current_replay_receipt_id,replay_episode_nonce,claude_session_id) VALUES($1,$2,'claude','turn_active',$3,$4,'stale')")
-            .bind(key).bind(channel.to_string()).bind(registered.id).bind(previous)
-            .execute(&host.pool).await.unwrap();
-        let mut observation = RawObservation::for_attempt(&old);
-        for seen in [Seen::StdoutEof, Seen::Exited { waited: true }, Seen::StderrDrained] {
-            observation.record(seen);
-        }
-        let ReplayDecision::AllowStartupRetry(retry) =
-            replay_policy::decide_stale(&host.pool, Some(old), &observation, None).await
-        else {
-            panic!("the persisted attempt must yield an exact continuation");
-        };
+        let (receipt, previous, retry) = stored_retry(&host, &request, key, Some("stale")).await;
         let next = retry.next_nonce().to_owned();
         let hold = retry.abandonment();
         host.shared.core.lock().await.sessions.get_mut(&channel).unwrap().memento_context_loaded = true;
@@ -481,18 +846,18 @@ fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
         assert_eq!(handoff, ExactHandoff::Refused);
         let row: (String, String, Option<String>) = sqlx::query_as(
             "SELECT replay_disposition,replay_episode_nonce,replay_retry_of_nonce FROM intake_outbox WHERE id=$1",
-        ).bind(registered.id).fetch_one(&host.pool).await.unwrap();
-        assert_eq!(row, ("started_unclassified".into(), next, Some(previous.into())));
+        ).bind(receipt).fetch_one(&host.pool).await.unwrap();
+        assert_eq!(row, ("started_unclassified".into(), next, Some(previous)));
         assert_eq!(local_session.as_deref(), Some("stale"));
         assert_eq!(host.starts(), 0, "a committed-but-unacknowledged begin cannot execute");
         assert!(host.shared.core.lock().await.sessions[&channel].memento_context_loaded, "local context reset runs only after ACK");
         tokio::time::timeout(Duration::from_secs(15), hold.abandon("exact begin acknowledgement was lost")).await.unwrap();
         let disposition: String = sqlx::query_scalar(
             "SELECT replay_disposition FROM intake_outbox WHERE id=$1",
-        ).bind(registered.id).fetch_one(&host.pool).await.unwrap();
+        ).bind(receipt).fetch_one(&host.pool).await.unwrap();
         assert_eq!(disposition, "withheld");
         assert!(matches!(
-            request.admit(&mut state, prepared()).await,
+            request.admit(&mut state, prepared(), &token).await,
             Err(admission::StartStop::Consumed)
         ));
         host.close().await;

@@ -98,6 +98,19 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
         .await
         .unwrap();
     assert!(
+        store::check_refs(
+            &pool,
+            std::slice::from_ref(&reference),
+            &reference.identity.provider,
+            &reference.identity.channel_id,
+            true
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("HashMismatch")
+    );
+    assert!(
         materialize::prepare(&restored, Some(&pool))
             .await
             .unwrap_err()

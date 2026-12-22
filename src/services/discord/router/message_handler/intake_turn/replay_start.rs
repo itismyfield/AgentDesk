@@ -95,7 +95,15 @@ async fn admit(
         inflight,
         input,
         projection,
-        continuation,
+        continuation.map(|permit| {
+            (permit, async move {
+                crate::services::discord::inflight::load_inflight_state(
+                    request.provider,
+                    request.channel_id.get(),
+                )
+                .is_none()
+            })
+        }),
         scope,
     )
     .await

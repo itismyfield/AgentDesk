@@ -205,12 +205,26 @@ async fn start_reserved_headless_turn_admitted(
             local_channel,
         )
     };
+    use super::foreign_row::StartCustody;
+    let custody = if replay_start::retrying() {
+        StartCustody::Exact
+    } else if reservation.http_input {
+        StartCustody::Http
+    } else {
+        StartCustody::Caller
+    };
+    let http_input = custody == StartCustody::Http;
+    let mut writer_wait = false;
     if !prepared_herdr && let Some(refusal) = refusal().await {
-        #[cfg(unix)]
-        if let Some(owner) = owner.as_ref() {
-            owner.refused(refusal.clone());
+        if http_input && refusal == crate::services::turn_host::HerdrRefusal::OWriterNotReady {
+            writer_wait = true;
+        } else {
+            #[cfg(unix)]
+            if let Some(owner) = owner.as_ref() {
+                owner.refused(refusal.clone());
+            }
+            return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
         }
-        return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     let is_dm = is_dm_hint.unwrap_or(false);
     shared.record_channel_speaker(channel_id, request_owner, request_owner_name, is_dm);
@@ -227,6 +241,7 @@ async fn start_reserved_headless_turn_admitted(
         });
     #[cfg(unix)]
     if owner.is_none()
+        && custody != StartCustody::Exact
         && let Some(outcome) = owner_start(
             (shared, channel_id, &reservation),
             prompt,
@@ -241,7 +256,9 @@ async fn start_reserved_headless_turn_admitted(
     if prepared_herdr && let Some(refusal) = refusal().await {
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
-    let http_input = reservation.http_input && !replay_start::retrying();
+    if writer_wait {
+        return Box::pin(replay_request.enqueue()).await;
+    }
     if http_input && let Some(outcome) = Box::pin(replay_request.offer_busy()).await? {
         return Ok(outcome);
     }
@@ -251,19 +268,24 @@ async fn start_reserved_headless_turn_admitted(
     );
     let claim = super::super::turn_start::claim_reserved_headless_turn;
     let front = owner.as_ref().map(|owner| owner.front().clone());
-    let (session_transition_guard, cancel_token) = match claim(
-        shared,
-        channel_id,
-        request_owner,
-        &reservation,
-        identity,
-        front,
-    )
+    let (session_transition_guard, cancel_token) = match replay_start::wait_for_claim(|| {
+        claim(
+            shared,
+            channel_id,
+            request_owner,
+            &reservation,
+            identity.clone(),
+            front.clone(),
+        )
+    })
     .await
     {
         Ok(claim) => claim,
-        Err(_) if http_input => return Box::pin(replay_request.enqueue()).await,
-        Err(busy) => return Err(busy.into()),
+        Err(busy) => match custody {
+            StartCustody::Http => return Box::pin(replay_request.enqueue()).await,
+            StartCustody::Exact => return Err(HeadlessTurnStartError::original_start_deferred()),
+            StartCustody::Caller => return Err(busy.into()),
+        },
     };
     crate::services::discord::increment_global_active(shared, "headless_turn_start");
     let mut selector_generation = None;
@@ -959,7 +981,7 @@ async fn start_reserved_headless_turn_admitted(
                 &mut inflight_state,
                 &cancel_token,
                 early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
-                http_input,
+                custody,
             )
             .await?
         {

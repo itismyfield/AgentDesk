@@ -176,10 +176,17 @@ impl ThreadTurnRuntime {
         if !self.parent_consistent() {
             return Err("thread_parent_conflict");
         }
-        if matches!(
-            crate::services::tui_o::cutover::intake_route::route(shared.provider.as_str(), channel),
-            crate::services::tui_o::cutover::intake_route::IntakeRoute::Hold(_)
-        ) {
+        use crate::services::tui_o::cutover::intake_route;
+        let provider = shared.provider.as_str();
+        let route = intake_route::route(provider, channel);
+        if matches!(route, intake_route::IntakeRoute::Hold(_))
+            && !(self.start_name.is_some()
+                && intake_route::local_writer_pending(provider, channel, &route)
+                && matches!(
+                    session_host::thread_host::parent_policy(channel),
+                    session_host::thread_host::PolicyHost::Herdr { .. }
+                ))
+        {
             return Err("thread_output_unready");
         }
         let pool = shared.pg_pool.as_ref().ok_or("thread_owner_unverified")?;
