@@ -108,7 +108,7 @@ pub(super) async fn observe<O: Send + 'static>(
             } = &key.attempt.source
             {
                 ticket.source = Some(history::Source {
-                    target: ticket.key["attempt"]["target"].clone(),
+                    target: ticket.key.target(),
                     provider: key.attempt.provider.clone(),
                     session_id: session_id.clone(),
                     transcript: std::path::PathBuf::from(transcript.as_str()),

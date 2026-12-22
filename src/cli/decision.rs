@@ -23,7 +23,7 @@ pub(crate) enum DecisionCommand {
         /// Path of the request JSON, or `-` for stdin
         #[arg(
             long,
-            help = "Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end."
+            help = "Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner."
         )]
         json_file: String,
     },
@@ -32,7 +32,7 @@ pub(crate) enum DecisionCommand {
         /// The request's ref, or the id the ask answered
         request: String,
     },
-    /// Post a follow-up that mentions the operator under the request
+    /// Post a follow-up that mentions the recipient under the request
     Reply {
         /// The request's ref, or the id the ask answered
         request: String,

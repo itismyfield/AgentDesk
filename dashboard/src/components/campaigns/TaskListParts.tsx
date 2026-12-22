@@ -1,8 +1,7 @@
 import { ChevronDown, Folder, PanelRight } from "lucide-react";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { EmptyState } from "../../kit/free/empty-state-clean";
-import { ROW_HOVER_CLASS, SELECTED_ROW_STYLE, cn } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 
 // Shared by the campaign and queue tabs: the kit task-list layout (group rows, task rows, a pinned detail pane).
@@ -118,21 +117,6 @@ export function DetailDockPane({ dock, label, empty }: {
   </aside>, frame.portal);
 }
 
-/** Arrow keys, j/k, Home and End move between the group and row buttons of one list. */
-export function moveListFocus(event: KeyboardEvent<HTMLElement>) {
-  if (event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing) return;
-  const target = event.target as HTMLElement;
-  if (!target.matches("[data-list-nav]")) return;
-  const items = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-list-nav]")];
-  const index = items.indexOf(target);
-  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-  const next = key === "ArrowDown" || key === "j" ? index + 1 : key === "ArrowUp" || key === "k" ? index - 1
-    : key === "Home" ? 0 : key === "End" ? items.length - 1 : null;
-  if (next === null) return;
-  event.preventDefault();
-  items[Math.max(0, Math.min(items.length - 1, next))]?.focus();
-}
-
 /** A collapsible group row: chevron, icon, name and count, then whatever the group adds at the end. */
 export function TaskGroupHeading({ open, controls, label, title, count, icon, className = "", onToggle, children }: {
   open: boolean; controls: string; label: ReactNode; title?: string; count: ReactNode; icon?: ReactNode; className?: string;
@@ -147,33 +131,4 @@ export function TaskGroupHeading({ open, controls, label, title, count, icon, cl
     <span className="shrink-0 text-xs font-normal tabular-nums text-[var(--fg-faint)]"> {count}</span>
     {children}
   </button>;
-}
-
-/** One task as a list row: marker, number and title, a muted line (beside the title, or under it in a narrow list),
- * an optional note under both, then the row's flags and its quiet trailing value. */
-export function TaskRow({ marker, number, title, fullTitle, meta, note, flags, trailing, selected, action, buttonRef, className = "", numberClassName = "", textClassName = "", ...button }:
-  Omit<ButtonHTMLAttributes<HTMLButtonElement>, "title"> & {
-    marker: ReactNode; number?: string | null; title: string; fullTitle?: string; meta?: ReactNode; note?: ReactNode;
-    flags?: ReactNode; trailing?: ReactNode; selected: boolean; action?: ReactNode; buttonRef?: Ref<HTMLButtonElement>;
-    numberClassName?: string; textClassName?: string;
-  }) {
-  return <div className={cn("flex min-w-0 items-center gap-1 rounded-[var(--r-sm)] pr-1.5 motion-reduce:transition-none", !selected && ROW_HOVER_CLASS)} style={selected ? SELECTED_ROW_STYLE : undefined}>
-    <button ref={buttonRef} type="button" data-list-nav title={fullTitle ?? title} {...button}
-      className={cn("!m-0 flex min-w-0 flex-1 gap-3 !rounded-[var(--r-sm)] !border-0 !bg-transparent !px-3 !py-2 text-left !text-[13px] leading-5 text-[var(--fg)] @max-[35rem]/tasks:items-start @max-[35rem]/tasks:!px-2.5", note ? "items-start" : "items-center", className)}>
-      <span className={`flex shrink-0 ${note ? "mt-[3px]" : `@max-[35rem]/tasks:mt-[3px]`}`}>{marker}</span>
-      <span className="grid min-w-0 flex-1 gap-1">
-        <span className={`flex min-w-0 items-baseline gap-2.5 @max-[35rem]/tasks:flex-col @max-[35rem]/tasks:gap-0.5 ${textClassName}`}>
-          <span className={`flex min-w-0 shrink items-baseline gap-2 @max-[35rem]/tasks:max-w-full`}>
-            {number && <span className={`shrink-0 text-xs tabular-nums text-[var(--fg-faint)] ${numberClassName}`}>{number}</span>}
-            <strong className={`min-w-0 truncate font-medium [overflow-wrap:anywhere] [word-break:keep-all] @max-[35rem]/tasks:line-clamp-2 @max-[35rem]/tasks:whitespace-normal`}>{title}</strong>
-          </span>
-          {meta && <span className={`min-w-0 shrink-[100] truncate text-xs text-[var(--fg-muted)] @max-[35rem]/tasks:max-w-full`}>{meta}</span>}
-        </span>
-        {note}
-      </span>
-      {flags}
-      {trailing}
-    </button>
-    {action}
-  </div>;
 }

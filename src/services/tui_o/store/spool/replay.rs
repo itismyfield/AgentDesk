@@ -117,7 +117,7 @@ pub(super) fn selected<'a>(
         .into_iter()
         .chain(logged)
         .filter(eligible)
-        .max_by_key(|p| p.captured_through)
+        .max_by_key(|p| (p.captured_through, std::cmp::Reverse(p.open_holes.len())))
 }
 
 impl SettledReplayProof {
@@ -482,9 +482,9 @@ impl ChannelStore {
             };
             let extend = spool.cursor.retired
                 && holes.is_empty()
-                && spool.replay_proof(&store.ledger).is_some_and(|proof| {
-                    proof.scope() == scope && proof.captured_through < spool.cursor.captured_through
-                });
+                && spool
+                    .replay_proof(&store.ledger)
+                    .is_some_and(|proof| proof.scope() == scope);
             if (extend
                 || (spool.settled_replay.is_none()
                     && store.ledger.settled_replay(source).is_none()))

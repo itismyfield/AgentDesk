@@ -1,20 +1,20 @@
 import { ArrowLeft, ArrowRight, Route, TriangleAlert } from "lucide-react";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Campaign, CampaignNode, CampaignNodeLive, CampaignNodeStatus } from "../../api/campaigns";
+import type { Campaign, CampaignNode, CampaignNodeLive } from "../../api/campaigns";
 import { Badge as KitBadge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { Select } from "../../kit/free/select-clean";
 import {
-  GanttTimeline,
-  computeTaskWaves,
-  type GanttGroup,
-  type GanttTask,
-  type GanttTeam,
-  type GanttTimelineLabels,
+GanttTimeline,
+computeTaskWaves,
+type GanttGroup,
+type GanttTask,
+type GanttTeam,
+type GanttTimelineLabels,
 } from "../../kit/pro/gantt-timeline";
-import { Cap, Chip, KitCard, MeterBar, Num, RowButton, Well } from "../common/KitPrimitives";
+import { Cap, KitCard, MeterBar, Num, RowButton, Well } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { computeCampaignCriticalPath, type CriticalPathMode } from "./campaignCriticalPath";
 import CampaignGroupOverview, { buildCampaignGroupOverview, groupCycleText } from "./CampaignGroupOverview";
@@ -22,7 +22,7 @@ import CampaignGroupTasks from "./CampaignGroupTasks";
 import { campaignRawEdges, rawEdgeId } from "./campaignGraphRouting";
 import CampaignNeighborhood from "./CampaignNeighborhood";
 import { campaignGroup, campaignTaskNumber, campaignTaskTitle, groupCampaignNodes, ledgerPhase } from "./campaignModel";
-import { cleanBlocker, legacyTask } from "./campaignOverviewModel";
+import { legacyTask } from "./campaignOverviewModel";
 import type { Tr } from "./campaignPresentation";
 import { loadCampaignView, storedEditorScopes } from "./campaignViewStorage";
 import { keptDraft, type EditScope } from "./relationsEditorModel";

@@ -10,7 +10,9 @@ use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::HumanInputCaller;
 use super::respond::{POOL_UNAVAILABLE, Reply, fail};
 use crate::db::decisions::requests::{self, PublicationState};
-use crate::services::discord::decisions::{self, Ask, AskError, followup, requester, worker};
+use crate::services::discord::decisions::{
+    self, Ask, AskError, followup, publication, requester, worker,
+};
 
 #[derive(serde::Serialize)]
 struct AskResponse {
@@ -55,6 +57,23 @@ pub async fn ask(
         Err(refused) => return refused,
     };
     let scope = (target.logical_channel(), target.channel_id);
+    if let Some(recipient) = body.recipient() {
+        let bot = match registry {
+            Some(registry) => {
+                let logical = poise::serenity_prelude::ChannelId::new(scope.0);
+                registry
+                    .shared_for_provider_on_channel(&target.provider, logical)
+                    .await
+            }
+            None => None,
+        };
+        let Some(bot) = bot else {
+            return fail(StatusCode::SERVICE_UNAVAILABLE, "decision_bot_unavailable");
+        };
+        if !publication::may_receive(&bot, recipient).await {
+            return fail(StatusCode::FORBIDDEN, "recipient_not_allowed");
+        }
+    }
     match decisions::store(pool, &body, scope, &capability).await {
         Ok((request_id, created, mut publication)) => {
             if let (PublicationState::Pending, Some(registry)) =

@@ -31,7 +31,7 @@ impl Delivered {
             .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref())));
         let mut delivered = HashSet::new();
         for (registration, entry) in live.chain(planned).chain(passive) {
-            if registration.key["attempt"]["provider"] != provider {
+            if registration.key.provider() != Some(provider) {
                 continue;
             }
             let Some(settlement) = &registration.native_settlement else {
@@ -40,11 +40,9 @@ impl Delivered {
             if !has_delivery_evidence(settlement, entry) {
                 continue;
             }
-            let identity = &registration.key["identity"];
-            let sources = identity["sources"].as_array().into_iter().flatten();
-            let messages = std::iter::once(&identity["primary"])
-                .chain(sources.map(|source| &source["message_id"]))
-                .filter_map(Value::as_u64)
+            let messages = std::iter::once(registration.key.primary())
+                .chain(registration.key.messages())
+                .flatten()
                 .chain(
                     settlement
                         .ticket
@@ -64,7 +62,7 @@ fn has_delivery_evidence(settlement: &native::Settlement, entry: Option<&Entry>)
         .outcome
         .as_ref()
         .is_some_and(|o| o.disposition == native::Disposition::Executed)
-        || (settlement.extra.get("any_key") == Some(&Value::Bool(true))
+        || (settlement.extra.is_true("any_key")
             && entry.is_some_and(|entry| {
                 entry.events.iter().any(|event| {
                     matches!(event.kind.as_str(), "user" | "command") && event.row.is_some()
@@ -95,7 +93,7 @@ fn settled_in(snapshot: &Snapshot, provider: &str) -> Result<HashSet<(u64, u64, 
                 .filter_map(|p| p.registration.as_ref()),
         );
     let mut settled = HashSet::new();
-    for registration in registrations.filter(|r| r.key["attempt"]["provider"] == provider) {
+    for registration in registrations.filter(|r| r.key.provider() == Some(provider)) {
         let Some(settlement) = &registration.native_settlement else {
             continue;
         };
@@ -106,7 +104,7 @@ fn settled_in(snapshot: &Snapshot, provider: &str) -> Result<HashSet<(u64, u64, 
             tracing::warn!(
                 provider,
                 channel_id = settlement.ticket.channel_id,
-                message_id = registration.key["identity"]["primary"].as_u64(),
+                message_id = registration.key.primary(),
                 %error,
                 "skipping invalid native settlement during intake sweep"
             );

@@ -212,8 +212,8 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
         items={[]}
         alerts={[]}
         agents={[]}
+        decisions="ok"
         campaigns="ok"
-        isMobile={false}
         tr={tr}
       />,
     );
@@ -268,8 +268,8 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
           items={[]}
           alerts={alerts}
           agents={[]}
+          decisions="ok"
           campaigns="ok"
-          isMobile={false}
           tr={tr}
           onReconcileSession={onReconcile}
         />

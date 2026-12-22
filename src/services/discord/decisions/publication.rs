@@ -8,14 +8,48 @@ use uuid::Uuid;
 use super::runtime::DecisionRuntime;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
-use crate::services::discord::{Error, SharedData, decision_forums};
+use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
 
 pub(super) const BUTTON: &str = "decision:";
 const FORUM_NAME: &str = "decision";
 
-pub(super) async fn owner(shared: &SharedData) -> Option<discord::UserId> {
-    let id = shared.settings.read().await.owner_user_id;
-    id.filter(|id| *id != 0).map(discord::UserId::new)
+#[derive(Clone, Copy)]
+pub(super) struct Audience {
+    owner: discord::UserId,
+    pub(super) recipient: discord::UserId,
+}
+
+impl Audience {
+    fn named(settings: &DiscordBotSettings, recipient: Option<&str>) -> Option<Self> {
+        let owner = settings.owner_user_id.filter(|id| *id != 0)?;
+        let recipient = match recipient {
+            Some(id) => (id.parse().ok()).filter(|id| {
+                *id != 0 && (*id == owner || settings.allowed_user_ids.contains(id))
+            })?,
+            None => owner,
+        };
+        Some(Self {
+            owner: discord::UserId::new(owner),
+            recipient: discord::UserId::new(recipient),
+        })
+    }
+
+    pub(super) async fn of(shared: &SharedData, request: &RequestRow) -> Option<Self> {
+        let ctx = shared.http.cached_serenity_ctx.get();
+        let bot = ctx.map(|ctx| ctx.cache.current_user().id.to_string());
+        let posts = request.provider_bot_id.is_none() || request.provider_bot_id == bot;
+        let recipient = request.recipient.as_deref().filter(|_| posts);
+        let settings = shared.settings.read().await;
+        Self::named(&settings, recipient).or_else(|| Self::named(&settings, None))
+    }
+
+    pub(super) fn admits(&self, user: &discord::User) -> bool {
+        !user.bot && [self.owner, self.recipient].contains(&user.id)
+    }
+}
+
+pub(crate) async fn may_receive(shared: &SharedData, recipient: &str) -> bool {
+    Audience::named(&*shared.settings.read().await, Some(recipient)).is_some()
 }
 
 pub(super) async fn publish(
@@ -23,7 +57,7 @@ pub(super) async fn publish(
     registry: &dyn DecisionRuntime,
     ctx: &discord::Context,
     request: &RequestRow,
-    owner: discord::UserId,
+    recipient: discord::UserId,
 ) -> Result<(), Error> {
     let id = request.request_id;
     let app = ctx
@@ -60,8 +94,8 @@ pub(super) async fn publish(
     }
     let title: String = request.title.chars().take(100).collect();
     let channel = discord::ChannelId::new(forum.id);
-    let mentions = discord::CreateAllowedMentions::new().users([owner]);
-    let sections = sections(request, owner, "게시 준비 중");
+    let mentions = discord::CreateAllowedMentions::new().users([recipient]);
+    let sections = sections(request, recipient, "게시 준비 중");
     let message = layout(
         request,
         &sections,
@@ -216,13 +250,13 @@ pub(super) async fn project(
     registry: &dyn DecisionRuntime,
     http: &discord::Http,
     request: &RequestRow,
-    owner: discord::UserId,
+    recipient: discord::UserId,
 ) -> Result<(), Error> {
     let closed = request.lifecycle == Lifecycle::Closed;
     if !request.moderation_due || (closed && request.moderated_at.is_some()) {
         return Ok(());
     }
-    let projected = render(pool, registry, http, request, owner).await;
+    let projected = render(pool, registry, http, request, recipient).await;
     let projected = match projected {
         Ok(thread) if closed => {
             let end = discord::EditThread::new().archived(true).locked(true);
@@ -250,9 +284,9 @@ async fn render(
     registry: &dyn DecisionRuntime,
     http: &discord::Http,
     request: &RequestRow,
-    owner: discord::UserId,
+    recipient: discord::UserId,
 ) -> Result<discord::ChannelId, Error> {
-    let sections = sections(request, owner, &status(request));
+    let sections = sections(request, recipient, &status(request));
     let text = sections.join("\n");
     if request.rendered.as_deref() == Some(text.as_str()) {
         return parsed(&request.publication.forum_thread_id);
@@ -309,8 +343,8 @@ pub(super) fn recommendation(percent: Option<i16>) -> String {
     percent.map_or_else(|| "추천 확인 불가".into(), |n| format!("추천 {n}%"))
 }
 
-fn sections(request: &RequestRow, owner: discord::UserId, status: &str) -> Vec<String> {
-    let context = format!("<@{owner}> **{}**\n{}", request.title, request.context);
+fn sections(request: &RequestRow, recipient: discord::UserId, status: &str) -> Vec<String> {
+    let context = format!("<@{recipient}> **{}**\n{}", request.title, request.context);
     let options = request.options.iter().enumerate().map(|(index, option)| {
         let chance = recommendation(option.recommendation_percent);
         format!(

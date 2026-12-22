@@ -1,12 +1,9 @@
 import type { SkillRankingResponse } from "../../api";
 import { getProviderMeta } from "../../app/providerTheme";
 import type {
-  Agent,
-  CompanySettings,
-  DashboardStats,
-  SkillCatalogEntry,
-  TokenAnalyticsDailyPoint,
-  TokenAnalyticsResponse,
+CompanySettings, SkillCatalogEntry,
+TokenAnalyticsDailyPoint,
+TokenAnalyticsResponse
 } from "../../types";
 import type { TFunction } from "../dashboard/model";
 
@@ -113,15 +110,6 @@ export function formatCompactDate(value: string): string {
   const date = new Date(`${value}T00:00:00`);
   if (Number.isNaN(date.getTime())) return value;
   return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-export function formatDateLabel(value: string, localeTag: string): string {
-  const date = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(localeTag, {
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
 }
 
 export function computeCacheHitRate(
