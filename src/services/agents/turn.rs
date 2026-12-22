@@ -233,7 +233,7 @@ async fn load_agent_turn_rows_pg(
 ) -> Result<Vec<PgRow>, sqlx::Error> {
     sqlx::query(
         "SELECT COALESCE(s.session_key, '') AS session_key,
-                s.id, s.active_turn_nonce, s.hosted_execution, s.claude_session_id,
+                s.id, s.active_turn_nonce, s.hosted_execution, s.claude_session_id, s.raw_provider_session_id,
                 s.provider, s.identity_kind, s.discord_token_hash, s.channel_id,
                 s.status,
                 s.active_dispatch_id,

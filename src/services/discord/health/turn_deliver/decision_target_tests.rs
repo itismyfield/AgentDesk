@@ -256,9 +256,28 @@ async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
     use poise::serenity_prelude::ChannelId;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg = Pg::new().await;
-    crate::services::platform::binary_resolver::runtime_command("tmux").expect("resolve tmux");
     let parent = ChannelId::new(8211000901);
     let child = ChannelId::new(8211000902);
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(parent.get(), "test-node")],
+    );
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
+    let _boot = test_override::force_channels(&[(parent.get(), ClaudeTui)]);
+    let root = crate::config::runtime_root().unwrap();
+    let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, &[parent.get()]);
+    store
+        .open_channel(&era, parent.get())
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(1)
+        .unwrap();
+    let _intake = test_probe::answer_with(move |id| id == child.get() || id == parent.get());
+    let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
+    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+    use crate::services::herdr_admission::{Admission, force_for_test};
+    let _admission = force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
     let shared = discord::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
     {
         let mut settings = shared.settings.write().await;
