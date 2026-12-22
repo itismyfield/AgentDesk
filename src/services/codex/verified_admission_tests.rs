@@ -107,10 +107,7 @@ fn request<'a>(
 
 fn no_pane_mutation(rig: &HerdrRig) {
     assert!(rig.sends().is_empty());
-    assert!(!rig.requests().iter().any(|rpc| matches!(
-        rpc["method"].as_str(),
-        Some("pane.close" | "workspace.close" | "workspace.create" | "pane.create")
-    )));
+    assert!(!rig.requests().iter().any(|rpc| rpc["method"].as_str().is_some_and(|method| method.ends_with(".close") || method.ends_with(".create"))));
 }
 
 #[tokio::test(flavor = "current_thread")]

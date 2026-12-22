@@ -343,10 +343,7 @@ fn bound_native_codex_writes_large_multiline_once_without_geometry_replay() {
         .unwrap();
     assert_eq!(exact.as_bytes(), prompt.as_bytes());
     assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
-    assert!(rig.requests().iter().all(|request| !matches!(
-        request["method"].as_str(),
-        Some("workspace.create" | "pane.close")
-    )));
+    assert!(rig.requests().iter().all(|request| request["method"].as_str().is_some_and(|method| method != "workspace.create" && !method.ends_with(".close"))));
 }
 
 #[test]
@@ -429,10 +426,7 @@ fn native_followup_submits_once_across_cut_and_generalized_footers() {
                 .contains("fixture follow-up")
         );
         assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
-        assert!(rig.requests().iter().all(|request| !matches!(
-            request["method"].as_str(),
-            Some("workspace.create" | "pane.close")
-        )));
+        assert!(rig.requests().iter().all(|request| request["method"].as_str().is_some_and(|method| method != "workspace.create" && !method.ends_with(".close"))));
     }
 }
 
@@ -727,7 +721,7 @@ fn native_composer_reports_startup_reason_and_workdir_without_input() {
         assert!(
             rig.requests()
                 .iter()
-                .all(|request| request["method"] != "pane.close")
+                .all(|request| request["method"].as_str().is_some_and(|method| !method.ends_with(".close")))
         );
     }
 }
@@ -871,8 +865,5 @@ async fn native_warm_owner_effect_is_single_use_and_does_not_seal_clear_evidence
     let sends = rig.sends();
     assert_eq!(sends.len(), 2);
     assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
-    assert!(rig.requests().iter().all(|request| !matches!(
-        request["method"].as_str(),
-        Some("workspace.create" | "pane.close")
-    )));
+    assert!(rig.requests().iter().all(|request| request["method"].as_str().is_some_and(|method| method != "workspace.create" && !method.ends_with(".close"))));
 }
