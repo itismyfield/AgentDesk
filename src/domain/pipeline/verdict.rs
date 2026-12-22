@@ -1,17 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::definition::{Criteria, Criterion, Definition, Gate, Op, OutputKind, Stage, elements};
-use super::{Artifact, Draft, Failure, Kind, Outcome, Run, Spec, Verdict, digest};
+use super::board::Case;
+use super::definition::{
+    Criteria, DEFAULT_CLASS, Gate, Judge, Maker, Op, OutputKind, Part, Stage, digest, elements,
+};
+use super::run::{Artifact, Draft, Failure, Outcome, Run};
 use crate::domain::decision_options::AskOption;
 
 const MAX_DATA_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub enum Status {
+pub(super) enum Status {
     Ok,
     Failed,
     Pending,
@@ -19,63 +22,60 @@ pub enum Status {
     NeedsDecision,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Report {
+pub(super) struct Report {
     pub status: Status,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub outputs: BTreeMap<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidates: Option<Candidates>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub measures: BTreeMap<String, Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub criteria: Vec<Finding>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub failures: Vec<Failure>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pick: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub reason: String,
     pub cost_usd: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_after_s: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
+    pub question: String,
+    #[serde(default)]
     pub options: Vec<AskOption>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub enum Candidates {
+pub(super) enum Candidates {
     Made(Vec<Made>),
     Judged(BTreeMap<String, Marks>),
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Made {
+pub(super) struct Made {
     pub outputs: BTreeMap<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Marks {
+pub(super) struct Marks {
     pub measures: BTreeMap<String, Value>,
     pub criteria: Vec<Finding>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Finding {
+pub(super) struct Finding {
     pub id: String,
     pub pass: bool,
     #[serde(default)]
@@ -86,113 +86,87 @@ pub struct Finding {
 pub struct Refusal {
     pub code: &'static str,
     pub detail: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub keys: Option<Vec<String>>,
 }
 
 impl Refusal {
     pub fn new(code: &'static str, detail: impl Into<String>) -> Self {
-        Self {
-            code,
-            detail: detail.into(),
-            keys: None,
-        }
+        let detail = detail.into();
+        Self { code, detail }
     }
-}
 
-pub(super) struct Reading {
-    pub outcome: Outcome,
-    pub outputs: Option<Vec<Draft>>,
-    pub picked: Option<String>,
-    pub failures: Vec<Failure>,
-    pub verdict: Verdict,
+    fn named<'a>(code: &'static str, names: impl IntoIterator<Item = &'a String>) -> Self {
+        let names: Vec<_> = names.into_iter().map(String::as_str).collect();
+        Self::new(code, names.join(", "))
+    }
 }
 
 impl Gate {
-    fn meets(&self, measured: &Value) -> bool {
+    fn missed(&self, measured: &Value) -> Option<String> {
         let numbers = measured.as_f64().zip(self.value.as_f64());
-        match self.op {
-            Op::AtLeast => numbers.is_some_and(|(measured, line)| measured >= line),
-            Op::AtMost => numbers.is_some_and(|(measured, line)| measured <= line),
-            Op::Equal => {
-                numbers.map_or(*measured == self.value, |(measured, line)| measured == line)
-            }
-        }
-    }
-}
-
-pub(super) struct Reader<'a> {
-    pub definition: &'a Definition,
-    pub stage: &'a Stage,
-    pub spec: &'a Spec,
-    pub run: &'a Run,
-    pub ancestors: BTreeSet<(String, String)>,
-}
-
-impl Reader<'_> {
-    pub fn read(&self, report: &Report) -> Result<Reading, Refusal> {
-        let mut reading = Reading {
-            outcome: Outcome::Passed,
-            outputs: None,
-            picked: None,
-            failures: Vec::new(),
-            verdict: Verdict::default(),
+        let holds = |rule: fn(&f64, &f64) -> bool| numbers.is_some_and(|(a, b)| rule(&a, &b));
+        let (op, met) = match self.op {
+            Op::AtLeast => (">=", holds(f64::ge)),
+            Op::AtMost => ("<=", holds(f64::le)),
+            Op::Equal => ("==", holds(f64::eq) || *measured == self.value),
         };
-        if self.run.kind == Kind::Skip {
-            let skip = report.measures.get("skip") == Some(&Value::Bool(true));
-            if report.status != Status::Ok || !skip {
-                reading.outcome = Outcome::NotSkipped;
+        let (name, line) = (&self.measure, &self.value);
+        (!met).then(|| format!("{name} {measured} (합격선 {op} {line})"))
+    }
+}
+
+impl Case {
+    pub(super) fn read(&self, run: &mut Run, report: &Report) -> Result<Outcome, Refusal> {
+        let Some(stage) = self.definition.stage(&run.stage_id) else {
+            return Ok(Outcome::Superseded);
+        };
+        let ok = report.status == Status::Ok;
+        let missed = match &stage.part {
+            Part::Maker(maker) if ok => {
+                run.outputs = Some(self.drafts(stage, maker, report)?);
+                Vec::new()
             }
-        } else if report.status == Status::Failed {
-            if self.stage.judges.is_some() && self.stage.role().is_some() {
-                return Err(Refusal::new("criteria_incomplete", &self.stage.id));
+            Part::Judge(judge) if ok || judge.criteria.is_some() => {
+                self.judge(stage, judge, run, report)?
             }
-            let reasons = report.reason.iter().cloned().collect();
-            reading.failures = self.failures(&report.failures, reasons)?;
-        } else if self.stage.judges.is_none() {
-            reading.outputs = Some(self.drafts(report)?);
-        } else {
-            self.judge(report, &mut reading)?;
+            _ => vec![report.reason.clone()],
+        };
+        if !missed.is_empty() {
+            run.failures = Some(self.failures(stage, run, &report.failures, &missed)?);
+            return Ok(Outcome::Failed);
         }
-        if !reading.failures.is_empty() {
-            reading.outcome = Outcome::Failed;
+        if !report.failures.is_empty() {
+            return Err(Refusal::new("failures_without_miss", &stage.id));
         }
-        reading.verdict.report = json!(report);
-        Ok(reading)
+        Ok(Outcome::Passed)
     }
 
-    fn drafts(&self, report: &Report) -> Result<Vec<Draft>, Refusal> {
+    fn drafts(&self, stage: &Stage, maker: &Maker, report: &Report) -> Result<Vec<Draft>, Refusal> {
         let single = [Made {
             outputs: report.outputs.clone(),
             preview: None,
         }];
+        let most = stage.drafts();
         let made = match &report.candidates {
-            Some(Candidates::Made(made)) if self.stage.candidates > 1 => made.as_slice(),
-            None if self.stage.candidates == 1 => &single,
-            _ => return Err(Refusal::new("candidates_mismatch", &self.stage.id)),
+            Some(Candidates::Made(made)) if most > 1 => made,
+            None if most == 1 => &single[..],
+            _ => &[],
         };
-        if !(1..=self.stage.candidates as usize).contains(&made.len()) {
-            return Err(Refusal::new("candidates_mismatch", made.len().to_string()));
+        if !(1..=most).contains(&made.len()) {
+            return Err(Refusal::new("candidates_mismatch", format!("1 to {most}")));
         }
         let mut drafts = Vec::new();
         for made in made {
-            if !made.outputs.keys().eq(self.stage.outputs.keys()) {
-                let named: Vec<_> = self.stage.outputs.keys().cloned().collect();
-                return Err(Refusal::new("outputs_mismatch", named.join(", ")));
+            if !made.outputs.keys().eq(maker.outputs.keys()) {
+                return Err(Refusal::named("outputs_mismatch", maker.outputs.keys()));
             }
             let mut outputs = BTreeMap::new();
-            for (name, kind) in &self.stage.outputs {
-                outputs.insert(
-                    name.clone(),
-                    self.artifact(name, *kind, &made.outputs[name])?,
-                );
+            for ((name, given), kind) in made.outputs.iter().zip(maker.outputs.values()) {
+                outputs.insert(name.clone(), self.artifact(stage, name, *kind, given)?);
             }
-            let hash = outputs
-                .values()
-                .next()
-                .map_or("", |artifact| &artifact.hash);
+            let hash = outputs.values().next().map_or("", |first| &first.hash);
+            let hash = hash.trim_start_matches("sha256:");
             drafts.push(Draft {
-                name: short(hash).to_owned(),
+                name: hash.chars().take(8).collect(),
                 outputs,
                 preview: made.preview.clone(),
             });
@@ -202,177 +176,150 @@ impl Reader<'_> {
         Ok(drafts)
     }
 
-    fn artifact(&self, name: &str, kind: OutputKind, given: &Value) -> Result<Artifact, Refusal> {
-        let hex = |hash: &str, size: usize| {
-            hash.len() == size && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        };
-        let text = given.as_str();
-        let hash = match kind {
-            OutputKind::Commit => text.filter(|sha| hex(sha, 40)).map(str::to_owned),
-            OutputKind::File => text
-                .filter(|hash| {
-                    hash.strip_prefix("sha256:")
-                        .is_some_and(|hash| hex(hash, 64))
-                })
-                .map(str::to_owned),
-            OutputKind::Data => {
-                let address = format!("{}.{name}", self.stage.id);
-                let mut stages = self.definition.stages.iter();
-                let listed = stages.any(|stage| stage.each.as_ref() == Some(&address));
-                let sized = given.to_string().len() <= MAX_DATA_BYTES;
-                (sized && (!listed || elements(given).is_some()))
-                    .then(|| format!("sha256:{}", digest(given)))
-            }
-        };
-        Ok(Artifact {
-            kind,
-            hash: hash.ok_or_else(|| Refusal::new("output_invalid", name))?,
-            value: (kind == OutputKind::Data).then(|| given.clone()),
-        })
-    }
-
-    fn judge(&self, report: &Report, reading: &mut Reading) -> Result<(), Refusal> {
-        let judged = self.stage.judges.as_deref();
-        let several = (judged.and_then(|target| self.definition.stage(target)))
-            .is_some_and(|judged| judged.candidates > 1);
-        let whole = Marks {
-            measures: report.measures.clone(),
-            criteria: report.criteria.clone(),
-        };
-        let mut reasons = Vec::new();
-        for name in &self.run.input.candidates {
-            let marks = match &report.candidates {
-                Some(Candidates::Judged(marks)) if several => marks.get(name),
-                None if !several => Some(&whole),
-                _ => None,
-            };
-            let marks = marks.ok_or_else(|| Refusal::new("candidate_missing", name))?;
-            let (score, missed) = match self.stage.role() {
-                Some(_) => self.criteria(&marks.criteria)?,
-                None => self.gates(&marks.measures)?,
-            };
-            reading.verdict.scores.insert(name.clone(), score);
-            if missed.is_empty() {
-                reading.verdict.passing.push(name.clone());
-            }
-            let prefix = if several {
-                format!("시안 {name}: ")
-            } else {
-                String::new()
-            };
-            reasons.extend(missed.into_iter().map(|reason| format!("{prefix}{reason}")));
-        }
-        let passing = &reading.verdict.passing;
-        if passing.is_empty() {
-            reading.failures = self.failures(&report.failures, reasons)?;
-            return Ok(());
-        }
-        if !report.failures.is_empty() {
-            return Err(Refusal::new("failures_without_miss", &self.stage.id));
-        }
-        if several && self.stage.role().is_some() {
-            let picked = report.pick.as_ref().filter(|pick| passing.contains(pick));
-            let explained = report
-                .reason
-                .as_ref()
-                .is_some_and(|reason| !reason.is_empty());
-            let picked = picked.filter(|_| explained);
-            let named = || {
-                Refusal::new(
-                    "pick_needs_passing_candidate_and_reason",
-                    passing.join(", "),
-                )
-            };
-            reading.picked = Some(picked.ok_or_else(named)?.clone());
-        }
-        Ok(())
-    }
-
-    fn gates(&self, measures: &BTreeMap<String, Value>) -> Result<(usize, Vec<String>), Refusal> {
-        let mut missed = Vec::new();
-        for gate in &self.stage.pass {
-            let measured = measures.get(&gate.measure);
-            let measured =
-                measured.ok_or_else(|| Refusal::new("measure_missing", &gate.measure))?;
-            if !gate.meets(measured) {
-                let line = json!(gate.op);
-                let line = line.as_str().unwrap_or_default();
-                missed.push(format!(
-                    "{} {measured} (합격선 {line} {})",
-                    gate.measure, gate.value
-                ));
-            }
-        }
-        Ok((self.stage.pass.len() - missed.len(), missed))
-    }
-
-    fn criteria(&self, findings: &[Finding]) -> Result<(usize, Vec<String>), Refusal> {
-        let wanted: &[Criterion] = match &self.stage.criteria {
-            Some(Criteria::Listed(listed)) => listed,
-            _ => &self.spec.acceptance,
-        };
-        let mut missed = Vec::new();
-        for criterion in wanted {
-            let mut found = findings.iter().filter(|finding| finding.id == criterion.id);
-            let (Some(finding), None) = (found.next(), found.next()) else {
-                return Err(Refusal::new("criteria_incomplete", &criterion.id));
-            };
-            if !finding.pass {
-                if finding.reason.trim().is_empty() {
-                    return Err(Refusal::new("reason_missing", &criterion.id));
-                }
-                missed.push(format!("{}: {}", criterion.id, finding.reason));
-            }
-        }
-        if findings.len() != wanted.len() {
-            return Err(Refusal::new("criteria_unknown", &self.stage.id));
-        }
-        Ok((wanted.len() - missed.len(), missed))
-    }
-
-    pub fn failures(
+    fn artifact(
         &self,
+        stage: &Stage,
+        name: &str,
+        kind: OutputKind,
+        given: &Value,
+    ) -> Result<Artifact, Refusal> {
+        let hex = |hash: &str, size: usize| {
+            let digit = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+            hash.len() == size && hash.bytes().all(digit)
+        };
+        let text = given.as_str().unwrap_or_default();
+        let file = text.strip_prefix("sha256:");
+        let (valid, hash) = match kind {
+            OutputKind::Commit => (hex(text, 40), text.to_owned()),
+            OutputKind::File => (file.is_some_and(|hash| hex(hash, 64)), text.to_owned()),
+            OutputKind::Data => {
+                let address = Some(format!("{}.{name}", stage.id));
+                let spread = |by: &Stage| by.maker().is_some_and(|by| by.each == address);
+                let listed = self.definition.stages.iter().any(spread);
+                let sized = given.to_string().len() <= MAX_DATA_BYTES;
+                let valid = sized && (!listed || elements(given).is_some());
+                (valid, format!("sha256:{}", digest(given)))
+            }
+        };
+        if !valid {
+            return Err(Refusal::new("output_invalid", name));
+        }
+        let value = (kind == OutputKind::Data).then(|| given.clone());
+        Ok(Artifact { kind, hash, value })
+    }
+
+    fn judge(
+        &self,
+        stage: &Stage,
+        judge: &Judge,
+        run: &mut Run,
+        report: &Report,
+    ) -> Result<Vec<String>, Refusal> {
+        let names = &run.input.candidates;
+        let maker = self.definition.made_by(stage);
+        let several = maker.is_some_and(|maker| maker.drafts() > 1);
+        let whole = (&report.measures, &report.criteria);
+        let marks: Vec<_> = match &report.candidates {
+            Some(Candidates::Judged(marks)) if several && marks.keys().eq(names) => {
+                let marks = marks.values();
+                marks.map(|by| (&by.measures, &by.criteria)).collect()
+            }
+            None if !several => vec![whole],
+            _ => return Err(Refusal::named("candidates_mismatch", names)),
+        };
+        let verdict = run.verdict.get_or_insert_default();
+        let mut reasons = Vec::new();
+        for (name, (measures, findings)) in names.iter().zip(marks) {
+            let missed = self.missed(judge, measures, findings)?;
+            let score = judge.pass.len() + findings.len() - missed.len();
+            verdict.scores.insert(name.clone(), score);
+            if missed.is_empty() {
+                verdict.passing.push(name.clone());
+            }
+            let draft = several.then(|| format!("시안 {name}: "));
+            let draft = draft.unwrap_or_default();
+            reasons.extend(missed.iter().map(|reason| format!("{draft}{reason}")));
+        }
+        let passing = &verdict.passing;
+        if passing.is_empty() {
+            return Ok(reasons);
+        }
+        if several && judge.criteria.is_some() {
+            let picked = report.pick.as_ref().filter(|pick| passing.contains(pick));
+            let picked = picked.filter(|_| !report.reason.trim().is_empty());
+            let rule = "pick_needs_passing_candidate_and_reason";
+            let picked = picked.ok_or_else(|| Refusal::named(rule, passing))?;
+            run.picked = Some(picked.clone());
+        }
+        Ok(Vec::new())
+    }
+
+    fn missed(
+        &self,
+        judge: &Judge,
+        measures: &BTreeMap<String, Value>,
+        findings: &[Finding],
+    ) -> Result<Vec<String>, Refusal> {
+        let mut missed = Vec::new();
+        for gate in &judge.pass {
+            let measured = measures.get(&gate.measure);
+            let measured = measured.ok_or_else(|| Refusal::new("measure_missing", &gate.measure));
+            missed.extend(gate.missed(measured?));
+        }
+        let wanted = match &judge.criteria {
+            Some(Criteria::Listed(listed)) => listed,
+            Some(Criteria::Acceptance) => &self.spec.acceptance,
+            None => &Vec::new(),
+        };
+        let wanted: BTreeSet<_> = wanted.iter().map(|criterion| &criterion.id).collect();
+        let given: BTreeSet<_> = findings.iter().map(|finding| &finding.id).collect();
+        if given != wanted || findings.len() > wanted.len() {
+            return Err(Refusal::named("criteria_mismatch", wanted));
+        }
+        for finding in findings.iter().filter(|finding| !finding.pass) {
+            if finding.reason.trim().is_empty() {
+                return Err(Refusal::new("reason_missing", &finding.id));
+            }
+            missed.push(format!("{}: {}", finding.id, finding.reason));
+        }
+        Ok(missed)
+    }
+
+    pub(super) fn failures(
+        &self,
+        stage: &Stage,
+        run: &Run,
         given: &[Failure],
-        reasons: Vec<String>,
+        reasons: &[String],
     ) -> Result<Vec<Failure>, Refusal> {
         let mut failures = given.to_vec();
         if failures.is_empty() {
             failures.push(Failure::default());
         }
         for failure in &mut failures {
-            let target = self.definition.target(self.stage, &failure.class);
-            let target = target.ok_or_else(|| Refusal::new("class_unknown", &failure.class))?;
-            let listed = self.definition.listed(self.stage, target);
-            let seen = self
-                .ancestors
-                .iter()
-                .filter(|(stage, _)| listed && stage == target);
-            let allowed: Vec<String> = seen.map(|(_, key)| key.clone()).collect();
+            if failure.class.is_empty() {
+                failure.class = DEFAULT_CLASS.to_owned();
+            }
+            let Some(target) = stage.on_fail.get(&failure.class) else {
+                return Err(Refusal::named("class_unknown", stage.on_fail.keys()));
+            };
+            let listed = self.definition.listed(stage, target);
+            let seen = self.ancestors(&run.input).into_iter();
+            let seen = seen.map(|index| &self.runs[index]);
+            let seen = seen.filter(|seen| listed && seen.stage_id == *target);
+            let allowed: BTreeSet<_> = seen.map(|seen| &seen.instance_key).collect();
             let known = failure.keys.iter().all(|key| allowed.contains(key));
             if !known || failure.keys.is_empty() == listed {
-                return Err(Refusal {
-                    code: "keys_invalid",
-                    detail: failure.class.clone(),
-                    keys: Some(allowed),
-                });
+                return Err(Refusal::named("keys_invalid", allowed));
             }
             if failure.reasons.is_empty() {
-                failure.reasons.clone_from(&reasons);
+                failure.reasons = reasons.to_vec();
             }
-            if failure
-                .reasons
-                .iter()
-                .all(|reason| reason.trim().is_empty())
-            {
+            if failure.reasons.iter().all(|by| by.trim().is_empty()) {
                 return Err(Refusal::new("reason_missing", &failure.class));
             }
-            failure.from = Some(self.run.id);
+            failure.from = Some(run.id);
         }
         Ok(failures)
     }
-}
-
-pub(super) fn short(hash: &str) -> &str {
-    let hex = hash.strip_prefix("sha256:").unwrap_or(hash);
-    hex.get(..8).unwrap_or(hex)
 }
