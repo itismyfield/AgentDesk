@@ -1639,6 +1639,45 @@ pub fn collect_token_analytics_from_home(
 mod tests {
     use super::*;
 
+    #[test]
+    fn claude_pricing_prefers_specific_versions() {
+        for (version, input, output, read) in [
+            ("fable-5.2", 8.0, 40.0, 0.025),
+            ("fable-5.1", 10.0, 50.0, 0.025),
+            ("fable-5", 10.0, 50.0, 0.1),
+            ("opus-5.6", 4.0, 20.0, 0.05),
+            ("opus-5.5", 4.0, 20.0, 0.05),
+            ("opus-5", 5.0, 25.0, 0.1),
+            ("opus-4.8", 5.0, 25.0, 0.1),
+            ("opus-4.7", 5.0, 25.0, 0.1),
+            ("opus-4.6", 5.0, 25.0, 0.1),
+            ("opus-4.5", 5.0, 25.0, 0.1),
+            ("opus-4.1", 15.0, 75.0, 0.1),
+            ("opus-4", 15.0, 75.0, 0.1),
+            ("sonnet-5.6", 2.0, 10.0, 0.05),
+            ("sonnet-5.5", 2.0, 10.0, 0.05),
+            ("sonnet-5", 2.0, 10.0, 0.1),
+            ("sonnet-4.6", 3.0, 15.0, 0.1),
+            ("haiku-5.5", 0.1, 0.5, 0.1),
+            ("haiku-4.5", 1.0, 5.0, 0.1),
+        ] {
+            let id = format!("claude-{version}");
+            for model in [id.replace('.', "-"), id] {
+                let p = pricing_for(&model);
+                assert_eq!(
+                    (
+                        p.input_per_m,
+                        p.output_per_m,
+                        p.cache_read_factor,
+                        p.cache_create_factor
+                    ),
+                    (input, output, read, 1.25),
+                    "{model}"
+                );
+            }
+        }
+    }
+
     fn written_since(files: Vec<PathBuf>, start: DateTime<Utc>) -> Vec<PathBuf> {
         let start = std::time::SystemTime::from(start);
         files
