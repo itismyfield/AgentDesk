@@ -21,7 +21,7 @@ use super::placeholder_live_events::{
 };
 use super::task_notification_delivery::background_child_completion::read_complete_lines;
 use crate::services::agent_protocol::{StatusEvent, SubagentSummary};
-use crate::services::claude_tui::activity::ChildCompletion;
+use crate::services::claude_tui::activity::{ChildCompletion, child_description};
 
 pub(super) const CONNECT: &str = "adk:bg:connect";
 
@@ -379,6 +379,15 @@ impl Tail {
                     child.finish(http, "알 수 없음", None).await?;
                 }
                 if child.running.is_none() {
+                    let description = if description.is_none() && child.description.is_empty() {
+                        let (path, agent) = (path.to_owned(), agent.clone());
+                        tokio::task::spawn_blocking(move || child_description(&path, &agent))
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        description
+                    };
                     if let Some(description) = description {
                         child.description = super::session_notice::preview(&description);
                     }
@@ -739,5 +748,55 @@ mod tests {
                 .all(|call| call.starts_with("GET "))
         );
         CARDS.remove(&MessageId::new(828_811));
+    }
+
+    #[tokio::test]
+    async fn resumed_card_recovers_description_when_the_first_start_was_missed() {
+        let start = MockDiscord::start_with(Arc::new(|method, _| {
+            let body = if method.as_str() == "GET" {
+                json!({"id":828_804, "type":0, "guild_id":"42", "name":"test"})
+            } else {
+                message_json(828_821, 828_804, 44, "", "2026-12-05T14:00:00Z")
+            };
+            Some((200, body))
+        }));
+        let mock = await_within(start, WAIT_CAP).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parent.jsonl");
+        let children = dir.path().join("parent/subagents");
+        std::fs::create_dir_all(children.join("agent-..")).unwrap();
+        for (agent, meta) in [
+            ("child", r#"{"description":"Skill audit"}"#),
+            ("../escape", r#"{"description":"escaped"}"#),
+            ("broken", "{"),
+        ] {
+            std::fs::write(children.join(format!("agent-{agent}.meta.json")), meta).unwrap();
+        }
+        let at = Utc::now();
+        let mut rows = String::new();
+        for agent in ["child", "../escape", "broken", "missing"] {
+            let resume = json!({"timestamp":at,"type":"user",
+                "message":{"content":[{"type":"tool_result","tool_use_id":agent}]},
+                "toolUseResult":{"success":true,"resumedAgentId":agent}});
+            let done = json!({"timestamp":at,"type":"user","uuid":agent,"origin":{"kind":"task-notification"},
+                "message":{"content":format!("<task-notification><task-id>{agent}</task-id><tool-use-id>{agent}</tool-use-id><status>completed</status><summary>Agent finished</summary></task-notification>")}});
+            rows.push_str(&format!("{resume}\n{done}\n"));
+        }
+        std::fs::write(&path, rows).unwrap();
+        let mut tail = Tail::default();
+        let tick = tail.tick(&mock.http, ChannelId::new(828_804), &path, at);
+        await_within(tick, WAIT_CAP).await.unwrap();
+        CARDS.remove(&MessageId::new(828_821));
+
+        let mut writes = mock.successful_requests_for(828_804);
+        writes.retain(|call| !call.starts_with("GET "));
+        assert_eq!(writes.len(), 8, "{writes:?}");
+        for (index, call) in writes.iter().enumerate() {
+            let body: Value = serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
+            let status = ["진행 중", "완료"][index % 2];
+            let description = if index < 2 { "\nSkill audit" } else { "" };
+            let card = format!("**백그라운드 서브에이전트 · {status}**{description}");
+            assert_eq!(body["content"], card);
+        }
     }
 }
