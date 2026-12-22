@@ -1,18 +1,8 @@
-use axum::{
-    extract::{Path, Query, State},
-    http::HeaderMap,
-    response::Response,
-};
-use chrono::{DateTime, Duration, DurationRound, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::Asia::Seoul;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::PgPool;
 
-use super::{
-    AppState, analytics,
-    respond::require_db_pool,
-    telemetry_latency::{KST_OFFSET_SECS, LatencyWindow},
-};
 use crate::{
     db::agents::load_agent_channel_bindings_pg,
     error::{AppError, AppResult},
@@ -146,11 +136,6 @@ const SKILL_ACTIVITY_SQL: &str = daily_matrix_sql!(
      WHERE agent_id = $1 AND used_at >= $2 AND used_at < $3"
 );
 
-#[derive(Deserialize)]
-pub(super) struct TimeSplitQuery {
-    window: Option<String>,
-}
-
 #[derive(Serialize, sqlx::FromRow)]
 struct StateTotals {
     working_ms: i64,
@@ -176,7 +161,7 @@ struct TimeSplitRow {
 }
 
 #[derive(Serialize)]
-struct AgentTimeSplitResponse {
+pub(super) struct AgentTimeSplitResponse {
     agent_id: String,
     window: &'static str,
     source: &'static str,
@@ -191,12 +176,6 @@ struct AgentTimeSplitResponse {
     coverage: TimeSplitCoverage,
 }
 
-#[derive(Deserialize)]
-pub(super) struct ToolActivityQuery {
-    days: Option<i64>,
-    kind: Option<String>,
-}
-
 #[derive(Serialize, sqlx::FromRow)]
 struct ToolActivitySeries {
     name: String,
@@ -206,7 +185,7 @@ struct ToolActivitySeries {
 }
 
 #[derive(Serialize)]
-struct ToolActivityResponse {
+pub(super) struct ToolActivityResponse {
     agent_id: String,
     kind: &'static str,
     source: &'static str,
@@ -229,24 +208,15 @@ fn query_error(error: sqlx::Error) -> AppError {
     AppError::database(format!("agent telemetry query failed: {error}"))
 }
 
-pub(super) async fn time_split(
-    State(state): State<AppState>,
-    Path(agent_id): Path<String>,
-    Query(params): Query<TimeSplitQuery>,
-    headers: HeaderMap,
-) -> AppResult<Response> {
-    let window = LatencyWindow::parse(params.window.as_deref())
-        .ok_or_else(|| AppError::bad_request("window must be 24h or 7d"))?;
-    let as_of = Utc::now();
-    let window_end = as_of.duration_trunc(Duration::minutes(1)).unwrap_or(as_of);
-    let cache_key =
-        serde_json::json!(["agent_time_split", agent_id, window.label(), window_end]).to_string();
-    if let Some(entry) = analytics::read_analytics_cache(&cache_key) {
-        return Ok(analytics::build_analytics_response(&headers, &entry, "hit"));
-    }
-    let pool = require_db_pool(state.pg_pool_ref())?;
+pub(super) async fn load_time_split(
+    pool: &PgPool,
+    agent_id: String,
+    window: &'static str,
+    span: Duration,
+    window_end: DateTime<Utc>,
+    as_of: DateTime<Utc>,
+) -> AppResult<AgentTimeSplitResponse> {
     let channels = agent_channels(pool, &agent_id).await?;
-    let span = Duration::seconds(window.span_secs());
     let window_start = window_end - span;
     let mut tx = pool.begin_with(SNAPSHOT).await.map_err(query_error)?;
     let TimeSplitRow { totals, coverage } = sqlx::query_as(TIME_SPLIT_SQL)
@@ -264,9 +234,9 @@ pub(super) async fn time_split(
         - totals.tool_calls_ms
         - totals.waiting_human_ms
         - totals.idle_ms;
-    let body = AgentTimeSplitResponse {
+    Ok(AgentTimeSplitResponse {
         agent_id,
-        window: window.label(),
+        window,
         source: "turns+session_transcripts+decision_requests+sessions",
         window_start,
         window_end,
@@ -276,50 +246,33 @@ pub(super) async fn time_split(
         totals,
         unknown_ms,
         coverage,
-    };
-    Ok(analytics::cache_miss_response(&headers, cache_key, body))
+    })
 }
 
-pub(super) async fn tool_activity(
-    State(state): State<AppState>,
-    Path(agent_id): Path<String>,
-    Query(params): Query<ToolActivityQuery>,
-    headers: HeaderMap,
-) -> AppResult<Response> {
-    let (kind, source) = match params.kind.as_deref().map(str::trim).unwrap_or("tool") {
-        "tool" => ("tool", "session_transcripts.events_json"),
-        "skill" => ("skill", "skill_usage"),
-        _ => return Err(AppError::bad_request("kind must be tool or skill")),
-    };
-    let days = params.days.unwrap_or(14).clamp(1, 90);
-    let as_of = Utc::now();
-    let today = as_of.with_timezone(&Seoul).date_naive();
-    let cache_key =
-        serde_json::json!(["agent_tool_activity", agent_id, kind, days, today]).to_string();
-    if let Some(entry) = analytics::read_analytics_cache(&cache_key) {
-        return Ok(analytics::build_analytics_response(&headers, &entry, "hit"));
-    }
-    let pool = require_db_pool(state.pg_pool_ref())?;
+pub(super) async fn load_tool_activity(
+    pool: &PgPool,
+    agent_id: String,
+    kind: &'static str,
+    dates: Vec<NaiveDate>,
+    end: DateTime<Utc>,
+    as_of: DateTime<Utc>,
+) -> AppResult<ToolActivityResponse> {
     let channels = agent_channels(pool, &agent_id).await?;
-    let end =
-        today.and_time(NaiveTime::MIN).and_utc() + Duration::seconds(86_400 - KST_OFFSET_SECS);
-    let dates: Vec<NaiveDate> = (0..days)
-        .rev()
-        .map(|age| today - Duration::days(age))
-        .collect();
-    let mut query = sqlx::query_as(match kind {
-        "skill" => SKILL_ACTIVITY_SQL,
-        _ => TOOL_ACTIVITY_SQL,
-    })
-    .bind(&agent_id)
-    .bind(end - Duration::days(days))
-    .bind(end)
-    .bind(&dates);
+    let days = dates.len() as i64;
+    let (sql, source) = match kind {
+        "skill" => (SKILL_ACTIVITY_SQL, "skill_usage"),
+        _ => (TOOL_ACTIVITY_SQL, "session_transcripts.events_json"),
+    };
+    let mut query = sqlx::query_as(sql)
+        .bind(&agent_id)
+        .bind(end - Duration::days(days))
+        .bind(end)
+        .bind(&dates);
     if kind == "tool" {
         query = query.bind(channels);
     }
     let series = query.fetch_all(pool).await.map_err(query_error)?;
-    let body = ToolActivityResponse {
+    Ok(ToolActivityResponse {
         agent_id,
         kind,
         source,
@@ -328,6 +281,5 @@ pub(super) async fn tool_activity(
         as_of,
         dates,
         series,
-    };
-    Ok(analytics::cache_miss_response(&headers, cache_key, body))
+    })
 }

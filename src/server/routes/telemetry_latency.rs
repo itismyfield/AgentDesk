@@ -4,17 +4,18 @@
 use std::collections::HashMap;
 
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, DurationRound, NaiveDate, NaiveTime, Utc};
 use chrono_tz::Asia::Seoul;
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use sqlx::{PgPool, Row};
 
-use super::{AppState, analytics};
+use super::{AppState, agent_telemetry, analytics, respond::require_db_pool};
+use crate::error::{AppError, AppResult};
 
 /// Same target the agent overview uses for its timeline duration chart.
 const TURN_TARGET_MS: i64 = 60_000;
@@ -22,7 +23,7 @@ const TURN_TARGET_MS: i64 = 60_000;
 const DISCORD_RELAY_TARGET_MS: i64 = 30_000;
 const HOUR_SECS: i64 = 3_600;
 /// Seoul is UTC+09:00 throughout the retained telemetry window.
-pub(super) const KST_OFFSET_SECS: i64 = 9 * HOUR_SECS;
+const KST_OFFSET_SECS: i64 = 9 * HOUR_SECS;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct LatencyRangeQuery {
@@ -38,7 +39,7 @@ pub(crate) enum LatencyWindow {
 }
 
 impl LatencyWindow {
-    pub(super) fn parse(raw: Option<&str>) -> Option<Self> {
+    fn parse(raw: Option<&str>) -> Option<Self> {
         match raw.map(str::trim).unwrap_or("24h") {
             "24h" => Some(Self::Day),
             "7d" => Some(Self::Week),
@@ -46,14 +47,14 @@ impl LatencyWindow {
         }
     }
 
-    pub(super) fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Day => "24h",
             Self::Week => "7d",
         }
     }
 
-    pub(super) fn span_secs(self) -> i64 {
+    fn span_secs(self) -> i64 {
         match self {
             Self::Day => 24 * HOUR_SECS,
             Self::Week => 7 * 24 * HOUR_SECS,
@@ -401,4 +402,79 @@ pub async fn latency_range(
             format!("latency query failed: {error}"),
         ),
     }
+}
+
+#[derive(Deserialize)]
+pub(super) struct TimeSplitQuery {
+    window: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ToolActivityQuery {
+    days: Option<i64>,
+    kind: Option<String>,
+}
+
+pub(super) async fn time_split(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+    Query(params): Query<TimeSplitQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let window = LatencyWindow::parse(params.window.as_deref())
+        .ok_or_else(|| AppError::bad_request("window must be 24h or 7d"))?;
+    let as_of = Utc::now();
+    let window_end = as_of.duration_trunc(Duration::minutes(1)).unwrap_or(as_of);
+    let cache_key =
+        serde_json::json!(["agent_time_split", agent_id, window.label(), window_end]).to_string();
+    if let Some(entry) = analytics::read_analytics_cache(&cache_key) {
+        return Ok(analytics::build_analytics_response(&headers, &entry, "hit"));
+    }
+    let body = agent_telemetry::load_time_split(
+        require_db_pool(state.pg_pool_ref())?,
+        agent_id,
+        window.label(),
+        Duration::seconds(window.span_secs()),
+        window_end,
+        as_of,
+    )
+    .await?;
+    Ok(analytics::cache_miss_response(&headers, cache_key, body))
+}
+
+pub(super) async fn tool_activity(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+    Query(params): Query<ToolActivityQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let kind = match params.kind.as_deref().map(str::trim).unwrap_or("tool") {
+        "tool" => "tool",
+        "skill" => "skill",
+        _ => return Err(AppError::bad_request("kind must be tool or skill")),
+    };
+    let days = params.days.unwrap_or(14).clamp(1, 90);
+    let as_of = Utc::now();
+    let today = as_of.with_timezone(&Seoul).date_naive();
+    let cache_key =
+        serde_json::json!(["agent_tool_activity", agent_id, kind, days, today]).to_string();
+    if let Some(entry) = analytics::read_analytics_cache(&cache_key) {
+        return Ok(analytics::build_analytics_response(&headers, &entry, "hit"));
+    }
+    let dates: Vec<NaiveDate> = (0..days)
+        .rev()
+        .map(|age| today - Duration::days(age))
+        .collect();
+    let end =
+        today.and_time(NaiveTime::MIN).and_utc() + Duration::seconds(86_400 - KST_OFFSET_SECS);
+    let body = agent_telemetry::load_tool_activity(
+        require_db_pool(state.pg_pool_ref())?,
+        agent_id,
+        kind,
+        dates,
+        end,
+        as_of,
+    )
+    .await?;
+    Ok(analytics::cache_miss_response(&headers, cache_key, body))
 }
