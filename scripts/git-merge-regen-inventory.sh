@@ -99,7 +99,10 @@ PY
     echo "git-merge-regen-inventory: conflict in $PATHNAME auto-resolved by endpoint key"
     exit 0
   fi
-  mv "$CURRENT.regen-merged" "$CURRENT"
+  if [ -s "$CURRENT.regen-merged" ]; then
+    mv "$CURRENT.regen-merged" "$CURRENT"
+  fi
+  rm -f "$CURRENT.regen-merged"
   echo "git-merge-regen-inventory: endpoint merge failed; leaving conflict in $PATHNAME" >&2
   exit 1
 fi
