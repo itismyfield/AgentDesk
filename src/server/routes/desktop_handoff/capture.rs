@@ -103,7 +103,10 @@ pub(super) async fn stream(
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(target_os = "macos", unsafe(no_mangle))]
 pub(super) extern "C" fn adk_capture_pixels(points: f64, factor: f64, scale: f64) -> u32 {
-    if ![points, factor, scale].iter().all(|v| v.is_finite() && *v > 0.0) {
+    if ![points, factor, scale]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0)
+    {
         return 0;
     }
     (points * factor / scale).round() as u32

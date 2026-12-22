@@ -915,8 +915,14 @@ print(json.dumps({"ok": True}))
         for width in 34..64 {
             ticks.tick().await;
             capture.resize(width);
-            let frame = await_within(stream.next(), WAIT_CAP).await.unwrap().unwrap();
-            assert_eq!(frame, Message::Binary(vec![0xff, 0xd8, width as u8, 0xff, 0xd9].into()));
+            let frame = await_within(stream.next(), WAIT_CAP)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                frame,
+                Message::Binary(vec![0xff, 0xd8, width as u8, 0xff, 0xd9].into())
+            );
         }
         for width in 4..=33 {
             capture.resize(width);
