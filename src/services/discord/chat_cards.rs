@@ -97,18 +97,34 @@ pub(crate) async fn post(
         .shared_for_provider_on_channel(&provider, logical)
         .await
         .ok_or(Code::SERVICE_UNAVAILABLE)?;
-    if shared.provider!=provider{return Err(Code::SERVICE_UNAVAILABLE);}
+    if shared.provider != provider {
+        return Err(Code::SERVICE_UNAVAILABLE);
+    }
     let ctx = shared
         .http
         .cached_serenity_ctx
         .get()
         .ok_or(Code::SERVICE_UNAVAILABLE)?;
     let token = uuid::Uuid::new_v4().simple().to_string();
-    publish(pool,&ctx.http,(channel_id,logical),(&agent,provider.as_str()),&token,envelope).await
+    publish(
+        pool,
+        &ctx.http,
+        (channel_id, logical),
+        (&agent, provider.as_str()),
+        &token,
+        envelope,
+    )
+    .await
 }
 
-async fn publish(pool:&PgPool,http:&discord::Http,(channel_id,logical):(ChannelId,ChannelId),
-    (agent,provider):(&str,&str),token:&str,envelope:&Value)->Result<Value,axum::http::StatusCode>{
+async fn publish(
+    pool: &PgPool,
+    http: &discord::Http,
+    (channel_id, logical): (ChannelId, ChannelId),
+    (agent, provider): (&str, &str),
+    token: &str,
+    envelope: &Value,
+) -> Result<Value, axum::http::StatusCode> {
     use axum::http::StatusCode as Code;
     let surface = Surface::publication(envelope).map_err(|_| Code::BAD_REQUEST)?;
     let (messages, interactive, fallback) = match render(&surface, token, 0, false) {
@@ -181,7 +197,7 @@ async fn accept(
     pool: &PgPool,
     c: &Click<'_>,
     authorized: bool,
-    enabled: impl FnOnce(u64,&str) -> bool,
+    enabled: impl FnOnce(u64, &str) -> bool,
 ) -> Result<bool, Error> {
     if !authorized {
         return Ok(false);
@@ -201,21 +217,23 @@ async fn accept(
     else {
         return Ok(false);
     };
-    if !enabled(logical as u64,&agent) {
+    if !enabled(logical as u64, &agent) {
         return Ok(false);
     }
     let mut surface = Surface::publication(&snapshot)?;
     let (action, close) = surface.activate(c.index, c.values)?;
     let origin = format!("a2ui:{}:r{}:{}", c.token, c.revision + 1, c.index);
-    let payload = action.map(|action|json!({
-        "text":action.to_string(),
-        "channel_id":c.channel.to_string(),
-        "provider":c.provider,
-        "author_discord_user_id":c.user.to_string(),
-        "source":"a2ui_card",
-        "origin_id":origin,
-        "oneShot":close
-    }));
+    let payload = action.map(|action| {
+        json!({
+            "text":action.to_string(),
+            "channel_id":c.channel.to_string(),
+            "provider":c.provider,
+            "author_discord_user_id":c.user.to_string(),
+            "source":"a2ui_card",
+            "origin_id":origin,
+            "oneShot":close
+        })
+    });
     let won = sqlx::query(
         "UPDATE discord_chat_cards SET revision=revision+1, snapshot=$6,
         pending_origin=$7,pending_user_id=$8,pending_payload=$9,delivery_state=CASE WHEN $7 IS NULL THEN 'idle' ELSE 'pending' END
@@ -247,11 +265,20 @@ async fn pending(pool: &PgPool, token: &str) -> Result<Option<(String, Value)>, 
     .await
 }
 
-pub(crate) async fn take_pending(pool:&PgPool,token:&str,body:&Value)->Result<bool,sqlx::Error>{
-    let won=sqlx::query("UPDATE discord_chat_cards SET delivery_state='unknown'
-        WHERE card_token=$1 AND delivery_state='pending' AND pending_payload=$2")
-        .bind(token).bind(body).execute(pool).await?;
-    Ok(won.rows_affected()==1)
+pub(crate) async fn take_pending(
+    pool: &PgPool,
+    token: &str,
+    body: &Value,
+) -> Result<bool, sqlx::Error> {
+    let won = sqlx::query(
+        "UPDATE discord_chat_cards SET delivery_state='unknown'
+        WHERE card_token=$1 AND delivery_state='pending' AND pending_payload=$2",
+    )
+    .bind(token)
+    .bind(body)
+    .execute(pool)
+    .await?;
+    Ok(won.rows_affected() == 1)
 }
 
 async fn confirm(
@@ -362,21 +389,25 @@ pub(super) fn recover(
             {
                 continue;
             }
-            let rows = sqlx::query_as::<_,(String,i64)>(
+            let rows = sqlx::query_as::<_, (String, i64)>(
                 "SELECT card_token,COALESCE(parent_channel_id,channel_id) FROM discord_chat_cards
                  WHERE provider=$1 AND (delivery_state='pending'
                     OR (delivery_state IN ('confirmed','idle') AND displayed_revision<revision))",
-            ).bind(provider.as_str()).fetch_all(pool).await;
-            let Ok(rows)=rows else{
+            )
+            .bind(provider.as_str())
+            .fetch_all(pool)
+            .await;
+            let Ok(rows) = rows else {
                 tracing::warn!("chat card recovery query failed");
                 continue;
             };
             for (token, logical) in rows {
                 let id = ChannelId::new(logical as u64);
-                if channel_a2ui_enabled(id,None) && registry
-                    .shared_for_provider_on_channel(&provider, id)
-                    .await
-                    .is_some_and(|s| Arc::ptr_eq(&s, &shared))
+                if channel_a2ui_enabled(id, None)
+                    && registry
+                        .shared_for_provider_on_channel(&provider, id)
+                        .await
+                        .is_some_and(|s| Arc::ptr_eq(&s, &shared))
                     && let Err(error) = resume(pool, &ctx.http, &token).await
                 {
                     tracing::warn!(%error,"chat card recovery deferred");
@@ -426,8 +457,9 @@ async fn select(
         values,
     };
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    if !accept(pool, &click, authorized, |logical,agent| {
-        binding(ChannelId::new(logical)).is_some_and(|(id,provider)|id==agent && provider==data.provider)
+    if !accept(pool, &click, authorized, |logical, agent| {
+        binding(ChannelId::new(logical))
+            .is_some_and(|(id, provider)| id == agent && provider == data.provider)
     })
     .await?
     {

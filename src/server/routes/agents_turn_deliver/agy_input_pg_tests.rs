@@ -377,19 +377,48 @@ async fn agy_card_origin_delivers_once_pg() {
             )
             .unwrap();
             assert_eq!(claimed.guid, origin);
-            use crate::services::tui_o::store::agy_spool::{AgyReservation,AgySpool};
-            let writer=&claimed.selection;
-            let reserve=|| AgySpool::reserve_imessage(&writer.root,AgyReservation{
-                destination:writer.destination,logical_channel:writer.logical_channel,
-                nonce:uuid::Uuid::new_v4(),message:claimed.message,session_key:"discord:card",writer_generation:writer.generation,resume:None
-            },&claimed.source);
+            use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool};
+            let writer = &claimed.selection;
+            let reserve = || {
+                AgySpool::reserve_imessage(
+                    &writer.root,
+                    AgyReservation {
+                        destination: writer.destination,
+                        logical_channel: writer.logical_channel,
+                        nonce: uuid::Uuid::new_v4(),
+                        message: claimed.message,
+                        session_key: "discord:card",
+                        writer_generation: writer.generation,
+                        resume: None,
+                    },
+                    &claimed.source,
+                )
+            };
             drop(reserve().unwrap());
-            assert_eq!(reserve().err().unwrap().kind(),std::io::ErrorKind::AlreadyExists);
-            let path=writer.root.join(format!("o_store/{}/agy/v1/card-{}/0000.jsonl",writer.destination,claimed.source.digest()));
-            let record=std::fs::read_to_string(path).unwrap();
-            assert_eq!(record.lines().count(),1);
-            assert_eq!(serde_json::from_str::<Value>(&record).unwrap()["data"]["ingress"],"a2ui_card");
-            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM imsg_reply_obligations WHERE source='imessage'").fetch_one(&fixture.pool).await.unwrap(),0);
+            assert_eq!(
+                reserve().err().unwrap().kind(),
+                std::io::ErrorKind::AlreadyExists
+            );
+            let path = writer.root.join(format!(
+                "o_store/{}/agy/v1/card-{}/0000.jsonl",
+                writer.destination,
+                claimed.source.digest()
+            ));
+            let record = std::fs::read_to_string(path).unwrap();
+            assert_eq!(record.lines().count(), 1);
+            assert_eq!(
+                serde_json::from_str::<Value>(&record).unwrap()["data"]["ingress"],
+                "a2ui_card"
+            );
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM imsg_reply_obligations WHERE source='imessage'"
+                )
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap(),
+                0
+            );
         })
         .await;
     body["author_discord_user_id"] = json!("201");

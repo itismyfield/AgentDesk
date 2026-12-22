@@ -117,7 +117,8 @@ impl HealthRegistry {
                 Some(thread) => {
                     let unavailable =
                         |detail: &str| HumanInputError::RuntimeUnavailable(detail.to_owned());
-                    let starts_cold = request.source == crate::db::decisions::SOURCE || request.source=="a2ui_card";
+                    let starts_cold = request.source == crate::db::decisions::SOURCE
+                        || request.source == "a2ui_card";
                     match thread.host().await.map_err(unavailable)? {
                         ThreadHost::Live => true,
                         ThreadHost::Cold { channel_name } if starts_cold => {

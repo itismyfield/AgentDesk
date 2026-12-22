@@ -58,9 +58,18 @@ pub(super) async fn route(
         return Err(failure(StatusCode::CONFLICT, "card_owner_unknown"));
     }
     if !forwarding::is_forwarded_request(headers) {
-        if !crate::services::discord::chat_cards::take_pending(pool,token,body).await.map_err(unavailable)?
-            && crate::db::imsg_reply::read_obligation(pool,origin).await.map_err(unavailable)?.is_none(){
-            return Err(failure(StatusCode::CONFLICT,"card_dispatch_already_claimed"));
+        if !crate::services::discord::chat_cards::take_pending(pool, token, body)
+            .await
+            .map_err(unavailable)?
+            && crate::db::imsg_reply::read_obligation(pool, origin)
+                .await
+                .map_err(unavailable)?
+                .is_none()
+        {
+            return Err(failure(
+                StatusCode::CONFLICT,
+                "card_dispatch_already_claimed",
+            ));
         }
         match forwarding::resolve_forward_target(context, owner.as_deref(), pool).await {
             ForwardResolution::Local => {}

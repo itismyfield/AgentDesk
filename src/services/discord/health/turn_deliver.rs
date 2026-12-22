@@ -497,7 +497,13 @@ fn queue_entry(
 ) -> (Intervention, String) {
     let reservation = router::reserve_headless_turn();
     let source = ADMITTED_DELIVERY
-        .try_with(|_| if request.source=="a2ui_card"{"a2ui_card"}else{agy_input::QUEUED_ORIGIN})
+        .try_with(|_| {
+            if request.source == "a2ui_card" {
+                "a2ui_card"
+            } else {
+                agy_input::QUEUED_ORIGIN
+            }
+        })
         .ok();
     let intervention = soft_input(
         reservation.user_msg_id(),

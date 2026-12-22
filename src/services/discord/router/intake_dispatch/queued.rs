@@ -310,8 +310,12 @@ async fn queued_agy_input(
         return if intervention
             .source_message_queued_generations
             .iter()
-            .any(|source| matches!(source.origin.as_deref(),Some(agy_input::QUEUED_ORIGIN|"a2ui_card")))
-        {
+            .any(|source| {
+                matches!(
+                    source.origin.as_deref(),
+                    Some(agy_input::QUEUED_ORIGIN | "a2ui_card")
+                )
+            }) {
             Err("durable agy queue binding missing".into())
         } else {
             Ok(None)
