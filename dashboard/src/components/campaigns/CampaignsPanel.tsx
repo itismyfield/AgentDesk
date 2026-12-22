@@ -132,7 +132,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
     if (shownKey.current !== routed.key) return;
     const { pathname, search, hash } = window.location;
     const onEditorEntry = currentEditorToken() !== null;
-    if (!samePage(pathname, home) || (editing && !phone && !onEditorEntry) || isOrphanedEditorEntry()) return;
+    if (!samePage(pathname, home) || (!phone && !!editing !== onEditorEntry) || isOrphanedEditorEntry()) return;
     const shown = query ?? (parseCampaignLocation(search) ? "" : search);
     if (search !== shown) window.history.replaceState(window.history.state, "", `${pathname}${shown}${hash}`);
   }, [query, home, editing, phone, currentPathname, currentSearch, routed.key]);

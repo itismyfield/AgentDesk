@@ -94,6 +94,13 @@ it("includes older campaigns beyond the first page with validated pagination met
   expect(fetchMock.mock.calls[1][0]).toBe("/api/campaigns?limit=100&offset=100&view=summary");
 });
 
+it("reads the list once when two screens ask for it at the same time", async () => {
+  fetchMock.mockResolvedValueOnce(response({ campaigns: [campaignPayload], live: {}, limit: 100, offset: 0 }));
+  const [shell, page] = await Promise.all([getCampaigns(), getCampaigns()]);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(page.campaigns).toEqual(shell.campaigns);
+});
+
 it("preserves stage, next_action, blocker, and issue_url on campaign node summaries", async () => {
   fetchMock.mockResolvedValueOnce(
     response({
