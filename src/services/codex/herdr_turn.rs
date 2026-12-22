@@ -37,7 +37,7 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
-use crate::services::codex_tui::host_input::{InputRun, PlanRun, legacy_result, run_herdr};
+use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun, run_herdr};
 use crate::services::codex_tui::input::{
     PROMPT_READY_CANCELLED_ERROR, pane_looks_ready_for_codex_prompt,
     pane_shows_codex_interactive_modal, plan_prompt_submit, with_composer_mutation_lock,
@@ -971,7 +971,7 @@ fn write_guarded(
         crate::services::claude_tui::owner_input::first_key_held("herdr_input_untouched");
         return Err(owned_hold("gate_refused"));
     }
-    legacy_result(run.run)?;
+    LEGACY_INPUT.result(run.run)?;
     Ok(true)
 }
 

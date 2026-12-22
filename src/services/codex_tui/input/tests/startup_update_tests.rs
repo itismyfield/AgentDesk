@@ -39,7 +39,7 @@ fn startup_update_modal_blocks_readiness_steering_and_submit_without_keys() {
         assert!(!pane_looks_ready_for_codex_prompt_with_ansi(&pane));
     }
     let mut stale_composer = PromptReadinessSnapshot {
-        composer_marker_detected: true,
+        prompt_marker_detected: true,
         tmux_pane_alive: true,
         capture_available: true,
         pane_tail: UPDATE_PANE.to_string(),
@@ -67,7 +67,7 @@ async fn readiness_wait_accepts_visible_user_draft() {
                 ..SpyState::default()
             });
             let snapshot = prompt_readiness_snapshot(&session);
-            assert!(snapshot.capture_available && snapshot.composer_marker_detected);
+            assert!(snapshot.capture_available && snapshot.prompt_marker_detected);
             record_rollout_composer_ready(&session);
             let result = wait_until_codex_tui_input_ready(
                 &session,

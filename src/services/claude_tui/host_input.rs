@@ -8,9 +8,9 @@ pub mod busy;
 pub use busy::{BusyOperation, BusyOutcome};
 
 use super::input::{
-    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, PROMPT_READY_CANCELLED_ERROR,
-    PromptReadinessKind, TuiInputAction, literal_action_needs_post_settle,
-    prompt_marker_confirms_prompt_ready, prompt_readiness_snapshot_from_capture,
+    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, PromptReadinessKind, TuiInputAction,
+    literal_action_needs_post_settle, prompt_marker_confirms_prompt_ready,
+    prompt_readiness_snapshot_from_capture,
 };
 use super::startup_dialog::detect_claude_startup_dialog;
 #[cfg(any(test, feature = "test-support"))]
@@ -481,34 +481,61 @@ impl InputRun {
         }
     }
 
-    pub fn into_legacy(self) -> Result<(), String> {
-        self.into_legacy_for(PROMPT_READY_CANCELLED_ERROR, |_, refusal| {
-            refused_message(refusal)
-        })
-    }
-    pub(crate) fn into_legacy_for(
-        self,
-        cancel: &str,
-        refused: impl FnOnce(&Self, InputRefusal) -> String,
-    ) -> Result<(), String> {
+    pub(crate) fn gate_refusal(&self) -> Option<&InputRefusal> {
         match self {
-            Self::Applied => Ok(()),
-            Self::Cancelled { .. } => Err(cancel.to_string()),
-            Self::Indeterminate {
-                cause: StopCause::Send(error),
-                ..
-            } => Err(error),
-            Self::Refused(refusal)
+            Self::Refused(reason)
             | Self::Indeterminate {
-                cause: StopCause::Refused(refusal),
+                cause: StopCause::Refused(reason),
                 ..
-            } => Err(refused(&self, refusal)),
+            } => Some(reason),
+            _ => None,
         }
+    }
+
+    pub fn into_legacy(self) -> Result<(), String> {
+        LegacyInput::Claude.result(self)
     }
 }
 
-fn refused_message(refusal: InputRefusal) -> String {
-    format!("claude tui input refused before mutation: {refusal:?}")
+#[derive(Clone, Copy)]
+pub(crate) enum LegacyInput {
+    Claude,
+    Codex,
+}
+
+impl LegacyInput {
+    pub(crate) const fn cancelled(self) -> &'static str {
+        match self {
+            Self::Claude => "claude tui prompt readiness wait cancelled",
+            Self::Codex => "codex tui prompt readiness wait cancelled",
+        }
+    }
+
+    pub(crate) fn refusal(self, run: &InputRun) -> String {
+        let (provider, detail): (_, &dyn std::fmt::Debug) = match (self, run.gate_refusal()) {
+            (Self::Claude, Some(reason)) => ("claude", reason),
+            (Self::Claude, None) => ("claude", run),
+            (Self::Codex, _) => ("codex", run),
+        };
+        let stage = if matches!((self, run), (Self::Codex, InputRun::Indeterminate { .. })) {
+            "held after mutation"
+        } else {
+            "refused before mutation"
+        };
+        format!("{provider} tui input {stage}: {detail:?}")
+    }
+
+    pub(crate) fn result(self, run: InputRun) -> Result<(), String> {
+        match run {
+            InputRun::Applied => Ok(()),
+            InputRun::Cancelled { .. } => Err(self.cancelled().into()),
+            InputRun::Indeterminate {
+                cause: StopCause::Send(error),
+                ..
+            } => Err(error),
+            InputRun::Refused(_) | InputRun::Indeterminate { .. } => Err(self.refusal(&run)),
+        }
+    }
 }
 
 pub fn run_plan(
@@ -878,7 +905,7 @@ mod tests {
         );
         assert_eq!(
             stopped.into_legacy(),
-            Err(PROMPT_READY_CANCELLED_ERROR.to_string())
+            Err(super::super::input::PROMPT_READY_CANCELLED_ERROR.to_string())
         );
     }
 }
