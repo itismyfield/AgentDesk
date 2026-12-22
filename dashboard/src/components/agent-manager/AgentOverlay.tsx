@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type BaseSyntheticEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type BaseSyntheticEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Cap } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
@@ -11,7 +11,6 @@ const FOCUSABLE =
 
 export type AgentOverlayVariant = "sheet" | "drawer";
 
-/** What an open dialog still waits for: its agent's detail, or a retry after that read failed. */
 export type DetailPending = "loading" | "failed";
 
 export function AgentDetailGate({ pending, tr, onRetry }: { pending?: DetailPending; tr: Translator; onRetry?: () => void }) {
@@ -35,33 +34,22 @@ export function AgentDetailGate({ pending, tr, onRetry }: { pending?: DetailPend
 }
 
 interface AgentOverlayProps {
-  /** sheet: a centred card that becomes a bottom sheet below 900px; drawer: a centred card that becomes a full-screen page below 900px. */
   variant: AgentOverlayVariant;
-  /** Accessible name when no labelled heading is given. */
   ariaLabel?: string;
   ariaLabelledBy?: string;
   onClose: () => void;
   header: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
-  /** While set, `gate` stands in for the body and the footer. */
   pending?: DetailPending;
   gate?: ReactNode;
-  /** Max width of the centred card from 900px up. */
   widthClassName?: string;
-  /** Element that gets the focus on open; defaults to the first control. */
-  initialFocusRef?: RefObject<HTMLElement | null>;
   as?: "div" | "form";
   onSubmit?: (event?: BaseSyntheticEvent) => void;
   testId?: string;
-  /** Body without padding, for content that draws its own columns. */
   flushBody?: boolean;
 }
 
-/**
- * Agent manager overlay shell: page behind goes inert, Tab stays inside, Esc and the backdrop close it,
- * and the focus returns to the opener. Safe-area insets are kept on phones.
- */
 export function AgentOverlay({
   variant,
   ariaLabel,
@@ -72,8 +60,7 @@ export function AgentOverlay({
   children,
   pending,
   gate,
-  widthClassName = "sm:max-w-3xl",
-  initialFocusRef,
+  widthClassName,
   as = "div",
   onSubmit,
   testId,
@@ -85,7 +72,6 @@ export function AgentOverlay({
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
-  // Capture the opener before the panel takes the focus, give it back on close.
   const openerRef = useRef<HTMLElement | null>(null);
   if (openerRef.current === null && typeof document !== "undefined") {
     openerRef.current = document.activeElement as HTMLElement | null;
@@ -106,18 +92,15 @@ export function AgentOverlay({
       restore.forEach(([element, inert]) => {
         element.inert = inert;
       });
-      if (opener?.isConnected) window.setTimeout(() => opener.focus({ preventScroll: true }), 0);
+      if (opener?.isConnected && opener !== document.body) window.setTimeout(() => opener.focus({ preventScroll: true }), 0);
     };
   }, []);
 
   useLayoutEffect(() => {
-    const target = initialFocusRef?.current
-      ?? panelRef.current?.querySelector<HTMLElement>("[data-autofocus]")
+    const target = panelRef.current?.querySelector<HTMLElement>("[data-autofocus]")
       ?? panelRef.current?.querySelector<HTMLElement>(FOCUSABLE)
       ?? panelRef.current;
     target?.focus({ preventScroll: true });
-    // Only when the body is swapped: re-running otherwise would steal the focus back while the user works inside.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending]);
 
   useEffect(() => {
@@ -129,7 +112,6 @@ export function AgentOverlay({
   }, []);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    // Nested kit controls (select sheets, menus) handle and prevent their own keys first.
     if (event.defaultPrevented) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -155,14 +137,17 @@ export function AgentOverlay({
 
   const fullScreen = isMobile && variant === "drawer";
   const sheet = isMobile && variant === "sheet";
+  const drawer = !isMobile && variant === "drawer";
   const Panel = as;
   const panelClass = [
-    "agent-kit-scope relative flex w-full min-w-0 flex-col overflow-hidden bg-(--bg-1) text-(--fg) outline-none [overflow-wrap:anywhere] [word-break:keep-all]",
+    "agent-kit-scope relative flex w-full min-w-0 flex-col overflow-hidden bg-(--bg-2) text-(--fg) outline-none [overflow-wrap:anywhere] [word-break:keep-all]",
     fullScreen
       ? "h-full"
       : sheet
-        ? "rounded-t-(--r-xl) border-t border-(--line) shadow-(--shadow-md) motion-safe:animate-[agent-sheet-in_240ms_cubic-bezier(.23,1,.32,1)]"
-        : `max-h-[min(90dvh,960px)] rounded-(--r-xl) border border-(--line) shadow-(--shadow-md) motion-safe:animate-[agent-card-in_200ms_cubic-bezier(.23,1,.32,1)] ${widthClassName}`,
+        ? "rounded-t-(--r-lg) border-t border-(--line) shadow-(--shadow-md) motion-safe:animate-[agent-sheet-in_240ms_cubic-bezier(.32,.72,0,1)]"
+        : drawer
+          ? `h-full border-l border-(--line) shadow-(--shadow-md) motion-safe:animate-[agent-drawer-in_240ms_cubic-bezier(.32,.72,0,1)] ${widthClassName ?? "max-w-[600px]"}`
+          : `max-h-[min(90dvh,960px)] rounded-(--r-lg) border border-(--line) shadow-(--shadow-md) motion-safe:animate-[agent-card-in_200ms_cubic-bezier(.23,1,.32,1)] ${widthClassName ?? "sm:max-w-3xl"}`,
   ].join(" ");
 
   return createPortal(
@@ -174,11 +159,13 @@ export function AgentOverlay({
           ? "items-stretch"
           : sheet
             ? "items-end justify-center"
-            : "items-center justify-center p-6"
-      } bg-[color-mix(in_oklch,black_45%,transparent)] motion-safe:animate-[agent-fade-in_160ms_ease-out]`}
+            : drawer
+              ? "items-stretch justify-end"
+              : "items-center justify-center p-6"
+      } ${drawer ? "bg-[color-mix(in_oklch,black_18%,transparent)]" : "bg-[color-mix(in_oklch,black_45%,transparent)]"} motion-safe:animate-[agent-fade-in_160ms_ease-out]`}
       style={
         fullScreen
-          ? { background: "var(--bg-1)" }
+          ? { background: "var(--bg-2)" }
           : sheet
             ? { paddingTop: "calc(0.75rem + env(safe-area-inset-top))" }
             : undefined

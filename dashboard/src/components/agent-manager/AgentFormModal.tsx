@@ -151,7 +151,7 @@ export default function AgentFormModal({
         onOpenChange={setConfirmAuditOpen}
         danger
         title={tr("저장하지 않은 수정 내용이 있어요.", "Discard unsaved changes?")}
-        description={tr("닫고 프롬프트 감사 화면으로 이동할까요?", "Discard unsaved changes and open prompt audit?")}
+        description={tr("닫고 프롬프트 화면으로 이동할까요?", "Discard unsaved changes and open the prompt page?")}
         confirmLabel={tr("닫고 이동", "Discard & open")}
         cancelLabel={tr("계속 편집", "Keep editing")}
         onConfirm={confirmNavigateAudit}

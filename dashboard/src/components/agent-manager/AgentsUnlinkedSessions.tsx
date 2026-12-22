@@ -4,11 +4,9 @@ import { getProviderMeta } from "../../app/providerTheme";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
-import { CompactBreakdown } from "../../kit/pro/compact-breakdown";
 import type { DispatchedSession } from "../../types";
 import AgentPersona from "../AgentPersona";
-import { Cap, Chip, RowButton, StatusDot, cn, type DotTone } from "../common/KitPrimitives";
-import { AGENT_STATES, agentStateLabel, type HomeAgent, type HomeAgentState } from "../home/homeModel";
+import { Cap, KitCard, RowButton, StatusDot, cn } from "../common/KitPrimitives";
 import { SessionInfoCard } from "../session-panel/SessionInfoCard";
 import {
   canCleanupStaleIdleSession,
@@ -28,8 +26,7 @@ import {
 import { AgentOverlay } from "./AgentOverlay";
 import type { Translator } from "./types";
 
-/** Collapses idle or closed subagent tool sessions (`toolu_*`) while keeping active turns visible. */
-export function isIdleSubagentToolSession(session: DispatchedSession): boolean {
+function isIdleSubagentToolSession(session: DispatchedSession): boolean {
   const { title } = sessionTitle(session);
   const isToolSession =
     /toolu_/i.test(session.session_key) ||
@@ -58,7 +55,6 @@ function AgentsUnlinkedSessionList({
   const [subtoolsOpen, setSubtoolsOpen] = useState(false);
   const [reconcilingKey, setReconcilingKey] = useState<string | null>(null);
   const [verdicts, setVerdicts] = useState<Record<string, { text: string; row: DispatchedSession }>>({});
-  // A cleanup result holds only until the server reports that session again; failure notes stay.
   useLayoutEffect(() => {
     setVerdicts((prev) => {
       const kept = Object.entries(prev).filter(([key, { text, row }]) => {
@@ -108,7 +104,7 @@ function AgentsUnlinkedSessionList({
   };
 
   const renderRows = (items: DispatchedSession[], testId?: string) => (
-    <ul data-testid={testId} className="m-0 min-w-0 list-none overflow-hidden rounded-(--r-md) border border-(--line-soft) bg-(--bg-2) p-0">
+    <ul data-testid={testId} className="m-0 min-w-0 list-none border-y border-(--line-soft) p-0">
       {items.map((session) => {
         const { title, child } = sessionTitle(session);
         const last = sessionLastActivityTs(session);
@@ -128,12 +124,16 @@ function AgentsUnlinkedSessionList({
           <li key={session.id} className="border-t border-(--line-soft) first:border-t-0">
             <div className="flex min-w-0 items-center gap-1.5 pr-2">
               <RowButton data-session-row={session.id} aria-expanded={expanded} aria-controls={expanded ? detailId : undefined} onClick={() => setOpen(expanded ? null : session.id)} className="min-h-14 flex-1 py-2.5 pr-2 text-[13px]">
-                <span aria-hidden className="flex"><AgentPersona {...sessionPersona(session)} size={32} /></span>
+                <span aria-hidden className="flex"><AgentPersona {...sessionPersona(session)} size={28} /></span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm leading-5 font-medium" title={session.session_key}>{title}</span>
                   <span className="block truncate text-xs leading-4 text-(--fg-muted)" title={line}>{line}</span>
                 </span>
-                {note === "ok" ? <Chip tone="ok">{tr("정리됨", "Reconciled")}</Chip> : stale ? <Chip tone="warn">{tr("7일 넘게 멈춤", "Idle 7+ days")}</Chip> : null}
+                {note === "ok" || stale ? (
+                  <span className="flex shrink-0 items-center gap-1.5 text-xs text-(--fg-dim)">
+                    <StatusDot tone={note === "ok" ? "ok" : "warn"} />{note === "ok" ? tr("정리됨", "Reconciled") : tr("7일 넘게 멈춤", "Idle 7+ days")}
+                  </span>
+                ) : null}
                 <span className="hidden w-20 shrink-0 truncate text-right text-xs text-(--fg-dim) sm:block">{getProviderMeta(session.provider).label}</span>
                 <ChevronDown size={16} aria-hidden className={cn("shrink-0 text-(--fg-muted) transition-transform motion-reduce:transition-none", expanded && "rotate-180")} />
               </RowButton>
@@ -147,7 +147,7 @@ function AgentsUnlinkedSessionList({
                 </Button>
               ) : null}
             </div>
-            {note && note !== "ok" ? <Cap className="block bg-(--bg-1) px-3 py-1.5 text-(--warn) sm:px-4" role="status">{note}</Cap> : null}
+            {note && note !== "ok" ? <Cap className="block px-3 pb-2.5 text-(--warn) sm:px-4" role="status">{note}</Cap> : null}
             {expanded ? <SessionInfoCard id={detailId} session={session} locale={locale} tr={tr} isKo={isKo} /> : null}
           </li>
         );
@@ -159,8 +159,8 @@ function AgentsUnlinkedSessionList({
     <div data-testid="agents-sessions" className="flex min-w-0 flex-col gap-3">
       <Cap className="block">
         {tr(
-          "에이전트에 연결되지 않은 채 열려 있는 세션이에요. 세션을 에이전트에 붙이는 저장은 아직 지원하지 않으며, 행을 열면 실시간 출력을 확인하고 멈춘 턴을 바로 정리할 수 있어요.",
-          "Open sessions no agent owns. Saving an agent assignment is not supported yet; expand a row to preview live output or reconcile stale turns.",
+          "에이전트에 붙지 않은 채 열려 있는 세션이에요. 행을 열면 실시간 출력을 보고, 멈춘 턴은 바로 정리할 수 있어요.",
+          "Open sessions no agent owns. Open a row to preview live output; stale turns can be reconciled here.",
         )}
       </Cap>
       {primarySessions.length > 0 ? renderRows(primarySessions) : null}
@@ -186,44 +186,39 @@ function AgentsUnlinkedSessionList({
   );
 }
 
-/** Unlinked sessions summary row + modal sheet for Agents view. */
 export function AgentsUnlinkedSessions({
   sessions,
   locale,
   tr,
   isKo,
   onSessionsChange,
-  className,
 }: {
   sessions: DispatchedSession[];
   locale: string;
   tr: Translator;
   isKo: boolean;
   onSessionsChange?: () => void;
-  className?: string;
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
   if (sessions.length === 0) return null;
   const label = tr("연결되지 않은 세션", "Unlinked sessions");
   return (
-    <section aria-label={label} className={cn("flex min-w-0 items-center gap-3", className)}>
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm leading-5 font-medium text-(--fg)">{tr(`에이전트에 연결되지 않은 세션 ${sessions.length}`, `Sessions without an agent: ${sessions.length}`)}</span>
-        <Cap className="mt-0.5 block" data-testid="unlinked-sessions-summary">{sessionSummaryCounts(sessions, tr)}</Cap>
-      </span>
-      <Button variant="secondary" size="lg" onClick={() => setSheetOpen(true)}>{tr("보기", "View")}</Button>
+    <KitCard as="section" aria-label={label} data-testid="agents-unlinked">
+      <RowButton aria-haspopup="dialog" onClick={() => setSheetOpen(true)}>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium text-(--fg)">{label} <span className="font-display font-normal text-(--fg-muted) tabular-nums">{sessions.length}</span></span>
+          <Cap className="block truncate" data-testid="unlinked-sessions-summary">{sessionSummaryCounts(sessions, tr)}</Cap>
+        </span>
+        <span className="shrink-0 text-xs font-medium text-(--fg-dim)">{tr("보기", "View")}</span>
+      </RowButton>
       {sheetOpen ? (
         <AgentOverlay
-          variant="sheet"
+          variant="drawer"
           ariaLabel={label}
-          widthClassName="sm:max-w-2xl"
           onClose={() => setSheetOpen(false)}
           header={(
-            <div className="flex items-center justify-between gap-3">
-              <span className="flex items-baseline gap-1.5 text-sm font-semibold">
-                {label}
-                <span className="font-display text-xs font-normal text-(--fg-muted) tabular-nums">{sessions.length}</span>
-              </span>
+            <div className="flex min-h-11 items-center justify-between gap-3">
+              <span className="text-sm font-semibold">{label}</span>
               <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={() => setSheetOpen(false)} />
             </div>
           )}
@@ -231,71 +226,6 @@ export function AgentsUnlinkedSessions({
           <AgentsUnlinkedSessionList sessions={sessions} locale={locale} tr={tr} isKo={isKo} onSessionsChange={onSessionsChange} />
         </AgentOverlay>
       ) : null}
-    </section>
-  );
-}
-
-// Home's legend tones: a session opens when a message arrives, so agents without one are gray, not an error.
-const LEGEND_TONE: Record<HomeAgentState, DotTone> = { working: "ok", background: "warn", resting: "neutral", noSession: "neutral", unknown: "neutral" };
-
-/** Right pane while no agent is picked: state counts, unlinked sessions up top, and agent distribution by Provider. */
-export function AgentsSummaryPane({ counted, entries, locale, tr, isKo, unlinkedSessions, onSessionsChange }: {
-  /** Home's counted set for the state counts; `entries` are the real agents. */
-  counted: HomeAgent[];
-  entries: HomeAgent[];
-  locale: string;
-  tr: Translator;
-  isKo: boolean;
-  unlinkedSessions: DispatchedSession[];
-  onSessionsChange?: () => void;
-}) {
-  const counts = AGENT_STATES.map((state) => [state, counted.filter((entry) => entry.state === state).length] as const)
-    .filter(([state, count]) => count > 0 || state !== "unknown");
-  const byProvider = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const entry of entries) {
-      const id = entry.agent.cli_provider?.trim().toLowerCase() || "claude";
-      totals.set(id, (totals.get(id) ?? 0) + 1);
-    }
-    return Array.from(totals.entries())
-      .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
-      .map(([id, value]) => {
-        const meta = getProviderMeta(id);
-        return { id, label: meta.label, value, color: meta.color };
-      });
-  }, [entries]);
-
-  return (
-    <div data-testid="agents-summary" className="flex min-w-0 flex-col gap-4">
-      <h2 className="m-0 text-sm leading-5 font-semibold text-(--fg)">{tr("요약", "Summary")}</h2>
-      <section aria-label={tr("상태", "States")} className="flex flex-col gap-2">
-        <Cap>{tr("상태", "States")}</Cap>
-        <p className="m-0 flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-(--fg-dim)">
-          {counts.map(([state, count]) => (
-            <span key={state} className="flex items-center gap-1.5 font-display tabular-nums">
-              <StatusDot tone={LEGEND_TONE[state]} />
-              {agentStateLabel(state, tr)} {count}
-            </span>
-          ))}
-        </p>
-      </section>
-      <AgentsUnlinkedSessions sessions={unlinkedSessions} locale={locale} tr={tr} isKo={isKo} onSessionsChange={onSessionsChange} className="border-t border-(--line-soft) pt-3.5" />
-      {byProvider.length ? (
-        <CompactBreakdown
-          items={byProvider}
-          title={tr("Provider별 에이전트 분포", "Agents by provider")}
-          totalLabel={tr("전체 에이전트", "All agents")}
-          format={(value) => Math.round(value).toLocaleString()}
-          hideFooter
-          className="max-w-none!"
-          labels={{
-            list: tr("Provider별 에이전트 수와 비중", "Agents and share by provider"),
-            row: (label, value, share) => tr(`${label}, ${value}명, 전체의 ${share}`, `${label}, ${value}, ${share} of all`),
-            summary: (total, amount) => `${total}: ${amount}`,
-            empty: tr("에이전트가 없어요.", "No agents yet."),
-          }}
-        />
-      ) : null}
-    </div>
+    </KitCard>
   );
 }

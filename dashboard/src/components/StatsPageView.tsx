@@ -55,8 +55,8 @@ import {
   writePersistedAnalytics,
   writePersistedSkillRanking,
 } from "./stats/statsStorage";
-import { RefreshCw, RotateCcw, TriangleAlert } from "lucide-react";
-import ReceiptWidget from "./dashboard/ReceiptWidget";
+import { RefreshCw, RotateCcw } from "lucide-react";
+import { StatusDot } from "./common/KitPrimitives";
 
 interface StatsPageViewProps {
   settings: CompanySettings;
@@ -229,8 +229,6 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
   }, [period, reloadKey, skillReloadKey, skillsRequested, t]);
 
   const summary = analytics?.summary;
-  const hasLoadError = Boolean(analyticsError);
-  const combinedError = analyticsError ?? "";
   const skillLoadError = skillError ?? catalogError;
   const series = useMemo(() => dailySeries(t), [t]);
   const totalInputTokens = useMemo(
@@ -270,7 +268,6 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
     () => buildAgentSkillRows(skillRanking, catalog, language),
     [catalog, language, skillRanking],
   );
-  const topAgentSkillPairs = useMemo(() => agentSkillPairs.slice(0, 5), [agentSkillPairs]);
   const skillWindowCalls = useMemo(
     () => skillRanking?.overall.reduce((sum, row) => sum + row.calls, 0) ?? 0,
     [skillRanking],
@@ -299,7 +296,6 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
     setReloadKey((value) => value + 1);
   };
 
-  // The kit control has no per-option props; tag its radios with the existing e2e hooks.
   const rangeRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     rangeRef.current?.querySelectorAll<HTMLElement>('[role="radio"]').forEach((element, index) => {
@@ -312,18 +308,9 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
     <PageFrame
       testId="stats-page"
       title={t(msg("통계", "Stats", "統計", "统计"))}
-      description={t(
-        msg(
-          "토큰 사용량, 비용, 캐시 효과, 모델별 비중을 봐요.",
-          "Token, cost, cache, and model mix in one place.",
-          "トークン / コスト / キャッシュ / モデル分布を一か所で確認します。",
-          "在一个页面查看 Token、成本、缓存和模型分布。",
-        ),
-      )}
       actions={
         <div data-testid="stats-page-header" className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          {/* The kit control is an inline-size container, so its slot needs a definite width. */}
-          <div ref={rangeRef} className="w-56 max-w-full" data-testid="stats-range-controls">
+          <div ref={rangeRef} className="w-48 max-w-full" data-testid="stats-range-controls">
             <SegmentedControl<Period>
               variant="tray"
               fullWidth
@@ -354,25 +341,14 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
       }
     >
       <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
-        {hasLoadError ? (
+        {analyticsError ? (
           <div
             role="alert"
-            className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[var(--r-md)] border border-[color-mix(in_oklch,var(--warn)_45%,var(--line-soft))] bg-[var(--bg-2)] px-4 py-3"
+            className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[var(--r-lg)] border border-[var(--line-soft)] bg-[var(--bg-2)] px-3 py-2.5 sm:px-4"
           >
-            <TriangleAlert size={16} className="shrink-0 text-[var(--warn)]" aria-hidden="true" />
-            <div className="min-w-0 flex-1 basis-56">
-              <div className="text-sm font-semibold text-[var(--fg)]">
-                {t(
-                  msg(
-                    "일부 통계를 불러오지 못했어요.",
-                    "Some stats could not be loaded.",
-                    "一部の統計を読み込めませんでした。",
-                    "部分统计加载失败。",
-                  ),
-                )}
-              </div>
-              <div className="mt-0.5 text-xs leading-5 text-[var(--fg-muted)]">{combinedError}</div>
-            </div>
+            <span className="flex min-w-0 flex-1 basis-56 items-center gap-2 text-[13px] leading-5 text-[var(--fg)]">
+              <StatusDot tone="warn" />{analyticsError}
+            </span>
             <Button variant="secondary" icon={<RotateCcw />} data-testid="stats-retry-button" onClick={retry}>
               {t(msg("다시 시도", "Retry", "再試行", "重试"))}
             </Button>
@@ -382,62 +358,50 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
         <StatsSummaryGrid
           t={t}
           numberFormatter={numberFormatter}
-          localeTag={localeTag}
           rangeDays={rangeDays}
           summary={summary}
-          daily={analytics?.daily ?? []}
           loading={loading}
           failed={Boolean(analyticsError)}
           tokenMomentumDelta={tokenMomentumDelta}
           cacheSavingsDelta={cacheSavingsDelta}
         />
 
-        <div className="flex min-w-0 flex-wrap items-start gap-3 sm:gap-4">
-          <DailyTokenCompositionCard
-            t={t}
-            localeTag={localeTag}
-            loading={loading}
-            failed={Boolean(analyticsError)}
-            daily={analytics?.daily ?? []}
-            series={series}
-            className="min-w-0 flex-[2_1_32rem]"
-          />
-          <StatsAccountLimits
-            t={t}
-            locale={localeTag}
-            allowSwitch
-            className="min-w-0 flex-[1_1_18rem]"
-          />
-        </div>
-
-        <StatsBreakdown
+        <DailyTokenCompositionCard
           t={t}
           loading={loading}
           failed={Boolean(analyticsError)}
-          models={modelItems}
-          agents={agentItems}
-          overallCacheHitRate={overallCacheHitRate}
-          agentSkillRows={agentSkillPairs}
+          daily={analytics?.daily ?? []}
           series={series}
-          skillsLoading={skillsRequested && (skillLoading || catalogLoading)}
-          onAgentInspect={requestSkills}
         />
+
+        <div className="flex min-w-0 flex-wrap items-start gap-3 sm:gap-4">
+          <StatsBreakdown
+            t={t}
+            loading={loading}
+            failed={Boolean(analyticsError)}
+            models={modelItems}
+            agents={agentItems}
+            overallCacheHitRate={overallCacheHitRate}
+            agentSkillRows={agentSkillPairs}
+            series={series}
+            skillsLoading={skillsRequested && (skillLoading || catalogLoading)}
+            onAgentInspect={requestSkills}
+            className="min-w-0 flex-[2_1_32rem]"
+          />
+          <StatsAccountLimits t={t} allowSwitch className="min-w-0 flex-[1_1_18rem]" />
+        </div>
 
         <SkillUsageCard
           t={t}
           loading={skillsRequested && (skillLoading || catalogLoading)}
           rows={skillRows}
-          byAgentRows={topAgentSkillPairs}
+          byAgentRows={agentSkillPairs}
           windowCalls={skillWindowCalls}
           requested={skillsRequested}
           error={skillLoadError}
           onRequest={requestSkills}
           onRetry={retrySkills}
         />
-
-        <div data-testid="stats-receipt">
-          <ReceiptWidget t={t} />
-        </div>
       </div>
     </PageFrame>
   );

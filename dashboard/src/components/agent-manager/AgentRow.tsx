@@ -3,9 +3,8 @@ import type { KeyboardEvent } from "react";
 import type { Agent } from "../../types";
 import { localeName } from "../../i18n";
 import { getProviderMeta } from "../../app/providerTheme";
-import { Badge, type BadgeTone } from "../../kit/free/badge-clean";
 import AgentPersona, { type PersonaState } from "../AgentPersona";
-import { RowButton, StatusDot } from "../common/KitPrimitives";
+import { RowButton, StatusDot, type DotTone } from "../common/KitPrimitives";
 import { agentStateLabel, type HomeAgent, type HomeAgentState } from "../home/homeModel";
 import type { Translator } from "./types";
 
@@ -16,26 +15,18 @@ export function agentStatusLabel(status: Agent["status"], tr: Translator): strin
   return tr("대기", "Idle");
 }
 
-const STATUS_TONE: Record<Agent["status"], BadgeTone> = {
-  working: "info",
-  idle: "neutral",
-  break: "warning",
-  offline: "danger",
-};
+const STATUS_TONE: Record<Agent["status"], DotTone> = { working: "info", idle: "neutral", break: "warn", offline: "err" };
+const STATE_TONE: Record<HomeAgentState, DotTone> = { working: "info", background: "warn", resting: "neutral", noSession: "neutral", unknown: "neutral" };
 
-const STATE_TONE: Record<HomeAgentState, BadgeTone> = { working: "info", background: "warning", resting: "neutral", noSession: "neutral", unknown: "neutral" };
-
-/** Status as text plus tone; working agents get a soft pulse (reduced-motion is handled by the kit badge). A given
- * `state` shows home's session-based words, as the roster beside it does. */
 export function AgentStatusBadge({ status, state, tr }: { status: Agent["status"]; state?: HomeAgentState; tr: Translator }) {
   return (
-    <Badge tone={state ? STATE_TONE[state] : STATUS_TONE[status] ?? "neutral"} size="md" dot live={state ? state === "working" : status === "working"}>
+    <span className="inline-flex items-center gap-1.5">
+      <StatusDot tone={state ? STATE_TONE[state] : STATUS_TONE[status] ?? "neutral"} />
       {state ? agentStateLabel(state, tr) : agentStatusLabel(status, tr)}
-    </Badge>
+    </span>
   );
 }
 
-/** Second line only when it adds something beyond the primary name (which is the alias when one is set). */
 export function agentSecondaryLine(agent: Agent, locale: string): string | null {
   const primary = localeName(locale, agent);
   const real = localeName(locale, { ...agent, alias: null });
@@ -44,14 +35,11 @@ export function agentSecondaryLine(agent: Agent, locale: string): string | null 
   return other && other !== primary ? other : null;
 }
 
-// Home's avatar dots, so a state reads the same on both screens.
 export const PERSONA: Record<HomeAgentState, PersonaState> = { working: "working", background: "waiting", resting: "idle", noSession: "idle", unknown: "offline" };
 
 interface AgentRowProps {
   entry: HomeAgent;
-  /** State and what it does now, e.g. home's agent line or the live tool line. */
   line: string;
-  /** Settings to check, shown as an orange dot. */
   warn: boolean;
   locale: string;
   tr: Translator;
@@ -60,8 +48,6 @@ interface AgentRowProps {
   onKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }
 
-/** One agent in the roster. Columns join as the list grows (container queries); narrow lists keep the name, the
- * state line and a chevron. */
 export default function AgentRow({ entry, line, warn, locale, tr, selected, onSelect, onKeyDown }: AgentRowProps) {
   const { agent } = entry;
   const name = localeName(locale, agent);
@@ -75,28 +61,27 @@ export default function AgentRow({ entry, line, warn, locale, tr, selected, onSe
       selected={selected}
       onClick={onSelect}
       onKeyDown={onKeyDown}
-      className="min-h-14 py-2.5 text-[13px]"
+      className="min-h-12 py-2"
     >
-      <span aria-hidden className="flex"><AgentPersona agent={agent} state={PERSONA[entry.state]} size={32} /></span>
+      <span aria-hidden className="flex"><AgentPersona agent={agent} state={PERSONA[entry.state]} size={28} /></span>
       <span className="min-w-0 flex-1 @2xl:flex-none @2xl:basis-44">
-        <span className="block truncate text-sm leading-5 font-medium" title={name}>{name}</span>
+        <span className="block truncate leading-5 font-medium text-[var(--fg)]" title={name}>{name}</span>
         <span className="block truncate text-xs leading-4 text-[var(--fg-muted)] @2xl:hidden" title={line}>{line}</span>
-        <span className="hidden truncate text-xs leading-4 text-[var(--fg-muted)] @2xl:block">{secondary ?? " "}</span>
+        {secondary ? <span className="hidden truncate text-xs leading-4 text-[var(--fg-muted)] @2xl:block">{secondary}</span> : null}
       </span>
       <span className="hidden min-w-0 flex-1 truncate text-[var(--fg-dim)] @2xl:block" title={line}>{line}</span>
-      <span className="hidden shrink-0 text-right text-xs whitespace-nowrap text-[var(--fg-dim)] @lg:block">{provider}</span>
-      <span className="hidden w-18 shrink-0 text-right text-xs whitespace-nowrap text-[var(--fg-muted)] tabular-nums @xl:block">
+      {warn ? (
+        <span className="flex shrink-0 items-center gap-1.5 text-xs text-[var(--fg-dim)]" title={checkLabel}>
+          <StatusDot tone="warn" />
+          <span className="sr-only">{checkLabel}</span>
+          <span aria-hidden className="@max-lg:hidden">{checkLabel}</span>
+        </span>
+      ) : null}
+      <span className="hidden w-20 shrink-0 text-right text-xs whitespace-nowrap text-[var(--fg-dim)] @lg:block">{provider}</span>
+      <span className="hidden w-20 shrink-0 text-right text-xs whitespace-nowrap text-[var(--fg-muted)] tabular-nums @xl:block">
         {tr(`완료 ${agent.stats_tasks_done.toLocaleString()}`, `${agent.stats_tasks_done.toLocaleString()} done`)}
       </span>
-      <span className="flex w-2 shrink-0 justify-center" title={warn ? checkLabel : undefined}>
-        {warn ? (
-          <>
-            <StatusDot tone="warn" />
-            <span className="sr-only">{checkLabel}</span>
-          </>
-        ) : null}
-      </span>
-      <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)] @2xl:hidden" />
+      <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-faint)]" />
     </RowButton>
   );
 }

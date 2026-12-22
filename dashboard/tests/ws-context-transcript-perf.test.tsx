@@ -14,7 +14,7 @@ import { SIDEBAR_SECTION_ORDER } from "../src/app/shellNavigationConfig";
 import { iconForRoute } from "../src/app/shellRouteIcons";
 import { isNumericEventId, useDashboardSocket } from "../src/app/useDashboardSocket";
 import { COPY_WELL_PREVIEW_LIMIT, CopyWell } from "../src/components/agent-manager/CardDetailParts";
-import TurnTranscriptPanel, { buildTurnToolSummary } from "../src/components/agent-manager/TurnTranscriptPanel";
+import TurnTranscriptPanel, { buildTurnToolCalls } from "../src/components/agent-manager/TurnTranscriptPanel";
 import { SettingsProvider, useSettings } from "../src/contexts/SettingsContext";
 import { WorkspaceProvider, useWorkspace } from "../src/contexts/WorkspaceContext";
 import type { Agent, CompanySettings, DashboardStats, DispatchedSession, WSEvent } from "../src/types";
@@ -723,7 +723,7 @@ function resolveOracleStatus(
   return "done";
 }
 
-function oracleBuildTurnToolSummary(
+function oracleBuildTurnToolCalls(
   transcript: SessionTranscript,
   events: SessionTranscriptEvent[],
 ) {
@@ -731,7 +731,7 @@ function oracleBuildTurnToolSummary(
     Boolean(transcript.assistant_message?.trim()) ||
     events.some((ev) => ev.kind === "result" || ev.kind === "assistant");
   const usedResults = new Set<number>();
-  const calls: Array<{ id: string; toolId: string; status: string; input: string; run: string }> = [];
+  const calls: Array<{ id: string; tool: string; status: string; input: string }> = [];
   for (let i = 0; i < events.length; i += 1) {
     const event = events[i]!;
     if (event.kind === "tool_use") {
@@ -751,33 +751,28 @@ function oracleBuildTurnToolSummary(
       }
       const paired = resultIndex != null ? events[resultIndex]! : null;
       const name = event.tool_name || paired?.tool_name || "Tool";
-      const input = (event.summary || event.content || paired?.summary || paired?.content || "—").replace(/\s+/g, " ").trim().slice(0, 140);
+      const input = (event.summary || event.content || paired?.summary || paired?.content || "—").replace(/\s+/g, " ").trim().slice(0, 600);
       calls.push({
         id: `${transcript.turn_id}-call-${calls.length + 1}`,
-        toolId: name,
+        tool: name,
         status: resolveOracleStatus(event, paired, settled),
         input,
-        run: transcript.turn_id,
       });
     } else if (event.kind === "tool_result" && !usedResults.has(i)) {
       const name = event.tool_name || "Tool";
-      const input = (event.summary || event.content || "—").replace(/\s+/g, " ").trim().slice(0, 140);
+      const input = (event.summary || event.content || "—").replace(/\s+/g, " ").trim().slice(0, 600);
       calls.push({
         id: `${transcript.turn_id}-call-${calls.length + 1}`,
-        toolId: name,
+        tool: name,
         status: resolveOracleStatus(event, null, settled),
         input,
-        run: transcript.turn_id,
       });
     }
   }
-  const counts = new Map<string, number>();
-  for (const call of calls) counts.set(call.toolId, (counts.get(call.toolId) ?? 0) + 1);
-  const tools = Array.from(counts, ([name, count]) => ({ id: name, name, calls: count, connected: true }));
-  return { tools, calls };
+  return calls;
 }
 
-describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
+describe("TurnTranscriptPanel & buildTurnToolCalls performance", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -822,11 +817,11 @@ describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
       { kind: "tool_result", tool_name: "Bash", summary: "second failed", content: "", status: "error", is_error: true },
       { kind: "tool_result", tool_name: "Bash", summary: "orphan result", content: "", status: "done", is_error: false },
     ];
-    const summary = buildTurnToolSummary(makeTranscript(consecutiveEvents), consecutiveEvents, tr);
-    expect(summary.calls.map((c) => ({ toolId: c.toolId, input: c.input, status: c.status }))).toEqual([
-      { toolId: "Bash", input: "first", status: "running" },
-      { toolId: "Bash", input: "second", status: "failed" },
-      { toolId: "Bash", input: "orphan result", status: "done" },
+    const calls = buildTurnToolCalls(makeTranscript(consecutiveEvents), consecutiveEvents, tr);
+    expect(calls.map((c) => ({ tool: c.tool, input: c.input, status: c.status }))).toEqual([
+      { tool: "Bash", input: "first", status: "running" },
+      { tool: "Bash", input: "second", status: "failed" },
+      { tool: "Bash", input: "orphan result", status: "done" },
     ]);
 
     // Xorshift32 PRNG avoids low-bit LCG alternation so all event kinds & tool names mix uniformly.
@@ -870,12 +865,11 @@ describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
         };
       });
       const tx = makeTranscript(seq);
-      const actual = buildTurnToolSummary(tx, seq, tr);
-      const expected = oracleBuildTurnToolSummary(tx, seq);
-      expect(actual.tools).toEqual(expected.tools);
+      const actual = buildTurnToolCalls(tx, seq, tr);
+      const expected = oracleBuildTurnToolCalls(tx, seq);
       expect(
-        actual.calls.map(({ id, toolId, status, input, run }) => ({ id, toolId, status, input, run })),
-      ).toEqual(expected.calls);
+        actual.map(({ id, tool, status, input }) => ({ id, tool, status, input })),
+      ).toEqual(expected);
     }
 
     expect(totalToolUsesGenerated).toBeGreaterThan(500);
@@ -907,9 +901,9 @@ describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
     }
     expect(largeEvents).toHaveLength(25_000);
     const start = performance.now();
-    const largeSummary = buildTurnToolSummary(makeTranscript(largeEvents), largeEvents, tr);
+    const largeCalls = buildTurnToolCalls(makeTranscript(largeEvents), largeEvents, tr);
     expect(performance.now() - start).toBeLessThan(1_500);
-    expect(largeSummary.calls).toHaveLength(12_501);
+    expect(largeCalls).toHaveLength(12_501);
   });
 
   it("coalesces refreshSeed + WS bursts into one 350ms refresh (P2-2)", async () => {

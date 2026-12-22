@@ -117,7 +117,7 @@ export function ActionMenu({ label, items, className = "" }: ActionMenuProps) {
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((prev) => !prev)}
-        className="flex h-11 w-11 items-center justify-center rounded-md border border-th-border-subtle text-th-text-muted transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
+        className="flex size-8 items-center justify-center rounded-[var(--r-sm)] border-0 bg-transparent text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-1)] hover:text-[var(--fg)] pointer-coarse:size-11 focus-visible:outline-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
       >
         <MoreHorizontal size={16} aria-hidden />
       </button>
@@ -126,7 +126,7 @@ export function ActionMenu({ label, items, className = "" }: ActionMenuProps) {
           id={menuId}
           ref={menuRef}
           role="menu"
-          className={`absolute top-12 ${alignLeft ? "left-0" : "right-0"} z-30 min-w-40 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-md border border-th-border-subtle bg-th-bg-surface py-1 shadow-lg`}
+          className={`absolute top-full mt-1 ${alignLeft ? "left-0" : "right-0"} z-30 min-w-40 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-[var(--r-lg)] bg-[var(--bg-2)] p-1 shadow-[var(--shadow-md)]`}
         >
           {items.map((item) => (
             <button
@@ -139,8 +139,8 @@ export function ActionMenu({ label, items, className = "" }: ActionMenuProps) {
                 if (item.confirm) setPending(item);
                 else void run(item);
               }}
-              className={`flex min-h-11 w-full items-center px-3 text-left text-sm hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-45 ${
-                item.danger ? "text-[var(--th-accent-danger)]" : "text-th-text-primary"
+              className={`flex min-h-9 w-full items-center rounded-[var(--r-sm)] px-2.5 text-left text-[13.5px] hover:bg-[var(--bg-1)] pointer-coarse:min-h-11 disabled:cursor-not-allowed disabled:opacity-45 ${
+                item.danger ? "text-[var(--err-fg)]" : "text-[var(--fg)]"
               }`}
             >
               {item.label}
@@ -154,7 +154,7 @@ export function ActionMenu({ label, items, className = "" }: ActionMenuProps) {
             <button
               type="button"
               onClick={() => setPending(null)}
-              className="min-h-11 rounded-md border border-th-border-subtle px-4 text-sm text-th-text-secondary hover:bg-surface-subtle"
+              className="min-h-9 rounded-[var(--r-sm)] border border-[var(--line)] px-3.5 text-sm text-[var(--fg-dim)] hover:bg-[var(--bg-1)] pointer-coarse:min-h-11"
             >
               {pending.confirm.cancelLabel}
             </button>
@@ -162,7 +162,7 @@ export function ActionMenu({ label, items, className = "" }: ActionMenuProps) {
               type="button"
               disabled={busy}
               onClick={() => void run(pending)}
-              className="min-h-11 rounded-md px-4 text-sm font-medium disabled:opacity-60"
+              className="min-h-9 rounded-[var(--r-sm)] px-3.5 text-sm font-medium disabled:opacity-60 pointer-coarse:min-h-11"
               style={{
                 background: pending.danger ? "var(--err)" : "var(--accent)",
                 color: pending.danger ? "#fff" : "var(--accent-ink)",

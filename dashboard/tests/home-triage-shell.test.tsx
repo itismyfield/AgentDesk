@@ -30,7 +30,6 @@ import {
   monitorView,
   type HomeHealth,
 } from "../src/components/home/homeModel";
-import { CompactBreakdown } from "../src/kit/pro/compact-breakdown";
 import { UsageMeter } from "../src/kit/pro/usage-meter";
 import type { Agent, DispatchedSession } from "../src/types";
 import { transformKitSource } from "../scripts/sync-ui-kit.mjs";
@@ -158,7 +157,7 @@ describe("Slice 1 — sync-ui-kit & CSS @layer kit", () => {
     expect(out).not.toContain(".aui-w-demo");
   });
 
-  it("prevents initial UsageMeter 0%->60%->100% interpolation illusion and preserves CompactBreakdown boundaries", async () => {
+  it("prevents initial UsageMeter 0%->60%->100% interpolation illusion", async () => {
     await renderWithProviders(
       <div>
         <UsageMeter
@@ -166,23 +165,9 @@ describe("Slice 1 — sync-ui-kit & CSS @layer kit", () => {
           title="공급자별 한도"
           limits={[{ group: "Codex", label: "7일", used: 100, total: 100, unit: "%" }]}
         />
-        <CompactBreakdown
-          items={[
-            { id: "d1", label: "매우긴부서이름말줄임검증용테스트부서명", value: 999 },
-            { id: "d2", label: "소규모팀", value: 1 },
-          ]}
-          format={(v) => v.toLocaleString()}
-          onSelect={() => {}}
-          selectedId="d1"
-        />
       </div>,
     );
     expect(container.querySelector(".aui-usage-meter-mini-value")?.textContent).toContain("100%");
-    const shares = Array.from(container.querySelectorAll(".aui-compact-breakdown-share")).map((el) => el.textContent);
-    expect(shares).toEqual([">99%", "<1%"]);
-    const readout = container.querySelector(".aui-compact-breakdown-full-readout");
-    expect(readout?.getAttribute("data-long")).toBe("true");
-    expect(readout?.textContent).toContain("매우긴부서이름말줄임검증용테스트부서명");
   });
 });
 

@@ -18,7 +18,7 @@ vi.mock("../session-panel/SessionPanelModel", async (original) => ({
 }));
 
 import AgentSetupWizard from "./AgentSetupWizard";
-import { AgentsUnlinkedSessions } from "./AgentsSummaryPane";
+import { AgentsUnlinkedSessions } from "./AgentsUnlinkedSessions";
 
 const ko = (text: string) => text;
 let root: Root;
@@ -41,7 +41,7 @@ describe("unlinked sessions after a cleanup", () => {
     ({ id: "s1", session_key: "claude/x/mac:adk", name: "adk", provider: "claude", status: "turn_active", last_seen_at: old, ...over }) as DispatchedSession;
   const show = (session: DispatchedSession) =>
     act(async () => root.render(<AgentsUnlinkedSessions sessions={[session]} locale="ko" tr={ko} isKo />));
-  const open = () => act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "보기")!.click());
+  const open = () => act(async () => container.querySelector<HTMLButtonElement>('[data-testid="agents-unlinked"] button')!.click());
   const press = (id: string) => act(async () => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click());
   const panel = () => document.querySelector('[data-testid="agents-sessions"]')!.textContent ?? "";
 
