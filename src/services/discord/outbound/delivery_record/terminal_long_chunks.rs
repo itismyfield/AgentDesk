@@ -1,5 +1,5 @@
-use super::{self as dr, WatcherDeliveryTarget};
 use crate::services::discord::SharedData;
+use crate::services::discord::outbound::delivery_record::{self as dr, WatcherDeliveryTarget};
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 #[derive(Clone, Copy)]

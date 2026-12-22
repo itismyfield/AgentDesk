@@ -24,6 +24,8 @@ pub mod process_table;
 pub mod recent_turn_stop;
 pub mod stop_host;
 
+use interrupt_policy::ProviderTurnInterruptOutcome;
+use pid_exit::wait_for_pid_exit;
 use process_backend_cancel::{
     hard_stop_unresponsive_process_backend_turn, interrupt_process_backend_turn,
 };

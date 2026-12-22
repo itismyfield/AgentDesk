@@ -29,6 +29,10 @@ const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
 const PROMPT_READY_DEBUG_TAIL_BYTES: usize = 4096;
 pub const PROMPT_READY_CANCELLED_ERROR: &str = "codex tui prompt readiness wait cancelled";
 
+pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
+    error.starts_with("timeout waiting for codex tui")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptReadinessSnapshot {
     pub composer_marker_detected: bool,

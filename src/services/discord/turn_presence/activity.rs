@@ -993,7 +993,11 @@ impl Ports for LivePorts {
         if matches!(provider, ShadowProvider::Antigravity) {
             return SessionLiveness::Unknown;
         }
-        self.scoped(|| crate::services::discord::host_liveness::observe_liveness(session, None))
+        self.scoped(|| {
+            crate::services::session_host::operation_policy::historical_execution_liveness(session)
+                .map(SessionLiveness::from)
+                .unwrap_or(SessionLiveness::Unknown)
+        })
     }
     fn binding_seq(&self, channel: u64) -> Result<u64, String> {
         use crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events;

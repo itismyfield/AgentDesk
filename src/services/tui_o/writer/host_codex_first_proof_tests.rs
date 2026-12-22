@@ -159,7 +159,9 @@ async fn scenario(
     let mut body = Box::pin(async {
         cutover::claim_then_send(Some(claim), || async {
             transports.fetch_add(1, Ordering::SeqCst) + 1
-        }).await.unwrap()
+        })
+        .await
+        .unwrap()
     });
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(
