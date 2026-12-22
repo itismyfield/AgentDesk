@@ -690,28 +690,25 @@ pub(super) fn observe(
             ));
     }
     let (mut terminal, mut unconfirmed) = (None, false);
-    if early.is_none() {
-        let kind = Some(RuntimeHandoffKind::ClaudeTui);
-        let probe = host_poll_probe(kind, &transcript);
-        let cancel = turn.cancel.clone();
-        if let Some(token) = cancel.as_ref()
-            && herdr_provider_terminal_only(Some(token)).is_some()
-        {
-            let ended =
-                |at| terminal_replay::ended_tail(&transcript, at, started_at, &attached.target);
-            let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
-            terminal = read?.map(|terminal| (terminal, token.clone()));
-            unconfirmed = terminal.is_none();
-        } else {
-            read_output_file_until_result_with_harvest(
-                &transcript,
-                start,
-                sender.clone(),
-                cancel,
-                probe,
-            )
-            .map_err(|failure| failure.error)?;
-        }
+    let kind = Some(RuntimeHandoffKind::ClaudeTui);
+    let probe = host_poll_probe(kind, &transcript);
+    let cancel = turn.cancel.clone();
+    if let Some(token) = cancel.as_ref()
+        && herdr_provider_terminal_only(Some(token)).is_some()
+    {
+        let ended = |at| terminal_replay::ended_tail(&transcript, at, started_at, &attached.target);
+        let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
+        terminal = read?.map(|terminal| (terminal, token.clone()));
+        unconfirmed = terminal.is_none();
+    } else {
+        read_output_file_until_result_with_harvest(
+            &transcript,
+            start,
+            sender.clone(),
+            cancel,
+            probe,
+        )
+        .map_err(|failure| failure.error)?;
     }
     // A read the row pass woke after settling the turn elsewhere binds nothing to its execution.
     let woken = turn
