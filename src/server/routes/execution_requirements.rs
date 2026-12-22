@@ -5,7 +5,16 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+use serde::Serialize;
 use serde_json::{Value, json};
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct AgentExecutionNodeResponse {
+    #[serde(flatten)]
+    node: AgentExecutionNode,
+    routing_enforced: bool,
+}
 
 fn pool(state: &AppState) -> AppResult<&sqlx::PgPool> {
     state
@@ -20,23 +29,25 @@ fn internal(error: impl std::fmt::Display) -> AppError {
 pub(super) async fn get_node(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<AgentExecutionNodeResponse>> {
     let pool = pool(&state)?;
     let node = agent_execution_node::get(pool, &id)
         .await
         .map_err(internal)?
         .ok_or_else(|| AppError::not_found("agent not found"))?;
-    Ok(Json(json!({
-        "default_node_id": node.default_node_id,
-        "routing_enforced": crate::services::cluster::intake_routing_config::effective_intake_routing_config().mode_is_enforce(),
-    })))
+    Ok(Json(AgentExecutionNodeResponse {
+        node,
+        routing_enforced:
+            crate::services::cluster::intake_routing_config::effective_intake_routing_config()
+                .mode_is_enforce(),
+    }))
 }
 
 pub(super) async fn put_node(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(policy): Json<AgentExecutionNode>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<AgentExecutionNode>> {
     policy.validate().map_err(AppError::bad_request)?;
     let pool = pool(&state)?;
     if let Some(node) = &policy.default_node_id {
@@ -60,5 +71,5 @@ pub(super) async fn put_node(
     if !updated {
         return Err(AppError::not_found("agent not found"));
     }
-    Ok(Json(json!({"default_node_id": policy.default_node_id})))
+    Ok(Json(policy))
 }
