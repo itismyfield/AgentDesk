@@ -338,7 +338,9 @@ fn e25_task_complete_body_and_streamed_text_relay_exactly_once() {
         finals.into_iter().next().unwrap()
     };
 
-    assert_eq!(replay(&frames), format!("{streamed}\n\n{fallback}"));
+    assert!(!fallback.is_empty());
+    let relayed = replay(&frames);
+    assert_eq!(relayed, format!("{streamed}\n\n{fallback}"));
     for body in [format!("{fallback}\n{streamed}"), streamed.clone()] {
         frames[terminal]["payload"]["last_agent_message"] = serde_json::Value::String(body.clone());
         assert_eq!(replay(&frames), body);
