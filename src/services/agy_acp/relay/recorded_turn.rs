@@ -566,18 +566,34 @@ async fn reattach_prompt(
                 cancel.cloned(),
             )
         });
-        loop {
-            if driver
-                .next_prompt(relay, seat.as_ref())
-                .await?
-                .is_some_and(|prompt| prompt.terminal.is_some())
-            {
-                return Ok(driver
-                    .prompt_reader
-                    .take()
-                    .and_then(|reader| reader.into_result().0));
+        let gate = crate::services::tui_o::ownership::gate("antigravity");
+        if cancel.is_none() && seat.is_some() && std::ptr::eq(gate.as_ref(), authority.0) {
+            let gateway = authority.1;
+            let mut update = gate.subscribe();
+            if update.borrow().epoch() != Some(gateway) {
+                return Err("agy recovery controller authority changed".into());
             }
+            let (dir, header) = (dir.to_owned(), header.clone());
+            let restarted = tokio::spawn(async move {
+                let mut driver = Driver {
+                    cancel: None,
+                    authority: (&gate, gateway),
+                    ..driver
+                };
+                tokio::select! {
+                    biased;
+                    _ = update.changed() => Err("agy recovery controller authority changed".into()),
+                    result = driver.follow_recovered((&dir, &header, key), seat.as_ref()) => {
+                        if let Err(error) = &result {
+                            tracing::warn!(channel = key.destination.get(), %error, "agy recovered prompt lost its controller");
+                        }
+                        result
+                    }
+                }
+            });
+            return restarted.await.map_err(|error| error.to_string())?;
         }
+        driver.follow_recovered(relay, seat.as_ref()).await
     };
     drive_with_cancel(relay, &control, cancel.map(Arc::as_ref), authority, forward).await
 }
@@ -781,6 +797,25 @@ struct Driver<'a> {
 }
 
 impl Driver<'_> {
+    async fn follow_recovered(
+        &mut self,
+        relay: Source<'_>,
+        seat: Option<&SteeringSeat>,
+    ) -> Result<Option<output::RecordedPrompt>, String> {
+        loop {
+            if self
+                .next_prompt(relay, seat)
+                .await?
+                .is_some_and(|prompt| prompt.terminal.is_some())
+            {
+                return Ok(self
+                    .prompt_reader
+                    .take()
+                    .and_then(|reader| reader.into_result().0));
+            }
+        }
+    }
+
     async fn send(
         &mut self,
         key: String,
