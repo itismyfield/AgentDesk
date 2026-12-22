@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -65,6 +66,7 @@ UNREACHABLE_RUST_FILES = (
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 FAKE_WORKFLOW = MAIN_WORKFLOW.with_name("fake-e2e.yml")
 WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
+LINUX_WARM_WORKFLOW = WARM_WORKFLOW.with_name("ci-linux-cache-warm.yml")
 NIGHTLY_WORKFLOW = REPO_ROOT / ".github/workflows/ci-nightly.yml"
 SCCACHE_ACTION = Path(".github/actions/sccache-or-nothing/action.yml")
 PR_NEXTEST_SETUP = Path(".github/actions/pr-nextest-setup/action.yml")
@@ -390,10 +392,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
         steps = fake_jobs["test"]["steps"]
         rust_cache = next(step for step in steps if pinned_action(step.get("uses"), "Swatinem/rust-cache"))
         self.assertEqual(rust_cache["with"], {
-            "cache-targets": False,
+            "cache-targets": True,
             "cache-bin": False,
-            "shared-key": "cargo-dependencies-v2",
-            "save-if": "${{ github.ref == 'refs/heads/main' }}",
+            "shared-key": "cargo-target-debug0-v1",
+            "save-if": False,
         })
         prev_cache = next(step for step in steps if step.get("id") == "prev_bin_cache")
         self.assertTrue(pinned_action(prev_cache.get("uses"), "actions/cache"))
@@ -2213,6 +2215,86 @@ class FastCheckCiWiringTests(unittest.TestCase):
                  "        timeout-minutes: 3\n        continue-on-error: true\n", checkout_error),
             ))
 
+    @staticmethod
+    def shared_target_archive_steps():
+        for path in workflow_paths():
+            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_id, job in workflow["jobs"].items():
+                for step in job.get("steps", []):
+                    if (pinned_action(step.get("uses"), "Swatinem/rust-cache")
+                            and step.get("with", {}).get("shared-key") == "cargo-target-debug0-v1"):
+                        yield path.name, job_id, workflow, job, step
+
+    def test_linux_jobs_restore_one_target_archive_under_one_key(self) -> None:
+        users, key_envs = set(), set()
+        for name, job_id, workflow, job, step in self.shared_target_archive_steps():
+            users.add((name, job_id))
+            self.assertIs(step["with"]["cache-targets"], True)
+            env = {**workflow["env"], **job.get("env", {}), **step.get("env", {})}
+            prefixes = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
+            key_envs.add(tuple(sorted((k, str(v)) for k, v in env.items() if k.startswith(prefixes))))
+        shared = {"rust_build", "lint", "test_non_lib", "scripts", "scripts_windows"}
+        self.assertEqual(users, {(path.name, job) for path in (PR_WORKFLOW, MAIN_WORKFLOW) for job in shared}
+                         | {(FAKE_WORKFLOW.name, "test"), (LINUX_WARM_WORKFLOW.name, "linux_cache_warm")})
+        self.assertEqual(len(key_envs), 1, "a differing CARGO/RUST env changes the rust-cache key and misses silently")
+
+    def test_shared_target_archive_is_saved_whatever_main_reuses_or_runs_on(self) -> None:
+        def saved_by(context):
+            for name, job_id, _, job, step in self.shared_target_archive_steps():
+                save = step["with"]["save-if"]
+                if save is False or (isinstance(save, str) and not eval_expression(save, context)):
+                    continue
+                labels = [job["runs-on"]]
+                if labels[0].startswith("${{"):
+                    expression = re.fullmatch(r"\$\{\{ fromJSON\((.*)\) \}\}", " ".join(labels[0].split()))
+                    labels = json.loads(eval_expression(expression[1], context))
+                hosted = {**context, "runner.environment": "self-hosted" if "self-hosted" in labels else "github-hosted"}
+                if eval_step_if(job.get("if"), hosted) and eval_step_if(step.get("if"), hosted):
+                    yield name, job_id, labels
+
+        for reused, runner, cold in itertools.product(("true", ""), ("wsl", ""), ("1", "")):
+            context = dict.fromkeys((
+                "github.event.pull_request.head.repo.full_name", "github.repository", "github.actor",
+                "github.event.pull_request.user.login"), "")
+            context |= {"github.event_name": "push", "github.ref": "refs/heads/main", "cancelled()": False,
+                        "needs.reuse_pr_sweep.outputs.reused": reused, "vars.ADK_CI_BUILD_RUNNER": runner,
+                        "env.ADK_CI_COLD_BUILD": cold}
+            with self.subTest(reused=reused, runner=runner, cold=cold):
+                self.assertEqual(list(saved_by(context)),
+                                 [(LINUX_WARM_WORKFLOW.name, "linux_cache_warm", ["ubuntu-24.04"])])
+                self.assertEqual(list(saved_by({**context, "github.ref": "refs/pull/1/merge"})), [])
+
+    def test_linux_cache_warm_builds_the_archive_for_every_key_change(self) -> None:
+        workflow = yaml.safe_load(LINUX_WARM_WORKFLOW.read_text(encoding="utf-8"))
+        triggers = workflow[True]
+        self.assertEqual(set(triggers), {"push", "schedule", "workflow_dispatch"})
+        self.assertEqual(set(triggers["push"]), {"branches", "paths"})
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertEqual(triggers["schedule"], [{"cron": "45 16 * * *"}])
+        tracked = subprocess.run(["git", "ls-files", "Cargo.toml", "crates/*/Cargo.toml", "Cargo.lock", "rust-toolchain*", ".cargo/*"],
+                                 cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout.split()
+        self.assertIn("crates/adk-base/Cargo.toml", tracked)
+        for path in (*tracked, f".github/workflows/{LINUX_WARM_WORKFLOW.name}"):
+            self.assertTrue(selects(triggers["push"]["paths"], path), path)
+        job = workflow["jobs"]["linux_cache_warm"]
+        self.assertFalse({"needs", "if"} & set(job))
+        self.assertIs(job["continue-on-error"], True)
+        steps = {step.get("name"): step for step in job["steps"]}
+        build = steps["Build lib test dependencies"]
+        self.assertEqual(build["if"], f"steps.{steps['Cache Cargo dependencies']['id']}.outputs.cache-hit != 'true'")
+        self.assertEqual(build["run"], "cargo test --workspace --exclude adk-upper-relay --lib --no-run")
+        self.assertGreaterEqual(job["timeout-minutes"], build["timeout-minutes"] + 30)
+        pr_steps = {step.get("name"): step for step in yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]}
+        for name in ("Install Rust toolchain", "Setup sccache", "Ensure swap for the lib test build"):
+            self.assertEqual({k: v for k, v in steps[name].items() if k != "if"}, {k: v for k, v in pr_steps[name].items() if k != "if"})
+
+    def test_pr_script_checks_restore_the_archive_only_on_github_hosted_runners(self) -> None:
+        for name, job_id, _, _, step in self.shared_target_archive_steps():
+            if name == PR_WORKFLOW.name and job_id in ("rust_build", "scripts", "scripts_windows"):
+                with self.subTest(job=job_id):
+                    for environment in ("github-hosted", "self-hosted"):
+                        self.assertEqual(eval_step_if(step.get("if"), {"runner.environment": environment}), environment == "github-hosted")
+
     def test_ci_sccache_server_outlives_the_uncached_lib_test_rustc(self) -> None:
         # The lib-test rustc runs 20+ minutes after the last cached request; hardening pins only the PR env.
         for path in (PR_WORKFLOW, MAIN_WORKFLOW, NIGHTLY_WORKFLOW):
@@ -2397,7 +2479,8 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             (root / "scripts").mkdir()
             (workflows / "ci-pr.yml").write_text(pr_workflow, encoding="utf-8")
             (workflows / "ci-main.yml").write_text(MAIN_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
-            shutil.copyfile(FAKE_WORKFLOW, workflows / FAKE_WORKFLOW.name)
+            for path in (FAKE_WORKFLOW, LINUX_WARM_WORKFLOW):
+                shutil.copyfile(path, workflows / path.name)
             (workflows / WARM_WORKFLOW.name).write_text(WARM_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
             (workflows / "ci-nightly.yml").write_text(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
             (root / SCCACHE_ACTION).parent.mkdir(parents=True)
