@@ -2,6 +2,7 @@ use super::claude_herdr_first_input::owned_launch;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
 use crate::services::claude::herdr_turn::not_held;
+use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::codex::herdr_turn::pending_lookup_probe;
 use crate::services::codex::herdr_turn::{
     CodexHerdrTurn, logged_source_for_test as logged_source, submit_for_test as submit,
@@ -48,10 +49,22 @@ fn cold_codex_herdr_submit_sends_no_key_before_the_composer_shows_pg() {
     run_case(Case::Starting);
 }
 
+#[test]
+fn cold_codex_herdr_submit_sends_no_key_when_the_composer_never_shows_pg() {
+    run_case(Case::NeverReady);
+}
+
+#[test]
+fn cold_codex_herdr_startup_modal_holds_the_input_until_the_composer_shows_pg() {
+    run_case(Case::StartupModal);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Submitted,
     Starting,
+    NeverReady,
+    StartupModal,
     PendingLookup,
     CommitRefused,
     RestoreRefused,
@@ -122,8 +135,15 @@ fn run_case(case: Case) {
         "text":text,"revision":1,"truncated":false}})
     };
     let ready = screen("earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace");
-    let starting = (case == Case::Starting).then(|| screen("$ exec codex"));
-    rig.answer_sequence("pane.read", starting.into_iter().chain([ready]));
+    let screens = match case {
+        Case::Starting => vec![screen("$ exec codex"), ready.clone()],
+        Case::NeverReady => vec![screen("$ exec codex")],
+        Case::StartupModal => vec![screen(
+            "Do you trust this folder?\n1. Yes, proceed\n2. No, exit",
+        )],
+        _ => vec![ready.clone()],
+    };
+    rig.answer_sequence("pane.read", screens);
     let turn = CodexHerdrTurn {
         pool: &pool,
         owner,
@@ -311,6 +331,30 @@ fn run_case(case: Case) {
             proof.into_reason(&attempt).unwrap(),
             "vetoed: pending_restore_refused"
         );
+        return;
+    }
+    if matches!(case, Case::NeverReady | Case::StartupModal) {
+        assert!(rig.sends().is_empty(), "{:?}", rig.sends());
+        assert!(result.is_err());
+        assert!(not_held(nonce).is_ok(), "the next input may start");
+        assert_eq!(
+            owner_snapshot["head_injection"]["original"]["text"],
+            turn.prompt
+        );
+        let mut proof = outcome.not_sent.expect("no key reached the pane");
+        let watch = proof.take_preparation_watch();
+        let reason = proof.into_reason(&attempt).unwrap();
+        if case == Case::NeverReady {
+            assert_eq!(reason, "vetoed: composer_not_ready");
+            return;
+        }
+        assert_eq!(reason, "vetoed: Modal");
+        let (_, mut look) = watch.expect("a modal leaves its look");
+        assert_ne!(look(), Screen::Ready);
+        rig.answer("pane.read", screen("$ exec codex"));
+        assert_ne!(look(), Screen::Ready);
+        rig.answer("pane.read", ready);
+        assert_eq!(look(), Screen::Ready);
         return;
     }
     if refuse_commit {
