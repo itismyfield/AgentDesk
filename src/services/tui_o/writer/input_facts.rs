@@ -635,7 +635,9 @@ impl InputFacts {
                 &mut self.local_command,
                 &mut self.prompts,
                 record.start == 0,
-            ).0 {
+            )
+            .0
+            {
                 if self
                     .assistant_only_from
                     .is_some_and(|start| start <= record.start)
@@ -839,14 +841,19 @@ fn scoped_facts(
     if binding.provider == ShadowProvider::Claude {
         let row = ClaudeRecord::new(value);
         let local = command.observe(value, first);
-        if row.session_id().is_some_and(|id| id != binding.source.session_id) {
+        if row
+            .session_id()
+            .is_some_and(|id| id != binding.source.session_id)
+        {
             return (classify(binding.provider, value), None);
         }
         if local {
             if first {
                 return (vec![RecordFact::Idle(None)], None);
             }
-            if let TurnState::Open { native_turn_id: Some(open) } = state
+            if let TurnState::Open {
+                native_turn_id: Some(open),
+            } = state
                 && value["parentUuid"] == open.as_str()
             {
                 *prompts = OpenPrompts::default();
