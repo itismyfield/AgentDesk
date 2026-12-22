@@ -116,7 +116,7 @@ async fn owned_receipts(owner: &EffectOwner, id: &AttemptId) -> Vec<String> {
         .iter()
         .find(|registration| {
             registration.namespace == id.namespace
-                && registration.ticket.key["attempt"]["nonce"].as_str() == Some(id.key.as_str())
+                && registration.ticket.key.nonce() == Some(id.key.as_str())
         })
         .unwrap()
         .receipts
