@@ -47,6 +47,11 @@ pub(crate) enum Commands {
     )]
     DiscordSendmessage(DiscordSendmessageArgs),
     #[command(
+        about = "Post a card in an opted-in channel",
+        override_usage = "agentdesk discord-sendcard --channel <ID> (--file <PATH> | --json <CARD> | --stdin)"
+    )]
+    DiscordSendcard(DiscordSendcardArgs),
+    #[command(
         about = "Send a routed Discord message through the loopback Full server",
         after_help = "If the server is unavailable, use discord-sendmessage for emergency alerts. Check delivery before repeating a send after a lost response."
     )]
@@ -1425,5 +1430,25 @@ mod tests {
             .is_err(),
             "not-a-snowflake"
         );
+    }
+
+    #[test]
+    fn discord_sendcard_requires_exactly_one_source() {
+        for (args, ok) in [
+            (vec!["--json", "{}"], true),
+            (vec!["--file", "card.json"], true),
+            (vec!["--stdin"], true),
+            (vec!["--stdin", "--file", "card.json"], false),
+            (vec!["--stdin", "--json", "{}"], false),
+            (vec!["{}"], false),
+            (vec![], false),
+        ] {
+            let result = Cli::try_parse_from(
+                ["agentdesk", "discord-sendcard", "--channel", "42"]
+                    .into_iter()
+                    .chain(args),
+            );
+            assert_eq!(result.is_ok(), ok);
+        }
     }
 }

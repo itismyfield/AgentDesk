@@ -23,6 +23,7 @@ use crate::services::imsg_reply;
 
 pub(super) mod agy_input;
 mod audit;
+mod card;
 mod origin_admission;
 
 const MAX_SOURCE_LEN: usize = 64;
@@ -135,9 +136,10 @@ pub async fn deliver_turn_input(
     caller: HumanInputCaller,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    body: Bytes,
+    headers: axum::http::HeaderMap,
+    raw: Bytes,
 ) -> RouteResponse {
-    let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(&body) else {
+    let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(&raw) else {
         return bad_request("invalid_body");
     };
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.text);
@@ -207,6 +209,18 @@ pub async fn deliver_turn_input(
         );
         return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
     };
+    let card_parent = if source == "a2ui_card" {
+        let Ok(payload) = serde_json::from_slice(&raw) else {
+            return bad_request("invalid_body");
+        };
+        let context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
+        match card::route(&context, pool, &headers, &id, &payload).await {
+            Ok(parent) => Some(parent),
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
     let provider_override = non_empty(body.provider);
     let channel_override = non_empty(body.channel_id);
     let target = match resolve_agent_turn_target(
@@ -229,6 +243,9 @@ pub async fn deliver_turn_input(
             return response;
         }
     };
+    if card_parent.is_some_and(|parent| parent != target.logical_channel()) {
+        return failure(StatusCode::CONFLICT, "card_parent_changed");
+    }
     let channel_id = target.channel_id;
     let agy = if let Some(gate) =
         imsg_reply::agy_input::selected(&target.provider, channel_id, target.logical_channel())

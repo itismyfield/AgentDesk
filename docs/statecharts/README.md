@@ -16,6 +16,8 @@ One folder per area: `<area>/<Model>.tla`, `.cfg`, `<name>.view.mjs` (labels in 
 plus the committed output `<name>.chart.mmd` and `<name>.report.md`.
 Each report states the code SHA the model was written against.
 
+[Discord chat cards](chat-cards/chat-cards.report.md) covers revision claims, session delivery and restart recovery.
+
 [agy thought card translation](agy-acp/agy-thinking-translate.report.md) covers
 asynchronous results, durable edits and turn closure.
 

@@ -135,7 +135,8 @@ enum Source<'a> {
         message: u64,
         logical_channel: Option<u64>,
     },
-    Imessage {
+    Recorded {
+        ingress: &'static str,
         digest: &'a str,
     },
 }
@@ -146,7 +147,7 @@ impl Source<'_> {
             Self::Discord { message, .. } => {
                 id == message && crate::services::tui_input::input_key::is_discord_key(id)
             }
-            Self::Imessage { .. } => id != 0,
+            Self::Recorded { .. } => id != 0,
         }
     }
 
@@ -160,8 +161,8 @@ impl Source<'_> {
                         open.logical_channel == channel
                     })
             }
-            Self::Imessage { digest } => {
-                open.ingress == "imessage_http"
+            Self::Recorded { digest, ingress } => {
+                open.ingress == ingress
                     && open.logical_channel != 0
                     && open.original_input_sha256.as_deref() == Some(digest)
             }
@@ -253,13 +254,24 @@ pub(crate) fn protect_conversations(
                 message,
                 logical_channel: None,
             }
-        } else if let Some(digest) = slot.strip_prefix("imsg-").filter(|digest| {
-            digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        }) {
-            Source::Imessage { digest }
+        } else if let Some(digest) = slot
+            .strip_prefix("imsg-")
+            .or_else(|| slot.strip_prefix("card-"))
+            .filter(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+        {
+            Source::Recorded {
+                digest,
+                ingress: if slot.starts_with("card-") {
+                    "a2ui_card"
+                } else {
+                    "imessage_http"
+                },
+            }
         } else {
             return Err(invalid("unknown agy spool slot"));
         };

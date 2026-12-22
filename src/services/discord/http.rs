@@ -352,6 +352,18 @@ pub async fn edit_channel_message(
     dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
+pub async fn send_channel_payload(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    payload: &impl serde::Serialize,
+) -> serenity::Result<Message> {
+    super::outbound::raw_output::request(
+        channel_id,
+        http.send_message(channel_id, Vec::new(), payload),
+    )
+    .await
+}
+
 pub async fn dispatch_channel_edit(
     http: &serenity::Http,
     channel_id: ChannelId,

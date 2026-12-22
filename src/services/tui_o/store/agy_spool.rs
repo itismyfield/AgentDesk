@@ -33,7 +33,7 @@ pub struct AgyReservation<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImessageSource(String);
+pub struct ImessageSource(String, bool);
 
 impl ImessageSource {
     pub fn from_guid(guid: &str) -> Option<Self> {
@@ -47,11 +47,29 @@ impl ImessageSource {
         let mut digest = Sha256::new();
         digest.update(b"agentdesk:agy:imessage-http:v1\0");
         digest.update(guid.as_bytes());
-        Some(Self(format!("{:x}", digest.finalize())))
+        Some(Self(format!("{:x}", digest.finalize()), false))
+    }
+
+    pub fn from_card(origin: &str) -> Option<Self> {
+        let parts: Vec<_> = origin.split(':').collect();
+        let ["a2ui", token, rev, index] = parts.as_slice() else {
+            return None;
+        };
+        if token.len() != 32
+            || !token.bytes().all(|b| b.is_ascii_hexdigit())
+            || rev.strip_prefix('r')?.parse::<u64>().ok()? == 0
+        {
+            return None;
+        }
+        index.parse::<usize>().ok()?;
+        let mut digest = Sha256::new();
+        digest.update(b"agentdesk:agy:a2ui-card:v1\0");
+        digest.update(origin.as_bytes());
+        Some(Self(format!("{:x}", digest.finalize()), true))
     }
 
     fn slot(&self) -> String {
-        format!("imsg-{}", self.0)
+        format!("{}-{}", if self.1 { "card" } else { "imsg" }, self.0)
     }
 
     pub fn digest(&self) -> &str {
@@ -147,7 +165,11 @@ impl AgySpool {
             "resume": input.resume,
         });
         if let Some(source) = source {
-            open["ingress"] = json!("imessage_http");
+            open["ingress"] = json!(if source.1 {
+                "a2ui_card"
+            } else {
+                "imessage_http"
+            });
             open["original_input_sha256"] = json!(source.0);
         }
         spool.append("open", open)?;
