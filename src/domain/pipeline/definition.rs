@@ -1,0 +1,749 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde::de::{DeserializeOwned, Deserializer, Error};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::domain::decision_options::{self, AskOption};
+use crate::utils::dag::{self, DagError};
+
+pub const BUDGET_STAGE: &str = "$budget";
+pub(super) const DEFAULT_CLASS: &str = "default";
+const MAX_ELEMENTS: usize = 100;
+const UNKNOWN: &str = "unknown_name";
+const NOT_HERE: &str = "not_allowed_here";
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub pipeline: String,
+    pub release_after: Option<String>,
+    pub budget_usd: Option<f64>,
+    #[serde(default)]
+    pub roles: BTreeMap<String, Vec<Candidate>>,
+    #[serde(deserialize_with = "stages")]
+    pub stages: Vec<Stage>,
+    #[serde(skip)]
+    pub(super) order: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Candidate {
+    pub agent: Option<String>,
+    pub lane: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub level: Option<String>,
+    pub rework: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Stage {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub needs: BTreeSet<String>,
+    pub run: Work,
+    #[serde(default, deserialize_with = "per_class")]
+    pub on_fail: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "per_class")]
+    pub limit: BTreeMap<String, usize>,
+    pub timeout_min: Option<u32>,
+    #[serde(flatten)]
+    pub part: Part,
+    #[serde(skip)]
+    pub(super) digest: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "Map<String, Value>")]
+pub enum Part {
+    Maker(Maker),
+    Judge(Judge),
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Maker {
+    pub each: Option<String>,
+    pub outputs: BTreeMap<String, OutputKind>,
+    pub candidates: Option<usize>,
+    #[serde(default = "retry_or_stop")]
+    pub on_limit: Vec<LimitChoice>,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Judge {
+    pub judges: String,
+    #[serde(default)]
+    pub pass: Vec<Gate>,
+    pub criteria: Option<Criteria>,
+    pub skip_if: Option<ToolCall>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "run takes {agent, brief}, {tool, with} or {decision: {ask, options}}"
+)]
+pub enum Work {
+    Agent { agent: String, brief: String },
+    Tool(ToolCall),
+    Decision { decision: Question },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCall {
+    pub tool: String,
+    #[serde(default)]
+    pub with: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Question {
+    pub ask: String,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub key: String,
+    pub label: String,
+    pub result: ChoiceResult,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceResult {
+    Pass,
+    Fail,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputKind {
+    Commit,
+    File,
+    Data,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    pub measure: String,
+    pub op: Op,
+    pub value: Value,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub enum Op {
+    #[serde(rename = ">=")]
+    AtLeast,
+    #[serde(rename = "<=")]
+    AtMost,
+    #[serde(rename = "==")]
+    Equal,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Criteria {
+    Acceptance,
+    #[serde(untagged)]
+    Listed(Vec<Criterion>),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Criterion {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitChoice {
+    Retry,
+    Accept,
+    Stop,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Tool {
+    pub argv: Vec<String>,
+    pub lane: Vec<String>,
+    pub resource: Option<String>,
+    pub measures: Vec<String>,
+    pub fail_classes: Vec<String>,
+    pub paid: Option<Price>,
+    pub batch_max: Option<u32>,
+    pub batch_wait_s: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Price {
+    pub usd: f64,
+    pub per: Option<String>,
+}
+
+pub struct Catalog<'a> {
+    pub tools: &'a BTreeMap<String, Tool>,
+    pub threads: &'a BTreeSet<(String, String)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Problem {
+    pub at: String,
+    pub code: &'static str,
+    pub detail: String,
+}
+
+pub fn digest(value: &impl Serialize) -> String {
+    hex::encode(Sha256::digest(json!(value).to_string()))
+}
+
+pub(super) fn retry_or_stop() -> Vec<LimitChoice> {
+    vec![LimitChoice::Retry, LimitChoice::Stop]
+}
+
+fn stages<'de, D: Deserializer<'de>>(source: D) -> Result<Vec<Stage>, D::Error> {
+    let written = Vec::<Value>::deserialize(source)?;
+    if !(1..=30).contains(&written.len()) {
+        return Err(D::Error::custom("a pipeline takes 1 to 30 stages"));
+    }
+    let stages: Result<_, _> = written.iter().map(Stage::read).collect();
+    stages.map_err(D::Error::custom)
+}
+
+fn per_class<'de, T, D>(source: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    T: DeserializeOwned,
+    D: Deserializer<'de>,
+{
+    let mut written = Value::deserialize(source)?;
+    if !written.is_object() {
+        written = json!({ DEFAULT_CLASS: written });
+    }
+    serde_json::from_value(written).map_err(D::Error::custom)
+}
+
+fn malformed(at: String, error: serde_json::Error) -> Problem {
+    let (code, detail) = ("malformed", error.to_string());
+    Problem { at, code, detail }
+}
+
+pub(super) fn option(key: &str, label: impl Into<String>) -> AskOption {
+    AskOption {
+        label: label.into(),
+        key: Some(key.to_owned()),
+        detail: String::new(),
+        recommendation_percent: None,
+    }
+}
+
+pub(super) fn refused(question: &str, options: &[AskOption]) -> Option<&'static str> {
+    if question.trim().is_empty() {
+        return Some("question_missing");
+    }
+    let long = !decision_options::fits([question, "", "", ""], options);
+    let refused = decision_options::stored_options(options).err();
+    refused.or(long.then_some("decision_too_long"))
+}
+
+pub(super) fn elements(value: &Value) -> Option<Vec<(String, &Value)>> {
+    let part = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    let valid = |key: &str| (1..=40).contains(&key.len()) && key.bytes().all(part);
+    let mut seen = BTreeSet::new();
+    let listed = value.as_array().filter(|list| list.len() <= MAX_ELEMENTS)?;
+    let keyed = listed.iter().map(|element| {
+        let key = element["key"].as_str().filter(|key| valid(key))?;
+        seen.insert(key).then(|| (key.to_owned(), element))
+    });
+    keyed.collect()
+}
+
+impl Candidate {
+    pub fn subject(&self) -> (&str, &str) {
+        (self.agent.as_deref().unwrap_or("lane"), &self.provider)
+    }
+}
+
+impl TryFrom<Map<String, Value>> for Part {
+    type Error = serde_json::Error;
+
+    fn try_from(written: Map<String, Value>) -> Result<Self, Self::Error> {
+        if written.contains_key("judges") {
+            Judge::deserialize(Value::Object(written)).map(Self::Judge)
+        } else {
+            Maker::deserialize(Value::Object(written)).map(Self::Maker)
+        }
+    }
+}
+
+impl Question {
+    pub(super) fn options<'a>(&self, drafts: impl Iterator<Item = &'a String>) -> Vec<AskOption> {
+        let picks = drafts.map(|name| option(&format!("pick-{name}"), format!("시안 {name}")));
+        let written = self.options.iter().map(|by| option(&by.key, &by.label));
+        picks.chain(written).collect()
+    }
+}
+
+impl Stage {
+    fn read(written: &Value) -> Result<Self, serde_json::Error> {
+        let mut stage = Self::deserialize(written)?;
+        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+        let named = (1..=64).contains(&stage.id.len()) && stage.id.bytes().all(word);
+        let limited = stage.limit.values().all(|limit| (1..=10).contains(limit));
+        let agent = stage.role().is_some();
+        let tool = stage.tool().is_some();
+        let fits = match &stage.part {
+            Part::Maker(maker) => (agent || tool) && !maker.outputs.is_empty(),
+            Part::Judge(judge) => {
+                agent == judge.criteria.is_some()
+                    && (agent || judge.skip_if.is_none())
+                    && (tool || judge.pass.is_empty())
+            }
+        };
+        let rules = [
+            (named, "id takes 1 to 64 letters, digits, _ and -"),
+            (limited, "limit takes 1 to 10"),
+            (stage.needs.len() <= 10, "needs takes up to 10 stages"),
+            ((1..=3).contains(&stage.drafts()), "candidates takes 1 to 3"),
+            (
+                fits,
+                "outputs need an agent or a tool, pass a tool, criteria and skip_if an agent",
+            ),
+        ];
+        if let Some((_, rule)) = rules.iter().find(|(kept, _)| !kept) {
+            return Err(Error::custom(rule));
+        }
+        let own = stage.judges().unwrap_or(&stage.id).to_owned();
+        stage.on_fail.entry(DEFAULT_CLASS.to_owned()).or_insert(own);
+        stage.limit.entry(DEFAULT_CLASS.to_owned()).or_insert(3);
+        stage.digest = digest(written);
+        Ok(stage)
+    }
+
+    pub fn tool(&self) -> Option<&ToolCall> {
+        match &self.run {
+            Work::Tool(call) => Some(call),
+            _ => None,
+        }
+    }
+
+    pub fn role(&self) -> Option<&str> {
+        match &self.run {
+            Work::Agent { agent, .. } => Some(agent),
+            _ => None,
+        }
+    }
+
+    pub(super) fn maker(&self) -> Option<&Maker> {
+        match &self.part {
+            Part::Maker(maker) => Some(maker),
+            Part::Judge(_) => None,
+        }
+    }
+
+    pub(super) fn judge(&self) -> Option<&Judge> {
+        match &self.part {
+            Part::Judge(judge) => Some(judge),
+            Part::Maker(_) => None,
+        }
+    }
+
+    pub fn judges(&self) -> Option<&str> {
+        self.judge().map(|judge| &*judge.judges)
+    }
+
+    pub(super) fn blames(&self) -> BTreeSet<&str> {
+        let targets = self.on_fail.values().map(String::as_str);
+        let judges = self.judges();
+        targets.chain(judges).filter(|_| judges.is_some()).collect()
+    }
+
+    pub(super) fn drafts(&self) -> usize {
+        self.maker().and_then(|maker| maker.candidates).unwrap_or(1)
+    }
+
+    pub(super) fn limit(&self, class: &str) -> usize {
+        *self.limit.get(class).unwrap_or(&self.limit[DEFAULT_CLASS])
+    }
+}
+
+impl Definition {
+    pub fn parse(source: &Value) -> Result<Self, Vec<Problem>> {
+        let mut problems = Vec::new();
+        for stage in source["stages"].as_array().into_iter().flatten() {
+            let at = format!("stages.{}", stage["id"].as_str().unwrap_or("?"));
+            let error = Stage::read(stage).err();
+            problems.extend(error.map(|error| malformed(at, error)));
+        }
+        for (role, listed) in source["roles"].as_object().into_iter().flatten() {
+            for (index, by) in listed.as_array().into_iter().flatten().enumerate() {
+                let at = format!("roles.{role}[{index}]");
+                let error = Candidate::deserialize(by).err();
+                problems.extend(error.map(|error| malformed(at, error)));
+            }
+        }
+        match Self::deserialize(source) {
+            Ok(mut definition) => {
+                definition.order = definition.ordered();
+                return Ok(definition);
+            }
+            Err(error) if problems.is_empty() => problems.push(malformed(String::new(), error)),
+            Err(_) => {}
+        }
+        Err(problems)
+    }
+
+    pub fn stage(&self, id: &str) -> Option<&Stage> {
+        self.stages.iter().find(|stage| stage.id == id)
+    }
+
+    pub(super) fn made_by<'a>(&'a self, stage: &'a Stage) -> Option<&'a Stage> {
+        stage.judges().map_or(Some(stage), |id| self.stage(id))
+    }
+
+    pub(super) fn each<'a>(&'a self, stage: &'a Stage) -> Option<(&'a str, &'a str)> {
+        let maker = self.made_by(stage)?.maker()?;
+        maker.each.as_deref()?.split_once('.')
+    }
+
+    pub(super) fn judges_of<'a>(&'a self, maker: &'a Stage) -> impl Iterator<Item = &'a Stage> {
+        let judges = |stage: &&Stage| stage.judges() == Some(&*maker.id);
+        self.stages.iter().filter(judges)
+    }
+
+    pub(super) fn picker<'a>(&'a self, maker: &'a Stage) -> Option<&'a Stage> {
+        let mut judges = self.judges_of(maker).filter(|_| maker.drafts() > 1);
+        judges.find(|judge| judge.tool().is_none())
+    }
+
+    pub(super) fn needs<'a>(&'a self, stage: &'a Stage) -> BTreeSet<&'a str> {
+        let mut needs: BTreeSet<&str> = stage.needs.iter().map(String::as_str).collect();
+        let judged = stage.judges().and_then(|id| self.stage(id));
+        if let Some(maker) = judged.filter(|maker| maker.drafts() > 1) {
+            let tools = self.judges_of(maker).filter(|by| by.tool().is_some());
+            let ahead = tools.take_while(|by| by.id != stage.id);
+            needs.extend(ahead.map(|by| &*by.id));
+        }
+        needs
+    }
+
+    pub(super) fn early<'a>(&'a self, stage: &'a Stage) -> impl Iterator<Item = &'a Stage> {
+        let needs = self.needs(stage).into_iter();
+        let makers = needs.filter_map(|need| self.stage(self.stage(need)?.judges()?));
+        makers.filter(|maker| stage.judges() != Some(&*maker.id))
+    }
+
+    pub(super) fn listed(&self, stage: &Stage, target: &str) -> bool {
+        let each = self.stage(target).and_then(|target| self.each(target));
+        each.is_some() && each != self.each(stage)
+    }
+
+    pub(super) fn pool(&self, role: &str, level: Option<&str>) -> Vec<&Candidate> {
+        let role = self.roles.get(role).map_or(&[][..], |role| role);
+        let at = |level| role.iter().filter(move |by| by.level.as_deref() == level);
+        let pool: Vec<_> = at(level).collect();
+        if pool.is_empty() {
+            at(None).collect()
+        } else {
+            pool
+        }
+    }
+
+    fn nodes(&self) -> Vec<(String, Vec<String>)> {
+        let mut nodes = Vec::new();
+        for stage in &self.stages {
+            let needs = self.needs(stage).into_iter();
+            let source = self.each(stage).map(|(source, _)| source);
+            let judged = stage.judges().map(|judged| format!("{judged}!"));
+            let mut before: BTreeSet<_> = needs.chain(source).map(str::to_owned).collect();
+            before.extend(judged);
+            let before = before.into_iter().collect();
+            if stage.maker().is_none() {
+                nodes.push((stage.id.clone(), before));
+                continue;
+            }
+            let made = format!("{}!", stage.id);
+            let others = self.judges_of(stage).chain(self.early(stage));
+            let mut passed: BTreeSet<_> = others.map(|other| other.id.clone()).collect();
+            passed.insert(made.clone());
+            nodes.push((made, before));
+            nodes.push((stage.id.clone(), passed.into_iter().collect()));
+        }
+        nodes
+    }
+
+    fn ordered(&self) -> Vec<usize> {
+        let nodes = self.nodes();
+        let mut order: Vec<&str> = Vec::new();
+        loop {
+            let listed = nodes.iter().map(|(id, needs)| (&**id, &**needs));
+            let next = dag::ready(listed, |id| order.contains(&id), |_| false).ready;
+            if next.is_empty() {
+                break;
+            }
+            order.extend(next);
+        }
+        let started = |stage: &Stage, node: &str| match stage.maker() {
+            Some(_) => node.strip_suffix('!') == Some(&stage.id),
+            None => node == stage.id,
+        };
+        let place = |node: &str| self.stages.iter().position(|stage| started(stage, node));
+        order.into_iter().filter_map(place).collect()
+    }
+
+    pub fn check(&self, catalog: &Catalog) -> Vec<Problem> {
+        let mut check = Check {
+            definition: self,
+            catalog,
+            at: String::new(),
+            problems: Vec::new(),
+        };
+        check.whole();
+        for stage in &self.stages {
+            check.at = format!("stages.{}", stage.id);
+            check.stage(stage);
+        }
+        for (role, listed) in &self.roles {
+            for (index, by) in listed.iter().enumerate() {
+                check.at = format!("roles.{role}[{index}]");
+                check.candidate(by);
+            }
+        }
+        if check.problems.is_empty() {
+            check.graph();
+        }
+        check.problems
+    }
+}
+
+struct Check<'a> {
+    definition: &'a Definition,
+    catalog: &'a Catalog<'a>,
+    at: String,
+    problems: Vec<Problem>,
+}
+
+impl Check<'_> {
+    fn flag(&mut self, broken: bool, field: &str, code: &'static str, detail: &str) {
+        if broken {
+            let (at, detail) = (format!("{}{field}", self.at), detail.to_owned());
+            self.problems.push(Problem { at, code, detail });
+        }
+    }
+
+    fn whole(&mut self) {
+        let definition = self.definition;
+        if let Some(last) = &definition.release_after {
+            let missing = definition.stage(last).is_none();
+            self.flag(missing, "release_after", UNKNOWN, last);
+        }
+        let tools = definition.stages.iter().filter_map(Stage::tool);
+        let mut tools = tools.filter_map(|call| self.catalog.tools.get(&call.tool));
+        let paid = tools.any(|tool| tool.paid.is_some());
+        let funded = definition.budget_usd.map_or(!paid, |usd| usd > 0.0);
+        self.flag(!funded, "budget_usd", "budget_missing", "above 0");
+    }
+
+    fn candidate(&mut self, by: &Candidate) {
+        let provider = &by.provider;
+        match (&by.agent, &by.lane) {
+            (Some(agent), None) => {
+                let sized = by.model.is_some() || by.effort.is_some();
+                self.flag(sized, "", "model_needs_lane", agent);
+                let thread = (agent.clone(), provider.clone());
+                let missing = !self.catalog.threads.contains(&thread);
+                self.flag(missing, "", UNKNOWN, &format!("{agent}/{provider}"));
+            }
+            (None, Some(lane)) => {
+                let tool = self.catalog.tools.get(lane);
+                let missing = !tool.is_some_and(|tool| tool.lane.contains(provider));
+                self.flag(missing, "", UNKNOWN, &format!("{lane}/{provider}"));
+            }
+            _ => self.flag(true, "", "malformed", "either agent or lane"),
+        }
+    }
+
+    fn stage(&mut self, stage: &Stage) {
+        let definition = self.definition;
+        let same = |other: &&Stage| other.id == stage.id;
+        let repeated = definition.stages.iter().filter(same).count() > 1;
+        self.flag(repeated, "", "duplicate_name", &stage.id);
+        for need in &stage.needs {
+            self.flag(definition.stage(need).is_none(), ".needs", UNKNOWN, need);
+        }
+        let near = stage.needs.iter().filter_map(|need| definition.stage(need));
+        let lists = near.chain([stage]).filter_map(|near| definition.each(near));
+        let mixed = lists.collect::<BTreeSet<_>>().len() > 1;
+        self.flag(mixed, ".needs", NOT_HERE, "one each per join");
+        match &stage.run {
+            Work::Agent { agent, .. } => {
+                let empty = definition.roles.get(agent).is_none_or(Vec::is_empty);
+                self.flag(empty, ".run.agent", UNKNOWN, agent);
+            }
+            Work::Tool(call) => self.call(stage, call),
+            Work::Decision { decision } => self.decision(stage, decision),
+        }
+        match &stage.part {
+            Part::Maker(maker) => self.maker(stage, maker),
+            Part::Judge(judge) => self.judge(judge),
+        }
+    }
+
+    fn call(&mut self, stage: &Stage, call: &ToolCall) {
+        let Some(tool) = self.catalog.tools.get(&call.tool) else {
+            return self.flag(true, ".run.tool", UNKNOWN, &call.tool);
+        };
+        let lane = !tool.lane.is_empty();
+        self.flag(lane, ".run.tool", NOT_HERE, "a lane is a candidate");
+        for gate in stage.judge().into_iter().flat_map(|judge| &judge.pass) {
+            let unknown = !tool.measures.contains(&gate.measure);
+            self.flag(unknown, ".pass", UNKNOWN, &gate.measure);
+        }
+        for class in stage.on_fail.keys().filter(|class| *class != DEFAULT_CLASS) {
+            let unknown = !tool.fail_classes.contains(class);
+            self.flag(unknown, ".on_fail", UNKNOWN, class);
+        }
+        let batched = tool.batch_max.is_some_and(|most| most > 1);
+        let early = batched && self.definition.early(stage).next().is_some();
+        self.flag(early, ".needs", NOT_HERE, "a batch waits for whole stages");
+    }
+
+    fn maker(&mut self, stage: &Stage, maker: &Maker) {
+        let definition = self.definition;
+        let listed = |each: &String| {
+            let (source, output) = each.split_once('.')?;
+            let source = definition.stage(source)?.maker()?;
+            let plain = source.each.is_none() && !source.optional;
+            Some(plain && *source.outputs.get(output)? == OutputKind::Data)
+        };
+        let each = maker.each.as_ref();
+        let broken = each.is_some_and(|each| listed(each) != Some(true));
+        self.flag(broken, ".each", NOT_HERE, "a data list of a required stage");
+        let picks = |judge: &&Stage| judge.tool().is_none();
+        let picked = definition.judges_of(stage).filter(picks).count() == 1;
+        let file = maker.outputs.values().eq([&OutputKind::File]);
+        let broken = stage.drafts() > 1 && !(file && picked);
+        let rule = "2 or 3 need one file output and one agent or decision judge";
+        self.flag(broken, ".candidates", NOT_HERE, rule);
+    }
+
+    fn judge(&mut self, judge: &Judge) {
+        let judged = self.definition.stage(&judge.judges);
+        self.flag(judged.is_none(), ".judges", UNKNOWN, &judge.judges);
+        let nested = judged.is_some_and(|judged| judged.maker().is_none());
+        self.flag(nested, ".judges", NOT_HERE, "a judge has no outputs");
+        if let Some(Criteria::Listed(listed)) = &judge.criteria {
+            let ids: BTreeSet<_> = listed.iter().map(|criterion| &criterion.id).collect();
+            let repeated = listed.is_empty() || ids.len() < listed.len();
+            self.flag(repeated, ".criteria", "malformed", "1 or more distinct ids");
+        }
+        if let Some(call) = &judge.skip_if {
+            let tool = self.catalog.tools.get(&call.tool);
+            let skips = tool.is_some_and(|tool| tool.measures.iter().any(|m| m == "skip"));
+            self.flag(!skips, ".skip_if", UNKNOWN, &call.tool);
+            let picks = judged.is_some_and(|judged| judged.drafts() > 1);
+            self.flag(picks, ".skip_if", NOT_HERE, "a picking judge always runs");
+        }
+    }
+
+    fn decision(&mut self, stage: &Stage, question: &Question) {
+        let definition = self.definition;
+        let mut targets = stage.on_fail.values();
+        let keyed = targets.any(|target| definition.listed(stage, target));
+        self.flag(keyed, ".on_fail", NOT_HERE, "a decision names no elements");
+        let drafts = definition.made_by(stage).map_or(1, Stage::drafts);
+        let mut written = question.options.iter();
+        let passes = written.any(|option| option.result == ChoiceResult::Pass);
+        let misplaced = passes == (drafts > 1);
+        let rule = "pass is for a single draft";
+        self.flag(misplaced, ".run.decision", NOT_HERE, rule);
+        let counts = if drafts > 1 { [1, drafts] } else { [0, 0] };
+        let refused = counts.into_iter().find_map(|count| {
+            let names = (0..count).map(|index| format!("{index:07}a"));
+            let names: Vec<_> = names.collect();
+            refused(&question.ask, &question.options(names.iter()))
+        });
+        if let Some(code) = refused {
+            self.flag(true, ".run.decision", code, &question.ask);
+        }
+    }
+
+    fn graph(&mut self) {
+        let definition = self.definition;
+        let nodes = definition.nodes();
+        let names = nodes.iter().map(|(id, _)| &**id);
+        let ids = names.enumerate().map(|(index, id)| (id, index)).collect();
+        let listed = nodes.iter().map(|(id, needs)| (&**id, &**needs));
+        if let Err(DagError::Cycle(path)) = dag::validate_dependencies(&ids, listed) {
+            self.at = format!("stages.{}", path[0].trim_end_matches('!'));
+            return self.flag(true, "", "cycle", &path.join(" -> ").replace('!', ""));
+        }
+        let mut edges: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (id, needs) in &nodes {
+            edges.insert(id, needs.iter().map(String::as_str).collect());
+        }
+        for stage in &definition.stages {
+            self.at = format!("stages.{}", stage.id);
+            let before = dag::reachable(&stage.id, &edges);
+            for target in stage.on_fail.values().filter(|target| **target != stage.id) {
+                let ahead = !before.contains(&*format!("{target}!"));
+                self.flag(ahead, ".on_fail", NOT_HERE, "itself or an earlier stage");
+            }
+            self.subjects(stage);
+        }
+    }
+
+    fn subjects(&mut self, stage: &Stage) {
+        let definition = self.definition;
+        let blamed = stage.blames();
+        let Some(role) = stage.role().filter(|_| !blamed.is_empty()) else {
+            return;
+        };
+        let candidates = definition.roles.values().flatten();
+        let levels = candidates.map(|by| by.level.as_deref());
+        for level in levels.chain([None]).collect::<BTreeSet<_>>() {
+            let pool = |role| definition.pool(role, level).into_iter();
+            let subjects = |role| pool(role).map(Candidate::subject);
+            let mut judges: BTreeSet<_> = subjects(role).collect();
+            let mut makers: Vec<BTreeSet<_>> = Vec::new();
+            for maker in blamed.iter().filter_map(|id| definition.stage(id)) {
+                let role = maker.role().filter(|_| maker.maker().is_some());
+                let made = role.into_iter().flat_map(subjects).collect();
+                if definition.listed(stage, &maker.id) {
+                    judges = &judges - &made;
+                } else {
+                    makers.push(made);
+                }
+            }
+            let judges: Vec<_> = judges.into_iter().collect();
+            let level = level.unwrap_or("no level");
+            let covered = covered(&judges, &makers);
+            self.flag(covered, ".run.agent", "judge_without_other_subject", level);
+        }
+    }
+}
+
+fn covered(judges: &[(&str, &str)], makers: &[BTreeSet<(&str, &str)>]) -> bool {
+    let Some((judge, rest)) = judges.split_first() else {
+        return true;
+    };
+    (0..makers.len()).any(|index| {
+        let mut left = makers.to_vec();
+        left.remove(index).contains(judge) && covered(rest, &left)
+    })
+}

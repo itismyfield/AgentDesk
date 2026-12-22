@@ -1,0 +1,264 @@
+use chrono::Duration;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::board::Case;
+use super::definition::{ChoiceResult, Work, refused};
+use super::run::{Ask, Executor, Failure, Kind, Outcome, Run, State, Verdict};
+use super::verdict::{Refusal, Report, Status};
+
+const CHECK_S: u32 = 60;
+
+impl Case {
+    fn index(&self, id: Uuid) -> Result<usize, Refusal> {
+        let found = self.runs.iter().position(|run| run.id == id);
+        found.ok_or_else(|| Refusal::new("unknown_run", id.to_string()))
+    }
+
+    pub fn settle(&mut self, id: Uuid, written: &Value) -> Result<bool, Refusal> {
+        let index = self.index(id)?;
+        let mut run = self.runs[index].clone();
+        if !run.open() {
+            return Ok(false);
+        }
+        if run.executor == Executor::Decision {
+            return Err(Refusal::new("decision_needs_choice", run.stage_id));
+        }
+        let report = Report::deserialize(written);
+        let report = report.map_err(|error| Refusal::new("malformed", error.to_string()))?;
+        run.handle = report.handle.clone().or(run.handle);
+        run.cost_usd = report.cost_usd.filter(|usd| *usd >= 0.0).or(run.cost_usd);
+        if report.started != Some(false) {
+            run.started_at = run.started_at.or(Some(self.now));
+        }
+        let skip = report.measures.get("skip") == Some(&Value::Bool(true));
+        let mut back = None;
+        let outcome = match (run.kind, report.status) {
+            (_, Status::Pending) => self.defer(&mut run, &report),
+            (Kind::Skip, Status::Ok) if skip => Some(Outcome::Passed),
+            (Kind::Skip, _) => Some(Outcome::NotSkipped),
+            (kind, Status::NeedsDecision) => {
+                if let Some(code) = refused(&report.question, &report.options) {
+                    return Err(Refusal::new(code, report.question));
+                }
+                run.input.ask = Some(Ask::new(report.question, report.options));
+                if kind == Kind::Triage {
+                    run.executor = Executor::Decision;
+                    run.state = State::Reserved;
+                    run.resource_held = false;
+                    (run.node_id, run.batch_id, run.check_after) = (None, None, None);
+                }
+                (kind != Kind::Triage).then_some(Outcome::NeedsDecision)
+            }
+            (Kind::Triage, Status::Ok) => {
+                back = self.returned(&run, &report)?;
+                run.verdict.get_or_insert_default().choice = report.pick;
+                Some(Outcome::Granted)
+            }
+            (Kind::Triage, _) => {
+                let rule = "triage takes ok or needs_decision";
+                return Err(Refusal::new("malformed", rule));
+            }
+            (_, Status::Exception) => {
+                run.evidence["exception"] = json!(report.reason);
+                None
+            }
+            _ => Some(self.read(&mut run, &report)?),
+        };
+        run.verdict.get_or_insert_default().report = written.clone();
+        self.runs[index] = run;
+        let applied = outcome.is_some_and(|outcome| self.finish(index, outcome));
+        if let Some(made) = back.filter(|_| applied) {
+            self.strike(made, Failure::new(Some(id), &report.reason));
+        }
+        Ok(true)
+    }
+
+    fn returned(&self, run: &Run, report: &Report) -> Result<Option<usize>, Refusal> {
+        match report.pick.as_deref() {
+            Some("retry_stage" | "wait") => Ok(None),
+            Some("return_to") if !report.reason.trim().is_empty() => {
+                let mut ahead = self.ancestors(&run.input).into_iter();
+                let made = ahead.find(|made| {
+                    let made = &self.runs[*made];
+                    let kept = made.ended(Outcome::Passed) && !made.accepted();
+                    kept && made.at(&report.stage, &report.key)
+                });
+                let made = made.ok_or_else(|| Refusal::new("nothing_to_redo", &report.stage));
+                made.map(Some)
+            }
+            _ => {
+                let rule = "retry_stage, wait, or return_to with stage and reason";
+                Err(Refusal::new("choice_unknown", rule))
+            }
+        }
+    }
+
+    fn defer(&self, run: &mut Run, report: &Report) -> Option<Outcome> {
+        let wait = report.check_after_s.unwrap_or(CHECK_S);
+        run.check_after = Some(self.now + Duration::seconds(wait.into()));
+        if report.started == Some(false) {
+            run.resource_held = false;
+            run.batch_id = None;
+            let lane = run.agent().is_some_and(|by| by.lane.is_some());
+            return (lane && run.started_at.is_none()).then_some(Outcome::NotStarted);
+        }
+        run.state = State::Started;
+        None
+    }
+
+    fn finish(&mut self, index: usize, outcome: Outcome) -> bool {
+        let board = self.apply();
+        let stale = self.stale(&board, &self.runs[index]);
+        self.close(index, if stale { Outcome::Superseded } else { outcome });
+        let run = &self.runs[index];
+        let watched = run.target_run_id.filter(|_| outcome == Outcome::Granted);
+        let again = self.repeated(run).filter(|_| run.ended(Outcome::Passed));
+        if let Some(failure) = again {
+            self.strike(index, failure);
+        }
+        if let Some(watched) = self.runs.iter_mut().find(|run| watched == Some(run.id)) {
+            watched.evidence["exception"] = Value::Null;
+        }
+        !stale
+    }
+
+    pub fn choose(&mut self, id: Uuid, choice: &str, note: Option<&str>) -> Result<bool, Refusal> {
+        let index = self.index(id)?;
+        let mut run = self.runs[index].clone();
+        if !run.open() {
+            return Ok(false);
+        }
+        let ask = run.input.ask.clone().unwrap_or_default();
+        let mut options = ask.options.iter();
+        let named = |key: &Option<String>| key.as_deref() == Some(choice);
+        let option = options.find(|option| option.label == choice || named(&option.key));
+        let option = option.ok_or_else(|| Refusal::new("choice_unknown", choice))?;
+        let key = option.key.as_ref().unwrap_or(&option.label);
+        let said = [Some(&*option.label), note].into_iter().flatten();
+        let reason = said.collect::<Vec<_>>().join(": ");
+        run.verdict = Some(Verdict {
+            choice: Some(key.clone()),
+            comment: note.map(str::to_owned),
+            ..Verdict::default()
+        });
+        let stage = self.definition.stage(&run.stage_id);
+        let outcome = match (run.kind, stage.map(|stage| (stage, &stage.run))) {
+            (Kind::Work, Some((stage, Work::Decision { decision }))) => {
+                let mut fails = decision.options.iter();
+                if fails.any(|by| by.key == *key && by.result == ChoiceResult::Fail) {
+                    run.failures =
+                        Some(self.failures(stage, &run, &[], std::slice::from_ref(&reason))?);
+                    Outcome::Failed
+                } else {
+                    run.picked = key.strip_prefix("pick-").map(str::to_owned);
+                    Outcome::Passed
+                }
+            }
+            _ if key == "stop" => Outcome::Stopped,
+            _ => Outcome::Granted,
+        };
+        self.runs[index] = run;
+        if self.finish(index, outcome) && outcome == Outcome::Granted {
+            self.grant(index, &ask, key, &reason);
+        }
+        Ok(true)
+    }
+
+    fn grant(&mut self, index: usize, ask: &Ask, key: &str, reason: &str) {
+        let by = self.runs[index].clone();
+        match (key, ask.caps.get(key)) {
+            ("item", Some(cap)) => self.cap_usd = Some(*cap),
+            (_, Some(cap)) => self.paid_cap_usd = Some(*cap),
+            _ => {}
+        }
+        let mut again = Vec::new();
+        if key == "retry" && by.kind == Kind::Limit {
+            if let Some(made) = self.board().made(&by.stage_id, &by.instance_key) {
+                self.strike(made, Failure::new(Some(by.id), reason));
+            }
+            again.push(by.clone());
+        }
+        let accepts = ask.accepts.get(key);
+        let targets = ask.targets.iter().flatten().filter(|_| key == "remake");
+        for run in &mut self.runs {
+            if let Some((_, draft)) = accepts.filter(|(id, _)| *id == run.id) {
+                run.accepted_by = Some(by.id);
+                run.revoked_at = None;
+                run.picked = Some(draft.clone());
+            }
+            if targets.clone().any(|id| *id == run.id) {
+                run.revoked_at = Some(self.now);
+                run.outcome = Some(Outcome::Rejected);
+                again.push(run.clone());
+            }
+        }
+        let restarts = again.into_iter().map(|run| {
+            let last = self.last(&run.stage_id, &run.instance_key);
+            (run.stage_id, run.instance_key, last)
+        });
+        let restarts = restarts.collect();
+        self.runs[index].verdict.get_or_insert_default().restarts = restarts;
+    }
+
+    pub fn end(&mut self, id: Uuid, outcome: Outcome, reason: &str) -> Result<bool, Refusal> {
+        let index = self.index(id)?;
+        let run = &mut self.runs[index];
+        let open = run.open();
+        if open {
+            run.evidence["error"] = json!(reason);
+            let skip = run.kind == Kind::Skip && outcome == Outcome::Errored;
+            self.close(index, if skip { Outcome::NotSkipped } else { outcome });
+        }
+        Ok(open)
+    }
+
+    pub fn redo(&mut self, stage: &str, key: &str, reason: &str) -> Result<Uuid, Refusal> {
+        let maker = self.definition.stage(stage);
+        let maker = maker.filter(|stage| stage.maker().is_some());
+        let made = maker.and_then(|_| self.board().made(stage, key));
+        let made = made.ok_or_else(|| Refusal::new("nothing_to_redo", stage))?;
+        self.strike(made, Failure::new(None, reason));
+        let run = &mut self.runs[made];
+        run.revoked_at = run.accepted_by.map(|_| self.now);
+        Ok(run.id)
+    }
+
+    pub fn reopen(&mut self) -> Result<(), Refusal> {
+        let mut reopened = Err(Refusal::new("nothing_to_reopen", ""));
+        for run in &mut self.runs {
+            if run.ended(Outcome::Stopped) && run.revoked_at.is_none() {
+                run.revoked_at = Some(self.now);
+                reopened = Ok(());
+            }
+        }
+        reopened
+    }
+
+    pub fn release(&mut self, keep: impl Fn(&Run) -> bool) {
+        for index in 0..self.runs.len() {
+            if self.runs[index].state == State::Reserved && !keep(&self.runs[index]) {
+                self.close(index, Outcome::NotStarted);
+            }
+        }
+    }
+
+    pub fn halt(&mut self, immediate: bool) -> Vec<Uuid> {
+        let mut cancel = Vec::new();
+        for index in 0..self.runs.len() {
+            let run = &self.runs[index];
+            let deferred = run.check_after.is_some() && !run.resource_held;
+            if !run.open() {
+                continue;
+            } else if run.executor == Executor::Decision || deferred {
+                self.close(index, Outcome::Cancelled);
+            } else if run.state == State::Reserved {
+                self.close(index, Outcome::NotStarted);
+            } else if immediate {
+                cancel.push(run.id);
+            }
+        }
+        cancel
+    }
+}

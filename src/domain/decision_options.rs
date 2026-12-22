@@ -1,7 +1,7 @@
 const MAX_OPTIONS: usize = 5;
 const ASKED_LIMIT: usize = 1_400;
 
-#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct AskOption {
     pub label: String,
     #[serde(default)]

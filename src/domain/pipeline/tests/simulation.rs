@@ -1,0 +1,579 @@
+use super::*;
+
+type Script = fn(&mut Flow, Uuid) -> Option<Value>;
+
+const ORDERS: u64 = 20;
+
+fn every_order(name: &str, script: Script, want: &[(&str, usize, usize)]) {
+    for seed in 0..ORDERS {
+        let mut flow = Flow::new(name, seed);
+        let status = flow.drive(script);
+        assert_eq!(status, ItemStatus::Done, "{:#?}", flow.trace());
+        for (place, least, most) in want {
+            let works = flow.works(place);
+            let ranged = (*least..=*most).contains(&works);
+            assert!(ranged, "{place} {works} {:#?}", flow.trace());
+        }
+        finished(&flow);
+    }
+}
+
+fn finished(flow: &Flow) {
+    let trace = flow.trace();
+    let board = flow.case.board();
+    let views = flow.case.stages(&board);
+    assert!(
+        views.iter().all(|view| view.state == "passed"),
+        "{trace:#?}"
+    );
+    let mut current = BTreeSet::new();
+    let mut accepted = BTreeSet::new();
+    let mut scenes = Vec::new();
+    for stage in flow.source["stages"].as_array().unwrap() {
+        let id = stage["id"].as_str().unwrap();
+        let maker = stage["judges"].as_str().unwrap_or(id);
+        if flow.case.spec.skip.iter().any(|skip| skip == maker) {
+            continue;
+        }
+        let each = !flow.stage(maker)["each"].is_null();
+        let keys = if each {
+            scenes.clone()
+        } else {
+            vec![String::new()]
+        };
+        for key in keys {
+            if maker != id && accepted.contains(&(maker, key.clone())) {
+                continue;
+            }
+            let mut runs = flow.at(id, &key).into_iter().rev();
+            let run = runs.find(|run| {
+                let kept = run.accepted_by.is_some() || run.outcome == Some(Outcome::Passed);
+                let mut refs = run.input.refs.iter();
+                kept && run.revoked_at.is_none()
+                    && refs.all(|r| {
+                        current.contains(&(r.stage.clone(), r.key.clone(), r.hash.clone()))
+                    })
+            });
+            let run = run.unwrap_or_else(|| panic!("I4 {id}[{key}] {trace:#?}"));
+            if run.accepted_by.is_some() {
+                accepted.insert((id, key.clone()));
+            }
+            let drafts = run.outputs.iter().flatten();
+            for artifact in drafts.flat_map(|draft| draft.outputs.values()) {
+                current.insert((id.to_owned(), key.clone(), artifact.hash.clone()));
+                let listed = artifact.value.as_ref().and_then(Value::as_array);
+                for scene in listed.into_iter().flatten() {
+                    let name = scene["key"].as_str().unwrap().to_owned();
+                    current.insert((id.to_owned(), name.clone(), digest(scene)));
+                    scenes.push(name);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn code_runs_every_stage_once_with_or_without_a_design() {
+    let once: Vec<_> = [
+        "design",
+        "implement",
+        "review",
+        "land",
+        "ci",
+        "merge",
+        "deploy",
+        "verify",
+        "close",
+    ]
+    .map(|stage| (stage, 1, 1))
+    .to_vec();
+    every_order("code", |_, _| None, &once);
+    for seed in 0..ORDERS {
+        let mut flow = Flow::new("code", seed);
+        flow.case.spec.skip = vec!["design".to_owned()];
+        assert_eq!(flow.drive(|_, _| None), ItemStatus::Done);
+        assert_eq!((flow.works("design"), flow.works("design_review")), (0, 0));
+        assert_eq!((flow.works("implement"), flow.works("merge")), (1, 1));
+    }
+}
+
+#[test]
+fn code_repairs_only_what_the_failed_check_looked_at() {
+    every_order(
+        "code",
+        |flow, id| nth(flow, id, "precheck", 1).then(|| flow.bad(id, "default", &[])),
+        &[
+            ("implement", 2, 2),
+            ("precheck", 2, 2),
+            ("review", 1, 1),
+            ("land", 1, 1),
+            ("ci", 1, 1),
+        ],
+    );
+    every_order(
+        "code",
+        |flow, id| nth(flow, id, "pre_devverify", 1).then(|| flow.bad(id, "default", &[])),
+        &[
+            ("implement", 2, 2),
+            ("pre_devverify", 2, 2),
+            ("review", 1, 1),
+            ("land", 1, 1),
+        ],
+    );
+    every_order(
+        "code",
+        |flow, id| nth(flow, id, "review", 1).then(|| flow.bad(id, "default", &[])),
+        &[
+            ("implement", 2, 2),
+            ("review", 2, 2),
+            ("land", 1, 2),
+            ("ci", 1, 2),
+            ("merge", 1, 1),
+        ],
+    );
+    every_order(
+        "code",
+        |flow, id| {
+            let fails = nth(flow, id, "review", 1) || nth(flow, id, "review", 2);
+            fails.then(|| flow.bad(id, "default", &[]))
+        },
+        &[("implement", 3, 3), ("review", 2, 2), ("merge", 1, 1)],
+    );
+}
+
+#[test]
+fn code_sends_conflicts_and_new_failures_back_to_the_implementer() {
+    for stage in ["land", "merge"] {
+        for seed in 0..ORDERS {
+            let mut flow = Flow::new("code", seed);
+            let status = flow
+                .drive(|flow, id| nth(flow, id, stage, 1).then(|| flow.bad(id, "conflict", &[])));
+            assert_eq!(status, ItemStatus::Done);
+            assert_eq!(
+                (flow.works("implement"), flow.works("review")),
+                (2, 1),
+                "{:#?}",
+                flow.trace()
+            );
+            assert_eq!(flow.works("deploy"), 1);
+            finished(&flow);
+        }
+    }
+    for stage in ["ci", "devverify"] {
+        for seed in 0..ORDERS {
+            let mut flow = Flow::new("code", seed);
+            let status = flow
+                .drive(|flow, id| nth(flow, id, stage, 1).then(|| flow.bad(id, "default", &[])));
+            assert_eq!(status, ItemStatus::Done);
+            assert_eq!(
+                (flow.works("implement"), flow.works("review")),
+                (2, 1),
+                "{:#?}",
+                flow.trace()
+            );
+            assert_eq!((flow.works("land"), flow.works("merge")), (2, 1));
+            finished(&flow);
+        }
+    }
+}
+
+#[test]
+fn code_reruns_only_ci_for_known_causes_then_blames_the_change() {
+    every_order(
+        "code",
+        |flow, id| nth(flow, id, "ci", 1).then(|| flow.bad(id, "common", &[])),
+        &[
+            ("ci", 2, 2),
+            ("implement", 1, 1),
+            ("land", 1, 1),
+            ("devverify", 1, 1),
+        ],
+    );
+    every_order(
+        "code",
+        |flow, id| nth(flow, id, "ci", 1).then(|| flow.bad(id, "runner", &[])),
+        &[("ci", 2, 2), ("implement", 1, 1), ("land", 1, 1)],
+    );
+    every_order(
+        "code",
+        |flow, id| match flow.case.round(flow.run(id)) {
+            1 if nth(flow, id, "ci", 1) => Some(flow.bad(id, "common", &[])),
+            2 if nth(flow, id, "ci", 2) => Some(flow.bad(id, "default", &[])),
+            _ => None,
+        },
+        &[("ci", 3, 3), ("implement", 2, 2), ("review", 1, 1)],
+    );
+    every_order(
+        "code",
+        |flow, id| nth(flow, id, "ci", 1).then(|| flow.bad(id, "rebuild", &[])),
+        &[
+            ("ci", 2, 2),
+            ("land", 2, 2),
+            ("devverify", 1, 2),
+            ("implement", 1, 1),
+            ("review", 1, 1),
+        ],
+    );
+}
+
+#[test]
+fn code_repeats_the_loop_when_main_or_the_release_is_broken() {
+    every_order(
+        "code",
+        |flow, id| nth(flow, id, "deploy", 1).then(|| flow.bad(id, "main_red", &[])),
+        &[
+            ("implement", 2, 2),
+            ("merge", 2, 2),
+            ("deploy", 2, 2),
+            ("verify", 1, 1),
+            ("review", 1, 1),
+        ],
+    );
+    every_order(
+        "code",
+        |flow, id| nth(flow, id, "verify", 1).then(|| flow.bad(id, "default", &[])),
+        &[
+            ("implement", 2, 2),
+            ("merge", 2, 2),
+            ("deploy", 2, 2),
+            ("verify", 2, 2),
+            ("close", 1, 1),
+        ],
+    );
+    every_order(
+        "code",
+        |flow, id| nth(flow, id, "verify", 1).then(|| flow.bad(id, "not_deployed", &[])),
+        &[
+            ("implement", 1, 1),
+            ("merge", 1, 1),
+            ("deploy", 2, 2),
+            ("verify", 2, 2),
+        ],
+    );
+}
+
+#[test]
+fn one_commit_failing_every_judge_counts_once() {
+    for seed in 0..100 {
+        let mut flow = Flow::new("code", seed);
+        let status = flow.drive(|flow, id| {
+            let run = flow.run(id);
+            let mut seen = flow.lineage(run).into_iter();
+            let first = seen.any(|seen| seen.at("implement", "") && flow.case.round(seen) == 1);
+            let judge = ["review", "ci", "devverify"].contains(&&*run.stage_id);
+            let fails = first && judge && run.kind == Kind::Work;
+            fails.then(|| flow.bad(id, "default", &[]))
+        });
+        assert_eq!(status, ItemStatus::Done);
+        let rejected = flow.at("implement", "").into_iter();
+        let rejected = rejected
+            .filter(|run| run.outcome == Some(Outcome::Rejected))
+            .count();
+        assert_eq!(
+            (rejected, flow.asks("implement")),
+            (1, 0),
+            "{:#?}",
+            flow.trace()
+        );
+    }
+}
+
+#[test]
+fn the_limit_asks_once_and_the_answer_decides() {
+    let fails: Script = |flow, id| {
+        let ci = flow.run(id).stage_id == "ci" && flow.case.round(flow.run(id)) <= 5;
+        ci.then(|| flow.bad(id, "default", &[]))
+    };
+    for seed in 0..ORDERS {
+        let mut flow = Flow::new("code", seed);
+        assert_eq!(flow.drive(fails), ItemStatus::Done);
+        assert_eq!(
+            (flow.asks("implement"), flow.works("implement")),
+            (1, 6),
+            "{:#?}",
+            flow.trace()
+        );
+
+        let mut flow = Flow::new("code", seed);
+        let status = flow.drive(|flow, id| {
+            if flow.run(id).kind == Kind::Limit {
+                flow.case.choose(id, "stop", None).unwrap();
+            }
+            fails(flow, id)
+        });
+        assert_eq!(status, ItemStatus::Failed);
+        assert_eq!(
+            (flow.asks("implement"), flow.works("implement")),
+            (1, 5),
+            "{:#?}",
+            flow.trace()
+        );
+        flow.case.reopen().unwrap();
+        flow.plan();
+        flow.only("implement");
+        assert_eq!(flow.asks("implement"), 2);
+    }
+}
+
+#[test]
+fn concept_art_redraws_and_registers_the_picked_draft() {
+    every_order(
+        "concept_art",
+        |_, _| None,
+        &[("draw", 1, 1), ("evaluate", 1, 1), ("register", 1, 1)],
+    );
+    every_order(
+        "concept_art",
+        |flow, id| nth(flow, id, "inspect", 1).then(|| flow.bad(id, "default", &[])),
+        &[("draw", 2, 2), ("inspect", 2, 2), ("evaluate", 1, 1)],
+    );
+    let fails: Script = |flow, id| {
+        let failed = flow.run(id).stage_id == "evaluate" && flow.case.round(flow.run(id)) <= 3;
+        failed.then(|| flow.bad(id, "default", &[]))
+    };
+    every_order("concept_art", fails, &[("draw", 4, 4), ("evaluate", 4, 4)]);
+}
+
+#[test]
+fn video_redoes_only_the_failed_scene() {
+    let scenes = |stage: &str| ["s01", "s02", "s03"].map(|key| format!("{stage}[{key}]"));
+    for seed in 0..ORDERS {
+        let mut flow = Flow::new("youtube_video", seed);
+        assert_eq!(flow.drive(|_, _| None), ItemStatus::Done);
+        let once = ["frame", "clip", "voice"].map(scenes).concat();
+        assert!(
+            once.iter().all(|place| flow.works(place) == 1),
+            "{:#?}",
+            flow.trace()
+        );
+        assert_eq!((flow.works("compose"), flow.asks(BUDGET_STAGE)), (1, 1));
+        finished(&flow);
+    }
+    every_order(
+        "youtube_video",
+        |flow, id| {
+            let fails =
+                nth(flow, id, "frame_check[s02]", 1) || nth(flow, id, "frame_review[s02]", 1);
+            fails.then(|| flow.bad(id, "default", &[]))
+        },
+        &[
+            ("frame[s02]", 3, 3),
+            ("frame[s01]", 1, 1),
+            ("clip[s02]", 1, 1),
+            ("clip[s03]", 1, 1),
+        ],
+    );
+    every_order(
+        "youtube_video",
+        |flow, id| nth(flow, id, "voice_check[s02]", 1).then(|| flow.bad(id, "default", &[])),
+        &[
+            ("voice[s02]", 2, 2),
+            ("voice[s01]", 1, 1),
+            ("clip[s02]", 1, 1),
+            ("compose", 1, 1),
+        ],
+    );
+    every_order(
+        "youtube_video",
+        |flow, id| nth(flow, id, "clip_review[s02]", 1).then(|| flow.bad(id, "frame", &[])),
+        &[
+            ("frame[s02]", 2, 2),
+            ("clip[s02]", 2, 2),
+            ("clip[s01]", 1, 1),
+            ("compose", 1, 1),
+        ],
+    );
+}
+
+#[test]
+fn video_judges_after_the_merge_can_blame_one_scene() {
+    every_order(
+        "youtube_video",
+        |flow, id| nth(flow, id, "compose_check", 1).then(|| flow.bad(id, "voice", &["s03"])),
+        &[
+            ("voice[s03]", 2, 2),
+            ("voice[s01]", 1, 1),
+            ("clip[s03]", 1, 1),
+            ("compose", 2, 2),
+        ],
+    );
+    every_order(
+        "youtube_video",
+        |flow, id| nth(flow, id, "edit_review", 1).then(|| flow.bad(id, "clip", &["s01"])),
+        &[
+            ("clip[s01]", 2, 2),
+            ("clip[s02]", 1, 1),
+            ("compose", 2, 2),
+            ("edit", 2, 2),
+        ],
+    );
+    every_order(
+        "youtube_video",
+        |flow, id| {
+            if flow.run(id).stage_id == "approve" && flow.works("approve") == 1 {
+                flow.case.choose(id, "rework", Some("자막이 작다")).unwrap();
+            }
+            None
+        },
+        &[
+            ("edit", 2, 2),
+            ("edit_review", 2, 2),
+            ("approve", 2, 2),
+            ("compose", 1, 1),
+        ],
+    );
+}
+
+#[test]
+fn an_edited_storyboard_redoes_only_the_changed_scenes() {
+    for seed in 0..100 {
+        let mut flow = Flow::new("youtube_video", seed);
+        let mut edited = false;
+        let status = flow.drive(|flow, _| {
+            let made = flow.works("frame[s01]") + flow.works("voice[s01]");
+            if !edited && made > 0 && flow.works("compose") == 0 && flow.rng.gen_bool(0.2) {
+                edited = true;
+                flow.case.redo("storyboard", "", "장면을 바꾼다").unwrap();
+                flow.scenes = json!([scene("s01", "a"), scene("s02", "z"), scene("s04", "d")]);
+            }
+            None
+        });
+        assert_eq!(status, ItemStatus::Done);
+        assert_eq!(flow.works("compose"), 1, "{:#?}", flow.trace());
+        assert_eq!(
+            (flow.works("clip[s01]"), flow.works("voice[s01]")),
+            (1, 1),
+            "{:#?}",
+            flow.trace()
+        );
+        assert_eq!(
+            flow.works("clip[s04]"),
+            usize::from(edited),
+            "{:#?}",
+            flow.trace()
+        );
+        finished(&flow);
+    }
+}
+
+fn redo(flow: &mut Flow) {
+    let made = flow.case.runs.iter().filter(|run| run.outputs.is_some());
+    let made = made.map(|run| (run.stage_id.clone(), run.instance_key.clone()));
+    let made: Vec<_> = made.collect();
+    let index = flow.rng.gen_range(0..made.len().max(1));
+    let Some((stage, key)) = made.get(index) else {
+        return;
+    };
+    let redone = flow.case.redo(stage, key, "다시");
+    if redone.is_ok() && stage == "storyboard" {
+        flow.redraw();
+    }
+}
+
+fn action(flow: &mut Flow, run: &Run) -> Value {
+    let ahead = flow.lineage(run).into_iter();
+    let ahead = ahead.filter(|by| by.ended(Outcome::Passed) && !by.accepted());
+    let ahead = ahead.map(|by| (by.stage_id.clone(), by.instance_key.clone()));
+    let ahead: Vec<_> = ahead.collect();
+    let index = flow.rng.gen_range(0..ahead.len() + 2);
+    let Some((stage, key)) = ahead.get(index) else {
+        let pick = ["retry_stage", "wait"][index - ahead.len()];
+        return json!({"status": "ok", "pick": pick});
+    };
+    if stage == "storyboard" {
+        flow.redraw();
+    }
+    json!({"status": "ok", "pick": "return_to", "stage": stage, "key": key, "reason": "되돌린다"})
+}
+
+fn failure(flow: &mut Flow, run: &Run, most: usize) -> Value {
+    let stage = flow.stage(&run.stage_id).clone();
+    let listed = stage["on_fail"].as_object().into_iter().flatten();
+    let mut classes: BTreeSet<_> = listed.map(|(class, _)| &**class).collect();
+    classes.insert("default");
+    let index = flow.rng.gen_range(0..classes.len());
+    let class = classes.into_iter().nth(index).unwrap();
+    let target = flow.target(&stage, class);
+    if target == "storyboard" {
+        flow.redraw();
+    }
+    let maker = stage["judges"].as_str().unwrap_or(&run.stage_id);
+    let own = &flow.stage(maker)["each"];
+    let each = &flow.stage(target)["each"];
+    let seen = flow.lineage(run).into_iter();
+    let seen = seen.filter(|seen| seen.stage_id == target && !each.is_null() && each != own);
+    let keys: Vec<_> = seen.map(|seen| &*seen.instance_key).take(most).collect();
+    flow.bad(run.id, class, &keys)
+}
+
+fn trouble(flow: &mut Flow, id: Uuid, left: &mut usize) -> Option<Value> {
+    let run = flow.run(id).clone();
+    let roll = flow.rng.gen_range(0..100);
+    let calm = *left == 0 || roll < 50;
+    if run.executor == Executor::Decision {
+        let options = run.input.ask.clone().unwrap().options.into_iter();
+        let mut keys: Vec<_> = options.filter_map(|option| option.key).collect();
+        keys.retain(|key| key != "stop" || !calm && roll > 95);
+        let last = if *left == 0 && run.kind == Kind::Work {
+            1
+        } else {
+            keys.len()
+        };
+        let choice = &keys[flow.rng.gen_range(0..last)];
+        flow.case.choose(id, choice, Some("의견")).unwrap();
+        return None;
+    }
+    if calm {
+        return None;
+    }
+    *left -= 1;
+    let options = json!([{"label": "이대로", "key": "keep"}, {"label": "바꿈", "key": "change"}]);
+    match roll {
+        50..60 => {
+            flow.case.end(id, Outcome::Errored, "도구가 죽음").unwrap();
+            None
+        }
+        60..66 => {
+            redo(flow);
+            None
+        }
+        _ if run.kind == Kind::Triage => Some(action(flow, &run)),
+        _ if run.kind == Kind::Skip => None,
+        66..70 => Some(
+            json!({"status": "needs_decision", "question": "어떻게 할까요?", "options": options}),
+        ),
+        70..74 => Some(json!({"status": "exception", "reason": "모르겠다"})),
+        74..78 => Some(json!({"status": "pending", "check_after_s": 60, "started": roll % 2 == 0})),
+        _ => Some(failure(flow, &run, 1 + roll % 2)),
+    }
+}
+
+fn chaos(name: &str, seeds: std::ops::Range<u64>) {
+    for seed in seeds {
+        let mut flow = Flow::new(name, seed);
+        let mut left = 12;
+        let status = flow.drive(|flow, id| trouble(flow, id, &mut left));
+        if status == ItemStatus::Done {
+            finished(&flow);
+            continue;
+        }
+        let mut runs = flow.case.runs.iter();
+        let stopped = runs.any(|run| run.ended(Outcome::Stopped));
+        assert!(stopped, "{:#?}", flow.trace());
+    }
+}
+
+#[test]
+fn code_always_ends_whatever_fails() {
+    chaos("code", 0..150);
+}
+
+#[test]
+fn concept_art_always_ends_whatever_fails() {
+    chaos("concept_art", 0..150);
+}
+
+#[test]
+fn video_always_ends_whatever_fails() {
+    chaos("youtube_video", 0..100);
+}
