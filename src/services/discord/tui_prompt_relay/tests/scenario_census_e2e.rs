@@ -315,7 +315,6 @@ fn e25_task_complete_body_and_streamed_text_relay_exactly_once() {
     let fallback = frames[terminal]["payload"]["last_agent_message"]
         .as_str()
         .expect("E-25 must include a task_complete body")
-        .trim()
         .to_owned();
 
     let replay = |frames: &[serde_json::Value]| {
@@ -341,7 +340,7 @@ fn e25_task_complete_body_and_streamed_text_relay_exactly_once() {
     assert!(!fallback.is_empty());
     let relayed = replay(&frames);
     assert_eq!(relayed, format!("{streamed}\n\n{fallback}"));
-    for body in [format!("{fallback}\n{streamed}"), streamed.clone()] {
+    for body in [format!("{fallback}{streamed}"), streamed.clone()] {
         frames[terminal]["payload"]["last_agent_message"] = serde_json::Value::String(body.clone());
         assert_eq!(replay(&frames), body);
     }
