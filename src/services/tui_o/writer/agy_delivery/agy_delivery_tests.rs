@@ -108,6 +108,7 @@ pub(super) struct Wire {
     calls: AtomicUsize,
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
+    unavailable: Mutex<Option<(NonZeroU64, bool)>>,
     next: Mutex<Option<Post>>,
     minted: Mutex<Option<NonZeroU64>>,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -200,6 +201,12 @@ impl Transport for Wire {
 
 impl LiveTransport for Wire {
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
+        let unavailable = *self.unavailable.lock().unwrap();
+        match unavailable {
+            Some((message, true)) if message == id => return std::future::pending().await,
+            Some((message, false)) if message == id => return Err("read failed".into()),
+            _ => {}
+        }
         Ok(self
             .messages
             .lock()
@@ -222,6 +229,10 @@ impl LiveTransport for Wire {
         next: &Piece,
     ) -> Post {
         self.edits.fetch_add(1, Ordering::Relaxed);
+        let block = self.blocked.lock().unwrap().take();
+        if let Some(block) = block {
+            let _ = block.await;
+        }
         let mut messages = self.messages.lock().unwrap();
         let Some(message) = messages.iter_mut().find(|item| {
             item.channel == channel
@@ -231,12 +242,16 @@ impl LiveTransport for Wire {
         }) else {
             return Post::NotSent("mismatch".into());
         };
-        message.content = next.payload.clone();
-        self.next
+        let outcome = self
+            .next
             .lock()
             .unwrap()
             .take()
-            .unwrap_or(Post::Created(id))
+            .unwrap_or(Post::Created(id));
+        if !matches!(outcome, Post::NotSent(_)) {
+            message.content = next.payload.clone();
+        }
+        outcome
     }
 }
 
