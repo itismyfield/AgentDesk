@@ -36,13 +36,13 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb 22cccaab780e3934388c4236891b8d9bf932bfd798a4cd6f1d750addebcd0223 || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb da193be491547efc34f1a54f5972b7b63eec6bd2999d320747d5267e70bf304b || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a26161fc8cc1c99a59e5a3f470ca207c85c4ff3c0bc2203 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py c39fa376a6aaa2ee443b2d1a5d91b248d034120b7aab0aee5765978441cafe15 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 693b454d94a7402c61dbd6bef07ea74a1979bd440052b4e830953d89ae2680ab || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 9633dbe05604bf7752c37c8d1e80fe5607fd3728213d1a18d3072db4dbed4aae || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -716,7 +716,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "770daa7614975d9b03a43ecd6731ca25b628bdb6c2e66d690c370b6b23d2ea6f",
+    "job_sha256" => "c051dea899f443973cc6c089b8b6ec88d3b08dba785b2e206746567754dd54ed",
     "cargo_steps" => {
       "cargo check" => {
         "commands" => ["cargo check --workspace --all-targets"],
@@ -730,7 +730,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "0eb996d31434d6f5370e4614015e44bbc0f33458a39a4db4f2553e355960bca5",
+    "job_sha256" => "9881cc227503570c46a203f52e8a63a3f6f2f4517bc63a8a8c0b445c5a024795",
     "cargo_steps" => {
       "Writer namespace exact Windows targets" => {
         "commands" => ["./scripts/ci/run-writer-namespace-windows-targets.sh"],

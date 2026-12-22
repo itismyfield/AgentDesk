@@ -670,12 +670,15 @@ jobs:
           fetch-depth: 0
 
       # Self-tests include the credential CLI bundle owned by PR CI's cargo shard.
+      - id: mingw_image
+        if: runner.environment == 'github-hosted'
+        run: echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"
       - name: Cache MinGW packages
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/mingw-apt/*.deb
-          key: mingw-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}
+          key: mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}
       - name: Install Rust toolchain for script tests
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:

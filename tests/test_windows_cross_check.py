@@ -65,9 +65,9 @@ class WindowsCrossCheck(unittest.TestCase):
                 for version in ("20261201.1", "20261208.1"):
                     output = Path(temp) / version
                     subprocess.run(["bash", "-ec", export["run"]], check=True,
-                                   env={**os.environ, "ImageVersion": version, "GITHUB_ENV": str(output)})
+                                   env={**os.environ, "ImageVersion": version, "GITHUB_OUTPUT": str(output)})
                     name, value = output.read_text().strip().split("=", 1)
-                    keys.add(cache["with"]["key"].replace("${{ env." + name + " }}", value))
+                    keys.add(cache["with"]["key"].replace("${{ steps." + export["id"] + ".outputs." + name + " }}", value))
                 self.assertEqual(len(keys), 2)
 
     def test_hosted_install_reuses_cached_debs_for_one_mingw_variant(self):

@@ -321,8 +321,9 @@ module PrNextestWiring
       rust_cache = action_pin(jobs.slice("rust_build"), "Swatinem/rust-cache")
       mingw_cache = action_pin(jobs, "actions/cache")
       [
+        {"id" => "mingw_image", "if" => "runner.environment == 'github-hosted'", "run" => 'echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"'},
         {"name" => "Cache MinGW packages", "if" => "runner.environment == 'github-hosted'", "uses" => mingw_cache,
-         "with" => {"path" => "${{ runner.temp }}/mingw-apt/*.deb", "key" => "mingw-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}"}},
+         "with" => {"path" => "${{ runner.temp }}/mingw-apt/*.deb", "key" => "mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}"}},
         {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
         {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing", "with" => {"enabled" => "${{ runner.environment == 'github-hosted' }}"}},
         {"name" => "Cache Cargo dependencies", "if" => "runner.environment == 'github-hosted'", "uses" => rust_cache, "env" => {"CARGO_BUILD_JOBS" => "2", "CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"}, "with" => {"cache-targets" => "true", "cache-bin" => "false", "shared-key" => "cargo-target-debug0-v1", "save-if" => "false"}},

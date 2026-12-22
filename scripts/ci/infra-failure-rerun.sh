@@ -539,6 +539,20 @@ latest_attempt_is_still_failed() {
     "$payload" >/dev/null
 }
 
+has_timeout_annotation() {
+  local check_id
+  check_id="$(jq -r --argjson id "$2" '.jobs[] | select(.id == $id) | .check_run_url // "" | split("/") | last' "$3")"
+  is_positive_integer "$check_id" &&
+    gh api "repos/$1/check-runs/$check_id/annotations?per_page=100" 2>/dev/null |
+    jq -e 'any(.[]; .annotation_level == "failure" and
+      (.message | test("^The job (has )?exceeded the maximum execution time of ([0-9]+ minutes|([0-9]+h)?[0-9]+m[0-9]+s)[.]?$"; "i")))' >/dev/null
+}
+
+report_noop() {
+  write_summary "$1" "$2" "$3"
+  echo "decision=$3"
+}
+
 run_classifier() {
   require_cmd gh
   require_cmd jq
@@ -549,52 +563,24 @@ run_classifier() {
   local dry_run="${RERUN_DRY_RUN:-0}"
   local attempt_payload="$TMP_DIR/attempt.json"
   local jobs_payload="$TMP_DIR/jobs.json"
-  local decision="no-op:invalid-input"
+  local decision=""
 
   if [[ -z "$repo" ]] || ! is_positive_integer "$run_id" || ! is_positive_integer "$run_attempt"; then
     echo "invalid GITHUB_REPOSITORY, RUN_ID, or RUN_ATTEMPT" >&2
-    write_summary "${run_id:-unknown}" "${run_attempt:-unknown}" "$decision"
-    echo "decision=$decision"
-    return 0
-  fi
-
-  # Only the initial attempt may request one retry per candidate job.
-  if (( run_attempt >= 2 )); then
+    decision="no-op:invalid-input"
+  elif (( run_attempt >= 2 )); then
     decision="no-op:attempt-cap"
-    write_summary "$run_id" "$run_attempt" "$decision"
-    echo "decision=$decision"
-    return 0
-  fi
-
-  if ! gh api "repos/$repo/actions/runs/$run_id/attempts/$run_attempt" >"$attempt_payload" 2>/dev/null; then
+  elif ! gh api "repos/$repo/actions/runs/$run_id/attempts/$run_attempt" >"$attempt_payload" 2>/dev/null; then
     decision="no-op:attempt-api-failure"
-    write_summary "$run_id" "$run_attempt" "$decision"
-    echo "decision=$decision"
-    return 0
-  fi
-
-  if ! validate_attempt_payload "$attempt_payload" "$run_attempt"; then
+  elif ! validate_attempt_payload "$attempt_payload" "$run_attempt"; then
     decision="no-op:invalid-attempt"
-    write_summary "$run_id" "$run_attempt" "$decision"
-    echo "decision=$decision"
-    return 0
-  fi
-
-  if ! gh api "repos/$repo/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100" >"$jobs_payload" 2>/dev/null; then
+  elif ! gh api "repos/$repo/actions/runs/$run_id/attempts/$run_attempt/jobs?per_page=100" >"$jobs_payload" 2>/dev/null; then
     decision="no-op:jobs-api-failure"
-    write_summary "$run_id" "$run_attempt" "$decision"
-    echo "decision=$decision"
-    return 0
-  fi
-
-  local total_count
-  local returned_count
-  total_count="$(jq -r '.total_count // -1' "$jobs_payload")"
-  returned_count="$(jq -r '.jobs | length' "$jobs_payload")"
-  if ! is_positive_integer "$total_count" || [[ "$total_count" != "$returned_count" ]]; then
+  elif ! jq -e '(.jobs | type) == "array" and .total_count > 0 and .total_count == (.jobs | length)' "$jobs_payload" >/dev/null; then
     decision="no-op:incomplete-jobs"
-    write_summary "$run_id" "$run_attempt" "$decision"
-    echo "decision=$decision"
+  fi
+  if [[ -n "$decision" ]]; then
+    report_noop "${run_id:-unknown}" "${run_attempt:-unknown}" "$decision"
     return 0
   fi
 
@@ -623,6 +609,9 @@ run_classifier() {
     if [[ "$conclusion" == *$'\n'* ]]; then
       unknown_count=$((unknown_count + 1))
       continue
+    fi
+    if [[ "$conclusion" == cancelled ]] && has_timeout_annotation "$repo" "$job_id" "$jobs_payload"; then
+      conclusion=timed_out
     fi
     job_class="$(classify_job "$job_name" "$log_path" "$executed_steps" "$conclusion")"
     if [[ "$job_class" == "regression" ]]; then
@@ -687,8 +676,7 @@ run_classifier() {
     decision="no-op:worker-artifact-veto"
   fi
   if [[ "$decision" != "would-rerun:infra" ]]; then
-    write_summary "$run_id" "$run_attempt" "$decision"
-    echo "decision=$decision"
+    report_noop "$run_id" "$run_attempt" "$decision"
     return 0
   fi
 
@@ -700,14 +688,11 @@ run_classifier() {
 
   for job_id in ${worker_job_ids[@]+"${worker_job_ids[@]}"}; do
     if ! latest_attempt_is_still_failed "$repo" "$run_id" "$run_attempt"; then
-      decision="no-op:stale-attempt"
-      write_summary "$run_id" "$run_attempt" "$decision"
-      echo "decision=$decision"
+      report_noop "$run_id" "$run_attempt" "no-op:stale-attempt"
       return 0
     fi
     if ! python3 "$SCRIPT_DIR/pr_head_current.py" "$repo" "$attempt_payload"; then
-      write_summary "$run_id" "$run_attempt" "no-op:stale-head"
-      echo "decision=no-op:stale-head"
+      report_noop "$run_id" "$run_attempt" "no-op:stale-head"
       return 0
     fi
     if ! gh run rerun "$run_id" --repo "$repo" --job "$job_id"; then

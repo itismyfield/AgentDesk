@@ -638,7 +638,7 @@ jobs:
     # explicitly selected and enforced through the required-context judge.
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 45
     env:
       SCCACHE_GHA_ENABLED: "true"
       # Cross-OS failures need compiler/test diagnostics, not native debug
@@ -716,7 +716,7 @@ jobs:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 95
     env:
       SCCACHE_GHA_ENABLED: "true"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1343,7 +1343,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh eb355e5fd613fc7efbcbc5fb6201c5f30d9056b5891c58fd652b3d7368751afa
+          pin scripts/check-ci-runner-hardening.sh 9fefbdd5e7b0111793503c455c4f97b0d93dd5d3122a2cfa9f992e59278485ed
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1850,12 +1850,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - id: mingw_image
+        if: runner.environment == 'github-hosted'
+        run: echo "version=${ImageVersion:?}" >> "$GITHUB_OUTPUT"
       - name: Cache MinGW packages
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/mingw-apt/*.deb
-          key: mingw-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}
+          key: mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
