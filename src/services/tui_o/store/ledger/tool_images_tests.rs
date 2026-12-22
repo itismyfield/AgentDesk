@@ -204,6 +204,7 @@ fn retry_count_ignores_not_sent() {
     }
     let serial = prepare(&mut state, &key);
     apply(&mut state, LedgerEntry::NotFound { serial });
+    assert_eq!(state.violation(), None);
     apply(&mut state, omit(&key, "not_confirmed"));
     assert!(state.violation().is_some());
 }
