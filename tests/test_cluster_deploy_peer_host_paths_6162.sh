@@ -90,6 +90,9 @@ git() {
 }
 
 # shellcheck disable=SC2329
+_sync_shared_config_to_peer() { :; }
+
+# shellcheck disable=SC2329
 rsync() {
     local dest="${*: -1}"
     printf '%s\n' "$dest" >"$CASE_DIR/rsync-dest"

@@ -520,9 +520,8 @@ _preflight_release
 
 _select_release_source
 if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then
-    if [ "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}" != 1 ] && [ -f "$ADK_REL/config/deploy-builder.txt" ]; then
-        deploy_builder="$(sed -nE 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d; p; q' \
-            "$ADK_REL/config/deploy-builder.txt")"
+    if [ "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}" != 1 ]; then
+        deploy_builder="$(_deploy_builder_host)"
         if [ -n "$deploy_builder" ] && [ "$(hostname -s)" != "$deploy_builder" ]; then
             printf '✗ Source builds are restricted to %s. Run deploy-release.sh on %s to send its binary to this host.\n' \
                 "$deploy_builder" "$deploy_builder" >&2

@@ -25,7 +25,7 @@ extract_function() {
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for fn in _peer_binary_platform _peer_binary_platform_difference _peer_binary_signature _verify_peer_binary \
     _select_release_source _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
-    _deploy_peer_env_prelude _deploy_to_one_peer _spawn_detached_helper \
+    _deploy_peer_env_prelude _deploy_builder_host _deploy_to_one_peer _spawn_detached_helper \
     _emit_terminal_deploy_marker _check_release_signing_identifier; do
     body="$(extract_function "$fn")"
     [ -z "$body" ] || eval "$body"
@@ -206,6 +206,7 @@ prefix = prefix.replace(entry, '. "$WORK/entry-stubs.sh"\n' + entry)
 (work / 'deploy_source.sh').write_text(preflight.replace(dry, 'if false; then'))
 (work / 'entry.sh').write_text(prefix + '''
 if [ "${FIXTURE_CLUSTER_ENTRY:-0}" = 1 ]; then
+    _sync_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
     STAGING_PHASE_STARTED="$SECONDS"
     . "$WORK/leader-stage-block"
     _pin_cluster_target_to_built_source
@@ -349,6 +350,7 @@ sign_binary_with_fallback() { echo leader-sign >>"$TRACE"; }
 xattr() { :; }
 git() { echo "$EXPECTED_SHA"; }
 _extract_yaml_server_port_shell() { :; }
+_sync_shared_config_to_peer() { echo config-sync >>"$TRACE"; }
 _wait_for_peer_deploy_verdict() { echo peer-health >>"$TRACE"; }
 . "$WORK/build-block"
 STAGING_PHASE_STARTED="$SECONDS"
@@ -363,6 +365,8 @@ DRIVER
 
 # shellcheck disable=SC2329
 _extract_yaml_server_port_shell() { :; }
+# shellcheck disable=SC2329
+_sync_shared_config_to_peer() { :; }
 # shellcheck disable=SC2329
 _wait_for_peer_deploy_verdict() {
     [ "$1" = peer ] && [ "$4" = 18742 ] && [ "$5" = "$EXPECTED_SHA" ] || return 1

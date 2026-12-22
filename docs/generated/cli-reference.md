@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 38
-- Commands including nested subcommands: 76
+- Commands including nested subcommands: 77
 
 ## Global options
 
@@ -72,6 +72,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk config get`](#agentdesk-config-get) | Get current runtime config |  |
 | [`agentdesk config set`](#agentdesk-config-set) | Set runtime config (JSON string) |  |
 | [`agentdesk config audit`](#agentdesk-config-audit) | Audit config source-of-truth drift across yaml/DB/legacy files |  |
+| [`agentdesk config validate`](#agentdesk-config-validate) | Check that a config file loads, without applying it or opening the database |  |
 | [`agentdesk config sync-mcp`](#agentdesk-config-sync-mcp) | Sync runtime MCP servers into provider config files |  |
 | [`agentdesk api`](#agentdesk-api) | Call any API endpoint (curl replacement) |  |
 | [`agentdesk doctor`](#agentdesk-doctor) | Environment diagnostics |  |
@@ -577,6 +578,7 @@ Subcommands:
 - `get` — Get current runtime config
 - `set` — Set runtime config (JSON string)
 - `audit` — Audit config source-of-truth drift across yaml/DB/legacy files
+- `validate` — Check that a config file loads, without applying it or opening the database
 - `sync-mcp` — Sync runtime MCP servers into provider config files
 
 ### `agentdesk config get`
@@ -604,6 +606,16 @@ Usage: `agentdesk config audit [OPTIONS]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--dry-run` | flag |  | Preview migrations without writing files or syncing the DB |
+
+### `agentdesk config validate`
+
+Check that a config file loads, without applying it or opening the database
+
+Usage: `agentdesk config validate <PATH>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PATH>` | `std::path::PathBuf` |  | Config file to check |
 
 ### `agentdesk config sync-mcp`
 

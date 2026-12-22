@@ -244,6 +244,31 @@ PY
     [ "$rc" = 0 ]
 }
 
+_deploy_builder_host() {
+    [ -f "$ADK_REL/config/deploy-builder.txt" ] || return 0
+    sed -nE 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d; p; q' \
+        "$ADK_REL/config/deploy-builder.txt"
+}
+
+_sync_shared_config_to_peer() {
+    local peer="$1" remote_cd="$2" peer_root="$3" peer_binary_env="$4" builder config payload command
+    builder="$(_deploy_builder_host)" || return 1
+    if [ -n "$builder" ] && [ "$(hostname -s)" != "$builder" ]; then
+        echo "▸ [peer:$peer] shared config sync skipped: the canonical config is on $builder"
+        return 0
+    fi
+    echo "▸ [peer:$peer] Syncing shared agentdesk.yaml settings..."
+    config="$(_release_config_path)" || return 1
+    payload="$(ruby "$SCRIPT_DIR/sync_shared_config.rb" export "$config")" || return 1
+    command="${remote_cd} || exit 1
+${peer_binary_env}
+peer_root=$(printf '%q' "$peer_root")
+config_path=\$(bash scripts/resolve-config-path.sh \"\$peer_root\" </dev/null) || exit 1
+AGENTDESK_ROOT_DIR=\"\$peer_root\" ruby scripts/sync_shared_config.rb apply \"\$config_path\" \\
+    \"\${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-\$peer_root/bin}/agentdesk\""
+    ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$peer" "bash -lc $(printf '%q' "$command")" <<<"$payload"
+}
+
 _deploy_to_one_peer() {
     local peer="$1"
     shift
@@ -352,6 +377,13 @@ echo \"\$port\"")"'')"; then
             return 1
         fi
         echo "▸ [peer-binary] fallback: $PEER_BINARY_FAILURE; building on peer $peer"
+    fi
+    if ! _sync_shared_config_to_peer "$peer" "$remote_cd_command" "$peer_adk_rel" "$PEER_BINARY_ENV"; then
+        echo "✗ [peer:$peer] shared config sync failed; the peer was not deployed"
+        if [ -n "$PEER_BINARY_ENV" ]; then
+            _cleanup_peer_binary_on_peer "$peer" "$peer_adk_rel" "$PEER_BINARY_ENV"
+        fi
+        return 1
     fi
     remote_deploy_command="${remote_cd_command} && AGENTDESK_REPO_DIR=\"\$PWD\" ${env_prelude} AGENTDESK_DEPLOY_LOG=$(printf '%q' "$peer_log_path") bash scripts/deploy-release.sh${quoted_args}"
 

@@ -695,6 +695,8 @@ rsync() {
     return 0
 }
 
+_sync_shared_config_to_peer() { :; }
+
 # Stub _deploy_peer_env_prelude to return empty string
 _deploy_peer_env_prelude() {
     echo ""
