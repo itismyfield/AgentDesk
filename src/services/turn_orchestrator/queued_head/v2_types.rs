@@ -68,7 +68,8 @@ pub struct SnapshotV2 {
     pub(crate) effort_restart: Option<effort_restart::EffortRestart<PendingQueueItem>>,
     /// The front's retry wait and the last wait number issued.
     #[serde(default, skip_serializing_if = "retry_wait::Waits::is_unused")]
-    pub retry: retry_wait::Waits,
+    #[serde(getter = "SnapshotV2::stored_retry")]
+    pub(super) retry: retry_wait::Waits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<rotation::RotationIntent>,
 }
@@ -396,11 +397,27 @@ impl RefusalKey {
 pub(crate) struct QueueEntry {
     pub(crate) binds: Vec<AdmissionBind>,
     pub(crate) start_failures: u8,
+    pub(crate) retry: Option<Box<retry_wait::FrontRetry>>,
     pub(crate) notice: Option<Box<HoldNotice>>,
     pub(crate) readiness: Option<Box<ReadinessHold>>,
 }
 
 impl SnapshotV2 {
+    fn stored_retry(&self) -> retry_wait::Waits {
+        retry_wait::Waits {
+            seq: self.retry.seq,
+            front: self.front_retry().cloned().unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn front_retry(&self) -> Option<&retry_wait::FrontRetry> {
+        self.items.first()?.entry.retry.as_deref()
+    }
+
+    pub fn retry_wait(&self) -> Option<&retry_wait::RetryWait> {
+        self.front_retry()?.wait.as_ref()
+    }
+
     pub(super) fn push_item(&mut self, item: PendingQueueItem) {
         self.admission_binds
             .retain(|bind| !matches!(bind.at, BindAt::Slot { .. }));
@@ -454,6 +471,12 @@ impl<'de> Deserialize<'de> for SnapshotV2 {
             } else {
                 snapshot.admission_binds.push(bind);
             }
+        }
+        let retry = std::mem::take(&mut snapshot.retry.front);
+        if (retry.wait.is_some() || retry.host_retries.is_some())
+            && let Some(item) = snapshot.items.first_mut()
+        {
+            item.entry.retry = Some(Box::new(retry));
         }
         Ok(snapshot)
     }
