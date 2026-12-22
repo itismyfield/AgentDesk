@@ -16,14 +16,5 @@
 pub(in crate::services::discord::router::message_handler) enum QueuedIntakeCause {
     RaceLoss,
     SessionTransitionBusy,
-}
-
-impl QueuedIntakeCause {
-    /// A real race loss owns an edge-trigger recheck (the opponent may already
-    /// be gone). A transition-busy requeue owns no edge at all — the transition
-    /// holder is still mid-flight — so it hands the channel to the slow
-    /// fail-open backstop instead of re-kicking into the same busy lock.
-    pub(super) fn wants_immediate_idle_recheck(self) -> bool {
-        matches!(self, Self::RaceLoss)
-    }
+    ExpiryDeferred,
 }

@@ -266,7 +266,7 @@ impl Owner {
         self.commit(next)?;
         self.revoke_front();
         self.held = Some(front.1.message_id);
-        self.starts.closing = pin;
+        self.start_closing = pin;
         Ok(true)
     }
 }

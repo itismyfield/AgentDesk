@@ -54,17 +54,10 @@ pub(super) static GLOBAL_TURN_FINISHED_SIGNALS: LazyLock<
 > = LazyLock::new(dashmap::DashMap::new);
 
 pub(super) fn turn_finished_signal(channel_id: ChannelId) -> Arc<TurnFinishedSignal> {
-    if let Some(existing) = GLOBAL_TURN_FINISHED_SIGNALS.get(&channel_id) {
-        return existing.value().clone();
-    }
-    let signal = Arc::new(TurnFinishedSignal::new());
-    match GLOBAL_TURN_FINISHED_SIGNALS.entry(channel_id) {
-        dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
-        dashmap::mapref::entry::Entry::Vacant(entry) => {
-            entry.insert(signal.clone());
-            signal
-        }
-    }
+    GLOBAL_TURN_FINISHED_SIGNALS
+        .entry(channel_id)
+        .or_insert_with(|| Arc::new(TurnFinishedSignal::new()))
+        .clone()
 }
 
 pub(super) fn reset_turn_finished_signal(channel_id: ChannelId) {

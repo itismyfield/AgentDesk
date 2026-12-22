@@ -2006,9 +2006,10 @@ mod tests {
                 shared.turn_finalizer.guarded_finish_residues().insert(
                     channel,
                     crate::services::discord::turn_finalizer::GuardedFinishResidue {
-                        expected_user_msg_id: 5_068_300,
+                        turn_key: crate::services::discord::turn_finalizer::TurnKey::new(
+                            channel, 5_068_300, 0,
+                        ),
                         active_user_msg_id,
-                        generation: 0,
                         provider: ProviderKind::Claude,
                         terminal_turn_nonce: Some(nonce.clone()),
                         active_turn_nonce: Some(nonce),

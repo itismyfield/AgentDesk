@@ -173,6 +173,7 @@ pub(super) fn run_bot_build_shared_data(
             reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
             deferred_hook_channels: dashmap::DashMap::new(),
+            queue_transition_waiters: Default::default(),
             recovery_started_at: std::time::Instant::now(),
             recovery_duration_ms: std::sync::atomic::AtomicU64::new(0),
             global_active,

@@ -561,7 +561,7 @@ pub(super) async fn handle_text_message(
                         http, shared, token, &provider, channel_id, original_channel_id,
                         turn_kind, request_owner, user_msg_id, user_text, &reply_context,
                         has_reply_boundary, merge_consecutive, &pending_uploads, reply_to_user_message,
-                        &None, None, preserve_on_cancel, race_loss::QueuedIntakeCause::SessionTransitionBusy,
+                        &None, None, preserve_on_cancel, race_loss::QueuedIntakeCause::ExpiryDeferred,
                         route,
                     ).await.map(|_| IntakeExecution::Executed);
                 }

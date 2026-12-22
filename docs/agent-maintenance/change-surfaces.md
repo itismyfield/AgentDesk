@@ -99,8 +99,8 @@ Session watchers retain turn ownership, host reconciliation and mailbox wakeups.
 ### CI lib-test identity
 
 There is no checked-in lib-test manifest. Adding or renaming a Rust lib test needs only the
-standard test attribute and a reachable `mod`: `rust_build` lists the compiled tests with nextest and
-`scripts/ci/rust_test_sources.py compare` fails when the source walk and the list disagree. Deleting a
+standard test attribute and a reachable `mod`: `rust_build` lists the compiled tests with nextest and,
+in the PR `base_compare` job, `scripts/ci/rust_test_sources.py compare` fails when the source walk and the list disagree. Deleting a
 test or turning it `#[ignore]` needs an exact ID and kind row in
 `scripts/ci/test-removal-justifications.txt`; `test_evidence` then audits that every planned test ran.
 
@@ -1658,6 +1658,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/previous_provider_session.rs`
+- `src/services/discord/router/intake_dispatch/boot_custody.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
@@ -1682,6 +1683,8 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`
-- `src/services/turn_orchestrator/native_settlement/phase.rs`
+- `src/services/turn_orchestrator/native_settlement.rs`
+- `src/services/turn_orchestrator/native_settlement/state.rs`
+- `src/services/turn_orchestrator/queued_head.rs`
 - `src/services/turn_orchestrator/queued_head/v2/source_admission.rs`
 <!-- END GENERATED: GIANT PATHS -->

@@ -55,7 +55,7 @@ pub async fn handle_send_with_caller<'a>(
     let bot = json
         .get("bot")
         .and_then(|v| v.as_str())
-        .unwrap_or(UtilityBotRole::Announce.alias());
+        .unwrap_or(UtilityBotRole::Command.alias());
     let summary = json.get("summary").and_then(|v| v.as_str());
     let delivery_id = ManualOutboundDeliveryId::parse_optional(
         json.get("correlation_id").and_then(|v| v.as_str()),

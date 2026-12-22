@@ -56,6 +56,22 @@ pub fn read_bot_token(name: &str) -> Option<String> {
     read_trimmed_token(&path)
 }
 
+pub fn read_utility_bot_token(role: crate::domain::bot_role::UtilityBotRole) -> Option<String> {
+    let name = role.alias();
+    let legacy = role.legacy_alias();
+    if legacy.is_some()
+        && crate::config::runtime_config_optional()
+            .is_some_and(|config| config.discord.has_unmigrated_provider_slot(name))
+    {
+        tracing::error!(
+            bot = name,
+            "utility bot credential refused: discord.bots still assigns this slot to a provider bot"
+        );
+        return legacy.and_then(read_bot_token);
+    }
+    read_bot_token(name).or_else(|| legacy.and_then(read_bot_token))
+}
+
 /// Prefer a nonblank configured token, then try the runtime credential file.
 pub fn resolve_bot_token(name: &str, configured_token: Option<&str>) -> Option<String> {
     configured_token
@@ -207,7 +223,7 @@ mod tests {
 
     #[test]
     fn is_valid_bot_name_accepts_canonical_names() {
-        assert!(is_valid_bot_name("announce"));
+        assert!(is_valid_bot_name("command"));
         assert!(is_valid_bot_name("notify"));
         assert!(is_valid_bot_name("agent_alpha-7"));
         assert!(is_valid_bot_name("A"));
@@ -225,8 +241,8 @@ mod tests {
         assert!(!is_valid_bot_name("notify\\windows"));
         assert!(!is_valid_bot_name("notify\0"));
         assert!(!is_valid_bot_name("notify.token"));
-        assert!(!is_valid_bot_name(" announce"));
-        assert!(!is_valid_bot_name("announce "));
+        assert!(!is_valid_bot_name(" command"));
+        assert!(!is_valid_bot_name("command "));
         assert!(!is_valid_bot_name(&"a".repeat(33)));
     }
 

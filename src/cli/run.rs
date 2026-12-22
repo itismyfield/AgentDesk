@@ -25,7 +25,7 @@ fn send(args: SendArgs) -> Result<(), String> {
         "correlation_id": "cli:send",
         "content": args.content,
         "source": args.source.as_deref().unwrap_or("system"),
-        "bot": args.bot.as_deref().unwrap_or(UtilityBotRole::Announce.alias()),
+        "bot": args.bot.as_deref().unwrap_or(UtilityBotRole::Command.alias()),
     });
     super::client::post_full("/api/discord/send", body, "send")
 }

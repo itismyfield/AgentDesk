@@ -47,18 +47,9 @@ impl Owner {
                             .map(|e| e.input.identity.clone()),
                     ),
             )
+            .chain(self.snapshot.closed.terminals().map(|e| e.identity.clone()))
             .chain(
-                self.snapshot
-                    .terminal_identities
-                    .iter()
-                    .map(|e| e.identity.clone()),
-            )
-            .chain(
-                (self.snapshot.refused_inputs.iter())
-                    .flat_map(|e| e.members.iter().map(|m| m.identity.clone())),
-            )
-            .chain(
-                (self.snapshot.refused_fronts.iter())
+                (self.snapshot.closed.refusals())
                     .flat_map(|e| e.members.iter().map(|m| m.identity.clone())),
             );
         known.any(|old| {

@@ -43,7 +43,7 @@ pub(crate) enum Commands {
     DiscordSendfile(DiscordSendfileArgs),
     /// Deprecated: send a message to a Discord channel
     #[command(
-        after_help = "Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: announce), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery."
+        after_help = "Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: command), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery."
     )]
     DiscordSendmessage(DiscordSendmessageArgs),
     #[command(
@@ -775,7 +775,7 @@ mod tests {
         assert_eq!(body["target"], "channel:123");
         assert_eq!(body["content"], content);
         assert_eq!(body["source"], "system");
-        assert_eq!(body["bot"], "announce");
+        assert_eq!(body["bot"], "command");
         assert_eq!(body["correlation_id"], "cli:send");
         assert!(!body["semantic_event_id"].as_str().unwrap().is_empty());
         assert_cli_success(send(
