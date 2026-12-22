@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { WSEvent } from "../types";
 import { credentialScope, onCredentialChange } from "../api/authState";
 import { getDashboardSocketTicket } from "../api/dashboardAuth";
@@ -51,43 +51,8 @@ export function isNumericEventId(id: string): boolean {
 // `<incarnation>-<seq>`: the sequence only orders ids minted by the same server process.
 const INCARNATION_EVENT_ID = /^(.+)-(\d+)$/;
 
-let lastEventTsValue: number | null = null;
-const lastEventTsListeners = new Set<() => void>();
-
-function subscribeLastEventTs(listener: () => void): () => void {
-  lastEventTsListeners.add(listener);
-  return () => {
-    lastEventTsListeners.delete(listener);
-  };
-}
-
-function getLastEventTsSnapshot(): number | null {
-  return lastEventTsValue;
-}
-
-function setLastEventTsStore(next: number | null): void {
-  if (Object.is(lastEventTsValue, next)) return;
-  lastEventTsValue = next;
-  for (const listener of lastEventTsListeners) {
-    listener();
-  }
-}
-
-/**
- * Subscribes to the wall-clock timestamp (ms) of the most recently received WS
- * event without triggering re-renders in `useDashboardSocket` callers.
- */
-export function useDashboardLastEventTs(): number | null {
-  return useSyncExternalStore(
-    subscribeLastEventTs,
-    getLastEventTsSnapshot,
-    getLastEventTsSnapshot,
-  );
-}
-
 onCredentialChange(() => {
   try { window.localStorage.removeItem(LAST_EVENT_ID_STORAGE_KEY); } catch { /* storage is optional */ }
-  setLastEventTsStore(null);
 });
 
 function readPersistedLastEventId(): string | null {
@@ -126,7 +91,6 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
     const ticketRequest = new AbortController();
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
     let lastFlushAt: number | null = null;
-    let pendingTs: number | null = null;
     let hasPendingEventId = false;
     let resetSocketState: (() => void) | null = null;
 
@@ -143,53 +107,36 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
 
     function flushPersistedEventId() {
       clearFlushTimer();
-      pendingTs = null;
       if (hasPendingEventId && lastEventIdRef.current !== null && !auth.signal.aborted) {
         writePersistedLastEventId(lastEventIdRef.current);
         hasPendingEventId = false;
       }
     }
 
-    function flushEventMeta(now: number) {
-      clearFlushTimer();
-      lastFlushAt = now;
-      if (pendingTs !== null && !destroyed && !auth.signal.aborted) {
-        setLastEventTsStore(pendingTs);
-      }
-      pendingTs = null;
-      if (hasPendingEventId && lastEventIdRef.current !== null && !auth.signal.aborted) {
-        writePersistedLastEventId(lastEventIdRef.current);
-        hasPendingEventId = false;
-      }
-    }
-
-    function recordEventMeta(eventId: string | undefined) {
+    function recordEventId(eventId: string) {
+      lastEventIdRef.current = eventId;
+      hasPendingEventId = true;
       const now = Date.now();
-      pendingTs = now;
-      if (eventId) {
-        lastEventIdRef.current = eventId;
-        hasPendingEventId = true;
-      }
       const elapsed = lastFlushAt === null ? EVENT_META_FLUSH_INTERVAL_MS : now - lastFlushAt;
       if (elapsed >= EVENT_META_FLUSH_INTERVAL_MS) {
-        flushEventMeta(now);
+        lastFlushAt = now;
+        flushPersistedEventId();
         return;
       }
       if (flushTimer === null) {
         flushTimer = setTimeout(() => {
           flushTimer = null;
           if (destroyed || auth.signal.aborted) return;
-          flushEventMeta(Date.now());
+          lastFlushAt = Date.now();
+          flushPersistedEventId();
         }, EVENT_META_FLUSH_INTERVAL_MS - elapsed);
       }
     }
 
     const unsubscribeCredential = onCredentialChange(() => {
       clearFlushTimer();
-      pendingTs = null;
       hasPendingEventId = false;
       lastEventIdRef.current = null;
-      setLastEventTsStore(null);
       resetSocketState?.();
       try { window.localStorage.removeItem(LAST_EVENT_ID_STORAGE_KEY); } catch { /* storage is optional */ }
     });
@@ -279,7 +226,7 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
               }
             }
           }
-          recordEventMeta(nextCursorId);
+          if (nextCursorId) recordEventId(nextCursorId);
           onEventRef.current?.(event);
           window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: event }));
         } catch {
@@ -288,11 +235,7 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
       };
 
       ws.onclose = () => {
-        if (!destroyed && !auth.signal.aborted && pendingTs !== null) {
-          flushEventMeta(Date.now());
-        } else {
-          flushPersistedEventId();
-        }
+        flushPersistedEventId();
         if (!destroyed) setWsConnected(false);
         wsRef.current = null;
         if (destroyed) return;
@@ -310,7 +253,6 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
       destroyed = true;
       ticketRequest.abort();
       flushPersistedEventId();
-      setLastEventTsStore(null);
       if (wsTimerRef.current !== null) {
         clearTimeout(wsTimerRef.current);
         wsTimerRef.current = null;

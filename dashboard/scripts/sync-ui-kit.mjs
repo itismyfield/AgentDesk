@@ -11,8 +11,6 @@ const DEST_KIT_DIR = resolve(DASHBOARD_DIR, "src/kit");
 const DEFAULT_TARGETS = [
   "pro/agent-monitor.tsx",
   "pro/command-menu.tsx",
-  "pro/compact-breakdown.tsx",
-  "pro/kpi-chart.tsx",
   "pro/usage-meter.tsx",
   "pro/running-now.tsx",
   "free/card-clean.tsx",
@@ -114,26 +112,6 @@ function applyKitFixes(relPath, source) {
     next = next.replace(
       ".aui-command-menu-search input{",
       ".aui-command-menu-search input:focus,.aui-command-menu-search input:focus-visible{outline:none}.aui-command-menu-search input{",
-    );
-  }
-  if (relPath === "pro/compact-breakdown.tsx") {
-    // #8369 P2-5 & UX P1-6: exact 0%/<1%/>99%/100% boundaries and integer count-up rounding.
-    next = next.replace(
-      "const shareOf = (value: number, total: number) => value / Math.max(total, .0001) * 100;",
-      "const shareOf = (value: number, total: number) => total <= 0 || value <= 0 ? 0 : value >= total ? 100 : value / total * 100;",
-    );
-    next = next.replace(
-      "const shareText = (share: number) => share > 0 && share < 1 ? '<1%' : share > 99 && share < 100 ? '>99%' : `${Math.round(share)}%`;",
-      "const shareText = (share: number) => share <= 0 ? '0%' : share < 1 ? '<1%' : share >= 100 ? '100%' : share > 99 ? '>99%' : `${Math.round(share)}%`;",
-    );
-    next = next.replace(
-      "const interpolate = (a: number, b: number) => a + (b - a) * progress;",
-      "const integerMode = Object.values(to.values).every((v) => Number.isInteger(v));\n      const interpolate = (a: number, b: number) => integerMode ? Math.round(a + (b - a) * progress) : a + (b - a) * progress;",
-    );
-    // #8369 P2-4: surface full readout for selected long-name rows in onSelect mode too.
-    next = next.replace(
-      "{active && <p className=\"aui-compact-breakdown-full-readout\" data-long={active.label.length > 24} aria-hidden=\"true\">{active.label} · {format(active.value)} · {shareText(shareOf(active.value, total))}</p>}",
-      "{(() => { const readout = active ?? (selectedId != null ? remembered.find((item) => item.present && item.source === selectedId) : undefined); return readout ? <p className=\"aui-compact-breakdown-full-readout\" data-long={readout.label.length > 16} aria-hidden=\"true\">{readout.label} · {format(readout.value)} · {shareText(shareOf(readout.value, total))}</p> : null; })()}",
     );
   }
   if (relPath === "pro/usage-meter.tsx") {

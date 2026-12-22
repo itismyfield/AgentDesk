@@ -28,26 +28,31 @@ pub(super) async fn notify_blocked_intake(
     deps: &message_handler::IntakeDeps<'_>,
     submission: &IntakeSubmission,
     reason: &IntakeBlockedReason,
+    cause: Option<&'static str>,
 ) {
-    let (detail, recovery) = match reason {
+    let (code, detail, recovery) = match reason {
         IntakeBlockedReason::Transient(_) | IntakeBlockedReason::RemoteOWriter { .. } => return,
         IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id } => (
+            "non_portable_attachment_foreign_owner",
             format!(
                 "기존 세션 owner `{owner_instance_id}`는 다른 노드에 있고 첨부파일 경로는 현재 노드 전용입니다."
             ),
             "원본 파일을 새 메시지로 다시 첨부하면 지원하는 노드에 전송할 수 있습니다.",
         ),
         IntakeBlockedReason::NonPortableAttachmentRoutedTarget { target_instance_id } => (
+            "non_portable_attachment_routed_target",
             format!(
                 "새 routed target `{target_instance_id}`는 현재 노드 전용 첨부파일 경로를 받을 수 없습니다."
             ),
             "원본 파일을 새 메시지로 다시 첨부하면 지원하는 노드에 전송할 수 있습니다.",
         ),
         IntakeBlockedReason::AttachmentUnavailable { detail } => (
+            "attachment_unavailable",
             format!("첨부파일을 완전하게 준비할 수 없습니다: {detail}"),
             "보관 기한과 파일 크기를 확인하고 원본 파일을 새 메시지로 다시 첨부하세요.",
         ),
         IntakeBlockedReason::StaleSessionOwners { instance_ids } => (
+            "stale_session_owners",
             format!(
                 "기존 세션 owner 상태를 확인할 수 없습니다: `{}`.",
                 instance_ids.join(", ")
@@ -55,6 +60,7 @@ pub(super) async fn notify_blocked_intake(
             "기존 세션을 stop/clear한 뒤 다시 보내세요.",
         ),
         IntakeBlockedReason::ConflictingLiveSessionOwners { instance_ids } => (
+            "conflicting_live_session_owners",
             format!(
                 "여러 live 세션 owner가 충돌합니다: `{}`.",
                 instance_ids.join(", ")
@@ -62,22 +68,26 @@ pub(super) async fn notify_blocked_intake(
             "기존 세션을 stop/clear한 뒤 다시 보내세요.",
         ),
         IntakeBlockedReason::OwnerProtocolIncompatible { instance_id } => (
+            "owner_protocol_incompatible",
             format!(
                 "기존 세션 owner `{instance_id}`가 이 turn의 intake protocol을 지원하지 않습니다."
             ),
             "기존 세션을 stop/clear한 뒤 다시 보내세요.",
         ),
         IntakeBlockedReason::OverrideUnavailable { target_instance_id } => (
+            "override_unavailable",
             format!(
                 "선택한 `/node` 대상 `{target_instance_id}`가 현재 이 provider의 intake를 받을 수 없습니다."
             ),
             "기존 세션을 stop/clear한 뒤 다시 보내세요.",
         ),
         IntakeBlockedReason::RoutingDependencyFailed { detail } => (
+            "routing_dependency_failed",
             format!("실행 조건을 확인할 수 없습니다: {detail}"),
             "대상 노드의 준비 상태와 설정을 확인한 뒤 다시 보내세요.",
         ),
         IntakeBlockedReason::OwnerLookupFailed { .. } => (
+            "owner_lookup_failed",
             "세션 owner를 안전하게 확인하지 못했습니다.".to_string(),
             "기존 세션을 stop/clear한 뒤 다시 보내세요.",
         ),
@@ -102,6 +112,7 @@ pub(super) async fn notify_blocked_intake(
             channel_id = channel.get(),
             input_id = submission.request.user_msg_id.get(),
             notice_id = message.id.get(),
+            reason = cause.unwrap_or(code),
             reason_class = "permanent",
             notice_kind = "blocked",
             "intake_notice_posted"
@@ -132,6 +143,7 @@ pub(super) async fn notify_failed_writer_custody(
         channel_id = channel.get(),
         input_id = input.get(),
         notice_id = posted.id.get(),
+        reason = "startup_failed",
         reason_class = "permanent",
         notice_kind = "blocked",
         "intake_notice_posted"

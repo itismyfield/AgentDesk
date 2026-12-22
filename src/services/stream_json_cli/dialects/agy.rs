@@ -235,6 +235,22 @@ pub(crate) mod tests {
     #[test]
     fn localappdata_fallback_runs_the_found_agy_by_absolute_path_from_another_cwd() {
         use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "ADK_AGY_LOCALAPPDATA_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let selector = format!(
+                "{}::localappdata_fallback_runs_the_found_agy_by_absolute_path_from_another_cwd",
+                module_path!().split_once("::").unwrap().1
+            );
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &selector, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            crate::config::test_instance::test_support::assert_single_test_passed(
+                &output, &selector,
+            );
+            return;
+        }
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let root = tempfile::TempDir::new().expect("temp dir");
         let isolate = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;

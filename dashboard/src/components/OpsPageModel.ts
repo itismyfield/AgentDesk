@@ -27,9 +27,6 @@ export interface BottleneckRow {
 
 export const STALE_AFTER_MS = 75_000;
 export const LIVE_POLL_INTERVAL_MS = 5_000;
-export const DISCONNECTED_POLL_BASE_MS = 5_000;
-export const MAX_DISCONNECTED_POLL_MS = 30_000;
-export const WS_REFRESH_DEBOUNCE_MS = 800;
 
 export const SIGNAL_THRESHOLDS: Record<SignalCard["key"], Threshold> = {
   deferred_hooks: { warning: 1, danger: 3 },
@@ -52,65 +49,6 @@ function severityRank(severity: SignalSeverity): number {
       return 1;
     default:
       return 0;
-  }
-}
-
-export function toneForSeverity(severity: SignalSeverity): "info" | "warn" | "danger" | "success" {
-  switch (severity) {
-    case "danger":
-      return "danger";
-    case "warning":
-      return "warn";
-    default:
-      return "success";
-  }
-}
-
-/**
- * Maps Ops-local tone vocabulary to the shared SystemHealthTone the rest of
- * the dashboard uses. Lets Ops surfaces opt into StatusBadge without rewriting
- * every consumer at once.
- */
-export function opsToneToHealth(
-  tone: "info" | "warn" | "danger" | "success",
-): "info" | "warning" | "critical" | "healthy" {
-  switch (tone) {
-    case "success":
-      return "healthy";
-    case "warn":
-      return "warning";
-    case "danger":
-      return "critical";
-    case "info":
-    default:
-      return "info";
-  }
-}
-
-export function surfaceStyleForSeverity(severity: SignalSeverity): { borderColor: string; background: string; valueColor: string } {
-  switch (severity) {
-    case "danger":
-      return {
-        borderColor: "color-mix(in srgb, var(--color-danger) 18%, var(--th-border-subtle) 82%)",
-        background:
-          "var(--th-bg-surface)",
-        valueColor: "var(--color-danger)",
-      };
-    case "warning":
-      return {
-        borderColor: "color-mix(in srgb, var(--color-warning) 18%, var(--th-border-subtle) 82%)",
-        background:
-          "var(--th-bg-surface)",
-        valueColor: "var(--color-warning)",
-      };
-    case "normal":
-    default:
-      return {
-        borderColor: "color-mix(in srgb, var(--th-border-subtle) 88%, transparent)",
-        background:
-          "var(--th-bg-surface)",
-        valueColor: "var(--th-text-primary)",
-      };
   }
 }
 
@@ -331,8 +269,4 @@ export function translateStatus(status: string, isKo: boolean): string {
   if (status === "degraded") return isKo ? "주의" : "Degraded";
   if (status === "unhealthy") return isKo ? "장애" : "Unhealthy";
   return status.toUpperCase();
-}
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

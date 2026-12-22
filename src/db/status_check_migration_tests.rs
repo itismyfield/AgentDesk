@@ -907,8 +907,9 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "not_null_column:decision_requests.uploads",
             ],
         ),
+        (252, &["column:decision_requests.campaign_wait"]),
         (
-            252,
+            253,
             &[
                 "table:dashboard_users",
                 "table:user_session_pairings",

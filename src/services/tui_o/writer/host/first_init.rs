@@ -51,8 +51,8 @@ impl ReadinessClaim {
         stopping: &watch::Receiver<bool>,
         detail: &str,
     ) {
-        self.record_startup_failure(detail);
         if !*stopping.borrow() {
+            self.record_startup_failure(detail);
             io.writer_unavailable(self.channel);
         }
         stopped(stopping.clone()).await;
