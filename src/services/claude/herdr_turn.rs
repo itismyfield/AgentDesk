@@ -44,7 +44,7 @@ use crate::services::agent_protocol::{
 use crate::services::claude::session_handoff;
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
 use crate::services::claude_tui::host_input::InputRun;
-use crate::services::claude_tui::input::{PromptReadinessSnapshot, TuiInputAction};
+use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;

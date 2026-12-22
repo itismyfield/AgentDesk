@@ -629,24 +629,28 @@ pub(super) fn observe(
                 })
         )
     };
-    let unread = || PromptReadinessSnapshot {
-        prompt_marker_detected: false,
-        tmux_pane_alive: false,
-        capture_available: false,
-        pane_tail: String::new(),
-    };
-    let early = super::super::wait_for_claude_tui_transcript_file_inner(
-        &transcript,
-        start,
-        cancel,
-        logical,
-        super::super::CLAUDE_TUI_TRANSCRIPT_INITIAL_WAIT_TIMEOUT,
-        transcript_ready,
-        || true,
-        unread,
-    )?;
-    if early.is_some() {
-        return Ok(());
+    if !transcript_ready() {
+        let started = Instant::now();
+        let timeout = Duration::from_secs(120);
+        let mut interval = Duration::from_millis(10);
+        loop {
+            if cancel_requested(cancel) {
+                return Ok(());
+            }
+            if transcript_ready() {
+                break;
+            }
+            if started.elapsed() >= timeout {
+                tracing::warn!(logical, transcript_path = %transcript, timeout_secs = timeout.as_secs(),
+                    "claude_tui transcript file did not appear after prompt submission");
+                return Err(format!(
+                    "timeout waiting for claude tui transcript file after {}s; capture_available=false; prompt_marker_detected=false",
+                    timeout.as_secs()
+                ));
+            }
+            std::thread::sleep(interval);
+            interval = Duration::from_millis((interval.as_millis() as u64 * 3 / 2).min(500));
+        }
     }
     if child && !first_record(path, &attached.session_id, None) {
         return Err("child transcript identity unverified".into());
