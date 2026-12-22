@@ -150,7 +150,20 @@ pub(super) async fn stop(
 }
 
 #[cfg(unix)]
-use super::agy_recorded::SetupError;
+#[derive(Debug, thiserror::Error)]
+pub(in crate::services::discord::router::message_handler) enum SetupError {
+    #[error("agy previous output still has custody")]
+    PreviousTurnOpen,
+    #[error("{0}")]
+    Failed(String),
+}
+
+#[cfg(unix)]
+impl<T: Into<String>> From<T> for SetupError {
+    fn from(error: T) -> Self {
+        Self::Failed(error.into())
+    }
+}
 
 #[cfg(unix)]
 fn setup_failure_reason(error: &str) -> &'static str {

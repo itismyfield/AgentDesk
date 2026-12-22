@@ -2,7 +2,7 @@ use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
     CancelToken, ChannelId, HeadlessTurnStartError, InflightTurnState, IntakeExecution, MessageId,
-    ProviderKind, SharedData, serenity,
+    ProviderKind, SharedData, intake_turn::replay_start::SetupError, serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
@@ -170,20 +170,6 @@ pub(super) struct Handoff {
     origin: Option<Origin>,
     inputs: Vec<String>,
     transcript: TranscriptSource,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum SetupError {
-    #[error("agy previous output still has custody")]
-    PreviousTurnOpen,
-    #[error("{0}")]
-    Failed(String),
-}
-
-impl<T: Into<String>> From<T> for SetupError {
-    fn from(error: T) -> Self {
-        Self::Failed(error.into())
-    }
 }
 
 impl Candidate {
@@ -1578,7 +1564,7 @@ mod tests {
         crate::logging::test_capture::pin_callsite_interest();
         {
             let _capture = tracing::subscriber::set_default(subscriber);
-            crate::services::discord::turn_finalizer::handle_idle_queue_guard_skip(
+            crate::services::discord::queue_dispatch::kickoff::leave_queue_idle(
                 &shared, &provider, channel, &snapshot,
             )
             .await;
