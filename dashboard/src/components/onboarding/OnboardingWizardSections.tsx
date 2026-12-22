@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode, type RefObject } from "react";
+import { useI18n } from "../../i18n";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
 
 export interface ChecklistItem {
@@ -59,6 +60,7 @@ export function Tip({ text }: { text: string }) {
 }
 
 export function ChecklistPanel({ title, items, verbose = false }: { title: string; items: ChecklistItem[] | CompletionChecklistItem[]; verbose?: boolean }) {
+  const { t } = useI18n();
   return (
     <section aria-label={title} className="min-w-0 border-t border-[var(--line-soft)] pt-4">
       <h3 className="m-0 mb-2 text-xs leading-5 font-semibold text-[var(--fg-muted)]">{title}</h3>
@@ -68,6 +70,7 @@ export function ChecklistPanel({ title, items, verbose = false }: { title: strin
             <StatusDot tone={item.ok ? "ok" : "warn"} className="mt-[7px]" />
             <span className="min-w-0 break-keep">
               <span className="text-[var(--fg)]">{item.label}</span>
+              <span className="sr-only">{item.ok ? t({ ko: " · 완료", en: " · Done", ja: " · 完了", zh: " · 已完成" }) : t({ ko: " · 확인 필요", en: " · Needs attention", ja: " · 要確認", zh: " · 需要确认" })}</span>
               {verbose || !item.ok ? <Cap className="block leading-[18px] [overflow-wrap:anywhere]">{item.detail}</Cap> : null}
             </span>
           </li>

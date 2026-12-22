@@ -28,6 +28,10 @@ function barStyle(state: RoutineBarState): CSSProperties {
 const BAR_CLASS = "absolute top-1/2 z-[3] flex h-5 -translate-y-1/2 items-center overflow-hidden rounded-[var(--r-sm)] border text-[11px] leading-4 whitespace-nowrap tabular-nums";
 const labelTone = (state: RoutineBarState) => (state === "past" ? "text-[var(--fg-muted)]" : "text-[var(--fg)]");
 
+function MarkDot({ state, className, style }: { state: "running" | "failed"; className?: string; style?: CSSProperties }) {
+  return <i aria-hidden data-mark={state} className={cn("size-1.5 rounded-full", className)} style={{ ...style, background: BAR_TONE[state] }} />;
+}
+
 function DayTrack({ bars }: { bars: RoutineBar[] }) {
   return bars.map((bar) => {
     const span = Math.max(30, bar.endMin - bar.startMin + 30);
@@ -49,6 +53,7 @@ function DayTrack({ bars }: { bars: RoutineBar[] }) {
             {text}
           </span>
         )}
+        {bar.mark ? <MarkDot state={bar.mark.state} className="absolute top-1/2 z-[4] mt-[7px] -translate-x-1/2" style={{ left: percent(bar.mark.minute / DAY_MINUTES) }} /> : null}
       </span>
     );
   });
@@ -57,10 +62,11 @@ function DayTrack({ bars }: { bars: RoutineBar[] }) {
 function weekBar(bars: RoutineBar[], t: TFunction) {
   const count = bars.reduce((sum, bar) => sum + bar.count, 0);
   const first = bars[0], last = bars[bars.length - 1];
-  const state = bars.find((bar) => bar.state === "running" || bar.state === "failed")?.state ?? last.state;
-  if (count === 1) return { state, full: first.label, short: first.label };
+  const settled = bars.find((bar) => bar.state === "running" || bar.state === "failed");
+  if (count === 1) return { state: first.state, mark: null, full: first.label, short: first.label };
   return {
-    state,
+    state: settled ? "upcoming" as const : last.state,
+    mark: bars.find((bar) => bar.mark)?.mark?.state ?? (settled?.state === "running" || settled?.state === "failed" ? settled.state : null),
     full: `${clockLabel(first.startMin)}–${clockLabel(last.endMin)}`,
     short: t({ ko: `${count}회`, en: `×${count}`, ja: `${count}回`, zh: `${count}次` }),
   };
@@ -69,7 +75,7 @@ function weekBar(bars: RoutineBar[], t: TFunction) {
 function WeekTrack({ row, t }: { row: RoutineBoardRow; t: TFunction }) {
   return row.days.map((bars, index) => {
     if (bars.length === 0) return null;
-    const { state, full, short } = weekBar(bars, t);
+    const { state, mark, full, short } = weekBar(bars, t);
     return (
       <span
         key={index}
@@ -80,6 +86,7 @@ function WeekTrack({ row, t }: { row: RoutineBoardRow; t: TFunction }) {
       >
         <span className="@[44rem]/timeline:hidden">{short}</span>
         <span className="hidden truncate @[44rem]/timeline:inline">{full}</span>
+        {mark ? <MarkDot state={mark} className="ml-1 shrink-0" /> : null}
       </span>
     );
   });

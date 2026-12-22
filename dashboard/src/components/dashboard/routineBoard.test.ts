@@ -91,6 +91,19 @@ describe("routine board", () => {
       .toEqual([["10:15", "running"], ["18:00", "upcoming"]]);
   });
 
+  it("marks only the run that failed inside a merged bar", () => {
+    const [bar] = today({ schedule: "*/30 * * * *", last_run: lastRun("failed", "2026-12-01T00:00:20Z") });
+    expect(bar).toMatchObject({ count: 48, state: "upcoming", mark: { minute: 540, state: "failed" } });
+  });
+
+  it("draws interval and named-weekday schedules and nothing before the next run or after the end", () => {
+    expect(today({ schedule: "@every 30m", next_due_at: "2026-12-01T01:30:00Z" })).toMatchObject([{ label: "10:30–23:30", repeat: "30분마다" }]);
+    const labels = (patch: Partial<RoutineRecord>) => board([routineFixture({ id: "r", name: "r", ...patch })]).rows[0]?.days.map((bars) => bars.length);
+    expect(labels({ schedule: "0 9 * * MON-FRI" })).toEqual([1, 1, 1, 1, 0, 0, 1]);
+    expect(labels({ schedule: "0 12 * * *", next_due_at: "2026-12-03T03:00:00Z" })).toEqual([0, 0, 1, 1, 1, 1, 1]);
+    expect(labels({ schedule: "0 12 * * *", next_due_at: "2026-12-01T03:00:00Z", expires_at: "2026-12-02T00:00:00Z" })).toEqual([1, 0, 0, 0, 0, 0, 0]);
+  });
+
   it("gives each agent its own mark and tells same-purpose routines apart", () => {
     const { rows } = board([
       routineFixture({ id: "a", name: "queue-stability-alpha", schedule: "0 9 * * *", agent_id: "personal-obiseo" }),

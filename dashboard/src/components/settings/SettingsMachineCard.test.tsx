@@ -25,10 +25,10 @@ const render = (value = node, stale = false, sessionCountsUnavailable = false, o
 it("keeps one summary line per device until it is opened", () => {
   const html = render(node, false, false, false);
   expect(html).toContain("Build runner");
-  expect(html).toContain("1/2 running");
+  expect(html).toContain("1/2 in use");
   expect(html).toContain('aria-expanded="false"');
   for (const detail of ["Linux / aarch64", "Ready for new work", "Active sessions"]) expect(html).not.toContain(detail);
-  expect(render({ ...node, status: "offline" }, false, false, false)).not.toContain("running");
+  expect(render({ ...node, status: "offline" }, false, false, false)).not.toContain("in use");
 });
 
 it("shows platform, canonical role and capacity from the selected device", () => {

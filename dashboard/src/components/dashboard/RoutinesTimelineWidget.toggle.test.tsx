@@ -124,6 +124,8 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     vi.stubGlobal("fetch", fetchArchive);
     const button = (label: string) => Array.from(container.querySelectorAll("button"))
       .find((el) => el.textContent === label || el.getAttribute("aria-label") === label);
+    const archiveRun = (name: string) => Array.from(container.querySelectorAll<HTMLButtonElement>("li button"))
+      .find((el) => el.querySelector("time") && el.textContent?.includes(name));
     const day = (key: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="${key}"]`)!;
     const click = async (el: HTMLButtonElement) => { await act(async () => el.click()); await flush(); };
     await act(async () => root.render(<ToastProvider><RoutinesPageView /></ToastProvider>));
@@ -145,7 +147,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(container.textContent).toContain("전체 2건 중 1건 표시");
     expect(container.textContent).toContain("00:05");
     expect(container.textContent).toContain("수집 실패");
-    const trigger = button("early 상세 열기")!;
+    const trigger = archiveRun("early")!;
     trigger.focus();
     await click(trigger);
     expect(api.getRoutineRuns).toHaveBeenCalledWith("early", 8);
@@ -161,8 +163,8 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(container.textContent).toContain("23:55");
     expect(container.textContent).toContain("월말 보고 완료");
     expect(container.textContent).not.toContain("수집 실패");
-    expect(button("late 상세 열기")).toBeDefined();
-    expect(button("early 상세 열기")).toBeDefined();
+    expect(archiveRun("late")).toBeDefined();
+    expect(archiveRun("early")).toBeDefined();
     await click(button("월간")!);
     expect(fetchArchive.mock.calls.at(-1)?.[0]).toBe("/api/routines/runs/archive?from=2026-12-01&to=2026-12-31&date=2026-12-31");
     await click(button("다음 기간")!);

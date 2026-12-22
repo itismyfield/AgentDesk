@@ -2,11 +2,13 @@ import { useMemo, useState } from "react";
 import { BarChart3, RotateCcw } from "lucide-react";
 import { Link, useInRouterContext } from "react-router";
 import { Button } from "../../kit/free/button-clean";
-import { SectionCard } from "../common/KitPrimitives";
+import { Cap, SectionCard } from "../common/KitPrimitives";
 import { ShareRows, type ShareRowItem } from "../ShareRows";
 import type { TFunction } from "../dashboard/model";
 import { msg, type AgentSkillRow, type SkillUsageRow } from "./statsModel";
 import { NUMERIC_STYLE, StatsEmpty } from "./StatsCardPrimitives";
+
+const AGENT_ROW_LIMIT = 100;
 
 const HEADING_CLASS = "m-0 px-3 pt-3 pb-1 text-xs leading-4 font-semibold text-[var(--fg-muted)] sm:px-4";
 
@@ -132,6 +134,9 @@ export function SkillUsageCard({
                     </ul>
                   )}
                 />
+                {byAgentRows.length >= AGENT_ROW_LIMIT ? (
+                  <Cap className="block px-3 pb-3 sm:px-4">{t(msg(`많이 부른 조합 ${AGENT_ROW_LIMIT}개만 더한 값이에요.`, `Sums the ${AGENT_ROW_LIMIT} most-called pairs only.`))}</Cap>
+                ) : null}
               </section>
             ) : null}
           </div>

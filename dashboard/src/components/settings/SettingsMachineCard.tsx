@@ -33,7 +33,7 @@ export function SettingsMachineCard({ open, onToggle, ...machine }: MachineProps
   const slots = node.capabilities.execution_capacity?.slots;
   const occupied = node.execution_occupied;
   const load = connection.tone === "err" || connection.tone === "neutral" || occupied == null ? null
-    : slots == null ? tr(`실행 중 ${occupied}`, `${occupied} running`) : tr(`실행 중 ${occupied}/${slots}`, `${occupied}/${slots} running`);
+    : slots == null ? tr(`사용 중 ${occupied}`, `${occupied} in use`) : tr(`사용 중 ${occupied}/${slots}`, `${occupied}/${slots} in use`);
   return (
     <SettingsDisclosure
       as="article"

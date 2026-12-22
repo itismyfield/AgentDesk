@@ -91,7 +91,7 @@ afterEach(async () => {
 it("lists machines on one line and reads sessions only after one is opened", async () => {
   expect(container.textContent).toContain("1 of 2 offline");
   expect(text(0)).toContain("Build runner");
-  expect(text(0)).toContain("1/2 running");
+  expect(text(0)).toContain("1/2 in use");
   expect(text(0)).not.toContain("Linux / aarch64");
   expect(reads.every((url) => url.endsWith("/nodes"))).toBe(true);
   await click(card(0).querySelector("button")!);

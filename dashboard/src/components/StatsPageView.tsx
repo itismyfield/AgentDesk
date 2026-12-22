@@ -201,7 +201,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
       setSkillError(null);
 
       try {
-        const next = await getSkillRanking(period, 16, { suppressErrorToast: true });
+        const next = await getSkillRanking(period, 500, { suppressErrorToast: true });
         if (!active) return;
         setSkillRanking(next);
         writePersistedSkillRanking(period, next);

@@ -71,6 +71,7 @@ function RunRow({ run, t, time, onOpen }: {
   time: Intl.DateTimeFormat;
   onOpen?: ArchiveProps["onOpen"];
 }) {
+  const [expanded, setExpanded] = useState(false);
   const status = run.status === "error" ? "failed" : run.status;
   const label = runStatusLabel(status, t)?.replace(/^(최근|Last|前回|最近)\s?/, "");
   const result = summarizeRoutineRunResult(run.result_json);
@@ -82,14 +83,18 @@ function RunRow({ run, t, time, onOpen }: {
   return (
     <li className="flex min-w-0 flex-col px-3 py-1.5 text-[13px] leading-5 [overflow-wrap:anywhere] sm:px-4">
       <button type="button" disabled={!onOpen} onClick={(e) => onOpen?.(run.routine_id, e.currentTarget)}
-        aria-label={t({ ko: `${name} 상세 열기`, en: `Open details for ${name}`, ja: `${name} の詳細を開く`, zh: `查看 ${name} 的详情` })}
         className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-[var(--r-sm)] border-0 bg-transparent p-0 text-left enabled:hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)] min-[900px]:min-h-8">
         <time className="shrink-0 text-xs text-[var(--fg-muted)] tabular-nums" dateTime={run.started_at}>{time.format(Date.parse(run.started_at))}</time>
         <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
         <span className="inline-flex shrink-0 items-center gap-1.5 text-xs" style={{ color: toneText(tone) }}><StatusDot tone={tone} />{label}</span>
       </button>
       {error && <span className="whitespace-pre-wrap text-[var(--err)]">{error}</span>}
-      {summary && summary !== error && <span className="line-clamp-3 text-xs leading-5 whitespace-pre-wrap text-[var(--fg-muted)]">{summary}</span>}
+      {summary && summary !== error && (
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}
+          className="rounded-[var(--r-sm)] border-0 bg-transparent p-0 text-left text-xs leading-5 text-[var(--fg-muted)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] pointer-coarse:min-h-11">
+          <span className={expanded ? "whitespace-pre-wrap" : "line-clamp-3 whitespace-pre-wrap"}>{summary}</span>
+        </button>
+      )}
     </li>
   );
 }

@@ -249,7 +249,7 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
   ) : null;
 
   const refreshing = connection.health.isFetching;
-  const tools = shownCategory === "all" && !searching ? (
+  const tools = shownCategory === "all" && (!searching || filters.differs || filters.restart) ? (
     <div className="flex flex-wrap items-center gap-2">
       <SettingsFilterPill on={filters.differs} count={counts.differs} onToggle={() => setFilters((current) => ({ ...current, differs: !current.differs }))}>
         {tr("기본값과 다름", "Differs from default")}

@@ -15,6 +15,7 @@ export interface RoutineBar {
   label: string;
   repeat: string | null;
   state: RoutineBarState;
+  mark: { minute: number; state: "running" | "failed" } | null;
 }
 
 export interface RoutineBoardRow {
@@ -59,9 +60,13 @@ export function clockLabel(minutes: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-function parseCronField(field: string, min: number, max: number): Set<number> | null {
+const MONTH_NAMES = ["", "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const WEEKDAY_NAMES = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+
+function parseCronField(field: string, min: number, max: number, names: readonly string[] = []): Set<number> | null {
   const values = new Set<number>();
-  for (const part of field.split(",")) {
+  const numeric = field.toUpperCase().replace(/[A-Z]{3}/g, (name) => (names.includes(name) ? String(names.indexOf(name)) : name));
+  for (const part of numeric.split(",")) {
     const match = part.match(/^(\*|\?|\d+)(?:-(\d+))?(?:\/(\d+))?$/);
     if (!match) return null;
     const [, first, last, stepText] = match;
@@ -81,8 +86,8 @@ function cronSlots(schedule: string | null | undefined, dayStarts: number[]): nu
   const minutes = parseCronField(parts[0], 0, 59);
   const hours = parseCronField(parts[1], 0, 23);
   const dates = parseCronField(parts[2], 1, 31);
-  const months = parseCronField(parts[3], 1, 12);
-  const weekdays = parseCronField(parts[4], 0, 7);
+  const months = parseCronField(parts[3], 1, 12, MONTH_NAMES);
+  const weekdays = parseCronField(parts[4], 0, 7, WEEKDAY_NAMES);
   if (!minutes || !hours || !dates || !months || !weekdays) return null;
   const anyDate = /^[*?]$/.test(parts[2]);
   const anyWeekday = /^[*?]$/.test(parts[4]);
@@ -95,6 +100,19 @@ function cronSlots(schedule: string | null | undefined, dayStarts: number[]): nu
     const hit = anyDate || anyWeekday ? dateHit && weekdayHit : dateHit || weekdayHit;
     return hit && months.has(day.getUTCMonth() + 1) ? slots : [];
   });
+}
+
+function everySlots(schedule: string | null | undefined, due: number | null, dayStarts: number[]): number[][] | null {
+  const match = (schedule ?? "").trim().match(/^@every\s+(\d+)(m|h|d)$/i);
+  if (!match || due == null) return null;
+  const step = Number(match[1]) * { m: 1, h: 60, d: DAY_MINUTES }[match[2].toLowerCase() as "m" | "h" | "d"];
+  if (step < 1) return null;
+  const first = Math.floor((due - dayStarts[0]) / 60_000);
+  const slots = dayStarts.map((): number[] => []);
+  for (let at = first < 0 ? first + Math.ceil(-first / step) * step : first; at < dayStarts.length * DAY_MINUTES; at += step) {
+    slots[Math.floor(at / DAY_MINUTES)].push(at % DAY_MINUTES);
+  }
+  return slots;
 }
 
 function repeatLabel(slots: number[], t: TFunction): string | null {
@@ -133,13 +151,15 @@ function dayBars(routine: RoutineRecord, slots: number[], dayStart: number, now:
     const startMin = group[0];
     const endMin = group[group.length - 1];
     const marked = marks != null && (group === owner || (!owner && startMin === marks));
+    const outcome = running ? "running" : "failed";
     return {
       startMin,
       endMin,
       count: group.length,
       label: group.length > 1 ? `${clockLabel(startMin)}–${clockLabel(endMin)}` : clockLabel(startMin),
       repeat: repeatLabel(group, t),
-      state: marked ? (running ? "running" : "failed") : endMin < nowMin ? "past" : "upcoming",
+      state: marked && group.length === 1 ? outcome : endMin < nowMin ? "past" : "upcoming",
+      mark: marked && group.length > 1 ? { minute: Math.min(marks, endMin), state: outcome } : null,
     };
   });
 }
@@ -206,8 +226,13 @@ export function buildRoutineBoard(
   const titles = routineTitles(enabled, t);
 
   const rows = enabled.map((routine): RoutineBoardRow => {
-    const slots = cronSlots(routine.schedule, dayStarts) ?? dayStarts.map(() => []);
     const due = parseTime(routine.next_due_at);
+    const expires = parseTime(routine.expires_at);
+    const planned = cronSlots(routine.schedule, dayStarts) ?? everySlots(routine.schedule, due, dayStarts) ?? dayStarts.map(() => []);
+    const slots = planned.map((minutes, day) => minutes.filter((minute) => {
+      const at = dayStarts[day] + minute * 60_000;
+      return at <= now || ((due == null || at + 60_000 > due) && (expires == null || at < expires));
+    }));
     const dueDay = due == null ? -1 : Math.floor((due - todayStart) / DAY_MS);
     if (due != null && dueDay >= 0 && dueDay < BOARD_DAYS) {
       const dueMin = Math.floor((due - dayStarts[dueDay]) / 60_000);

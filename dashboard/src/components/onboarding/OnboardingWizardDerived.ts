@@ -116,7 +116,9 @@ export function buildOnboardingWizardDerived({
       label: tr("알림 봇 (선택)", "Notification bot status"),
       ok: notifyReady,
       detail: notifyToken.trim()
-        ? tr("토큰을 확인했어요.", "Notification bot token is validated.")
+        ? notifyReady
+          ? tr("토큰을 확인했어요.", "Notification bot token is validated.")
+          : tr("아직 확인되지 않은 토큰이에요. 토큰 검증을 눌러 주세요.", "This token is not validated yet. Validate the tokens.")
         : tr(
             "비워 두면 알림 봇 없이 진행해요.",
             "Optional. Leave blank to continue without a notification bot.",

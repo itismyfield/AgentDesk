@@ -122,11 +122,12 @@ export function machineProviderRows({ node, observation, stale, now, leaseTtlSec
     const evidence = probe?.providers?.[id];
     const check = checks[id];
     const report = reports[id];
-    const installed = Boolean(evidence?.cli_installed ?? evidence?.cli_usable) || Boolean(check?.cli_installed) || Boolean(report?.eligible);
+    const newest = ahead ? check ?? evidence : evidence ?? check;
+    const brokenCli = newest?.cli_installed !== false && (newest?.failure === "cli_timeout" || newest?.failure === "cli_unavailable");
+    const installed = Boolean(evidence?.cli_installed ?? evidence?.cli_usable) || Boolean(check?.cli_installed) || Boolean(report?.eligible) || brokenCli;
     if (!installed) return [];
 
-    const newest = check ?? evidence;
-    const version = check?.version ?? evidence?.version;
+    const version = newest?.version ?? check?.version ?? evidence?.version;
     const cli = newest?.cli_usable
       ? version ? `CLI ${version}` : tr("CLI 사용 가능", "CLI available")
       : newest?.failure === "cli_missing" ? tr("CLI 미설치", "CLI not installed")

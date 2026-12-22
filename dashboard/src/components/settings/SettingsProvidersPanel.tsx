@@ -178,6 +178,9 @@ function AccountRow({
       <Cap className="block leading-[18px] [overflow-wrap:anywhere]"><span className="font-mono">{account.home}</span></Cap>
       {agents.length > 0 ? <Cap className="block leading-[18px] [overflow-wrap:anywhere]">{tr("에이전트", "Agents")}: {agents.join(", ")}</Cap> : null}
       {channels.length > 0 ? <Cap className="block leading-[18px] [overflow-wrap:anywhere]">{tr("채널", "Channels")}: {channels.join(", ")}</Cap> : null}
+      {account.usage?.stale ? (
+        <Cap role="status" className="mt-1 block text-[var(--warn-fg)]!">{tr("사용량 정보가 오래됐어요. 곧 다시 받아요.", "Usage data is out of date and will refresh soon.")}</Cap>
+      ) : null}
       {buckets.length > 0 && !account.usage?.unsupported ? (
         <div className="mt-2.5 flex flex-col gap-2.5">
           {buckets.map((bucket, index) => (
