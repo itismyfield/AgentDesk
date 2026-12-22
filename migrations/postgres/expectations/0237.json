@@ -1,0 +1,4 @@
+[
+  "!table:pending_dm_replies",
+  "!index:idx_pdr_user_status"
+]

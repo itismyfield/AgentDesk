@@ -55,17 +55,15 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | Vector                                    | Retention                                   | Action                                                      | Maintenance Job                   | Cadence  |
 |-------------------------------------------|---------------------------------------------|-------------------------------------------------------------|-----------------------------------|----------|
 | `target/` (Cargo build outputs)           | 30 days since last access                   | `cargo sweep --time 30`; 50 GB escape hatch                  | `storage.target_sweep`            | Monthly  |
-| `~/.adk/release/worktrees/<id>/`          | Until the owning dispatch is no longer `pending`/`dispatched` | `git worktree remove --force` + `rm -rf` on orphans           | `storage.worktree_orphan_sweep`   | Hourly   |
+| `~/.adk/release/worktrees/<id>/`          | While a live host pane or the channel's latest resumable session (30 days) uses it | `git worktree remove --force` + `rm -rf` on orphans           | `storage.worktree_orphan_sweep`   | Hourly   |
 | `logs/adk-hang-*.txt` (hang diagnostics)  | 14 days                                     | Delete files older than the window                           | `storage.hang_dump_cleanup`       | Weekly   |
 | `runtime/doctor/startup/<boot>.{json,lock}` | 7 days, and only once written before the body census window (`coverage_start` of the published journal header); an unreadable window keeps every record | Delete files other than the current boot's | `storage.tmp_pipeline_sweep` | Daily |
 | PG `message_outbox` (status='sent')       | 7 days                                      | `DELETE`                                                     | `storage.db_retention`            | Weekly   |
-| PG `auto_queue_entries` (`done`/`skipped`/`failed`/`user_cancelled`, run `completed`/`cancelled`) | 30 days (on `completed_at`) | `DELETE`                       | `storage.db_retention`            | Weekly   |
 | PG `agent_quality_event`                  | 90 days                                     | `DELETE`, adding the deleted `turn_*` events to `turn_analytics_monthly_aggregate` in the same statement | observability retention sweep | Hourly   |
 | PG `observability_events`                 | 30 days by default (`ADK_OBSERVABILITY_EVENT_RETENTION_DAYS`, 0 disables) | `DELETE` on `created_at` in batches of 5,000, skipping locked rows and pausing between batches on pool pressure or after 30 seconds | observability retention sweep | Hourly |
 | PG `machine_resource_samples`             | 7 days by default (`ADK_MACHINE_RESOURCE_RETENTION_DAYS`, 1–3650 days) | `DELETE` on `observed_at_ms` in batches of 1,000 | Hub machine sample retention | On startup or promotion, then hourly |
 | PG `session_transcripts`                  | 90 days                                     | Copy to archive table, then `DELETE`                         | `storage.db_retention`            | Weekly   |
 | PG `session_transcripts_archive`          | 180 days in total after the original `created_at`; time kept after archiving depends on when the weekly job runs | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
-| PG `runtime_decisions` (supervisor audit log) | 90 days                                  | `DELETE` (on `created_at`)                                   | `storage.db_retention`            | Weekly   |
 | PG `slo_aggregates`                       | 90 days                                     | `DELETE` (on `created_at`)                                   | `storage.db_retention`            | Weekly   |
 | PG `turns_archive`                        | 365 days (on `finished_at`); the origin-receipt lookup (`GET /api/agents/{id}/input-result`) has no age bound, so older origins answer 404 | `DELETE` (on `finished_at`) | `storage.db_retention` | Weekly   |
 | PG `audit_logs`                           | 180 days                                    | `DELETE` (on `timestamp`) | `storage.db_retention` | Weekly   |
@@ -73,19 +71,8 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `session_termination_events`           | 180 days                                    | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
 | PG `api_friction_events`                  | 90 days; repeat-pattern detection now counts events in this 90-day window instead of all time | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
 | PG `memento_feedback_turn_stats`          | 90 days (on `stat_date`, a `YYYY-MM-DD` string); the stats feedback totals now cover this 90-day window instead of all time | `DELETE` | `storage.db_retention` | Weekly   |
-| PG `dispatch_events`                      | 90 days, any dispatch status                | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
-| PG `auto_queue_entry_transitions`         | 90 days; kept: every transition of an entry whose run is open, and each live entry's latest transition and latest `skipped` one (phase gate `manual_skip`) | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
-| PG `dispatch_delivery_events`             | 90 days, superseded `failed` attempts only; kept: the one non-failed row per delivery key (sent/reserved/... dedupe record, unique by 0046), each key's latest attempt, each dispatch's latest row, every row of a `pending`/`dispatched` dispatch | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
-| PG `auto_queue_entry_dispatch_history`    | No own window: a row goes by `ON DELETE CASCADE` when either parent is deleted — its entry (a terminal entry whose `completed_at` is over 30 days old while its run is `completed` or `cancelled`) or its dispatch (`completed`, 90 days on `completed_at`); while both exist, admin reconcile and retry-owner lookups read it | None (CASCADE) | `storage.db_retention` (via parents) | Weekly   |
-| PG `kanban_audit_logs`                    | 180 days (on `created_at`, index 0187); kept: each card's latest row into each `to_status`, which the rework resume reads for the prior status; the card audit list now shows 180 days plus those rows | `DELETE` | `storage.db_retention` | Weekly   |
-| PG `review_tuning_outcomes`               | 90 days (on `created_at`, index 0188); kept: every carded true negative with a round (each reopen turns the top round into false negatives, so a lower round becomes the next target) and each card's latest false negative; the tuning aggregate reads only 30 days | `DELETE` | `storage.db_retention` | Weekly   |
-| PG `review_decisions`                     | 90 days (on `decided_at`, re-stamped on each decision, index 0189); kept: items of a `pending`/`dispatched` dispatch, and every item of a dispatch that has any carded item not naming the dispatch's own card (or whose dispatch is gone or carries no card), because the rework card lookup reads one unordered item and falls back to the dispatch's card; the card review list shows less history | `DELETE` | `storage.db_retention` | Weekly   |
 | PG `agent_recovery_checkpoint_events`     | 90 days (on `at`, index 0190); kept: each channel's newest 8 events by `seq` (`DEFAULT_READ_EVENT_LIMIT`, what recovery reloads); the channel state row is never deleted | `DELETE` | `storage.db_retention` | Weekly   |
-| PG `server_campaign_events`               | Newest 5,000 rows per campaign by `sequence` (no time column), plus every row of the campaign's current run (`server_campaign_definitions.run_id`); was append-only forever. An events read with an `after` older than the oldest kept row starts at that row without signalling the gap | `DELETE` | `storage.db_retention` | Weekly   |
-| PG `server_campaign_run_history`          | Newest 5,000 rows per campaign by `(sequence, run_id)`, plus every row of the current run; no production reader | `DELETE` | `storage.db_retention` | Weekly   |
-| PG `server_campaign_action_history`       | Newest 5,000 rows per campaign by `(sequence, run_id, action_id)`, plus every row of the current run; the current action document (`server_campaign_actions`) and the idempotency receipts (`server_campaign_receipts`) are never touched | `DELETE` | `storage.db_retention` | Weekly   |
 | PG `api_friction_issues`                  | 365 days on `COALESCE(last_event_at, updated_at, created_at)`, and only once no `api_friction_events` row of the fingerprint is left (the row is the GitHub-issue dedupe record and is not updated after the issue exists); a friction that returns after that files a new issue | `DELETE` | `storage.db_retention` | Weekly   |
-| PG `task_dispatches` (status='completed') | 90 days                                     | `DELETE`, adding the deleted rows to `task_dispatches_monthly_aggregate` in the same statement | `storage.db_retention` | Weekly   |
 | PG `turn_lifecycle_events`                | 30 days                                     | `DELETE` (on `created_at`)                                   | `storage.db_retention`            | Weekly   |
 | PG `skill_usage`                          | 90 days                                     | `DELETE` (on `used_at`)                                      | `storage.db_retention`            | Weekly   |
 | PG `turns`                                | 90 days                                     | Copy to `turns_archive` table, then `DELETE` (on `finished_at`) | `storage.db_retention`            | Weekly   |
@@ -210,14 +197,14 @@ intervention — the others either self-heal within an hour
 (`worktree_orphan_sweep`) or accumulate slowly enough that waiting for the first
 weekly tick is cheaper than a manual step. Still, on the very first deploy:
 
-- **Worktrees**: list anything under `~/.adk/release/worktrees/` that doesn't
-  correspond to an active dispatch and delete it. The hourly orphan sweep will
+- **Worktrees**: list anything under `~/.adk/release/worktrees/` that isn't
+  used by a live or resumable session and delete it. The hourly orphan sweep will
   catch residuals, but a one-shot manual clean accelerates recovery:
 
     ```bash
     ls -la ~/.adk/release/worktrees/
     # Cross-check against:
-    psql -c "select id, status, cwd from task_dispatches where status in ('pending','dispatched')"
+    psql -c "select session_key, status, cwd from sessions where cwd is not null"
     # Delete confirmed orphans with `git worktree remove --force` from the main repo.
     ```
 
@@ -319,10 +306,9 @@ Possible causes:
 - Check that the hourly job is running: look for `worktree_orphan_sweep` in the dcserver log.
 - If Postgres is down, the job self-skips to avoid false-positive deletes —
   you'll see a `pg_unavailable = true` log entry. Restore PG first.
-- The orphan detector compares directory paths against
-  `sessions.cwd` for dispatches with `status IN ('pending','dispatched')`. A
-  worktree stuck in `dispatched` for hours will block sweep until the dispatch
-  transitions — cancel or time-out the dispatch to unblock.
+- The orphan detector compares directory paths against live host panes and the
+  `sessions.cwd` of each channel's latest resumable session. Clear or end that
+  session to unblock the sweep.
 
 ### 6.3 `storage.db_retention` reports zero rows affected
 
