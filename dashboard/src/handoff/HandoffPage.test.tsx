@@ -80,6 +80,16 @@ it("distinguishes a 9px tap from a 10px drag and serializes both", async () => {
   }]);
 });
 
+it("ends a drag released outside the image at its edge", async () => {
+  await pointer("pointerdown", 410);
+  await pointer("pointerup", 200);
+  await pointer("pointerdown", 200);
+  await tick(150);
+  await pointer("pointerup", 410);
+  expect(inputs()).toEqual([{ start_x: 0.5, start_y: 0.5, end_x: 1, end_y: 0.5, duration_ms: 150 }]);
+  expect(container.querySelector("i")!.style.left).toBe("100%");
+});
+
 it("ignores cancelled gestures and other pointers", async () => {
   await pointer("pointerdown", 100);
   await pointer("pointerdown", 200, 2);

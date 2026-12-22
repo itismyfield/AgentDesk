@@ -656,7 +656,7 @@ if tool in ("click", "drag") and not context.exists():
     sys.exit(1)
 if tool == "end_session":
     context.unlink(missing_ok=True)
-print(json.dumps({"ok": True}))
+print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "drag") else "confirmed"}))
 "#;
 
     fn handoff_app(
@@ -738,7 +738,7 @@ print(json.dumps({"ok": True}))
             json_body(refused).await["error"],
             "handoff_node_not_serving"
         );
-        let frame = "/api/handoffs/AAAAAAAAAAAAAAAAAAAAAA/frame";
+        let frame = "/api/handoff/AAAAAAAAAAAAAAAAAAAAAA/screen";
         for (method, path, peer, headers, expected) in [
             (
                 "GET",
@@ -851,7 +851,7 @@ print(json.dumps({"ok": True}))
             .unwrap()
             .to_owned();
         assert_eq!(id.len(), 22);
-        format!("/api/handoffs/{id}")
+        format!("/api/handoff/{id}")
     }
 
     async fn connect(
@@ -866,11 +866,29 @@ print(json.dumps({"ok": True}))
             .clone()
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
         let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
-        let mut req = format!("ws://{addr}{link}/stream")
-            .into_client_request()
-            .unwrap();
+        let request = || {
+            let mut req = format!("ws://{addr}{link}/stream")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+            req
+        };
+        for (name, value) in [
+            ("origin", "https://foreign.example"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            let mut foreign = request();
+            foreign.headers_mut().insert(name, value.parse().unwrap());
+            let refused = await_within(tokio_tungstenite::connect_async(foreign), WAIT_CAP).await;
+            assert!(
+                matches!(refused, Err(tokio_tungstenite::tungstenite::Error::Http(ref response)) if response.status() == StatusCode::FORBIDDEN),
+                "{name}"
+            );
+        }
+        let mut req = request();
         req.headers_mut()
-            .insert(header::COOKIE, cookie.parse().unwrap());
+            .insert(header::ORIGIN, format!("http://{addr}").parse().unwrap());
         let (socket, _) = await_within(tokio_tungstenite::connect_async(req), WAIT_CAP)
             .await
             .unwrap();
@@ -891,7 +909,7 @@ print(json.dumps({"ok": True}))
         assert_eq!(active().await, 1);
         let at = |op: &str| format!("{link}/{op}");
 
-        let first = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
+        let first = send(&app, "GET", &at("screen"), TAILNET, &[], Value::Null).await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(first.headers()[header::CONTENT_TYPE], "image/jpeg");
         let set_cookie = first.headers()[header::SET_COOKIE].to_str().unwrap();
@@ -899,8 +917,19 @@ print(json.dumps({"ok": True}))
         assert!(set_cookie.contains(&format!("Path={link}")));
         let cookie = set_cookie.split(';').next().unwrap().to_owned();
         let viewer = [("cookie", cookie.as_str())];
-        let second_device = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
+        let second_device = send(&app, "GET", &at("screen"), TAILNET, &[], Value::Null).await;
         assert_eq!(second_device.status(), StatusCode::GONE);
+
+        for (method, op) in [
+            ("GET", "frame"),
+            ("GET", "stream"),
+            ("POST", "input"),
+            ("POST", "done"),
+        ] {
+            let old = format!("{}/{op}", link.replace("/handoff/", "/handoffs/"));
+            let removed = send(&app, method, &old, TAILNET, &viewer, json!({})).await;
+            assert_eq!(removed.status(), StatusCode::NOT_FOUND, "{old}");
+        }
 
         let mut stream = connect(&app, &link, &cookie).await;
         let first_frame = await_within(stream.next(), WAIT_CAP)
@@ -935,6 +964,15 @@ print(json.dumps({"ok": True}))
             latest,
             Message::Binary(vec![0xff, 0xd8, 33, 0xff, 0xd9].into())
         );
+        let mut replaced = std::mem::replace(&mut stream, connect(&app, &link, &cookie).await);
+        assert!(matches!(
+            await_within(stream.next(), WAIT_CAP).await,
+            Some(Ok(Message::Binary(_)))
+        ));
+        assert!(!matches!(
+            await_within(replaced.next(), WAIT_CAP).await,
+            Some(Ok(Message::Binary(_)))
+        ));
         let tap = json!({"u": 1.0, "v": 0.0});
         let tapped = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
         assert_eq!(tapped.status(), StatusCode::NO_CONTENT);
@@ -943,7 +981,7 @@ print(json.dumps({"ok": True}))
         let refused = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
         assert_eq!(refused.status(), StatusCode::CONFLICT);
         assert_eq!(json_body(refused).await["error"], "input_refused");
-        let recovered = send(&app, "GET", &at("frame"), TAILNET, &viewer, Value::Null).await;
+        let recovered = send(&app, "GET", &at("screen"), TAILNET, &viewer, Value::Null).await;
         assert_eq!(recovered.status(), StatusCode::OK);
         std::fs::write(
             root.path().join("type_text.refuse"),
@@ -1092,7 +1130,7 @@ print(json.dumps({"ok": True}))
         let first = send(
             &app,
             "GET",
-            &format!("{expiring}/frame"),
+            &format!("{expiring}/screen"),
             TAILNET,
             &[],
             Value::Null,
@@ -1119,7 +1157,7 @@ print(json.dumps({"ok": True}))
             let response = send(
                 router,
                 "GET",
-                &format!("{link}/frame"),
+                &format!("{link}/screen"),
                 TAILNET,
                 &[],
                 Value::Null,
@@ -1167,7 +1205,7 @@ print(json.dumps({"ok": True}))
         let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
         assert_eq!(log.matches("end_session").count(), 1);
         std::fs::write(root.path().join("driver.log"), "").unwrap();
-        let link = issue(&app).await.replace("/handoffs/", "/handoff/");
+        let link = issue(&app).await;
         let input = format!("{link}/input");
         let first = send(
             &app,
@@ -1230,22 +1268,29 @@ print(json.dumps({"ok": True}))
             .collect();
         assert_eq!(clicked, [2, 1, 4, 3, 0]);
         assert_eq!(log.matches("get_window_state").count(), 1);
-        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-        assert_eq!(last[0], "drag");
+        let drags: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|call| call[0] == "drag")
+            .collect();
+        let modes: Vec<_> = drags
+            .iter()
+            .map(|call| call[1]["delivery_mode"].as_str().unwrap())
+            .collect();
+        assert_eq!(modes, ["background", "foreground"]);
+        let last = &drags[1];
         assert_eq!(last[1]["from_x"], 400);
         assert_eq!(last[1]["from_y"], 500);
         assert_eq!(last[1]["to_x"], 1600);
         assert_eq!(last[1]["to_y"], 500);
-        std::fs::write(root.path().join("drag.refuse"), "no_effect").unwrap();
-        assert_eq!(
-            send(&app, "POST", &input, TAILNET, &viewer, drag)
-                .await
-                .status(),
-            StatusCode::NO_CONTENT
-        );
+        std::fs::write(root.path().join("drag.slow"), "").unwrap();
+        let (moved, ()) = tokio::join!(send(&app, "POST", &input, TAILNET, &viewer, drag), async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            capture.resize(2000);
+        });
+        assert_eq!(moved.status(), StatusCode::NO_CONTENT);
         let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
-        assert_eq!(log.matches("get_window_state").count(), 1);
-        assert_eq!(log.matches("foreground").count(), 1);
+        assert_eq!(log.matches("\"drag\"").count(), 3);
         let mut stream = connect(&app, &link, &cookie).await;
         assert!(matches!(
             await_within(stream.next(), WAIT_CAP).await,

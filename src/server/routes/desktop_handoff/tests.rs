@@ -29,7 +29,7 @@ fn native_retina_drag_and_resize() {
         assert_eq!(
             args,
             json!({"from_x": width / 5, "from_y": height / 2,
-            "to_x": width * 4 / 5, "to_y": height / 2, "duration_ms": 175})
+            "to_x": width * 4 / 5, "to_y": height / 2, "duration_ms": 175, "steps": 20})
         );
     }
     assert_eq!(adk_capture_pixels(640., 2., 0.), 0);
@@ -38,7 +38,11 @@ fn native_retina_drag_and_resize() {
         adk_capture_pixels(600., 1., 1.),
     );
     assert_eq!(drag(0).command(resized).unwrap().1["duration_ms"], 50);
-    assert_eq!(drag(10000).command(resized).unwrap().1["duration_ms"], 2000);
+    let long = drag(60_000).command(resized).unwrap().1;
+    assert_eq!(
+        (&long["duration_ms"], &long["steps"]),
+        (&json!(10_000), &json!(200))
+    );
     assert_eq!(drag(100).command(resized).unwrap().1["to_x"], 640);
     assert!(Input::Click { u: -0.01, v: 0. }.command(resized).is_err());
 }
