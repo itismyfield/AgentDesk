@@ -850,6 +850,7 @@ async fn the_route_appends_once_to_an_attached_composer_pg() {
     let records = outside.records();
     assert_eq!(records.len(), 1);
     let buffer = outside.read("buffer").unwrap();
+    assert_eq!(buffer.matches("status?").count(), 1);
     assert_eq!(records[0], format!("{draft}{buffer}"));
 }
 
