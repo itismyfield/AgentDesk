@@ -188,6 +188,13 @@ pub async fn hand_over<F: std::future::Future>(
         .await
 }
 
+#[cfg(unix)]
+pub fn has_continuation() -> bool {
+    CONTINUATION
+        .try_with(|slot| slot.borrow().permit.is_some())
+        .unwrap_or(false)
+}
+
 /// The continuation handed to this task's start, taken at most once.
 pub fn take_continuation() -> Option<RetryPermit> {
     CONTINUATION
