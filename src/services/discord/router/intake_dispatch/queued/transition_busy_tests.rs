@@ -224,6 +224,11 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease() {
     f.enqueue(original.clone()).await;
     f.enqueue(item(8_001_003)).await;
     let taken = f.take().await;
+    assert_eq!(
+        taken.intervention.as_ref().map(|item| item.message_id),
+        Some(original.message_id)
+    );
+    assert!(taken.dispatch_lease.is_some());
     let admitted = f.admit(&taken).await;
     let held = f
         .shared
@@ -395,6 +400,11 @@ async fn race_lost_owner_returns_original_and_marker_before_exactly_one_executio
     let original = item(8_091_402);
     f.enqueue(original.clone()).await;
     let taken = f.take().await;
+    assert_eq!(
+        taken.intervention.as_ref().map(|item| item.message_id),
+        Some(original.message_id)
+    );
+    assert!(taken.dispatch_lease.is_some());
     let admitted = f.admit(&taken).await;
     let handle = f.shared.mailbox(f.channel);
     assert!(
