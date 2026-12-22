@@ -2,17 +2,19 @@ import { describe, expect, it } from "vitest";
 import { connectionItems } from "./SettingsConnectionsModel";
 import {
   applyText,
-  baselineText,
   catalogCounts,
   configItems,
   draftProblem,
   filterCatalog,
   appItems,
   configValue,
+  defaultText,
   formatSettingValue,
   isResetValue,
   resolveCategory,
+  rowNote,
   runtimeItems,
+  shortDescription,
   withRo,
   type ConfigEntry,
 } from "./SettingsModel";
@@ -42,7 +44,10 @@ describe("settings catalog", () => {
     const [threshold, unknown, port] = items;
     expect(threshold).toMatchObject({ category: "context", label: "context_compact_lower_bound_tokens 이름", draft: "10", overridden: true });
     expect(threshold.description).toContain("압축 기준");
-    expect(baselineText(threshold, ko)).toBe("기본 3 · 코드");
+    expect(defaultText(threshold, ko)).toBe("3 · 코드");
+    expect([rowNote(threshold, ko), rowNote({ ...threshold, draft: null }, ko), rowNote(unknown, ko)]).toEqual(["저장 전", "기본값과 다름 (3)", null]);
+    expect(threshold.description.startsWith(shortDescription(threshold))).toBe(true);
+    expect(shortDescription(threshold).length).toBeLessThan(threshold.description.length);
     expect(unknown).toMatchObject({ category: "other", description: "", input: "text" });
     expect(port).toMatchObject({ input: "readonly", restartNeeded: true });
     expect(applyText(port, ko)).toBe("설정 파일에서만 · 재시작해야 반영");
@@ -58,7 +63,7 @@ describe("settings catalog", () => {
     expect(items[0]).toMatchObject({ label: "사용량 정보 유효 시간 (초)", saved: "5", draft: "7", overridden: true, input: "number" });
     expect(items[1]).toMatchObject({ input: "toggle", overridden: false, draft: null });
     expect(applyText(items[0], ko)).toBe("바로 · 재시작하면 기본값으로");
-    expect(baselineText(items[0], ko)).toBe("기본 3 · 서버 기본값");
+    expect(defaultText(items[0], ko)).toBe("3 · 서버 기본값");
   });
 
   it("lets the Claude-only compact value go back to following the shared one", () => {
@@ -66,10 +71,8 @@ describe("settings catalog", () => {
     expect(claude("70")).toMatchObject({ resetTo: "", overridden: true });
     expect(claude("")).toMatchObject({ resetTo: "", overridden: false });
     expect(formatSettingValue("", claude(""), ko)).toBe("공통 값 따름");
-    // With a Claude value in the config file, "" falls back to that value, not to the shared one.
     const yaml = claude("", "70");
     expect([formatSettingValue("", yaml, ko), yaml.overridden, isResetValue(yaml, "")]).toEqual(["설정 파일 기본값 70", false, true]);
-    // An explicit "70" equal to the config file is still stored text, so reset (back to "") stays offered.
     const explicit = claude("70", "70");
     expect([explicit.resetTo, isResetValue(explicit, "70"), resettable(explicit), resettable(yaml)]).toEqual(["", false, true, false]);
     const [floor] = configItems([entry("context_compact_lower_bound_tokens")], {}, true);
@@ -97,7 +100,7 @@ describe("settings catalog", () => {
     expect(["3", "10", "1", "7", "켜짐", "기본"].map(withRo)).toEqual(["3으로", "10으로", "1로", "7로", "켜짐으로", "기본으로"]);
     const [language, theme] = appItems({ language: "ja", theme: "auto" }, {}, true);
     expect(language.options?.map((option) => option.label)).toEqual(["한국어", "English", "日本語", "中文"]);
-    expect([formatSettingValue(theme.saved, theme, ko), theme.overridden, baselineText(language, ko)]).toEqual(["시스템 설정 따르기", true, "기본 한국어 · 코드"]);
+    expect([formatSettingValue(theme.saved, theme, ko), theme.overridden, defaultText(language, ko)]).toEqual(["시스템 설정 따르기", true, "한국어 · 코드"]);
   });
 
   it("turns health, retention and connectors into status rows without zero placeholders", () => {

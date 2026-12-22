@@ -682,68 +682,6 @@ fn entry(node_id: &str, status: &str, due_at: &str, wait: Value, reasons: &[&str
            "due_at": due_at, "wait": wait, "reasons": reasons})
 }
 
-fn requester_hash() -> String {
-    crate::services::discord::decisions::requester::hash(&"ab".repeat(32)).unwrap()
-}
-
-async fn decision(
-    pool: &sqlx::PgPool,
-    (node, sha): (&str, &str),
-    answer: Option<(u64, i16)>,
-) -> String {
-    use crate::db::decisions::{discussion, requests};
-    let request_ref = format!("campaign:stale/{node}@r1/{sha}");
-    let option = |label: &str, key: &str| requests::OptionRow {
-        label: label.into(),
-        key: Some(key.into()),
-        detail: String::new(),
-        recommendation_percent: None,
-    };
-    let new = requests::NewRequest {
-        agent_id: "coordinator",
-        logical_channel_id: 41,
-        target_channel_id: 41,
-        request_ref: &request_ref,
-        idempotency_key: &request_ref,
-        payload_sha256: "payload",
-        capability_sha256: &requester_hash(),
-        title: "Approve",
-        context: "",
-        images: &[],
-        uploads: &[],
-        options: &[option("승인", "approve"), option("거절", "reject")],
-        record_only: true,
-        expires_at: None,
-    };
-    let requests::Stored::Created(id) = requests::create_once(pool, &new).await.unwrap() else {
-        panic!("a new decision request");
-    };
-    let thread = id.as_u128() as u64;
-    assert!(
-        requests::begin_publication(pool, id, 11, 12, 13, &[])
-            .await
-            .unwrap()
-    );
-    let posted = requests::PublicationOutcome::Disabled {
-        thread_id: thread,
-        message_id: thread,
-    };
-    assert!(
-        requests::settle_publication(pool, id, posted)
-            .await
-            .unwrap()
-    );
-    if let Some((actor, ordinal)) = answer {
-        let request = requests::load(pool, id).await.unwrap().unwrap();
-        assert!(
-            discussion::admit(pool, &request, (actor, thread), Some(ordinal), "")
-                .await
-                .unwrap()
-        );
-    }
-    id.to_string()
-}
-
 #[tokio::test]
 async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -751,32 +689,12 @@ async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() 
     let app = app(pool.clone());
     let mut overdue = node("c", "running");
     overdue["due_at"] = json!(PAST);
-    let approved = decision(&pool, ("f", "abc1234"), Some((OWNER, 1))).await;
-    let rejected = decision(&pool, ("g", "-"), Some((OWNER, 2))).await;
-    let other_sha = decision(&pool, ("h", "def5678"), Some((OWNER, 1))).await;
-    let other_owner = decision(&pool, ("i", "-"), Some((OWNER + 1, 1))).await;
-    let pending = decision(&pool, ("j", "-"), None).await;
-    let withdrawn = decision(&pool, ("k", "-"), None).await;
-    let closing = (withdrawn.parse().unwrap(), requester_hash());
-    let close = crate::services::discord::decisions::followup::close;
-    assert!(close(&pool, (closing.0, &closing.1), "철회").await.unwrap());
-    let at_sha = |id: &str, reference: &str| {
-        let mut node = blocked(id, "decision", reference);
-        node["head_sha"] = json!("abc1234");
-        node
-    };
     let body = json!({"id": "stale", "title": "Stale", "status": "active", "round": 1, "nodes": [
         node("a", "completed"),
         blocked("b", "node", "a"),
         overdue,
         blocked("d", "time", PAST),
         blocked("e", "human", "operator approves the rollout"),
-        at_sha("f", &approved),
-        blocked("g", "decision", &rejected),
-        at_sha("h", &other_sha),
-        blocked("i", "decision", &other_owner),
-        blocked("j", "decision", &pending),
-        blocked("k", "decision", &withdrawn),
     ]});
     let (status, created) = request(&app, Method::POST, "/campaigns", Some(body), true).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
@@ -804,27 +722,6 @@ async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() 
             FUTURE,
             json!({"kind": "time", "ref": PAST}),
             &["wait_satisfied"]
-        ),
-        entry(
-            "f",
-            "blocked",
-            FUTURE,
-            json!({"kind": "decision", "ref": approved}),
-            &["wait_satisfied"]
-        ),
-        entry(
-            "g",
-            "blocked",
-            FUTURE,
-            json!({"kind": "decision", "ref": rejected}),
-            &["wait_rejected"]
-        ),
-        entry(
-            "k",
-            "blocked",
-            FUTURE,
-            json!({"kind": "decision", "ref": withdrawn}),
-            &["wait_rejected"]
         ),
     ]);
     let (status, listed) = request(&app, Method::GET, "/campaigns", None, true).await;

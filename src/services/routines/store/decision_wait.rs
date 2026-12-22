@@ -48,6 +48,7 @@ impl DecisionWait {
             options: &self.options,
             record_only: true,
             expires_at: Some(self.expires_at),
+            campaign_wait: None,
         };
         let stored = requests::create_on_tx(tx, &new).await?;
         stored.ok_or_else(|| anyhow!("decision request {} already exists", self.request_ref))

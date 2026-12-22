@@ -1,8 +1,9 @@
 // Kit provenance: itismyfield/agentdesk-ui-kit@b6d2ab1
 "use client";
-// Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
+// Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba, updated to c280188a1bd2a30bb2d5cdb1c4429eb5fb1cb6e8), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
 // Changes: aui- class prefix; coarse-pointer targets at least 44px; max-width containment for phone, tablet and desktop;
-// below the 900px viewport the list opens as a modal bottom sheet (safe-area insets, focus kept inside, focus back to the field).
+// below the 900px viewport the list opens as a modal bottom sheet (safe-area insets, focus kept inside, focus back to the field);
+// upstream fix: the scrolling list never scrolls sideways.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 
@@ -571,7 +572,7 @@ const css = /* css */ `
   box-shadow: var(--ui-selc-shadow-menu);
   color: var(--ui-selc-ink);
   font: inherit;
-  overflow-y: auto;
+  overflow-x: hidden; overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   transform-origin: top center;

@@ -2,6 +2,7 @@ import { MoreHorizontal, Moon, Palette, Sun, X, type LucideIcon } from "lucide-r
 import type { CSSProperties, Dispatch, RefObject, SetStateAction } from "react";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 import { Desc, RowButton } from "../components/common/KitPrimitives";
+import { WorkspaceSwitcher } from "../components/projects/WorkspaceSwitcher";
 import { IconButton } from "../kit/free/icon-button-clean";
 import { Separator } from "../kit/free/separator-clean";
 import type { AppRouteEntry, AppRouteId } from "./routes";
@@ -141,7 +142,7 @@ export function AppMobileNavigation({
           >
             <div className="mx-auto mb-2 h-1 w-9 rounded-full bg-[var(--line)]" aria-hidden />
             <div className="flex items-center justify-between gap-3 pr-2 pb-2 pl-4">
-              <div className="text-base leading-6 font-semibold text-[var(--fg)]">{tr("더 보기", "More")}</div>
+              <WorkspaceSwitcher isKo={isKo} />
               <IconButton
                 variant="ghost"
                 label={tr("더 보기 닫기", "Close")}

@@ -1,28 +1,19 @@
-import { useId, useMemo, useState } from "react";
-import { ChevronDown, X } from "lucide-react";
+import { useId, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import type * as api from "../../api";
-import type { AgentSkill, CronJob } from "../../api/client";
-import { Badge } from "../../kit/free/badge-clean";
+import type { AgentSkill } from "../../api/client";
 import { Button } from "../../kit/free/button-clean";
-import { AgentTimeSplit, type TimeSlice } from "../../kit/pro/agent-time-split";
 import { formatDurationMs } from "../../lib/formatDuration";
 import { formatEventStatus } from "./TurnTranscriptModel";
-import { CompactBreakdown } from "../../kit/pro/compact-breakdown";
-import { LatencyRange, type LatencyPoint } from "../../kit/pro/latency-range";
 import type { AuditLogEntry } from "../../types";
-import { Cap, Chip } from "../common/KitPrimitives";
+import { Cap } from "../common/KitPrimitives";
+import { ShareRows } from "../ShareRows";
 import type { Translator } from "./types";
-import { formatDuration, formatSchedule, timeAgo } from "./AgentInfoCardModel";
-import { AgentDetailSection, SectionEmpty, SectionErrorRetry, SectionLoading, type DetailFold } from "./AgentInfoCardSections";
+import { timeAgo } from "./AgentInfoCardModel";
+import { AgentDetailSection, DETAIL_LIST_CLASS, SectionEmpty, SectionErrorRetry, SectionLoading, type DetailFold } from "./AgentInfoCardSections";
 import type { Read } from "./useAgentDetailData";
 
-const KST_OFFSET_MS = 9 * 3_600_000;
-const TIMELINE_LATENCY_TARGET_MS = 60_000;
-const MAX_LATENCY_BUCKETS = 16;
-
-const cronDot = (job: CronJob) => (!job.enabled ? "var(--fg-faint)" : job.state?.lastStatus === "ok" ? "var(--ok)" : "var(--warn)");
 const loadingText = (tr: Translator) => tr("불러오는 중...", "Loading...");
-const pad2 = (value: number) => String(value).padStart(2, "0");
 
 function isExecutionDurationEvent(ev: api.TimelineEvent): ev is api.TimelineEvent & { duration_ms: number } {
   return ev.source === "session" && typeof ev.duration_ms === "number" && Number.isFinite(ev.duration_ms) && ev.duration_ms > 0;
@@ -37,112 +28,25 @@ function RoutingDecision({ trace, tr }: { trace: api.RoutingDecisionTrace; tr: T
   </div>;
 }
 
-function percentile(sortedAsc: number[], q: number): number {
-  if (sortedAsc.length === 0) return 0;
-  if (sortedAsc.length === 1) return Math.round(sortedAsc[0]);
-  const pos = (sortedAsc.length - 1) * q;
-  const low = Math.floor(pos);
-  const high = Math.ceil(pos);
-  const weight = pos - low;
-  return Math.round(sortedAsc[low] * (1 - weight) + sortedAsc[high] * weight);
+function SkillDetail({ name, own, shared, tr }: { name: string; own: AgentSkill[]; shared: AgentSkill[]; tr: Translator }) {
+  const ownSkill = own.find((skill) => skill.name === name);
+  const skill = ownSkill ?? shared.find((entry) => entry.name === name);
+  return (
+    <div data-testid="agent-skill-drilldown" className="flex min-w-0 flex-col gap-0.5 text-xs leading-5 text-(--fg-dim)">
+      <span className="text-(--fg-muted)">{ownSkill ? tr("전용 스킬", "Agent-specific") : skill ? tr("공유 스킬", "Shared") : tr("목록에 없는 스킬", "Not in the catalog")}</span>
+      {skill?.description ? <span className="[overflow-wrap:anywhere]">{skill.description}</span> : null}
+    </div>
+  );
 }
 
-export function buildTimelineTimeSlices(events: api.TimelineEvent[], tr: Translator): TimeSlice[] {
-  const ms = events.filter(isExecutionDurationEvent).reduce((sum, event) => sum + event.duration_ms, 0);
-  return ms > 0 ? [{ id: "session", label: tr("세션 (session)", "Session"), ms: Math.round(ms) }] : [];
+function SkillNames({ id, skills }: { id?: string; skills: AgentSkill[] }) {
+  return (
+    <ul id={id} className="m-0 flex list-none flex-wrap gap-x-3 gap-y-1 p-0 text-[13px] leading-5 text-(--fg-dim)">
+      {skills.map((skill) => <li key={skill.id} title={skill.description ?? undefined} className="max-w-full [overflow-wrap:anywhere]">{skill.name ?? skill.id}</li>)}
+    </ul>
+  );
 }
 
-/** Buckets timed timeline events chronologically (KST day/hour/15m) and computes p50/p95 when >= 2 buckets exist. */
-export function buildTimelineLatencyPoints(events: api.TimelineEvent[]): LatencyPoint[] {
-  const timed = events
-    .filter(
-      (ev): ev is api.TimelineEvent & { duration_ms: number; timestamp: number } =>
-        isExecutionDurationEvent(ev) &&
-        typeof ev.timestamp === "number" &&
-        Number.isFinite(ev.timestamp) &&
-        ev.timestamp > 0,
-    )
-    .map((ev) => ({
-      ms: ev.timestamp < 1e11 ? ev.timestamp * 1000 : ev.timestamp,
-      duration: ev.duration_ms,
-    }))
-    .sort((a, b) => a.ms - b.ms);
-
-  if (timed.length < 2) return [];
-
-  const toKstParts = (epochMs: number) => {
-    const d = new Date(epochMs + KST_OFFSET_MS);
-    const year = d.getUTCFullYear();
-    const month = d.getUTCMonth() + 1;
-    const date = d.getUTCDate();
-    const hour = d.getUTCHours();
-    const min = d.getUTCMinutes();
-    return {
-      dateKey: `${year}-${pad2(month)}-${pad2(date)}`,
-      shortDate: `${month}/${date}`,
-      hour,
-      min,
-    };
-  };
-
-  const firstParts = toKstParts(timed[0].ms);
-  const lastParts = toKstParts(timed[timed.length - 1].ms);
-  const sameDay = firstParts.dateKey === lastParts.dateKey;
-  const spanMs = timed[timed.length - 1].ms - timed[0].ms;
-
-  const bucketBy = (mode: "day" | "hour" | "quarter") => {
-    const map = new Map<string, { label: string; values: number[] }>();
-    for (const item of timed) {
-      const p = toKstParts(item.ms);
-      let key: string;
-      let label: string;
-      if (mode === "day") {
-        key = p.dateKey;
-        label = p.shortDate;
-      } else if (mode === "hour") {
-        key = `${p.dateKey}T${pad2(p.hour)}`;
-        label = sameDay ? `${pad2(p.hour)}:00` : `${p.shortDate} ${pad2(p.hour)}:00`;
-      } else {
-        const q = Math.floor(p.min / 15) * 15;
-        key = `${p.dateKey}T${pad2(p.hour)}:${pad2(q)}`;
-        label = sameDay ? `${pad2(p.hour)}:${pad2(q)}` : `${p.shortDate} ${pad2(p.hour)}:${pad2(q)}`;
-      }
-      const existing = map.get(key);
-      if (existing) {
-        existing.values.push(item.duration);
-      } else {
-        map.set(key, { label, values: [item.duration] });
-      }
-    }
-    return Array.from(map.values());
-  };
-
-  const candidates: Array<"day" | "hour" | "quarter"> =
-    spanMs >= 36 * 3_600_000 ? ["day", "hour", "quarter"] : ["hour", "quarter"];
-
-  let chosen: Array<{ label: string; values: number[] }> = [];
-  for (const mode of candidates) {
-    const grouped = bucketBy(mode);
-    if (grouped.length >= 2) {
-      chosen = grouped;
-      break;
-    }
-  }
-
-  if (chosen.length < 2) return [];
-
-  return chosen.slice(-MAX_LATENCY_BUCKETS).map((bucket) => {
-    const sorted = [...bucket.values].sort((a, b) => a - b);
-    return {
-      label: bucket.label,
-      p50: percentile(sorted, 0.5),
-      p95: percentile(sorted, 0.95),
-      runs: sorted.length,
-    };
-  });
-}
-
-/** Skills: 30-day calls per skill with interactive drilldown (`onSelect`), plus agent-specific and shared skill lists. */
 export function AgentSkillsSection({ tr, fold, calls, skills, onRetryCalls, onRetrySkills }: {
   tr: Translator; fold: DetailFold;
   calls: Read<Array<{ id: string; label: string; value: number }>>;
@@ -154,22 +58,10 @@ export function AgentSkillsSection({ tr, fold, calls, skills, onRetryCalls, onRe
   const sharedId = useId();
   const total = calls?.reduce((sum, row) => sum + row.value, 0);
   const own = skills?.skills ?? [], shared = skills?.sharedSkills ?? [];
-
-  const toggleSkill = (id: string) => setSelectedSkill((prev) => {
-    const next = prev === id ? null : id;
-    if (next && shared.some((s) => s.name === next)) setShowShared(true);
-    return next;
-  });
-
-  const selectedCall = selectedSkill ? calls?.find((r) => r.id === selectedSkill) : undefined;
-  const selectedOwn = selectedSkill ? own.find((s) => s.name === selectedSkill) : undefined;
-  const selectedShared = selectedSkill ? shared.find((s) => s.name === selectedSkill) : undefined;
-  const selectedMeta = selectedOwn ?? selectedShared;
-  const visibleOwn = selectedSkill ? own.filter((s) => s.name === selectedSkill) : own;
-  const visibleShared = selectedSkill ? shared.filter((s) => s.name === selectedSkill) : shared;
+  const totalLabel = total === undefined ? undefined : tr(`30일 ${total.toLocaleString()}회`, `${total.toLocaleString()} calls in 30 days`);
 
   return (
-    <AgentDetailSection title={tr("스킬 · 30일 호출", "Skills · 30-day calls")} summary={fold.foldable && total !== undefined ? tr(`${total.toLocaleString()}회`, `${total.toLocaleString()} calls`) : undefined} fold={fold} testId="agent-detail-skills">
+    <AgentDetailSection title={tr("스킬", "Skills")} summary={totalLabel} fold={fold} testId="agent-detail-skills">
       {calls === undefined ? (
         <SectionLoading label={loadingText(tr)} />
       ) : calls === null ? (
@@ -177,71 +69,41 @@ export function AgentSkillsSection({ tr, fold, calls, skills, onRetryCalls, onRe
       ) : calls.length === 0 ? (
         <SectionEmpty>{tr("30일 동안 부른 스킬이 없어요", "No skill calls in 30 days")}</SectionEmpty>
       ) : (
-        <CompactBreakdown
-          items={calls.map((row) => ({ ...row, color: "var(--accent)" }))}
-          title={tr("스킬별 호출", "Calls by skill")}
-          totalLabel={tr("전체 호출", "All calls")}
-          format={(value) => Math.round(value).toLocaleString()}
+        <ShareRows
+          dense
+          limit={5}
+          items={calls}
+          ariaLabel={tr("스킬별 호출 수와 비중", "Calls and share by skill")}
+          format={(value) => value.toLocaleString()}
+          rowLabel={(label, value, share) => tr(`${label}, ${value}회, 전체의 ${share}`, `${label}, ${value} calls, ${share} of all`)}
           selectedId={selectedSkill}
-          onSelect={toggleSkill}
-          hideFooter
-          labels={{
-            list: tr("스킬별 호출 수와 비중", "Calls and share by skill"),
-            row: (label, value, share) => tr(`${label}, ${value}회, 전체의 ${share}`, `${label}, ${value} calls, ${share} of all`),
-            summary: (name, amount) => `${name}: ${amount}`,
-            empty: tr("30일 동안 부른 스킬이 없어요", "No skill calls in 30 days"),
-            selectHint: tr("누르면 스킬 설명과 분류를 확인해요.", "Select to inspect skill details and filter."),
-          }}
+          onSelect={(id) => setSelectedSkill((current) => (current === id ? null : id))}
+          renderDetail={(id) => <SkillDetail name={id} own={own} shared={shared} tr={tr} />}
+          moreLabel={(rest) => tr(`${rest}개 더 보기`, `Show ${rest} more`)}
         />
       )}
-
-      {selectedSkill ? (
-        <div data-testid="agent-skill-drilldown" className="flex min-w-0 flex-col gap-1.5 rounded-(--r-md) border border-(--line-soft) bg-(--bg-2) px-3 py-2.5 text-xs leading-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="font-mono font-semibold text-(--fg)">{selectedSkill}</span>
-              <Chip tone={selectedOwn ? "accent" : selectedShared ? "info" : "neutral"}>
-                {selectedOwn ? tr("전용 스킬", "Agent-specific") : selectedShared ? tr("공유 스킬", "Shared") : tr("기록 전용", "Logged call")}
-              </Chip>
-              {selectedCall ? <Cap className="tabular-nums">{tr(`30일 ${selectedCall.value.toLocaleString()}회`, `${selectedCall.value.toLocaleString()} calls in 30d`)}</Cap> : null}
-            </div>
-            <Button variant="ghost" size="sm" icon={<X size={13} aria-hidden />} onClick={() => setSelectedSkill(null)}>{tr("필터 해제", "Clear")}</Button>
-          </div>
-          {selectedMeta?.description ? <p className="m-0 text-(--fg-dim) [overflow-wrap:anywhere]">{selectedMeta.description}</p> : <Cap>{tr("등록된 상세 설명이 없는 스킬이에요.", "No registered description for this skill.")}</Cap>}
-        </div>
-      ) : null}
 
       {skills === undefined ? null : skills === null ? (
         <SectionErrorRetry message={tr("스킬 목록을 불러오지 못했어요", "Could not load skills")} retryLabel={tr("다시 시도", "Retry")} onRetry={onRetrySkills} />
       ) : own.length === 0 && shared.length === 0 ? (
         <SectionEmpty>{tr("등록된 스킬이 없습니다", "No skills")}</SectionEmpty>
       ) : (
-        <div className="flex flex-col gap-2">
-          {visibleOwn.length > 0 ? (
-            <div>
-              <Cap className="mb-1.5 block">{tr("전용 스킬", "Agent-specific")}</Cap>
-              <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
-                {visibleOwn.map((skill) => (
-                  <li key={skill.id} title={skill.description ?? undefined} className="max-w-full rounded-(--r-sm) bg-(--accent-soft) px-2 py-0.5 text-xs leading-5 text-(--fg) [overflow-wrap:anywhere]">{skill.name ?? skill.id}</li>
-                ))}
-              </ul>
+        <>
+          {own.length > 0 ? (
+            <div className="flex min-w-0 flex-col gap-1">
+              <Cap>{tr("전용 스킬", "Agent-specific")}</Cap>
+              <SkillNames skills={own} />
             </div>
           ) : null}
           {shared.length > 0 ? (
-            <div className="flex flex-col items-start gap-1.5">
+            <div className="flex min-w-0 flex-col items-start gap-1">
               <Button variant="ghost" size="sm" className="-ml-2" aria-expanded={showShared} aria-controls={showShared ? sharedId : undefined} iconRight={<ChevronDown aria-hidden size={14} className={`transition-transform motion-reduce:transition-none ${showShared ? "rotate-180" : ""}`} />} onClick={() => setShowShared((v) => !v)}>
-                {`${tr("공유 스킬", "Shared")} (${visibleShared.length})`}
+                {tr(`공유 스킬 ${shared.length}`, `Shared ${shared.length}`)}
               </Button>
-              {showShared && visibleShared.length > 0 ? (
-                <ul id={sharedId} className="m-0 flex list-none flex-wrap gap-1.5 p-0">
-                  {visibleShared.map((skill) => (
-                    <li key={skill.id} title={skill.description ?? undefined} className="max-w-full rounded-(--r-sm) px-2 py-0.5 text-xs leading-5 text-(--fg-muted) shadow-[inset_0_0_0_1px_var(--line-soft)] [overflow-wrap:anywhere]">{skill.name ?? skill.id}</li>
-                  ))}
-                </ul>
-              ) : null}
+              {showShared ? <SkillNames id={sharedId} skills={shared} /> : null}
             </div>
           ) : null}
-        </div>
+        </>
       )}
     </AgentDetailSection>
   );
@@ -252,17 +114,6 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
   timeline: Read<api.TimelineEvent[]>; audit: Read<AuditLogEntry[]>;
   onRetryTimeline?: () => void; onRetryAudit?: () => void;
 }) {
-  const timeSlices = useMemo(
-    () => (Array.isArray(timeline) ? buildTimelineTimeSlices(timeline, tr) : []),
-    [timeline, tr],
-  );
-  const latencyPoints = useMemo(
-    () => (Array.isArray(timeline) ? buildTimelineLatencyPoints(timeline) : []),
-    [timeline],
-  );
-  const splitTitle = tr("소스별 누적 소요시간", "Cumulative duration by source");
-  const latencyTitle = tr("최근 타임라인 소요시간 p50–p95", "Recent timeline duration p50–p95");
-
   return (
     <AgentDetailSection title={tr("활동", "Activity")} summary={fold.foldable && !fold.open ? tr("카드·세션 기록, 최근 변경", "Card and session log, changes") : undefined} fold={fold} testId="agent-detail-activity">
       <Cap>{tr("카드·세션 기록", "Card and session log")}</Cap>
@@ -273,79 +124,19 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
       ) : timeline.length === 0 ? (
         <SectionEmpty>{tr("활동 없음", "No activity")}</SectionEmpty>
       ) : (
-        <>
-          {timeSlices.length > 0 || latencyPoints.length >= 2 ? (
-            <div
-              data-testid="agent-timeline-metrics"
-              className="flex min-w-0 flex-col gap-2.5 [&_.aui-agent-time-split]:h-auto! [&_.aui-agent-time-split]:max-w-none! [&_.aui-agent-time-split-frame]:gap-2.5! [&_.aui-agent-time-split-frame]:p-3! [&_.aui-agent-time-split-total]:text-xl! [&_.aui-latency-range]:h-auto! [&_.aui-latency-range]:max-w-none! [&_.aui-latency-range-frame]:gap-2.5! [&_.aui-latency-range-frame]:p-3! [&_.aui-latency-range-latest-val]:text-xl!"
-            >
-              {timeSlices.length > 0 ? (
-                <div data-testid="agent-timeline-time-split" className="min-w-0">
-                  <AgentTimeSplit
-                    slices={timeSlices}
-                    ticks={48}
-                    title={splitTitle}
-                    formatDuration={(ms) => formatDurationMs(ms, isKo)}
-                    labels={{
-                      title: splitTitle,
-                      actionLabel: tr("열기", "Open"),
-                      liveBadge: tr("실시간", "Live"),
-                      empty: tr("집계된 소요시간이 없어요.", "No recorded duration."),
-                      otherLabel: (count) => tr(`기타 (${count})`, `Other (${count})`),
-                    }}
-                  />
-                </div>
-              ) : null}
-              {latencyPoints.length >= 2 ? (
-                <div data-testid="agent-timeline-latency-range" className="min-w-0">
-                  <LatencyRange
-                    points={latencyPoints}
-                    target={TIMELINE_LATENCY_TARGET_MS}
-                    title={latencyTitle}
-                    formatMs={(ms) => formatDurationMs(ms, isKo)}
-                    labels={{
-                      title: latencyTitle,
-                      actionLabel: tr("열기", "Open"),
-                      latestPrefix: tr("최근 구간 p50–p95", "Latest p50–p95"),
-                      targetPrefix: tr("기준", "Target"),
-                      withinTarget: tr("p95 기준 이내", "Within p95 target"),
-                      empty: tr("집계된 소요시간 구간이 없어요.", "No duration buckets recorded."),
-                      chartAria: tr("구간별 p50–p95 소요시간 차트", "Bucketed p50–p95 duration chart"),
-                      overTargetCount: (count) => tr(`기준 초과 ${count}구간`, `${count} buckets above target`),
-                      pointDetail: (time, p50, p95, runs, overTarget) => {
-                        const runsPart =
-                          typeof runs === "number" && Number.isFinite(runs)
-                            ? tr(` · ${runs}건`, ` · ${runs} runs`)
-                            : "";
-                        const overPart = overTarget ? tr(" · 기준 초과", " · above target") : "";
-                        return `${time} · p50 ${p50} – p95 ${p95}${runsPart}${overPart}`;
-                      },
-                    }}
-                  />
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          <ul className="m-0 flex max-h-64 list-none flex-col gap-2 overflow-y-auto overscroll-contain p-0">
-            {timeline.map((event) => {
-              const showDuration = isExecutionDurationEvent(event);
-              const duration = showDuration ? formatDurationMs(event.duration_ms, isKo) : null;
-              return (
-                <li key={`${event.source}-${event.id}`} className="flex items-start gap-2 text-xs">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
-                    {event.decision_trace && <RoutingDecision trace={event.decision_trace} tr={tr} />}
-                    <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
-                      {event.timestamp != null && <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>}
-                      <span>{formatEventStatus(event.status, tr) ?? ""}</span>
-                      {duration ? <span className="tabular-nums">{duration}</span> : null}
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </>
+        <ul className={DETAIL_LIST_CLASS}>
+          {timeline.map((event) => (
+            <li key={`${event.source}-${event.id}`} className="min-w-0 border-t border-(--line-soft) py-2 text-xs first:border-t-0">
+              <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
+              {event.decision_trace && <RoutingDecision trace={event.decision_trace} tr={tr} />}
+              <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
+                {event.timestamp != null && <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>}
+                <span>{formatEventStatus(event.status, tr) ?? ""}</span>
+                {isExecutionDurationEvent(event) ? <span className="tabular-nums">{formatDurationMs(event.duration_ms, isKo)}</span> : null}
+              </div>
+            </li>
+          ))}
+        </ul>
       )}
       <Cap className="mt-2">{tr("최근 변경", "Recent changes")}</Cap>
       {audit === undefined ? (
@@ -355,43 +146,12 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
       ) : audit.length === 0 ? (
         <SectionEmpty>{tr("관련 변경 로그가 없습니다", "No related audit logs")}</SectionEmpty>
       ) : (
-        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        <ul className={DETAIL_LIST_CLASS}>
           {audit.map((log) => (
-            <li key={log.id} className="min-w-0 text-[13px] leading-5">
+            <li key={log.id} className="min-w-0 border-t border-(--line-soft) py-2 text-[13px] leading-5 first:border-t-0">
               <div className="text-(--fg)">{log.summary}</div>
               {log.decision_trace && <RoutingDecision trace={log.decision_trace} tr={tr} />}
               <div className="text-xs text-(--fg-muted)">{log.action} · <span className="tabular-nums">{timeAgo(log.created_at, isKo)}</span></div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </AgentDetailSection>
-  );
-}
-
-/** Cron jobs, read when opened; the count shows once read. */
-export function AgentCronSection({ tr, isKo, fold, jobs, onRetry }: { tr: Translator; isKo: boolean; fold: DetailFold; jobs: Read<CronJob[]>; onRetry?: () => void }) {
-  return (
-    <AgentDetailSection title={tr("시스템 공용 크론", "System-wide cron")} summary={jobs ? jobs.length : undefined} fold={fold} testId="agent-detail-cron">
-      {jobs === undefined ? (
-        <SectionLoading label={loadingText(tr)} />
-      ) : jobs === null ? (
-        <SectionErrorRetry message={tr("크론을 불러오지 못했어요", "Could not load cron jobs")} retryLabel={tr("다시 시도", "Retry")} onRetry={onRetry} />
-      ) : jobs.length === 0 ? (
-        <SectionEmpty>{tr("등록된 크론 작업이 없습니다", "No cron jobs")}</SectionEmpty>
-      ) : (
-        <ul className="m-0 flex list-none flex-col gap-2 p-0">
-          {jobs.map((job) => (
-            <li key={job.id} className="flex min-w-0 items-start gap-2.5 text-[13px] leading-5">
-              <span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full" style={{ background: cronDot(job) }} />
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-medium text-(--fg)" title={job.name}>{job.name}</div>
-                <div className="flex flex-wrap items-center gap-x-2 text-xs text-(--fg-muted)">
-                  <span className="font-mono">{formatSchedule(job.schedule, isKo)}</span>
-                  {job.state?.lastRunAtMs ? <span className="tabular-nums">{tr("최근:", "Last:")} {timeAgo(job.state.lastRunAtMs, isKo)}{"lastDurationMs" in job.state && job.state.lastDurationMs != null && ` (${formatDuration(job.state.lastDurationMs)})`}</span> : null}
-                </div>
-              </div>
-              {!job.enabled ? <Badge tone="neutral">{tr("비활성", "Off")}</Badge> : null}
             </li>
           ))}
         </ul>

@@ -134,7 +134,7 @@ const priorityStallEntrySchema = launchOrderEntrySchema.extend({
     kind: z.enum(["node", "issue", "deploy", "decision", "time", "human"]),
     ref: z.string(),
   }).nullable(),
-  reasons: z.array(z.enum(["wait_satisfied", "wait_rejected", "overdue", "blocked_without_wait"])).min(1),
+  reasons: z.array(z.enum(["wait_satisfied", "overdue", "blocked_without_wait"])).min(1),
 });
 const campaignGetResponseSchema = z.looseObject({
   campaign: campaignSchema,

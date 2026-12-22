@@ -216,7 +216,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
 
     await act(async () => {
       root.render(
-        <AppMobileNavigation
+        <MemoryRouter><AppMobileNavigation
           activeRouteId="more"
           bottomSheetZIndex={50}
           currentRouteId={currentMore.id}
@@ -233,7 +233,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
           toggleShellTheme={() => {}}
           tabbarHeight="60px"
           tabbarZIndex={30}
-        />,
+        /></MemoryRouter>,
       );
     });
 

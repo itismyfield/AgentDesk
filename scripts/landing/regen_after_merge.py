@@ -24,11 +24,14 @@ BLOCKS = {
 }
 FEATURE_MAP = "docs/user-feature-map.md"
 FEATURE_MAP_COMMAND = ("scripts/generate_user_feature_map.py", "--write", "--base-ref", "HEAD")
-TRY_GET_BASELINE = "scripts/try_get_swallow_baseline.json"
-TRY_GET_COMMAND = ("scripts/check_try_get_swallow_ratchet.py", "--prune")
+MERGED_BASELINES = ("scripts/try_get_swallow_baseline.json", "scripts/dead_code_allow_occurrences.json",
+                    "scripts/dead_code_inner_allow_occurrences.json", "scripts/error_string_baseline.json")
+MERGED_PRUNES = (("scripts/check_try_get_swallow_ratchet.py", "--prune"),
+                 ("scripts/check_dead_code_allow_ratchet.py", "--prune"),
+                 ("scripts/check_error_string_ratchet.py", "--prune"))
 WHOLE_FILES = ("docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
                "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
-               "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json", TRY_GET_BASELINE)
+               "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json", *MERGED_BASELINES)
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
 COMMANDS = (
@@ -39,7 +42,7 @@ COMMANDS = (
     FEATURE_MAP_COMMAND,
     ("scripts/check_crate_cfg_test.py", "--prune"),
     ("scripts/check_cfg_not_test_ratchet.py", "--prune"),
-    TRY_GET_COMMAND,
+    *MERGED_PRUNES,
 )
 CONFLICT = re.compile(rb"^(?:<{7,}|={7}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
 
@@ -158,11 +161,11 @@ def write_diff(path: Path, before: dict[str, bytes | None], after: dict[str, byt
 
 
 def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = False, *, pr_head: bool = False) -> int:
-    outputs = tuple(path for path in OUTPUTS if not pr_head or path != TRY_GET_BASELINE)
+    outputs = tuple(path for path in OUTPUTS if not pr_head or path not in MERGED_BASELINES)
     feature_map_output = artifact / "landing-feature-map.md"
     feature_map_command = (*FEATURE_MAP_COMMAND, "--markdown-output", str(feature_map_output))
     commands = tuple(feature_map_command if command == FEATURE_MAP_COMMAND else command
-                     for command in COMMANDS if not pr_head or command != TRY_GET_COMMAND)
+                     for command in COMMANDS if not pr_head or command not in MERGED_PRUNES)
     artifact.mkdir(parents=True, exist_ok=True)
     if any(artifact.iterdir()):
         raise ValueError("artifact directory must be empty (one directory per attempt)")
