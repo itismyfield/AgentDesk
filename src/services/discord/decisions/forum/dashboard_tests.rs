@@ -438,6 +438,14 @@ async fn dashboard_session_renews_once_a_day_and_never_after_it_ended_pg() {
 
     rig.sql("UPDATE user_sessions SET renewed_at = NOW() - INTERVAL '25 hours'")
         .await;
+    let pairing = http(&app, ("POST", PAIRINGS), &token, json!({})).await;
+    assert_eq!(pairing.status, 201);
+    assert_eq!(pairing.issued("adk_user_session"), token);
+    assert!(!pairing.issued("adk_pairing").is_empty());
+    assert!(hundred().await.is_empty());
+
+    rig.sql("UPDATE user_sessions SET renewed_at = NOW() - INTERVAL '25 hours'")
+        .await;
     let bad = http(
         &app,
         ("POST", &select),
@@ -484,6 +492,32 @@ async fn dashboard_session_renews_once_a_day_and_never_after_it_ended_pg() {
         assert_eq!(version().await, held);
     }
     assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_selection_is_shown_to_late_discord_click_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    rig.start_bot();
+    let token = rig.login(&app).await;
+    let id = rig.ask().await;
+    rig.sweep().await;
+    let request = rig.read(id).await;
+    let path = format!("{INBOX}/{id}/selection");
+    let won = http(&app, ("POST", &path), &token, json!({"option_ordinal": 1})).await;
+    assert_eq!(won.status, 201, "{}", won.body);
+    let mut pressed = click(&request, OWNER, &request.button_handles[1], 800);
+    pressed.guild_id = Some(serenity::GuildId::new(GUILD));
+    rig.gateway(serenity::FullEvent::InteractionCreate {
+        interaction: serenity::Interaction::Component(pressed),
+    })
+    .await;
+    {
+        let forum = rig.mock.lock().unwrap();
+        let answer = forum.edits.last().unwrap()["content"].as_str().unwrap();
+        assert!(answer.contains('1') && answer.contains("진행"), "{answer}");
+    }
     rig.close().await;
 }
 

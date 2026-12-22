@@ -56,6 +56,42 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String) {
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
+#[tokio::test]
+async fn dashboard_writes_reject_foreign_origins_at_browser_guard() {
+    let root = tempfile::tempdir().unwrap();
+    let app = guarded_app(root.path(), None);
+    for path in [
+        "/api/user-session/pairings",
+        "/api/decision-inbox/123/selection",
+        "/api/decision-inbox/123/opinions",
+    ] {
+        for foreign in [
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            let headers = [
+                ("host", "127.0.0.1:8791"),
+                ("authorization", "Bearer web-entry-test-token"),
+                ("content-type", "application/json"),
+                foreign,
+            ];
+            let request = browser_request(Method::POST, path, &headers, "{}");
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let (parts, body) = response.into_parts();
+            let bytes = to_bytes(body, 65536).await.unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                value["context"]["reason"], "origin_mismatch",
+                "{path} {value}"
+            );
+            if path == "/api/user-session/pairings" {
+                assert_eq!(parts.headers["cache-control"], "no-store");
+            }
+        }
+    }
+}
+
 fn browser_guard_warnings(buffer: &LogBuffer) -> Vec<String> {
     String::from_utf8_lossy(&buffer.0.lock().unwrap())
         .lines()
