@@ -24,8 +24,10 @@ export const usePastDecisions = (enabled: boolean) => useInfiniteQuery({
   ...LIVE,
 });
 
+export const decisionKey = (id: string | null) => [...DECISIONS_KEY, "one", id];
+
 export const useDecision = (id: string | null, listed: Decision | undefined) => useQuery({
-  queryKey: [...DECISIONS_KEY, "one", id],
+  queryKey: decisionKey(id),
   queryFn: ({ signal }) => getDecision(id!, signal),
   enabled: Boolean(id),
   placeholderData: listed,

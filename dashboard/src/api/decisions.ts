@@ -39,6 +39,8 @@ const pageSchema = z.object({
 });
 const detailSchema = z.object({ decision: decisionSchema });
 const recordedSchema = z.object({ recorded: z.boolean() });
+const answeredSchema = decisionSchema.pick({ lifecycle: true, selection: true });
+const alreadySelectedSchema = z.object({ context: z.object({ reason: z.literal("already_selected"), selection: selectionSchema }) });
 
 const pairingSchema = z.object({
   pairing: z.object({
@@ -53,6 +55,7 @@ const refusalSchema = z.object({ context: z.object({ reason: z.string() }) });
 
 export type Decision = z.infer<typeof decisionSchema>;
 export type DecisionPage = z.infer<typeof pageSchema>;
+export type Answered = z.infer<typeof answeredSchema>;
 export type Pairing = z.infer<typeof pairingSchema>["pairing"];
 
 const QUIET = { suppressErrorToast: true } as const;
@@ -60,7 +63,7 @@ const post = (body: unknown, signal?: AbortSignal) => ({ ...QUIET, method: "POST
 const decisionPath = (id: string) => `/api/decision-inbox/${encodeURIComponent(id)}`;
 
 export function listDecisions(status: "open" | "all", cursor: string | null, signal?: AbortSignal): Promise<DecisionPage> {
-  const query = new URLSearchParams({ status, ...(cursor && { cursor }) });
+  const query = new URLSearchParams({ status, ...(status === "open" && { limit: "200" }), ...(cursor && { cursor }) });
   return request(`/api/decision-inbox?${query}`, { ...QUIET, signal }, pageSchema);
 }
 
@@ -69,7 +72,7 @@ export async function getDecision(id: string, signal?: AbortSignal): Promise<Dec
 }
 
 export const selectOption = (id: string, ordinal: number) =>
-  request(`${decisionPath(id)}/selection`, post({ option_ordinal: ordinal }), recordedSchema);
+  request(`${decisionPath(id)}/selection`, post({ option_ordinal: ordinal }), answeredSchema);
 
 export const sendOpinion = (id: string, text: string, key: string) =>
   request(`${decisionPath(id)}/opinions`, post({ text, idempotency_key: key }), recordedSchema);
@@ -91,4 +94,9 @@ export const redeemPairing = (id: string, signal: AbortSignal) =>
 export function refusalReason(error: unknown): string | null {
   const parsed = refusalSchema.safeParse(error instanceof ApiRequestError ? error.body : null);
   return parsed.success ? parsed.data.context.reason : null;
+}
+
+export function answeredFirst(error: unknown): Answered | null {
+  const parsed = alreadySelectedSchema.safeParse(error instanceof ApiRequestError ? error.body : null);
+  return parsed.success ? { lifecycle: "selecting", selection: parsed.data.context.selection } : null;
 }

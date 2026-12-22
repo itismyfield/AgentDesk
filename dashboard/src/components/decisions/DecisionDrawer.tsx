@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink } from "lucide-react";
 import { useId, useRef, useState } from "react";
-import { getUserSession, refusalReason, selectOption, sendOpinion, type Decision } from "../../api/decisions";
+import { answeredFirst, getUserSession, refusalReason, selectOption, sendOpinion, type Answered, type Decision } from "../../api/decisions";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
@@ -14,7 +14,7 @@ import MarkdownContent from "../common/MarkdownContent";
 import { Drawer } from "../common/overlay/Drawer";
 import { agentName } from "../home/homeModel";
 import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
-import { DECISIONS_KEY, decisionStatus, refusalText, useDecision } from "./decisionModel";
+import { DECISIONS_KEY, decisionKey, decisionStatus, refusalText, useDecision } from "./decisionModel";
 
 type Tr = (ko: string, en: string) => string;
 type Answer = { ordinal: number } | { text: string; key: string };
@@ -87,7 +87,7 @@ function Opinions({ decision, tr, isKo }: { decision: Decision; tr: Tr; isKo: bo
       <Cap>
         {readable.length
           ? tr(`남긴 의견 ${decision.opinion_count}개`, `${decision.opinion_count} opinions`)
-          : tr(`의견 ${decision.opinion_count}개를 에이전트에게 보냈어요.`, `${decision.opinion_count} opinions were sent to the agent.`)}
+          : tr(`남긴 의견 ${decision.opinion_count}개 · 내용은 Discord 글에 있어요`, `${decision.opinion_count} opinions · see the Discord post`)}
       </Cap>
       {readable.map((opinion) => (
         <p key={opinion.event_id} className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
@@ -111,15 +111,27 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
   const [connecting, setConnecting] = useState<Answer | null>(null);
   const opinionKey = useRef({ text: "", key: "" });
 
+  const settle = (answered: Answered) => client.setQueryData<Decision>(decisionKey(decision.request_id), { ...decision, ...answered, selectable: false });
   const send = useMutation({
-    mutationFn: (answer: Answer) => "ordinal" in answer
-      ? selectOption(decision.request_id, answer.ordinal)
-      : sendOpinion(decision.request_id, answer.text, answer.key),
-    onSuccess: (_, answer) => { if ("text" in answer) setOpinion(""); },
-    onError: (error, answer) => { if (refusalReason(error) === "user_session_required") setConnecting(answer); },
+    networkMode: "always",
+    mutationFn: async (answer: Answer) => {
+      if ("ordinal" in answer) {
+        settle(await selectOption(decision.request_id, answer.ordinal));
+        return;
+      }
+      await sendOpinion(decision.request_id, answer.text, answer.key);
+      opinionKey.current = { text: "", key: "" };
+      setOpinion("");
+    },
+    onError: (error, answer) => {
+      if (refusalReason(error) === "user_session_required") setConnecting(answer);
+      const first = answeredFirst(error);
+      if (first) settle(first);
+    },
     onSettled: () => client.invalidateQueries({ queryKey: DECISIONS_KEY }),
   });
   const answer = (next: Answer) => {
+    if (send.isPending) return;
     if (session.data?.authenticated === false) setConnecting(next);
     else send.mutate(next);
   };
@@ -163,7 +175,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
           <Button
             size="lg"
             className="justify-self-start"
-            disabled={picked === null}
+            disabled={picked === null || (send.isPending && "text" in send.variables)}
             loading={send.isPending && "ordinal" in send.variables}
             onClick={() => { if (picked !== null) answer({ ordinal: picked }); }}
           >
@@ -196,7 +208,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
             variant="secondary"
             size="lg"
             className="justify-self-start"
-            disabled={!opinion.trim()}
+            disabled={!opinion.trim() || (send.isPending && "ordinal" in send.variables)}
             loading={send.isPending && "text" in send.variables}
             onClick={say}
           >

@@ -55,11 +55,14 @@ function ProjectApprovals({ isKo, tr }: { isKo: boolean; tr: Tr }) {
   const digest = useProjectScope()?.digest;
   const items = useMemo(() => buildTodoItems({ legacy: digest?.data?.legacy, tr, isKo }), [digest?.data, tr, isKo]);
   const title = tr("승인을 기다리는 프로젝트 작업", "Project tasks waiting for approval");
-  if (digest?.failed && !digest.data) return <Cap>{tr("프로젝트를 읽지 못해 승인을 기다리는 작업은 확인하지 못했어요.", "Projects did not load, so tasks waiting for approval are unknown.")}</Cap>;
-  if (items.length === 0) return null;
+  const stale = digest?.failed
+    ? <Cap>{tr("프로젝트의 최신 상태를 읽지 못해 승인을 기다리는 작업이 빠졌을 수 있어요.", "Projects could not be refreshed, so tasks waiting for approval may be missing.")}</Cap>
+    : null;
+  if (items.length === 0) return stale;
   return (
     <section aria-label={title} className="grid gap-2">
       <h2 className="m-0 text-xs font-semibold text-[var(--fg-muted)]">{title}</h2>
+      {stale}
       <KitCard>
         {items.map((item) => (
           <RowLink key={item.key} to={item.to} className={ROW}>

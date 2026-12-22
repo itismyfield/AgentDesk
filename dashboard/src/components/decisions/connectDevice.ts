@@ -7,8 +7,15 @@ const POLL_MS = 2_000;
 const GIVE_UP_MS = 10 * 60_000;
 
 const pause = (signal: AbortSignal) => new Promise<void>((resolve) => {
-  const timer = setTimeout(resolve, POLL_MS);
-  signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  const done = () => {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", done);
+    signal.removeEventListener("abort", done);
+    resolve();
+  };
+  const timer = setTimeout(done, POLL_MS);
+  document.addEventListener("visibilitychange", done);
+  signal.addEventListener("abort", done);
 });
 
 const refused = (error: unknown) => error instanceof ApiRequestError && error.status < 500;
