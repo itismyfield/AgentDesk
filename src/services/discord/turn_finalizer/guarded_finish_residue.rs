@@ -103,9 +103,8 @@ pub async fn handle_idle_queue_guard_skip(
 /// work, not smuggled into this fix.
 #[derive(Clone, Debug)]
 pub struct GuardedFinishResidue {
-    pub expected_user_msg_id: u64,
+    pub turn_key: super::TurnKey,
     pub active_user_msg_id: u64,
-    pub generation: u64,
     pub provider: ProviderKind,
     pub terminal_turn_nonce: Option<String>,
     pub active_turn_nonce: Option<String>,
@@ -163,7 +162,7 @@ pub(super) async fn release(
     residue: &GuardedFinishResidue,
 ) -> bool {
     let owned_role_override = super::cleanup::snapshot_role_override(shared, channel_id);
-    let finish = super::super::mailbox_finish_turn_if_matches_episode_started_before(
+    let finish = super::super::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_without_completion(
         shared,
         &residue.provider,
         channel_id,
@@ -186,17 +185,8 @@ pub(super) async fn release(
     super::cleanup::kick_thread_parents_after_turn_release(shared, &residue.provider, channel_id)
         .await;
 
-    let has_pending = finish.has_pending;
-    if !has_pending {
+    if !finish.has_pending {
         super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
     }
-    super::cleanup::rearm_queue_backstop_after_mailbox_release(
-        shared,
-        &residue.provider,
-        channel_id,
-        has_pending,
-        "guarded_finish_residue_release",
-    )
-    .await;
     true
 }

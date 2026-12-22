@@ -195,14 +195,50 @@ pub async fn validate_rest_channel_routing_with_parent(
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
 ) -> Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure> {
-    let channel = fresh_channel_read(http, channel_id, "policy_http_validation_target")
+    rest_route(http, provider, settings, channel_id, is_dm_hint)
         .await
-        .ok();
+        .0
+}
+
+type RouteDecision = Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure>;
+
+pub async fn validate_queued_channel_routing(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    settings: &DiscordBotSettings,
+    channel_id: ChannelId,
+) -> Result<RouteDecision, serenity::Error> {
+    let (decision, error) = rest_route(http, provider, settings, channel_id, None).await;
+    match error {
+        Some(serenity::Error::Http(http))
+            if http
+                .status_code()
+                .is_some_and(|status| status.is_client_error() && status.as_u16() != 429) =>
+        {
+            Ok(decision)
+        }
+        Some(error) => Err(error),
+        None => Ok(decision),
+    }
+}
+
+async fn rest_route(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    settings: &DiscordBotSettings,
+    channel_id: ChannelId,
+    is_dm_hint: Option<bool>,
+) -> (RouteDecision, Option<serenity::Error>) {
+    let (target, mut error) =
+        match fresh_channel_read(http, channel_id, "policy_http_validation_target").await {
+            Ok(channel) => (Some(channel), None),
+            Err(error) => (None, Some(error)),
+        };
     let is_dm = resolve_is_dm_channel(
         is_dm_hint,
-        matches!(channel, Some(serenity::model::channel::Channel::Private(_))),
+        matches!(target, Some(serenity::model::channel::Channel::Private(_))),
     );
-    let (channel_name, parent) = match channel {
+    let (channel_name, parent) = match target {
         Some(serenity::model::channel::Channel::Guild(gc)) if !is_dm => (
             Some(gc.name),
             gc.parent_id.filter(|_| is_actual_thread_kind(gc.kind)),
@@ -210,26 +246,34 @@ pub async fn validate_rest_channel_routing_with_parent(
         _ => (None, None),
     };
     if crate::config::remote_agents::blocks_local(channel_id.get(), parent.map(|id| id.get())) {
-        return Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed);
+        return (
+            Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed),
+            error,
+        );
     }
     // Cached category names never affected routing; keep the policy's parent name live.
     let parent_name = if let Some(parent_id) = parent {
         match fresh_channel_read(http, parent_id, "policy_http_validation_parent").await {
             Ok(serenity::model::channel::Channel::Guild(gc)) => Some(gc.name),
-            _ => None,
+            Ok(_) => None,
+            Err(failure) => {
+                error = Some(failure);
+                None
+            }
         }
     } else {
         None
     };
-    validate_bot_channel_routing_with_provider_channel(
+    let decision = validate_bot_channel_routing_with_provider_channel(
         settings,
         provider,
         parent.unwrap_or(channel_id),
         channel_name.as_deref(),
         parent_name.as_deref().or(channel_name.as_deref()),
         is_dm,
-    )?;
-    Ok(parent)
+    )
+    .map(|_| parent);
+    (decision, error)
 }
 
 struct IntakeRouteFacts {

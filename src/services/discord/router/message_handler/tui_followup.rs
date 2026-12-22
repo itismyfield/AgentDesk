@@ -91,29 +91,7 @@ pub(super) fn classify_inflight_diagnostic_state(
 }
 
 #[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct HostedTuiPromptReadinessSnapshot {
-    pub(super) prompt_marker_detected: bool,
-    pub(super) tmux_pane_alive: bool,
-    pub(super) capture_available: bool,
-    pub(super) pane_tail: String,
-}
-
-#[cfg(unix)]
-impl HostedTuiPromptReadinessSnapshot {
-    pub(super) fn jsonl_authoritative(tmux_pane_alive: bool) -> Self {
-        Self {
-            prompt_marker_detected: false,
-            tmux_pane_alive,
-            capture_available: false,
-            pane_tail: "<not captured; JSONL turn state is authoritative>".to_string(),
-        }
-    }
-}
-
-#[cfg(unix)]
 pub(super) fn classify_claude_tui_followup_submission(
-    snapshot: &HostedTuiPromptReadinessSnapshot,
     watcher_state: &'static str,
     watcher_owner_channel_id: Option<u64>,
     inflight_state: &'static str,
@@ -126,15 +104,15 @@ pub(super) fn classify_claude_tui_followup_submission(
     }
     Some(ClaudeTuiBusyFollowupDiagnostic {
         tmux_session_name: tmux_session_name.to_string(),
-        prompt_marker_detected: snapshot.prompt_marker_detected,
+        prompt_marker_detected: false,
         previous_tui_turn_still_running: structured_turn_busy,
-        tmux_pane_alive: snapshot.tmux_pane_alive,
-        capture_available: snapshot.capture_available,
+        tmux_pane_alive: true,
+        capture_available: false,
         watcher_state,
         watcher_owner_channel_id,
         inflight_state,
         transcript_turn_state,
-        pane_tail: snapshot.pane_tail.clone(),
+        pane_tail: "<not captured; JSONL turn state is authoritative>".to_string(),
     })
 }
 
@@ -281,6 +259,22 @@ pub(super) fn claude_followup_transcript(
 }
 
 #[cfg(unix)]
+pub(super) fn claude_followup_busy_state(
+    tmux_session_name: &str,
+    path: &std::path::Path,
+) -> Option<crate::services::tui_turn_state::TuiTurnState> {
+    let state = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(path);
+    if !state.is_busy()
+        || state == crate::services::tui_turn_state::TuiTurnState::UserSubmitted
+            && crate::services::claude_tui::readiness::observe(tmux_session_name, Some(path))
+                .is_some()
+    {
+        return None;
+    }
+    Some(state)
+}
+
+#[cfg(unix)]
 pub(super) fn tui_busy_followup_diagnostic(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -351,64 +345,16 @@ pub(super) fn tui_busy_followup_diagnostic(
     };
     let transcript_turn_state = match provider {
         ProviderKind::Claude => {
-            let state =
-                claude_followup_transcript(current_path, session_id, Some(tmux_session_name))
-                    .map_or(
-                        crate::services::tui_turn_state::TuiTurnState::Unknown,
-                        |path| {
-                            crate::services::tui_turn_state::TuiTurnStateProbe::observe(
-                                &crate::services::tui_turn_state::JsonlTurnStateProbe::new(
-                                    provider, &path,
-                                ),
-                            )
-                        },
-                    );
-            if !state.is_busy()
-                || state == crate::services::tui_turn_state::TuiTurnState::UserSubmitted
-                    && crate::services::tui_turn_state::user_submitted_is_stale_stranded(
-                        state,
-                        crate::services::tui_turn_state::runtime_activity_age_secs(
-                            tmux_session_name,
-                        ),
-                        crate::services::claude_tui::input::prompt_readiness_snapshot(
-                            tmux_session_name,
-                        )
-                        .prompt_marker_detected,
-                    )
-            {
-                return None;
-            }
-            state
+            let path =
+                claude_followup_transcript(current_path, session_id, Some(tmux_session_name))?;
+            claude_followup_busy_state(tmux_session_name, &path)?
         }
         _ => match codex_verdict(tmux_session_name, current_path) {
             Some(verdict) => codex_turn_state(&verdict, legacy),
             None => legacy(),
         },
     };
-    if transcript_turn_state == crate::services::tui_turn_state::TuiTurnState::Idle {
-        return None;
-    }
-    if transcript_turn_state.is_busy() {
-        let snapshot = HostedTuiPromptReadinessSnapshot::jsonl_authoritative(true);
-        return classify_claude_tui_followup_submission(
-            &snapshot,
-            watcher_state,
-            watcher_owner_channel_id,
-            inflight_state,
-            transcript_turn_state,
-            tmux_session_name,
-        );
-    }
-
-    let snapshot = crate::services::codex_tui::input::prompt_readiness_snapshot(tmux_session_name);
-    let snapshot = HostedTuiPromptReadinessSnapshot {
-        prompt_marker_detected: snapshot.composer_marker_detected,
-        tmux_pane_alive: snapshot.tmux_pane_alive,
-        capture_available: snapshot.capture_available,
-        pane_tail: snapshot.pane_tail,
-    };
     classify_claude_tui_followup_submission(
-        &snapshot,
         watcher_state,
         watcher_owner_channel_id,
         inflight_state,
@@ -465,72 +411,6 @@ pub(in crate::services::discord) fn set_hosted_tui_promote_busy_for_tests(
         .lock()
         .expect("hosted tui promote busy hook lock") = Some(busy);
     HostedTuiPromoteBusyHookResetForTests
-}
-
-/// #4270 A — live-dispatch promote defer: the composite the
-/// `DiscordGateway::dispatch_queued_turn` gate runs when
-/// [`hosted_tui_promote_readiness_blocked`] says the hosted TUI is busy. The
-/// caller (finalize epilogue) already soft-took `intervention` off the queue;
-/// put it straight back at the FRONT (order + merged identity preserved; the
-/// front-requeue consumes the dispatch reservation/marker) BEFORE any teardown
-/// (📬/➕ marker drain, merged queued-card deletion, turn-view ⏳ flip), so the
-/// user keeps the steady `📬 Queued` view with zero churn. Only the slow (60s)
-/// fail-open backstop is armed — the watcher-idle re-drain delivers the fast
-/// edge on TUI Idle. Returns `true` when deferred (caller must return `Ok`:
-/// the epilogue's success branch is a no-op after the reservation was
-/// consumed, while its `Err` branch would re-arm the fast ~2s kickoff — the
-/// exact spin #4270 removes).
-pub(in crate::services::discord) async fn defer_promoted_dispatch_if_hosted_tui_busy(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    intervention: &crate::services::turn_orchestrator::Intervention,
-    dispatch_lease: Arc<crate::services::turn_orchestrator::DispatchLease>,
-) -> bool {
-    if !hosted_tui_promote_readiness_blocked(shared, provider, channel_id).await {
-        return false;
-    }
-    // A parked input still goes back to the queue front, but no backstop re-drives it;
-    // automatic progression passes over it from then on.
-    use super::super::super::busy_followup_retry_store::{RetryClass, input_class};
-    let busy_retry_capped = input_class(provider, channel_id, intervention) == RetryClass::Parked;
-    let restored = super::super::super::mailbox_restore_dequeued_head(
-        shared,
-        provider,
-        channel_id,
-        intervention.clone(),
-        dispatch_lease,
-    )
-    .await;
-    if !restored.enqueued {
-        tracing::error!(
-            provider = provider.as_str(),
-            channel_id = channel_id.get(),
-            refusal_reason = restored
-                .refusal_reason
-                .map(|reason| reason.as_str())
-                .unwrap_or("none"),
-            persistence_error = restored.persistence_error.as_deref().unwrap_or("none"),
-            "hosted TUI promote defer rejected dequeued-head restore"
-        );
-        return false;
-    }
-    if !busy_retry_capped {
-        super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "hosted_tui_busy_pre_drain_defer",
-        )
-        .await;
-    }
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    tracing::info!(
-        "  [{ts}] 📬 #4270 promote gate: hosted TUI busy — queued turn re-preserved at queue front without teardown (channel {}, msg {})",
-        channel_id,
-        intervention.message_id
-    );
-    true
 }
 
 /// Restore a dequeued hosted-TUI follow-up at the queue front.

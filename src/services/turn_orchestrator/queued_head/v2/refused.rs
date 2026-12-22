@@ -27,8 +27,11 @@ impl Owner {
         let attempt = &key.attempt;
         (next.admission_binds)
             .retain(|b| !matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt));
-        next.refused_inputs.push(RefusedInput {
-            input: key.clone(),
+        next.closed.refuse(RefusedInput {
+            input: RefusalKey {
+                identity: key.identity.clone(),
+                attempt: Some(key.attempt.clone()),
+            },
             members: members.iter().map(refused_member).collect(),
             reason,
             notice: NoticeIntent {
@@ -49,10 +52,16 @@ impl Owner {
         Ok(())
     }
 
-    /// Marks a refusal's notice sent; `None` when `key` names no refusal.
-    pub(super) fn refusal_told(&mut self, key: &AttemptRef) -> Option<Result<(), String>> {
+    pub(super) fn refusal_told(
+        &mut self,
+        identity: &QueueIdentity,
+        attempt: Option<&AttemptIdentity>,
+    ) -> Option<Result<(), String>> {
         let mut next = self.snapshot.clone();
-        let entry = next.refused_inputs.iter_mut().find(|r| r.input == *key)?;
+        let entry = next
+            .closed
+            .refusals_mut()
+            .find(|r| &r.input.identity == identity && r.input.attempt.as_ref() == attempt)?;
         if entry.notice.enqueued {
             return Some(Ok(()));
         }
@@ -70,13 +79,6 @@ pub(super) fn refused_member(item: &PendingQueueItem) -> RefusedMember {
 }
 
 impl SnapshotV2 {
-    /// A told refusal is forgotten after the window a delivered identity is kept for.
-    pub(super) fn forget_told_refusals(&mut self, now: u64) {
-        let kept = |told: bool, at: u64| !told || now.saturating_sub(at) < 86_400_000;
-        (self.refused_inputs).retain(|r| kept(r.notice.enqueued, r.refused_at_ms));
-        (self.refused_fronts).retain(|r| kept(r.notice.enqueued, r.refused_at_ms));
-    }
-
     /// A refused original never runs, so a continuation it carried is cancelled with it.
     pub(super) fn cancel_refused_continuation(&mut self, members: &[PendingQueueItem]) {
         if let Some(intent) = self.effort_restart.as_mut()
