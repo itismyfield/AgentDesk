@@ -57,7 +57,8 @@ fn rejected_shell_keeps_safe_exec_description() {
 #[test]
 fn rejected_shell_shows_only_known_executable() {
     for (cmd, expected) in [
-        ("python3 - <<'PY'\nprivate\nPY", Some("python3")),
+        ("python3 - <<'PY'\nprint(\"hello world\")\nPY", Some("python3")),
+        ("cargo test \\\n  --lib foo", Some("cargo")),
         (
             r"cd dir && MODE=test git diff private\argument",
             Some("git"),
@@ -87,5 +88,13 @@ fn rejected_shell_shows_only_known_executable() {
                 Some(expected.map_or_else(|| "Bash".to_owned(), |name| format!("Bash · {name}")))
             );
         }
+    }
+}
+
+#[test]
+fn rejected_shell_does_not_label_assignment_subcommands() {
+    for cmd in [r"A=$(sudo git x) cargo \y", r"A=`sudo git x` cargo \y"] {
+        let input = serde_json::json!({"command":cmd}).to_string();
+        assert_eq!(super::safe_tool_summary("run_command", &input, None), None);
     }
 }
