@@ -264,7 +264,7 @@ else:
               "steps": {prompt: t14_step(index, answer)
                         for index, (prompt, answer) in enumerate(zip(control["prompts"], control["answers"]))}}
 
-def hook(event, extra):
+def hook(event, extra, receipt_after=None):
     payload = {"hook_event_name": event, "session_id": session, "cwd": os.getcwd(), "transcript_path": str(source)}
     payload.update(extra)
     if scripted:
@@ -273,6 +273,8 @@ def hook(event, extra):
         assert command[1] == PROVIDER + "-hook-relay"
         assert command[command.index("--endpoint") + 1] == script["endpoint"]
         result = subprocess.run(command, input=json.dumps(payload).encode(), capture_output=True, timeout=5)
+        if receipt_after is not None and result.returncode == 0:
+            wait_binding(receipt_after)
         append(CASE / "hook-receipts.jsonl", {"event": event, "at": stamp(), "code": result.returncode,
             "error": result.stderr.decode(errors="replace")})
         result.check_returncode()
@@ -286,11 +288,13 @@ def hook(event, extra):
         response.read()
     append(CASE / "hook-receipts.jsonl", {"event": event, "url": url, "payload": payload, "status": 202})
 
-def detached(name, fields):
+def detached(name, fields, delay_ms, receipt_after):
     failures = []
     def deliver():
         try:
-            hook(name, fields)
+            if delay_ms:
+                time.sleep(delay_ms / 1000)
+            hook(name, fields, None if delay_ms else receipt_after)
         except BaseException as error:
             failures.append(error)
     thread = threading.Thread(target=deliver)
@@ -455,22 +459,76 @@ def withhold(answer):
     ready(answer)
     atomic(CASE / "restored.json", {"turn": state["turn"]})
 
+observed = script.get("observed_binding", [])
+binding_index = 0
+detached_hooks = []
+
+def wait_binding(binding_index):
+    expected = observed[binding_index]
+    name = f"{script['binding_channel']}.log"
+    paths = [ROOT / folder / name for folder in ("binding_events", "runtime/binding_events")]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        data = next((path.read_bytes() for path in paths if path.is_file()), b"")
+        lines = data.split(b"\n")[:-1]
+        if len(lines) > binding_index:
+            row = json.loads(lines[binding_index])
+            actual = [next(iter(row["new"])), row["cause"], (row.get("evidence") or {}).get("hook_event")]
+            if actual[:2] != expected[:2] or (expected[2] is not None and actual[2] != expected[2]):
+                raise RuntimeError(f"binding row {binding_index + 1}: expected {expected}, got {actual}")
+            return
+        time.sleep(0.025)
+    raise TimeoutError(f"waiting for {name} row {binding_index + 1}: {expected}")
+
+def finish_detached():
+    while detached_hooks:
+        thread, failures = detached_hooks.pop(0)
+        thread.join()
+        if failures:
+            raise failures[0]
+
+def before_binding(index):
+    global binding_index
+    while binding_index < index:
+        wait_binding(binding_index)
+        binding_index += 1
+
 def run(events):
-    origin = time.monotonic()
-    detached_hooks = []
+    previous = 0
+    started = time.monotonic()
     for kind, event in map(parse, events):
-        deadline = origin + event.get("at_ms", 0) / 1000
+        at = event.get("at_ms", previous)
+        deadline = started + (at - previous) / 1000
+        previous = at
         while (remaining := deadline - time.monotonic()) > 0:
             select.select([], [], [], remaining)
+        started = time.monotonic()
         turn, answer = state["turn"], state["answer"]
         if kind == "create":
+            if binding_index < len(observed) and observed[binding_index][0] == "pending":
+                before_binding(binding_index + 1)
+                if (PROVIDER == "claude" and binding_index < len(observed)
+                        and observed[binding_index][0] == "resolved"):
+                    continue
             create()
         elif kind == "hook":
-            fields = dict(hook_fields(event["hook"]), **event.get("fields", {}))
+            name = event["hook"]
+            fields = dict(hook_fields(name), **event.get("fields", {}))
+            own = None
+            if not event.get("synthesized"):
+                own = next((i for i in range(binding_index, len(observed))
+                            if (observed[i][2] or "").replace("_", "") == name.lower()), None)
             if event.get("detached"):
-                detached_hooks.append(detached(event["hook"], fields))
+                resolved = next((i for i in range(binding_index, own or 0)
+                                 if observed[i][0] == "resolved"), None)
+                detached_hooks.append(detached(name, fields, event.get("delay_ms", 0), resolved))
             else:
-                hook(event["hook"], fields)
+                finish_detached()
+                if own is not None:
+                    before_binding(own)
+                hook(name, fields)
+                if own is not None:
+                    before_binding(own + 1)
         elif kind == "user":
             for row in user_rows(state["prompt"], state["turn"]):
                 append(source, stamped(row))
@@ -536,16 +594,14 @@ def run(events):
         else:
             assert kind == "background", kind
             background_turn((event.get("background") or {}).get("modal"))
-    for thread, failures in detached_hooks:
-        thread.join()
-        if failures:
-            raise failures[0]
 
 original = termios.tcgetattr(0)
 tty.setraw(0, termios.TCSANOW)
 try:
     steps = script["steps"]
     run(script.get("startup", START))
+    if not observed:
+        finish_detached()
     ready("earlier output")
     atomic(CASE / "provider-ready.json", {"pid": os.getpid(), "provider": PROVIDER})
     raw = bytearray()
@@ -557,7 +613,8 @@ try:
             prompt = read_frame(raw)
         seq += 1
         if scripted:
-            current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()))
+            current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()),
+                                   transcript_exists=source.exists())
         else:
             current = control["prompts"][seq - 1]
             assert current in prompt, "T14 actual stdin carries the expected prompt"
@@ -568,6 +625,7 @@ try:
         if events[:1] != ["absorbed"]:
             state["turn"] = str(uuid.uuid4())
         run(events)
+        finish_detached()
     while True:
         extra = os.read(0, 1)
         if not extra:
