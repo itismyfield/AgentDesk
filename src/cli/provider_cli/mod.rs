@@ -4,7 +4,7 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 
 use crate::services::provider_cli::orchestration::{
-    PromoteMigrationError, PromotePolicy, apply_canary_override, clear_canary_override,
+    PromoteMigrationError, apply_canary_override, clear_canary_override,
     configured_provider_agents, promote_provider_migration, rollback_registry_previous,
 };
 use crate::services::provider_cli::registry::{
@@ -508,17 +508,7 @@ fn cmd_promote(provider: &str, evidence: Option<&str>) -> Result<(), String> {
     let root = runtime_root()?;
     let mut state = require_state(&root, provider)?;
 
-    promote_provider_migration(
-        &root,
-        provider,
-        &mut state,
-        evidence,
-        PromotePolicy {
-            clear_all_overrides: false,
-            propagate_guard_errors: true,
-        },
-    )
-    .map_err(|error| {
+    promote_provider_migration(&root, provider, &mut state, evidence).map_err(|error| {
         use PromoteMigrationError as E;
         match error {
             E::Validation(m) | E::SaveState(m) | E::UpdateRegistry(m) => m,

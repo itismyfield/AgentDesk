@@ -16,8 +16,6 @@
 //!     `memory_consolidate`, captures `before_count` / `after_count` from the
 //!     response payload, and emits a `memento_consolidation_completed`
 //!     observability event with the deltas.
-//!   * Network / RPC failures surface as `Err(_)` so the maintenance scheduler
-//!     can record `last_status="error"` for `/api/cron-jobs`.
 //!
 //! Recall-size A/B comparison happens out-of-band — see
 //! `docs/reports/cost-efficiency-908.md` for the report template.

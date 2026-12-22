@@ -28,7 +28,6 @@ pub use records::{
     RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
     RoutineRunSearchRecord,
 };
-pub use retirement::DeleteRoutineResult;
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -806,15 +805,10 @@ impl RoutineStore {
 #[cfg(test)]
 mod tests {
     use super::observations::API_FRICTION_OBSERVATION_QUERY;
-    use super::retirement::{
-        RoutineDeleteScopeGate, RoutineHardDeleteGate, routine_delete_identity_consumption_fields,
-        routine_delete_scope_gate, routine_hard_delete_gate,
-    };
     use super::{
         checkpoint_size_error, precomputed_observation_from_kv, resume_without_next_due_is_invalid,
         truncate_chars,
     };
-    use crate::api_caller_observability::{AuthStrength, LOG_TARGET, RequestPrincipal};
     use chrono::{TimeZone, Utc};
     use serde_json::Value;
 
@@ -1129,101 +1123,6 @@ mod tests {
         assert!(
             evidence_ref.starts_with("routine_runs:"),
             "evidence_ref must be prefixed with 'routine_runs:'"
-        );
-    }
-
-    #[test]
-    fn routine_hard_delete_gate_allows_only_detached_without_inflight() {
-        assert_eq!(
-            routine_hard_delete_gate("detached", None, false),
-            RoutineHardDeleteGate::Allowed
-        );
-        assert_eq!(
-            routine_hard_delete_gate("paused", None, false),
-            RoutineHardDeleteGate::NotDetached {
-                status: "paused".to_string()
-            }
-        );
-        assert_eq!(
-            routine_hard_delete_gate("enabled", None, false),
-            RoutineHardDeleteGate::NotDetached {
-                status: "enabled".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn routine_hard_delete_gate_rejects_inflight_signals() {
-        assert_eq!(
-            routine_hard_delete_gate("detached", Some("run-1"), false),
-            RoutineHardDeleteGate::InFlight
-        );
-        assert_eq!(
-            routine_hard_delete_gate("detached", Some("  "), true),
-            RoutineHardDeleteGate::InFlight
-        );
-        assert_eq!(
-            routine_hard_delete_gate("enabled", Some("run-1"), true),
-            RoutineHardDeleteGate::InFlight
-        );
-    }
-
-    #[test]
-    fn routine_hard_delete_scope_gate_fails_closed_for_owned_routine() {
-        assert_eq!(
-            routine_delete_scope_gate(Some("codex"), Some("codex"), None),
-            RoutineDeleteScopeGate::Allowed
-        );
-        assert_eq!(
-            routine_delete_scope_gate(None, None, None),
-            RoutineDeleteScopeGate::Allowed
-        );
-        assert_eq!(
-            routine_delete_scope_gate(Some("codex"), None, None),
-            RoutineDeleteScopeGate::Unresolved {
-                owner: "codex".to_string()
-            }
-        );
-        assert_eq!(
-            routine_delete_scope_gate(Some("codex"), Some("claude"), None),
-            RoutineDeleteScopeGate::OtherAgent {
-                owner: "codex".to_string(),
-                caller: "claude".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn routine_delete_scope_gate_preserves_typed_audit_projection() {
-        let principal = RequestPrincipal {
-            auth_strength: AuthStrength::ServerAdmin,
-            claimed_agent_id: Some("codex".to_string()),
-            claimed_channel_id: Some("manager-channel".to_string()),
-        };
-
-        assert_eq!(
-            routine_delete_scope_gate(Some("codex"), Some("resolved-codex"), Some(&principal)),
-            RoutineDeleteScopeGate::OtherAgent {
-                owner: "codex".to_string(),
-                caller: "resolved-codex".to_string()
-            }
-        );
-
-        assert_eq!(LOG_TARGET, "agentdesk::api_caller_observability");
-        assert_eq!(
-            routine_delete_identity_consumption_fields(Some(&principal), Some("resolved-codex"))
-                .named_values(),
-            vec![
-                ("endpoint", "DELETE /api/routines/{id}".to_string()),
-                ("auth_strength", "ServerAdmin".to_string()),
-                ("claimed_agent_id", "codex".to_string()),
-                ("claimed_channel_id", "manager-channel".to_string()),
-                ("consumed_agent_id", "resolved-codex".to_string()),
-                (
-                    "manager_channel_check_relied_on_claimed_header",
-                    "false".to_string(),
-                ),
-            ]
         );
     }
 

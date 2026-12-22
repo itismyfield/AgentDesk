@@ -28,7 +28,6 @@ pub fn online_hub(nodes: &[serde_json::Value]) -> Option<&serde_json::Value> {
 
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
 
-pub(crate) use super::capability_routing::CapabilityRouteDecision;
 use super::intake_worker_capabilities::NodeState;
 pub use super::intake_worker_capabilities::{
     GatewayWaiterGuard, node_awaits_gateway, node_supports_intake_provider,
@@ -546,7 +545,6 @@ mod tests {
     };
     use crate::config::{BotConfig, ClusterIntakeRoutingMode, Config};
     use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::cluster::placement::select_capability_route;
 
     use serde_json::json;
 
@@ -578,40 +576,6 @@ mod tests {
             config.discord.bots.insert(name.clone(), bot);
             assert_eq!(auto_node_can_attempt_leadership(&config), eligible);
         }
-    }
-
-    fn labeled_node(id: &str, status: &str, label: &str, heartbeat: &str) -> serde_json::Value {
-        json!({
-            "instance_id": id,
-            "status": status,
-            "labels": [label],
-            "capabilities": {"providers": ["codex"]},
-            "last_heartbeat_at": heartbeat
-        })
-    }
-
-    #[test]
-    fn preferred_label_ranks_online_match_but_falls_back_to_online_candidate() {
-        let preferred = |status| labeled_node("book", status, "mac-book", "2026-05-03T00:00:02Z");
-        let fallback = labeled_node("mini", "online", "mac-mini", "2026-05-03T00:00:01Z");
-        let route = json!({"preferred": {"labels": ["mac-book"]}});
-        for (status, id, score) in [("offline", "mini", 0), ("online", "book", 1)] {
-            let candidates =
-                select_capability_route(&[fallback.clone(), preferred(status)], &route);
-            assert_eq!(candidates[0].decision.instance_id.as_deref(), Some(id));
-            assert_eq!(candidates[0].score, score);
-        }
-    }
-
-    #[test]
-    fn preferred_label_order_beats_newer_heartbeat() {
-        let first_label = labeled_node("book", "online", "mac-book", "2026-05-03T00:00:01Z");
-        let second_label_newer = labeled_node("mini", "online", "mac-mini", "2026-05-03T00:00:02Z");
-        let route = json!({"preferred": {"labels": ["mac-book", "mac-mini"]}});
-
-        let candidates = select_capability_route(&[second_label_newer, first_label], &route);
-        assert_eq!(candidates[0].decision.instance_id.as_deref(), Some("book"));
-        assert!(candidates[0].score > candidates[1].score);
     }
 
     async fn boot_row(pool: &PgPool) -> (i32, i64, serde_json::Value) {

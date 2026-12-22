@@ -3,7 +3,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{attach_routine, get_routine, patch_routine};
+use super::{attach_routine, patch_routine};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
@@ -456,7 +456,7 @@ async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not
 }
 
 async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) {
-    use super::{delete_routine, detach_routine, pause_routine, resume_routine};
+    use super::{detach_routine, pause_routine, resume_routine};
     let (s, p) = (State(state.clone()), Path(id.to_string()));
     fn ok<T: serde::Serialize>(Json(body): Json<T>) -> (StatusCode, Json<Value>) {
         (StatusCode::OK, Json(json!(body)))
@@ -470,7 +470,6 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
             resume_routine(s, p, body).await.map(ok)
         }
         "detach" => detach_routine(s, p).await.map(ok),
-        "delete" => delete_routine(s, p, axum::http::HeaderMap::new(), None).await,
         _ => unreachable!("{name}"),
     };
     let (status, Json(body)) = result.unwrap_or_else(|error| error.into_json_response());
@@ -548,7 +547,6 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
     }
 
     let missing = "missing-routine";
-    let detached = "routine {t} must be detached before delete; current status is enabled";
     for (name, target, status, error) in [
         ("pause", missing, 404, "enabled routine {t} not found"),
         ("resume", missing, 404, "paused routine {t} not found"),
@@ -558,8 +556,6 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
             409,
             "routine {t} is missing, already detached, or currently running",
         ),
-        ("delete", missing, 404, "routine {t} not found"),
-        ("delete", rid, 409, detached),
         ("pause", rid, 200, ""),
         ("pause", rid, 200, ""),
         (
@@ -570,7 +566,6 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         ),
         ("resume_at", rid, 200, ""),
         ("detach", rid, 200, ""),
-        ("delete", rid, 200, ""),
     ] {
         let (actual, body) = control(&state, name, target).await;
         assert_eq!(actual.as_u16(), status, "{name} {target}: {body}");
@@ -595,7 +590,7 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
 
     let mut no_pool = state.clone();
     no_pool.pg_pool = None;
-    for name in ["pause", "resume", "detach", "delete"] {
+    for name in ["pause", "resume", "detach"] {
         let (status, body) = control(&no_pool, name, &id).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
         assert_eq!(body["code"], "database", "{name}: {body}");
@@ -624,10 +619,11 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
 }
 
 async fn get_view(state: &AppState, id: &str) -> Value {
-    let Json(body) = get_routine(State(state.clone()), Path(id.to_string()))
+    let store = super::helpers::routine_store(state).unwrap();
+    let routine = store.get_routine(id).await.unwrap().expect("routine row");
+    super::responses::routine_view(&store, routine)
         .await
-        .expect("GET routine");
-    body["routine"].clone()
+        .expect("routine view")
 }
 
 #[tokio::test(flavor = "current_thread")]

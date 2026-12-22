@@ -95,7 +95,6 @@ async fn runner_entry_keeps_execution_routes_protected_and_absent_routes_not_fou
             "/api/sessions/example/force-kill",
             StatusCode::UNAUTHORIZED,
         ),
-        (Method::POST, "/tui/send", StatusCode::UNAUTHORIZED),
         (Method::POST, "/hooks/claude/Stop", StatusCode::UNAUTHORIZED),
         (Method::PUT, "/api/settings", StatusCode::NOT_FOUND),
         (

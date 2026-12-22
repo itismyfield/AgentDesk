@@ -1,4 +1,3 @@
-use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
@@ -77,26 +76,6 @@ pub async fn agent_exists_pg(pool: &PgPool, id: &str) -> Result<bool, sqlx::Erro
         .bind(id)
         .fetch_one(pool)
         .await
-}
-
-pub async fn resolve_requesting_agent_id_with_pg(
-    pool: &PgPool,
-    headers: &HeaderMap,
-) -> Option<String> {
-    let header = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    };
-    if let Some(agent_id) = header("x-agent-id") {
-        return crate::db::agents::resolve_existing_agent_id_with_pg(pool, agent_id)
-            .await
-            .or_else(|| Some(agent_id.to_string()));
-    }
-    let channel_id = header("x-channel-id")?;
-    crate::db::agents::resolve_agent_id_from_channel_id_with_pg(pool, channel_id).await
 }
 
 pub async fn find_diag_session_pg(

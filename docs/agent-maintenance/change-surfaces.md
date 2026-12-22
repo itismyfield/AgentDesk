@@ -294,10 +294,6 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     after their external authority check, or delete it when that check is stale;
     expired held rows are bounded by the shared outbox GC so a crash before the
     sidecar records the staged id cannot create permanent housekeeping residue.
-    `src/services/message_outbox_recovery.rs`
-    plus `message_outbox_recovery_support.rs` own exact-ID inspection and
-    idempotent failed-row redrive (all below the giant-file threshold once
-    `#[cfg(test)] mod` blocks are excluded; bugfix only until split).
 - active_callsite_coverage: see
   [`discord-outbound-migration.md`](discord-outbound-migration.md) (table is
   the authoritative coverage record).
@@ -1184,8 +1180,8 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
     (both 1000+ production lines).
 - active_callsite_coverage: n/a.
 - invariants: watcher single-owner per #1222; placeholder lifecycle invariants
-  per #1112; `/api/inflight/rebind` is the only path that synthesises an
-  inflight state file (through the `src/services/discord/inflight.rs` facade,
+  per #1112; no operator route synthesises an
+  inflight state file (writes go through the `src/services/discord/inflight.rs` facade,
   with stale/removal loading in `src/services/discord/inflight/removal.rs` and
   clear/abandon CAS paths in `src/services/discord/inflight/clear_store/`).
   Cancel-induced death must trigger immediate re-attach
@@ -1378,8 +1374,7 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
 
 ### `dashboard_routes`
 
-- canonical_modules: `src/server/routes/*.rs` (per-domain route module), including
-  the protected exact-ID `src/server/routes/message_outbox.rs` operator surface.
+- canonical_modules: `src/server/routes/*.rs` (per-domain route module).
   The auto-queue, kanban, escalation and review decision routes were removed.
 - legacy_modules: none; retired route fallback history is documented in
   `known-legacy.md`.
@@ -1392,11 +1387,6 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
 - active_callsite_coverage: retired DB compatibility history is tracked in
   `known-legacy.md`.
 - invariants:
-  - `/api/inflight/rebind` is the only synthetic inflight writer: in
-    `src/server/routes/health_api.rs` (a production giant, so keep it named
-    here — the `giant_files` warning check resolves giants by the explicit path
-    written on this page), `health_api::rebind_inflight_handler` delegates to
-    `health::handle_rebind_inflight` for the write.
   - Dashboard routes never write to canonical config files; they read DB
     state and emit events.
 - allowed_changes: existing route responsibilities may grow for fixes and
@@ -1429,8 +1419,7 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
 
 - canonical_modules: `src/config.rs`, `src/runtime_layout/mod.rs`,
   `src/server/mod.rs`, `src/receipt.rs`, `src/github/sync.rs`,
-  `src/services/cluster/task_claims/claim.rs` (cluster-aware
-  task-dispatch claim coordination), `src/services/cluster/node_registry.rs`
+  `src/services/cluster/node_registry.rs`
   (cluster role/leader-failover coordination), `src/server/worker_registry.rs`
   (supervised-worker registry / leader-only lifecycle), and
   `src/server/worker_recovery.rs` (worker-local restart budget/backoff execution).
@@ -1652,7 +1641,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/init.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/campaigns.rs`
-- `src/db/dispatched_sessions/hosted_execution.rs`
 - `src/db/postgres.rs`
 - `src/receipt.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`

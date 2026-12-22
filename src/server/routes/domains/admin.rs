@@ -2,12 +2,11 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     middleware::map_response,
-    routing::{get, post, put},
+    routing::{get, patch, post, put},
 };
 
 use super::super::{
-    ApiRouter, AppState, campaigns, home_metrics, protected_api_domain, release_notes, search,
-    settings, stats,
+    ApiRouter, AppState, campaigns, protected_api_domain, release_notes, settings, stats,
 };
 
 // Category: admin
@@ -25,7 +24,7 @@ fn campaign_router() -> ApiRouter {
         .route("/campaigns/{id}/history", get(campaigns::history))
         .route(
             "/campaigns/{id}/nodes/{node_id}",
-            get(campaigns::get_node).patch(campaigns::patch_node),
+            patch(campaigns::patch_node),
         )
         .layer(DefaultBodyLimit::max(campaigns::LEDGER_BODY_LIMIT_BYTES))
         .layer(map_response(campaigns::body_limit_envelope))
@@ -55,7 +54,6 @@ fn release_notes_router() -> ApiRouter {
 pub(crate) fn router(state: AppState) -> ApiRouter {
     protected_api_domain(
         Router::new()
-            .route("/search", get(search::get))
             .merge(campaign_router())
             .route(
                 "/campaigns/{id}/deploy-check/events",
@@ -65,7 +63,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .merge(release_notes_router())
             .route("/stats", get(stats::get_stats))
-            .route("/stats/memento", get(stats::get_memento_stats))
             .route(
                 "/settings",
                 get(settings::get_settings).put(settings::put_settings),
@@ -83,8 +80,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/settings/operator-connectors",
                 get(settings::get_operator_connectors),
-            )
-            .route("/home/kpi-trends", get(home_metrics::home_kpi_trends)),
+            ),
         state,
     )
 }

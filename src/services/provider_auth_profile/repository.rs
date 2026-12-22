@@ -83,13 +83,8 @@ pub fn append_provider_auth_profile_at(
     persist_org_document(org_path, &document)
 }
 
-enum Binding<'a> {
-    Agent(&'a str),
-    Channel(&'a str),
-}
-
 pub fn set_agent_auth_profile(role_id: &str, auth_profile: Option<&str>) -> Result<(), WriteError> {
-    bind_at(&org_yaml_path()?, Binding::Agent(role_id), auth_profile)
+    bind_agent_at(&org_yaml_path()?, role_id, auth_profile)
 }
 
 pub fn set_agent_auth_profile_at(
@@ -97,64 +92,20 @@ pub fn set_agent_auth_profile_at(
     role_id: &str,
     auth_profile: Option<&str>,
 ) -> Result<(), String> {
-    bind_at(org_path, Binding::Agent(role_id), auth_profile).map_err(|e| e.to_string())
+    bind_agent_at(org_path, role_id, auth_profile).map_err(|e| e.to_string())
 }
 
-pub fn set_channel_auth_profile(
-    channel_id: &str,
-    auth_profile: Option<&str>,
-) -> Result<(), WriteError> {
-    bind_at(
-        &org_yaml_path()?,
-        Binding::Channel(channel_id),
-        auth_profile,
-    )
-}
-
-pub fn set_channel_auth_profile_at(
-    org_path: &Path,
-    channel_id: &str,
-    auth_profile: Option<&str>,
-) -> Result<(), String> {
-    bind_at(org_path, Binding::Channel(channel_id), auth_profile).map_err(|e| e.to_string())
-}
-
-fn bind_at(path: &Path, target: Binding<'_>, auth_profile: Option<&str>) -> Result<(), WriteError> {
+fn bind_agent_at(path: &Path, role_id: &str, auth_profile: Option<&str>) -> Result<(), WriteError> {
     let _guard = ORG_PROFILE_WRITE_LOCK
         .lock()
         .map_err(|_| "org profile writer lock poisoned".to_string())?;
     let mut document = load_org_document(path)?;
-    let missing = |kind: &str, id: &str| {
-        WriteError::NotFound(format!("{kind} '{id}' not found in '{}'", path.display()))
-    };
-    let (kind, id, provider, slot) = match target {
-        Binding::Agent(id) => {
-            let agent = document
-                .agents
-                .get_mut(id)
-                .ok_or_else(|| missing("agent", id))?;
-            (
-                "agent",
-                id,
-                agent.provider.as_deref(),
-                &mut agent.auth_profile,
-            )
-        }
-        Binding::Channel(id) => {
-            let channel = document
-                .channels
-                .as_mut()
-                .and_then(|channels| channels.by_id.get_mut(id))
-                .ok_or_else(|| missing("channel", id))?;
-            let provider = channel.provider.as_deref().or_else(|| {
-                document
-                    .agents
-                    .get(&channel.agent)
-                    .and_then(|agent| agent.provider.as_deref())
-            });
-            ("channel", id, provider, &mut channel.auth_profile)
-        }
-    };
+    let agent = document.agents.get_mut(role_id).ok_or_else(|| {
+        WriteError::NotFound(format!(
+            "agent '{role_id}' not found in '{}'",
+            path.display()
+        ))
+    })?;
     let next = auth_profile
         .map(str::trim)
         .filter(|value| !value.is_empty());
@@ -163,16 +114,16 @@ fn bind_at(path: &Path, target: Binding<'_>, auth_profile: Option<&str>) -> Resu
             .provider_auth_profiles
             .get(profile_id)
             .ok_or_else(|| format!("unknown auth_profile '{profile_id}'"))?;
-        if let Some(provider) = provider
+        if let Some(provider) = agent.provider.as_deref()
             && !profile.provider.eq_ignore_ascii_case(provider)
         {
             return Err(format!(
-                "auth_profile '{profile_id}' provider '{}' does not match {kind} '{id}' provider '{provider}'",
+                "auth_profile '{profile_id}' provider '{}' does not match agent '{role_id}' provider '{provider}'",
                 profile.provider
             ).into());
         }
     }
-    *slot = next.map(str::to_owned);
+    agent.auth_profile = next.map(str::to_owned);
     persist_org_document(path, &document).map_err(WriteError::Other)
 }
 
