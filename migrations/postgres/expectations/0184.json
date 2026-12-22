@@ -1,0 +1,8 @@
+[
+  "constraint:auto_queue_entries_status_check",
+  "constraint:auto_queue_runs_status_check",
+  "constraint:message_outbox_status_check",
+  "constraint:dispatch_outbox_status_check",
+  "constraint:routines_status_check",
+  "constraint:routine_runs_status_check"
+]

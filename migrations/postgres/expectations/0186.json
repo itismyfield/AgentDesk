@@ -1,0 +1,7 @@
+[
+  "!table:db_table_metadata",
+  "!table:dispatch_queue",
+  "!table:test_results",
+  "!table:deferred_hooks",
+  "!table:channel_recovery_custody"
+]

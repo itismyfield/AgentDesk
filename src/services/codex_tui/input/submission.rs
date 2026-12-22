@@ -98,17 +98,8 @@ pub(super) fn snapshot_with_pane(
         SnapshotKind::Submission => submission_readiness_from_ansi_pane,
         SnapshotKind::Readiness | SnapshotKind::AfterEnter => prompt_readiness_from_ansi_pane,
     };
-    let (composer_marker_detected, pane_tail) = raw
-        .as_deref()
-        .map(judge)
-        .unwrap_or_else(|| (false, "<capture unavailable>".to_string()));
     (
-        PromptReadinessSnapshot {
-            composer_marker_detected,
-            tmux_pane_alive,
-            capture_available: raw.is_some(),
-            pane_tail,
-        },
+        PromptReadinessSnapshot::from_capture(raw.as_deref(), tmux_pane_alive, judge),
         raw,
     )
 }

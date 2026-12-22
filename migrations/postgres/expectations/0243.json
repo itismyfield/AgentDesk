@@ -1,0 +1,4 @@
+[
+  "constraint:message_outbox_transport_state_check",
+  "trigger:message_outbox:trg_outbox_transport_guard_delete_v1"
+]

@@ -1,0 +1,8 @@
+[
+  "column:message_outbox.transport_state",
+  "column:message_outbox.transport_message_id",
+  "constraint:message_outbox_transport_state_check",
+  "constraint:message_outbox_transport_ack_check",
+  "index:idx_message_outbox_routine_incident",
+  "function:agentdesk_guard_outbox_transport_v1"
+]
