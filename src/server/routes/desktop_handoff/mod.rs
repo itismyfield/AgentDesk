@@ -1,12 +1,16 @@
+mod capture;
 mod driver;
+mod error;
 mod store;
+#[cfg(test)]
+pub(super) mod tests;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -23,28 +27,37 @@ use super::{ApiRouter, AppState, protected_api_domain};
 use crate::domain::human_input::HumanInputDelivery;
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
 use crate::services::discord::health::HumanInputRequest;
+use error::HandoffError;
 use store::{Session, Sessions};
-use tokio::sync::OwnedMutexGuard;
+use tokio::sync::{OwnedMutexGuard, oneshot};
 
-const CLOSED_MESSAGE: &str =
-    "이 링크는 닫혔어요. 일을 마쳤다면 아이메시지로 \"했어\"라고 답해 주세요";
 const KEYS: [&str; 8] = [
     "Return", "Delete", "Tab", "Escape", "Up", "Down", "Left", "Right",
 ];
 
 pub(super) fn router(state: AppState, driver_bin: PathBuf) -> ApiRouter {
+    router_with_capture(state, driver_bin, Arc::new(capture::ScreenCaptureKit))
+}
+
+fn router_with_capture(
+    state: AppState,
+    driver_bin: PathBuf,
+    backend: Arc<dyn capture::CaptureBackend>,
+) -> ApiRouter {
     protected_api_domain(
         Router::new().route("/handoffs", post(create).get(active)),
         state,
     )
     .merge(
         Router::new()
-            .route("/handoffs/{id}/frame", get(frame))
-            .route("/handoffs/{id}/input", post(input))
-            .route("/handoffs/{id}/done", post(done)),
+            .route("/handoff/{id}/screen", get(frame))
+            .route("/handoff/{id}/stream", get(stream))
+            .route("/handoff/{id}/input", post(input))
+            .route("/handoff/{id}/done", post(done)),
     )
     .layer(Extension(Sessions {
         driver_bin: Arc::new(driver_bin),
+        backend,
         entries: Arc::default(),
     }))
     .layer(axum::middleware::map_response(
@@ -172,16 +185,33 @@ async fn create(
         .then_some(target.primary_channel),
     };
     let (id, hash) = new_secret();
-    let mut session = Session {
+    let capture = sessions
+        .backend
+        .check_window(body.pid, body.window_id)
+        .await?;
+    let session = Session {
         driver: format!("handoff-{hash}"),
         pid: body.pid,
         window_id: body.window_id,
         viewer: None,
-        dimensions: None,
+        capture,
+        active_stream: None,
         resume: Some((request, target.thread)),
     };
-    capture(&sessions, &mut session).await?;
-    sessions.insert(hash, session);
+    tokio::spawn(async move {
+        let args = json!({
+            "session": session.driver, "pid": session.pid, "window_id": session.window_id,
+            "include_accessibility_tree": false, "max_image_dimension": 0,
+        });
+        if let Err(err) = driver::call(&sessions.driver_bin, "get_window_state", args).await {
+            driver::close(&sessions.driver_bin, &session.driver).await;
+            return Err(err);
+        }
+        sessions.insert(hash, session);
+        Ok(())
+    })
+    .await
+    .map_err(|_| HandoffError::Unavailable)??;
     let url = format!("{}/handoff/{id}", base.as_str().trim_end_matches('/'));
     let expires_at = chrono::Utc::now() + chrono::TimeDelta::minutes(10);
     let created = json!({"url": url, "expires_at": expires_at});
@@ -211,7 +241,18 @@ async fn frame(
 ) -> Result<Response, HandoffError> {
     let (_, mut session) = open(&sessions, &id, &headers, peer, true).await?;
     let claimed = session.viewer.is_none().then(new_secret);
-    let response = capture(&sessions, &mut session).await?;
+    let frame = session.capture.frames.borrow().clone()?;
+    let (width, height) = frame.native;
+    session.capture.displayed.send_replace(frame.native);
+    let response = (
+        [
+            (header::CONTENT_TYPE.as_str(), "image/jpeg".to_owned()),
+            ("x-px-w", width.to_string()),
+            ("x-px-h", height.to_string()),
+        ],
+        frame.jpeg,
+    )
+        .into_response();
     if let Some((_, viewer)) = &claimed {
         session.viewer = Some(viewer.clone());
     }
@@ -219,17 +260,102 @@ async fn frame(
         return Ok(response);
     };
     let cookie =
-        format!("handoff_viewer={token}; HttpOnly; SameSite=Strict; Path=/api/handoffs/{id}");
+        format!("handoff_viewer={token}; HttpOnly; SameSite=Strict; Path=/api/handoff/{id}");
     Ok(([(header::SET_COOKIE, cookie)], response).into_response())
 }
 
+async fn stream(
+    ws: WebSocketUpgrade,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Extension(sessions): Extension<Sessions>,
+    Path(id): Path<String>,
+) -> Result<Response, HandoffError> {
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|site| !site.as_bytes().eq_ignore_ascii_case(b"same-origin"))
+    {
+        return Err(HandoffError::Forbidden);
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok());
+        host.zip(origin.to_str().ok())
+            .and_then(|(host, origin)| {
+                crate::server::web_surface::host_allowlist::matching_origin(host, origin)
+            })
+            .ok_or(HandoffError::Forbidden)?;
+    }
+    let (_, mut session) = open(&sessions, &id, &headers, peer, false).await?;
+    let frames = session.capture.frames.subscribe();
+    let displayed = session.capture.displayed.clone();
+    let (active, replaced) = oneshot::channel();
+    if let Some(previous) = session.active_stream.replace(active) {
+        let _ = previous.send(());
+    }
+    Ok(ws
+        .max_message_size(1024)
+        .on_upgrade(move |socket| capture::stream(socket, frames, displayed, replaced)))
+}
+
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Input {
-    u: Option<f64>,
-    v: Option<f64>,
-    text: Option<String>,
-    key: Option<String>,
+#[serde(untagged, deny_unknown_fields)]
+enum Input {
+    Click {
+        u: f64,
+        v: f64,
+    },
+    Drag {
+        start_x: f64,
+        start_y: f64,
+        end_x: f64,
+        end_y: f64,
+        duration_ms: u64,
+    },
+    Text {
+        text: String,
+    },
+    Key {
+        key: String,
+    },
+}
+
+impl Input {
+    fn command(self, (width, height): (u32, u32)) -> Result<(&'static str, Value), HandoffError> {
+        let pixel = |point: f64, size: u32| {
+            if !(0.0..=1.0).contains(&point) || size == 0 {
+                return Err(HandoffError::BadRequest);
+            }
+            Ok(((point * f64::from(size)).floor() as u32).min(size - 1))
+        };
+        Ok(match self {
+            Self::Click { u, v } => (
+                "click",
+                json!({"x": pixel(u, width)?, "y": pixel(v, height)?}),
+            ),
+            Self::Drag {
+                start_x,
+                start_y,
+                end_x,
+                end_y,
+                duration_ms,
+            } => {
+                let duration_ms = duration_ms.clamp(50, 10_000);
+                let args = json!({
+                    "from_x": pixel(start_x, width)?, "from_y": pixel(start_y, height)?,
+                    "to_x": pixel(end_x, width)?, "to_y": pixel(end_y, height)?,
+                    "duration_ms": duration_ms, "steps": (duration_ms / 16).clamp(20, 200),
+                });
+                ("drag", args)
+            }
+            Self::Text { text } if !text.is_empty() && text.len() <= 4096 => {
+                ("type_text", json!({"text": text}))
+            }
+            Self::Key { key } if KEYS.contains(&key.as_str()) => ("press_key", json!({"key": key})),
+            _ => return Err(HandoffError::BadRequest),
+        })
+    }
 }
 
 async fn input(
@@ -241,33 +367,23 @@ async fn input(
 ) -> Result<Response, HandoffError> {
     let (_, mut session) = open(&sessions, &id, &headers, peer, false).await?;
     let Json(input) = body.map_err(|_| HandoffError::BadRequest)?;
-    let (tool, mut args) = match (input.u, input.v, input.text, input.key) {
-        (Some(u), Some(v), None, None) => {
-            if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
-                return Err(HandoffError::BadRequest);
-            }
-            let (width, height) = session.dimensions.ok_or(HandoffError::Unavailable)?;
-            let pixel =
-                |point: f64, size: u32| ((point * f64::from(size)).floor() as u32).min(size - 1);
-            (
-                "click",
-                json!({"x": pixel(u, width), "y": pixel(v, height)}),
-            )
-        }
-        (None, None, Some(text), None) if !text.is_empty() && text.len() <= 4096 => {
-            ("type_text", json!({"text": text}))
-        }
-        (None, None, None, Some(key)) if KEYS.contains(&key.as_str()) => {
-            ("press_key", json!({"key": key}))
-        }
-        _ => return Err(HandoffError::BadRequest),
-    };
+    session
+        .capture
+        .frames
+        .borrow()
+        .as_ref()
+        .map_err(|err| *err)?;
+    let (tool, mut args) = input.command(*session.capture.displayed.borrow())?;
     args["session"] = json!(session.driver);
     args["pid"] = json!(session.pid);
     args["window_id"] = json!(session.window_id);
-    driver::call(&sessions.driver_bin, tool, args, None).await?;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    capture(&sessions, &mut session).await
+    let frames = session.capture.frames.subscribe();
+    let result = driver::input(&sessions.driver_bin, tool, args, frames).await;
+    if matches!(result, Err(HandoffError::WindowClosed)) {
+        session.capture.stop(HandoffError::WindowClosed);
+    }
+    result?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn done(
@@ -281,6 +397,7 @@ async fn done(
         let (hash, mut session) = open(&sessions, &id, &headers, peer, false).await?;
         let registry = state.health_registry.ok_or(HandoffError::Unavailable)?;
         let (request, thread) = session.resume.take().ok_or(HandoffError::Closed)?;
+        session.capture.stop(HandoffError::Closed);
         driver::close(&sessions.driver_bin, &session.driver).await;
         let error = match deliver_without_origin(&registry, thread.as_ref(), request).await {
             Ok(HumanInputDelivery::Unconfirmed { .. }) => Some("inject_unconfirmed"),
@@ -294,33 +411,6 @@ async fn done(
     })
     .await
     .map_err(|_| HandoffError::Unavailable)?
-}
-
-async fn capture(sessions: &Sessions, session: &mut Session) -> Result<Response, HandoffError> {
-    let dir = tempfile::tempdir().map_err(|_| HandoffError::Unavailable)?;
-    let path = dir.path().join("window.png");
-    let args = json!({
-        "session": session.driver, "pid": session.pid, "window_id": session.window_id,
-        "include_accessibility_tree": false, "max_image_dimension": 1280,
-    });
-    driver::call(&sessions.driver_bin, "get_window_state", args, Some(&path)).await?;
-    let png = tokio::fs::read(&path).await.unwrap_or_default();
-    let edge = |at: usize| {
-        png.get(at..at + 4)
-            .and_then(|bytes| Some(u32::from_be_bytes(bytes.try_into().ok()?)))
-            .filter(|edge| (1..=1280).contains(edge))
-    };
-    let signature = png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
-    let (true, Some(width), Some(height)) = (signature, edge(16), edge(20)) else {
-        return Err(HandoffError::Unavailable);
-    };
-    session.dimensions = Some((width, height));
-    let headers = [
-        (header::CONTENT_TYPE.as_str(), "image/png".to_owned()),
-        ("x-px-w", width.to_string()),
-        ("x-px-h", height.to_string()),
-    ];
-    Ok((headers, png).into_response())
 }
 
 fn new_secret() -> (String, String) {
@@ -337,34 +427,4 @@ fn secret_hash(secret: &str) -> Option<String> {
         .ok()
         .filter(|bytes| bytes.len() == 16)?;
     Some(format!("{:x}", Sha256::digest(bytes)))
-}
-
-enum HandoffError {
-    Forbidden,
-    BadRequest,
-    Closed,
-    Unavailable,
-    NodeNotServing,
-    WindowClosed,
-    DirectOnly,
-    InputRefused,
-    NoFocusedTextInput,
-}
-
-impl IntoResponse for HandoffError {
-    fn into_response(self) -> Response {
-        let (status, error) = match self {
-            Self::Forbidden => (StatusCode::FORBIDDEN, "handoff_peer_forbidden"),
-            Self::BadRequest => (StatusCode::BAD_REQUEST, "invalid_handoff_request"),
-            Self::Closed => (StatusCode::GONE, "handoff_closed"),
-            Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "handoff_unavailable"),
-            Self::NodeNotServing => (StatusCode::SERVICE_UNAVAILABLE, "handoff_node_not_serving"),
-            Self::WindowClosed => (StatusCode::CONFLICT, "window_closed"),
-            Self::DirectOnly => (StatusCode::FORBIDDEN, "direct_only"),
-            Self::InputRefused => (StatusCode::CONFLICT, "input_refused"),
-            Self::NoFocusedTextInput => (StatusCode::CONFLICT, "no_focused_text_input"),
-        };
-        let message = matches!(self, Self::Closed).then_some(CLOSED_MESSAGE);
-        (status, Json(json!({"error": error, "message": message}))).into_response()
-    }
 }
