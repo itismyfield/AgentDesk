@@ -54,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::queued_provider::QueuedProvider;
-use super::queued_support::RECONCILED;
+use super::queued_support::{HEAD_UNKNOWN, RECONCILED};
 use super::{HumanInputRequest, InjectAttempt, SharedData, channel_name, live_tui_session};
 use crate::services::claude_tui::busy_inject;
 use crate::services::tui_input::human_frame;
@@ -94,7 +94,9 @@ pub(super) async fn mend(
         .session_transition_locks
         .lock(channel)
         .try_lock_owned();
-    let _transition = transition.ok()?;
+    let Ok(transition) = transition else {
+        return Some(InjectAttempt::HandbackFailed(HEAD_UNKNOWN));
+    };
     let head = mailbox.unknown_queued_head(persistence.clone()).await?;
     let bound = bound_transcript(shared, request).await?;
     let recorded = head.attempt.as_ref().map(|attempt| Recorded {
@@ -139,9 +141,9 @@ pub(super) async fn mend(
     if let Err(error) = mailbox.mend_queued_head(head, persistence, admission).await {
         let channel_id = channel.get();
         tracing::warn!(channel_id, primary, %error, "queued head proof was not applied");
-        return None;
+        return Some(InjectAttempt::HandbackFailed(HEAD_UNKNOWN));
     }
-    drop(_transition);
+    drop(transition);
     super::catch_up_race::confirmed(shared, &request.provider, channel, &sources).await;
     super::catch_up_race::mark_confirmed(shared, &request.provider, channel, &sources).await;
     tracing::info!(

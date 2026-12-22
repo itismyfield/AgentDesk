@@ -32,8 +32,8 @@ interface ApplySummaryItem {
 
 interface Step5OwnerConfirmProps {
   actionRow: string;
-  announceBotInfo: BotInfo | null;
-  announceToken: string;
+  commandBotInfo: BotInfo | null;
+  commandToken: string;
   applySummary: ApplySummaryItem[];
   borderInput: string;
   btnPrimary: string;
@@ -63,8 +63,8 @@ interface Step5OwnerConfirmProps {
 
 export function Step5OwnerConfirm({
   actionRow,
-  announceBotInfo,
-  announceToken,
+  commandBotInfo,
+  commandToken,
   applySummary,
   borderInput,
   btnPrimary,
@@ -120,7 +120,7 @@ export function Step5OwnerConfirm({
           <DetailItem label={tr("프로바이더 봇", "Provider Bot")}>
             {providerBots.map((bot) => `${providerLabel(bot.provider)}${bot.botInfo?.bot_name ? ` (${bot.botInfo.bot_name})` : ""}`).join(", ")}
           </DetailItem>
-          <DetailItem label={tr("통신 봇", "Comm")}>{announceBotInfo?.bot_name || (announceToken ? tr("설정됨", "Set") : tr("아직 없음", "Not set"))}</DetailItem>
+          <DetailItem label={tr("커맨드 봇", "Command")}>{commandBotInfo?.bot_name || (commandToken ? tr("설정됨", "Set") : tr("아직 없음", "Not set"))}</DetailItem>
           {notifyToken ? <DetailItem label={tr("알림 봇", "Notify")}>{tr("설정됨", "Set")}</DetailItem> : null}
           {selectedGuild ? <DetailItem label={tr("서버", "Server")}>{guilds.find((guild) => guild.id === selectedGuild)?.name || selectedGuild}</DetailItem> : null}
           {channelAssignments.map((assignment) => (
