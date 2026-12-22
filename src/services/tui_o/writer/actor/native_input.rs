@@ -35,6 +35,16 @@ impl NativePort {
 }
 
 #[cfg(unix)]
+pub use crate::services::herdr_launch::clear_epoch::Epoch as SafetyEpoch;
+
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct SafetyObservation {
+    pub origin: super::super::input_notices::NoticeOrigin,
+    pub refusal_key: Option<String>,
+}
+
+#[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
     fn notice_owner(
         &self,
@@ -44,6 +54,18 @@ pub trait EvidencePort: Send + Sync {
         _command_uuid: Option<&str>,
     ) -> Result<NoticeOwner, String> {
         Ok(NoticeOwner::Other)
+    }
+
+    fn safety_epoch(&self) -> Option<SafetyEpoch> {
+        None
+    }
+
+    fn safety_observations(
+        &self,
+        _epoch: SafetyEpoch,
+        _observations: Vec<SafetyObservation>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
     }
 
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {

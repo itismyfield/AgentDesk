@@ -77,7 +77,13 @@ fn scan_strict_terminator_idle_with_strictness(
         // A read error cannot prove the turn has ended → conservative Busy.
         return false;
     };
-    match scan_strict_terminator(provider, &window.lines, strictness, herdr_abort) {
+    match scan_strict_terminator(
+        provider,
+        &window.lines,
+        strictness,
+        herdr_abort,
+        window.window_covers_file,
+    ) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
         StrictTerminatorScan::Busy => return false,
         // Inconclusive over the whole file stays Busy; otherwise widen once (#3030).
@@ -91,7 +97,13 @@ fn scan_strict_terminator_idle_with_strictness(
     let Ok(wide) = read_recent_jsonl_window(path, TURN_STATE_MAX_TAIL_BYTES) else {
         return false;
     };
-    match scan_strict_terminator(provider, &wide.lines, strictness, herdr_abort) {
+    match scan_strict_terminator(
+        provider,
+        &wide.lines,
+        strictness,
+        herdr_abort,
+        wide.window_covers_file,
+    ) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
         // Still no terminator at the 1MB ceiling: stay Busy, not idle-by-default.
         StrictTerminatorScan::Busy
@@ -129,6 +141,7 @@ fn scan_strict_terminator(
     lines: &[String],
     strictness: TerminatorStrictness,
     herdr_abort: bool,
+    window_covers_file: bool,
 ) -> StrictTerminatorScan {
     let mut allow_torn_trailing_skip = true;
     for (rev_index, line) in lines.iter().rev().enumerate() {
@@ -163,12 +176,14 @@ fn scan_strict_terminator(
             return StrictTerminatorScan::Idle;
         }
         let claude = (*provider == ProviderKind::Claude).then(|| ClaudeRecord::new(&json));
-        if let Some(row) = claude {
-            match claude_classifier_ends_turn(row, &lines[..lines.len() - rev_index - 1]) {
-                Some(true) => return StrictTerminatorScan::ClassifierStopped,
-                None => return StrictTerminatorScan::ClassifierNeedsPrompt,
-                Some(false) => {}
-            }
+        if let Some(row) = claude
+            && (row.is_api_refusal() || row.classifier_target(None).is_some())
+        {
+            return claude_classifier_ends_turn(
+                row,
+                &lines[..lines.len() - rev_index - 1],
+                window_covers_file,
+            );
         }
         let classified = match provider {
             ProviderKind::Claude => claude.and_then(ClaudeRecord::turn_state),
@@ -216,6 +231,7 @@ pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool
         &window.lines,
         TerminatorStrictness::DrainReadiness,
         false,
+        window.window_covers_file,
     ) {
         StrictTerminatorScan::ClassifierStopped => Some(true),
         StrictTerminatorScan::ClassifierNeedsPrompt if !window.window_covers_file => None,
@@ -231,36 +247,67 @@ impl TuiTurnState {
         ClaudeRecord::new(row).classifier_target(session)
     }
 
+    pub fn claude_is_api_refusal(row: &Value) -> bool {
+        ClaudeRecord::new(row).is_api_refusal()
+    }
+
     pub(crate) fn claude_prompt_id(row: &Value) -> Option<&str> {
         ClaudeRecord::new(row).prompt_id()
     }
 }
 
-fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Option<bool> {
-    let Some(target) = row.classifier_target(None) else {
-        return Some(false);
-    };
+fn claude_classifier_ends_turn(
+    row: ClaudeRecord<'_>,
+    earlier: &[String],
+    window_covers_file: bool,
+) -> StrictTerminatorScan {
+    let mut rows = Vec::new();
+    let mut boundary = false;
+    let mut busy = false;
     for line in earlier.iter().rev().filter(|line| !line.trim().is_empty()) {
-        let Ok(prior) = serde_json::from_str::<Value>(line) else {
-            return Some(false);
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return StrictTerminatorScan::Busy;
         };
-        let prior = ClaudeRecord::new(&prior);
+        let prior = ClaudeRecord::new(&value);
         if prior.sidechain {
             continue;
         }
         if prior.turn_end() {
-            return Some(false);
+            if row.session_id().zip(prior.session_id()).is_none_or(|(a, b)| a == b) {
+                boundary = true;
+                break;
+            }
+            continue;
         }
-        if let Some(prompt) = prior.prompt_id() {
-            return Some(
-                prompt == target
-                    && row
-                        .classifier_target(prior.raw["sessionId"].as_str())
-                        .is_some(),
-            );
+        busy |= matches!(
+            prior.turn_state(),
+            Some(TuiTurnState::Streaming | TuiTurnState::UserSubmitted)
+        );
+        if prior.prompt_id().is_some()
+            || prior.root_output()
+            || prior.is_api_refusal()
+            || prior.classifier_target(None).is_some()
+        {
+            rows.push(value);
         }
     }
-    None
+    if !boundary && !window_covers_file {
+        return StrictTerminatorScan::ClassifierNeedsPrompt;
+    }
+    let mut prompts = ClaudeRefusalPrompts::default();
+    for value in rows.iter().rev() {
+        let _ = prompts.observe(ClaudeRecord::new(value));
+    }
+    let _ = prompts.observe(row);
+    if prompts.stopped() {
+        StrictTerminatorScan::ClassifierStopped
+    } else if busy || prompts.has_prompt() {
+        StrictTerminatorScan::Busy
+    } else if boundary {
+        StrictTerminatorScan::Idle
+    } else {
+        StrictTerminatorScan::Inconclusive
+    }
 }
 
 /// Under settlement and a caller's Herdr policy, a Codex `turn_aborted` ends the latest
@@ -358,6 +405,70 @@ mod tests {
         }
         let strictness = TerminatorStrictness::FinalizeAuthority;
         scan_strict_terminator_idle_with_strictness(&provider, file.path(), strictness, true)
+    }
+
+    #[test]
+    fn recorded_refusal_ends_only_its_own_prompt_in_completion_scan() {
+        let prompt = |id: &str| serde_json::json!({
+            "type": "user", "uuid": id, "sessionId": "s", "message": {"content": "prompt"}
+        });
+        let keyed = serde_json::json!({
+            "type": "system", "subtype": "model_refusal_no_fallback",
+            "sessionId": "s", "refusedUserMessageUuid": "u1"
+        });
+        let api = serde_json::json!({
+            "type": "assistant", "sessionId": "s", "isApiErrorMessage": true,
+            "message": {"stop_reason": "refusal"}
+        });
+        let scan_window = |rows: &[Value], full| {
+            let lines: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            scan_strict_terminator(
+                &ProviderKind::Claude,
+                &lines,
+                TerminatorStrictness::FinalizeAuthority,
+                false,
+                full,
+            )
+        };
+        let verdict = |rows: &[Value]| scan_window(rows, true);
+        assert_eq!(verdict(&[prompt("u1"), api.clone()]), StrictTerminatorScan::ClassifierStopped);
+        assert_eq!(
+            verdict(&[prompt("u1"), keyed.clone(), api.clone()]),
+            StrictTerminatorScan::ClassifierStopped
+        );
+        assert_eq!(
+            verdict(&[prompt("u1"), prompt("u2"), api.clone()]),
+            StrictTerminatorScan::Busy
+        );
+        assert_eq!(
+            verdict(&[prompt("u1"), prompt("u2"), keyed, api.clone(), api.clone()]),
+            StrictTerminatorScan::Busy
+        );
+        assert_eq!(
+            scan_window(&[prompt("u2"), api.clone()], false),
+            StrictTerminatorScan::ClassifierNeedsPrompt
+        );
+        assert_eq!(
+            scan_window(&[
+                serde_json::json!({"type": "system", "subtype": "turn_duration", "sessionId": "s"}),
+                prompt("u2"),
+                api.clone(),
+            ], false),
+            StrictTerminatorScan::ClassifierStopped
+        );
+        for (field, value) in [
+            ("isApiErrorMessage", serde_json::json!("true")),
+            ("isApiErrorMessage", serde_json::json!(false)),
+            ("isSidechain", serde_json::json!(true)),
+            ("sessionId", serde_json::json!("foreign")),
+        ] {
+            let mut suspect = api.clone();
+            suspect[field] = value;
+            assert_eq!(verdict(&[prompt("u1"), suspect]), StrictTerminatorScan::Busy, "{field}");
+        }
+        let mut wrong_reason = api;
+        wrong_reason["message"]["stop_reason"] = serde_json::json!("end_turn");
+        assert_eq!(verdict(&[prompt("u1"), wrong_reason]), StrictTerminatorScan::Busy);
     }
 
     fn codex(kind: &str, turn_id: Option<&str>) -> serde_json::Value {

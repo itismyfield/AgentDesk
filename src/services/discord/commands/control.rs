@@ -595,8 +595,7 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
         provider,
         channel_id,
         clear_source,
-        explicit_session_key,
-        None,
+        (explicit_session_key, None, None),
     )
     .await
 }
@@ -613,16 +612,73 @@ fn native_clear_is_herdr(
     })
 }
 
+pub(in crate::services::discord) type ClearAuthority<'a> =
+    Option<&'a (dyn Fn(ClearStage<'_>) -> bool + Sync)>;
+
+#[derive(Clone, Copy)]
+pub(in crate::services::discord) enum ClearStage<'a> {
+    Check,
+    Commit(&'a str),
+}
+pub(in crate::services::discord) const EXPIRED_CLEAR_CHOICE: &str = "이미 처리되었거나 만료된 선택지예요.";
+
+fn check_clear_authority(
+    authority: ClearAuthority<'_>,
+    stage: ClearStage<'_>,
+) -> Result<(), &'static str> {
+    if authority.is_some_and(|current| !current(stage)) {
+        return Err(EXPIRED_CLEAR_CHOICE);
+    }
+    Ok(())
+}
+
+async fn legacy_clear_target(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    explicit_key: Option<&str>,
+) -> Option<String> {
+    let memory = shared.core.lock().await.sessions.get(&channel)?.session_id.clone()?;
+    let pool = shared.pg_pool.as_ref()?;
+    let resolved = resolve_session_key_for_clear(http, shared, channel, provider).await;
+    let key = choose_clear_session_key(explicit_key, resolved)?;
+    let stored = crate::db::dispatched_sessions::load_provider_session_ids_pg(
+        pool, &key, Some(provider.as_str()),
+    )
+    .await.ok()??;
+    if stored.claude_session_id.is_none() && stored.raw_provider_session_id.is_none() {
+        return None;
+    }
+    Some(serde_json::json!([
+        "legacy",
+        stored.resolved_session_key,
+        stored.claude_session_id,
+        stored.raw_provider_session_id,
+        memory
+    ]).to_string())
+}
+
+type ClearContext<'a, 'b, 'c> = (
+    Option<&'a str>,
+    Option<&'b mut clear_audit::ClearAudit<'c>>,
+    ClearAuthority<'a>,
+);
+
 async fn clear_channel_session_state_with_audit(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     clear_source: &str,
-    explicit_session_key: Option<&str>,
-    mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
+    (explicit_session_key, mut audit, authority): ClearContext<'_, '_, '_>,
 ) -> anyhow::Result<ClearReport> {
+    check_clear_authority(authority, ClearStage::Check).map_err(anyhow::Error::msg)?;
+    let _manual_completion;
+    let _card_completion;
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
+    #[cfg(unix)]
+    let mut clear_driver = None;
     #[cfg(unix)]
     if let Some(result) = native::settlement::route_clear(
         shared,
@@ -634,7 +690,9 @@ async fn clear_channel_session_state_with_audit(
             audit
                 .as_deref_mut()
                 .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
+            authority,
         ),
+        &mut clear_driver,
         native::CLEAR_ACTIONS,
     )
     .await
@@ -644,6 +702,7 @@ async fn clear_channel_session_state_with_audit(
                 channel_id: channel_id.get(),
                 ..ClearReport::from_native(&progress)
             },
+            Err(detail) if detail == EXPIRED_CLEAR_CHOICE => return Err(anyhow::Error::msg(detail)),
             Err(detail) => {
                 let mut report = ClearReport {
                     channel_id: channel_id.get(),
@@ -654,25 +713,34 @@ async fn clear_channel_session_state_with_audit(
                 report
             }
         };
-        return clear_teardown::finish(channel_id.get(), report).await;
+        return clear_teardown::finish(http, shared, channel_id, report).await;
     }
     let mut report = ClearReport {
         channel_id: channel_id.get(),
         ..ClearReport::default()
     };
     // A pane effect holding the transition is waited out for the usual window, then overtaken.
-    let _completion = super::super::router::SessionTransitionCompletion::new(shared, channel_id);
-    // Clear registration must reopen before completion wakes the next owner input.
-    let clear_epoch = crate::services::herdr_launch::clear_epoch::begin_clear(
-        provider.as_str(),
-        &shared.token_hash,
-        channel_id.get(),
+    let completion = || super::super::router::SessionTransitionCompletion::new(shared, channel_id);
+    _manual_completion = authority.is_none().then(completion);
+    let begin_clear = || crate::services::herdr_launch::clear_epoch::begin_clear(
+        provider.as_str(), &shared.token_hash, channel_id.get()
     );
+    let manual_epoch = authority.is_none().then(begin_clear);
     let transition = shared.session_transition_locks.lock(channel_id);
     let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
     let mut transition_guard = tokio::time::timeout(wait, transition.lock_owned())
         .await
         .ok();
+    check_clear_authority(authority, ClearStage::Check).map_err(anyhow::Error::msg)?;
+    if authority.is_some() && transition_guard.is_none() {
+        anyhow::bail!("safety refusal clear transition busy");
+    }
+    _card_completion = authority.is_some().then(completion);
+    let clear_epoch = manual_epoch.unwrap_or_else(begin_clear);
+    #[cfg(unix)]
+    if authority.is_some() && clear_epoch.overlapped_startup() {
+        anyhow::bail!("safety refusal clear overlaps an unconfirmed launch");
+    }
     if transition_guard.is_none() {
         tracing::warn!(
             channel_id = channel_id.get(),
@@ -696,14 +764,21 @@ async fn clear_channel_session_state_with_audit(
             &mut transition_guard,
             &mut report,
             audit.as_deref_mut(),
+            authority,
         ))
         .await
     {
-        return clear_teardown::finish(channel_id.get(), report).await;
+        return clear_teardown::finish(http, shared, channel_id, report).await;
     }
     if let Some(audit) = audit.as_deref_mut() {
         // Stage only in-memory target info before queue discard so a sessions lock cannot block clear.
         audit.checkpoint(explicit_session_key).await;
+    }
+    if authority.is_some() {
+        let target = legacy_clear_target(http, shared, provider, channel_id, explicit_session_key)
+            .await
+            .ok_or_else(|| anyhow::Error::msg(EXPIRED_CLEAR_CHOICE))?;
+        check_clear_authority(authority, ClearStage::Commit(&target)).map_err(anyhow::Error::msg)?;
     }
     // The clear commits here, in memory: no write below can restore what it discarded.
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
@@ -763,7 +838,7 @@ async fn clear_channel_session_state_with_audit(
     .await;
 
     drop(first_pause);
-    clear_teardown::finish(channel_id.get(), report).await
+    clear_teardown::finish(http, shared, channel_id, report).await
 }
 
 /// /stop — Cancel in-progress AI request

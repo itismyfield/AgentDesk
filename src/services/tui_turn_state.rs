@@ -11,6 +11,7 @@ const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 
 #[path = "tui_turn_state/claude_meta.rs"]
 mod claude_meta;
+pub(crate) use claude_meta::ClaudeRefusalPrompts;
 pub use claude_meta::native_notification_turn_open;
 pub(crate) use claude_meta::{
     CompactionStep, IdleCompaction, claude_idle_without_marker, claude_interrupt_text,

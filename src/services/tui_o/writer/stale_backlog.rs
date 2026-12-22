@@ -11,8 +11,8 @@ use super::turn_summary::claude_resume_chrome_row;
 use crate::services::tui_o::shadow::capture::{Fingerprint, observation::ObservationCapture};
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify, row_key};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId, TURN_SUMMARY_SUFFIX,
-    UnitKind,
+    CaptureOutcome, CapturedRecord, IDENTITY_VERSION, MAX_READ_BYTES, SAFETY_REFUSAL_IDENTITY_VERSION,
+    ShadowProvider, SourceId, THINKING_LABEL_VERSION, TURN_SUMMARY_SUFFIX, UnitKind,
 };
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::SettledCoord;
@@ -25,7 +25,7 @@ impl BacklogScan {
         source: &SourceId,
         record: &CapturedRecord,
         parsed: Option<&(serde_json::Value, Vec<RecordFact>)>,
-        legacy_thinking: bool,
+        identity_version: u32,
     ) {
         if self.through.is_some_and(|through| through != record.start) {
             self.abandon();
@@ -46,9 +46,20 @@ impl BacklogScan {
             {
                 return;
             }
-            if let Some((_, Some(id))) = &self.open
-                && TuiTurnState::claude_classifier_target(value, expected) == Some(id.as_str())
-            {
+            let target = self
+                .refusal_prompts
+                .observe(value, expected, identity_version);
+            let closed = if identity_version >= SAFETY_REFUSAL_IDENTITY_VERSION {
+                target.is_some() && self.refusal_prompts.is_empty()
+            } else {
+                self.open
+                    .as_ref()
+                    .and_then(|(_, id)| id.as_deref())
+                    .is_some_and(|open| {
+                        TuiTurnState::claude_classifier_target(value, expected) == Some(open)
+                    })
+            };
+            if closed {
                 return self.close(record.end, None);
             }
         }
@@ -71,13 +82,14 @@ impl BacklogScan {
                 {
                     self.close(record.end, Some(record.start));
                 }
+                RecordFact::Unit(_, _, UnitContent::Excluded("safety_classifier_refusal")) => {}
                 RecordFact::Unit(key, kind @ (UnitKind::Body | UnitKind::Tool), content) => {
                     if self.open.is_some() && self.first.is_none() {
                         self.first = Some(key.clone());
                     }
                     let kind = match (kind, content) {
                         (UnitKind::Tool, _) => ProgressKind::Tool,
-                        (_, UnitContent::Thinking(_)) if legacy_thinking => {
+                        (_, UnitContent::Thinking(_)) if identity_version < THINKING_LABEL_VERSION => {
                             ProgressKind::LegacyThinking
                         }
                         (_, UnitContent::Thinking(_)) => ProgressKind::Thinking,
@@ -108,6 +120,7 @@ impl BacklogScan {
     fn abandon(&mut self) {
         self.open = None;
         self.first = None;
+        self.refusal_prompts = Default::default();
     }
 
     fn read_tail(
@@ -132,7 +145,7 @@ impl BacklogScan {
                     let facts = classify(provider, &value);
                     (value, facts)
                 });
-                self.read(provider, source, &record, parsed.as_ref(), false);
+                self.read(provider, source, &record, parsed.as_ref(), IDENTITY_VERSION);
             }
         }
         capture.validate_handoff().ok()
@@ -215,6 +228,19 @@ impl BootBacklog {
         Self { provider, scan }
     }
 
+    #[cfg(unix)]
+    pub(super) fn safety_floors(&self) -> HashMap<SourceId, u64> {
+        self.scan
+            .iter()
+            .map(|(source, scan)| {
+                let through = scan
+                    .spool_through
+                    .max(scan.native.as_ref().map_or(0, |stamp| stamp.len));
+                (source.clone(), through)
+            })
+            .collect()
+    }
+
     pub(super) fn observe(
         &mut self,
         source: &SourceId,
@@ -228,13 +254,7 @@ impl BootBacklog {
                     .spool_through
                     .max(scan.native.as_ref().map_or(0, |stamp| stamp.len))
         {
-            scan.read(
-                self.provider,
-                source,
-                record,
-                parsed,
-                identity_version < crate::services::tui_o::shadow::THINKING_LABEL_VERSION,
-            );
+            scan.read(self.provider, source, record, parsed, identity_version);
         }
     }
 
@@ -378,5 +398,70 @@ impl StaleProgress {
                     .cursor(source)
                     .is_none_or(|cursor| cursor.retired || cursor.captured_through >= *through)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::tui_o::shadow::identity::classify_with_version;
+    use serde_json::json;
+
+    #[test]
+    fn refusal_preview_uses_spool_version_and_keeps_excluded_api_out_of_footer_anchor() {
+        let provider = ShadowProvider::Claude;
+        let version = SAFETY_REFUSAL_IDENTITY_VERSION;
+        let source = SourceId {
+            dev: 1,
+            ino: 1,
+            path: "root.jsonl".into(),
+            session_id: "s".into(),
+        };
+        let prompt = |id| json!({"type":"user","sessionId":"s","uuid":id,
+            "message":{"role":"user","content":"prompt"}});
+        let refused = json!({"type":"system","subtype":"model_refusal_no_fallback",
+            "sessionId":"s","refusedUserMessageUuid":"u1"});
+        let api = json!({"type":"assistant","sessionId":"s","uuid":"api","isApiErrorMessage":true,
+            "message":{"stop_reason":"refusal","content":[{"type":"text","text":"refusal"}]}});
+        let response = json!({"type":"assistant","sessionId":"s","uuid":"reply","apiBlockIndex":0,
+            "message":{"id":"reply","content":[{"type":"text","text":"reply"}]}});
+        let end = json!({"type":"system","subtype":"turn_duration"});
+        let scan = |rows: Vec<(u32, serde_json::Value)>| {
+            let mut scan = BacklogScan::default();
+            for (i, (version, value)) in rows.into_iter().enumerate() {
+                let facts = classify_with_version(provider, &value, version);
+                let record = CapturedRecord {
+                    start: i as u64,
+                    end: i as u64 + 1,
+                    line: value.to_string().into_bytes(),
+                };
+                scan.read(provider, &source, &record, Some(&(value, facts)), version);
+            }
+            scan
+        };
+
+        let modern = scan(vec![
+            (version - 1, prompt("u1")),
+            (version, prompt("u2")),
+            (version, refused.clone()),
+            (version, api.clone()),
+            (version, response),
+            (version, end),
+        ]);
+        assert_eq!(modern.closed, [0..6]);
+        assert!(!modern.answers.contains("api#safety_refusal_api"));
+        assert!(matches!(
+            modern.progress.as_slice(),
+            [(ProgressKind::Footer, key, _)] if key == "reply:0"
+        ));
+
+        let legacy = scan(vec![
+            (version - 1, prompt("u1")),
+            (version - 1, refused),
+            (version - 1, api),
+        ]);
+        assert_eq!(legacy.closed, [0..2]);
+        assert_eq!(legacy.open, Some((2, Some("api".into()))));
+        assert!(legacy.answers.contains("api"));
     }
 }

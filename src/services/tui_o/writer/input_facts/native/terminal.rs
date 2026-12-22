@@ -143,7 +143,7 @@ impl Evidence {
             return false;
         }
         let (Some(prompt), Some(source), Some(line)) = (
-            self.run.as_ref().and_then(|run| run.native_id.as_deref()),
+            self.membership_row.as_deref(),
             self.ticket.source.as_ref(),
             bytes
                 .strip_suffix(b"\n")
@@ -154,10 +154,15 @@ impl Evidence {
         let Ok(value) = serde_json::from_slice(line) else {
             return false;
         };
-        crate::services::tui_turn_state::TuiTurnState::claude_classifier_target(
-            &value,
-            Some(&source.session_id),
-        ) == Some(prompt)
+        source.provider == "claude"
+            && self.closer_range.is_some_and(|(start, end)| {
+                self.membership_range.is_some_and(|(_, member_end)| member_end <= start)
+                    && end.checked_sub(start) == Some(bytes.len() as u64)
+                    && self.range.1 == end
+            })
+            && crate::services::agent_protocol::claude_record::ClaudeRecord::new(&value)
+                .classifier_target_for_prompt(Some(prompt), Some(&source.session_id))
+                .is_some()
     }
 }
 

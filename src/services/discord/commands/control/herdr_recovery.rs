@@ -8,7 +8,7 @@ use tokio::sync::OwnedMutexGuard;
 use super::super::super::{SharedData, inflight};
 use super::clear_audit::ClearAudit;
 use super::clear_report::ExecutionCleanup;
-use super::{ClearReport, native};
+use super::{ClearAuthority, ClearReport, ClearStage, check_clear_authority, native};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
@@ -26,6 +26,7 @@ pub(super) async fn clear(
     guard: &mut Option<OwnedMutexGuard<()>>,
     report: &mut ClearReport,
     audit: Option<&mut ClearAudit<'_>>,
+    authority: ClearAuthority<'_>,
 ) -> bool {
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
     if !root_replaced::supports_recovery(provider) {
@@ -74,6 +75,10 @@ pub(super) async fn clear(
             .checkpoint_hosted(row.session_id(), row.session_key())
             .await;
     }
+    if check_clear_authority(authority, ClearStage::Check).is_err() {
+        report.execution = Some(ExecutionCleanup::Superseded);
+        return true;
+    }
     if let Some(candidate) = candidate.as_ref() {
         root_replaced::remember_candidate(candidate);
     }
@@ -84,6 +89,13 @@ pub(super) async fn clear(
     let (original, excluded) = original_execution(shared, provider, channel).await;
     let reason = original.err();
     let logical = record.owner.logical_key.as_str();
+    if authority.is_some() {
+        let target = format!("herdr:{}:{}", row.session_id(), record.execution_nonce);
+        if check_clear_authority(authority, ClearStage::Commit(&target)).is_err() {
+            report.execution = Some(ExecutionCleanup::Superseded);
+            return true;
+        }
+    }
     discard_waiting(shared, provider, channel, Some(logical), &excluded, report).await;
     if via_parent.is_some() && record.state == HostedState::Retired {
         use super::clear_teardown::{HerdrEnd, end_herdr};

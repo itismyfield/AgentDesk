@@ -62,6 +62,9 @@ mod work_dispatch {
             "observe",
             "large",
             "original",
+            "api",
+            "foreign-companion",
+            "unproven-api",
         ] {
             refusal_case(&fixture, case).await;
         }
@@ -91,6 +94,9 @@ mod work_dispatch {
             "successor" => 40,
             "same-generation-successor" => 50,
             "large" => 60,
+            "api" => 70,
+            "foreign-companion" => 80,
+            "unproven-api" => 90,
             _ => 10 * (generation - 1 + u64::from(observe)),
         };
         let channel = 1_430_000_000_000_008_748 + offset;
@@ -161,6 +167,11 @@ mod work_dispatch {
                 "isSidechain":false,"content":"","refusedUserMessageUuid":"own"
             })
         );
+        let api = format!(
+            "{}\n",
+            json!({"type":"assistant","uuid":"error","sessionId":"native",
+                "isApiErrorMessage":true,"message":{"stop_reason":"refusal"}})
+        );
         let opening = member.len() as u64;
         let between = if case == "large" {
             format!(
@@ -168,8 +179,17 @@ mod work_dispatch {
                 json!({"type":"progress","detail":"x".repeat(1 << 20)})
             )
             .repeat(17)
+        } else if case == "unproven-api" {
+            api.clone()
+        } else if case == "foreign-companion" {
+            refusal.replace(r#""refusedUserMessageUuid":"own""#, r#""refusedUserMessageUuid":"previous""#)
         } else {
             String::new()
+        };
+        let refusal = match case {
+            "api" | "foreign-companion" => api,
+            "unproven-api" => format!("{}\n", json!({"type":"system","subtype":"turn_duration","durationMs":157})),
+            _ => refusal,
         };
         let refusal_start = opening + between.len() as u64;
         let end = refusal_start + refusal.len() as u64;
@@ -184,7 +204,7 @@ mod work_dispatch {
             opening,
             (opening, refusal_start, end),
             "own".into(),
-            Disposition::Cancelled,
+            if case == "unproven-api" { Disposition::Executed } else { Disposition::Cancelled },
         );
         exact_member(&owner, &id, &f, opening, end).await;
         let mut store = owner.lock().await;
@@ -223,7 +243,12 @@ mod work_dispatch {
             )
         };
         assert!(capture(Some([refusal_start + 1, end])).is_err());
-        if case == "large" {
+        if matches!(case, "foreign-companion" | "unproven-api") {
+            assert!(capture(Some([refusal_start, end])).is_err());
+            assert_eq!(capture(None).unwrap().1.reason, EffectReason::Outcome);
+            return;
+        }
+        if matches!(case, "large" | "api") {
             assert!(matches!(
                 capture(None).unwrap().1.reason,
                 EffectReason::ClassifierRefused { .. }

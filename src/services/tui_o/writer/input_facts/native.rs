@@ -218,6 +218,11 @@ mod projection {
         },
     }
     enum Edge {
+        Refused {
+            range: (u64, u64),
+            prompt: String,
+            closes_run: bool,
+        },
         Opened {
             range: (u64, u64),
             native_turn_id: Option<String>,
@@ -243,6 +248,7 @@ mod projection {
         binding: SourceBinding,
         facts: Vec<Fact>,
         tracker: TurnTracker,
+        refusal_prompts: super::super::RefusalPrompts,
         awaiting_first_reply: Option<usize>,
         state: super::super::TurnState,
         through: u64,
@@ -289,6 +295,7 @@ mod projection {
             rollout: Default::default(),
             facts: Vec::new(),
             tracker: TurnTracker::starting_at(0),
+            refusal_prompts: Default::default(),
             awaiting_first_reply: None,
             state: super::super::TurnState::Idle,
             through: offset,
@@ -344,16 +351,16 @@ mod projection {
                         .is_some_and(|blocks| {
                             blocks.iter().any(|block| block["type"] == "tool_use")
                         });
-                let facts = if summary {
-                    Vec::new()
+                let (facts, refusal) = if summary {
+                    (Vec::new(), None)
                 } else if completed_reply
                     && value["message"]["content"]
                         .as_array()
                         .is_some_and(Vec::is_empty)
                 {
-                    vec![RecordFact::Assistant]
+                    (vec![RecordFact::Assistant], None)
                 } else {
-                    super::super::scoped_facts(&projection.binding, &projection.state, &value)
+                    projection.scoped(&value)
                 };
                 if (closed || alternate_end) && (duration || !facts.is_empty())
                     || abnormal && (closed || opened.is_none())
@@ -371,7 +378,7 @@ mod projection {
                 alternate_end |= abnormal;
                 let range = (record.start, record.end);
                 projection
-                    .read_value(range, &value, &record.line, facts)
+                    .read_value(range, &value, &record.line, (facts, refusal))
                     .ok()?;
                 let edges = projection
                     .facts
@@ -401,7 +408,7 @@ mod projection {
                         closed = true;
                         false
                     }
-                    [Edge::Closed { .. }] if !duration => {
+                    [Edge::Closed { .. } | Edge::Refused { closes_run: true, .. }] if !duration => {
                         queued.closed();
                         alternate_end = true;
                         false
@@ -444,6 +451,7 @@ mod projection {
                     rollout: Default::default(),
                     facts: Vec::new(),
                     tracker: TurnTracker::starting_at(0),
+                    refusal_prompts: Default::default(),
                     awaiting_first_reply: None,
                     state: super::super::TurnState::Unknown,
                     through: 0,
@@ -670,18 +678,29 @@ mod projection {
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
-            let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
-            self.read_value(range, &value, line, facts)
+            let scoped = self.scoped(&value);
+            self.read_value(range, &value, line, scoped)
+        }
+        fn scoped(&mut self, value: &Value) -> (Vec<RecordFact>, Option<String>) {
+            super::super::scoped_facts(&self.binding, &self.state, &mut self.refusal_prompts, value)
         }
         fn read_value(
             &mut self,
             range: (u64, u64),
             value: &Value,
             line: &[u8],
-            facts: Vec<RecordFact>,
+            (facts, refusal): (Vec<RecordFact>, Option<String>),
         ) -> Result<(), String> {
             let row = row_key(value);
+            let classification_refusal = refusal.is_some();
             let mut boundaries = Vec::new();
+            if let Some(prompt) = refusal {
+                boundaries.push(Edge::Refused {
+                    range,
+                    prompt,
+                    closes_run: self.refusal_prompts.is_empty(),
+                });
+            }
             let strict = terminal::strict(&facts);
             for fact in facts {
                 if let (
@@ -727,7 +746,7 @@ mod projection {
                                 native_turn_id: native_turn_id.clone(),
                             })
                         }
-                        _ if self.state != super::super::TurnState::Idle => {
+                        _ if self.state != super::super::TurnState::Idle && !classification_refusal => {
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, value),
@@ -755,7 +774,9 @@ mod projection {
                     followed_by_reply: false,
                 },
             });
-            if ((value["type"] == "assistant" && value["isMeta"] != true)
+            if ((value["type"] == "assistant"
+                && value["isMeta"] != true
+                && !super::super::aborted(self.binding.provider, value))
                 || (strict && value["type"] == "system" && value["subtype"] == "turn_duration"))
                 && let Some(start) = self.awaiting_first_reply.take()
             {

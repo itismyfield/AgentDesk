@@ -12,10 +12,11 @@ use super::input_notices::NoticeOrigin;
 use super::pieces::UnitDeriver;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
 use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, SourceCapture, file_match};
-use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
+use crate::services::tui_o::shadow::identity::{RecordFact, RefusalPrompts, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, ShadowProvider, SourceAnomalyKind, SourceBinding, SourceId, UnitKey,
+    CapturedRecord, SAFETY_REFUSAL_IDENTITY_VERSION, ShadowProvider,
+    SourceAnomalyKind, SourceBinding, SourceId, UnitKey,
 };
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
@@ -339,6 +340,7 @@ fn verify(
 
 struct Window {
     tracker: TurnTracker,
+    refusal_prompts: RefusalPrompts,
     open_after: Option<u64>,
     native_id: Option<String>,
     keys: BTreeSet<UnitKey>,
@@ -365,6 +367,14 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    #[cfg(unix)]
+    pub(super) fn safety_execution_ended(&self, origin: &super::input_notices::NoticeOrigin) -> bool {
+        self.ends.iter().any(|end| {
+            end.tmux_session == origin.logical_session
+                && end.execution_nonce == origin.execution_nonce
+        })
+    }
+
     #[cfg(unix)]
     pub(super) fn install_verified(
         &mut self,
@@ -411,6 +421,7 @@ impl Projection {
         self.applied.insert(end.end_id.clone());
         let keys = std::mem::take(&mut window.keys);
         window.tracker = TurnTracker::starting_at(0);
+        window.refusal_prompts = RefusalPrompts::default();
         window.open_after = None;
         window.native_id = None;
         window.idle = true;
@@ -429,15 +440,17 @@ impl Projection {
     pub(super) fn observe(
         &mut self,
         (channel_id, provider): (u64, ShadowProvider),
-        key: &str,
+        (key, source): (&str, &SourceId),
         record: &CapturedRecord,
         parsed: Option<&(serde_json::Value, Vec<RecordFact>)>,
+        version: u32,
     ) {
         let window = self
             .windows
             .entry(key.to_owned())
             .or_insert_with(|| Window {
                 tracker: TurnTracker::starting_at(record.start),
+                refusal_prompts: RefusalPrompts::default(),
                 idle: record.start == 0,
                 prefix: (record.start == 0).then(Sha256::new),
                 through: record.start,
@@ -448,6 +461,18 @@ impl Projection {
             });
         record.hash_into(&mut window.prefix, &mut window.through);
         if let Some((value, facts)) = parsed {
+            let refusal = provider == ShadowProvider::Claude
+                && window.refusal_prompts
+                    .observe(value, Some(&source.session_id), version)
+                    .is_some()
+                && version >= SAFETY_REFUSAL_IDENTITY_VERSION
+                && window.refusal_prompts.is_empty();
+            let closer = RecordFact::Idle(window.native_id.clone());
+            let facts = if refusal {
+                std::slice::from_ref(&closer)
+            } else {
+                facts.as_slice()
+            };
             let row = row_key(value);
             for fact in facts {
                 if let RecordFact::Idle(Some(close)) = fact
@@ -693,6 +718,7 @@ pub(super) struct BacklogScan {
     pub(super) spool_through: u64,
     pub(super) physical_ends: HashSet<u64>,
     pub(super) through: Option<u64>,
+    pub(super) refusal_prompts: RefusalPrompts,
     pub(super) open: Option<(u64, Option<String>)>,
     pub(super) closed: Vec<Range<u64>>,
     pub(super) progress: Vec<(ProgressKind, String, Range<u64>)>,

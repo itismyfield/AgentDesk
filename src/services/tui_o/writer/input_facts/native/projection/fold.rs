@@ -255,6 +255,36 @@ pub(super) fn reduce(
                         opened_members.push(owner);
                     }
                 }
+                Edge::Refused {
+                    range,
+                    prompt,
+                    closes_run,
+                } => {
+                    if let Some(current) = &run {
+                        for (i, membership) in member.iter_mut().enumerate() {
+                            if membership.as_ref().is_some_and(|owned| {
+                                owned.run == *current
+                                    && owned.row.as_deref() == Some(prompt.as_str())
+                            }) && !ambiguous[i]
+                                && registered[i].barrier.is_none()
+                                && results[i].is_none()
+                                && registered[i].receipts.iter().any(|known| known == prompt)
+                                && let Some(owned) = membership.take()
+                            {
+                                barriers[i] = None;
+                                results[i] = Some(owned.close(
+                                    registered[i],
+                                    *range,
+                                    Disposition::Cancelled,
+                                ));
+                            }
+                        }
+                    }
+                    if *closes_run {
+                        run = None;
+                        last_boundary = range.1;
+                    }
+                }
                 Edge::Closed { range, aborted, .. } => {
                     last_boundary = range.1;
                     if let Some(closing) = run.take() {

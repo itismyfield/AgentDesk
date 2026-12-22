@@ -522,3 +522,90 @@ fn codex_consumption_needs_the_matching_named_close_after_restart() {
     assert_eq!(result[1].ticket, b);
     assert_eq!(result[1].disposition, Disposition::Cancelled);
 }
+
+#[test]
+fn joined_prompt_survives_paired_classifier_refusal_and_completes() {
+    use crate::services::tui_o::shadow::CapturedRecord;
+    use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
+
+    let f = Fixture::new();
+    let first = f.register_as("first-refusal", "first", true);
+    let joined = f.register("joined-survives", "joined");
+    f.receipt(&first, "u1", "first");
+    f.receipt(&joined, "u2", "joined");
+    let system = json!({"type":"system","subtype":"model_refusal_no_fallback",
+        "uuid":"s1","sessionId":"parent","refusedUserMessageUuid":"u1"});
+    let api = json!({"type":"assistant","isApiErrorMessage":true,"uuid":"a1","sessionId":"parent",
+        "message":{"stop_reason":"refusal","content":[{"type":"text","text":"blocked"}]}});
+    f.append(&[
+        user("u1", "first"),
+        user("u2", "joined"),
+        system.clone(),
+        api.clone(),
+    ]);
+
+    let registrations = f.history.native_evidence_registrations().unwrap();
+    let evidence = f.reopen().evidence(&registrations).unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].ticket, first);
+    assert_eq!(evidence[0].disposition, Disposition::Cancelled);
+    assert!(evidence[0].matches_classifier_closer(format!("{system}\n").as_bytes()));
+
+    let mut facts = InputFacts::open(f.binding.clone()).unwrap();
+    assert!(matches!(
+        facts.poll(u64::MAX).unwrap().state,
+        super::super::TurnState::Open { .. }
+    ));
+    let reply = json!({"type":"assistant","uuid":"u2-reply","sessionId":"parent","apiBlockIndex":0,
+        "message":{"id":"reply","stop_reason":"end_turn","content":[{"type":"text","text":"joined answer"}]}});
+    f.append(&[reply.clone(), close()]);
+    let evidence = f.reopen().evidence(&registrations).unwrap();
+    let executed = evidence.iter().find(|row| row.ticket == joined).unwrap();
+    assert_eq!(executed.disposition, Disposition::Executed);
+    assert_eq!(facts.poll(u64::MAX).unwrap().state, super::super::TurnState::Idle);
+
+    let mut deriver = UnitDeriver::new(f.binding.channel_id, ShadowProvider::Claude);
+    deriver.enter_source(&f.binding.source);
+    let mut offset = 0;
+    let pieces: Vec<_> = [user("u1", "first"), user("u2", "joined"), system, api.clone(), api, reply, close()]
+        .into_iter()
+        .flat_map(|value| {
+            let line = value.to_string().into_bytes();
+            let record = CapturedRecord {
+                start: offset,
+                end: offset + line.len() as u64 + 1,
+                line,
+            };
+            offset = record.end;
+            deriver.derive(&record)
+        })
+        .filter_map(|item| match item {
+            Derived::Piece(piece) => Some(piece.unit_key.native_key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pieces, ["u1#safety_classifier", "reply:0"]);
+}
+
+#[test]
+fn standalone_classifier_api_refusal_has_evidence_and_is_not_an_assistant_in_v13() {
+    use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify_with_version};
+    use crate::services::tui_o::shadow::IDENTITY_VERSION;
+
+    let f = Fixture::new();
+    let ticket = f.register("api-refusal", "prompt");
+    f.receipt(&ticket, "u1", "prompt");
+    let api = json!({"type":"assistant","isApiErrorMessage":true,"uuid":"a1","sessionId":"parent",
+        "message":{"stop_reason":"refusal","content":[{"type":"text","text":"blocked"}]}});
+    f.append(&[user("u1", "prompt"), api.clone()]);
+    let registrations = f.history.native_evidence_registrations().unwrap();
+    let evidence = f.reopen().evidence(&registrations).unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].ticket, ticket);
+    assert_eq!(evidence[0].disposition, Disposition::Cancelled);
+    assert!(evidence[0].matches_classifier_closer(format!("{api}\n").as_bytes()));
+    let modern = classify_with_version(ShadowProvider::Claude, &api, IDENTITY_VERSION);
+    assert!(matches!(modern.as_slice(), [RecordFact::Unit(_, _, UnitContent::Excluded("safety_classifier_refusal"))]));
+    let old = classify_with_version(ShadowProvider::Claude, &api, 12);
+    assert!(matches!(old.as_slice(), [RecordFact::Assistant, RecordFact::Unit(_, _, UnitContent::Payload(text))] if text == "blocked"));
+}

@@ -13,12 +13,12 @@ use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::tui_o::shadow::identity::{
-    RecordFact, UnitContent, classify_with_version, claude_turn_end, codex_announced_body,
+    RecordFact, RefusalPrompts, UnitContent, classify_with_version, codex_announced_body,
 };
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, IDENTITY_VERSION, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey,
+    CapturedRecord, IDENTITY_VERSION, SAFETY_REFUSAL_IDENTITY_VERSION, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey,
     UnitKind,
 };
 use crate::services::tui_o::store::ledger::SettledCoord;
@@ -101,6 +101,22 @@ enum UnitProjection {
     PhysicalEnd(u32),
 }
 
+#[cfg(unix)]
+#[derive(Default)]
+struct LiveSafety {
+    through: HashMap<SourceId, u64>,
+    events: Vec<super::actor::native_input::SafetyObservation>,
+}
+
+#[cfg(unix)]
+impl LiveSafety {
+    fn floor(&mut self, source: &SourceId) -> &mut u64 {
+        self.through
+            .entry(SourceId { dev: 0, ..source.clone() })
+            .or_default()
+    }
+}
+
 pub struct UnitDeriver {
     channel: u64,
     provider: ShadowProvider,
@@ -114,7 +130,9 @@ pub struct UnitDeriver {
     restart: super::restart_end::Projection,
     pub(super) boot_backlog: Option<super::restart_end::BootBacklog>,
     source: Option<SourceId>,
-    classifier_prompts: HashMap<Option<SourceId>, String>,
+    #[cfg(unix)]
+    live_safety: Option<LiveSafety>,
+    classifier_prompts: HashMap<Option<SourceId>, RefusalPrompts>,
     user_uploads: UserUploads,
     owed_coords: Option<HashMap<OwedCoordKey, Option<SettledCoord>>>,
 }
@@ -145,6 +163,8 @@ impl UnitDeriver {
             restart: super::restart_end::Projection::default(),
             boot_backlog: None,
             source: None,
+            #[cfg(unix)]
+            live_safety: None,
             classifier_prompts: HashMap::new(),
             user_uploads: UserUploads::default(),
             owed_coords: None,
@@ -323,6 +343,36 @@ impl UnitDeriver {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn enable_safety_observation(&mut self, through: HashMap<SourceId, u64>) {
+        let mut live = LiveSafety::default();
+        for (source, end) in through {
+            let floor = live.floor(&source);
+            *floor = (*floor).max(end);
+        }
+        self.live_safety = Some(live);
+    }
+
+    #[cfg(unix)]
+    pub(super) fn take_safety_observations(
+        &mut self,
+    ) -> Vec<super::actor::native_input::SafetyObservation> {
+        self.live_safety
+            .as_mut()
+            .map_or_else(Vec::new, |live| std::mem::take(&mut live.events))
+    }
+
+    pub(super) fn without_safety<R>(&mut self, step: impl FnOnce(&mut Self) -> R) -> R {
+        #[cfg(unix)]
+        let live = self.live_safety.take();
+        let result = step(self);
+        #[cfg(unix)]
+        {
+            self.live_safety = live;
+        }
+        result
+    }
+
     pub(super) fn derive_owed(
         &mut self,
         (source, key): (&SourceId, &str),
@@ -331,17 +381,19 @@ impl UnitDeriver {
         notice_origin: impl Fn() -> Result<NoticeOrigin, String>,
     ) -> Vec<Derived> {
         self.enter_source(source);
-        let mut parsed = self.classify_record(record, IDENTITY_VERSION);
+        let projection_version = version.max(SAFETY_REFUSAL_IDENTITY_VERSION - 1);
+        let mut parsed = self.classify_record(record, projection_version);
         self.restart.observe(
             (self.channel, self.provider),
-            key,
+            (key, source),
             record,
             parsed.as_ref().ok(),
+            version,
         );
         if let Some(boot) = &mut self.boot_backlog {
             boot.observe(source, record, parsed.as_ref().ok(), version);
         }
-        if version != IDENTITY_VERSION
+        if version != projection_version
             && let Ok((value, facts)) = &mut parsed
         {
             *facts = classify_with_version(self.provider, value, version);
@@ -355,8 +407,52 @@ impl UnitDeriver {
         });
         let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
         let binding_origin = || notice_origin().ok();
+        #[cfg(unix)]
+        let normal = self.live_safety.is_some()
+            && parsed.as_ref().is_ok_and(|(value, _)| {
+                use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
+                let row = ClaudeRecord::new(value);
+                let success = row.kind == ClaudeKind::Result
+                    && value["subtype"] == "success"
+                    && value["is_error"] != true;
+                let terminal = match row.kind {
+                    ClaudeKind::TurnDuration => value["durationMs"].as_u64().is_some(),
+                    ClaudeKind::StopSummary => row.quiet_stop_summary().is_some(),
+                    _ => success,
+                };
+                terminal
+                    && !row.sidechain
+                    && row.session_id().is_none_or(|session| session == source.session_id)
+                    && self
+                        .classifier_prompts
+                        .get(&self.source)
+                        .is_some_and(|prompts| prompts.may_complete(success))
+            });
         let derived =
             self.derive_parsed(record, version, (logical_session, binding_origin), parsed);
+        #[cfg(unix)]
+        if let Some(live) = &mut self.live_safety {
+            if record.start >= *live.floor(source) {
+                let refusal_key = derived.iter().find_map(|item| match item {
+                    Derived::Piece(piece)
+                        if piece.unit_key.kind == UnitKind::Body
+                            && piece.unit_key.native_key.ends_with("#safety_classifier") =>
+                    {
+                        Some(piece.unit_key.native_key.clone())
+                    }
+                    _ => None,
+                });
+                if (normal || refusal_key.is_some())
+                    && let Ok(origin) = notice_origin()
+                {
+                    *live.floor(source) = record.end;
+                    live.events.push(super::actor::native_input::SafetyObservation {
+                        origin,
+                        refusal_key,
+                    });
+                }
+            }
+        }
         let derived = match origin {
             Some(origin) => self.scope(derived, source, record, origin),
             None => derived,
@@ -640,50 +736,57 @@ impl UnitDeriver {
         }
     }
 
-    pub fn classifier_target<'a>(&mut self, row: &'a serde_json::Value) -> Option<&'a str> {
+    pub fn classifier_target(&mut self, row: &serde_json::Value) -> Option<String> {
+        self.classifier_target_for_version(row, IDENTITY_VERSION)
+    }
+
+    pub fn classifier_target_for_version(
+        &mut self,
+        row: &serde_json::Value,
+        version: u32,
+    ) -> Option<String> {
         if self.provider != ShadowProvider::Claude {
             return None;
         }
         let source = &self.source;
         let session = source.as_ref().map(|source| source.session_id.as_str());
-        if crate::services::tui_turn_state::claude_sidechain_record(row)
-            || session
-                .zip(row["sessionId"].as_str())
-                .is_some_and(|(a, b)| a != b)
-        {
-            return None;
-        }
-        if claude_turn_end(row) {
+        let prompts = self.classifier_prompts.entry(source.clone()).or_default();
+        let target = prompts.observe(row, session, version);
+        if prompts.is_empty() {
             self.classifier_prompts.remove(source);
-        } else if let Some(prompt) = TuiTurnState::claude_prompt_id(row) {
-            self.classifier_prompts
-                .insert(source.clone(), prompt.into());
         }
-        let target = TuiTurnState::claude_classifier_target(row, session)?;
-        (self.classifier_prompts.get(source)?.as_str() == target).then(|| {
-            self.classifier_prompts.remove(source);
-            target
-        })
+        target
     }
 
     fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
-        let Some(target) = self.classifier_target(row) else {
+        let Some(target) = self.classifier_target_for_version(row, version) else {
             return Vec::new();
         };
         if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {
             return Vec::new();
         }
-        if let (Some(summary), Some(source)) = (&mut self.summary, &self.source) {
+        let native_key = format!("{target}#safety_classifier");
+        if version >= SAFETY_REFUSAL_IDENTITY_VERSION && self.sealed(&native_key, UnitKind::Body) {
+            return Vec::new();
+        }
+        let notice = if version >= SAFETY_REFUSAL_IDENTITY_VERSION {
+            "Claude의 응답이 안전 분류기에 의해 중단되었습니다. 다른 요청으로 이어서 입력해 주세요."
+        } else {
+            "Claude의 응답이 안전 분류기에 의해 중단되었습니다."
+        };
+        if !self.classifier_prompts.contains_key(&self.source)
+            && let (Some(summary), Some(source)) = (&mut self.summary, &self.source)
+        {
             summary.physical_end(&source.path);
         }
         self.unit(
             UnitKey {
                 channel_id: self.channel,
                 provider: self.provider,
-                native_key: format!("{target}#safety_classifier"),
+                native_key,
                 kind: UnitKind::Body,
             },
-            UnitContent::Payload("Claude의 응답이 안전 분류기에 의해 중단되었습니다.".into()),
+            UnitContent::Payload(notice.into()),
             None,
             None,
             UnitProjection::Record(version),
@@ -1016,4 +1119,82 @@ fn code_mode_exec_failed(value: &serde_json::Value) -> Option<bool> {
     (value.pointer("/payload/type")?.as_str()? == "custom_tool_call_output"
         && output.lines().next()? == "Script failed")
         .then_some(true)
+}
+
+#[cfg(all(test, unix))]
+mod safety_observation_tests {
+    use super::*;
+    use crate::services::tui_o::shadow::SourceRange;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn direct_refusals_and_success_follow_live_transcript_not_ticket_or_boot_replay() {
+        let source = SourceId {
+            path: "claude.jsonl".into(),
+            session_id: "s".into(),
+            dev: 1,
+            ino: 2,
+        };
+        let prompt = |id| json!({"type":"user", "uuid":id, "message":{"content":"prompt"}});
+        let refused = |id| json!({
+            "type":"system", "subtype":"model_refusal_no_fallback", "refusedUserMessageUuid":id
+        });
+        let api = json!({
+            "type":"assistant", "uuid":"api", "isApiErrorMessage":true,
+            "message":{"stop_reason":"refusal", "content":[{"type":"text","text":"refusal"}]}
+        });
+        let ok = json!({"type":"result", "subtype":"success", "is_error":false});
+        let mut deriver = UnitDeriver::new(17, ShadowProvider::Claude);
+        let row = |deriver: &mut UnitDeriver, start, value: &Value| {
+            let record = CapturedRecord {
+                start,
+                end: start + 1,
+                line: value.to_string().into_bytes(),
+            };
+            deriver.derive_owed((&source, "one"), &record, IDENTITY_VERSION, || {
+                Ok(NoticeOrigin {
+                    record: SourceRange { source: source.clone(), start, end: start + 1 },
+                    logical_session: "pane".into(),
+                    binding_seq: 1,
+                    execution_nonce: "execution".into(),
+                })
+            })
+        };
+        row(&mut deriver, 0, &prompt("spooled"));
+        row(&mut deriver, 1, &refused("spooled"));
+        assert!(deriver.take_safety_observations().is_empty());
+
+        deriver.enable_safety_observation(HashMap::from([(source.clone(), 5)]));
+        row(&mut deriver, 2, &prompt("uncaptured-at-boot"));
+        row(&mut deriver, 3, &refused("uncaptured-at-boot"));
+        assert!(deriver.take_safety_observations().is_empty());
+        row(&mut deriver, 4, &prompt("synthetic-tail"));
+        let synthetic = deriver.without_safety(|deriver| row(deriver, 5, &refused("synthetic-tail")));
+        assert!(synthetic.iter().any(|item| matches!(item,
+            Derived::Piece(piece) if piece.unit_key.native_key == "synthetic-tail#safety_classifier"
+        )));
+        assert!(deriver.take_safety_observations().is_empty());
+
+        row(&mut deriver, 6, &prompt("first"));
+        row(&mut deriver, 7, &refused("first"));
+        row(&mut deriver, 8, &api);
+        row(&mut deriver, 9, &ok);
+        row(&mut deriver, 10, &prompt("second"));
+        row(&mut deriver, 11, &api);
+        row(&mut deriver, 12, &prompt("normal"));
+        row(&mut deriver, 13, &ok);
+        row(&mut deriver, 14, &ok);
+        row(&mut deriver, 6, &prompt("first"));
+        row(&mut deriver, 7, &refused("first"));
+        row(&mut deriver, 9, &ok);
+        let events = deriver.take_safety_observations();
+        assert_eq!(
+            events.iter().map(|event| event.refusal_key.as_deref()).collect::<Vec<_>>(),
+            [Some("first#safety_classifier"), Some("second#safety_classifier"), None],
+        );
+        assert_eq!(
+            events.iter().map(|event| event.origin.record.start).collect::<Vec<_>>(),
+            [7, 11, 13],
+        );
+    }
 }

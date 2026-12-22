@@ -257,6 +257,7 @@ async fn child_clear(
             &mut guard,
             &mut resumed,
             None,
+            None,
         )
         .await
     );

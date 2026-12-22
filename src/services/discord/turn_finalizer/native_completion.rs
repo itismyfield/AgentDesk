@@ -186,13 +186,17 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
                 serde_json::from_slice(line).map_err(|error| error.to_string())?;
             if value["sessionId"]
                 .as_str()
+                .or_else(|| value["session_id"].as_str())
                 .is_some_and(|id| id != source.session_id)
                 || (offset == start
                     && (next != member_end || value["uuid"].as_str() != Some(member)))
             {
                 return Ok(None);
             }
-            let refused = deriver.classifier_target(&value) == Some(member);
+            let refused = deriver.classifier_target(&value).as_deref() == Some(member)
+                && (!crate::services::tui_turn_state::TuiTurnState::claude_is_api_refusal(&value)
+                    || (evidence.closer_range == Some((offset, next))
+                        && evidence.matches_classifier_closer(&bytes)));
             if refusal == Some([offset, next])
                 || (refusal.is_none() && offset >= member_end && refused)
             {

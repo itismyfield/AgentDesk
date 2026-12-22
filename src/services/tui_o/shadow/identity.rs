@@ -3,11 +3,13 @@
 
 use serde_json::Value;
 
-use super::{ShadowProvider, THINKING_LABEL_VERSION, UnitKind};
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
+
+use super::{SAFETY_REFUSAL_IDENTITY_VERSION, ShadowProvider, THINKING_LABEL_VERSION, UnitKind};
 use crate::services::discord::response_sanitizer::is_standalone_tui_response_chrome;
 // Variant values only: the write-zero allowlist audits these two, not ProviderKind's methods.
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
-use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
+use crate::services::tui_turn_state::{ClaudeRefusalPrompts, envelope_is_turn_end_terminator};
 
 /// Visible assistant prose, preserving the block's text and excluding signatures and blank thinking.
 pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
@@ -77,10 +79,75 @@ pub(crate) fn claude_turn_end(record: &Value) -> bool {
     envelope_is_turn_end_terminator(&ClaudeKind, record)
 }
 
+#[derive(Default)]
+pub(crate) struct RefusalPrompts {
+    prompts: ClaudeRefusalPrompts,
+    #[cfg(unix)]
+    completed_reply: bool,
+}
+
+impl RefusalPrompts {
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.prompts.has_prompt()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn may_complete(&self, explicit_success: bool) -> bool {
+        !self.prompts.paired() && !self.is_empty() && (explicit_success || self.completed_reply)
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        value: &Value,
+        session: Option<&str>,
+        version: u32,
+    ) -> Option<String> {
+        let row = ClaudeRecord::new(value);
+        if row.sidechain || session.zip(row.session_id()).is_some_and(|(a, b)| a != b) {
+            return None;
+        }
+        if row.turn_end() {
+            *self = Self::default();
+            return None;
+        }
+        #[cfg(unix)]
+        if row.prompt_id().is_some() {
+            self.completed_reply = false;
+        } else if value["type"] == "assistant" && value["isApiErrorMessage"] != true {
+            self.completed_reply |= row.completed_reply();
+        }
+        let target = if version >= SAFETY_REFUSAL_IDENTITY_VERSION {
+            self.prompts.observe(row)
+        } else {
+            self.prompts.observe_legacy(row, session)
+        };
+        #[cfg(unix)]
+        if target.is_some() {
+            self.completed_reply = false;
+        }
+        target
+    }
+}
+
 fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     // Strict E wins over any other reading of the row, e.g. an interrupt marker user row.
     if claude_turn_end(record) {
         return vec![RecordFact::Idle(None)];
+    }
+    if identity_version >= SAFETY_REFUSAL_IDENTITY_VERSION
+        && record["type"] == "assistant"
+        && ClaudeRecord::new(record).is_api_refusal()
+    {
+        return row_key(record)
+            .map(|id| {
+                RecordFact::Unit(
+                    format!("{id}#safety_refusal_api"),
+                    UnitKind::Body,
+                    UnitContent::Excluded("safety_classifier_refusal"),
+                )
+            })
+            .into_iter()
+            .collect();
     }
     match str_at(record, "type") {
         Some("assistant") => std::iter::once(RecordFact::Assistant)
@@ -398,6 +465,59 @@ mod tests {
             payload["turn_id"] = turn_id.into();
         }
         json!({"type": "event_msg", "payload": payload})
+    }
+
+    #[test]
+    fn refusal_tracker_carries_legacy_prompt_across_identity_cutover() {
+        let user = serde_json::json!({
+            "type": "user", "uuid": "u1", "sessionId": "s", "message": {"content": "prompt"}
+        });
+        let keyed = serde_json::json!({
+            "type": "system", "subtype": "model_refusal_no_fallback",
+            "sessionId": "s", "refusedUserMessageUuid": "u1"
+        });
+        let api = serde_json::json!({
+            "type": "assistant", "sessionId": "s", "isApiErrorMessage": true,
+            "message": {"stop_reason": "refusal"}
+        });
+        let modern = SAFETY_REFUSAL_IDENTITY_VERSION;
+        for refusal in [keyed, api.clone()] {
+            let mut state = RefusalPrompts::default();
+            assert_eq!(state.observe(&user, Some("s"), modern - 1), None);
+            assert_eq!(state.observe(&api, Some("s"), modern - 1), None);
+            assert_eq!(state.observe(&refusal, Some("s"), modern).as_deref(), Some("u1"));
+            assert!(state.is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_error_after_refusal_does_not_prove_joined_prompt_completed() {
+        let prompt = |id: &str| serde_json::json!({
+            "type": "user", "uuid": id, "sessionId": "s", "message": {"content": "prompt"}
+        });
+        let reply = serde_json::json!({
+            "type": "assistant", "sessionId": "s", "message": {"stop_reason": "end_turn"}
+        });
+        let keyed = serde_json::json!({
+            "type": "system", "subtype": "model_refusal_no_fallback",
+            "sessionId": "s", "refusedUserMessageUuid": "u1"
+        });
+        let err = serde_json::json!({
+            "type": "assistant", "sessionId": "s", "isApiErrorMessage": true,
+            "message": {"stop_reason": "overloaded"}
+        });
+        let mut state = RefusalPrompts::default();
+        let mut observe = |value: &Value| state.observe(value, Some("s"), SAFETY_REFUSAL_IDENTITY_VERSION);
+        for user in [prompt("u1"), prompt("u2"), reply.clone()] {
+            assert_eq!(observe(&user), None);
+        }
+        assert_eq!(observe(&keyed).as_deref(), Some("u1"));
+        assert_eq!(observe(&err), None);
+        assert!(!state.may_complete(false));
+        assert!(!state.may_complete(true));
+        assert_eq!(state.observe(&reply, Some("s"), SAFETY_REFUSAL_IDENTITY_VERSION), None);
+        assert!(state.may_complete(false));
     }
 
     #[test]

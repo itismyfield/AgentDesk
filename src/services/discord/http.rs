@@ -187,6 +187,20 @@ pub async fn dispatch_channel_message(
     dispatch_channel_message_with_policy(http, channel_id, message, false).await
 }
 
+#[cfg(unix)]
+pub(super) async fn dispatch_channel_v2_message(
+    http: &serenity::Http,
+    channel: ChannelId,
+    message: &super::a2ui::DiscordMessage,
+    nonce: &str,
+) -> serenity::Result<Message> {
+    let mut payload = serde_json::to_value(message)?;
+    payload["nonce"] = serde_json::json!(nonce);
+    payload["enforce_nonce"] = serde_json::json!(true);
+    super::outbound::raw_output::request(channel, http.send_message(channel, Vec::new(), &payload))
+        .await
+}
+
 pub async fn dispatch_untrusted_channel_text(
     http: &serenity::Http,
     channel_id: ChannelId,

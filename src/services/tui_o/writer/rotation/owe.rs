@@ -117,7 +117,9 @@ impl<B: BindingEvents> Sources<B> {
             .restart_projection()
             .should_derive_tail(source.1, tail)
         {
-            self.owe_with_binding_log(deriver, owed, source, tail, context, origin);
+            deriver.without_safety(|deriver| {
+                self.owe_with_binding_log(deriver, owed, source, tail, context, origin);
+            });
         }
     }
 

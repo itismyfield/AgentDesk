@@ -145,7 +145,8 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     use serde_json::json;
 
     const QUOTE: &str = "Your response above was stopped by a safety classifier";
-    const NOTICE: &str = "Claude의 응답이 안전 분류기에 의해 중단되었습니다.";
+    const NOTICE: &str =
+        "Claude의 응답이 안전 분류기에 의해 중단되었습니다. 다른 요청으로 이어서 입력해 주세요.";
 
     let (harness, path, source) = switched_over(b"");
     harness.gate.acquired();
@@ -243,6 +244,11 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
 
     append(&path, format!("{end}\n").as_bytes());
     assert!(reader.process_for_test(&line, &tx));
+    replay(
+        &json!({"type":"assistant","uuid":"api-refusal","sessionId":"s1","isApiErrorMessage":true,
+            "message":{"stop_reason":"refusal","content":[{"type":"text","text":"blocked"}]}}),
+        &mut reader,
+    );
     polls(3).await;
     assert_eq!(
         (

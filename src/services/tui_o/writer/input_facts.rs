@@ -8,10 +8,10 @@ use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
 };
-use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
+use crate::services::tui_o::shadow::identity::{RecordFact, RefusalPrompts, classify, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
+    CaptureOutcome, CaptureSource, CapturedRecord, IDENTITY_VERSION, ShadowProvider, SourceBinding,
 };
 use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
 use crate::services::tui_turn_state::TuiTurnState;
@@ -95,6 +95,7 @@ pub struct InputFacts {
     capture: Capture,
     boundaries: Vec<Boundary>,
     tracker: TurnTracker,
+    refusal_prompts: RefusalPrompts,
     state: TurnState,
     halted: Option<String>,
     events: Vec<Ordered>,
@@ -172,6 +173,7 @@ impl InputFacts {
             capture,
             boundaries: Vec::new(),
             tracker: TurnTracker::starting_at(offset),
+            refusal_prompts: RefusalPrompts::default(),
             state: TurnState::Unknown,
             halted: None,
             events: Vec::new(),
@@ -380,6 +382,7 @@ impl InputFacts {
         }
         if prefix && snapshot.is_some() {
             self.tracker = TurnTracker::starting_at(0);
+            self.refusal_prompts = RefusalPrompts::default();
             self.state = TurnState::Idle;
             self.carried = TurnState::Unknown;
             self.awaiting_boundary = false;
@@ -623,7 +626,9 @@ impl InputFacts {
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            for fact in scoped_facts(&self.binding, &self.state, &value) {
+            let (facts, _) =
+                scoped_facts(&self.binding, &self.state, &mut self.refusal_prompts, &value);
+            for fact in facts {
                 if self
                     .assistant_only_from
                     .is_some_and(|start| start <= record.start)
@@ -816,23 +821,35 @@ fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
     }
 }
 
-fn scoped_facts(binding: &SourceBinding, state: &TurnState, value: &Value) -> Vec<RecordFact> {
-    if binding.provider == ShadowProvider::Claude
+fn scoped_facts(
+    binding: &SourceBinding,
+    state: &TurnState,
+    prompts: &mut RefusalPrompts,
+    value: &Value,
+) -> (Vec<RecordFact>, Option<String>) {
+    let target = (binding.provider == ShadowProvider::Claude)
+        .then(|| prompts.observe(value, Some(&binding.source.session_id), IDENTITY_VERSION))
+        .flatten();
+    let facts = if target.is_some()
+        && prompts.is_empty()
         && let TurnState::Open {
             native_turn_id: Some(open),
         } = state
-        && TuiTurnState::claude_classifier_target(value, Some(&binding.source.session_id))
-            == Some(open.as_str())
     {
-        return vec![RecordFact::Idle(Some(open.clone()))];
-    }
-    classify(binding.provider, value)
+        vec![RecordFact::Idle(Some(open.clone()))]
+    } else {
+        classify(binding.provider, value)
+    };
+    (facts, target)
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
     match provider {
         ShadowProvider::Claude => {
-            value["type"] == "user" || TuiTurnState::claude_classifier_target(value, None).is_some()
+            value["type"] == "user"
+                || TuiTurnState::claude_classifier_target(value, None).is_some()
+                || crate::services::agent_protocol::claude_record::ClaudeRecord::new(value)
+                    .is_api_refusal()
         }
         ShadowProvider::Codex => {
             value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"

@@ -247,6 +247,12 @@ where
             sources_resumed = true;
             if !actor.writer.is_stopped() {
                 if let Some(boot) = boot_backlog.take() {
+                    #[cfg(unix)]
+                    if provider == ShadowProvider::Claude
+                        && native.as_ref().and_then(|port| port.inner.safety_epoch()).is_some()
+                    {
+                        actor.deriver.enable_safety_observation(boot.safety_floors());
+                    }
                     actor.writer.stale_backlog =
                         Some(boot.finish(actor.writer.store(), selection.clone()));
                 }
@@ -322,11 +328,38 @@ where
         }
         actor.repost_if_ready(sources_resumed).await;
         actor.collect_settled();
+        #[cfg(unix)]
+        let safety_epoch = if restart_ready && provider == ShadowProvider::Claude {
+            native.as_ref().and_then(|port| port.inner.safety_epoch())
+        } else {
+            None
+        };
         let fresh = if restart_ready {
             actor.read_sources()
         } else {
             Vec::new()
         };
+        #[cfg(unix)]
+        if let (Some(port), Some(epoch)) = (&native, safety_epoch) {
+            let mut observations = actor.deriver.take_safety_observations();
+            if !observations.is_empty() && !actor.writer.is_stopped() && !*stop.borrow()
+                && let Ok(cleared) = actor.writer.store().clear_ends()
+            {
+                observations.retain(|observation| {
+                    let origin = &observation.origin;
+                    actor.writer.store().cursor(&origin.record.source).is_some_and(|cursor| !cursor.retired)
+                        && !actor.deriver.restart_projection().safety_execution_ended(origin)
+                        && !cleared.iter().any(|end| {
+                            end.provider == "claude"
+                                && end.tmux_session == origin.logical_session
+                                && end.execution_nonce == origin.execution_nonce
+                        })
+                });
+                if !observations.is_empty() {
+                    port.inner.safety_observations(epoch, observations).await;
+                }
+            }
+        }
         let card_staged = restart_ready && actor.stage_tool_cards(true);
         if card_staged {
             next = Some(Duration::ZERO);

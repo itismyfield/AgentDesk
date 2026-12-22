@@ -14,6 +14,8 @@ pub(in crate::services::discord) const SESSION_CLEAR_FAILED_RESPONSE: &str =
 pub(in crate::services::discord) enum ClearCommand {
     Slash,
     Text,
+    #[cfg(unix)]
+    SafetyRefusal,
     Http { reason: String },
 }
 
@@ -26,28 +28,45 @@ impl ClearCommand {
         channel: ChannelId,
         actor: impl std::fmt::Display,
     ) -> anyhow::Result<ClearReport> {
+        self.run_guarded(http, shared, provider, channel, actor, None).await
+    }
+
+    pub(in crate::services::discord) async fn run_guarded(
+        self,
+        http: &Arc<Http>,
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        actor: impl std::fmt::Display,
+        authority: super::ClearAuthority<'_>,
+    ) -> anyhow::Result<ClearReport> {
         let (command, reason) = match self {
             Self::Slash => ("/clear", None),
             Self::Text => ("!clear", None),
+            #[cfg(unix)]
+            Self::SafetyRefusal => ("/clear", Some("safety_refusal_card".into())),
             Self::Http { reason } => ("POST /api/channels/{id}/clear", Some(reason)),
         };
-        let Some(pool) = shared.pg_pool.as_ref() else {
-            return super::clear_channel_session_state(http, shared, provider, channel, command)
-                .await;
-        };
-        let mut audit = ClearAudit::new(pool, channel, actor, command);
-        audit.reason = reason;
+        if shared.pg_pool.is_none() && authority.is_none() {
+            return super::clear_channel_session_state(http, shared, provider, channel, command).await;
+        }
+        let mut audit = shared.pg_pool.as_ref().map(|pool| {
+            let mut audit = ClearAudit::new(pool, channel, actor, command);
+            audit.reason = reason;
+            audit
+        });
         let report = super::clear_channel_session_state_with_audit(
             http,
             shared,
             provider,
             channel,
             command,
-            None,
-            Some(&mut audit),
+            (None, audit.as_mut(), authority),
         )
         .await?;
-        audit.finish(&report).await;
+        if let Some(audit) = audit {
+            audit.finish(&report).await;
+        }
         Ok(report)
     }
 }

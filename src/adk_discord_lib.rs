@@ -261,6 +261,8 @@ pub mod services {
         pub mod metrics;
         #[cfg(unix)]
         pub mod native_owners;
+        #[cfg(unix)]
+        pub mod safety_refusal_card;
         pub mod outbound;
         pub mod pg_wakeup;
         pub mod placeholder_cleanup;

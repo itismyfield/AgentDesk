@@ -2,7 +2,7 @@
 //! markers. A busy writer's walk also reaches a prompt or tool result still owed a reply.
 use super::*;
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
 pub(super) fn observe(path: &Path) -> TuiTurnState {
@@ -384,6 +384,94 @@ pub(crate) fn claude_interrupt_text(text: &str) -> bool {
     )
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ClaudeRefusalPrompts {
+    prompts: HashMap<String, Option<String>>,
+    paired_session: Option<Option<String>>,
+    stopped: bool,
+}
+
+impl ClaudeRefusalPrompts {
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    pub(crate) fn has_prompt(&self) -> bool {
+        !self.prompts.is_empty()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn paired(&self) -> bool {
+        self.paired_session.is_some()
+    }
+
+    pub(crate) fn observe_legacy(
+        &mut self,
+        row: ClaudeRecord<'_>,
+        session: Option<&str>,
+    ) -> Option<String> {
+        self.paired_session = None;
+        self.stopped = false;
+        if let Some(prompt) = row.prompt_id() {
+            self.prompts.clear();
+            self.prompts.insert(prompt.into(), row.session_id().map(str::to_owned));
+            None
+        } else if let Some(target) = row.classifier_target(session) {
+            self.prompts.remove_entry(target).map(|(id, _)| id)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn observe(&mut self, row: ClaudeRecord<'_>) -> Option<String> {
+        if row.sidechain {
+            return None;
+        }
+        if row.turn_end() {
+            *self = Self::default();
+        } else if let Some(prompt) = row.prompt_id() {
+            if !self.prompts.contains_key(prompt) {
+                self.prompts
+                    .insert(prompt.into(), row.session_id().map(str::to_owned));
+            }
+            self.paired_session = None;
+            self.stopped = false;
+        } else if let Some(target) = row.classifier_target(None) {
+            self.paired_session = Some(row.session_id().map(str::to_owned));
+            if self.prompts.get(target).is_some_and(|session| {
+                row.classifier_target_for_prompt(Some(target), session.as_deref())
+                    .is_some()
+            }) {
+                let target = self.prompts.remove_entry(target).map(|(id, _)| id);
+                self.stopped = self.prompts.is_empty();
+                return target;
+            }
+        } else if row.is_api_refusal() {
+            let paired = self.paired_session.as_ref().is_some_and(|prior| {
+                prior
+                    .as_deref()
+                    .zip(row.session_id())
+                    .is_none_or(|(a, b)| a == b)
+            });
+            if !paired
+                && self.prompts.len() == 1
+                && self.prompts.iter().next().is_some_and(|(prompt, session)| {
+                    row.classifier_target_for_prompt(Some(prompt), session.as_deref())
+                        .is_some()
+                })
+            {
+                self.paired_session = Some(row.session_id().map(str::to_owned));
+                self.stopped = true;
+                return self.prompts.drain().next().map(|(id, _)| id);
+            }
+        } else if row.root_output() && row.raw["isApiErrorMessage"] != true {
+            self.paired_session = None;
+            self.stopped = false;
+        }
+        None
+    }
+}
+
 impl<'a> ClaudeRecord<'a> {
     fn interrupted(self) -> bool {
         self.kind == Kind::User
@@ -412,7 +500,9 @@ impl<'a> ClaudeRecord<'a> {
     }
 
     pub(crate) fn root_output(self) -> bool {
-        !self.sidechain && matches!(self.kind, Kind::Assistant | Kind::Result)
+        !self.sidechain
+            && !self.is_api_refusal()
+            && matches!(self.kind, Kind::Assistant | Kind::Result)
     }
 
     pub(crate) fn classifier_target(self, session: Option<&str>) -> Option<&'a str> {
@@ -429,6 +519,18 @@ impl<'a> ClaudeRecord<'a> {
             .filter(|id| !id.trim().is_empty())
     }
 
+    pub(crate) fn classifier_target_for_prompt<'p>(
+        self,
+        active_prompt: Option<&'p str>,
+        session: Option<&str>,
+    ) -> Option<&'p str> {
+        active_prompt.filter(|prompt| {
+            self.classifier_target(session) == Some(*prompt)
+                || (self.is_api_refusal()
+                    && session.zip(self.session_id()).is_none_or(|(a, b)| a == b))
+        })
+    }
+
     pub(crate) fn prompt_id(self) -> Option<&'a str> {
         self.root_prompt()
             .then(|| self.raw["uuid"].as_str())
@@ -437,7 +539,7 @@ impl<'a> ClaudeRecord<'a> {
     }
 
     pub(super) fn turn_state(self) -> Option<TuiTurnState> {
-        if self.sidechain {
+        if self.sidechain || self.is_api_refusal() {
             return None;
         }
         self.kind.turn_state(self.interrupted())
@@ -487,7 +589,7 @@ impl<'a> ClaudeRecord<'a> {
     }
 
     fn opens_turn(self) -> bool {
-        if self.sidechain {
+        if self.sidechain || self.is_api_refusal() {
             return false;
         }
         use Kind::*;

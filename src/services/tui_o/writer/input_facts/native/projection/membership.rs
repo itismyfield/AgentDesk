@@ -59,11 +59,13 @@ impl Projection {
         for edge in self.facts.iter().flat_map(|fact| &fact.boundaries) {
             match edge {
                 Edge::Opened { range, .. } => runs.push(RunAnchor::opened(range.0)),
-                Edge::Closed { range, .. } => {
+                Edge::Closed { range, .. }
+                | Edge::Refused { range, closes_run: true, .. } => {
                     if let Some(run) = runs.last_mut().filter(|run| run.end.is_none()) {
                         run.end = Some(range.1);
                     }
                 }
+                Edge::Refused { .. } => {}
             }
         }
         let mut placed: Vec<(usize, bool, u64, u64)> = Vec::new();

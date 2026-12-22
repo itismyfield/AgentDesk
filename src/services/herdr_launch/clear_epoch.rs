@@ -58,6 +58,13 @@ impl Epoch {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         state.clearing == 0 && self.1 == Some(state.epoch)
     }
+
+    pub fn if_unchanged(&self, action: impl FnOnce()) {
+        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.clearing == 0 && self.1 == Some(state.epoch) {
+            action();
+        }
+    }
 }
 
 pub struct ClearGuard(Arc<Cell>);

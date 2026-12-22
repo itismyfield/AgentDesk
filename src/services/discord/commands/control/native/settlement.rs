@@ -19,6 +19,15 @@ use adk_discord::services::discord::{
     },
 };
 use poise::serenity_prelude::ChannelId;
+use tokio::sync::OwnedMutexGuard;
+
+use super::super::{ClearAuthority, ClearStage, check_clear_authority};
+
+type ClearRequest<'a, 'b> = (
+    Option<&'a str>,
+    Option<&'b mut dyn Checkpoint>,
+    ClearAuthority<'a>,
+);
 
 pub(in super::super) trait Checkpoint: Send {
     fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
@@ -44,7 +53,8 @@ pub(in super::super) async fn route_clear(
     provider: &ProviderKind,
     channel: ChannelId,
     existing_only: bool,
-    command: (Option<&str>, Option<&mut dyn Checkpoint>),
+    command: ClearRequest<'_, '_>,
+    driver: &mut Option<OwnedMutexGuard<()>>,
     actions: ClearActions,
 ) -> Option<Result<ClearProgress, String>> {
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
@@ -65,11 +75,14 @@ pub(in super::super) async fn route_clear(
         Ok(owner) => owner?,
         Err(detail) => return Some(Err(detail)),
     };
-    let _driver = if existing_only {
-        owner.clear_driver.try_lock().ok()?
+    *driver = Some(if existing_only {
+        owner.clear_driver.clone().try_lock_owned().ok()?
     } else {
-        owner.clear_driver.lock().await
-    };
+        owner.clear_driver.clone().lock_owned().await
+    });
+    if let Err(error) = check_clear_authority(command.2, ClearStage::Check) {
+        return Some(Err(error.into()));
+    }
     let relevant = {
         let state = owner.lock().await;
         let settlement = state.settlement();
@@ -105,6 +118,13 @@ pub(in super::super) async fn route_clear(
     }
     let settlement = settle(shared, channel, &owner, existing_only, command, actions);
     Some(Box::pin(settlement).await)
+}
+
+fn authorize_native_clear(authority: ClearAuthority<'_>, request: uuid::Uuid) -> Result<(), &'static str> {
+    if authority.is_some() {
+        check_clear_authority(authority, ClearStage::Commit(&format!("native:{request}")))?;
+    }
+    Ok(())
 }
 
 fn progress(store: &ChannelStore, request: uuid::Uuid) -> Result<&ClearProgress, String> {
@@ -193,7 +213,7 @@ async fn settle(
     channel: ChannelId,
     owner: &ChannelOwner,
     existing_only: bool,
-    (explicit_key, mut audit): (Option<&str>, Option<&mut dyn Checkpoint>),
+    (explicit_key, mut audit, authority): ClearRequest<'_, '_>,
     ClearActions {
         apply_memory,
         retire,
@@ -201,16 +221,17 @@ async fn settle(
     }: ClearActions,
 ) -> Result<ClearProgress, String> {
     let provider = &shared.provider;
-    let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
-        provider.as_str(),
-        &shared.token_hash,
-        channel.get(),
+    let begin_clear = || crate::services::herdr_launch::clear_epoch::begin_clear(
+        provider.as_str(), &shared.token_hash, channel.get()
     );
+    let manual_epoch = authority.is_none().then(begin_clear);
     let transition = shared
         .session_transition_locks
         .acquire(channel)
         .await
         .map_err(|_| "native clear transition busy")?;
+    check_clear_authority(authority, ClearStage::Check)?;
+    let boot = manual_epoch.unwrap_or_else(begin_clear);
     if boot.overlapped_startup() {
         return Err("native clear overlaps an unconfirmed launch".into());
     }
@@ -239,11 +260,11 @@ async fn settle(
     {
         return Ok(clear.clone());
     }
-    if state
+    let needs_fence = state
         .settlement()
         .clear_fence()
-        .is_none_or(|clear| clear.confirmed())
-    {
+        .is_none_or(|clear| clear.confirmed());
+    if needs_fence {
         let current = mailbox
             .try_snapshot()
             .await
@@ -372,6 +393,7 @@ async fn settle(
             return Err("native clear requires Herdr termination permission".into());
         }
         drop(state);
+        check_clear_authority(authority, ClearStage::Check)?;
         let protected = episode.as_ref().map(|ep| &ep.attempt);
         if recover_ended(shared, channel, owner, Some((&lookup, protected)))
             .await?
@@ -438,10 +460,13 @@ async fn settle(
         if let Some(audit) = audit.take() {
             audit.checkpoint(target).await;
         }
+        authorize_native_clear(authority, fence.request)?;
         state
             .commit_clear(ClearEvent::Fence(Box::new(fence)))
             .await
             .map_err(|e| format!("{e:?}"))?;
+    } else {
+        check_clear_authority(authority, ClearStage::Check)?;
     }
     let fence = state
         .settlement()
@@ -453,6 +478,9 @@ async fn settle(
     drop(state);
     if let Some(audit) = audit {
         audit.checkpoint(target).await;
+    }
+    if !needs_fence {
+        authorize_native_clear(authority, fence.request)?;
     }
     let retired = fence
         .host

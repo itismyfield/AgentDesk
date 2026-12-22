@@ -384,3 +384,109 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     assert_eq!(next.registrations.len(), 1);
     assert_eq!(next.registrations[0].ticket, rig.fixture.ticket);
 }
+
+#[tokio::test]
+async fn direct_safety_observations_without_tickets_post_and_retire_one_mock_card() {
+    use crate::services::discord::shared_state::test_rest;
+    use crate::services::tui_o::{
+        shadow::ShadowProvider,
+        writer::{
+            actor::native_input::SafetyObservation,
+            binding::{BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget},
+        },
+    };
+
+    struct Bound(BindingEvent);
+
+    impl BindingEvents for Bound {
+        fn binding_events_since(&self, _: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
+            Ok((after < self.0.seq).then(|| self.0.clone()).into_iter().collect())
+        }
+
+        fn subscribe(&self, _: u64) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(self.0.seq).1
+        }
+    }
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let (_authority, shared) = activate(&root, None);
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    let channel = 88_808;
+    let source = SourceId {
+        path: root.join("direct.jsonl"),
+        session_id: "direct".into(),
+        dev: 1,
+        ino: 1,
+    };
+    let now = chrono::Utc::now();
+    let bindings = Arc::new(Bound(BindingEvent {
+        seq: 1,
+        channel_id: channel,
+        provider: ShadowProvider::Claude,
+        tmux_session: "pane".into(),
+        execution_nonce: "direct".into(),
+        record: BindingRecord::Bound {
+            old: None,
+            new: BindingTarget::Source(source.clone()),
+            cause: BindingCause::Startup,
+            parent_hint: None,
+            evidence: BindingEvidence { hook_event: "startup".into(), received_at: now, reclaims: false },
+        },
+        committed_at: now,
+    }));
+    let observation = |at, key: Option<&str>| SafetyObservation {
+        origin: NoticeOrigin {
+            record: SourceRange { source: source.clone(), start: at, end: at + 1 },
+            logical_session: "pane".into(),
+            binding_seq: 1,
+            execution_nonce: "direct".into(),
+        },
+        refusal_key: key.map(str::to_owned),
+    };
+    let (requests, _mock) = test_rest::recording_mock(80_001, channel).await;
+    let port = port_for_tests(channel, shared.clone(), bindings);
+    let invalidated = port.inner.safety_epoch().unwrap();
+    drop(crate::services::herdr_launch::clear_epoch::begin_clear(
+        "claude", &shared.token_hash, channel,
+    ));
+    port.inner
+        .safety_observations(invalidated, vec![observation(0, Some("stale#safety_classifier"))])
+        .await;
+    assert!(!owners.knows(channel));
+    port.inner
+        .safety_observations(
+            port.inner.safety_epoch().unwrap(),
+            vec![observation(1, Some("a#safety_classifier"))],
+        )
+        .await;
+    let owner = owners.opened(channel).expect("direct observation opens its channel");
+    assert!(owner.lock().await.settlement().attempts().next().is_none());
+    assert!(requests.lock().unwrap().is_empty());
+    port.inner
+        .safety_observations(
+            port.inner.safety_epoch().unwrap(),
+            vec![
+                observation(1, Some("a#safety_classifier")),
+                observation(2, Some("b#safety_classifier")),
+            ],
+        )
+        .await;
+    let wait_for = |n| {
+        let requests = requests.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while requests.lock().unwrap().len() < n {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+        }
+    };
+    wait_for(1).await;
+    port.inner
+        .safety_observations(port.inner.safety_epoch().unwrap(), vec![observation(3, None)])
+        .await;
+    wait_for(2).await;
+    assert_eq!(*requests.lock().unwrap(), [("POST".into(), 80_001), ("PATCH".into(), 80_001)]);
+    assert!(owner.lock().await.settlement().attempts().next().is_none());
+}

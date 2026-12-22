@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::tui_turn_state::ClaudeRefusalPrompts;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamLineState {
@@ -39,7 +40,7 @@ pub struct StreamLineState {
     /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
-    claude_prompt: Option<(String, Option<String>)>,
+    claude_refusal_prompts: ClaudeRefusalPrompts,
 }
 
 impl StreamLineState {
@@ -95,19 +96,16 @@ fn process_stream_line_with_body_policy(
     }
 
     let row = ClaudeRecord::new(&json);
-    if tui_transcript && let Some(prompt) = row.prompt_id() {
-        state.claude_prompt = Some((prompt.into(), json["sessionId"].as_str().map(str::to_owned)));
+    if tui_transcript {
+        let _ = state.claude_refusal_prompts.observe(row);
     }
-    let classifier_stopped = state
-        .claude_prompt
-        .as_ref()
-        .is_some_and(|(prompt, session)| {
-            row.classifier_target(session.as_deref()) == Some(prompt.as_str())
-        });
+    let classifier_stopped = state.claude_refusal_prompts.stopped();
     if classifier_stopped || row.turn_end() {
         state.turn_ended = true;
         state.interrupted |= classifier_stopped || row.kind == Kind::User;
-        state.claude_prompt = None;
+    }
+    if tui_transcript && row.is_api_refusal() {
+        return true;
     }
 
     if row.kind == Kind::Assistant {
@@ -670,6 +668,41 @@ mod tests {
         assert!(messages.iter().any(
             |message| matches!(message, StreamMessage::Done { session_id, .. } if session_id.as_deref() == Some("sess-text"))
         ));
+    }
+
+    #[test]
+    fn recorded_refusal_closes_transcript_without_forwarding_api_error() {
+        let prompt = r#"{"type":"user","uuid":"u1","sessionId":"s","message":{"content":"prompt"}}"#;
+        let keyed = r#"{"type":"system","subtype":"model_refusal_no_fallback","refusedUserMessageUuid":"u1","sessionId":"s"}"#;
+        let api = r#"{"type":"assistant","sessionId":"s","isApiErrorMessage":true,"message":{"stop_reason":"refusal","content":[{"type":"text","text":"api error"}]}}"#;
+        for sequence in [vec![prompt, api], vec![prompt, keyed, api]] {
+            use crate::services::agent_protocol::NativeTerminalKind;
+            use crate::services::claude::herdr_turn::HerdrTurnLines;
+
+            let (sender, receiver) = mpsc::channel();
+            let mut lines = HerdrTurnLines::default();
+            for line in sequence {
+                assert!(lines.process_for_test(line, &sender));
+            }
+            assert_eq!(lines.terminal(), Some(NativeTerminalKind::Aborted));
+            assert!(receiver.try_iter().next().is_none());
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        let mut state = StreamLineState::new();
+        let joined = prompt.replace("u1", "u2");
+        for line in [prompt, joined.as_str(), api, keyed, api, api] {
+            assert!(process_claude_transcript_line(line, &sender, &mut state));
+            assert!(!state.turn_ended && !state.interrupted);
+        }
+        assert!(state.claude_refusal_prompts.has_prompt());
+        assert!(receiver.try_iter().next().is_none());
+        assert!(process_claude_transcript_line(
+            r#"{"type":"system","subtype":"turn_duration","durationMs":42}"#,
+            &sender,
+            &mut state,
+        ));
+        assert!(state.turn_ended && !state.interrupted);
     }
 
     #[test]

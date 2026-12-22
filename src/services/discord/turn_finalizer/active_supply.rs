@@ -20,7 +20,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
+    actor::native_input::{EvidencePort, NativePort, NoticeOwner, SafetyEpoch, SafetyObservation, Snapshot, Terminal},
     binding::BindingEvents,
     input_facts::native::terminal::Tail,
     input_facts::native::{
@@ -920,7 +920,90 @@ impl Port {
     }
 }
 
+fn current_safety_binding(
+    channel: u64,
+    events: &[crate::services::tui_o::writer::binding::BindingEvent],
+    origin: &NoticeOrigin,
+) -> bool {
+    use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::BindingRecord};
+    events
+        .iter()
+        .rev()
+        .find(|event| matches!(event.record, BindingRecord::Bound { .. }))
+        .is_some_and(|event| {
+            event.channel_id == channel
+                && event.provider == ShadowProvider::Claude
+                && event.seq >= origin.binding_seq
+                && event.tmux_session == origin.logical_session
+                && event.execution_nonce == origin.execution_nonce
+                && event
+                    .resolved_source(events)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|(source, _)| *source == origin.record.source)
+        })
+}
+
 impl EvidencePort for Port {
+    fn safety_epoch(&self) -> Option<SafetyEpoch> {
+        (self.shared.provider == ProviderKind::Claude).then(|| {
+            crate::services::herdr_launch::clear_epoch::snapshot(
+                self.shared.provider.as_str(),
+                &self.shared.token_hash,
+                self.channel,
+            )
+        })
+    }
+
+    fn safety_observations(
+        &self,
+        epoch: SafetyEpoch,
+        observations: Vec<SafetyObservation>,
+    ) -> Reply<'_, ()> {
+        use crate::services::discord::safety_refusal_card;
+        Box::pin(async move {
+            if self.shared.provider != ProviderKind::Claude {
+                return;
+            }
+            let current = |origin: &NoticeOrigin| {
+                if !epoch.unchanged() {
+                    return false;
+                }
+                let Ok(index) = self.bindings.native_bindings(self.channel) else {
+                    return false;
+                };
+                current_safety_binding(self.channel, index.events(), origin)
+            };
+            if !observations.iter().any(|observation| current(&observation.origin)) {
+                return;
+            }
+            let Some(owners) = self.shared.restart.native_channel_owners.get() else {
+                return;
+            };
+            let owner = match owners.channel(self.channel).await {
+                Ok(owner) => owner,
+                Err(error) => {
+                    tracing::warn!(channel = self.channel, %error, "safety observation owner unavailable");
+                    return;
+                }
+            };
+            let channel = ChannelId::new(self.channel);
+            let http = self.shared.serenity_http_or_token_fallback();
+            for observation in observations {
+                if !current(&observation.origin) {
+                    continue;
+                }
+                epoch.if_unchanged(|| {
+                    if let Some(notice_key) = observation.refusal_key {
+                        safety_refusal_card::record_refusal(http.clone(), channel, &owner, &notice_key);
+                    } else {
+                        safety_refusal_card::reset(http.clone(), channel, &owner);
+                    }
+                });
+            }
+        })
+    }
+
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
         use std::task::Poll;
         let Some(owner) = self
@@ -1085,5 +1168,64 @@ impl EvidencePort for Port {
 
     fn retry(&self) -> Reply<'_, ()> {
         Box::pin(self.progress())
+    }
+}
+
+#[cfg(test)]
+mod safety_binding_tests {
+    use super::*;
+    use crate::services::tui_o::{
+        shadow::{ShadowProvider, SourceId, SourceRange},
+        writer::binding::{BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget},
+    };
+
+    #[test]
+    fn direct_refusal_binding_follows_same_nonce_refresh_but_not_replacement() {
+        let source = SourceId {
+            path: "claude.jsonl".into(),
+            session_id: "s".into(),
+            dev: 1,
+            ino: 2,
+        };
+        let now = chrono::Utc::now();
+        let channel = 27;
+        let bound = |seq, nonce: &str, target| BindingEvent {
+            seq,
+            channel_id: channel,
+            provider: ShadowProvider::Claude,
+            tmux_session: "pane".into(),
+            execution_nonce: nonce.into(),
+            record: BindingRecord::Bound {
+                old: None,
+                new: target,
+                cause: BindingCause::SameSessionVerified,
+                parent_hint: None,
+                evidence: BindingEvidence {
+                    hook_event: "stop".into(),
+                    received_at: now,
+                    reclaims: false,
+                },
+            },
+            committed_at: now,
+        };
+        let origin = NoticeOrigin {
+            record: SourceRange { source: source.clone(), start: 1, end: 2 },
+            logical_session: "pane".into(),
+            execution_nonce: "live".into(),
+            binding_seq: 1,
+        };
+        let mut events = vec![
+            bound(1, "live", BindingTarget::Source(source.clone())),
+            bound(2, "live", BindingTarget::Source(source.clone())),
+        ];
+        assert!(current_safety_binding(channel, &events, &origin));
+        events.push(bound(3, "live", BindingTarget::Pending {
+            payload_session_id: "pending".into(),
+            payload_transcript_path: "pending.jsonl".into(),
+        }));
+        assert!(!current_safety_binding(channel, &events, &origin));
+        events.pop();
+        events.push(bound(3, "replacement", BindingTarget::Source(source)));
+        assert!(!current_safety_binding(channel, &events, &origin));
     }
 }

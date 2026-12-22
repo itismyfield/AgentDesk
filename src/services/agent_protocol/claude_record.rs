@@ -101,6 +101,13 @@ impl<'a> ClaudeRecord<'a> {
             .or_else(|| self.raw["session_id"].as_str())
     }
 
+    pub(crate) fn is_api_refusal(self) -> bool {
+        !self.sidechain
+            && self.kind == ClaudeKind::Assistant
+            && self.raw["isApiErrorMessage"] == true
+            && self.message["stop_reason"] == "refusal"
+    }
+
     pub(crate) fn compatible_user_role(self) -> bool {
         self.message["role"]
             .as_str()

@@ -57,6 +57,8 @@ pub(crate) use inflight::install_codex_absence_reader;
 pub(crate) use inflight::read_only_owner_snapshot::save_actual_episode_for_tests;
 mod model_catalog;
 mod model_picker_interaction;
+#[cfg(unix)]
+mod safety_refusal;
 pub(crate) mod monitoring_status;
 pub(crate) use adk_runtime::services::discord::org_schema;
 #[cfg(test)]
