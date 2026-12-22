@@ -38,7 +38,7 @@ pub async fn record_api_friction_reports(
     let pool = pg_pool.ok_or(
         "postgres pool is required for API friction capture; sqlite fallback is unavailable",
     )?;
-    let source = load_source_context_pg(pool, context.dispatch_id, context.session_key).await?;
+    let source = load_source_context_pg(pool, context.session_key).await?;
     let event_ids = store_api_friction_events_pg(pool, &source, &context, reports).await?;
     let backend = memory_backend_for_friction(memory_settings).map(MementoBackend::new);
     for (report, event_id) in reports.iter().zip(&event_ids) {
@@ -209,50 +209,16 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 
 #[derive(Clone, Debug, Default, sqlx::FromRow)]
 struct SourceContext {
-    card_id: Option<String>,
-    repo_id: Option<String>,
-    issue_number: Option<i64>,
     task_summary: Option<String>,
     agent_id: Option<String>,
 }
 
-async fn load_dispatch_source_context_pg(
-    pool: &PgPool,
-    dispatch_id: &str,
-) -> Result<Option<SourceContext>, String> {
-    sqlx::query_as(
-        "SELECT td.kanban_card_id AS card_id,
-                kc.repo_id,
-                kc.github_issue_number AS issue_number,
-                COALESCE(NULLIF(TRIM(kc.title), ''), NULLIF(TRIM(td.title), '')) AS task_summary,
-                td.to_agent_id AS agent_id
-         FROM task_dispatches td
-         LEFT JOIN kanban_cards kc
-           ON kc.id = td.kanban_card_id
-         WHERE td.id = $1",
-    )
-    .bind(dispatch_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| format!("load task_dispatches source context: {err}"))
-}
-
 async fn load_source_context_pg(
     pg_pool: &PgPool,
-    dispatch_id: Option<&str>,
     session_key: Option<&str>,
 ) -> Result<SourceContext, String> {
-    if let Some(dispatch_id) = dispatch_id
-        && let Some(context) = load_dispatch_source_context_pg(pg_pool, dispatch_id).await?
-    {
-        return Ok(context);
-    }
-
-    let Some(session_key) = session_key else {
-        return Ok(SourceContext::default());
-    };
-    let session: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT agent_id, active_dispatch_id, session_info
+    let source = sqlx::query_as(
+        "SELECT agent_id, session_info AS task_summary
              FROM sessions
              WHERE session_key = $1",
     )
@@ -260,17 +226,7 @@ async fn load_source_context_pg(
     .fetch_optional(pg_pool)
     .await
     .map_err(|err| format!("load sessions source context: {err}"))?;
-    let Some((agent_id, active_dispatch_id, session_info)) = session else {
-        return Ok(SourceContext::default());
-    };
-    let mut source = match active_dispatch_id {
-        Some(id) => load_dispatch_source_context_pg(pg_pool, &id).await?,
-        None => None,
-    }
-    .unwrap_or_default();
-    source.agent_id = source.agent_id.or(agent_id);
-    source.task_summary = source.task_summary.or(session_info);
-    Ok(source)
+    Ok(source.unwrap_or_default())
 }
 
 async fn store_api_friction_events_pg(
@@ -290,13 +246,11 @@ async fn store_api_friction_events_pg(
             "INSERT INTO api_friction_events (
                 id, fingerprint, endpoint, friction_type, summary, workaround, suggested_fix,
                 docs_category, keywords_json, payload_json, session_key, channel_id, provider,
-                dispatch_id, card_id, repo_id, github_issue_number, task_summary, agent_id,
-                memory_backend
+                dispatch_id, repo_id, task_summary, agent_id, memory_backend
              ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7,
                 $8, $9, $10, $11, $12, $13,
-                $14, $15, $16, $17, $18, $19,
-                $20
+                $14, $15, $16, $17, $18
              )",
         )
         .bind(&event_id)
@@ -313,14 +267,7 @@ async fn store_api_friction_events_pg(
         .bind(context.channel_id.to_string())
         .bind(context.provider)
         .bind(context.dispatch_id)
-        .bind(&source.card_id)
-        .bind(
-            source
-                .repo_id
-                .as_deref()
-                .unwrap_or(DEFAULT_API_FRICTION_REPO),
-        )
-        .bind(source.issue_number)
+        .bind(DEFAULT_API_FRICTION_REPO)
         .bind(&source.task_summary)
         .bind(&source.agent_id)
         .bind("memento")
@@ -357,28 +304,6 @@ fn build_memento_request(
     report: &ApiFrictionReport,
     dispatch_id: Option<&str>,
 ) -> MementoRememberRequest {
-    let source = [
-        dispatch_id.map(|value| format!("dispatch:{value}")),
-        source_context
-            .card_id
-            .as_deref()
-            .map(|value| format!("card:{value}")),
-        source_context
-            .issue_number
-            .map(|value| format!("issue:{value}")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join("/");
-
-    let repo_workspace = source_context
-        .repo_id
-        .as_deref()
-        .and_then(|value| value.split('/').next_back())
-        .map(crate::services::memory::sanitize_memento_workspace_segment)
-        .unwrap_or_else(|| "agentdesk".to_string());
-
     let content = truncate_chars(
         &format!(
             "API friction on {} ({})\nSummary: {}\nWorkaround: {}\nSuggested fix: {}\nTask: {}",
@@ -400,8 +325,8 @@ fn build_memento_request(
         topic: "api-friction".to_string(),
         kind: "error".to_string(),
         keywords: report.keywords.clone(),
-        source: (!source.is_empty()).then_some(source),
-        workspace: Some(repo_workspace),
+        source: dispatch_id.map(|value| format!("dispatch:{value}")),
+        workspace: Some("agentdesk".to_string()),
         agent_id: Some("default".to_string()),
         case_id: Some(build_fingerprint(&report.endpoint, &report.friction_type)),
         goal: Some(format!("Reduce API friction for {}", report.endpoint)),

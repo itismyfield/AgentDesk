@@ -9,7 +9,6 @@
 mod enum_label_macros;
 
 pub mod domain {
-    pub mod automation_contract;
     pub mod bot_role;
     pub mod conversation;
     pub mod fix_safety;
