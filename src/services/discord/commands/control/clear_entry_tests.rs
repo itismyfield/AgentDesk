@@ -1781,6 +1781,8 @@ mod safety_refusal_choice {
         .unwrap();
         let interaction = serenity::Interaction::Component(component);
         let event = serenity::FullEvent::InteractionCreate { interaction };
+        let application = serenity::ApplicationId::new(discord_mock::BOT_ID);
+        rig.ctx.http.set_application_id(application);
         rig.api.take();
         let handled = crate::services::discord::router::handle_event(&rig.ctx, &event, &rig.data);
         Box::pin(handled).await.unwrap();
