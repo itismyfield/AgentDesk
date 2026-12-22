@@ -16,6 +16,7 @@ const ROUTINE_DUE: &str = "adk_routine_due";
 const DELEGATION_RESULT: &str = "adk_delegation_result";
 const PRESENCE_UNBOUND: &str = "adk_presence_unbound";
 const OWNER_CONTROL: &str = "adk_owner_control";
+const USER_PAIRING: &str = "adk_user_pairing";
 
 static HUBS: Mutex<Vec<Weak<Hub>>> = Mutex::new(Vec::new());
 
@@ -26,6 +27,7 @@ pub enum Topic {
     DelegationResult,
     OwnerControl,
     PresenceUnbound,
+    UserPairing,
 }
 
 #[derive(Default)]
@@ -51,6 +53,7 @@ pub(crate) struct Hub {
     delegation_result: Signal,
     owner_control: Signal,
     presence_unbound: Signal,
+    user_pairing: Signal,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
 }
 
@@ -86,6 +89,7 @@ impl Hub {
         self.delegation_result.pulse();
         self.owner_control.pulse();
         self.presence_unbound.pulse();
+        self.user_pairing.pulse();
         self.wake_intake(None);
     }
 }
@@ -110,6 +114,7 @@ impl SubscriptionSource {
             Self::Topic(Topic::DelegationResult) => &hub.delegation_result,
             Self::Topic(Topic::OwnerControl) => &hub.owner_control,
             Self::Topic(Topic::PresenceUnbound) => &hub.presence_unbound,
+            Self::Topic(Topic::UserPairing) => &hub.user_pairing,
             Self::Intake(signal) => signal,
         }
     }
@@ -203,6 +208,7 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         delegation_result: Signal::default(),
         owner_control: Signal::default(),
         presence_unbound: Signal::default(),
+        user_pairing: Signal::default(),
         intake: Mutex::new(HashMap::new()),
     });
     let close = pool.close_event();
@@ -247,6 +253,7 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
             DELEGATION_RESULT,
             OWNER_CONTROL,
             PRESENCE_UNBOUND,
+            USER_PAIRING,
         ])
         .await?;
     let Some(connected) = hub.upgrade() else {
@@ -270,6 +277,7 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                 DELEGATION_RESULT => connected.delegation_result.pulse(),
                 OWNER_CONTROL => connected.owner_control.pulse(),
                 PRESENCE_UNBOUND => connected.presence_unbound.pulse(),
+                USER_PAIRING => connected.user_pairing.pulse(),
                 INTAKE if notice.payload().is_empty() => connected.wake_intake(None),
                 INTAKE => {
                     if let Ok(key) = serde_json::from_str::<IntakeKey>(notice.payload()) {

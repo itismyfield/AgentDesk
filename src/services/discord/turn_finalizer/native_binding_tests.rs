@@ -356,9 +356,7 @@ impl Fixture {
     }
 
     fn transcript(&self) {
-        let session = self.ticket.key["attempt"]["source"]["expected_session_id"]
-            .as_str()
-            .unwrap();
+        let session = self.ticket.key.session().unwrap();
         write_transcript(&self.path, session);
     }
 
@@ -379,7 +377,7 @@ impl Fixture {
             .unwrap();
         let verified = bound_source(&events, &self.ticket, &intent.pin).unwrap();
         let source = Source {
-            target: self.ticket.key["attempt"]["target"].clone(),
+            target: self.ticket.key.target(),
             provider: "claude".into(),
             session_id: verified.session_id,
             transcript: verified.path,
@@ -413,7 +411,7 @@ impl Fixture {
     async fn assert_bound(&self) {
         let source = self.saved().await.source.unwrap();
         assert_eq!(source.offset, 0);
-        assert_eq!(source.target, self.ticket.key["attempt"]["target"]);
+        assert_eq!(source.target, self.ticket.key.target());
         assert!(self.intent().await.is_none());
     }
 
@@ -552,7 +550,9 @@ async fn native_8148_coldsource_foreign_lineage_is_rejected() {
         .binding_events_since(f.ticket.channel_id, 0)
         .unwrap();
     let mut wrong_nonce = f.ticket.clone();
-    wrong_nonce.key["attempt"]["target"]["execution_nonce"] = json!("foreign");
+    let mut key = wrong_nonce.key.to_value();
+    key["attempt"]["target"]["execution_nonce"] = json!("foreign");
+    wrong_nonce.key = key.into();
     assert!(bound_source(&events, &wrong_nonce, &intent.pin).is_err());
     let mut foreign = Vec::new();
     for (pointer, value) in [
@@ -562,7 +562,9 @@ async fn native_8148_coldsource_foreign_lineage_is_rejected() {
         ("/identity/sources/0/message_id", json!(777)),
     ] {
         let mut ticket = f.ticket.clone();
-        *ticket.key.pointer_mut(pointer).unwrap() = value;
+        let mut key = ticket.key.to_value();
+        *key.pointer_mut(pointer).unwrap() = value;
+        ticket.key = key.into();
         foreign.push(ticket);
     }
     let mut ticket = f.ticket.clone();
@@ -698,8 +700,8 @@ async fn native_8148_coldsource_selected_intent_retires_on_exact_not_sent() {
     f.pin().await;
     f.transcript();
     f.stage().await;
-    let mut target = f.ticket.key["attempt"]["target"].clone();
-    target["_attempt"] = f.ticket.key.clone();
+    let mut target = f.ticket.key.target();
+    target["_attempt"] = f.ticket.key.to_value();
     let (_, proof) = crate::services::claude_tui::owner_input::capture_scope(
         "claude".into(),
         target,
@@ -793,7 +795,9 @@ async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack()
             owner.snapshot.source_bindings = (0..CAPACITY)
                 .map(|n| {
                     let mut old = intent.clone();
-                    old.ticket.key["attempt"]["nonce"] = json!(format!("old-debt-{n}"));
+                    let mut key = old.ticket.key.to_value();
+                    key["attempt"]["nonce"] = json!(format!("old-debt-{n}"));
+                    old.ticket.key = key.into();
                     old
                 })
                 .collect();

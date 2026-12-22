@@ -6,7 +6,7 @@ pub(crate) const CAP: u64 = 16 * 1024 * 1024;
 #[derive(Debug)]
 pub struct Evidence {
     pub(crate) namespace: String,
-    pub key: Value,
+    pub key: Key,
     pub source: Source,
     pub uuid: String,
     pub file: [u64; 2],
@@ -45,7 +45,7 @@ pub fn lookup(
     for r in registrations
         .iter()
         .copied()
-        .filter(|r| r.key["identity"]["primary"] == primary)
+        .filter(|r| r.key.primary() == Some(primary))
     {
         if !matching
             .iter()
@@ -57,13 +57,12 @@ pub fn lookup(
     let [registration] = matching.as_slice() else {
         return None;
     };
-    let nonce = registration.key["attempt"]["nonce"].as_str()?;
+    let nonce = registration.key.nonce()?;
     if primary == 0
         || registration.namespace != namespace
         || nonce.is_empty()
         || registrations.iter().any(|r| {
-            r.key["attempt"]["nonce"] == nonce
-                && (r.namespace != namespace || r.key != registration.key)
+            r.key.nonce() == Some(nonce) && (r.namespace != namespace || r.key != registration.key)
         })
         || state.abandoned(namespace, &registration.key)
     {
@@ -193,7 +192,7 @@ fn checked_source(
         || source.session_id != sid
         || sid.is_empty()
         || source.transcript != path
-        || e.id != r.key["attempt"]["nonce"].as_str()?
+        || e.id != r.key.nonce()?
         || e.provider != source.provider
         || e.session != owner
         || e.path != path
@@ -219,19 +218,17 @@ fn source_fingerprint(path: &Path) -> Option<crate::services::tui_o::shadow::cap
         .ok()
 }
 
-fn selection(state: &Snapshot, key: &Value, source: &Source, class: &str) -> Option<Value> {
+fn selection(state: &Snapshot, key: &Key, source: &Source, class: &str) -> Option<Value> {
     let relevant = |r: Option<&Registration>, e: Option<&Entry>| {
-        r.is_some_and(|r| {
-            r.key["identity"]["primary"] == key["identity"]["primary"]
-                || r.key["attempt"]["nonce"] == key["attempt"]["nonce"]
-        }) || e.is_some_and(|e| {
-            e.append.is_none()
-                && e.provider == "claude"
-                && source.target["owner"] == e.session
-                && e.path == source.transcript
-                && native::same_file_at_path(e.file, source.file)
-                && e.class_hash == class
-        })
+        r.is_some_and(|r| r.key.primary() == key.primary() || r.key.nonce() == key.nonce())
+            || e.is_some_and(|e| {
+                e.append.is_none()
+                    && e.provider == "claude"
+                    && source.target["owner"] == e.session
+                    && e.path == source.transcript
+                    && native::same_file_at_path(e.file, source.file)
+                    && e.class_hash == class
+            })
     };
     let live: Vec<_> = state
         .live

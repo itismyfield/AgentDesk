@@ -6,7 +6,7 @@
 
 살아 있는 Bound 실행 하나에서 불확실하게 끝난 입력과 그 뒤 입력을 다룬다. `SecondHold`에서는 같은 실행에 두 번째 보류가 생긴다. 표지 기록(재시작에도 남음)과 프로세스 메모리, 입력창·stash·transcript의 실제 상태(환경), 판정기가 보는 관측(`Shown`)을 분리했다. 값 범위는 설계 1장 전수표에서 가져왔다.
 
-v2 보류는 결과를 모르는 `in_flight`에서 시작한다. `hold()`가 `send_outcome=in_flight`·`unsent_proof=none`을 먼저 기록하고, 쓰기가 붙여넣기 키 → Enter 키 → 결과 기록(원자적)을 지난다. 개정 5부터 규칙 7(판독 가능한 빈 입력창, digest 없음, 미전달 증거 없음, 창 경과)은 보류를 **유지하지 않는다**. 그 보류의 알림 row를 먼저 확보한 뒤 "전달 미확인"(`unconfirmed`)으로 해제한다. 원 입력을 다시 보내지 않고 키도 보내지 않는다.
+v2 보류는 결과를 모르는 `in_flight`에서 시작한다. `hold_record::write()`가 `send_outcome=in_flight`·`unsent_proof=none`을 먼저 기록하고, 쓰기가 붙여넣기 키 → Enter 키 → 결과 기록(원자적)을 지난다. 개정 5부터 규칙 7(판독 가능한 빈 입력창, digest 없음, 미전달 증거 없음, 창 경과)은 보류를 **유지하지 않는다**. 그 보류의 알림 row를 먼저 확보한 뒤 "전달 미확인"(`unconfirmed`)으로 해제한다. 원 입력을 다시 보내지 않고 키도 보내지 않는다.
 
 | 모델 요소 | 코드·설계 대응 |
 |---|---|
@@ -531,3 +531,16 @@ done
 ```
 
 차트 이름표는 레인 실행 폴더의 보기 모듈(`--view`)로 붙였다. TLC 판정은 보기 모듈과 무관하다.
+
+## Codex 보류 (#9879)
+
+모델과 cfg는 바꾸지 않았다. Codex Herdr 표지도 v2로 기록하고 같은 `judge_with`를 지난다. 전달 증거는 그 실행의 rollout에서 표지 경계 뒤에 있는 정확히 같은 사용자 기록뿐이다(`DeliveredSeen`). Codex에는 보류 알림 경로가 없으므로 증거가 없으면 `Keep`이고 다음 입력은 거절된다. 미전달 해제(`ReleaseUnconfirmed`)는 Codex에 적용되지 않는다.
+
+| 진입점 | 전이 | 코드 |
+|---|---|---|
+| 첫 입력·후속 입력의 표지 기록 | `Init` (`in_flight`) | `src/services/codex/herdr_turn/input_hold.rs` `record` |
+| 다음 입력의 Bound 실행 | `Resolve` → `Unhold` 또는 `Keep` | `input_hold.rs` `admit_next` |
+| 다음 입력의 Pending 실행 | 증거 확인 → attach로 Bound → `Unhold`. attach가 실패하면 `Keep` | `input_hold.rs` `admit_next` |
+| 첫 입력 observer의 정상 해제 | `Unhold`, 자기 `hold_id`만 | `input_hold.rs` `release_own` |
+
+`RestartInFlight`·`RestartInFlightSend`·`TranscriptResidue`·`TranscriptUnreadAfterKeys`는 GREEN이고, 기록 대신 시간으로 전달을 인정하는 `MutTimeReceipt`는 `DeliveredIsTrue`에서 RED다.
