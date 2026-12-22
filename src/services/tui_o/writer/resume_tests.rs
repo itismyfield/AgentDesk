@@ -33,10 +33,14 @@ impl Drop for Scene {
 
 impl Scene {
     async fn hosted() -> Self {
+        Self::hosted_on(Arc::default()).await
+    }
+
+    async fn hosted_on(ready: Arc<Readiness>) -> Self {
         let (harness, path, source) = switched_over(&row("m0", "before the switch"));
         p5_log(harness._runtime.path(), CHANNEL, &startup(source));
         let selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
-        let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+        let io = TestIo::over(&harness);
         let store = fault::watch(&Self::dir_of(&harness));
         harness.gate.acquired();
         let hosts = hosted(&harness, &io, true, &ready);
@@ -225,7 +229,24 @@ async fn an_out_of_space_spool_append_halts_then_resumes_in_process_and_posts_ea
 
 #[tokio::test(start_paused = true)]
 async fn persistent_recovery_io_exhausts_five_safe_retries_and_alarms() {
-    let scene = Scene::hosted().await;
+    use crate::services::tui_o::{cutover::intake_route, ownership, writer::host};
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::persistent_recovery_io_exhausts_five_safe_retries_and_alarms"
+    )) {
+        return;
+    }
+    ownership::gate("claude").acquired();
+    let intake = async || {
+        let route = intake_route::observe_input_placement("claude", CHANNEL).await;
+        let Ok(intake_route::IntakeRoute::Hold(detail)) = route else {
+            panic!("a halted writer must hold its input");
+        };
+        let wait = intake_route::classify_input_placement("claude", CHANNEL).await;
+        let custody = intake_route::check_hold("claude", CHANNEL, &detail);
+        (wait.is_err(), custody)
+    };
+    let scene = Scene::hosted_on(host::process_readiness()).await;
     let full = fault::plant(&scene.spool(), At::Append(Keep::Nothing), StorageFull, None);
     let unreadable = fault::plant(
         &Scene::dir_of(&scene.harness),
@@ -235,7 +256,14 @@ async fn persistent_recovery_io_exhausts_five_safe_retries_and_alarms() {
     );
     scene.say("m1", "unsettled output");
     let halted = scene.halt().await;
+    sleep_until(halted + 25 * SECOND).await;
+    assert_eq!(intake().await, (true, Ok(())), "recovery is pending");
     sleep_until(halted + 780 * SECOND).await;
+    assert_eq!(intake().await, (false, Err("startup_failed")));
+    assert!(
+        intake_route::startup_failed("claude", CHANNEL),
+        "exhausted recovery must settle previously accepted custody"
+    );
     assert!(near(&scene.opens_after(halted), &[30, 90, 210, 450, 750]));
     assert!(scene.posts().is_empty());
     assert!(
@@ -254,6 +282,69 @@ async fn persistent_recovery_io_exhausts_five_safe_retries_and_alarms() {
     sleep_until(halted + 1100 * SECOND).await;
     assert!(near(&scene.opens_after(halted), &[30, 90, 210, 450, 750]));
     assert!(scene.posts().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_writer_stopped_while_recovery_waits_leaves_its_successor_taking_input() {
+    use crate::services::tui_o::{cutover::intake_route, ownership, writer::host};
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::a_writer_stopped_while_recovery_waits_leaves_its_successor_taking_input"
+    )) {
+        return;
+    }
+    ownership::gate("claude").acquired();
+    let intake = async || {
+        let route = intake_route::observe_input_placement("claude", CHANNEL).await;
+        let Ok(intake_route::IntakeRoute::Hold(detail)) = route else {
+            panic!("a writer that is not ready must hold its input");
+        };
+        let wait = intake_route::classify_input_placement("claude", CHANNEL).await;
+        (
+            wait.is_err(),
+            intake_route::check_hold("claude", CHANNEL, &detail),
+        )
+    };
+    let (harness, path, source) = switched_over(&row("m0", "before the switch"));
+    p5_log(harness._runtime.path(), CHANNEL, &startup(source));
+    p5::set_test_root(Some(harness._runtime.path()));
+    let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+    let (io, ready) = (TestIo::over(&harness), host::process_readiness());
+    harness.gate.acquired();
+    let start = || {
+        start_managed(
+            ShadowProvider::Claude,
+            true,
+            cutover::boot_ownership(),
+            || HostParts {
+                io: io.clone(),
+                runtime_root: Some(root(&harness)),
+                gate: harness.gate.clone(),
+                readiness: ready.clone(),
+            },
+        )
+    };
+    let handle = start().pop().expect("a hosted channel");
+    polls(3).await;
+    assert!(ready.accepts(CHANNEL), "the boot actor is up");
+    let dir = Scene::dir_of(&harness);
+    let _full = fault::plant(
+        &dir.join("spool"),
+        At::Append(Keep::Nothing),
+        StorageFull,
+        None,
+    );
+    let _unreadable = fault::plant(&dir, At::SpoolRecovery, StorageFull, None);
+    append(&path, &row("m1", "unsettled output"));
+    let halted = Instant::now();
+    sleep_until(halted + 25 * SECOND).await;
+    assert_eq!(intake().await, (true, Ok(())), "recovery is pending");
+    handle.stop_and_join().await.unwrap();
+    let successor = start().pop().expect("a successor writer");
+    polls(3).await;
+    assert_eq!(intake().await, (true, Ok(())), "the successor takes input");
+    assert!(!intake_route::startup_failed("claude", CHANNEL));
+    successor.stop_and_join().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
