@@ -6,7 +6,20 @@ fn same_credential(source: &Path, target: &Path) -> std::io::Result<bool> {
         && fs::read(source)? == fs::read(target)?)
 }
 
-pub(super) fn promote_provider_bot(
+pub(super) fn remove_promoted_credential(
+    root: &Path,
+    name: &str,
+    legacy: &str,
+) -> anyhow::Result<()> {
+    let source = credential_token_path(root, legacy);
+    let target = credential_token_path(root, name);
+    if path_exists(&source) && path_exists(&target) && same_credential(&source, &target)? {
+        remove_file_if_present(&source)?;
+    }
+    Ok(())
+}
+
+pub(super) fn promote_bot(
     root: &Path,
     path: &Path,
     name: &str,
@@ -72,7 +85,7 @@ pub(super) fn promote_provider_bot(
         && (!same_credential(&source, &target).unwrap_or(false)
             || !remove_file_if_present(&source).unwrap_or(false))
     {
-        tracing::warn!(legacy, "provider bot credential cleanup deferred");
+        tracing::warn!(legacy, "bot credential cleanup deferred");
     }
     Ok(())
 }
@@ -86,7 +99,7 @@ mod retirement_tests {
         ensure_runtime_layout(root).unwrap();
         let mut config: crate::config::Config =
             serde_yaml::from_slice(&fs::read(path).unwrap()).unwrap();
-        migrate_provider_bots(root, path, &mut config.discord);
+        migrate_discord_bots(root, path, &mut config.discord);
         config.discord
     }
 
@@ -102,35 +115,60 @@ mod retirement_tests {
         fs::write(credential_token_path(root, "command"), "first").unwrap();
         fs::write(credential_token_path(root, "command_2"), "second").unwrap();
         fs::write(credential_token_path(root, "announce"), "third").unwrap();
-        let active = startup(root, &path);
-        assert!(active.bots.contains_key("provider") && active.bots.contains_key("provider_2"));
-        let first = fs::read(&path).unwrap();
-        let yaml: serde_yaml::Value = serde_yaml::from_slice(&first).unwrap();
-        let bots = &yaml["discord"]["bots"];
-        assert!(bots.get("command").is_none() && bots.get("command_2").is_none());
-        assert_eq!(bots["provider"]["provider"].as_str(), Some("claude"));
-        assert_eq!(
-            bots["provider"]["auth"]["allow_all_users"].as_bool(),
-            Some(false)
-        );
-        assert_eq!(bots["provider_2"]["provider"].as_str(), Some("codex"));
-        assert_eq!(bots["provider_2"]["token"].as_str(), Some("inline"));
-        assert_eq!(bots["announce"]["description"].as_str(), Some("utility"));
-        assert_eq!(yaml["extra"].as_str(), Some("keep"));
-        for (bot, expected) in [
-            ("provider", "first"),
-            ("provider_2", "second"),
-            ("announce", "third"),
-        ] {
+        let mut settled = None;
+        for _ in 0..2 {
+            let active = startup(root, &path);
+            for (slot, provider) in [
+                ("provider", Some("claude")),
+                ("provider_2", Some("codex")),
+                ("command", None),
+            ] {
+                assert_eq!(active.bots[slot].provider.as_deref(), provider, "{slot}");
+            }
+            let written = fs::read(&path).unwrap();
+            let yaml: serde_yaml::Value = serde_yaml::from_slice(&written).unwrap();
+            let bots = &yaml["discord"]["bots"];
+            assert!(bots.get("announce").is_none() && bots.get("command_2").is_none());
+            assert_eq!(bots["provider"]["provider"].as_str(), Some("claude"));
             assert_eq!(
-                fs::read_to_string(credential_token_path(root, bot)).unwrap(),
-                expected
+                bots["provider"]["auth"]["allow_all_users"].as_bool(),
+                Some(false)
             );
+            assert_eq!(bots["provider_2"]["provider"].as_str(), Some("codex"));
+            assert_eq!(bots["provider_2"]["token"].as_str(), Some("inline"));
+            assert!(bots["command"].get("provider").is_none());
+            assert_eq!(bots["command"]["description"].as_str(), Some("utility"));
+            assert_eq!(yaml["extra"].as_str(), Some("keep"));
+            for (bot, expected) in [
+                ("provider", "first"),
+                ("provider_2", "second"),
+                ("command", "third"),
+            ] {
+                assert_eq!(
+                    fs::read_to_string(credential_token_path(root, bot)).unwrap(),
+                    expected
+                );
+            }
+            assert!(!credential_token_path(root, "announce").exists());
+            assert!(!credential_token_path(root, "command_2").exists());
+            assert_eq!(settled.get_or_insert_with(|| written.clone()), &written);
         }
-        assert!(!credential_token_path(root, "command").exists());
-        assert!(!credential_token_path(root, "command_2").exists());
-        startup(root, &path);
-        assert_eq!(fs::read(&path).unwrap(), first);
+
+        for bot in ["provider", "provider_2", "command"] {
+            fs::remove_file(credential_token_path(root, bot)).unwrap();
+        }
+        fs::write(&path, "server: {}\ndiscord: {bots: {announce: {description: utility}, claude: {provider: claude}}}\n").unwrap();
+        fs::write(credential_token_path(root, "announce"), "third").unwrap();
+        for _ in 0..2 {
+            let active = startup(root, &path);
+            assert!(active.bots.contains_key("command") && active.bots.contains_key("claude"));
+            assert_eq!(
+                fs::read_to_string(credential_token_path(root, "command")).unwrap(),
+                "third"
+            );
+            assert!(!credential_token_path(root, "provider").exists());
+            assert!(!credential_token_path(root, "announce").exists());
+        }
     }
 
     #[test]
@@ -152,6 +190,14 @@ mod retirement_tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::read_to_string(&legacy).unwrap(), "before");
         assert_eq!(fs::read_to_string(&canonical).unwrap(), "unrelated");
+        let command_token = || crate::credential::read_utility_bot_token(UtilityBotRole::Command);
+        assert_eq!(command_token(), None);
+        let announce = credential_token_path(root, "announce");
+        fs::write(&announce, "utility").unwrap();
+        assert_eq!(command_token().as_deref(), Some("utility"));
+        assert!(startup(root, &path).bots.contains_key("command"));
+        assert_eq!(fs::read_to_string(&announce).unwrap(), "utility");
+        fs::remove_file(&announce).unwrap();
         fs::write(&canonical, "before").unwrap();
         let fault = FaultGuard::new(&path.canonicalize().unwrap(), Stage::Write, 28);
         assert!(startup(root, &path).bots.contains_key("command"));

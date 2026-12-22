@@ -171,7 +171,7 @@ import json, os, socket, sys
 from pathlib import Path
 args = sys.argv[1:]
 command = args[1] if args[:1] == ["scripts/ci/nextest_ci.py"] else Path(args[0]).stem
-if command not in ("archive", "plan", "selector-audit", "check_relay_authority_contract", "rust_test_sources"):
+if command not in ("archive", "plan", "selector-audit"):
     os.execv({sys.executable!r}, [{sys.executable!r}, *args])
 base = Path(os.environ["RUNNER_TEMP"])
 with (base / "calls").open("a") as trace:
@@ -183,8 +183,7 @@ if command == "archive":
         if port.recv(1) != b"1":
             sys.exit(91)
 failure = os.environ["PREFETCH_CASE"]
-errors = {{"archive-error": ("archive", 37), "relay-error": ("check_relay_authority_contract", 38),
-           "compare-error": ("rust_test_sources", 39), "plan-error": ("plan", 40), "selector-error": ("selector-audit", 41)}}
+errors = {{"archive-error": ("archive", 37), "plan-error": ("plan", 40), "selector-error": ("selector-audit", 41)}}
 if failure in errors and errors[failure][0] == command:
     sys.exit(errors[failure][1])
 if command == "archive":
@@ -223,8 +222,6 @@ elif command == "plan":
             ("invalid-json", normal, 'printf broken >"$table"; printf -- \'--timing-table\\n%s\\n\' "$table"', 0, False, "invalid timing arguments"),
             ("archive-error", normal, "", 37, False, ""),
             ("list-error", normal, "", 1, False, ""),
-            ("relay-error", normal, "", 38, False, ""),
-            ("compare-error", normal, "", 39, False, ""),
             ("plan-error", normal, "", 40, False, ""),
             ("selector-error", normal, "", 41, False, ""),
             ("cancel-int", normal, "", 130, False, ""),
@@ -315,9 +312,9 @@ elif command == "plan":
                 self.assertTrue(stale.exists())
                 self.assertFalse(list(runner.glob("nextest-prefetch.*")))
                 self.assertEqual((runner / "fetches").read_text().splitlines(), ["run list"])
-                calls = ["archive", "check_relay_authority_contract", "rust_test_sources", "plan", "selector-audit"]
-                count = {1: 1, 37: 1, 38: 2, 39: 3, 40: 4, 41: 5, 130: 1, 143: 1}.get(code, 5)
-                self.assertEqual((runner / "calls").read_text().splitlines(), calls[:3 if name == "cancel-join" else count])
+                calls = ["archive", "plan", "selector-audit"]
+                count = {1: 1, 37: 1, 40: 2, 130: 1, 143: 1}.get(code, 3)
+                self.assertEqual((runner / "calls").read_text().splitlines(), calls[:count])
                 if code:
                     continue
                 self.assertEqual((runner / "nextest/universe.json").read_text(), "unfiltered fixture")

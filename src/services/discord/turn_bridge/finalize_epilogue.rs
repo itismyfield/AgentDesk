@@ -117,13 +117,13 @@ pub async fn finalize_and_drain_queued_turns(
                             channel_id = channel_id.get(),
                             "QUEUE-GUARD: session transition owns channel; preserving queued head"
                         );
-                        super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
+                        super::super::queue_io::kick_after_transition(
                             &shared_owned,
                             &bot_owner_provider,
                             channel_id,
+                            channel_id,
                             "finalize epilogue transition fence",
-                        )
-                        .await;
+                        );
                         MailboxTakeNextSoftOutcome::default()
                     }
                 };
@@ -526,6 +526,51 @@ mod tests {
             });
     }
 
+    #[tokio::test]
+    async fn busy_host_keeps_the_original_queued_before_finalizer_dispatch_4270() {
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .router_ports
+            .promote_readiness_blocked = |_, _, _| Box::pin(async { true });
+        shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
+        shared.restart.global_finalizing.store(1, Ordering::Relaxed);
+        let channel = ChannelId::new(4_270_701);
+        let provider = ProviderKind::Claude;
+        let item = queued_intervention(4_270_702);
+        let dispatched_message_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+        shared
+            .mailbox(channel)
+            .replace_queue(
+                vec![item.clone()],
+                super::super::queue_persistence_context(&shared, &provider, channel),
+            )
+            .await;
+        finalize_and_drain_queued_turns(
+            shared.clone(),
+            true,
+            false,
+            Arc::new(RecordingFailingQueuedDispatchGateway {
+                dispatched_message_ids: dispatched_message_ids.clone(),
+            }),
+            channel,
+            provider,
+            "requester".to_owned(),
+            None,
+            None,
+            true,
+        )
+        .await;
+        assert!(dispatched_message_ids.lock().unwrap().is_empty());
+        let snapshot = super::super::mailbox_snapshot(&shared, channel).await;
+        assert_eq!(snapshot.pending_user_dispatch, None);
+        assert_eq!(snapshot.intervention_queue.len(), 1);
+        assert_eq!(snapshot.intervention_queue[0].message_id, item.message_id);
+        assert!(!shared.restart.deferred_hook_channels.contains_key(&channel));
+        drop(runtime);
+    }
+
     #[test]
     fn session_transition_fences_finalizer_dequeue_and_preserves_fifo_4794() {
         let tmp = tempfile::tempdir().expect("runtime root");
@@ -589,6 +634,10 @@ mod tests {
                 );
 
                 drop(transition_guard);
+                assert!(
+                    shared.session_transition_locks.lock(channel_id).try_lock_owned().is_ok(),
+                    "the gateway must be able to dispatch immediately after transition release"
+                );
                 finalize_and_drain_queued_turns(
                     shared.clone(),
                     true,
@@ -744,8 +793,6 @@ mod tests {
             });
     }
 
-    /// A turn-mode channel whose transcript reads busy or unknown keeps its queue, dispatch marker
-    /// and lease through the finalizer's dequeue and arms the backstop; idle dispatches once.
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn a_held_turn_mode_transcript_keeps_the_finalizer_from_dequeuing() {
@@ -815,26 +862,27 @@ mod tests {
                 .mailbox(channel_id)
                 .replace_queue(vec![queued], context)
                 .await;
-            shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
-            shared.restart.global_finalizing.store(1, Ordering::Relaxed);
             let before = held(channel_id).await;
             let dispatched = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let gateway = RecordingFailingQueuedDispatchGateway {
-                dispatched_message_ids: dispatched.clone(),
+            let finalize = || {
+                shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
+                shared.restart.global_finalizing.store(1, Ordering::Relaxed);
+                finalize_and_drain_queued_turns(
+                    shared.clone(),
+                    true,
+                    false,
+                    Arc::new(RecordingFailingQueuedDispatchGateway {
+                        dispatched_message_ids: dispatched.clone(),
+                    }),
+                    channel_id,
+                    provider.clone(),
+                    "requester".to_string(),
+                    None,
+                    None,
+                    true,
+                )
             };
-            finalize_and_drain_queued_turns(
-                shared.clone(),
-                true,
-                false,
-                Arc::new(gateway),
-                channel_id,
-                provider.clone(),
-                "requester".to_string(),
-                None,
-                None,
-                true,
-            )
-            .await;
+            finalize().await;
             let queue = super::super::mailbox_snapshot(&shared, channel_id)
                 .await
                 .intervention_queue
@@ -844,19 +892,31 @@ mod tests {
                 .deferred_hook_channels
                 .contains_key(&channel_id);
             let dispatches = dispatched.lock().unwrap().len();
-            if dispatches == 0 {
+            if *reason != "closed" {
                 assert_eq!(held(channel_id).await, before, "{reason}");
+            }
+            if *reason == "open" {
+                use std::io::Write;
+                let mut transcript = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap();
+                writeln!(transcript, "{end}").unwrap();
+                assert_eq!(settled_reason(&shared, &provider, *channel).await, "closed");
+                finalize().await;
+            }
+            if matches!(*reason, "open" | "closed") {
+                assert_eq!(*dispatched.lock().unwrap(), [MessageId::new(channel + 100)]);
             }
             observed.push((*reason, dispatches, queue, armed));
         }
-        // The idle case's forced dispatch failure restores the head and re-arms as before.
         assert_eq!(
             observed,
             [
-                ("open", 0, 1, true),
-                ("facts_halted", 0, 1, true),
+                ("open", 0, 1, false),
+                ("facts_halted", 0, 1, false),
                 ("closed", 1, 1, true),
-                ("binding_unreadable", 0, 1, true),
+                ("binding_unreadable", 0, 1, false),
             ]
         );
     }

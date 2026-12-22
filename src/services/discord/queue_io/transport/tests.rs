@@ -338,6 +338,20 @@ async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot()
         }
         assert_eq!(partial_count.for_channel(42002), 1);
         assert_eq!(failed_count.for_channel(42002), 1);
+        if hint.is_none() {
+            let (http, count, server) = mock_discord_with_failures(1).await;
+            let queued = session_runtime::validate_queued_channel_routing(
+                &http,
+                &ProviderKind::Claude,
+                &settings,
+                ChannelId::new(42002),
+            )
+            .await
+            .expect("a refused read is judged, not retried");
+            assert_eq!(queued.map(|_| ()), failed);
+            assert_eq!(count.for_channel(42002), 1);
+            server.abort();
+        }
         partial_server.abort();
         failed_server.abort();
     }
