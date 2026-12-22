@@ -20,7 +20,6 @@ fn full_memento_prompt(
         ChannelId::new(channel_id),
         "tok",
         role_binding,
-        false,
         DispatchProfile::Full,
         None,
         None,
@@ -97,7 +96,6 @@ fn memory_group_full_dispatch_prompt_uses_role_scoped_group() {
         ChannelId::new(4242),
         "tok",
         Some(&binding),
-        false,
         DispatchProfile::Full,
         None,
         None,
@@ -303,8 +301,7 @@ fn channel_templates_preserve_context_and_echo() {
     let build = |context: ChannelContext,
                  participants: &[UserRecord],
                  profiles: PromptProfiles,
-                 claude: bool,
-                 queued: bool| {
+                 claude: bool| {
         let built = build_system_prompt_with_manifest(
             context,
             participants,
@@ -313,7 +310,6 @@ fn channel_templates_preserve_context_and_echo() {
             channel,
             "tok",
             Some(&role),
-            queued,
             profiles,
             None,
             None,
@@ -369,7 +365,7 @@ fn channel_templates_preserve_context_and_echo() {
         ),
     ] {
         let ctx = ChannelContext::new(name, Some("team"), &provider, false, thread);
-        let built = build(ctx, &[], profiles, provider == ProviderKind::Claude, false);
+        let built = build(ctx, &[], profiles, provider == ProviderKind::Claude);
         let prompt = &built.system_prompt;
         assert!(prompt.contains(&format!("Discord context: {expected}")));
         assert_eq!(prompt.contains("(category: team)"), name.is_some());
@@ -396,45 +392,7 @@ fn channel_templates_preserve_context_and_echo() {
     }
     fs::write(docs.join("memory-scope.md"), "").unwrap();
     let dm = || ChannelContext::new(None, None, &ProviderKind::Claude, true, false);
-    let override_body = "[이 채널의 대기 규칙]\nApply only the current request: 대기 규칙 표본.";
-    fs::write(config.join("queued-turn-rules.md"), override_body).unwrap();
-    for (provider, queued) in [
-        (ProviderKind::Claude, true),
-        (ProviderKind::Codex, true),
-        (ProviderKind::Claude, false),
-    ] {
-        let ctx = ChannelContext::new(Some("queue"), None, &provider, false, false);
-        let built = build(ctx, one, full, provider == ProviderKind::Claude, queued);
-        let prompt = &built.system_prompt;
-        assert_eq!(prompt.contains(override_body), queued);
-        let manifest = built.manifest.as_ref().unwrap();
-        let layer = manifest
-            .layers
-            .iter()
-            .find(|l| l.layer_name == "queued_turn_rules");
-        assert_eq!(layer.is_some(), queued);
-        if let Some(layer) = layer {
-            assert!(layer.full_content.is_none());
-            assert!(
-                !layer
-                    .redacted_preview
-                    .as_deref()
-                    .unwrap_or("")
-                    .contains("표본")
-            );
-            let before = prompt.find(override_body).unwrap();
-            let start = prompt[..before].rfind("\n\n").map_or(0, |i| i + 2);
-            let echo = &prompt[start..];
-            let answer = "실제 답변입니다.\n\n```text\n[이 채널의 대기 규칙]\n```";
-            assert_eq!(
-                sanitize_hidden_context(&format!("{echo}\n\n{answer}")),
-                answer
-            );
-            let quoted = format!("```text\n{echo}\n```");
-            assert_eq!(sanitize_hidden_context(&quoted), quoted);
-        }
-    }
-    let normal = build(dm(), one, full, true, false);
+    let normal = build(dm(), one, full, true);
     assert!(normal.system_prompt.contains("Discord context: DM"));
     assert!(
         normal
@@ -446,11 +404,11 @@ fn channel_templates_preserve_context_and_echo() {
         UserRecord::new(UserId::new(19), "one"),
         UserRecord::new(UserId::new(20), "two"),
     ];
-    let multi = build(dm(), &two, full, true, false).system_prompt;
+    let multi = build(dm(), &two, full, true).system_prompt;
     assert!(!multi.contains("[DM requester]"));
     assert!(multi.contains("- one (ID: 19)\n- two (ID: 20)"));
     for profile in [DispatchProfile::Lite, DispatchProfile::ReviewLite] {
-        let built = build(dm(), one, PromptProfiles::foreground(profile), true, false);
+        let built = build(dm(), one, PromptProfiles::foreground(profile), true);
         assert!(!built.system_prompt.contains("[Context Compression]"));
         assert!(!built.system_prompt.contains("[ADK API Usage]"));
     }
@@ -463,7 +421,7 @@ fn channel_templates_preserve_context_and_echo() {
     .unwrap();
     let literal = UserRecord::new(UserId::new(21), r#"<a&b> {"k":"{{channel_id}}"}"#);
     let empty = ChannelContext::new(Some(""), None, &ProviderKind::Claude, false, false);
-    let snapshot = build(empty, &[literal], full, true, false).system_prompt;
+    let snapshot = build(empty, &[literal], full, true).system_prompt;
     assert!(
         snapshot.contains("한글\n\npresent\n\n[7378904:<a&b> {\"k\":\"{{channel_id}}\"} (ID: 21)]")
     );
@@ -472,7 +430,7 @@ fn channel_templates_preserve_context_and_echo() {
         .replace("Discord context:", "대화:")
         .replace("[DM requester]", "[요청자]");
     fs::write(&base, &custom).unwrap();
-    let edited = build(dm(), one, full, true, false);
+    let edited = build(dm(), one, full, true);
     let (block, _) = edited
         .system_prompt
         .split_once("\n\n[Tool Output Efficiency]")
@@ -494,7 +452,7 @@ fn channel_templates_preserve_context_and_echo() {
     stage_restore_packet_for_test(&id, packet);
     fs::write(&base, "{{#each participants}}{{participant.bad}}{{/each}}").unwrap();
     for profiles in [inspecting, full] {
-        let broken = build(dm(), &[], profiles, true, false);
+        let broken = build(dm(), &[], profiles, true);
         assert!(broken.system_prompt.contains(packet));
         assert!(broken.system_prompt.contains("[Context Compression]"));
         assert!(
@@ -509,19 +467,14 @@ fn channel_templates_preserve_context_and_echo() {
     }
     fs::write(&base, custom).unwrap();
     assert!(
-        build(dm(), one, inspecting, true, false)
+        build(dm(), one, inspecting, true)
             .system_prompt
             .contains(packet)
     );
     assert_eq!(peek_restore_packet(&id).as_deref(), Some(packet));
-    assert!(
-        build(dm(), one, full, true, false)
-            .system_prompt
-            .contains(packet)
-    );
+    assert!(build(dm(), one, full, true).system_prompt.contains(packet));
     assert!(peek_restore_packet(&id).is_none());
     fs::remove_file(base).unwrap();
-    fs::remove_file(config.join("queued-turn-rules.md")).unwrap();
     assert_rule_snapshots(root.path(), channel);
 }
 
@@ -549,11 +502,10 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
     .unwrap();
     let full = PromptProfiles::foreground(DispatchProfile::Full);
     let foreground = "shared_agent_rules role_binding_contract longterm_memory_contract";
-    for (provider, name, thread, queued, profile, snapshot) in [
+    for (provider, name, thread, profile, snapshot) in [
         (
             ProviderKind::Claude,
             Some("general"),
-            false,
             false,
             full,
             foreground,
@@ -562,30 +514,20 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             ProviderKind::Codex,
             Some("general"),
             false,
-            true,
             full,
-            "shared_agent_rules role_binding_contract longterm_memory_contract queued_turn_rules",
+            foreground,
         ),
         (
             ProviderKind::Codex,
             None,
             false,
-            false,
             PromptProfiles::headless(DispatchProfile::ReviewLite),
             "review_rules review_tuning shared_agent_rules role_binding_contract",
         ),
-        (
-            ProviderKind::Codex,
-            Some("topic"),
-            true,
-            false,
-            full,
-            foreground,
-        ),
+        (ProviderKind::Codex, Some("topic"), true, full, foreground),
         (
             ProviderKind::Antigravity,
             Some("general"),
-            false,
             false,
             full,
             foreground,
@@ -593,7 +535,6 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
         (
             ProviderKind::Claude,
             Some("general"),
-            false,
             false,
             PromptProfiles::foreground(DispatchProfile::Lite),
             "lite_channel_rules",
@@ -607,7 +548,6 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             channel,
             "tok",
             Some(&role),
-            queued,
             profile,
             None,
             Some("- note.md"),
@@ -632,7 +572,6 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
                         | "shared_agent_rules"
                         | "role_binding_contract"
                         | "longterm_memory_contract"
-                        | "queued_turn_rules"
                 )
             })
             .collect::<Vec<_>>()
@@ -659,7 +598,7 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             name.is_none()
         );
         println!(
-            "{provider:?} name={name:?} profile={profile:?} thread={thread} queued={queued} prompt_manifest.total_input_bytes={}",
+            "{provider:?} name={name:?} profile={profile:?} thread={thread} prompt_manifest.total_input_bytes={}",
             manifest.total_input_bytes
         );
     }
@@ -721,7 +660,7 @@ fn moved_rule_templates_match_pre_move_bodies() {
             PromptSection::RoleBinding,
             "[Channel Role Binding]\n\
              The following role definition is authoritative for this Discord channel.\n\
-             You MUST answer as this role, stay within its scope, and follow its response contract.\n\
+             Answer as this role and stay within its scope.\n\
              Do NOT override it with a generic assistant persona or by inferring a different role from repository files,\n\
              unless the user explicitly asks you to audit or compare role definitions.",
             &[],
@@ -730,15 +669,6 @@ fn moved_rule_templates_match_pre_move_bodies() {
             PromptSection::LongtermMemory,
             "[Long-term Memory]\n\
              Available memory files for this agent. Use the Read tool to load full content when needed:",
-            &[],
-        ),
-        (
-            PromptSection::QueuedTurnRules,
-            "[Queued Turn Rules]\n\
-             This user message was queued while another turn was running.\n\
-             Treat ONLY the latest queued user message in this turn as actionable.\n\
-             Do NOT repeat, combine, or continue prior queued messages unless the latest user message explicitly asks for that.\n\
-             If the latest user message asks for an exact literal output, return exactly that literal output and nothing else.",
             &[],
         ),
     ] {
