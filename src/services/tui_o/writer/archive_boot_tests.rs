@@ -290,7 +290,7 @@ mod retired_native {
                 let mut snapshot = Unregistered::default().snapshot(origin).await?;
                 let registrations = self.0.native_classification_registrations()?;
                 snapshot.has_open_barrier = registrations.iter().any(|r| r.barrier.is_some());
-                snapshot.registrations = registrations;
+                snapshot.registrations = registrations.into();
                 snapshot.registry_revisions = vec![1];
                 Ok(snapshot)
             })

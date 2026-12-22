@@ -31,22 +31,10 @@ pub(super) fn legacy(items: Vec<PendingQueueItem>, meta: Option<Box<SnapshotMeta
         });
     SnapshotV2 {
         version: 2,
-        admission_receipts: vec![],
-        unbound_admission_members: Default::default(),
-        admission_sequence: 0,
-        admission_binds: Vec::new(),
-        routine_withdrawals: Default::default(),
         items,
         head_injection: head,
-        retained_inputs: vec![],
-        refused_inputs: vec![],
-        readiness_holds: vec![],
-        unkeyed_attempts: vec![],
-        hold_notices: vec![],
-        refused_fronts: vec![],
-        source_bindings: Vec::new(),
-        terminal_identities: meta
-            .map(|meta| {
+        closed: Closed(
+            meta.map(|meta| {
                 meta.terminal_identities
                     .into_iter()
                     .map(|identity| TerminalIdentity {
@@ -54,22 +42,18 @@ pub(super) fn legacy(items: Vec<PendingQueueItem>, meta: Option<Box<SnapshotMeta
                         settled_at_ms: UNANCHORED,
                         native_attempt: None,
                     })
+                    .map(ClosedEntry::Terminal)
                     .collect()
             })
             .unwrap_or_default(),
-        native_clear: None,
-        namespace: None,
-        owed_drop_receipts: Vec::new(),
-        unfinished_handoff: None,
-        effort_restart: None,
-        retry: Default::default(),
-        rotation: None,
+        ),
+        ..Default::default()
     }
 }
 
 /// Starts the retention window of terminals restored without a settle time.
 pub(super) fn anchor_terminals(snapshot: &mut SnapshotV2, now: u64) {
-    for terminal in &mut snapshot.terminal_identities {
+    for terminal in snapshot.closed.terminals_mut() {
         if terminal.settled_at_ms == UNANCHORED {
             terminal.settled_at_ms = now;
         }
