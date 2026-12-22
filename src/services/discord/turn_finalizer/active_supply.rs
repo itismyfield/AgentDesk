@@ -857,6 +857,7 @@ impl Port {
         {
             Ok(Some(deferred)) => deferred,
             Ok(None) => {
+                self.bind_clearing_turn(&owner).await;
                 if let Some(ports) = self
                     .shared
                     .restart
@@ -901,12 +902,7 @@ impl Port {
             (unbound, effects)
         };
         for (id, ticket) in unbound {
-            if let Err(detail) =
-                bind_channel_pending(&self.shared, self.bindings.as_ref(), &id, &ticket, false)
-                    .await
-            {
-                tracing::debug!(channel_id = self.channel, %detail, "native source binding pending");
-            }
+            self.bind_pending(&id, &ticket).await;
         }
         for id in effects {
             if let Err(detail) = NativeEffectPorts::new(&self.shared)
@@ -915,6 +911,39 @@ impl Port {
             {
                 tracing::debug!(channel_id = self.channel, %detail, "native effect pending");
             }
+        }
+    }
+
+    async fn bind_clearing_turn(&self, owner: &ChannelOwner) {
+        let Ok(_driver) = owner.clear_driver.try_lock() else {
+            return;
+        };
+        let state = owner.lock().await;
+        let settlement = state.settlement();
+        let Some(clear) = settlement.clear_fence() else {
+            return;
+        };
+        let fence = clear.fence();
+        if !fence.cancel_after_host() || clear.host_result().is_some() {
+            return;
+        }
+        if let Some(episode) = &fence.episode
+            && settlement
+                .attempt(&episode.attempt)
+                .is_some_and(|input| matches!(input.phase, AttemptPhase::Keyed { .. }))
+            && let Some(ticket) = state.native_ticket(&episode.attempt)
+        {
+            let id = episode.attempt.clone();
+            drop(state);
+            self.bind_pending(&id, &ticket).await;
+        }
+    }
+
+    async fn bind_pending(&self, id: &AttemptId, ticket: &Ticket) {
+        if let Err(detail) =
+            bind_channel_pending(&self.shared, self.bindings.as_ref(), id, ticket, false).await
+        {
+            tracing::debug!(channel_id = self.channel, %detail, "native source binding pending");
         }
     }
 }

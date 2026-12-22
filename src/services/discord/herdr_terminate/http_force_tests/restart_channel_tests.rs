@@ -1412,3 +1412,37 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
     });
     drop((cli_env, home_env, fake_home_env));
 }
+
+#[test]
+fn restart_closes_a_rowless_active_herdr_turn_pg() {
+    let Some((rig, runtime)) =
+        rig_child("restart_channel_tests::restart_closes_a_rowless_active_herdr_turn_pg")
+    else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    runtime.block_on(async {
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        seed_selector(&node).await;
+        install_owner(&node).await;
+        test_turn::start_without_inflight(
+            &node.shared,
+            ProviderKind::Claude,
+            channel(),
+            51,
+            "restart-no-row",
+        )
+        .await;
+        let reply = invoke_command(&node, 900_812_802, "/restart").await;
+        assert!(
+            reply
+                .last()
+                .is_some_and(|text| text.contains("기존 세션 종료를 확인")),
+            "{reply:?}"
+        );
+        ended(&node, &rig, 1, true).await;
+        assert!(test_turn::active(&node.shared, channel()).await.is_none());
+        assert_eq!(test_turn::inflight(channel()), None);
+        node.finish().await;
+    });
+}
