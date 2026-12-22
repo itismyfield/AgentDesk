@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::dashboard_response::{
     PublicE2eCells, PublicHealthSummary, PublicTestIdentity, PublicTestInstance,
 };
+use crate::services::discord::health::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 
 fn withdrawn_relays(json: &Value, field: &str) -> Vec<String> {
     json.get(field)
@@ -40,25 +41,6 @@ fn tui_output_gateway_channels(json: &Value) -> Vec<String> {
         })
         .collect()
 }
-
-/// Bare (argument-less) provider degraded-reason classifications emitted by
-/// `provider_probe::classify_provider`. Keep in sync with that producer: a reason
-/// missing here is flattened to `provider:unsupported` by the fail-closed sanitizer.
-const PROVIDER_BARE_REASONS: &[&str] = &[
-    "disconnected",
-    "restart_pending",
-    "reconcile_in_progress",
-    "reconcile_stalled",
-    "gateway_standby",
-    "tui_output_requires_gateway",
-];
-/// Counted (`<keyword>:<N>`) provider degraded-reason classifications emitted by
-/// `provider_probe::classify_provider`. Keep in sync with that producer.
-const PROVIDER_COUNTED_REASONS: &[&str] = &[
-    "deferred_hooks_backlog",
-    "pending_queue_depth",
-    "recovering_channels",
-];
 
 /// Expose the fixed native boot refusal code for supported providers and discard error details.
 /// Parse probe suffixes from the right because operator-controlled names may contain `:`.
@@ -234,3 +216,30 @@ mod tui_output_readiness_tests;
 #[cfg(test)]
 #[path = "test_instance_projection_tests.rs"]
 mod test_instance_projection_tests;
+
+#[cfg(test)]
+mod provider_reason_contract_tests {
+    use super::sanitize_provider_reason;
+    use crate::services::discord::health::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
+
+    #[test]
+    fn public_health_keeps_every_provider_probe_reason() {
+        let supported = ["claude"];
+        for reason in PROVIDER_BARE_REASONS {
+            let raw = format!("claude:{reason}");
+            assert_eq!(
+                sanitize_provider_reason(&raw, &supported),
+                format!("provider:claude:{reason}"),
+                "{reason}"
+            );
+        }
+        for reason in PROVIDER_COUNTED_REASONS {
+            let raw = format!("claude:{reason}:3");
+            assert_eq!(
+                sanitize_provider_reason(&raw, &supported),
+                format!("provider:claude:{reason}:3"),
+                "{reason}"
+            );
+        }
+    }
+}
