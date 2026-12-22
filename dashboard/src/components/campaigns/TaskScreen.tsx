@@ -3,7 +3,7 @@ import { ArrowLeft, Check, Copy } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
-import { Eyebrow, KitCard, Num, StageTrack, StatusDot, type DotTone, type TrackSegment } from "../common/KitPrimitives";
+import { Eyebrow, KitCard } from "../common/KitPrimitives";
 import { useReturnFocus } from "../common/overlay/useReturnFocus";
 import { CAMPAIGN_SCOPE, type Tr } from "./campaignPresentation";
 import { pushEntry } from "./historyEntry";
@@ -86,28 +86,6 @@ export function StatusCard({ label, warn = false, children }: { label: string; w
 }
 
 export interface Step { key: string; label: string; state: "done" | "now" | "next"; value?: string; tone?: "warn" | "err" }
-const STEP_DOT: Record<Step["state"] | NonNullable<Step["tone"]>, DotTone> = { done: "ok", now: "info", next: "neutral", warn: "warn", err: "err" };
-
-/** 단계 rows: stage track, finished steps, the current one in bold, then the steps still to come in one muted row. */
-export function StepList({ steps, tr }: { steps: Step[]; tr: Tr }) {
-  const later = steps.filter((step) => step.state === "next");
-  const rows: Step[] = [...steps.filter((step) => step.state !== "next"), ...later.length ? [{ key: "later", label: later.map((step) => step.label).join(" · "), state: "next" as const }] : []];
-  const segments: TrackSegment[] = steps.map((step) => step.state === "done" ? "done" : step.state === "now" ? (step.tone === "err" ? "fail" : step.tone === "warn" ? "wait" : "now") : "todo");
-  const words = { done: tr("끝남", "done"), now: tr("지금", "now"), next: tr("대기", "waiting") };
-  return <section aria-label={tr("단계", "Stages")} className="grid min-w-0 gap-2">
-    <Eyebrow>{tr("단계", "Stages")}</Eyebrow>
-    <StageTrack segments={segments} />
-    <ol className="!m-0 grid !list-none !p-0 !text-sm">
-      {rows.map((step) => <li key={step.key} aria-current={step.state === "now" ? "step" : undefined}
-        className={`flex min-h-8 max-[899px]:min-h-11 min-w-0 items-center gap-2.5 !whitespace-normal ${step.state === "next" ? "text-[var(--fg-faint)]" : "text-[var(--fg)]"}`}>
-        <StatusDot tone={STEP_DOT[step.tone ?? step.state]} />
-        <span className="sr-only">{words[step.state]}</span>
-        <span className={`min-w-0 flex-1 ${step.state === "now" ? "font-semibold" : ""}`}>{step.label}</span>
-        {step.value && <Num className={`shrink-0 text-xs ${step.tone === "warn" ? "text-[var(--warn)]" : step.tone === "err" ? "text-[var(--err)]" : "text-[var(--fg-muted)]"}`}>{step.value}</Num>}
-      </li>)}
-    </ol>
-  </section>;
-}
 
 const PREVIEW = 3;
 const isLong = (text: string) => text.length > 160 || text.split("\n").length > 3;

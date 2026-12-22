@@ -459,6 +459,7 @@ fn root_child(root: u32, listed: Vec<u32>, os: &dyn ProcessOs) -> Result<u32, Ev
         match os.parent(pid) {
             Ok(parent) if parent == root => children.push(pid),
             Ok(_) => {}
+            Err(_) if os.exists(pid) == Ok(false) => {}
             Err(_) => unreadable = unreadable.or(Some(pid)),
         }
     }

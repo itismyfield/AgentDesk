@@ -12,7 +12,6 @@ use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 const PAIRINGS: &str = "/user-session/pairings";
 const SESSION: &str = "/user-session";
 const INBOX: &str = "/decision-inbox";
-const STRANGER: u64 = 101;
 
 struct Reply {
     status: StatusCode,

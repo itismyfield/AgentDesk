@@ -9,7 +9,6 @@ export { CardContent, CardFooter, CardHeader };
 
 export type DotTone = "neutral" | "ok" | "info" | "warn" | "err";
 export type ChipTone = DotTone | "accent";
-export type TrackSegment = "done" | "now" | "fail" | "wait" | "todo";
 
 export const cn = (...classes: Array<string | undefined | null | false>) => twMerge(classes.filter(Boolean).join(" "));
 
@@ -21,15 +20,7 @@ export const TONE_COLOR: Record<DotTone, string> = {
   err: "var(--err)",
 };
 
-export const DONE_TRACK_COLOR = "color-mix(in srgb, var(--ok) 70%, var(--bg-3))";
-
-const TRACK_COLOR: Record<TrackSegment, string> = {
-  done: DONE_TRACK_COLOR,
-  now: "var(--info)",
-  fail: "var(--err)",
-  wait: "var(--warn)",
-  todo: "var(--bg-3)",
-};
+const DONE_TRACK_COLOR = "color-mix(in srgb, var(--ok) 70%, var(--bg-3))";
 
 const METER_COLOR: Record<"accent" | "ok" | "info" | "warn" | "err" | "muted", string> = {
   accent: "var(--accent)",
@@ -378,17 +369,6 @@ export function CountBadge({
       className={className}
       style={{ ...COUNT_BADGE_VARS, ...style }}
     />
-  );
-}
-
-/** Multi-segment stage track (`done`, `now`, `fail`, `wait`, `todo`). */
-export function StageTrack({ segments, className }: { segments: TrackSegment[]; className?: string }) {
-  return (
-    <span aria-hidden className={cn("flex items-center gap-[3px]", className)}>
-      {segments.map((segment, index) => (
-        <i key={index} className="block h-1 flex-1 rounded-full" style={{ background: TRACK_COLOR[segment] }} />
-      ))}
-    </span>
   );
 }
 
