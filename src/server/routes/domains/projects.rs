@@ -3,8 +3,6 @@ use axum::routing::{get, post, put};
 
 use super::super::{ApiRouter, AppState, projects, protected_api_domain};
 
-// Category: queue
-
 pub(crate) fn router(state: AppState) -> ApiRouter {
     protected_api_domain(
         Router::new()
