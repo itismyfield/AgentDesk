@@ -193,14 +193,25 @@ impl ChildCompletion {
         while offset - start < 256 * 1024 {
             line.clear();
             let limit = crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
-            let n = reader.by_ref().take(limit as u64).read_until(b'\n', &mut line).ok()?;
+            let n = reader
+                .by_ref()
+                .take(limit as u64)
+                .read_until(b'\n', &mut line)
+                .ok()?;
             if !line.ends_with(b"\n") {
                 return Some((offset, true));
             }
             offset += n as u64;
             if let Ok(row) = serde_json::from_slice::<Value>(&line)
-                && row["agentId"].as_str().or_else(|| row["agent_id"].as_str()).is_none_or(|id| id == agent)
-                && row["sessionId"].as_str().or_else(|| row["session_id"].as_str()).zip(native).is_none_or(|(id, expected)| id == expected)
+                && row["agentId"]
+                    .as_str()
+                    .or_else(|| row["agent_id"].as_str())
+                    .is_none_or(|id| id == agent)
+                && row["sessionId"]
+                    .as_str()
+                    .or_else(|| row["session_id"].as_str())
+                    .zip(native)
+                    .is_none_or(|(id, expected)| id == expected)
                 && row["type"] == "assistant"
             {
                 emit(&row["message"]["content"]);

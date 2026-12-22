@@ -312,10 +312,17 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     let children = transcript.path().with_extension("").join("subagents");
     std::fs::create_dir_all(&children).unwrap();
     let mut child = std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
+    for row in [
+        json!({"type":"user","message":{"content":"private prompt"}}),
+        json!({"type":"assistant","sessionId":"other","message":{"content":"wrong parent"}}),
+        json!({"type":"assistant","agentId":"other","message":{"content":"wrong child"}}),
+    ] {
+        writeln!(child, "{row}").unwrap();
+    }
     writeln!(
         child,
         "{}",
-        json!({"type":"assistant", "agentId":"child","message":{"content":[
+        json!({"type":"assistant", "sessionId":"parent", "agentId":"child","message":{"content":[
             {"type":"tool_use","name":"Read","input":{"file_path":"sample.rs"}},
             {"type":"thinking","thinking":"hidden"},
             {"type":"text","text":"first reply"}
@@ -324,7 +331,7 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     .unwrap();
     let ack = |tool: &str, result: serde_json::Value| {
         json!({
-            "timestamp": AT, "type":"user", "message":{"content":[{"type":"tool_result","tool_use_id":tool}]},
+            "timestamp": AT, "sessionId":"parent", "type":"user", "message":{"content":[{"type":"tool_result","tool_use_id":tool}]},
             "toolUseResult":result,
         })
     };

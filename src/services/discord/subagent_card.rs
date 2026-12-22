@@ -42,7 +42,9 @@ fn relay_output(content: &Value, pending: &mut VecDeque<String>) {
     use crate::domain::tool_summary::{class, safe_tool_summary};
     let mut push = |text: &str| {
         if !text.trim().is_empty() {
-            pending.extend(super::formatting::split_message(&crate::utils::redact::redact_known_secrets(text)));
+            pending.extend(super::formatting::split_message(
+                &crate::utils::redact::redact_known_secrets(text),
+            ));
         }
     };
     if let Some(text) = content.as_str() {
@@ -53,8 +55,9 @@ fn relay_output(content: &Value, pending: &mut VecDeque<String>) {
             Some("text") => push(block["text"].as_str().unwrap_or_default()),
             Some("tool_use") => {
                 let name = block["name"].as_str().unwrap_or("Tool");
-                let detail = safe_tool_summary(name, &block["input"].to_string(), None).unwrap_or_default();
-                push(format!("🔧 **{}** {}", class(name), super::session_notice::preview(&detail)).trim_end());
+                let detail =
+                    safe_tool_summary(name, &block["input"].to_string(), None).unwrap_or_default();
+                push(format!("🔧 **{}** {detail}", class(name)).trim_end());
             }
             _ => {}
         }
@@ -89,9 +92,17 @@ impl Relay {
             );
             let batch = tokio::task::spawn_blocking(move || {
                 let mut pending = VecDeque::new();
-                let (offset, eof) = ChildCompletion::read_output(&parent, native.as_deref(), &agent, start, |content| relay_output(content, &mut pending))?;
+                let (offset, eof) = ChildCompletion::read_output(
+                    &parent,
+                    native.as_deref(),
+                    &agent,
+                    start,
+                    |content| relay_output(content, &mut pending),
+                )?;
                 Some((offset, pending, eof))
-            }).await.map_err(std::io::Error::other)?;
+            })
+            .await
+            .map_err(std::io::Error::other)?;
             let Some(batch) = batch else { return Ok(()) };
             (self.relay_offset, self.pending, eof) = batch;
         }
