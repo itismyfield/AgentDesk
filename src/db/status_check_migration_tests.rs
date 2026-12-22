@@ -1039,7 +1039,7 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
             "index" => {
                 "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname=$1)"
             }
-            other => panic!("unknown schema object kind {other}"),
+            other => panic!("{version:04}: unknown schema object kind {other} for {name}"),
         };
         let present: bool = sqlx::query_scalar(query)
             .bind(name)
