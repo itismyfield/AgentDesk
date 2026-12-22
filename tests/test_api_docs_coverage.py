@@ -41,8 +41,7 @@ class ApiDocsCoverageTest(unittest.TestCase):
                 fn ws_handler() {}
                 fn router() {
                     Router::new()
-                        .route("/ws", get(ws_handler))
-                        .merge(crate::services::claude_tui::tui_relay::router());
+                        .route("/ws", get(ws_handler));
                     // hook_receiver_router() is mentioned here only as history.
                     let note = "hook_receiver_router()";
                 }
@@ -52,26 +51,12 @@ class ApiDocsCoverageTest(unittest.TestCase):
 
             def mount_hook() -> None:
                 mounted = web_surface.replace(
-                    ".merge(crate::services::claude_tui::tui_relay::router());",
-                    ".merge(crate::services::claude_tui::tui_relay::router())\n"
+                    '.route("/ws", get(ws_handler));',
+                    '.route("/ws", get(ws_handler))\n'
                     ".merge(crate::services::claude_tui::hook_server::hook_receiver_router());",
                 )
                 web_surface_path.write_text(mounted, encoding="utf-8")
 
-            (root / "src" / "services" / "claude_tui" / "tui_relay.rs").write_text(
-                textwrap.dedent(
-                    """
-                    fn handle_send() {}
-                    fn handle_wait() {}
-                    fn router() {
-                        Router::new()
-                            .route("/tui/send", post(handle_send))
-                            .route("/tui/wait", post(handle_wait));
-                    }
-                    """
-                ),
-                encoding="utf-8",
-            )
             (root / "src" / "services" / "claude_tui" / "hook_server.rs").write_text(
                 textwrap.dedent(
                     """
@@ -86,8 +71,6 @@ class ApiDocsCoverageTest(unittest.TestCase):
 
             docs = [
                 pair("GET", "/ws"),
-                pair("POST", "/tui/send"),
-                pair("POST", "/tui/wait"),
                 pair("POST", "/hooks/{provider}/{event}"),
             ]
             with patch.object(CHECKER.inventory, "REPO_ROOT", root):
@@ -99,12 +82,12 @@ class ApiDocsCoverageTest(unittest.TestCase):
 
             report_without_hook = CHECKER.build_coverage_report(
                 mounted=mounted_without_hook,
-                docs=[entry for entry in docs if entry.path != "/tui/wait"],
+                docs=[entry for entry in docs if entry.path != "/ws"],
                 allowlist={},
             )
             self.assertEqual(
                 report_without_hook.missing,
-                (pair("POST", "/tui/wait"),),
+                (pair("GET", "/ws"),),
             )
             self.assertEqual(
                 report_without_hook.stale,

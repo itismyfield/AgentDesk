@@ -193,7 +193,6 @@ Claude/Codex TUI 본체와 tmux wrappers는 provider 입력 transport·세션 �
 foundation leaf의 상위 실행 모듈 참조는 배치 부채로 기록하며 추출 가능으로 선언하지 않는다.
 `services::claude_tui::hook_server`와 그 하위는 provider hook 수신 transport·event bus·값 계약인
 adapter다. `src/server/web_surface.rs:36`이 router를 장착하므로 assembly→adapter 정방향이다.
-HTTP handler를 조립하는 `services::claude_tui::tui_relay`만 assembly로 둔다.
 `services::claude_tui::owner_input`은 C6에서 함께 분류(진행 중 입력 레인이 이 모듈을 만짐)한다.
 이 모듈은 명시적 미분류로 남기고 `services` 상위 미분류 규칙도 유지한다.
 

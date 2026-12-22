@@ -16,26 +16,6 @@ mod public_surfaces {
                 ),
                 (
                     "POST",
-                    "/tui/send",
-                    &[
-                        "Only loopback peers",
-                        "valid configured Bearer token",
-                        "when `server.auth_token` is unset, loopback is required",
-                        "Send user input",
-                    ][..],
-                ),
-                (
-                    "POST",
-                    "/tui/wait",
-                    &[
-                        "Only loopback peers",
-                        "valid configured Bearer token",
-                        "when `server.auth_token` is unset, loopback is required",
-                        "Wait for the active TUI session",
-                    ][..],
-                ),
-                (
-                    "POST",
                     "/hooks/{provider}/{event}",
                     &[
                         "Mounted when the provider hook receiver is configured",

@@ -7,11 +7,6 @@ const CREATED_AT: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL";
 // `stat_date` is a zero-padded `YYYY-MM-DD` string, so text order is date order.
 const STAT_DATE: &str = "stat_date < to_char(CURRENT_DATE - $1::INT, 'YYYY-MM-DD')";
 
-// A redrive key stays while its outbox row exists, so the same key keeps replaying.
-const REDRIVE_AUDIT: &str = "requested_at < NOW() - ($1::INT || ' days')::INTERVAL \
-     AND NOT EXISTS (SELECT 1 FROM message_outbox o \
-                     WHERE o.id = message_outbox_redrive_audit.message_outbox_id)";
-
 // Kept: every transition of an entry in an open (or unknown) run, and for any other live
 // entry its latest transition and latest `skipped` one, which the phase gate reads.
 const ENTRY_TRANSITION: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL \
@@ -128,7 +123,7 @@ const API_FRICTION_ISSUE: &str = "COALESCE(last_event_at, updated_at, created_at
 
 // `(table, predicate binding the window days (or row count) as $1, value)`; NULL times are kept.
 // Runs after the archive copies, so a row archived this pass gets its archive window.
-const CAPS: [(&str, &str, i32); 21] = [
+const CAPS: [(&str, &str, i32); 20] = [
     (
         "session_transcripts_archive",
         CREATED_AT,
@@ -171,11 +166,6 @@ const CAPS: [(&str, &str, i32); 21] = [
         MEMENTO_FEEDBACK_STATS_RETENTION_DAYS,
     ),
     ("dispatch_events", CREATED_AT, DISPATCH_EVENT_RETENTION_DAYS),
-    (
-        "message_outbox_redrive_audit",
-        REDRIVE_AUDIT,
-        REDRIVE_AUDIT_RETENTION_DAYS,
-    ),
     (
         "auto_queue_entry_transitions",
         ENTRY_TRANSITION,
@@ -499,8 +489,6 @@ mod tests {
             .unwrap_or_else(|err| panic!("read `{sql}`: {err}"))
     }
 
-    /// Ledger tables lose only aged rows no live reader can still pick, and the redrive
-    /// and phase-gate readers answer as before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_keeps_ledger_rows_live_readers_still_use() {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
@@ -510,53 +498,6 @@ mod tests {
         .await;
         let pool = db.connect_and_migrate().await;
         let day = |n: i32| format!("NOW() - INTERVAL '{n} days'");
-
-        // Redrive: a real redrive writes the key, then the outbox row fails again.
-        let outbox_id = crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_ttl(
-            &pool,
-            crate::services::message_outbox::OutboxMessage {
-                target: "channel:20",
-                content: "notice",
-                bot: "notify",
-                source: "catch_up_too_old",
-                reason_code: Some("catch_up_too_old"),
-                session_key: Some("session:20"),
-            },
-            0,
-        )
-        .await
-        .expect("enqueue outbox row")
-        .expect("outbox row inserted");
-        let fail = format!(
-            "UPDATE message_outbox SET status = 'failed', retry_count = 5, \
-             error = 'terminal failure' WHERE id = {outbox_id}"
-        );
-        exec(&pool, &fail).await;
-        let redrive = || {
-            crate::services::message_outbox_recovery::redrive_failed_rows(
-                &pool,
-                std::slice::from_ref(&outbox_id),
-                "stable-key",
-                "incident",
-                false,
-            )
-        };
-        let first = redrive().await.expect("first redrive");
-        assert_eq!(first[0].outcome, "redriven");
-        exec(
-            &pool,
-            &format!(
-                "{fail}; \
-                 UPDATE message_outbox_redrive_audit SET requested_at = {}; \
-                 INSERT INTO message_outbox_redrive_audit \
-                     (message_outbox_id, idempotency_key, reason, requested_at) \
-                 VALUES (999999, 'gone-old', 'x', {}), (999998, 'gone-new', 'x', {})",
-                day(100),
-                day(91),
-                day(89)
-            ),
-        )
-        .await;
 
         // Entry transitions: `from_status` carries the row label.
         exec(
@@ -642,28 +583,19 @@ mod tests {
         )
         .await;
 
-        const REDRIVE: &str = "SELECT idempotency_key FROM message_outbox_redrive_audit ORDER BY 1";
         const TRANSITIONS: &str = "SELECT from_status FROM auto_queue_entry_transitions ORDER BY 1";
         const EVENTS: &str = "SELECT error FROM dispatch_delivery_events ORDER BY 1";
         let snapshot = |pool: PgPool| async move {
-            (
-                keys(&pool, REDRIVE).await,
-                keys(&pool, TRANSITIONS).await,
-                keys(&pool, EVENTS).await,
-            )
+            (keys(&pool, TRANSITIONS).await, keys(&pool, EVENTS).await)
         };
         let seeded = snapshot(pool.clone()).await;
 
         let dry = db_retention_job(&pool, true).await.expect("dry-run pass");
         let report = |r: &RetentionReport, action: &str| {
-            [
-                "message_outbox_redrive_audit",
-                "auto_queue_entry_transitions",
-                "dispatch_delivery_events",
-            ]
-            .map(|table| r.get(table, action).map(|t| t.rows_affected))
+            ["auto_queue_entry_transitions", "dispatch_delivery_events"]
+                .map(|table| r.get(table, action).map(|t| t.rows_affected))
         };
-        assert_eq!(report(&dry, "delete_would"), [Some(1), Some(3), Some(1)]);
+        assert_eq!(report(&dry, "delete_would"), [Some(3), Some(1)]);
         assert_eq!(
             snapshot(pool.clone()).await,
             seeded,
@@ -671,12 +603,11 @@ mod tests {
         );
 
         let live = db_retention_job(&pool, false).await.expect("live pass");
-        assert_eq!(report(&live, "delete"), [Some(1), Some(3), Some(1)]);
+        assert_eq!(report(&live, "delete"), [Some(3), Some(1)]);
         let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             snapshot(pool.clone()).await,
             (
-                strings(&["gone-new", "stable-key"]),
                 strings(&["done-1", "done-3", "gone-new", "open-1", "open-2"]),
                 strings(&[
                     "dispatch-latest",
@@ -692,16 +623,6 @@ mod tests {
             ),
             "only aged rows no reader can pick are deleted"
         );
-
-        // The readers answer as before the pass.
-        let replay = redrive().await.expect("same-key replay");
-        assert_eq!(replay[0].outcome, "idempotent_replay");
-        let outbox: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = $1")
-            .bind(outbox_id)
-            .fetch_one(&pool)
-            .await
-            .expect("outbox status");
-        assert_eq!(outbox, "failed", "the kept key blocks a second redrive");
 
         pool.close().await;
         db.drop().await;

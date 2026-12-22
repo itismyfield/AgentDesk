@@ -5,21 +5,21 @@ use axum::{
     http::StatusCode,
 };
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{AppState, agents_turn_target::start_metadata, respond::require_db_pool};
 use crate::error::{AppError, AppResult};
 use crate::services::agents::query::{
     AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
-    load_agent_dispatched_sessions_pg, load_agent_timeline_pg_json, mark_session_disconnected_pg,
+    load_agent_dispatched_sessions_pg, load_agent_timeline_pg, mark_session_disconnected_pg,
 };
 use crate::services::agents::serialization::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
     AgentTranscriptsResponse,
 };
 use crate::services::agents::turn::{
-    collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
+    AgentTurnStatus, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
     inflight_recent_output, load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
     parse_local_timestamp_to_unix,
 };
@@ -258,13 +258,6 @@ pub async fn agent_diag(
             "oldest_child_spawned_at": oldest_child_spawned_at,
             "children": child_inventory,
             "tmux_relay_adoption": unsupported,
-            // #tui-hook-ttl-buffer (TSK-P1-003 surfaced early per the missing
-            // output-schema contract): additive, process-global snapshot of the
-            // in-memory hook registry. New top-level field — existing diag
-            // consumers are unaffected. Shape is `HookRegistrySnapshot`
-            // (keys_tracked, buffered_event_count, claimed_keys, *_total
-            // counters, keys_with_unclaimed_stop). `null` only if serialization
-            // fails (it cannot for this plain struct).
             "hook_registry": serde_json::to_value(
                 crate::services::claude_tui::hook_registry::global_snapshot()
             ).ok(),
@@ -368,6 +361,14 @@ pub async fn agent_dispatched_sessions(
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct AgentTurnResponse {
+    #[serde(flatten)]
+    status: AgentTurnStatus,
+    turn_presence: Value,
+}
+
 /// GET /api/agents/:id/turn
 pub async fn agent_turn(
     State(state): State<AppState>,
@@ -376,10 +377,13 @@ pub async fn agent_turn(
     let pool = require_db_pool(state.pg_pool_ref())?;
     let refusal = crate::services::discord::admin_host_guard::row_snapshot_refusal;
     match load_agent_turn_status_pg(pool, &id, refusal).await {
-        Ok((mut body, bindings)) => {
-            body["turn_presence"] = super::agents_turn_target::turn_presence(&bindings, &id);
-            Ok((StatusCode::OK, Json(body)))
-        }
+        Ok((status, bindings)) => Ok((
+            StatusCode::OK,
+            Json(json!(AgentTurnResponse {
+                status,
+                turn_presence: super::agents_turn_target::turn_presence(&bindings, &id),
+            })),
+        )),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
         Err(AgentQueryLookupError::Query(error)) => {
             Err(AppError::database(format!("query: {error}")))
@@ -653,6 +657,8 @@ fn start_error(
 
 #[path = "agents_stop.rs"]
 mod stop;
+#[cfg(test)]
+pub(crate) use stop::AgentTurnStopResponse;
 pub use stop::stop_agent_turn;
 
 /// GET /api/agents/:id/timeline?limit=30
@@ -664,7 +670,7 @@ pub async fn agent_timeline(
     let pool = require_db_pool(state.pg_pool_ref())?;
 
     let limit = params.limit.unwrap_or(30);
-    match load_agent_timeline_pg_json(pool, &id, limit).await {
+    match load_agent_timeline_pg(pool, &id, limit).await {
         Ok(events) => Ok((
             StatusCode::OK,
             Json(json!(AgentTimelineResponse { events })),

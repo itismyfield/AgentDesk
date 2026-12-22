@@ -106,17 +106,7 @@ fn promote_provider_migration_short_circuits_when_already_migrated() {
     state.state = MigrationState::ProviderAgentsMigrated;
     let before = state.clone();
 
-    promote_provider_migration(
-        dir.path(),
-        "codex",
-        &mut state,
-        None,
-        PromotePolicy {
-            clear_all_overrides: true,
-            propagate_guard_errors: false,
-        },
-    )
-    .unwrap();
+    promote_provider_migration(dir.path(), "codex", &mut state, None).unwrap();
 
     assert_eq!(state, before);
     assert!(
@@ -130,17 +120,7 @@ fn promote_provider_migration_short_circuits_when_already_migrated() {
 fn promote_provider_migration_rejects_invalid_starting_state() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = new_migration_state("codex", test_channel("1.0.0", "/test/codex"));
-    let err = promote_provider_migration(
-        dir.path(),
-        "codex",
-        &mut state,
-        None,
-        PromotePolicy {
-            clear_all_overrides: false,
-            propagate_guard_errors: true,
-        },
-    )
-    .unwrap_err();
+    let err = promote_provider_migration(dir.path(), "codex", &mut state, None).unwrap_err();
 
     assert_eq!(
         err,
@@ -174,17 +154,7 @@ fn promote_provider_migration_advances_and_promotes_registry_when_guard_clear() 
     state.selected_agent_id = Some("agent-a".to_string());
     state.state = MigrationState::CanaryPassed;
 
-    promote_provider_migration(
-        dir.path(),
-        "codex",
-        &mut state,
-        Some("verified canary"),
-        PromotePolicy {
-            clear_all_overrides: true,
-            propagate_guard_errors: false,
-        },
-    )
-    .unwrap();
+    promote_provider_migration(dir.path(), "codex", &mut state, Some("verified canary")).unwrap();
 
     assert_eq!(state.state, MigrationState::ProviderAgentsMigrated);
     let persisted = super::super::registry::load_migration_state(dir.path(), "codex")
@@ -200,66 +170,50 @@ fn promote_provider_migration_advances_and_promotes_registry_when_guard_clear() 
 
 #[test]
 fn promote_provider_migration_respects_guard_blocked_override_scope() {
-    for (clear_all_overrides, propagate_guard_errors, expected_remaining_override) in
-        [(true, false, false), (false, true, true)]
-    {
-        let dir = tempfile::tempdir().unwrap();
-        let launch_path = super::super::registry::launch_artifacts_dir(dir.path());
-        std::fs::create_dir_all(launch_path.parent().unwrap()).unwrap();
-        std::fs::write(&launch_path, "not-a-directory").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let launch_path = super::super::registry::launch_artifacts_dir(dir.path());
+    std::fs::create_dir_all(launch_path.parent().unwrap()).unwrap();
+    std::fs::write(&launch_path, "not-a-directory").unwrap();
 
-        let current = test_channel("1.0.0", "/test/codex-old");
-        let candidate = test_channel("2.0.0", "/test/codex-new");
-        let mut registry = super::super::registry::ProviderCliRegistry::default();
-        let mut channels = ProviderChannels {
-            current: Some(current.clone()),
-            candidate: Some(candidate.clone()),
-            ..Default::default()
-        };
-        channels
-            .agent_overrides
-            .insert("canary-1".to_string(), "candidate".to_string());
-        channels
-            .agent_overrides
-            .insert("other-2".to_string(), "candidate".to_string());
-        registry.providers.insert("codex".to_string(), channels);
-        save_registry(dir.path(), &registry).unwrap();
+    let current = test_channel("1.0.0", "/test/codex-old");
+    let candidate = test_channel("2.0.0", "/test/codex-new");
+    let mut registry = super::super::registry::ProviderCliRegistry::default();
+    let mut channels = ProviderChannels {
+        current: Some(current.clone()),
+        candidate: Some(candidate.clone()),
+        ..Default::default()
+    };
+    channels
+        .agent_overrides
+        .insert("canary-1".to_string(), "candidate".to_string());
+    channels
+        .agent_overrides
+        .insert("other-2".to_string(), "candidate".to_string());
+    registry.providers.insert("codex".to_string(), channels);
+    save_registry(dir.path(), &registry).unwrap();
 
-        let mut state = new_migration_state("codex", current);
-        state.candidate_channel = Some(candidate);
-        state.selected_agent_id = Some("canary-1".to_string());
-        state.state = MigrationState::AwaitingOperatorPromote;
+    let mut state = new_migration_state("codex", current);
+    state.candidate_channel = Some(candidate);
+    state.selected_agent_id = Some("canary-1".to_string());
+    state.state = MigrationState::AwaitingOperatorPromote;
 
-        let err = promote_provider_migration(
-            dir.path(),
-            "codex",
-            &mut state,
-            Some("promote"),
-            PromotePolicy {
-                clear_all_overrides,
-                propagate_guard_errors,
-            },
-        )
-        .unwrap_err();
+    let err =
+        promote_provider_migration(dir.path(), "codex", &mut state, Some("promote")).unwrap_err();
 
-        assert!(matches!(
-            err,
-            PromoteMigrationError::GuardBlocked {
-                override_clear_error: None,
-                ..
-            }
-        ));
-        assert_eq!(state.state, MigrationState::Failed);
-        let updated_registry = load_registry(dir.path()).unwrap().unwrap();
-        let overrides = &updated_registry
-            .providers
-            .get("codex")
-            .unwrap()
-            .agent_overrides;
-        assert!(!overrides.contains_key("canary-1"));
-        assert_eq!(
-            overrides.contains_key("other-2"),
-            expected_remaining_override
-        );
-    }
+    assert!(matches!(
+        err,
+        PromoteMigrationError::GuardBlocked {
+            override_clear_error: None,
+            ..
+        }
+    ));
+    assert_eq!(state.state, MigrationState::Failed);
+    let updated_registry = load_registry(dir.path()).unwrap().unwrap();
+    let overrides = &updated_registry
+        .providers
+        .get("codex")
+        .unwrap()
+        .agent_overrides;
+    assert!(!overrides.contains_key("canary-1"));
+    assert!(overrides.contains_key("other-2"));
 }
