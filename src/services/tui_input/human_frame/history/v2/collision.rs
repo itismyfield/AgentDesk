@@ -8,7 +8,7 @@ pub(super) const ABANDONED: &str = "abandoned";
 /// Whether another registration could still own the native row `entry` is being matched to.
 pub(super) fn contested(
     state: &Snapshot,
-    (_, _, registration, entry): (&str, &Value, &Registration, &Entry),
+    (_, _, registration, entry): (&str, &Key, &Registration, &Entry),
     kind: &str,
     offset: u64,
 ) -> bool {
@@ -25,8 +25,8 @@ pub(super) fn contests_migrated(state: &Snapshot, entry: &Entry, kind: &str, off
                 other,
                 |r| {
                     r.frame.hash == entry.hash
-                        && r.key["attempt"]["provider"] == entry.provider.as_str()
-                        && r.key["attempt"]["target"]["owner"] == entry.session.as_str()
+                        && r.key.provider() == Some(entry.provider.as_str())
+                        && r.key.owner() == Some(entry.session.as_str())
                 },
                 (entry, kind, offset),
             )
@@ -43,10 +43,7 @@ pub(super) fn challenges(
         .is_some_and(|r| r.namespace == registration.namespace && r.key == registration.key)
         && rival(
             other,
-            |r| {
-                r.frame.hash == registration.frame.hash
-                    && r.key["attempt"]["target"] == registration.key["attempt"]["target"]
-            },
+            |r| r.frame.hash == registration.frame.hash && r.key.same_target(&registration.key),
             (entry, window.0, window.1),
         )
 }

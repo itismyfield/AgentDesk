@@ -2,6 +2,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
+mod extra;
+mod key;
+pub use extra::Extra;
+pub use key::{Expected, Key};
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub target: Value,
@@ -19,17 +26,17 @@ pub struct Episode {
     pub turn_nonce: String,
     pub generation: u64,
     #[serde(flatten)]
-    pub extra: serde_json::Map<String, Value>,
+    pub extra: Extra,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
-    pub key: Value,
+    pub key: Key,
     pub channel_id: u64,
     pub source: Option<Source>,
     pub owning_episode: Option<Episode>,
     #[serde(flatten)]
-    pub extra: serde_json::Map<String, Value>,
+    pub extra: Extra,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

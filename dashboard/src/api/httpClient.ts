@@ -10,10 +10,6 @@ export const SLOW_AGGREGATE_GET: Readonly<Pick<RequestOptions, "timeoutMs" | "ma
   timeoutMs: 120_000,
   maxRetries: 0,
 };
-// #2050 P3 finding 15 — mutations hitting GitHub/Discord can exceed 15s
-// under rate-limit pressure; a longer ceiling prevents client-side timeouts
-// for requests the server is still happily processing.
-export const SLOW_MUTATION_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 2;
 const INITIAL_BACKOFF_MS = 500;
 

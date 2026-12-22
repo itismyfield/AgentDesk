@@ -35,7 +35,7 @@ pub async fn prepare_channel_input(
     if let Some(episode) = &ticket.owning_episode
         && let Some(context) = episode.extra.get("execution")
     {
-        verify_hosted_target(shared, key, ticket, context).await?;
+        verify_hosted_target(shared, key, ticket, &context).await?;
     }
     pin_channel_source(shared, namespace, ticket, owner).await
 }
@@ -49,7 +49,7 @@ async fn verify_hosted_target(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
-    let target = &ticket.key["attempt"]["target"];
+    let target = ticket.key.target();
     if target["host"] != "herdr" {
         return Ok(());
     }
@@ -153,7 +153,7 @@ pub fn adopt_legacy(
             )));
         }
         let slot = records
-            .entry((channel, saved.ticket.key.to_string()))
+            .entry((channel, saved.ticket.key.to_value().to_string()))
             .or_insert(Some(record));
         if saved.outcome.is_some() || saved.cleanup_complete || saved.not_sent() {
             *slot = None;
@@ -164,7 +164,7 @@ pub fn adopt_legacy(
         let saved = &record.settlement;
         let ticket = &saved.ticket;
         let channel = ticket.channel_id;
-        if saved.extra.get("any_key") == Some(&serde_json::Value::Bool(true))
+        if saved.extra.is_true("any_key")
             && !saved.extra.contains_key("control_intent")
             && let Ok(evidence) = record.evidence()
             && evidence.candidate

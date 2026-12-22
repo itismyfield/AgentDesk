@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 pub mod discussion;
+pub mod inbox;
 pub mod requests;
 
 /// The input source only the Decision service uses; a request that names it proves nothing.

@@ -3,7 +3,7 @@ use super::*;
 
 pub(in super::super) struct NoticeRegistration<'a> {
     pub namespace: &'a str,
-    pub key: &'a Value,
+    pub key: &'a Key,
     pub frame_hash: &'a str,
     pub class_hash: &'a str,
     pub source: Option<&'a Source>,
@@ -76,9 +76,8 @@ pub(in super::super) fn observed_store(
                 && (e.append.is_some() || hashes.contains(&e.class_hash))
         }
         OwnedEntry::Unbound(r) => {
-            let attempt = &r.key["attempt"];
-            attempt["provider"].as_str().unwrap_or_default() == provider
-                && attempt["target"]["owner"].as_str().unwrap_or_default() == session
+            r.key.provider().unwrap_or_default() == provider
+                && r.key.owner().unwrap_or_default() == session
                 && hashes.contains(&r.frame.class_hash)
         }
     };
@@ -123,13 +122,7 @@ pub(in super::super) fn select_notice_rows<T>(
         let own = |(entry, registration): &(Option<&Entry>, Option<&Registration>)| {
             let (provider, owner) = match (entry, registration) {
                 (Some(e), _) => (Some(e.provider.as_str()), Some(e.session.as_str())),
-                (None, Some(r)) => {
-                    let attempt = &r.key["attempt"];
-                    (
-                        attempt["provider"].as_str(),
-                        attempt["target"]["owner"].as_str(),
-                    )
-                }
+                (None, Some(r)) => (r.key.provider(), r.key.owner()),
                 (None, None) => (None, None),
             };
             provider == Some("claude") && owner == Some(session)
@@ -179,29 +172,21 @@ pub(in super::super) fn discord_stop_entries(
         let passive = (state.passive.iter())
             .filter(|p| p.state != collision::ABANDONED)
             .filter_map(|p| Some((p.entry.as_ref()?, p.registration.as_ref()?)));
-        let discord_key = |value: &Value| {
-            value
-                .as_u64()
-                .is_some_and(crate::services::tui_input::input_key::is_discord_key)
-        };
+        let discord_key =
+            |id: Option<u64>| id.is_some_and(crate::services::tui_input::input_key::is_discord_key);
         let mut accepted = Vec::new();
         for (entry, registration) in live.chain(passive) {
             let key = &registration.key;
-            let identity = &key["identity"];
             if entry.provider != provider
                 || entry.session != session
                 || entry.path != transcript
                 || !native::same_file_at_path(entry.file, file)
                 || entry.append.is_some()
-                || key["attempt"]["nonce"].as_str() != Some(entry.id.as_str())
+                || key.nonce() != Some(entry.id.as_str())
                 || registration.frame.class_hash != entry.class_hash
-                || !discord_key(&identity["primary"])
-                || !identity["sources"].as_array().is_some_and(|sources| {
-                    !sources.is_empty()
-                        && sources
-                            .iter()
-                            .all(|source| discord_key(&source["message_id"]))
-                })
+                || !discord_key(key.primary())
+                || key.messages().is_empty()
+                || !key.messages().into_iter().all(discord_key)
             {
                 continue;
             }
