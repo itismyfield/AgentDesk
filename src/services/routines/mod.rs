@@ -14,6 +14,7 @@ pub mod runtime_config;
 pub mod script_refs;
 mod search;
 pub mod store;
+mod text;
 
 pub use action::{RoutineAction, validate_routine_action};
 #[cfg(any(test, feature = "test-support"))]
