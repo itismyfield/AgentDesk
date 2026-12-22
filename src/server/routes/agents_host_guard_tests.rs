@@ -356,6 +356,9 @@ async fn concurrent_channel_and_thread_turns_both_listed_pg() {
         .unwrap_or_else(|| panic!("active_sessions missing: {status}"))
         .iter()
         .map(|session| {
+            assert!(session["session_created_at"].is_string(), "{session}");
+            assert_eq!(session["status"], "turn_active");
+            assert_eq!(session["provider"], "claude");
             let field = |name: &str| session[name].as_str().unwrap_or("-");
             (field("session_key"), field("thread_channel_id"))
         })
