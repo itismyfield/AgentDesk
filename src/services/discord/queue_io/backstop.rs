@@ -9,45 +9,47 @@ use super::*;
 #[derive(Default)]
 pub struct BackstopSlot {
     pub wake: tokio::sync::Notify,
-    pub pending_request: std::sync::atomic::AtomicBool,
+    pending_request: std::sync::atomic::AtomicU8,
     #[cfg(any(test, feature = "test-support"))]
     request_acks: std::sync::Mutex<cancel_backstop_test_support::DeferredRequestAcks>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Schedule {
+    Slow = 1,
+    Deferred,
+    Immediate,
+}
+
 impl BackstopSlot {
+
     pub(in crate::services) fn new() -> Self {
-        Self {
-            wake: tokio::sync::Notify::new(),
-            pending_request: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(any(test, feature = "test-support"))]
-            request_acks: Default::default(),
-        }
+        Self::default()
     }
 
-    fn request(&self, wake_existing: bool, _observer: Option<ChannelId>) {
+    fn request(&self, schedule: Schedule, _channel: ChannelId) {
         #[cfg(any(test, feature = "test-support"))]
-        let _registration = _observer.map(|channel| {
+        let _registration = (schedule != Schedule::Slow).then(|| {
             let mut acks = self.request_acks.lock().unwrap();
             acks.pending
                 .extend(cancel_backstop_test_support::deferred_request_started(
-                    channel,
+                    _channel,
                 ));
             acks
         });
         self.pending_request
-            .store(true, std::sync::atomic::Ordering::Release);
-        if wake_existing {
+            .fetch_max(schedule as u8, std::sync::atomic::Ordering::Release);
+        if schedule == Schedule::Immediate {
             self.wake.notify_one();
         }
     }
 
-    /// Whether a schedule coalesced into this slot since the last call.
-    fn consume_requests(&self) -> bool {
+    fn consume_requests(&self) -> u8 {
         #[cfg(any(test, feature = "test-support"))]
         let mut acks = self.request_acks.lock().unwrap();
         let requested = self
             .pending_request
-            .swap(false, std::sync::atomic::Ordering::AcqRel);
+            .swap(0, std::sync::atomic::Ordering::AcqRel);
         #[cfg(any(test, feature = "test-support"))]
         {
             let pending = std::mem::take(&mut acks.pending);
@@ -150,6 +152,30 @@ impl Drop for DeferredHookBacklogGuard {
 }
 
 impl DeferredHookBacklogGuard {
+    fn claim(shared: &Arc<SharedData>, channel_id: ChannelId, schedule: Schedule) -> Option<Self> {
+    let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
+        dashmap::mapref::entry::Entry::Occupied(entry) => {
+            entry.get().request(schedule, channel_id);
+            return None;
+        }
+        dashmap::mapref::entry::Entry::Vacant(entry) => {
+            let slot = Arc::new(BackstopSlot::new());
+            entry.insert(slot.clone());
+            slot
+        }
+    };
+    shared
+        .restart
+        .deferred_hook_backlog
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(Self {
+        shared: shared.clone(),
+        channel_id,
+        slot,
+        active: true,
+    })
+    }
+
     fn finish_task(&mut self) {
         if self.active {
             self.shared
@@ -170,9 +196,7 @@ impl DeferredHookBacklogGuard {
                 .deferred_hook_channels
                 .remove_if(&self.channel_id, |_, slot| {
                     Arc::ptr_eq(slot, &self.slot)
-                        && !slot
-                            .pending_request
-                            .load(std::sync::atomic::Ordering::Acquire)
+                        && slot.pending_request.load(std::sync::atomic::Ordering::Acquire) == 0
                 });
         let own_slot_remains = removed.is_none()
             && self
@@ -195,7 +219,7 @@ pub fn schedule_deferred_idle_queue_kickoff(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, false);
+    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, Schedule::Deferred);
 }
 
 /// #3005/#4048: variant for already-confirmed non-finalizer paths. Turn
@@ -207,7 +231,7 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, true);
+    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, Schedule::Immediate);
 }
 
 pub(in crate::services::discord) fn schedule_recovered_queue_kick(
@@ -327,21 +351,19 @@ pub async fn arm_event_backstop_after_no_start_if_queue_nonempty(
         return false;
     }
     let snapshot = super::mailbox_snapshot(shared.as_ref(), channel_id).await;
-    let mut backlog_units =
-        idle_queue_backstop_backlog_units(shared.as_ref(), provider, channel_id, &snapshot);
-    if backlog_units == 0 {
-        backlog_units = queued_lane_backlog_units(shared, provider, channel_id, &snapshot);
-    }
-    if backlog_units == 0 {
+    if idle_queue_backstop_backlog_units(shared, provider, channel_id, &snapshot) == 0
+        && queued_lane_backlog_units(shared, provider, channel_id, &snapshot) == 0
+    {
         return false;
     }
-    schedule_single_slow_idle_queue_backstop(
-        shared.clone(),
-        provider.clone(),
-        channel_id,
-        reason,
-        backlog_units,
-    )
+    let Some(guard) = DeferredHookBacklogGuard::claim(shared, channel_id, Schedule::Slow) else {
+        return false;
+    };
+    let provider = provider.clone();
+    super::task_supervisor::spawn_observed("event_idle_queue_backstop", async move {
+        run_slow_idle_queue_backstop_loop(guard, &provider, reason).await;
+    });
+    true
 }
 
 /// #4270 — busy-defer edge-trigger net: arm ONLY the slow (60s) fail-open
@@ -404,7 +426,7 @@ fn wake_coalesced(shared: &Arc<SharedData>, channel_id: ChannelId, coalesced: bo
 /// Takes the requests received before the owner check; once the owner holds the channel they are
 /// its wake. Requests arriving during the check stay for the slot's release to evaluate.
 async fn owner_took(shared: &Arc<SharedData>, channel_id: ChannelId, slot: &BackstopSlot) -> bool {
-    let coalesced = slot.consume_requests();
+    let coalesced = slot.consume_requests() != 0;
     let owned = owned(shared, channel_id).await;
     #[cfg(any(test, feature = "test-support"))]
     hook_tests::owner_answered_for_tests(channel_id, owned).await;
@@ -507,21 +529,20 @@ async fn run_single_slow_idle_queue_backstop(
 }
 
 async fn run_slow_idle_queue_backstop_loop(
-    shared: &Arc<SharedData>,
+    mut backlog_guard: DeferredHookBacklogGuard,
     provider: &ProviderKind,
-    channel_id: ChannelId,
     reason: &'static str,
-    slot: &Arc<BackstopSlot>,
-    backlog_guard: &mut DeferredHookBacklogGuard,
 ) {
+    let channel_id = backlog_guard.channel_id;
+    let slot = backlog_guard.slot.clone();
     let mut wait_for_trigger = true;
     loop {
         let rearm = run_single_slow_idle_queue_backstop(
-            shared,
+            &backlog_guard.shared,
             provider,
             channel_id,
             reason,
-            slot,
+            &slot,
             wait_for_trigger,
         )
         .await;
@@ -547,54 +568,6 @@ async fn run_slow_idle_queue_backstop_loop(
         // A request racing shutdown belongs to this task and needs a fresh evaluation now.
         wait_for_trigger = false;
     }
-}
-
-fn schedule_single_slow_idle_queue_backstop(
-    shared: Arc<SharedData>,
-    provider: ProviderKind,
-    channel_id: ChannelId,
-    reason: &'static str,
-    backlog_units: usize,
-) -> bool {
-    let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
-        dashmap::mapref::entry::Entry::Occupied(_) => {
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                reason,
-                backlog_units,
-                "Idle queue slow backstop already active for channel; coalescing event-path no-start"
-            );
-            return false;
-        }
-        dashmap::mapref::entry::Entry::Vacant(entry) => {
-            let slot = Arc::new(BackstopSlot::new());
-            entry.insert(slot.clone());
-            slot
-        }
-    };
-    shared
-        .restart
-        .deferred_hook_backlog
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut backlog_guard = DeferredHookBacklogGuard {
-        shared: shared.clone(),
-        channel_id,
-        slot: slot.clone(),
-        active: true,
-    };
-    super::task_supervisor::spawn_observed("event_idle_queue_backstop", async move {
-        run_slow_idle_queue_backstop_loop(
-            &shared,
-            &provider,
-            channel_id,
-            reason,
-            &slot,
-            &mut backlog_guard,
-        )
-        .await;
-    });
-    true
 }
 
 pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
@@ -700,33 +673,16 @@ fn schedule_deferred_idle_queue_kickoff_inner(
     provider: ProviderKind,
     channel_id: ChannelId,
     reason: &'static str,
-    immediate: bool,
+    schedule: Schedule,
 ) {
-    let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
-        dashmap::mapref::entry::Entry::Occupied(entry) => {
-            entry.get().request(immediate, Some(channel_id));
-            return;
-        }
-        dashmap::mapref::entry::Entry::Vacant(entry) => {
-            let slot = Arc::new(BackstopSlot::new());
-            entry.insert(slot.clone());
-            slot
-        }
+    let Some(mut backlog_guard) = DeferredHookBacklogGuard::claim(&shared, channel_id, schedule) else {
+        return;
     };
-    shared
-        .restart
-        .deferred_hook_backlog
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut backlog_guard = DeferredHookBacklogGuard {
-        shared: shared.clone(),
-        channel_id,
-        slot: slot.clone(),
-        active: true,
-    };
+    let slot = backlog_guard.slot.clone();
     #[cfg(any(test, feature = "test-support"))]
     slot.observe_initial_request(channel_id);
     super::task_supervisor::spawn_observed("deferred_idle_queue_kickoff", async move {
-        let delay = deferred_idle_queue_initial_presleep(immediate);
+        let delay = deferred_idle_queue_initial_presleep(schedule == Schedule::Immediate);
         let mut direct = owned(&shared, channel_id).await;
         if !delay.is_zero() && !direct {
             tokio::select! {
@@ -734,13 +690,17 @@ fn schedule_deferred_idle_queue_kickoff_inner(
                 _ = slot.wake.notified() => {}
             }
         }
+        let mut first = true;
         loop {
-            direct |= slot.consume_requests();
+            let request = slot.consume_requests();
+            direct |= request != 0;
             let owner = owned(&shared, channel_id).await;
             #[cfg(any(test, feature = "test-support"))]
             hook_tests::owner_answered_for_tests(channel_id, owner).await;
             if owner {
                 wake_coalesced(&shared, channel_id, direct);
+            } else if request == Schedule::Slow as u8 && !first {
+                break;
             } else {
                 kick_idle_queue_channel_if_context_available(
                     &shared, &provider, channel_id, reason,
@@ -748,11 +708,21 @@ fn schedule_deferred_idle_queue_kickoff_inner(
                 .await;
             }
             direct = false;
+            first = false;
             #[cfg(any(test, feature = "test-support"))]
             slot.complete_requests();
+            if !owner {
+                let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
+                if idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
+                    && idle_queue_snapshot_has_raw_rearm_backlog(&shared, &provider, channel_id, &snapshot)
+                {
+                    break;
+                }
+            }
             if backlog_guard.release() {
                 return;
             }
         }
+        run_slow_idle_queue_backstop_loop(backlog_guard, &provider, reason).await;
     });
 }

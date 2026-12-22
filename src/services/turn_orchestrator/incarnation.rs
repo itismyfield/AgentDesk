@@ -28,6 +28,12 @@ impl ChannelMailboxHandle {
         &self.recovery_done
     }
 
+    pub(super) fn unregister(&self, channel: ChannelId) {
+        super::MAILBOXES.remove_if(&channel, |_, current| {
+            current.recovery_done.ptr_eq(&Arc::downgrade(&self.recovery_done))
+        });
+    }
+
     pub fn same_actor(&self, other: &Self) -> bool {
         self.sender.same_channel(&other.sender)
     }
@@ -44,6 +50,10 @@ impl ChannelMailboxRegistry {
             dashmap::mapref::entry::Entry::Vacant(entry) => {
                 let signal = Arc::new(RecoveryDoneSignal::new());
                 let handle = spawn_channel_mailbox(channel_id, self.fence_cell(channel_id), signal);
+                super::MAILBOXES.insert(channel_id, super::MailboxRegistration {
+                    sender: handle.sender.downgrade(),
+                    recovery_done: Arc::downgrade(&handle.recovery_done),
+                });
                 entry.insert(handle.clone());
                 handle
             }

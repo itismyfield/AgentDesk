@@ -255,6 +255,7 @@ impl ChannelMailboxRegistry {
             state.closed = true;
             handle.recovery_done().retirement.retire();
         }
+        handle.unregister(channel_id);
         entry.remove();
         tracing::warn!(
             channel = channel_id.get(),

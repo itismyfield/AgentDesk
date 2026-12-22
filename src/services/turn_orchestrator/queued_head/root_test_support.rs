@@ -84,6 +84,8 @@ pub async fn queue(handle: &ChannelMailboxHandle) -> Vec<(u64, String)> {
 
 impl ChannelMailboxRegistry {
     pub fn remove_fixture_for_test(&self, channel: ChannelId) {
-        self.handles.remove(&channel);
+        if let Some((_, handle)) = self.handles.remove(&channel) {
+            handle.unregister(channel);
+        }
     }
 }

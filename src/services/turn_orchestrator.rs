@@ -867,40 +867,27 @@ impl ChannelMailboxHandle {
     }
 }
 
-type Mailboxes = dashmap::DashMap<ChannelId, ChannelMailboxHandle>;
-static REGISTRIES: std::sync::RwLock<Vec<std::sync::Weak<Mailboxes>>> =
-    std::sync::RwLock::new(Vec::new());
-
-#[derive(Clone)]
-pub struct ChannelMailboxRegistry {
-    handles: Arc<Mailboxes>,
-    remint_fences: Arc<dashmap::DashMap<ChannelId, remint_fence::FenceCell>>,
+struct MailboxRegistration {
+    sender: mpsc::WeakUnboundedSender<ChannelMailboxMsg>,
+    recovery_done: std::sync::Weak<RecoveryDoneSignal>,
 }
 
-impl Default for ChannelMailboxRegistry {
-    fn default() -> Self {
-        let handles = Arc::new(Mailboxes::new());
-        let mut registries = REGISTRIES
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        registries.retain(|registry| registry.strong_count() != 0);
-        registries.push(Arc::downgrade(&handles));
-        Self {
-            handles,
-            remint_fences: Arc::default(),
-        }
-    }
+static MAILBOXES: std::sync::LazyLock<dashmap::DashMap<ChannelId, MailboxRegistration>> =
+    std::sync::LazyLock::new(dashmap::DashMap::new);
+
+#[derive(Clone, Default)]
+pub struct ChannelMailboxRegistry {
+    handles: Arc<dashmap::DashMap<ChannelId, ChannelMailboxHandle>>,
+    remint_fences: Arc<dashmap::DashMap<ChannelId, remint_fence::FenceCell>>,
 }
 
 impl ChannelMailboxRegistry {
     pub fn global_handle(channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
-        REGISTRIES
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .rev()
-            .filter_map(std::sync::Weak::upgrade)
-            .find_map(|handles| handles.get(&channel_id).map(|entry| entry.value().clone()))
+        let entry = MAILBOXES.get(&channel_id)?;
+        Some(ChannelMailboxHandle {
+            sender: entry.sender.upgrade()?,
+            recovery_done: entry.recovery_done.upgrade()?,
+        })
     }
 
     pub fn global_recovery_done(channel_id: ChannelId) -> Option<Arc<RecoveryDoneSignal>> {
