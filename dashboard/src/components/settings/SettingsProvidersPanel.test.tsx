@@ -11,6 +11,11 @@ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 const ko = (k: string, _e: string) => k;
 const en = (_k: string, e: string) => e;
 
+const usage = (name: string, utilization: number | null) => ({
+  buckets: [{ name, limit: 100, used: null, remaining: null, reset: null, utilization }],
+  stale: false, unsupported: false, reason: null,
+});
+
 const SAMPLE_PROVIDERS: ProviderAuthProvider[] = [
   {
     id: "claude",
@@ -21,7 +26,8 @@ const SAMPLE_PROVIDERS: ProviderAuthProvider[] = [
         id: "default",
         home: "~/.claude",
         bound_agents: ["builder"],
-        usage: { buckets: [{ name: "5h", utilization: 35 }] },
+        bound_channels: [],
+        usage: usage("5h", 35),
       },
     ],
   },
@@ -33,13 +39,16 @@ const SAMPLE_PROVIDERS: ProviderAuthProvider[] = [
       {
         id: "default",
         home: "~/.codex",
-        usage: { buckets: [{ name: "5h", utilization: 20 }] },
+        bound_agents: [],
+        bound_channels: [],
+        usage: usage("5h", 20),
       },
       {
         id: "work",
         home: "~/.adk/profiles/codex/work",
         bound_agents: ["reviewer"],
-        usage: { buckets: [{ name: "5h", utilization: 82 }] },
+        bound_channels: [],
+        usage: usage("5h", 82),
       },
     ],
   },
