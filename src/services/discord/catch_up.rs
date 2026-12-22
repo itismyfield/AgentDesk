@@ -713,6 +713,7 @@ mod catch_up_recovery_tests {
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
     };
+    use futures::future::BoxFuture;
     use poise::serenity_prelude as serenity;
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::sync::Arc;
@@ -753,48 +754,55 @@ mod catch_up_recovery_tests {
         }
     }
 
-    #[async_trait::async_trait]
     impl CatchUpDiscordApi for TestCatchUpDiscordApi {
-        async fn current_user_id(&self) -> Result<Option<u64>, String> {
-            Ok(self.current_user_id)
+        fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
+            Box::pin(async move { Ok(self.current_user_id) })
         }
 
-        async fn resolve_runtime_channel_binding_status(
-            &self,
-            _provider: &ProviderKind,
-            _channel_id: ChannelId,
-        ) -> RuntimeChannelBindingStatus {
-            self.binding_status
+        fn resolve_runtime_channel_binding_status<'a>(
+            &'a self,
+            _provider: &'a ProviderKind,
+            channel_id: ChannelId,
+        ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
+            Box::pin(async move {
+                let _ = (channel_id,);
+                self.binding_status
+            })
         }
 
-        async fn fetch_messages(
+        fn fetch_messages(
             &self,
-            _channel_id: ChannelId,
-            _request: super::CatchUpFetchRequest,
-        ) -> Result<Vec<serenity::Message>, String> {
-            let fetch_attempt = self
-                .fetch_attempts
-                .as_ref()
-                .map(|attempts| attempts.fetch_add(1, Ordering::SeqCst))
-                .unwrap_or_default();
-            if self.empty_after_first_fetch && fetch_attempt > 0 {
-                return Ok(Vec::new());
-            }
-            match self.fetch_error {
-                Some(error) => Err(error.to_string()),
-                None => Ok(self.messages.clone()),
-            }
+            channel_id: ChannelId,
+            request: super::CatchUpFetchRequest,
+        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+            Box::pin(async move {
+                let _ = (channel_id, request);
+                let fetch_attempt = self
+                    .fetch_attempts
+                    .as_ref()
+                    .map(|attempts| attempts.fetch_add(1, Ordering::SeqCst))
+                    .unwrap_or_default();
+                if self.empty_after_first_fetch && fetch_attempt > 0 {
+                    return Ok(Vec::new());
+                }
+                match self.fetch_error {
+                    Some(error) => Err(error.to_string()),
+                    None => Ok(self.messages.clone()),
+                }
+            })
         }
 
-        async fn cleanup_recovered_catch_up_hourglass(
-            &self,
-            shared: &Arc<super::super::SharedData>,
+        fn cleanup_recovered_catch_up_hourglass<'a>(
+            &'a self,
+            shared: &'a Arc<super::super::SharedData>,
             channel_id: ChannelId,
             message_id: MessageId,
-        ) {
-            if let Some(hook) = &self.cleanup_hook {
-                hook(shared, channel_id, message_id);
-            }
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if let Some(hook) = &self.cleanup_hook {
+                    hook(shared, channel_id, message_id);
+                }
+            })
         }
     }
 
