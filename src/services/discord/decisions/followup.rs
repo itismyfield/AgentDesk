@@ -15,6 +15,8 @@ use crate::services::message_outbox::{
 
 const BODY_LIMIT: usize = 1_800;
 
+type FollowupRow = (Uuid, Uuid, Option<String>, bool);
+
 #[derive(Debug)]
 pub(crate) enum Refused {
     NotOwner,
@@ -255,7 +257,7 @@ pub(crate) async fn send(
     outbox_id: i64,
     body: &str,
 ) -> (String, String) {
-    let found: Result<Option<(Uuid, Uuid, Option<String>, bool)>, _> = sqlx::query_as(
+    let found: Result<Option<FollowupRow>, _> = sqlx::query_as(
         "SELECT request_id, followup_id, reference_message_id, kind <> 'notice'
          FROM decision_followups WHERE outbox_id = $1",
     )
