@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::test_support as fixture;
 use serenity::model::id::{MessageId, UserId};
 use std::sync::atomic::Ordering;
 
@@ -349,4 +350,63 @@ async fn another_inflight_nonce_does_not_authorize_a_close() {
         &test_turn::active(&shared, channel).await.unwrap(),
         &token
     ));
+}
+
+async fn retire_after_a_concurrent_write(
+    write: impl AsyncFnOnce(&PgPool, &HostedObservation, &HostedExecution),
+) -> (Result<(), TerminationResult>, HostedRecord, HostedExecution) {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut owner = fixture::owner("10184004");
+    owner.logical_key = "AgentDesk-claude-retire-cas".into();
+    let mut launched = fixture::record(&owner, "n1", HostedState::Bound);
+    launched.state = HostedState::Pending;
+    fixture::insert_session(&pool, &launched).await;
+    let key: String = sqlx::query_scalar("SELECT session_key FROM sessions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let seen = load(&pool, &key).await.unwrap();
+    write(&pool, &seen, &launched).await;
+    let result = retire_confirmed(&pool, &seen, &launched).await;
+    let stored = load(&pool, &key).await.unwrap().record;
+    pool.close().await;
+    db.drop().await;
+    (result, stored, launched)
+}
+
+#[tokio::test]
+async fn retire_lands_over_a_bind_of_the_same_execution_pg() {
+    let (result, stored, launched) =
+        retire_after_a_concurrent_write(async |pool, seen, launched| {
+            let bound = hosted_execution::bind_pg(pool, seen, &launched.owner, "n1").await;
+            assert_eq!(bound, Ok(HostedCasOutcome::Written));
+        })
+        .await;
+    assert_eq!(result, Ok(()));
+    let retired = HostedExecution {
+        state: HostedState::Retired,
+        ..launched
+    };
+    assert_eq!(stored, HostedRecord::Known(retired));
+}
+
+#[tokio::test]
+async fn retire_leaves_the_row_to_the_execution_that_took_it_pg() {
+    let (result, stored, launched) =
+        retire_after_a_concurrent_write(async |pool, seen, launched| {
+            let owner = &launched.owner;
+            let retired = hosted_execution::retire_pg(pool, seen, owner, "n1").await;
+            assert_eq!(retired, Ok(HostedCasOutcome::Written));
+            let freed = load(pool, seen.session_key().unwrap()).await.unwrap();
+            let next = fixture::pending(owner, "n2");
+            let installed = hosted_execution::install_pending_pg(pool, &freed, next).await;
+            assert_eq!(installed, Ok(HostedCasOutcome::Written));
+        })
+        .await;
+    let stale = TerminationResult::Indeterminate("retire CAS stale".into());
+    assert_eq!(result, Err(stale));
+    let next = fixture::pending(&launched.owner, "n2");
+    assert_eq!(stored, HostedRecord::Known(next));
 }
