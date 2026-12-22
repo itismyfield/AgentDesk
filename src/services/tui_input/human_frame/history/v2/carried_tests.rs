@@ -100,7 +100,7 @@ impl Fixture {
             panic!("registered actual user must be consumed");
         };
         assert_eq!(row.namespace, "channel");
-        assert_eq!(row.key["identity"]["primary"], primary);
+        assert_eq!(row.key.primary(), Some(primary));
         assert_eq!(row.source.transcript, self.transcript);
         assert_eq!(row.source.target["execution_nonce"], "execution");
         assert_eq!(row.uuid, uuid);

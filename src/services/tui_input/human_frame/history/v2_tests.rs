@@ -720,7 +720,8 @@ fn history_v2_open_native_settlement_outlives_its_deleted_transcript() {
     let disk = Registry::at(path.clone()).json().unwrap();
     assert_eq!(disk["live"][0]["registration"]["key"], later, "{disk}");
     assert_eq!(
-        disk["passive"][0]["registration"]["key"], f.ticket.key,
+        disk["passive"][0]["registration"]["key"],
+        f.ticket.key.to_value(),
         "{disk}"
     );
     assert_eq!(native::boot_records(&path, "claude").unwrap().len(), 1);
@@ -917,12 +918,12 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
             );
             if let Some(source) = &r.source {
                 assert!(source.transcript.as_os_str().is_empty() && source.file == [0, 0]);
-                assert_eq!(r.key["attempt"]["source"]["transcript"], "");
+                assert_eq!(r.key.to_value()["attempt"]["source"]["transcript"], "");
                 assert!(source.validate(&r.key).is_err());
             }
             if let Some(e) = &p.entry {
-                assert_eq!(r.key["attempt"]["nonce"], e.id);
-                assert_eq!(r.key["attempt"]["target"]["owner"], e.session);
+                assert_eq!(r.key.nonce(), Some(e.id.as_str()));
+                assert_eq!(r.key.owner(), Some(e.session.as_str()));
             }
         }
     }

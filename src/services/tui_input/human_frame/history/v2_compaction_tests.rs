@@ -793,6 +793,7 @@ fn retained_inputs_expire_only_with_an_old_verified_transcript() {
                     offset: 0,
                     binding_watermark: None,
                 };
+                let key = Key::from(key);
                 let mut entry = frame.bind(&key, &source);
                 entry.id = (*name).into();
                 let registration = Registration {
@@ -804,7 +805,9 @@ fn retained_inputs_expire_only_with_an_old_verified_transcript() {
                 };
                 if *name == "active" {
                     let mut reader = registration.clone();
-                    reader.key["attempt"]["nonce"] = json!("active-reader");
+                    let mut key = reader.key.to_value();
+                    key["attempt"]["nonce"] = json!("active-reader");
+                    reader.key = key.into();
                     state.live.push(Bound {
                         entry: reader.frame.bind(&reader.key, &source),
                         registration: reader,
@@ -927,6 +930,7 @@ fn old_completed_items_expire_without_losing_pending_duplicate_custody() {
             ] {
                 let frame = Frame::new("7", &text);
                 let source = source(&key, path);
+                let key = Key::from(key);
                 let entry = frame.bind(&key, &source);
                 let registration = Registration {
                     namespace: NS.into(),
