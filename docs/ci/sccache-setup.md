@@ -344,10 +344,57 @@ sccache shards constantly. Observed effect: **Rust cache hit rate collapsed
 from 99.80% to 0.00% within a few hours of merges**, even though every
 workflow continued to run `mozilla-actions/sccache-action`.
 
-The fix in this repo: keep `actions/cache@v4` for `~/.cargo/registry` +
-`~/.cargo/git` only (small, low-churn). Let sccache own all compiled rustc
-output. This keeps the GHA quota dominated by small sccache shards, which is
-the documented best practice for `mozilla-actions/sccache-action`.
+The first fix kept only `~/.cargo/registry` + `~/.cargo/git` in the archive and
+let sccache own all compiled output. That traded the quota problem for a rate
+limit: each Linux job sent about 830-920 separate cache requests, and jobs of one
+PR failed 262-451 reads each with HTTP 429 (run 51021221635).
+
+The Linux debug=0 jobs (`rust_build`, `lint`, `test_non_lib`, `scripts`,
+`scripts_windows` and fake E2E) therefore restore one `Swatinem/rust-cache`
+archive, `cargo-target-debug0-v1`, that holds the registry and the compiled
+third-party crates. The action drops workspace crates before saving, so sccache
+is only asked for what the archive does not cover. The old quota failure does
+not return because there is one archive per dependency set instead of one per
+lane, and only `ci-linux-cache-warm.yml` saves it; every other user has
+`save-if: false`. CI Main cannot be the saver: `rust_build` is skipped when a PR
+sweep is reused and restores nothing on the self-hosted build runner. The warm
+always runs on `ubuntu-24.04`, when a `main` push changes the lock, a manifest,
+the toolchain or the cargo config, once a day inside the 7-day eviction window,
+and by hand. When the archive for the current key is missing, it runs
+`cargo test --lib --no-run` and `scripts/ci/windows_cross_check.py`, so
+`scripts_windows` also finds its `x86_64-pc-windows-gnu` crates. If either fails,
+nothing is saved. The warm is advisory and never decides a PR.
+
+rust-cache hashes `CARGO*`/`RUST*` env into the key, so jobs whose own env differs
+set the same `CARGO_BUILD_JOBS` and `CARGO_PROFILE_*_DEBUG` on the cache step.
+`tests/test_fast_check_ci_wiring.py` checks that the env matches and that there is
+one saver that does not depend on sweep reuse or runner variables. Until the warm
+has saved an archive for a new key, jobs restore the previous dependency set or
+build through sccache as before.
+
+Windows runners, nightly and the remaining PR jobs keep `cache-targets: false`.
+
+Baseline for `Rust tests build and plan` (run 51021221635) and what to expect.
+The estimates are not CI measurements; fill in the last column from the first PR
+that runs after the warm has saved an archive.
+
+| Part of the step | Before | Estimate | Measured |
+|---|---:|---:|---|
+| Restore the archive | registry only, ~3s | 10-20s | pending |
+| Third-party crates | ~80s | ~0s | pending |
+| Workspace crates, link, list and plan | ~480s | ~480s | pending |
+| Whole step | 561s | 490-500s | pending |
+| Failed cache reads, `rust_build` | 262 of 842 | near 0 | pending |
+| Failed cache reads, `scripts_windows` | 372 of 827 | near 0 | pending |
+
+`lint` checks its crates with other settings, so it still asks sccache for the
+roughly 300 crates the archive does not hold.
+
+### 4.2.1 Linker
+
+rustc 1.90 and later links `x86_64-unknown-linux-gnu` with its bundled LLD by
+default, so CI on 1.94.1 already uses it without a linker setting. To check a
+binary: `readelf -p .comment <binary>` prints `Linker: LLD`.
 
 Verification: every Rust job ends with an explicit `sccache --show-stats` step
 so the hit-rate trend is visible directly in CI logs without needing to grep
@@ -360,9 +407,8 @@ through the action's post-step output.
 GitHub Actions cache scopes entries by ref. PR/feature-branch builds write to
 their own cache scope and can read from the default-branch (`main`) cache.
 PR writes therefore do not directly evict `main`'s cache shards under normal
-ref isolation — only the *global* 10GB quota matters. With `target/` removed
-from `actions/cache@v4` (§4.2), total cache usage drops by ~5–15GB, well below
-the 10GB cap, and main-branch sccache shards should remain stable.
+ref isolation — only the *global* 10GB quota matters. PR jobs do not save the
+shared target archive (§4.2).
 
 If future ops still observe `main` cache eviction under heavy PR traffic,
 the next escalation is to set `SCCACHE_GHA_VERSION` per event type (separate
@@ -392,5 +438,5 @@ output first.
   enables via `incremental = false`) — sccache cannot cache incremental rustc
   invocations.
 - **CI Rust hit rate stuck at 0%** — see §4.2. Most commonly the GHA cache
-  budget is being consumed by something other than sccache (e.g. `target/`
-  added back to `actions/cache@v4`).
+  budget is being consumed by something other than sccache (e.g. a second
+  `target/` archive or a second saver next to `cargo-target-debug0-v1`).

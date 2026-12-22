@@ -1,7 +1,7 @@
+use super::claude_herdr_first_input::owned_launch;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
 use crate::services::claude::herdr_turn::not_held;
-use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::codex::herdr_turn::pending_lookup_probe;
 use crate::services::codex::herdr_turn::{
     CodexHerdrTurn, logged_source_for_test as logged_source, submit_for_test as submit,
@@ -14,7 +14,6 @@ use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use serde_json::json;
-use std::sync::Arc;
 
 #[path = "pg_tests/pending_lookup_tests.rs"]
 mod pending_lookup;
@@ -192,87 +191,52 @@ fn run_case(case: Case) {
                     cancel: None,
                     bootstrap: false,
                 };
-                let _launching =
-                    crate::services::herdr_launch::clear_epoch::Launching::enter_for_test(
-                        &turn.owner,
-                    )
-                    .unwrap();
-                let saved_clear = Arc::new(std::sync::Mutex::new(None));
-                let _check = (case == Case::ClearChecked).then(|| {
-                    let saved = saved_clear.clone();
-                    let owner = turn.owner.clone();
-                    crate::services::herdr_launch::clear_epoch::test_support::watch(
-                        &turn.owner,
-                        crate::services::herdr_launch::clear_epoch::test_support::Point::Checked,
-                        move || {
-                            *saved.lock().unwrap() =
-                                Some(crate::services::herdr_launch::clear_epoch::begin_clear(
-                                    &owner.provider,
-                                    &owner.discord_token_hash,
-                                    7272392,
-                                ));
-                        },
-                    )
-                });
-                let _watch = refuse_commit.then(|| {
-                    use crate::services::discord::runtime_store::durable_probe::{
-                        Plan, Step, Watch,
-                    };
-                    Watch::new(
-                        &commit_path,
-                        Plan {
-                            fail: vec![Step::ParentSync],
-                            ..Default::default()
-                        },
-                    )
-                });
-                if case == Case::WorkerClear {
-                    let owner = turn.owner.clone();
-                    let frame = frame.clone();
-                    let runtime = tokio::runtime::Handle::current();
-                    let hook: crate::services::claude_tui::owner_input::LaunchHook =
-                        Box::new(move |_, _, _, _, submit| {
-                            let _clear = crate::services::herdr_launch::clear_epoch::begin_clear(
-                                &owner.provider,
-                                &owner.discord_token_hash,
-                                7272392,
+                owned_launch::with_attempt(
+                    &turn.owner,
+                    turn.channel_id,
+                    case == Case::ClearChecked,
+                    refuse_commit.then_some(commit_path.as_path()),
+                    || {
+                        if case == Case::WorkerClear {
+                            let hook = owned_launch::worker(
+                                turn.owner.clone(),
+                                turn.channel_id,
+                                frame.clone(),
+                                install_worker,
                             );
-                            adk_test_support::test_support::wait::join_within(
-                                std::thread::spawn(move || {
-                                    install_worker();
-                                    let _runtime = runtime.enter();
-                                    submit(frame).map_err(SubmissionError::into_legacy)
-                                }),
-                                std::time::Duration::from_secs(10),
+                            submit_owned(
+                                &turn,
+                                hook,
+                                crate::services::claude_tui::owner_input::Lineage::Created,
+                                &effect_record,
                             )
-                        });
-                    submit_owned(
-                        &turn,
-                        hook,
-                        crate::services::claude_tui::owner_input::Lineage::Created,
-                        &effect_record,
-                    )
-                    .map(Some)
-                } else {
-                    let submit = || submit(&turn, &tokio::runtime::Handle::current(), nonce);
-                    let result = if case == Case::PendingLookup {
-                        pending_lookup_probe::check_unlocked(&turn.owner.logical_key, submit)
-                    } else {
-                        submit()
-                    };
-                    if case == Case::Submitted && result.is_ok() {
-                        let clear = crate::services::herdr_launch::clear_epoch::begin_clear(
-                            &turn.owner.provider,
-                            &turn.owner.discord_token_hash,
-                            turn.channel_id,
-                        );
-                        assert!(
-                            !clear.overlapped_startup(),
-                            "physical submit ends startup before Source observation"
-                        );
-                    }
-                    result
-                }
+                            .map(Some)
+                        } else {
+                            let submit =
+                                || submit(&turn, &tokio::runtime::Handle::current(), nonce);
+                            let result = if case == Case::PendingLookup {
+                                pending_lookup_probe::check_unlocked(
+                                    &turn.owner.logical_key,
+                                    submit,
+                                )
+                            } else {
+                                submit()
+                            };
+                            if case == Case::Submitted && result.is_ok() {
+                                let clear = crate::services::herdr_launch::clear_epoch::begin_clear(
+                                    &turn.owner.provider,
+                                    &turn.owner.discord_token_hash,
+                                    turn.channel_id,
+                                );
+                                assert!(
+                                    !clear.overlapped_startup(),
+                                    "physical submit ends startup before Source observation"
+                                );
+                            }
+                            result
+                        }
+                    },
+                )
             },
         ))
         .unwrap();
@@ -337,26 +301,12 @@ fn run_case(case: Case) {
         return;
     }
     if refuse_commit {
-        assert_eq!(
+        owned_launch::refused(
+            &owner_snapshot,
+            nonce,
+            turn.prompt,
             rig.sends().len(),
-            0,
-            "refused owner commit permits no Herdr content or Enter"
-        );
-        assert!(
             result.is_err(),
-            "payload commit refusal must reach the caller"
-        );
-        assert_eq!(
-            owner_snapshot["head_injection"]["payload_window"]["kind"],
-            "bootstrap"
-        );
-        assert_eq!(
-            owner_snapshot["head_injection"]["original"]["text"],
-            turn.prompt
-        );
-        assert!(
-            not_held(nonce).is_err(),
-            "refused first input preserves its provider hold"
         );
         return;
     }

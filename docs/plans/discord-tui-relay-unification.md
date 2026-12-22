@@ -207,13 +207,13 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
 
 ### #2854 — reused live provider tmux session killed by stale cleanup
 
-- Codex wrapper path (`codex.rs`): `session_usable` requires a live
+- In the former Codex wrapper in `codex.rs`, `session_usable` required a live
   pane **and** `resolve_session_temp_path(…, "jsonl")` **and**
   `resolve_session_temp_path(…, "input")` **and** a pipe-input wrapper script.
-  When the pane is alive but the local jsonl/input FIFO/`.sh` files are
-  unresolvable, `session_usable = false`, so control falls to
+  When the pane was alive but the local jsonl/input FIFO/`.sh` files are
+  unresolvable, `session_usable = false` led to
   `else if session_exists { kill_session("stale local session cleanup before recreate") }`
-  (`codex.rs`) — killing the very session the higher-level session strategy
+  — killing the very session the higher-level session strategy
   selected for reuse (`resumed=true`, `tmux_alive=true`).
 - The same shape exists in `claude.rs` via
   `classify_local_tmux_startup_plan` → `RecreateStaleSession` (claude.rs:1987,
