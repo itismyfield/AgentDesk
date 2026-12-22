@@ -821,8 +821,8 @@ impl<B: BindingEvents> Sources<B> {
             let link = self.rotation.link(&reader.source);
             link.is_none_or(|link| matches!(link.boundary, Boundary::Owed { .. }))
         };
-        let sealed = |reader: &&Reader| match reader.retired_watch {
-            Some(_) => !deriver.has_unsealed_from(&reader.source),
+        let settled = |reader: &&Reader| match reader.retired_watch {
+            Some(_) => !deriver.needs_rows_of(&reader.source),
             None => !deriver.has_unsealed(),
         };
         let keep = |reader: &Reader| {
@@ -843,7 +843,7 @@ impl<B: BindingEvents> Sources<B> {
                     })
             })
             .filter(decided)
-            .filter(sealed);
+            .filter(settled);
         readers.map(|r| (r.source.clone(), keep(r))).collect()
     }
 }
