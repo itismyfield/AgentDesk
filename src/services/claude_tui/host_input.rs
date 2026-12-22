@@ -106,10 +106,6 @@ impl Step<'_> {
     }
 }
 
-pub(crate) trait PlanAction {
-    fn step(&self) -> Step<'_>;
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PlanRun {
     pub(crate) run: InputRun,
@@ -176,12 +172,12 @@ pub(crate) struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    pub(crate) fn run<A: PlanAction>(
+    pub(crate) fn run(
         mut self,
-        actions: &[A],
-        after: impl Fn(&A, Option<&A>, usize) -> Result<(), InputRun>,
+        actions: &[TuiInputAction],
+        after: impl Fn(&TuiInputAction, Option<&TuiInputAction>, usize) -> Result<(), InputRun>,
     ) -> PlanRun {
-        let step = |action: &A| self.apply(action.step()).map(|()| self.confirmed);
+        let step = |action: &TuiInputAction| self.apply(action.step()).map(|()| self.confirmed);
         if let Err(run) = execute(actions, step, after) {
             self.outcome.run = run;
         }
@@ -463,7 +459,7 @@ impl HerdrTarget {
 fn legacy_target(session: &str) -> AuthorizedHostTarget<'_> {
     #[cfg(any(test, feature = "test-support"))]
     if spy::SpyGuard::slot().with(|slot| slot.borrow().is_some()) {
-        return AuthorizedHostTarget::recording(spy::submit);
+        return AuthorizedHostTarget::recording(spy::SpyGuard::submit);
     }
     AuthorizedHostTarget::platform(session)
 }
@@ -542,7 +538,7 @@ pub fn run_plan(
         .run
 }
 
-impl PlanAction for TuiInputAction {
+impl TuiInputAction {
     fn step(&self) -> Step<'_> {
         match self {
             Self::Literal(text) => Step::Literal(text),
@@ -585,7 +581,7 @@ pub(crate) fn capture_legacy(session: &str) -> Option<String> {
 /// Capture, then liveness, of the legacy tmux session: the order input reads them.
 pub(crate) fn observe_legacy(session_name: &str, scroll_back: i32) -> (Option<String>, bool) {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(snapshot) = spy::with(|spy| (spy.capture(), spy.session_alive(session_name))) {
+    if let Some(snapshot) = spy::SpyGuard::with(|spy| (spy.capture(), spy.session_alive(session_name))) {
         return snapshot;
     }
     let capture = TmuxHost.capture_raw(session_name, scroll_back);
@@ -594,7 +590,7 @@ pub(crate) fn observe_legacy(session_name: &str, scroll_back: i32) -> (Option<St
 
 pub(crate) fn legacy_pane_alive(session_name: &str) -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(alive) = spy::with(|spy| spy.session_alive(session_name)) {
+    if let Some(alive) = spy::SpyGuard::with(|spy| spy.session_alive(session_name)) {
         return alive;
     }
     crate::services::tmux_diagnostics::tmux_session_has_live_pane(session_name)
@@ -602,7 +598,7 @@ pub(crate) fn legacy_pane_alive(session_name: &str) -> bool {
 
 pub(crate) fn legacy_present(session_name: &str) -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(present) = spy::with(|spy| spy.present()) {
+    if let Some(present) = spy::SpyGuard::with(|spy| spy.present()) {
         return present;
     }
     TmuxHost.legacy_has_session(session_name)
@@ -611,7 +607,7 @@ pub(crate) fn legacy_present(session_name: &str) -> bool {
 #[cfg(unix)]
 pub(crate) fn legacy_retire(session_name: &str, reason_code: &str, reason: &str) {
     #[cfg(any(test, feature = "test-support"))]
-    if spy::with(|spy| spy.retire(reason_code, reason)).is_some() {
+    if spy::SpyGuard::with(|spy| spy.retire(reason_code, reason)).is_some() {
         return;
     }
     crate::services::termination_audit::record_termination_for_tmux(
@@ -747,12 +743,6 @@ mod spy {
     pub use shared::SpyState;
     pub(crate) use shared::exit;
     pub type SpyGuard = shared::SpyGuard<false>;
-    pub(super) fn with<R>(op: impl FnOnce(&mut shared::Spy) -> R) -> Option<R> {
-        shared::with(SpyGuard::slot(), op)
-    }
-    pub(super) fn submit(payload: SubmitPayload<'_>) -> Result<Output, String> {
-        shared::submit(SpyGuard::slot(), payload)
-    }
     type ActionHook = std::sync::Arc<dyn Fn(&TuiInputAction) + Send + Sync>;
     type ActionHooks = Vec<(HerdrTarget, ActionHook)>;
     static ACTION_HOOKS: std::sync::LazyLock<std::sync::Mutex<ActionHooks>> =

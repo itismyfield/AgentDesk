@@ -34,7 +34,7 @@ const PROMPT_READY_CAPTURE_SCROLLBACK: i32 = -80;
 const PROMPT_READY_DEBUG_TAIL_LINES: usize =
     crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES;
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
-pub const FOLLOWUP_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(45);
+pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 const PROMPT_READY_TIMEOUT_ERROR_PREFIX: &str = "timeout waiting for claude tui";
 pub const PROMPT_READY_CANCELLED_ERROR: &str = "claude tui prompt readiness wait cancelled";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,16 +65,7 @@ fn followup_prompt_ready_timeout() -> Duration {
     if let Some(timeout) = FOLLOWUP_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {
         return timeout;
     }
-    crate::config_live_reload::current()
-        .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)
-        .filter(|secs| *secs > 0)
-        // Clamp to a generous upper bound (24h) so a bad hot-reload value (e.g.
-        // u64::MAX) cannot overflow `Instant + Duration` at the deadline
-        // computation and panic the readiness wait.
-        .map(|secs| Duration::from_secs(secs.min(86_400)))
-        .unwrap_or(FOLLOWUP_PROMPT_READY_TIMEOUT)
-}
-
+crate::services::tui_input::prompt_plan::followup_prompt_ready_timeout()}
 fn fresh_prompt_ready_timeout() -> Duration {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(timeout) = FRESH_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {

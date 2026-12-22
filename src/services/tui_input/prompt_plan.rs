@@ -54,3 +54,14 @@ fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+use std::time::Duration;
+pub const FOLLOWUP_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(45);
+pub(crate) fn followup_prompt_ready_timeout() -> Duration {
+    crate::config_live_reload::current()
+        .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)
+        .filter(|secs| *secs > 0)
+        .map(|secs| Duration::from_secs(secs.min(86_400)))
+        .unwrap_or(FOLLOWUP_PROMPT_READY_TIMEOUT)
+}
+

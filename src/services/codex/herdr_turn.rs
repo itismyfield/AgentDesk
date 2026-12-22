@@ -855,6 +855,14 @@ hook(Lineage::Existing,attempt,source,Some(format!("{socket}#{pane}")),Box::new(
 
 /// A bound execution's gated prompt under the token's observation; `false` when the input closed
 /// before its first key.
+fn checked_epoch()->Result<(Option<Arc<clear_epoch::Scope>>,Option<clear_epoch::Checked>),SubmissionError>{
+    let epoch_scope = clear_epoch::current();
+    let checked = epoch_scope
+        .as_ref()
+        .map(|scope| scope.check_epoch())
+        .transpose()
+        .map_err(|_| owned_hold("clear_epoch_changed"))?;
+Ok((epoch_scope,checked))}
 fn followup_write(
     logical: &str,
     nonce: &str,
@@ -863,28 +871,7 @@ fn followup_write(
     target: &HerdrTarget,
     plan: &[crate::services::codex_tui::input::TuiInputAction],
 ) -> Result<bool, SubmissionError> {
-    let epoch_scope = clear_epoch::current();
-    let checked = epoch_scope
-        .as_ref()
-        .map(|scope| scope.check_epoch())
-        .transpose()
-        .map_err(|_| owned_hold("clear_epoch_changed"))?;
-    let start = || {
-        let start = HerdrTurnStart::at_end_of(nonce, path, None);
-        Some(HerdrTurnStart {
-            offset: before,
-            ..start
-        })
-    };
-    write_guarded(
-        (logical, nonce),
-        cancel,
-        (epoch_scope, checked),
-        target,
-        plan,
-        Some(start),
-    )
-}
+write_guarded((logical,nonce),cancel,checked_epoch()?,target,plan,Some((path,before)))}
 fn write_guarded(
     (logical, nonce): (&str, &str),
     cancel: Option<&CancelToken>,
@@ -894,7 +881,7 @@ fn write_guarded(
     ),
     target: &HerdrTarget,
     plan: &[crate::services::codex_tui::input::TuiInputAction],
-    start: Option<impl FnOnce() -> Option<HerdrTurnStart>>,
+    start: Option<(&Path,u64)>,
 ) -> Result<bool, SubmissionError> {
     let followup = start.is_some();
     hold(nonce).inspect_err(|_| {
@@ -908,7 +895,7 @@ fn write_guarded(
     let run = observed_input(
         cancel,
         nonce,
-        || start.and_then(|f| f()),
+        ||start.map(|(path,offset)|HerdrTurnStart{offset,..HerdrTurnStart::at_end_of(nonce,path,None)}),
         || {
             let permit = match checked
                 .as_ref()

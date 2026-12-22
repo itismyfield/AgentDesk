@@ -10,9 +10,6 @@ use handoff::{
     tail_latest_rollout_for_cwd_with_handoff_options,
 };
 #[cfg(test)]
-use options::DEFAULT_PANE_BUSY_VETO_CAP_SECS;
-
-#[cfg(test)]
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
@@ -40,7 +37,7 @@ mod parser;
 pub(crate) mod provenance;
 
 pub use legacy_selection::{latest_rollout_for_cwd_since, latest_unclaimed_rollout_for_cwd_since};
-use legacy_selection::{wait_for_latest_rollout_for_cwd, wait_for_resumed_rollout_for_session};
+use legacy_selection::wait_for_rollout;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolloutTailOutcome {
@@ -157,19 +154,8 @@ pub(crate) fn tail_fresh_launch<L: Into<PaneLiveness>>(
                     && candidate.first_mark().is_some()
             })
     });
-    if context.launch_mode != "fresh" || !admitted {
-        return tail_latest_rollout_for_cwd_with_handoff_for_tmux(
-            cwd,
-            modified_since,
-            sender,
-            cancel_token,
-            is_alive,
-            &context.tmux_session,
-            Some(prompt),
-        );
-    }
-    let mut options = discord_handoff_tail_options(&context.tmux_session, Some(prompt));
-    options.launch_context = Some(context.clone());
+let mut options=discord_handoff_tail_options(&context.tmux_session,Some(prompt));
+if context.launch_mode=="fresh"&&admitted{options.launch_context=Some(context.clone());}
     tail_latest_rollout_for_cwd_with_handoff_options(
         cwd,
         modified_since,
@@ -217,28 +203,6 @@ pub fn tail_rollout_file_from_offset<L: Into<PaneLiveness>>(
         cancel_token,
         is_alive,
         RolloutTailOptions::default(),
-    )
-    .map(|result| result.0)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn tail_rollout_file_from_offset_for_tmux<L: Into<PaneLiveness>>(
-    rollout_path: &Path,
-    start_offset: u64,
-    session_id: Option<&str>,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    tmux_session_name: &str,
-) -> Result<ReadOutputResult, String> {
-    tail_recovery_rollout_for_tmux(
-        rollout_path,
-        start_offset,
-        session_id,
-        sender,
-        cancel_token,
-        is_alive,
-        tmux_session_name,
     )
     .map(|result| result.0)
 }
@@ -297,23 +261,9 @@ pub fn tail_resumed_rollout_for_session_with_handoff_for_tmux<L: Into<PaneLivene
     tmux_session_name: &str,
     discord_origin_prompt: Option<&str>,
 ) -> Result<CodexTuiTailResult, String> {
-    if super::verified_tail::is_verified(Some(tmux_session_name)) {
-        return tail_latest_rollout_for_cwd_with_handoff_options(
-            cwd,
-            modified_since,
-            sender,
-            cancel_token,
-            is_alive,
-            discord_handoff_tail_options(tmux_session_name, discord_origin_prompt),
-        );
-    }
-    let sessions_dir = default_codex_sessions_dir()
-        .ok_or_else(|| "Codex sessions directory is unavailable".to_string())?;
-    // #5264 PR-B: this entry point was the one that left `terminal_range_eligible` at its
-    // default, so resumed turns kept the duplicate-replay hazard this change closes for
-    // fresh and warm ones. Its sole production caller passes `Some(prompt)`, as its two
-    // siblings do.
-    let options = discord_handoff_tail_options(tmux_session_name, discord_origin_prompt);
+let options=discord_handoff_tail_options(tmux_session_name,discord_origin_prompt);
+if super::verified_tail::is_verified(Some(tmux_session_name)){return tail_latest_rollout_for_cwd_with_handoff_options(cwd,modified_since,sender,cancel_token,is_alive,options)}
+let sessions_dir=default_codex_sessions_dir().ok_or_else(||"Codex sessions directory is unavailable".to_string())?;
     tail_resumed_rollout_for_session_with_handoff_options(
         cwd,
         session_id,
@@ -338,64 +288,10 @@ fn tail_resumed_rollout_for_session_with_handoff_options<L: Into<PaneLiveness>>(
     sessions_dir: &Path,
     sender: Sender<StreamMessage>,
     cancel_token: Option<Arc<CancelToken>>,
-    mut is_alive: impl FnMut() -> L,
+    is_alive: impl FnMut() -> L,
     options: RolloutTailOptions,
 ) -> Result<CodexTuiTailResult, String> {
-    if super::verified_tail::is_verified(options.tmux_session_name.as_deref()) {
-        return tail_latest_rollout_for_cwd_with_handoff_options(
-            cwd,
-            modified_since,
-            sender,
-            cancel_token,
-            is_alive,
-            options,
-        );
-    }
-    let mut death = ConfirmedDeadPane::default();
-    let mut startup =
-        super::startup_dialog::StartupCheck::new(cwd, options.tmux_session_name.as_deref());
-    let discovered = wait_for_resumed_rollout_for_session(
-        cwd,
-        session_id,
-        previous_rollout_path,
-        previous_start_offset,
-        modified_since,
-        sessions_dir,
-        cancel_token.as_deref(),
-        &mut || startup.alive(!death.observe(is_alive().into(), None)),
-        options.wait_for_rollout,
-    );
-    let rollout_path = startup.finish(discovered, || {
-        if rollout_file_len(previous_rollout_path).is_some_and(|len| len > previous_start_offset) {
-            Some(previous_rollout_path.to_path_buf())
-        } else {
-            latest_rollout_for_cwd_and_session_since(cwd, session_id, modified_since, sessions_dir)
-        }
-    })?;
-    let start_offset = if same_path(&rollout_path, previous_rollout_path) {
-        previous_start_offset
-    } else {
-        0
-    };
-    persist_codex_tui_rollout_marker(
-        options.tmux_session_name.as_deref(),
-        &rollout_path,
-        Some(session_id),
-        Some(start_offset),
-    );
-    let known_session_id = (start_offset > 0).then(|| session_id.to_string());
-    tail_rollout(
-        &rollout_path,
-        start_offset,
-        known_session_id,
-        &sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-    .map(CodexTuiTailResult::from)
-}
-
+handoff::tail_selected(cwd,modified_since,sender,cancel_token,is_alive,options,Some((session_id,previous_rollout_path,previous_start_offset,sessions_dir)))}
 fn persist_codex_tui_rollout_marker(
     tmux_session_name: Option<&str>,
     rollout_path: &Path,
@@ -1078,19 +974,7 @@ mod tests {
             || false,
             RolloutTailOptions {
                 wait_for_rollout: Duration::from_millis(10),
-                terminal_drain: Duration::ZERO,
-                assistant_response_deadline: None,
-                pending_tool_call_deadline: None,
-                enable_task_complete_fast_path: true,
-                legacy_terminal_drain: None,
-                apply_pending_tool_deadline_without_assistant_text: true,
-                tmux_session_name: None,
-                discord_origin_prompt: None,
-                pane_busy_probe: None,
-                pane_busy_veto_cap: Duration::from_secs(DEFAULT_PANE_BUSY_VETO_CAP_SECS),
-                terminal_range_eligible: false,
-                own_turn: None,
-                launch_context: None,
+..RolloutTailOptions::replay(Duration::ZERO,None)
             },
         )
         .unwrap();

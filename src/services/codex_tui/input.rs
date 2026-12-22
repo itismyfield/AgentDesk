@@ -127,7 +127,7 @@ const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
 const PROMPT_READY_DEBUG_TAIL_BYTES: usize = 4096;
 
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
-pub const FOLLOWUP_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(45);
+pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 const FRESH_PROMPT_READY_EVENT_BUDGET: Duration = Duration::from_millis(1500);
 const FOLLOWUP_PROMPT_READY_EVENT_BUDGET: Duration = Duration::from_millis(1500);
 /// Post-turn handoff probe budget. Sized to fit inside the turn-bridge
@@ -156,22 +156,7 @@ pub enum PromptReadinessKind {
     PostTurnHandoff,
 }
 
-/// Resolve the Follow-up readiness budget from the live config snapshot,
-/// falling back to the compiled-in 45s default. `config_live_reload::current()`
-/// returns `None` before boot install and in unit tests, so the const stays the
-/// safe fallback. A configured `0` is treated as unset to avoid an
-/// immediate-timeout footgun. See `RuntimeSettingsConfig::followup_prompt_ready_timeout_secs`.
-fn followup_prompt_ready_timeout() -> Duration {
-    crate::config_live_reload::current()
-        .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)
-        .filter(|secs| *secs > 0)
-        // Clamp to a generous upper bound (24h) so a bad hot-reload value (e.g.
-        // u64::MAX) cannot overflow `Instant + Duration` at the deadline
-        // computation and panic the readiness wait.
-        .map(|secs| Duration::from_secs(secs.min(86_400)))
-        .unwrap_or(FOLLOWUP_PROMPT_READY_TIMEOUT)
-}
-
+use crate::services::tui_input::prompt_plan::followup_prompt_ready_timeout;
 impl PromptReadinessKind {
     fn timeout(self) -> Duration {
         match self {

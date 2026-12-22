@@ -302,15 +302,7 @@ fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
     let tmux = "AgentDesk-claude-adk-cc-t4242";
     register_tmux_runtime_binding(
         tmux,
-        TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: "/tmp/claude-transcript.jsonl".to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 12,
-            relay_last_offset: None,
-        },
+        TuiRuntimeBinding::claude("/tmp/claude-transcript.jsonl".to_string(),None,12),
     );
     register_tmux_channel(tmux, 4242);
     assert!(runtime_binding_for_tmux_session(tmux).is_some());
@@ -334,15 +326,7 @@ fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
     // A later legitimate re-registration repopulates both maps (session came back).
     register_tmux_runtime_binding(
         tmux,
-        TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: "/tmp/claude-transcript.jsonl".to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: None,
-            last_offset: 0,
-            relay_last_offset: None,
-        },
+        TuiRuntimeBinding::claude("/tmp/claude-transcript.jsonl".to_string(),None,0),
     );
     register_tmux_channel(tmux, 4242);
     assert!(runtime_binding_for_tmux_session(tmux).is_some());

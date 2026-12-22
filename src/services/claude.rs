@@ -1953,15 +1953,7 @@ mod local_tmux_lifecycle_tests {
         let session_id = uuid::Uuid::new_v4().to_string();
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &tmux_session_name,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: transcript.path().display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(session_id.clone()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(transcript.path().display().to_string(),Some(session_id.clone()),0),
         );
 
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
@@ -1986,15 +1978,7 @@ mod local_tmux_lifecycle_tests {
         let tmux_session_name = format!("AgentDesk-claude-reject-{}", uuid::Uuid::new_v4());
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &tmux_session_name,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: transcript.path().display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(uuid::Uuid::new_v4().to_string()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(transcript.path().display().to_string(),Some(uuid::Uuid::new_v4().to_string()),0),
         );
 
         let requested_session_id = uuid::Uuid::new_v4().to_string();
@@ -2033,15 +2017,7 @@ mod local_tmux_lifecycle_tests {
         let live_transcript = tempfile::NamedTempFile::new().unwrap();
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &tmux_session_name,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: live_transcript.path().display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(adopted.clone()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(live_transcript.path().display().to_string(),Some(adopted.clone()),0),
         );
         crate::services::tui_prompt_dedupe::record_hook_adopted_claude_session_id(
             &tmux_session_name,
@@ -2107,15 +2083,7 @@ mod local_tmux_lifecycle_tests {
         assert_ne!(canonical_tmux, routine_tmux);
 
         let binding = |path: &std::path::Path, session_id: &str| {
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: path.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some(session_id.to_string()),
-                last_offset: 0,
-                relay_last_offset: None,
-            }
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(path.display().to_string(),Some(session_id.to_string()),0)
         };
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &canonical_tmux,

@@ -24,7 +24,7 @@ fn with_legacy<R>(operation: impl FnOnce(&dyn MutationGate) -> R) -> R {
 fn legacy_target(session: &str, protocol: Protocol) -> AuthorizedHostTarget<'_> {
     #[cfg(any(test, feature = "test-support"))]
     if spy::SpyGuard::slot().with(|slot| slot.borrow().is_some()) {
-        return AuthorizedHostTarget::recording(spy::submit);
+        return AuthorizedHostTarget::recording(spy::SpyGuard::submit);
     }
     if protocol == Protocol::GuardedCodex {
         AuthorizedHostTarget::submission(session)
@@ -37,7 +37,7 @@ macro_rules! observe {
     ($spy:expr, $actual:expr $(,)?) => {{
         #[cfg(any(test, feature = "test-support"))]
         {
-            spy::with($spy).unwrap_or_else(|| $actual)
+            spy::SpyGuard::with($spy).unwrap_or_else(|| $actual)
         }
         #[cfg(not(any(test, feature = "test-support")))]
         {
@@ -296,12 +296,6 @@ pub mod spy {
     pub use shared::SpyState;
     pub(crate) use shared::exit;
     pub type SpyGuard = shared::SpyGuard<true>;
-    pub(super) fn with<R>(op: impl FnOnce(&mut shared::Spy) -> R) -> Option<R> {
-        shared::with(SpyGuard::slot(), op)
-    }
-    pub(super) fn submit(payload: SubmitPayload<'_>) -> Result<Output, String> {
-        shared::submit(SpyGuard::slot(), payload)
-    }
     use crate::services::session_host::{HostKind, TargetHost, TargetSource};
     pub fn resolved(host: TargetHost) -> InputTarget {
         InputTarget::from_host(&host, None)
@@ -558,7 +552,7 @@ pub(super) mod tests {
             let plan = writer(
                 "hook-boundary",
                 &LegacyTmuxGate,
-                AuthorizedHostTarget::recording(spy::submit),
+                AuthorizedHostTarget::recording(spy::SpyGuard::submit),
                 None,
                 Protocol::GuardedCodex,
             )

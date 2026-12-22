@@ -127,12 +127,7 @@ fn write(
     target: impl FnOnce() -> Result<HerdrTarget, String>,
     restore: impl FnOnce() -> Result<(), String>,
 ) -> Result<Option<Submitted>, SubmissionError> {
-    let epoch_scope = clear_epoch::current();
-    let checked = epoch_scope
-        .as_ref()
-        .map(|scope| scope.check_epoch())
-        .transpose()
-        .map_err(|_| owned_hold("clear_epoch_changed"))?;
+let epoch=checked_epoch()?;
     let owned = crate::services::claude_tui::owner_input::active();
     let plan = if owned {
         crate::services::codex_tui::input::owned_prompt_plan(prompt)?
@@ -170,10 +165,10 @@ fn write(
     if !write_guarded(
         (logical, nonce),
         cancel,
-        (epoch_scope, checked),
+        epoch,
         &target,
         &plan,
-        None::<fn() -> Option<HerdrTurnStart>>,
+        None,
     )? {
         return Ok(None);
     }
