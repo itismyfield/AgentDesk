@@ -120,11 +120,32 @@ fn concurrent_config_writers_lose_nothing() {
 }
 
 #[test]
+fn config_alias_respects_the_target_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("profile.json");
+    let alias = dir.path().join("account").join(CONFIG);
+    std::fs::create_dir(alias.parent().unwrap()).unwrap();
+    std::fs::write(&target, "{}").unwrap();
+    symlink(&target, &alias).unwrap();
+    std::fs::create_dir(dir.path().join("profile.json.lock")).unwrap();
+    assert!(record(&alias, "/work", Duration::ZERO).is_err());
+    assert_eq!(load(&target), json!({}));
+}
+
+#[test]
+fn credentials_only_account_gets_private_workspace_trust() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(CONFIG);
+    std::fs::write(dir.path().join(".credentials.json"), "{}").unwrap();
+    record(&file, "/work", Duration::ZERO).unwrap();
+    assert_eq!(load(&file)["projects"]["/work"][ACCEPTED], true);
+    assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+}
+
+#[test]
 fn a_refused_record_leaves_the_config_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(CONFIG);
-    assert!(record(&file, "/work", Duration::ZERO).is_err());
-    assert!(!file.exists());
     for body in [
         "{",
         "[]",
