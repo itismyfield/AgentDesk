@@ -66,10 +66,11 @@ async function mcp(
   res: ServerResponse,
   body: unknown,
   mail: Mailbox,
-  grant: Set<string>,
-  grantUntil: number,
+  { service, grant, until }: Grant,
 ) {
-  const capabilities = { tools: {}, events: {} }
+  const principal = mail.s.principals.get(service)!,
+    dot = principal === mail.s.dot
+  const capabilities = { tools: {}, ...(dot ? { events: {} } : {}) }
   const s = new Server({ name: 'agentdesk-mailbox', version: '0.1.0' }, { capabilities })
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
   s.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -83,17 +84,17 @@ async function mcp(
     if (name === 'read_request') {
       const arg = read.safeParse(params)
       if (!arg.success) return answer('invalid arguments', true)
-      const b = mail.s.box(arg.data.request_id)
+      const b = mail.s.box(principal, arg.data.request_id)
       if (!b || b.phase || b.final || !b.body || b.expires <= mail.hooks.now()) return answer('not open', true)
       return answer(JSON.stringify({ service: b.service, text: mail.s.open(b.id, b.body) }))
     }
     const arg = write.safeParse(params)
     return arg.success
-      ? writeResult(await mail.write(arg.data.request_id, name === 'reply' ? 'final' : 'progress', arg.data.text))
+      ? writeResult(await mail.write(principal, arg.data.request_id, name === 'reply' ? 'final' : 'progress', arg.data.text))
       : answer('invalid arguments', true)
   })
   function auth() {
-    if (!grant.has(scopes[2])) throw new McpError(-32602, 'Not authorized')
+    if (!dot || !grant.has(scopes[2])) throw new McpError(-32602, 'Not authorized')
   }
   s.setRequestHandler(z.object({ method: z.literal('events/list') }), async () => {
     auth()
@@ -102,7 +103,7 @@ async function mcp(
   s.setRequestHandler(z.object({ method: z.literal('events/subscribe'), params: enlist }), async (m) => {
     auth()
     try {
-      return await mail.events.subscribe(m.params, grantUntil)
+      return await mail.events.subscribe(m.params, until)
     } catch (e) {
       if (e instanceof McpError) throw e
       throw new McpError(-32602, 'Subscription rejected')
@@ -123,7 +124,19 @@ async function mcp(
   await transport.handleRequest(req, res, body)
 }
 
-async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks) {
+interface Grant {
+  service: string
+  grant: Set<string>
+  until: number
+}
+function identify(sub: unknown, client: unknown, cfg: Config) {
+  if (cfg.grok) {
+    if (typeof client !== 'string' || !client) return
+    if (client === cfg.grok.client) return sub === cfg.grok.owner ? 'grokbot' : undefined
+  }
+  return sub === cfg.owner ? cfg.service : undefined
+}
+async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promise<Grant | number> {
   const match = /^Bearer ([^\s,]{1,8192})$/i.exec(req.headers.authorization ?? '')
   if (!match) return 401
   let t: Record<string, unknown>
@@ -145,9 +158,10 @@ async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks) {
     (t.token_type !== undefined && String(t.token_type).toLowerCase() !== 'bearer')
   )
     return 401
-  if (t.sub !== cfg.owner || typeof t.scope !== 'string') return 403
+  const service = identify(t.sub, t.client_id, cfg)
+  if (!service || typeof t.scope !== 'string') return 403
   const grant = new Set(t.scope.split(' '))
-  return scopes.some((x) => grant.has(x)) ? { grant, until: t.exp * 1000 } : 403
+  return scopes.some((x) => grant.has(x)) ? { service, grant, until: t.exp * 1000 } : 403
 }
 
 const end = (res: ServerResponse, status: number, value?: object) => {
@@ -222,7 +236,7 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
         return end(res, 400)
       }
       if (!body || typeof body !== 'object' || Array.isArray(body)) return end(res, 400)
-      await mcp(req, res, body, mail, grant.grant, grant.until)
+      await mcp(req, res, body, mail, grant)
     } catch {
       if (!res.headersSent) end(res, 500)
       else if (!res.writableEnded) res.end()

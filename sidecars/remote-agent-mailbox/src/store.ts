@@ -39,7 +39,8 @@ export const unknown = -1
 
 export class Store {
   readonly db: DatabaseSync
-  readonly principal: string
+  readonly dot: string
+  readonly principals: Map<string, string>
   readonly hashKey: Buffer
   constructor(readonly cfg: Config) {
     mkdirSync(cfg.state, { recursive: true, mode: 0o700 })
@@ -52,11 +53,18 @@ export class Store {
     demand(stat.isFile() && stat.nlink === 1 && stat.uid === dir.uid && !(stat.mode & 0o077))
     this.db = new DatabaseSync(file)
     this.hashKey = Buffer.from(hkdfSync('sha256', cfg.key, 'mailbox', 'deduplication', 32))
-    this.principal = this.hash('principal', cfg.issuer, cfg.resource, cfg.owner, cfg.service)
+    this.dot = this.hash('principal', cfg.issuer, cfg.resource, cfg.owner, cfg.service)
+    this.principals = new Map([[cfg.service, this.dot]])
+    if (cfg.grok) {
+      const { owner, client } = cfg.grok
+      this.principals.set('grokbot', this.hash('principal', cfg.issuer, cfg.resource, owner, 'grokbot', client))
+    }
+    if (cfg.pickle) this.principals.set('pickle', this.hash('principal', 'pickle', cfg.pickle.home))
     this.db
       .exec(`PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS identity (check_key TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS secret_refs (ref TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS refused_routines (digest TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS subs (id TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL, route TEXT NOT NULL, lease TEXT NOT NULL, ref TEXT NOT NULL, url TEXT NOT NULL, expires INTEGER NOT NULL, verified INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS boxes (id TEXT PRIMARY KEY, owner TEXT NOT NULL, service TEXT NOT NULL, sig TEXT NOT NULL, body TEXT, at INTEGER NOT NULL, expires INTEGER NOT NULL, lease TEXT NOT NULL, final TEXT, phase INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, rid TEXT NOT NULL REFERENCES boxes(id) ON DELETE CASCADE, kind TEXT NOT NULL, digest TEXT NOT NULL, body TEXT, tries INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, result INTEGER NOT NULL DEFAULT 0, UNIQUE(rid,kind,digest));
@@ -108,12 +116,32 @@ export class Store {
   sub() {
     return this.one<Sub>(
       'SELECT * FROM subs WHERE owner=? AND route=?',
-      this.principal,
+      this.dot,
       this.hash('route', this.cfg.origin),
     )
   }
-  box(rid: string) {
-    return this.one<Box>('SELECT * FROM boxes WHERE id=? AND owner=?', rid, this.principal)
+  box(principal: string, rid: string) {
+    return this.one<Box>('SELECT * FROM boxes WHERE id=? AND owner=?', rid, principal)
+  }
+  activeBox(rid: string) {
+    const b = this.one<Box>('SELECT * FROM boxes WHERE id=?', rid)
+    return b && this.principals.get(b.service) === b.owner ? b : undefined
+  }
+  wake(rid: string) {
+    return this.one<Job>("SELECT * FROM jobs WHERE rid=? AND kind='wake'", rid)!
+  }
+  abandonWake(rid: string) {
+    this.run("UPDATE jobs SET result=? WHERE rid=? AND kind='wake'", unknown, rid)
+  }
+  private routineDigest() {
+    const { grok } = this.cfg
+    return this.hash('routine', grok!.url, grok!.key)
+  }
+  refuseRoutine() {
+    this.run('INSERT OR IGNORE INTO refused_routines VALUES(?)', this.routineDigest())
+  }
+  routineRefused() {
+    return !!this.one('SELECT digest FROM refused_routines WHERE digest=?', this.routineDigest())
   }
   job(id: string) {
     return this.one<Job>('SELECT * FROM jobs WHERE id=?', id)
@@ -136,29 +164,35 @@ export class Store {
   }
   register(rid: string, service: string, text: string, now: number, verified?: Sub) {
     return this.atom(() => {
-      const sig = this.hash(rid, service, text),
+      const owner = this.principals.get(service),
+        sig = this.hash(rid, service, text),
         old = this.one<Box>('SELECT * FROM boxes WHERE id=?', rid)
-      if (old) return old.owner === this.principal && old.sig === sig ? 202 : 409
-      const s = this.sub()
-      if (service !== this.cfg.service || !s || s.expires <= now) return 403
-      if (s.lease !== verified?.lease || s.ref !== verified.ref) return 403
+      if (old) return old.owner === owner && old.sig === sig ? 202 : 409
+      if (!owner) return 403
+      let lease = ''
+      if (owner === this.dot) {
+        const s = this.sub()
+        if (!s || s.expires <= now) return 403
+        if (s.lease !== verified?.lease || s.ref !== verified.ref) return 403
+        lease = s.lease
+      } else if (service === 'grokbot' && this.routineRefused()) return 403
       this.run(
         'INSERT INTO boxes(id,owner,service,sig,body,at,expires,lease) VALUES(?,?,?,?,?,?,?,?)',
         rid,
-        s.owner,
+        owner,
         service,
         sig,
         this.seal(rid, text),
         now,
         now + limit,
-        s.lease,
+        lease,
       )
       this.queue(rid, 'wake', '', now)
       return 202
     })
   }
-  intent(rid: string, kind: 'progress' | 'final', text: string, now: number): Job | number {
-    const b = this.box(rid)
+  intent(principal: string, rid: string, kind: 'progress' | 'final', text: string, now: number): Job | number {
+    const b = this.box(principal, rid)
     if (!b) return 404
     const sig = this.hash(rid, kind, text)
     if (b.final !== null) {

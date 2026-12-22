@@ -90,6 +90,76 @@ async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
     .unwrap();
 }
 
+async fn resumed_unpublished_home(
+    f: &Fixture,
+) -> (tokio::sync::oneshot::Sender<()>, impl Sized + use<>) {
+    prepare_gateway(f).await;
+    let (resumed, publish) = host::process_readiness().pause_publication_for_test(f.channel);
+    f.release.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), resumed)
+        .await
+        .unwrap()
+        .unwrap();
+    let home = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
+    let boot = cutover::boot_snapshot()
+        .unwrap()
+        .adopted(crate::services::tui_o::channel_policy::Adoption::Committed);
+    (publish, (cutover::test_override::force_boot(boot), home))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn first_gateway_input_between_actor_resume_and_writer_publication_is_delivered_once_pg() {
+    scenario("boot_input_gateway_tests::first_gateway_input_between_actor_resume_and_writer_publication_is_delivered_once_pg",
+        73_369_879, "mac-a", |f| Box::pin(async move {
+            use crate::services::tui_o::cutover::intake_route;
+            let (publish, home) = resumed_unpublished_home(f).await;
+            let observed = intake_route::observe_input_placement("claude", f.channel).await.unwrap();
+            let event = gateway_message(f);
+            assert_route_reason(f.message, "transient", "WriterStarting", deliver_gateway(f, &event)).await;
+            assert_one_custody(f);
+            assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+            drop(home);
+            publish.send(()).unwrap();
+            release_and_assert_one_effect(f).await;
+            assert!(matches!(intake_route::transient_placement("claude", f.channel, &observed),
+                Some(crate::services::cluster::intake_router_hook::TransientIntake::WriterStarting)));
+        })).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stopping_writer_refuses_gateway_input_without_custody_pg() {
+    scenario(
+        "boot_input_gateway_tests::stopping_writer_refuses_gateway_input_without_custody_pg",
+        73_369_880,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                let (publish, home) = resumed_unpublished_home(f).await;
+                let stopped = f.handles.pop().unwrap().stop_and_join();
+                let event = gateway_message(f);
+                assert_route_reason(
+                    f.message,
+                    "writer_blocked",
+                    "writer_stopped",
+                    deliver_gateway(f, &event),
+                )
+                .await;
+                assert!(f.disk().is_empty());
+                assert!(
+                    f.gateway_posts
+                        .written_texts()
+                        .iter()
+                        .any(|text| text.starts_with("⛔"))
+                );
+                drop(home);
+                publish.send(()).unwrap();
+                stopped.await.unwrap();
+            })
+        },
+    )
+    .await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
     use crate::config::Config;
@@ -928,6 +998,9 @@ async fn history_response(
     axum::extract::State(state): axum::extract::State<HistoryState>,
     request: axum::http::Request<axum::body::Body>,
 ) -> axum::response::Response {
+    if discord_mock::host_port_probe(&request) {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
     let path = request.uri().path().to_owned();
     if request.method() == axum::http::Method::GET {
         if path == "/api/v10/users/@me" {

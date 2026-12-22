@@ -687,7 +687,6 @@ async fn start_reserved_headless_turn_admitted(
         memory_scope_channel_id,
         token,
         role_binding.as_ref(),
-        false,
         PromptProfiles::headless(dispatch_profile),
         sak_for_system,
         None,

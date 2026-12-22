@@ -14,7 +14,6 @@ RULES = {
     "prompts/shared-agent-rules.md": ("shared_agent_rules", "{{rules}}"),
     "prompts/channel-role-binding.md": ("role_binding_contract", ""),
     "prompts/longterm-memory.md": ("longterm_memory_contract", ""),
-    "prompts/queued-turn-rules.md": ("queued_turn_rules", ""),
 }
 SLOTS = {
     "prompts/agentdesk-runtime-guide.md": "agentdesk_runtime_guide",

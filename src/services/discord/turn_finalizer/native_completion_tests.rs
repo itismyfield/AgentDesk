@@ -391,7 +391,7 @@ mod work_dispatch {
     pub(super) fn queued_t2_clear_children(path: &str) {
         use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
         let mut failures = Vec::new();
-        for variant in 0..4 {
+        for variant in 0..13 {
             let home = tempfile::tempdir().unwrap();
             let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
                 .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
@@ -423,7 +423,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 4).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 13).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -465,14 +465,26 @@ mod work_dispatch {
         let _hosted = readiness.claim_for_test(channel);
         let logical = "AgentDesk-claude-restarted-clear";
         let locator = channel_key(&shared, logical);
-        let _switches = rig
-            .bind(
+        let variant = channel - T2_CHANNEL;
+        let executed = matches!(variant, 7 | 8);
+        let idle_primary = matches!(variant, 4 | 7..=9);
+        let live_tmux = matches!(variant, 10..=12);
+        let _switches = if matches!(variant, 10 | 11) {
+            rig.bind_legacy(&fixture.pool, &shared.token_hash, &locator)
+                .await
+        } else {
+            rig.bind(
                 &fixture.pool,
                 &shared.token_hash,
                 &locator,
-                herdr::HostedState::Bound,
+                if idle_primary || matches!(variant, 6 | 12) {
+                    herdr::HostedState::Retired
+                } else {
+                    herdr::HostedState::Bound
+                },
             )
-            .await;
+            .await
+        };
         let pane = rig
             .record(&shared.token_hash, &locator)
             .location
@@ -486,22 +498,190 @@ mod work_dispatch {
         .execute(&fixture.pool)
         .await
         .unwrap();
-        let transcript = fixture.root.join("restarted-source.jsonl");
-        std::fs::write(&transcript, "").unwrap();
-        let (dev, ino) =
-            crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
-        let source = crate::domain::human_input::native_source::Source {
-            target: json!({
-                "host": "herdr", "root": runtime, "owner": logical, "execution_nonce": herdr::EXECUTION,
-            }),
-            provider: "claude".into(),
-            session_id: "native".into(),
-            transcript,
-            file: [dev, ino],
-            offset: 0,
-            binding_watermark: None,
+        let make_source = |name: &str| {
+            let transcript = fixture.root.join(name);
+            std::fs::write(&transcript, "").unwrap();
+            let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
+                &transcript.metadata().unwrap(),
+            );
+            crate::domain::human_input::native_source::Source {
+                target: json!({
+                    "host": "herdr", "root": runtime, "owner": logical, "execution_nonce": herdr::EXECUTION,
+                }),
+                provider: "claude".into(),
+                session_id: "native".into(),
+                transcript,
+                file: [dev, ino],
+                offset: 0,
+                binding_watermark: None,
+            }
         };
-        let message = channel + 1;
+        use crate::services::turn_orchestrator::native_settlement::{AttemptPhase, Disposition};
+        let committed = matches!(variant, 3 | 6);
+        let mut source = make_source("restarted-source.jsonl");
+        let mut prior = if matches!(variant, 2 | 5) {
+            make_source("previous-source.jsonl")
+        } else {
+            source.clone()
+        };
+        if variant == 2 {
+            prior.target["owner"] = json!("AgentDesk-claude-before-rename");
+        }
+        prior.target["execution_nonce"] = json!("previous-execution");
+        let recent = (chrono::Utc::now().timestamp_millis() as u64 - 1420070400000) << 22;
+        let (old, old_key) = r3_reserve_at(
+            &shared,
+            channel,
+            (recent, "already submitted", None),
+            "previous-held",
+            &prior,
+            false,
+            true,
+        )
+        .await;
+        if matches!(variant, 2 | 5) {
+            shared
+                .restart
+                .native_channel_owners
+                .get()
+                .unwrap()
+                .bind_source_for_tests(channel, &old, prior.clone(), 1)
+                .await
+                .unwrap();
+        }
+        r3_keyed(&shared, channel, &old, &old_key).await;
+        let clear_idle = async |shared: &Arc<SharedData>| {
+            let http = Arc::new(poise::serenity_prelude::Http::new(""));
+            let report = await_within(
+                clear_channel_session_state(
+                    &http,
+                    shared,
+                    &ProviderKind::Claude,
+                    ChannelId::new(channel),
+                    "/clear",
+                ),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+            assert!(report.confirmed(), "{report:?}");
+            assert!(rig.writes().is_empty());
+            let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+            assert_eq!(notices, 0);
+            assert_ne!(
+                persisted_holds_input(&ProviderKind::Claude, &shared.token_hash)
+                    .unwrap()
+                    .get(&channel),
+                Some(&Some(true))
+            );
+        };
+        use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
+        use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
+        let retry = async |shared: &Arc<SharedData>| {
+            let bindings = Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude));
+            port_for_tests(channel, shared.clone(), bindings)
+                .inner
+                .retry()
+                .await;
+        };
+        if committed {
+            let owner = shared
+                .restart
+                .native_channel_owners
+                .get()
+                .unwrap()
+                .channel(channel)
+                .await
+                .unwrap();
+            let mut state = owner.lock().await;
+            let mut ticket = state.native_ticket(&old).unwrap();
+            ticket.source = Some(prior);
+            let evidence = serde_json::from_value(json!({
+                "namespace": old.namespace, "ticket": ticket, "range":[0,1],
+                "disposition":"withdrawn_not_executed"
+            }))
+            .unwrap();
+            let (command, capture) = capture_evidence(
+                state.settlement().attempt(&old).unwrap(),
+                &old,
+                &evidence,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+            state
+                .publish_effect(old.clone(), command, capture)
+                .await
+                .unwrap();
+            drop(state);
+            if channel == T2_CHANNEL + 6 {
+                retry(&shared).await;
+                let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+                    .fetch_one(&fixture.pool)
+                    .await
+                    .unwrap();
+                assert_eq!(notices, 0);
+                assert!(matches!(
+                    owner.lock().await.settlement().attempt(&old).unwrap().phase,
+                    AttemptPhase::Retired {
+                        disposition: Disposition::Withdrawn,
+                        ..
+                    }
+                ));
+                clear_idle(&shared).await;
+                return;
+            }
+        }
+        let delete_session = async || {
+            let deleted = sqlx::query("DELETE FROM sessions WHERE session_key = $1")
+                .bind(&locator)
+                .execute(&fixture.pool)
+                .await
+                .unwrap();
+            assert_eq!(deleted.rows_affected(), 1);
+        };
+        if variant == 5 {
+            delete_session().await;
+        }
+        if matches!(variant, 2 | 5) {
+            retry(&shared).await;
+            let owner = super::super::native_redesign_red::r3_channel(&shared, channel).await;
+            let state = owner.lock().await;
+            let phase = &state.settlement().attempt(&old).unwrap().phase;
+            assert!(
+                matches!(
+                    phase,
+                    AttemptPhase::Retired {
+                        disposition: Disposition::Cancelled,
+                        ..
+                    }
+                ),
+                "variant {variant} after retry: {phase:?}"
+            );
+            assert!(!state.settlement().queue_eligible(&old));
+            assert!(rig.writes().is_empty());
+        }
+        if variant == 5 {
+            clear_idle(&shared).await;
+            return;
+        }
+        if executed || variant == 9 {
+            source.target["execution_nonce"] = json!("older-primary");
+            if variant == 8 {
+                source.target["host"] = json!("tmux");
+            }
+        }
+        if live_tmux {
+            source.target["host"] = json!("tmux");
+            source.target["execution_nonce"] = json!("live-tmux");
+        }
+        let message = recent + 1;
+        let text = "한국어 원본 입력";
         let mut input = inflight::InflightTurnState::new(
             ProviderKind::Claude,
             channel,
@@ -509,7 +689,7 @@ mod work_dispatch {
             7,
             message,
             0,
-            "smoke input".into(),
+            text.into(),
             Some("native".into()),
             Some(logical.into()),
             Some(source.transcript.display().to_string()),
@@ -521,7 +701,7 @@ mod work_dispatch {
         let (attempt, reservation) = r3_reserve_at(
             &shared,
             channel,
-            (message, "smoke input", Some(context)),
+            (message, text, (variant != 9).then_some(context)),
             "restarted-clear",
             &source,
             true,
@@ -534,6 +714,185 @@ mod work_dispatch {
             .await
             .unwrap();
         r3_keyed(&shared, channel, &attempt, &reservation).await;
+        if live_tmux {
+            use crate::services::tui_input::human_frame::history::v2::Registry;
+            let tmux = crate::services::provider_teardown::test_support::FakeTmux::install(logical);
+            let marker = crate::services::session_host::session_temp_path(logical, "spawn_nonce");
+            std::fs::write(&marker, "live-tmux").unwrap();
+            if variant == 11 {
+                drop(shared);
+                let restarted = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
+                let owner = restarted
+                    .restart
+                    .native_channel_owners
+                    .get()
+                    .unwrap()
+                    .channel(channel)
+                    .await
+                    .unwrap();
+                for nonce in ["live-tmux", ""] {
+                    std::fs::write(&marker, nonce).unwrap();
+                    retry(&restarted).await;
+                    let state = owner.lock().await;
+                    assert!(
+                        matches!(
+                            state.settlement().attempt(&attempt).unwrap().phase,
+                            AttemptPhase::Keyed { .. }
+                        ),
+                        "marker={nonce:?}"
+                    );
+                }
+                std::fs::write(marker, "successor-tmux").unwrap();
+                retry(&restarted).await;
+                let state = owner.lock().await;
+                assert!(matches!(
+                    state.settlement().attempt(&attempt).unwrap().phase,
+                    AttemptPhase::Retired { .. }
+                ));
+                assert!(!state.settlement().queue_eligible(&attempt));
+                return;
+            }
+            let owner = owners.channel(channel).await.unwrap();
+            let entry = Fixture {
+                ticket: owner.lock().await.native_ticket(&attempt).unwrap(),
+                history: Registry::at(fixture.root.join("injected_frames.json")),
+                input: serde_json::Value::Null,
+            };
+            let (key, actor) = b2b_active(&entry, &shared).await;
+            assert_eq!(key.generation, shared.restart.current_generation);
+            retry(&shared).await;
+            let current = shared.mailbox(key.channel_id).try_snapshot().await.unwrap();
+            assert!(
+                current
+                    .cancel_token
+                    .as_ref()
+                    .is_some_and(|token| Arc::ptr_eq(token, &actor))
+            );
+            let state = owner.lock().await;
+            assert!(matches!(
+                state.settlement().attempt(&attempt).unwrap().phase,
+                AttemptPhase::Keyed { .. }
+            ));
+            assert!(matches!(
+                state.settlement().attempt(&old).unwrap().phase,
+                AttemptPhase::Retired { .. }
+            ));
+            drop(state);
+            if variant == 10 {
+                delete_session().await;
+                retry(&shared).await;
+                assert!(matches!(
+                    owner
+                        .lock()
+                        .await
+                        .settlement()
+                        .attempt(&attempt)
+                        .unwrap()
+                        .phase,
+                    AttemptPhase::Keyed { .. }
+                ));
+            }
+            tmux.mark_dead_pane();
+            retry(&shared).await;
+            let state = owner.lock().await;
+            assert!(matches!(
+                state.settlement().attempt(&attempt).unwrap().phase,
+                AttemptPhase::Retired { .. }
+            ));
+            return;
+        }
+        if executed {
+            use crate::db::session_transcripts::capture_native_transcript_revision;
+            use crate::services::tui_input::human_frame::history::v2::Registry;
+            use crate::services::turn_orchestrator::native_settlement as settlement;
+            use sha2::{Digest, Sha256};
+            let owner = owners.channel(channel).await.unwrap();
+            let mut store = owner.lock().await;
+            let entry = Fixture {
+                ticket: store.native_ticket(&attempt).unwrap(),
+                history: Registry::at(fixture.root.join("injected_frames.json")),
+                input: serde_json::Value::Null,
+            };
+            let proof = proof_in(
+                &entry,
+                &attempt.namespace,
+                Some("already answered"),
+                super::Disposition::Executed,
+            );
+            let (row, end) = proof.membership_range.unwrap();
+            let source = entry.ticket.source.as_ref().unwrap();
+            let receipt = settlement::Receipt {
+                source: settlement::SourceId {
+                    path: source.transcript.display().to_string(),
+                    ino: source.file[1],
+                },
+                generation: shared.restart.current_generation,
+                kind: settlement::ReceiptKind::User,
+                row,
+                end,
+            };
+            assert!(
+                store
+                    .record_exact_receipt(
+                        &attempt,
+                        &entry.ticket,
+                        receipt,
+                        "own",
+                        &hex::encode(Sha256::digest(text.as_bytes())),
+                        proof.range.1
+                    )
+                    .await
+                    .unwrap()
+            );
+            let version = capture_native_transcript_revision(
+                &fixture.pool,
+                &turn(&input),
+                &channel.to_string(),
+            )
+            .await
+            .unwrap();
+            let (command, capture) = capture_evidence(
+                store.settlement().attempt(&attempt).unwrap(),
+                &attempt,
+                &proof,
+                None,
+                None,
+                Some(version),
+                false,
+            )
+            .unwrap();
+            store
+                .publish_effect(attempt.clone(), command, capture)
+                .await
+                .unwrap();
+            drop(store);
+            drop(owner);
+            drop(shared);
+            let restarted = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
+            clear_idle(&restarted).await;
+            let owner = restarted
+                .restart
+                .native_channel_owners
+                .get()
+                .unwrap()
+                .channel(channel)
+                .await
+                .unwrap();
+            let state = owner.lock().await;
+            assert!(matches!(
+                state.settlement().attempt(&attempt).unwrap().phase,
+                AttemptPhase::Retired {
+                    disposition: Disposition::Executed,
+                    ..
+                }
+            ));
+            assert!(!state.settlement().queue_eligible(&attempt));
+            return;
+        }
+        if idle_primary {
+            clear_idle(&shared).await;
+            return;
+        }
         let refused: crate::services::turn_orchestrator::PendingQueueItem =
             serde_json::from_value(json!({
                 "author_id": 7, "message_id": message + 1, "channel_id": channel,
@@ -600,6 +959,13 @@ mod work_dispatch {
                 })
             }));
         }
+        let _trace = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::ERROR)
+                .with_ansi(false)
+                .with_test_writer()
+                .finish(),
+        );
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
         let report = await_within(
             clear_channel_session_state(
@@ -637,6 +1003,21 @@ mod work_dispatch {
                 .phase
                 .unresolved()
         );
+        {
+            let store = owner.lock().await;
+            let phase = &store.settlement().attempt(&old).unwrap().phase;
+            assert!(
+                matches!(phase, AttemptPhase::Retired { disposition, .. }
+                if !committed || *disposition == Disposition::Withdrawn),
+                "{phase:?}"
+            );
+            assert!(!store.settlement().queue_eligible(&old));
+        }
+        let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+        assert_eq!(notices, 0);
         let outcome: String =
             sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
                 .bind(&turn_id)
