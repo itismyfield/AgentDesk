@@ -10,9 +10,14 @@ AgentDesk lets you run multiple AI coding agents as a coordinated team. Each age
 
 ### One-Click Install (macOS)
 
+Prepare a running PostgreSQL server and an empty database used only by this installation. The installer does not install PostgreSQL or create the database. The server creates its tables on first start, so do not point a test install at a database that another AgentDesk uses.
+
 ```bash
+export AGENTDESK_INSTALL_DATABASE_URL='postgres://user:password@127.0.0.1:5432/dbname'
 curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/install.sh | bash
 ```
+
+Percent-encode special characters in the user name, password, and database name. URL options such as `?sslmode=` are not supported. A new install stops before changing anything if the URL is missing or invalid. When `config/agentdesk.yaml` already exists, the installer ignores the URL and leaves the file unchanged.
 
 This macOS-only installer uses the matching archive from the latest stable [GitHub release](https://github.com/itismyfield/AgentDesk/releases) and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release, the installer builds from the repository's `main` branch. Intel Macs build from source at the latest stable release tag because the release matrix has no matching archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3 and curl. Archive installs require tar and either `shasum` or `sha256sum`.
 
@@ -21,7 +26,7 @@ A release lookup or download error, a missing expected archive or checksum, or a
 This will:
 1. Download and verify the matching release archive or build from source
 2. Install the binary, dashboard assets, and bundled runtime files under `~/.adk/release/`
-3. Create `~/.adk/release/config/agentdesk.yaml` on a fresh install without replacing existing config
+3. Create `~/.adk/release/config/agentdesk.yaml` with the database settings, readable only by you, on a fresh install without replacing existing config
 4. Register and start the per-user launchd service
 5. Verify the new server is ready, then open the local dashboard for onboarding
 
