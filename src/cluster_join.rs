@@ -22,6 +22,20 @@ pub(crate) fn is_tailnet_ip(ip: IpAddr) -> bool {
     }
 }
 
+fn is_tailnet_name(name: &str) -> bool {
+    name.strip_suffix(".ts.net")
+        .and_then(|name| name.split_once('.'))
+        .is_some_and(|(device, tailnet)| {
+            [device, tailnet].into_iter().all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        })
+}
+
 pub(crate) fn tailnet_origin(raw: &str) -> Option<String> {
     Some(tailnet_url(raw)?.origin().ascii_serialization())
 }
@@ -38,16 +52,7 @@ pub(crate) fn tailnet_url(raw: &str) -> Option<Url> {
         return None;
     }
     let tailnet = match url.host()? {
-        Host::Domain(name) => {
-            let (device, tailnet) = name.strip_suffix(".ts.net")?.split_once('.')?;
-            [device, tailnet].into_iter().all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        }
+        Host::Domain(name) => is_tailnet_name(name),
         Host::Ipv4(ip) => is_tailnet_ip(ip.into()),
         Host::Ipv6(ip) => is_tailnet_ip(ip.into()),
     };
@@ -87,14 +92,29 @@ impl PostgresTarget {
     }
 
     pub(crate) fn from_options(options: &PgConnectOptions) -> Option<Self> {
-        Self::from_options_at_host(options, options.get_host())
-    }
-
-    pub(crate) fn from_options_at_host(options: &PgConnectOptions, host: &str) -> Option<Self> {
         if options.get_socket().is_some() || options.get_host().starts_with('/') {
             return None;
         }
-        Self::new(host, options.get_port(), options.get_database()?)
+        Self::new(
+            options.get_host(),
+            options.get_port(),
+            options.get_database()?,
+        )
+    }
+
+    pub(crate) fn shared(
+        options: &PgConnectOptions,
+        listen_addresses: &str,
+        port: i32,
+    ) -> Option<Self> {
+        Self::from_options(options).or_else(|| {
+            let listen_addresses = listen_addresses.to_ascii_lowercase();
+            let host = listen_addresses.split(',').map(str::trim).find(|host| {
+                host.parse()
+                    .map_or_else(|_| is_tailnet_name(host), is_tailnet_ip)
+            })?;
+            Self::new(host, u16::try_from(port).ok()?, options.get_database()?)
+        })
     }
 }
 
