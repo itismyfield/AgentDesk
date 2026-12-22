@@ -21,9 +21,9 @@ seconds with content comparison, independently of native filesystem notification
 
 | Field | Class | Read or captured by |
 |---|---|---|
-| `decision_gate.enabled` | live | `src/services/decision_gate.rs` resolve (validated snapshot per decision) |
-| `decision_gate.features.api.enabled` | live | `src/services/decision_gate.rs` resolve (validated snapshot per decision) |
-| `decision_gate.features.api.deadline_ms` | live | `src/services/decision_gate.rs` resolve (validated snapshot per decision) |
+| `decision_gate.enabled` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
+| `decision_gate.features.api.enabled` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
+| `decision_gate.features.api.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
 | `server.port` | restart | `src/server/mod.rs` run (listener bind); also seeded as kv server_port by `src/services/settings/startup.rs` startup_reseed |
 | `server.host` | restart | `src/server/mod.rs` run (bind addr) |
 | `server.auth_token` | restart | `src/server/routes/auth.rs` auth_middleware (AppState.config Arc built in server::run) |
@@ -99,8 +99,8 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.labels` | restart | `src/services/cluster/node_registry.rs` bootstrap (labels JSON captured into spawn_heartbeat_loop) |
 | `cluster.capabilities` | restart | `src/services/cluster/node_registry.rs` bootstrap (base_capabilities captured into heartbeat) |
 | `cluster.nodes` | restart | `src/services/cluster/node_registry.rs` bootstrap and forwarding trust from boot AppState |
-| `cluster.blackout_windows` | restart | `src/services/cluster/placement.rs` BlackoutWindowConstraint::from_config |
-| `cluster.dispatch_routing.constraints` | restart | `src/services/cluster/placement.rs` constraints_from_cluster_config |
+| `cluster.blackout_windows` | restart | `src/services/cluster/routing_constraint.rs` BlackoutWindowConstraint::from_config |
+| `cluster.dispatch_routing.constraints` | restart | `src/services/cluster/routing_constraint.rs` constraints_from_cluster_config |
 | `cluster.intake_routing.capacity_aware` | live | `src/services/cluster/execution_capacity.rs` automatic_enabled (config::snapshot) |
 | `cluster.intake_routing.enabled` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot) |
 | `cluster.intake_routing.mode` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker |
