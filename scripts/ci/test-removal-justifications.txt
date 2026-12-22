@@ -66,6 +66,7 @@ agentdesk server::outbox_actionable_delivery::routine_incident_pg_tests::a_redri
 agentdesk server::resource_locks::resource_locks_pg_tests::* | removed | #10111: 자원 잠금 API 삭제
 agentdesk server::routes::agents_turn_deliver::pg_tests::a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
 agentdesk server::routes::agents_turn_deliver::pg_tests::an_external_tui_turn_row_is_busy_for_start_and_deliver_pg | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::routes::api_transport_tests::pg_less_contracts::pg_less_docs_and_cron_bodies | removed | i10111-fx-mm-2-mm (landing train): test removed by the item, justification row restored at assembly
 agentdesk server::routes::api_transport_tests::pg_less_docs_and_cron_bodies | removed | #10111: /api/agents/{id}/cron 삭제로 cron 경우를 빼고 pg_less_docs_bodies로 이름을 바꿨다
 agentdesk server::routes::api_transport_tests::quota_contract_projects_local_cli_observations | removed | #10111: 할당량·검색 API 삭제
 agentdesk server::routes::api_transport_tests::quota_overview_preserves_reachable_nodes_when_a_peer_fails | removed | #10111: 할당량·검색 API 삭제
