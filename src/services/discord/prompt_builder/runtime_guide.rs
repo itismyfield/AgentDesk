@@ -11,11 +11,12 @@ use super::SharedPromptProfile;
 use super::manifest::prompt_manifest_layer;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifestLayer};
 use crate::domain::bot_role::UtilityBotRole;
+use crate::services::discord::response_sanitizer::PromptSection;
 use crate::utils::discord::discord_token_hash;
 use adk_runtime::credential::{is_valid_bot_name, resolved_config_bot_name};
 pub(in crate::services::discord) use binding::Bindings;
 pub(super) use templates::render_section_body;
-use templates::{GUIDE_FILE, TOOL_OUTPUT_FILE, profile_template};
+use templates::{GUIDE_FILE, profile_template};
 pub(in crate::services::discord) use templates::{Rendered, render_section};
 
 static BINDING: LazyLock<Regex> =
@@ -157,9 +158,7 @@ pub(super) fn append_tool_output_efficiency(
     system_prompt: &mut String,
     manifest_layers: &mut Vec<PromptManifestLayer>,
 ) {
-    if let Some(root) = crate::config::runtime_root()
-        && let Some(body) = profile_template(&root, TOOL_OUTPUT_FILE, "all", &Bindings::default())
-    {
+    if let Some(body) = render_section(PromptSection::ToolOutputEfficiency, &Bindings::default()) {
         body.append_to(
             system_prompt,
             manifest_layers,
@@ -171,7 +170,7 @@ pub(super) fn append_tool_output_efficiency(
 
 #[cfg(test)]
 pub(in crate::services::discord) mod template_fixtures {
-    use super::{Bindings, TOOL_OUTPUT_FILE, render_section};
+    use super::{Bindings, render_section};
     use crate::config::TestRuntimeRootGuard;
     use crate::db::prompt_manifests::PromptContentVisibility;
     use crate::services::discord::response_sanitizer::PromptSection;
@@ -202,7 +201,6 @@ pub(in crate::services::discord) mod template_fixtures {
     {
         let root = TestRuntimeRootGuard::with_isolated_config();
         install_prompt_templates(root.path());
-        install(root.path(), &[TOOL_OUTPUT_FILE]);
         root
     }
 

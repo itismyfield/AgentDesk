@@ -34,3 +34,12 @@ Displayed text uses the same redaction as Discord `/system-prompt` (`system_prom
 Each anchor has nullable `id`, `type`, `scope`, and `limit` fields, plus `chars`, `text`, `masked_count`, `overlap_candidates[]`, and `receiving_agents[]`. The limit is the upstream record's character limit when available. The receiving-agent list contains the selected agent. Overlap candidates identify a zero-based anchor index (`{"source":"anchor","index":0}`) or logical canonical path (`{"source":"canon_file","path":"agents/_shared.prompt.md"}`).
 
 Memento status comes from the server's existing health observation. A disconnect still yields the captured session copy. Older snapshots recover anchor text from the delimited injection block. They can return one block when item boundaries are ambiguous. Metadata unavailable at capture is null.
+
+## Prompt text kept in Rust
+
+Two prompt boundaries are protocol data, not editable Markdown:
+
+| Boundary | Why it stays in Rust |
+| --- | --- |
+| Recent conversation restoration | [channel_recent_context.rs](../src/services/discord/prompt_builder/channel_recent_context.rs) reserves space for the exact `RESTORE_END` marker from [adk_discord_lib.rs](../src/adk_discord_lib.rs) before adding history. The marker separates restored text from the current request. |
+| Memento anchors | [memento_anchor.rs](../src/services/memory/memento_anchor.rs) reads the MCP response's literal `[ANCHOR MEMORY]` header and wraps the result with [domain/memory.rs](../src/domain/memory.rs)'s `ANCHOR_CONTEXT_START`, `ANCHOR_CONTEXT_POLICY`, and `ANCHOR_CONTEXT_END`. [prompt_audit/projection.rs](../src/server/routes/prompt_audit/projection.rs) matches these boundaries and the header to recover the captured anchor block. |

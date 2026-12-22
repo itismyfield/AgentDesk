@@ -17,6 +17,7 @@ pub const RUNTIME_GUIDE_HEADER: &str = "[AgentDesk Runtime Guide]";
 const HIDDEN_HEADERS: &[&str] = &[
     "[Authoritative Instructions]",
     "[Tool Policy]",
+    "[Tool Output Efficiency]",
     "[Shared Agent Rules]",
     RUNTIME_GUIDE_HEADER,
     "[Channel Role Binding]",
@@ -70,6 +71,7 @@ pub enum PromptSection {
     RoleBinding,
     LongtermMemory,
     SecretaryDelegation,
+    ToolOutputEfficiency,
 }
 
 impl PromptSection {
@@ -87,6 +89,10 @@ impl PromptSection {
             Self::SharedAgentRules => ("<adk:shared-agent-rules>", "</adk:shared-agent-rules>"),
             Self::RoleBinding => ("<adk:channel-role-binding>", "</adk:channel-role-binding>"),
             Self::LongtermMemory => ("<adk:longterm-memory>", "</adk:longterm-memory>"),
+            Self::ToolOutputEfficiency => (
+                "<adk:tool-output-efficiency>",
+                "</adk:tool-output-efficiency>",
+            ),
             Self::SecretaryDelegation => {
                 ("<adk:secretary-delegation>", "</adk:secretary-delegation>")
             }
@@ -98,7 +104,7 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Base,
         Self::Compression,
         Self::Rules,
@@ -112,6 +118,7 @@ impl PromptSection {
         Self::RoleBinding,
         Self::LongtermMemory,
         Self::SecretaryDelegation,
+        Self::ToolOutputEfficiency,
     ];
 
     fn closing_marker(line: &str) -> Option<&'static str> {
@@ -348,6 +355,7 @@ mod tests {
             PromptSection::SharedAgentRules,
             PromptSection::RoleBinding,
             PromptSection::LongtermMemory,
+            PromptSection::ToolOutputEfficiency,
         ] {
             let framed = section.frame(body);
             assert_eq!(

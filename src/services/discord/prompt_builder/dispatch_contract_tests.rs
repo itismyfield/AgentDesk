@@ -687,11 +687,29 @@ const TOOL_TEMPLATE: &str = "prompts/tool-output-efficiency.md";
 
 #[test]
 fn tool_output_efficiency_reads_runtime_template() {
+    use crate::services::discord::response_sanitizer::sanitize_hidden_context;
     use std::fs;
 
     let root = runtime_with_tool_output_template();
     let template = fs::read_to_string(root.path().join(TOOL_TEMPLATE)).unwrap();
     let section = template.trim_end();
+    let assert_echo = |block: &str| {
+        assert_eq!(
+            sanitize_hidden_context(&format!("{block}\n\n실제 답변")),
+            "실제 답변"
+        );
+        let quoted = format!("```text\n{block}\n```");
+        assert_eq!(sanitize_hidden_context(&quoted), quoted);
+    };
+    let assert_block = |prompt: &str, body: &str| {
+        let block = format!("<adk:tool-output-efficiency>\n{body}\n</adk:tool-output-efficiency>");
+        assert!(prompt.contains(&format!(
+            "\n\n{block}\n\n<adk:compression>\n[Context Compression]"
+        )));
+        assert_echo(&block);
+        block
+    };
+    assert_echo(section);
     let config = crate::runtime_layout::config_dir(root.path()).join("tool-output-efficiency.md");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let foreground = PromptProfiles::foreground(DispatchProfile::Full);
@@ -743,19 +761,23 @@ fn tool_output_efficiency_reads_runtime_template() {
             prompt_manifest_content_sha256(prompt)
         );
         assert_eq!(manifest.layers[1].layer_name, "tool_output_efficiency");
-        assert_eq!(manifest.layers[1].full_content.as_deref(), Some(section));
-        assert!(prompt.contains(&format!(
-            "\n\n{section}\n\n<adk:compression>\n[Context Compression]"
-        )));
+        let block = assert_block(prompt, section);
+        assert_eq!(
+            manifest.layers[1].full_content.as_deref(),
+            Some(block.as_str())
+        );
     }
 
-    let updated = "[Tool Output Efficiency]\n출력 범위를 먼저 정한다.";
+    let updated = "[다른 효율 규칙]\n새 문구";
+    assert_eq!(sanitize_hidden_context(updated), updated);
     fs::write(&config, updated).unwrap();
     for ((prompt, manifest), (before, _)) in snapshots().iter().zip(&original) {
         assert_eq!(prompt, &before.replace(section, updated));
+        let block = assert_block(prompt, updated);
+        assert!(manifest.layers[1].full_content.is_none());
         assert_eq!(
             manifest.layers[1].content_sha256,
-            prompt_manifest_content_sha256(updated)
+            prompt_manifest_content_sha256(&block)
         );
     }
 
@@ -768,8 +790,9 @@ fn tool_output_efficiency_reads_runtime_template() {
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
     let omitted = tracing::subscriber::with_default(subscriber, snapshots);
-    for ((prompt, manifest), (before, _)) in omitted.iter().zip(&original) {
-        assert_eq!(prompt, &before.replace(&format!("\n\n{section}"), ""));
+    for ((prompt, manifest), (before, previous)) in omitted.iter().zip(&original) {
+        let block = previous.layers[1].full_content.as_deref().unwrap();
+        assert_eq!(prompt, &before.replace(&format!("\n\n{block}"), ""));
         assert!(
             !manifest
                 .layers

@@ -162,6 +162,12 @@ fn registered_template_binding_rejects_missing_context() {
     let good = build(None);
     let exact = format!("[AgentDesk Runtime Guide]\nchannel=1 unbound {key}\nnormal adjacent tool");
     assert!(good.system_prompt.contains(&exact));
+    assert_eq!(
+        good.system_prompt
+            .matches("<adk:tool-output-efficiency>")
+            .count(),
+        1
+    );
     let manifest = good.manifest.unwrap();
     let layer = manifest
         .layers
@@ -379,7 +385,10 @@ fn channel_templates_preserve_context_and_echo() {
         for layer in manifest.layers.iter().filter(|layer| {
             matches!(
                 layer.layer_name.as_str(),
-                "context_compression" | "shared_agent_rules" | "api_friction_guidance"
+                "context_compression"
+                    | "shared_agent_rules"
+                    | "api_friction_guidance"
+                    | "tool_output_efficiency"
             )
         }) {
             let text = layer.full_content.as_deref().unwrap();
@@ -428,13 +437,18 @@ fn channel_templates_preserve_context_and_echo() {
     let custom = template
         .replace(template.lines().next().unwrap(), "새 서문")
         .replace("Discord context:", "대화:")
-        .replace("[DM requester]", "[요청자]");
+        .replace("[DM requester]", "[요청자]")
+        + "\n{{>tool-output-efficiency.md}}";
     fs::write(&base, &custom).unwrap();
     let edited = build(dm(), one, full, true);
     let (block, _) = edited
         .system_prompt
-        .split_once("\n\n[Tool Output Efficiency]")
+        .split_once("\n\n<adk:tool-output-efficiency>")
         .unwrap();
+    assert!(
+        block.contains("[Tool Output Efficiency]")
+            && !block.contains("<adk:tool-output-efficiency>")
+    );
     assert!(block.contains("새 서문\n대화: DM") && block.contains("(ID: 18) [요청자]"));
     assert_eq!(
         sanitize_hidden_context(&format!("{block}\n\n- 실제 답변")),

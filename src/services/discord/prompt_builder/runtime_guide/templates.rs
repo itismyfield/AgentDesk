@@ -11,7 +11,7 @@ use crate::services::discord::response_sanitizer::{PromptSection, RUNTIME_GUIDE_
 use crate::services::discord::settings::{matching_profile_sections, render_profile_prompt_text};
 
 pub(super) const GUIDE_FILE: &str = "agentdesk-runtime-guide.md";
-pub(super) const TOOL_OUTPUT_FILE: &str = "tool-output-efficiency.md";
+const TOOL_OUTPUT_FILE: &str = "tool-output-efficiency.md";
 
 fn template_path(root: &Path, file: &str) -> PathBuf {
     let override_path = crate::runtime_layout::config_dir(root).join(file);
@@ -185,6 +185,7 @@ pub(in crate::services::discord) fn render_section(
 
 pub(super) fn section_template(section: PromptSection) -> (&'static str, Option<&'static str>) {
     match section {
+        PromptSection::ToolOutputEfficiency => (TOOL_OUTPUT_FILE, None),
         PromptSection::Base => ("base-discord.md", None),
         PromptSection::Compression => ("context-compression.md", None),
         PromptSection::Rules => ("shared-agent-rules-index.md", None),
@@ -225,6 +226,9 @@ pub(in crate::services::discord::prompt_builder) fn render_section_body(
 ) -> Option<Rendered> {
     let (file, default_source) = section_template(section);
     let root = crate::config::runtime_root()?;
+    if file == TOOL_OUTPUT_FILE {
+        return profile_template(&root, file, "all", &Bindings::default());
+    }
     let path = template_path(&root, file);
     let source = path
         .strip_prefix(&root)
