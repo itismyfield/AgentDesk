@@ -1853,48 +1853,168 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
 
 #[tokio::test]
 async fn no_reply_only_turn_posts_only_its_footer() {
-    let footer = "-# 완료 · Gemini · 12초";
-    for body in ["NO_REPLY", " no_reply\nNO_REPLY\n"] {
-        let fixture = Fixture::new();
-        let plan = Plan::record(
-            Seal {
-                steered: Vec::new(),
-                key: fixture.key,
-                last_seq: 8,
-                terminal: Terminal::Done {
-                    conversation: fixture.key.nonce,
-                    body: body.into(),
-                    sha256: hash(body),
-                    split_version: 1,
-                },
+    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
+    use std::process::Stdio;
+
+    let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    for (body, visible) in [
+        ("NO_REPLY", false),
+        (" no_reply\nNO_REPLY\n", false),
+        ("NO_REPLY 이유", true),
+    ] {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let relay_dir = root.path().join("relay");
+        let execution = Uuid::new_v4();
+        let header = Header::new(7, execution, "fixture".into());
+        let relay = Relay::create(&relay_dir, header.clone()).unwrap();
+        let chunk = serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": session,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": body }
+                }
+            }
+        });
+        let end = r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#;
+        let child = tokio::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"IFS= read -r prompt; printf '%s\n' "$1" "$2"; IFS= read -r hold"#,
+                "agy",
+            ])
+            .args([chunk.to_string().as_str(), end])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let running = tokio::spawn(relay.run(child));
+        let lease = TurnLease {
+            revision: id(1),
+            key: TurnKey {
+                destination: id(7),
+                id: id(100),
+                nonce: Uuid::new_v4(),
             },
+        };
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let mut live = LiveReplay::reserve_recorded(
+            root.path(),
+            &gate,
+            epoch,
+            lease,
+            (execution, &[], None),
             None,
-            Some(footer.into()),
         )
         .unwrap();
-        let mut store = fixture.open_store();
-        let wire = Wire::default();
-        let effects = Effects::default();
-        let mut replay = Replay::open(
-            &mut store,
-            &fixture.gate,
-            fixture.epoch(),
-            fixture.lease,
-            &plan,
-        )
-        .unwrap();
-        finish(&mut replay, &wire, &effects).await;
-        let posts: Vec<_> = wire
-            .messages
-            .lock()
+        let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
+        let cause = controller
+            .intent(output::prompt_intent(lease.key))
+            .await
             .unwrap()
-            .iter()
-            .map(|message| message.content.clone())
-            .collect();
-        assert_eq!(posts, [footer], "{body:?}");
-        assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
+            .start;
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {
+                "sessionId": session,
+                "prompt": [{ "type": "text", "text": "original" }]
+            }
+        });
+        controller
+            .accept(Action {
+                key: output::prompt_action(lease.key),
+                cause,
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(1.into()),
+                raw: format!("{request}\n").into_bytes(),
+            })
+            .await
+            .unwrap();
+        let prompt = await_within(
+            async {
+                let mut end = controller.frontier().await.unwrap();
+                loop {
+                    let prompt = output::recorded_prompt(&relay_dir, &header, lease.key).unwrap();
+                    if let Some(prompt) = prompt.filter(|prompt| prompt.terminal.is_some()) {
+                        break prompt;
+                    }
+                    end = controller.after(end).await.unwrap();
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+        let plan = live.seal(&prompt, None, &[], None).unwrap();
+        drop(live);
+        let wire = Wire::default();
+        assert!(
+            finish_recorded(
+                root.path(),
+                &gate,
+                epoch,
+                &plan,
+                &wire,
+                &Delivery,
+                &Effects::default(),
+            )
+            .await
+            .unwrap()
+        );
+        let messages = wire.messages.lock().unwrap();
+        let posts: Vec<_> = messages.iter().map(|m| m.content.as_str()).collect();
+        let footer = plan.footer.payload.as_str();
+        let expected = if visible {
+            vec![body, footer]
+        } else {
+            vec![footer]
+        };
+        assert_eq!(posts, expected, "{body:?}");
+        running.abort();
     }
-    assert_eq!(derive("NO_REPLY 이유").body[0].payload, "NO_REPLY 이유");
+}
+
+#[test]
+fn posted_v1_no_reply_journal_does_not_block_the_next_turn() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let nonce = "14ba134f-3da8-4e80-81e6-e294c4908d19";
+    let execution = Uuid::new_v4();
+    let saved = serde_json::json!({
+        "version": 5,
+        "key": { "destination": 7, "id": 100, "nonce": nonce },
+        "revision": 1,
+        "fingerprint": [
+            108, 57, 167, 108, 113, 212, 193, 179, 84, 186, 65, 238, 22, 239, 97, 35, 0, 118,
+            176, 172, 184, 140, 108, 102, 58, 67, 205, 22, 229, 207, 202, 138
+        ],
+        "last_seq": 8,
+        "recorded": {
+            "terminal": { "Done": {
+                "conversation": nonce,
+                "body": "NO_REPLY",
+                "sha256": hash("NO_REPLY"),
+                "split_version": 1
+            } },
+            "output_origin": null,
+            "footer": "-# 완료 · Gemini · 12초"
+        },
+        "receipts": [{ "message": 201, "bot": 99 }],
+        "footer": { "message": 202, "bot": 99 },
+        "attempt": null,
+        "ended": "Complete",
+        "live": { "execution_nonce": execution, "origin": null, "cards": [] }
+    });
+    std::fs::create_dir_all(fixture.dir()).unwrap();
+    std::fs::write(
+        fixture.dir().join("100.json"),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+    record_custody_scan(root, [7]);
+    assert!(recovery::idle_scan_complete(root));
+    assert!(idle_clear(root, 7, execution));
 }
 
 #[tokio::test]
