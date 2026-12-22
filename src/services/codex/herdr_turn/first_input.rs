@@ -167,7 +167,7 @@ fn write(
     );
     let target = target()?;
     if owned {
-        owned_composer(&target, cancel)?
+        owned_first_composer(&target, cancel)?
     } else {
         composer_ready(&target, cancel, COMPOSER_READY_WAIT)?;
     };
@@ -241,6 +241,33 @@ fn write(
         return Ok(None);
     }
     Ok(Some(Submitted { target, logged }))
+}
+
+fn owned_first_composer(
+    target: &HerdrTarget,
+    cancel: Option<&CancelToken>,
+) -> Result<(), SubmissionError> {
+    use crate::services::codex_tui::busy_inject::{Veto, admit};
+    use crate::services::codex_tui::input::strip_ansi_escape_sequences;
+    use std::ops::ControlFlow;
+    composer::wait_for(cancel, COMPOSER_READY_WAIT, || {
+        let Some(capture) = target.capture_ansi(-80) else {
+            return ControlFlow::Continue(());
+        };
+        match admit(&capture, true) {
+            Err(Veto::Modal) => ControlFlow::Break(Err(owned_hold("Modal"))),
+            Ok(()) if pane_looks_ready_for_codex_prompt(&strip_ansi_escape_sequences(&capture)) => {
+                ControlFlow::Break(Ok(()))
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    })
+    .unwrap_or_else(|stop| {
+        Err(owned_hold(match stop {
+            composer::WaitStop::Cancelled => "cancelled",
+            composer::WaitStop::TimedOut => "capture_unavailable",
+        }))
+    })
 }
 
 fn wait_for_source(
