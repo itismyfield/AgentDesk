@@ -552,14 +552,20 @@ mod forum {
 
         fn starter(&self) -> (String, Vec<bool>) {
             let forum = self.mock.lock().unwrap();
-            let buttons = forum.starter["components"][0]["components"]
+            let parts = forum.starter["components"][0]["components"]
                 .as_array()
                 .unwrap();
-            let disabled = buttons
+            let text = |part: &Value| part["content"].as_str().map(str::to_owned);
+            let texts: Vec<_> = parts
                 .iter()
-                .map(|button| button["disabled"] == true)
+                .filter_map(|part| text(part).or_else(|| text(&part["components"][0])))
                 .collect();
-            (forum.starter["content"].as_str().unwrap().into(), disabled)
+            let disabled = parts
+                .iter()
+                .filter(|part| part["type"] == 9)
+                .map(|section| section["accessory"]["disabled"] == true)
+                .collect();
+            (texts.join("\n"), disabled)
         }
 
         async fn close(self) {
@@ -611,16 +617,16 @@ mod forum {
             let forum = rig.mock.lock().unwrap();
             let parts = &forum.starter["components"][0]["components"];
             assert!(
-                parts[0]["content"]
+                parts[6]["content"]
                     .as_str()
                     .unwrap()
                     .contains("선택: 2. 축소")
             );
             assert_eq!(
-                parts[1]["items"][0]["media"]["url"],
+                parts[7]["items"][0]["media"]["url"],
                 "attachment://decision-0.png"
             );
-            assert_eq!(parts[2]["components"][1]["disabled"], true);
+            assert_eq!(parts[4]["accessory"]["disabled"], true);
             assert!(forum.archived && forum.locked);
         }
         rig.close().await;
@@ -688,27 +694,41 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             assert!(message.get("content").is_none());
             assert_eq!(message["components"][0]["type"], 17);
             let parts = &message["components"][0]["components"];
-            for (i, label, caption) in [
-                (0, "무슨 일인가", "기존 주문 화면"),
-                (1, "오늘 일부 공개", "팀용 보고서 시안"),
-            ] {
-                assert_eq!(parts[i * 2]["type"], 10);
-                assert!(parts[i * 2]["content"].as_str().unwrap().contains(label));
-                assert_eq!(parts[i * 2 + 1]["type"], 12);
-                let item = &parts[i * 2 + 1]["items"][0];
+            let kinds: Vec<_> = parts
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| &p["type"])
+                .collect();
+            assert_eq!(kinds, [10, 12, 14, 9, 12, 14, 9, 14, 10]);
+            for (at, image, caption) in [(1, 0, "기존 주문 화면"), (4, 1, "팀용 보고서 시안")]
+            {
+                let item = &parts[at]["items"][0];
                 assert_eq!(
                     item["media"]["url"],
-                    format!("attachment://decision-{i}.png")
+                    format!("attachment://decision-{image}.png")
                 );
                 assert_eq!(item["description"], caption);
             }
-            assert!(parts[4]["content"].as_str().unwrap().contains("공개 보류"));
-            assert_eq!(parts[5]["components"][0]["disabled"], true);
+            for (at, title) in [
+                (3, "**1. 오늘 일부 공개** · 추천 확인 불가"),
+                (6, "**2. 공개 보류** · 추천 확인 불가"),
+            ] {
+                let text = parts[at]["components"][0]["content"].as_str().unwrap();
+                let lines: Vec<_> = text.lines().collect();
+                assert_eq!((lines[0], lines.len()), (title, 5));
+                assert!(lines[1..].iter().all(|line| line.starts_with("- ")));
+                assert_eq!(parts[at]["accessory"]["disabled"], true);
+            }
+            let footer = parts[8]["content"].as_str().unwrap();
+            assert!(
+                footer.lines().all(|line| line.starts_with("-# ")),
+                "{footer}"
+            );
             let enabled = &forum.starter["components"][0]["components"];
-            assert_eq!(enabled[1], parts[1]);
-            assert_eq!(enabled[3], parts[3]);
-            assert_eq!(enabled[5]["components"][0]["disabled"], false);
-            enabled[5]["components"][0]["custom_id"]
+            assert_eq!((&enabled[1], &enabled[4]), (&parts[1], &parts[4]));
+            assert_eq!(enabled[3]["accessory"]["disabled"], false);
+            enabled[3]["accessory"]["custom_id"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -768,8 +788,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         for part in [
             "<@100>",
             "배경",
-            "1. 진행 (추천 70%)",
-            "2. 축소 (추천 30%)",
+            "**1. 진행** · 추천 70%",
+            "**2. 축소** · 추천 30%",
             "선택 대기 중",
         ] {
             assert!(text.contains(part), "{part}: {text}");
