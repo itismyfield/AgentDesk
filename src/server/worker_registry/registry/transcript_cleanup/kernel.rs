@@ -69,8 +69,14 @@ fn agy_id(name: &str) -> Option<Uuid> {
         .flatten()
 }
 
+pub(super) fn rollout_stem(name: &str) -> Option<&str> {
+    let name = name.strip_prefix("rollout-")?;
+    name.strip_suffix(".jsonl")
+        .or_else(|| name.strip_suffix(".jsonl.zst"))
+}
+
 fn codex_id(name: &str) -> Option<Uuid> {
-    let stem = name.strip_suffix(".jsonl")?.strip_prefix("rollout-")?;
+    let stem = rollout_stem(name)?;
     let start = stem.len().checked_sub(36)?;
     let id = stem.get(start..)?;
     (stem.as_bytes().get(start.checked_sub(1)?) == Some(&b'-'))
@@ -401,9 +407,20 @@ fn unlink_verified(
     Ok(())
 }
 
-fn codex_rollout(file: &File, expected: Uuid, held: &TranscriptProtection) -> bool {
+fn codex_rollout(file: &File, candidate: &Candidate, held: &TranscriptProtection) -> bool {
+    if candidate.path.extension().is_some_and(|ext| ext == "zst") {
+        return zstd::stream::read::Decoder::new(file.take(2 * MAX_RECORD)).is_ok_and(
+            |mut decoder| {
+                decoder.window_log_max(27).is_ok() && codex_header(decoder, candidate.id, held)
+            },
+        );
+    }
+    codex_header(file, candidate.id, held)
+}
+
+fn codex_header(input: impl Read, expected: Uuid, held: &TranscriptProtection) -> bool {
     let mut line = String::new();
-    if BufReader::new(file.take(MAX_RECORD))
+    if BufReader::new(input.take(MAX_RECORD))
         .read_line(&mut line)
         .is_err()
         || !line.ends_with('\n')
@@ -469,7 +486,7 @@ pub(super) fn cleanup(
             if !candidate.agy {
                 let file = &candidate.files[&candidate.path];
                 if unlink_verified(&candidate.path, home, file, &candidate.ancestors, |open| {
-                    !stopping() && codex_rollout(open, candidate.id, &known)
+                    !stopping() && codex_rollout(open, &candidate, &known)
                 })
                 .is_ok()
                 {
