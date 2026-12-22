@@ -110,7 +110,7 @@ def intake_evidence(manifest, inputs):
             continue
         if header[1] and fields.get('stage') != 'route':
             continue
-        keys = ('channel_id', 'input_id', 'provider', 'notice_id', 'notice_kind', 'reason_class') if header[2] else (
+        keys = ('channel_id', 'input_id', 'provider', 'notice_id', 'notice_kind', 'reason', 'reason_class') if header[2] else (
             'channel_id', 'msg_id', 'stage', 'result', 'reason')
         facts.append({k: fields[k] for k in keys if k in fields and len(fields[k]) <= 48})
     return facts
@@ -128,33 +128,31 @@ def observe_messages(client, manifest, provider, target, message):
     for row in facts:
         if (row.get('provider') == provider and row.get('notice_id') in posted
                 and row.get('reason_class') == 'permanent' and row.get('notice_kind') == 'blocked'):
-            reason = next((r['reason'] for r in reversed(facts) if r.get('result') in ('writer_blocked', 'blocked') and r.get('reason')), 'permanent_intake_refusal')
-            return rows, {'status':'UNEVALUABLE(intake_blocked)', 'blocked_reason':reason, 'notice_id':row['notice_id']}
+            return rows, {'status':'UNEVALUABLE(intake_blocked)', 'blocked_reason':row.get('reason', 'permanent_intake_refusal'), 'notice_id':row['notice_id']}
     return rows, None
 
 
 def save_attempt(manifest, provider, summary):
     root = Path(manifest['root'])
     prefix = f'outputs/{provider}-driver-{uuid.uuid4().hex}'
+    if f'{provider}_login' in manifest:
+        try:
+            summary['log_capture'] = preserve_instance_log(manifest, provider)
+        except (InstanceError, OSError, ValueError, TypeError) as error:
+            summary['log_capture'] = {'status':'REFUSED', 'observation_error':type(error).__name__}
     try:
-        if f'{provider}_login' in manifest:
-            capture = preserve_instance_log(manifest, provider)
-            summary['log_capture'] = capture
-            if 'path' in capture:
-                summary['attempt_log'] = capture['path']
-        else:
-            observations = summary.get('observations', {'input':summary}).values()
-            inputs = set()
-            for row in observations:
-                target = row.get('thread_id') or row.get('channel_id')
-                steps = row.get('lifecycle_steps', {}).values()
-                messages = (step['in'] for step in steps) if steps else (row.get('message_id'),)
-                inputs.update((target, message) for message in messages if message)
-            facts = intake_evidence(manifest, inputs) if inputs else []
-            save_attempt_text(root, prefix + '.jsonl', ''.join(json.dumps(row, sort_keys=True)+'\n' for row in facts))
-            summary['attempt_log'] = prefix + '.jsonl'
+        observations = summary.get('observations', {'input':summary}).values()
+        inputs = set()
+        for row in observations:
+            target = row.get('thread_id') or row.get('channel_id')
+            steps = row.get('lifecycle_steps', {}).values()
+            messages = (step['in'] for step in steps) if steps else (row.get('message_id'),)
+            inputs.update((target, message) for message in messages if message)
+        facts = intake_evidence(manifest, inputs) if inputs else []
+        save_attempt_text(root, prefix + '.jsonl', ''.join(json.dumps(row, sort_keys=True)+'\n' for row in facts))
+        summary['attempt_log'] = prefix + '.jsonl'
     except (InstanceError, OSError, ValueError, TypeError) as error:
-        summary['log_capture'] = {'status':'REFUSED', 'observation_error':type(error).__name__}
+        summary['attempt_log_error'] = type(error).__name__
     try:
         def safe(value):
             if isinstance(value, dict):
