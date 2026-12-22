@@ -30,10 +30,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 get(super::super::session_evidence::get),
             )
             .route(
-                "/agents/{id}/execution-requirements",
-                get(execution_requirements::get).put(execution_requirements::put),
-            )
-            .route(
                 "/agents/{id}/execution-node",
                 get(execution_requirements::get_node).put(execution_requirements::put_node),
             )
@@ -44,8 +40,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/agents/{id}/skills", get(agents::agent_skills))
             // #1066 /api/memory dual-mode (memento-or-local)
             .route("/memory/recall", post(memory_api::memory_recall))
-            .route("/memory/remember", post(memory_api::memory_remember))
-            .route("/memory/forget", post(memory_api::memory_forget)),
+            .route("/memory/remember", post(memory_api::memory_remember)),
         state,
     )
 }

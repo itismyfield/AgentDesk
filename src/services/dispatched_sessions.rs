@@ -35,7 +35,7 @@ pub use listing::{ListDispatchedSessionsQuery, list_dispatched_sessions};
 mod output;
 #[cfg(all(test, unix))]
 mod resume_fence_api_tests;
-pub use output::tmux_output;
+pub use output::session_output;
 
 mod tmux_cleanup;
 use tmux_cleanup::kill_tmux_session_impl as finish_legacy_idle_cleanup;
@@ -49,16 +49,6 @@ mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};
 
 // ── Query / Body types ────────────────────────────────────────
-
-#[derive(Debug, Deserialize)]
-pub struct UpdateDispatchedSessionBody {
-    pub status: Option<String>,
-    pub active_dispatch_id: Option<String>,
-    pub model: Option<String>,
-    pub tokens: Option<i64>,
-    pub cwd: Option<String>,
-    pub session_info: Option<String>,
-}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[allow(dead_code)]
@@ -157,33 +147,6 @@ pub async fn current_session_key_pg(
 
 // ── Handlers ──────────────────────────────────────────────────
 
-/// DELETE /api/dispatched-sessions/cleanup — manual: delete disconnected sessions
-pub async fn cleanup_sessions<R>(
-    State(state): State<AppState<R>>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.database_pool()?;
-    let deleted = hosted_cleanup::cleanup_disconnected_sessions_pg(pool)
-        .await
-        .map_err(AppError::database)?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({"ok": true, "deleted": deleted})),
-    ))
-}
-
-/// DELETE /api/dispatched-sessions/gc-threads — periodic: delete stale thread sessions
-pub async fn gc_thread_sessions<R>(
-    State(state): State<AppState<R>>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.database_pool()?;
-    let children = crate::services::tui_o::writer::host::ChildStores;
-    let deleted = hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg(pool, &children).await;
-    Ok((
-        StatusCode::OK,
-        Json(json!({"ok": true, "gc_threads": deleted.len()})),
-    ))
-}
-
 /// DELETE /api/dispatched-sessions/webhook — delete a session by session_key
 pub async fn delete_session<R>(
     State(state): State<AppState<R>>,
@@ -273,64 +236,6 @@ pub async fn clear_stale_session_id<R>(
     Ok((StatusCode::OK, Json(json!({"cleared": cleared}))))
 }
 
-/// PATCH /api/dispatched-sessions/:id
-pub async fn update_dispatched_session<R>(
-    State(state): State<AppState<R>>,
-    Path(id): Path<i64>,
-    Json(body): Json<UpdateDispatchedSessionBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.database_pool()?;
-    if body.status.is_none()
-        && body.active_dispatch_id.is_none()
-        && body.model.is_none()
-        && body.tokens.is_none()
-        && body.cwd.is_none()
-        && body.session_info.is_none()
-    {
-        return Err(AppError::bad_request("no fields to update"));
-    }
-
-    let normalized_status = body
-        .status
-        .as_deref()
-        .map(|status| normalize_incoming_session_status(Some(status)));
-
-    let updated = dispatched_sessions_db::update_session_pg(
-        pool,
-        id,
-        dispatched_sessions_db::UpdateSessionParams {
-            status: normalized_status,
-            active_dispatch_id: body.active_dispatch_id.as_deref(),
-            model: body.model.as_deref(),
-            tokens: body.tokens,
-            cwd: body.cwd.as_deref(),
-            session_info: body.session_info.as_deref(),
-        },
-    )
-    .await
-    .map_err(AppError::database)?;
-    if updated == 0 {
-        return Err(AppError::not_found("session not found"));
-    }
-    match dispatched_sessions_db::load_session_update_payload_pg(pool, id).await {
-        Ok(Some(session)) => {
-            crate::eventbus::emit_batched_event(
-                &state.batch_buffer,
-                "dispatched_session_update",
-                &id.to_string(),
-                session,
-            );
-        }
-        Ok(None) => {}
-        Err(error) => tracing::warn!(
-            "[dispatched-sessions] update_dispatched_session: failed to load postgres session payload {}: {}",
-            id,
-            error
-        ),
-    }
-    Ok((StatusCode::OK, Json(json!({"ok": true}))))
-}
-
 pub use crate::services::cluster::node_registry::force_kill::ForceKillOptions;
 pub use termination::{ForceKillResponse, force_kill_cli};
 
@@ -361,16 +266,15 @@ fn classify_session_termination_reason(reason: &str) -> &'static str {
     }
 }
 
-/// Query parameters for the tmux-output endpoint.
 #[derive(Debug, Deserialize, Default)]
-pub struct TmuxOutputQuery {
+pub struct SessionOutputQuery {
     /// Number of trailing tmux pane lines to capture. Default: 80. Clamped to
     /// the inclusive range [1, 2000] to avoid accidental giant captures.
     pub lines: Option<i32>,
 }
 
-const TMUX_OUTPUT_DEFAULT_LINES: i32 = 80;
-const TMUX_OUTPUT_MAX_LINES: i32 = 2000;
+const SESSION_OUTPUT_DEFAULT_LINES: i32 = 80;
+const SESSION_OUTPUT_MAX_LINES: i32 = 2000;
 
 pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'static>(
     State(state): State<AppState<R>>,

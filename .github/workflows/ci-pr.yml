@@ -156,7 +156,6 @@ jobs:
               - 'src/server/outbox_actionable_delivery.rs'
               - 'src/server/outbox_worker.rs'
               - 'src/server/outbox_worker/**'
-              - 'src/server/routes/message_outbox.rs'
               - 'src/server/worker_registry.rs'
               - 'src/server/mod.rs'
               - 'src/server/policy_tick_logging.rs'
@@ -174,10 +173,6 @@ jobs:
               - 'src/services/health_diagnostics.rs'
               - 'src/services/message_outbox.rs'
               - 'src/services/message_outbox/**'
-              # #5232 R3: part of the deliberate superset rather than a test target of their own.
-              - 'src/services/message_outbox_recovery.rs'
-              - 'src/services/message_outbox_recovery_support.rs'
-              - 'src/services/message_outbox_recovery_tests.rs'
               - 'src/services/platform/tmux.rs'
               - 'src/services/tmux_common.rs'
               - 'defaults.json'

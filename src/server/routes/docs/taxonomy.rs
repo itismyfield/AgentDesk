@@ -4,14 +4,6 @@ use std::collections::BTreeMap;
 use super::inventory::EndpointDoc;
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct CategorySummary<'a> {
-    pub(super) name: &'static str,
-    pub(super) count: usize,
-    pub(super) description: &'static str,
-    pub(super) subcategories: Vec<SubcategorySummary<'a>>,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub(super) struct SubcategorySummary<'a> {
     pub(super) name: &'a str,
     pub(super) count: usize,
@@ -31,12 +23,12 @@ pub(super) const CANONICAL_CATEGORIES: [&str; 7] = [
 pub(super) fn canonical_category(category: &str) -> &'static str {
     match category {
         "agents" => "agents",
-        "dispatches" | "dispatched-sessions" | "internal" | "messages" | "sessions" => "dispatches",
+        "dispatches" | "dispatched-sessions" | "internal" | "sessions" => "dispatches",
         "campaigns" | "cron" | "queue" => "queue",
         "routines" => "routines",
         "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
         | "provider-cli" | "claude-accounts" => "ops",
-        "discord" | "github" | "github-dashboard" => "integrations",
+        "discord" | "github" => "integrations",
         "memory" | "onboarding" | "settings" | "skills" => "admin",
         _ => "ops",
     }
@@ -53,11 +45,6 @@ pub(super) fn is_canonical_category(category: &str) -> bool {
 //   GET /api/docs                     -> { groups: [{name, description, categories: [names]}] }
 //   GET /api/docs/{group}             -> { group, categories: [{name, description, endpoint_count, canonical_path}] }
 //   GET /api/docs/{group}/{category}  -> { group, category, endpoints: [full endpoint docs] }
-//
-// `CANONICAL_CATEGORIES` (the legacy 7-group contract) is retained so that
-// existing callers of `/api/docs/{category}` (and `api_help`) keep working,
-// but the default root response now reflects the new GROUP_NAMES hierarchy.
-// ---------------------------------------------------------------------------
 
 pub(crate) const GROUP_NAMES: [&str; 7] = [
     "runtime",
@@ -74,11 +61,11 @@ pub(crate) const GROUP_NAMES: [&str; 7] = [
 /// to its owning top-level group.
 pub(crate) fn category_to_group(category: &str) -> &'static str {
     match category {
-        "dispatches" | "dispatched-sessions" | "sessions" | "messages" => "runtime",
+        "dispatches" | "dispatched-sessions" | "sessions" => "runtime",
         // agents — agents, agent-setup, roles
         "agents" => "agents",
         // integrations — discord, github, provider, mcp
-        "discord" | "github" | "github-dashboard" => "integrations",
+        "discord" | "github" => "integrations",
         "campaigns" | "queue" | "cron" | "routines" => "automation",
         // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
@@ -94,7 +81,7 @@ pub(crate) fn category_to_group(category: &str) -> &'static str {
 /// Short human-readable description for one of the top-level groups.
 pub(crate) fn group_description(group: &str) -> &'static str {
     match group {
-        "runtime" => "Turns, sessions, message log, and server lifecycle surfaces.",
+        "runtime" => "Turns, sessions, and server lifecycle surfaces.",
         "agents" => "Agent registry, turn control, setup wizard, and role metadata.",
         "integrations" => "Discord, GitHub, and provider/MCP integration entrypoints.",
         "automation" => "Campaigns, routines, cron, and scheduled maintenance jobs.",
@@ -156,7 +143,7 @@ pub(crate) fn category_description(category: &str) -> &'static str {
     match category {
         "campaigns" => "Durable campaign DAG checkpoints, evidence, and revision history.",
         "agents" => "Agent registry, turn control, setup, and activity timelines.",
-        "dispatches" => "Session lifecycle and message records.",
+        "dispatches" => "Session lifecycle.",
         "queue" => "Campaigns, cron, mailbox inputs and turn control.",
         "ops" => "Health, auth, docs, analytics, stats, and monitoring surfaces.",
         "integrations" => "Discord, GitHub, and calendar integration entrypoints.",
@@ -169,18 +156,16 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         "cron" => "Registered cron jobs per agent.",
         "cluster" => "Multinode worker-node registry, heartbeat, and role diagnostics.",
         "discord" => {
-            "Discord delivery helpers, explicit DM notifications, bindings, and message reads. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."
+            "Discord delivery helpers, explicit DM notifications, and bindings. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."
         }
         "dispatched-sessions" => "Persisted dispatched-session lifecycle and cleanup helpers.",
         "docs" => "API documentation discovery and category drill-down.",
         "github" => "GitHub repository integration, issue creation, and sync entrypoints.",
-        "github-dashboard" => "Dashboard-oriented GitHub read models and issue actions.",
         "health" => "Health and liveness endpoints.",
         "internal" => "Internal runtime endpoints.",
         "memory" => {
-            "Memory fragment CRUD (recall/remember/forget) with auto-selected memento-or-local backend."
+            "Memory fragment CRUD (recall/remember) with auto-selected memento-or-local backend."
         }
-        "messages" => "Message log read/write APIs.",
         "monitoring" => "Channel monitoring status entries and rendered status updates.",
         "onboarding" => "Initial setup, provider validation, and prompt generation.",
         "provider-cli" => {
@@ -196,23 +181,6 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         "stats" => "Aggregate system counters.",
         _ => "Miscellaneous API endpoints.",
     }
-}
-
-pub(super) fn category_summaries(endpoints: &[EndpointDoc]) -> Vec<CategorySummary<'_>> {
-    let mut counts = BTreeMap::new();
-    for endpoint in endpoints {
-        *counts.entry(endpoint.category.as_str()).or_default() += 1;
-    }
-
-    CANONICAL_CATEGORIES
-        .into_iter()
-        .map(|name| CategorySummary {
-            name,
-            count: counts.get(name).copied().unwrap_or_default(),
-            description: category_description(name),
-            subcategories: subcategory_summaries(endpoints.iter(), name),
-        })
-        .collect()
 }
 
 pub(super) fn subcategory_summaries<'a>(

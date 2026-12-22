@@ -9,9 +9,6 @@ use serde_json::{Map, Value, json};
 use super::memento_writer_guard::{WriterClaim, writer_fingerprint};
 use super::{
     MemoryBackend, TokenUsage, UNBOUND_MEMORY_ROLE_ID, extract_token_usage,
-    memento_throttle::{
-        note_memento_dedup_hit, note_memento_remote_call, note_memento_tool_request,
-    },
     runtime_state::{MEMENTO_HTTP_CLIENT, MementoRuntimeConfig, mcp_url},
 };
 use crate::domain::memory::ResolvedMemorySettings;
@@ -251,7 +248,6 @@ impl MementoBackend {
             &arguments,
         )?;
         let Some(claim) = WriterClaim::acquire(receipt_dir, &key)? else {
-            note_memento_dedup_hit("remember");
             return Ok(ToolCallResult {
                 payload: json!({"skipped": true, "reason": "already_stored"}),
                 token_usage: TokenUsage::default(),
@@ -261,7 +257,6 @@ impl MementoBackend {
             claim.release_before_send()?;
             return Err(error);
         }
-        note_memento_remote_call("remember");
         match self
             .call_tool_transport(config, "remember", arguments, false)
             .await
@@ -450,7 +445,6 @@ impl MementoBackend {
                     .or_else(|| config.workspace_override.clone())
             })
         };
-        note_memento_tool_request("remember");
 
         let mut args = Map::new();
         args.insert("content".to_string(), json!(normalized_content));

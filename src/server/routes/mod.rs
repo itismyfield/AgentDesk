@@ -28,21 +28,13 @@ pub(crate) mod e2e_control;
 mod etag;
 mod execution_requirements;
 pub mod github;
-pub mod github_dashboard;
 pub mod health_api;
-pub mod home_metrics;
-pub mod hooks;
 mod imessage_input_notice;
 #[cfg(all(test, unix))]
 mod imessage_input_notice_tests;
-mod local_quotas;
-mod maintenance;
 pub mod memory_api;
-pub mod message_outbox;
-pub mod messages;
 pub mod monitoring;
 pub mod onboarding;
-pub mod pr_summary;
 mod prompt_audit;
 pub mod prompt_manifest_retention;
 pub mod provider_auth_profiles;
@@ -56,14 +48,12 @@ mod route_calls;
 pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
-mod search;
 mod session_evidence;
 pub mod settings;
 mod skill_usage_analytics;
 pub mod skills_api;
 pub mod stats;
 mod telemetry_latency;
-pub mod termination_events;
 mod transcript_rotation;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]

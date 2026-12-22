@@ -2,6 +2,7 @@
 <!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/decision.rs -->
 <!-- S1 delta: session environment marker supersedes r2 option/created-session cleanup; historical probe transcripts below are unchanged. -->
 # 세션 이름 단순화 설계 r2 — #8119
+<!-- doc-path-refs: removed src/services/claude_tui/tui_relay.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/stall_alert.rs src/services/discord/health/watcher_respawn.rs src/services/discord/health/watcher_respawn/idle_relay_absence.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/model/presence_identity.rs src/services/discord/inflight_heartbeat_sweeper.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/manual_rebind/watcher_claim.rs -->

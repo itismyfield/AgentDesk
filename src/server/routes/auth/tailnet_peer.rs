@@ -26,7 +26,6 @@ pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {
         ("/internal/node-probe/readiness", "/api/internal/node-probe/readiness") => {
             req.method() == Method::POST
         }
-        ("/internal/home-stop/v1", "/api/internal/home-stop/v1") => req.method() == Method::POST,
         _ => false,
     }
 }

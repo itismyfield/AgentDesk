@@ -96,17 +96,12 @@ async fn build_cron_jobs(state: &AppState) -> Vec<CronJob> {
     jobs
 }
 
-/// GET /api/cron-jobs
-pub async fn list_cron_jobs(State(state): State<AppState>) -> Json<CronJobsResponse> {
-    Json(CronJobsResponse {
-        jobs: build_cron_jobs(&state).await,
-    })
-}
-
 /// GET /api/agents/{id}/cron — agent-specific cron jobs
 pub async fn agent_cron_jobs(
     State(state): State<AppState>,
     axum::extract::Path(_): axum::extract::Path<String>,
 ) -> Json<CronJobsResponse> {
-    list_cron_jobs(State(state)).await
+    Json(CronJobsResponse {
+        jobs: build_cron_jobs(&state).await,
+    })
 }

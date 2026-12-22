@@ -71,9 +71,8 @@ const HOST_PROBES: &[(&str, &str)] = &[
     ("GET", "/missing"),
     ("GET", "/api/health/detail"),
     ("POST", "/api/sessions/example/force-kill"),
-    ("POST", "/tui/send"),
     ("POST", "/hooks/claude/Stop"),
-    ("POST", "/api/hook/reset-status"),
+    ("DELETE", "/api/dispatched-sessions/webhook"),
     ("GET", "/api/internal/node-probe"),
 ];
 
@@ -193,7 +192,7 @@ async fn browser_guard_enforce_rejects_cross_site_state_changes() {
         ),
     ] {
         for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
-            for path in [PEER_PROBE_PATH, "/tui/send", "/hooks/claude/Stop"] {
+            for path in [PEER_PROBE_PATH, "/hooks/claude/Stop"] {
                 let (status, body) =
                     send(&app, browser_request(method.clone(), path, &headers, "{}")).await;
                 assert_eq!(
@@ -337,8 +336,8 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
     let (status, body) = send(
         &tokenless,
         browser_request(
-            Method::POST,
-            "/api/hook/reset-status",
+            Method::DELETE,
+            "/api/dispatched-sessions/webhook?session_key=missing",
             &[("host", "localhost:8791")],
             "",
         ),

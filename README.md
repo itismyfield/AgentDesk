@@ -258,14 +258,12 @@ AgentDesk can run multiple release instances against one PostgreSQL control plan
 - **Hub and runners** — The hub coordinates shared work and can also execute agents. Runners execute assigned work. Each device keeps a stable `cluster.instance_id`, and `/api/cluster/nodes` reports its current role. The dashboard displays **Hub / Runner** for `hub / runner` and the separate feature modes **Full features / Execution only** for `full / runner`. See the [terminology and configuration guide](docs/operations/node-terminology.md).
 - **Agent roster ownership** — In cluster mode, exactly one node should be configured as `cluster.role: hub`; that configured hub owns the destructive config-to-DB agent roster sync. All-`auto` clusters can elect a runtime hub, but startup roster sync is intentionally disabled on `auto` nodes so agent edits can appear frozen.
 - **Preferred execution device** — Select a device for an agent's new Discord sessions, or use the default policy. Existing sessions keep their owner. A single installation with clustering disabled is displayed as **This computer · Standalone**.
-- **Requirement-aware routing** — Work is routed by comparing required labels and [execution requirements](docs/operations/execution-requirements.md) against what each node advertises. `/api/cluster/routing-diagnostics` records why a node was ineligible.
+- **Requirement-aware routing** — Work is routed by comparing required labels and [execution requirements](docs/operations/execution-requirements.md) against what each node advertises.
 - **Leases and claims** — PostgreSQL leases and claims keep two nodes from processing the same work item or holding the Discord gateway at the same time.
-- **Exclusive resource locks** — `/api/cluster/resource-locks*` serializes node-local resources such as Unreal Editor, MCP endpoints, and project-level test execution.
-- **Issue-as-spec phase evidence** — `issue_specs` and `test_phase_runs` connect GitHub issue acceptance criteria to deterministic phase runs, and `/api/cluster/test-phase-runs/evidence` returns the latest passing evidence for a phase and PR head SHA.
-- **Regression coverage** — `.github/workflows/ci-nightly.yml` runs the `multinode_regression` job; the physical MacBook + Mac mini smoke plan lives in `docs/agent-maintenance/multinode-two-node-smoke.md`.
+- **Two-node smoke** — The physical MacBook + Mac mini smoke plan lives in `docs/agent-maintenance/multinode-two-node-smoke.md`.
 
 ### Memory, MCP, and GitHub
-- **Memory** — `memory.backend` selects file-based memory or a Memento MCP server (`auto`, `file`, or `memento`). `/api/memory/recall`, `/remember`, and `/forget` expose it over HTTP.
+- **Memory** — `memory.backend` selects file-based memory or a Memento MCP server (`auto`, `file`, or `memento`). `/api/memory/recall` and `/remember` expose it over HTTP.
 - **MCP servers** — The top-level `mcp_servers:` registry is the runtime MCP catalog; `agentdesk config sync-mcp` syncs it to provider MCP settings.
 - **GitHub** — Repositories listed under `github.repos` are synced through the `gh` CLI. The API can create and close issues and summarize pull requests.
 
