@@ -652,38 +652,50 @@ async fn ledger_crud_cas_and_issue_sync_create_no_queue_work_pg() {
 
 #[test]
 fn land_prune_keeps_referenced_recent_unfinished_and_non_land_nodes() {
+    assert_prune_keeps_protected_nodes("land");
+}
+
+#[test]
+fn dc_prune_keeps_referenced_recent_unfinished_and_unverified_nodes() {
+    assert_prune_keeps_protected_nodes("dc");
+}
+
+fn assert_prune_keeps_protected_nodes(prefix: &str) {
     use serde_json::json;
     let now = Utc::now();
     let cutoff = now - chrono::Duration::hours(24);
     let mut ledger = checkpoint("prune".into(), input(), None);
     let node = ledger.nodes[0].clone();
-    ledger.nodes = ["land-dep","land-wait","land-restore","land-deploy","land-boundary",
-        "land-recent","land-running","land-blocked","issue-done","land-gone","land-skipped","owner"]
-        .into_iter().map(|id| {
+    ledger.nodes = ["dep","wait","restore","deploy","boundary",
+        "recent","running","blocked","issue-done","gone","skipped","owner"]
+        .into_iter().map(|key| {
             let mut n = node.clone();
-            n.input.id = id.into();
+            n.input.id = match key {
+                "issue-done" | "owner" => key.into(),
+                _ => format!("{prefix}-{key}"),
+            };
             n.updated_at = cutoff - chrono::Duration::seconds(1);
-            n.input.status = match id {
-                "land-running" => NodeStatus::Running,
-                "land-blocked" | "owner" => NodeStatus::Blocked,
-                "land-skipped" => NodeStatus::Skipped,
+            n.input.status = match key {
+                "running" => NodeStatus::Running,
+                "blocked" | "owner" => NodeStatus::Blocked,
+                "skipped" => NodeStatus::Skipped,
                 _ => NodeStatus::Completed,
             };
-            match id {
-                "land-boundary" => n.updated_at = cutoff,
-                "land-recent" => n.updated_at = now,
-                "land-deploy" => n.deploy_verification = Some(serde_json::from_value(json!({
+            match key {
+                "boundary" => n.updated_at = cutoff,
+                "recent" => n.updated_at = now,
+                "deploy" => n.deploy_verification = Some(serde_json::from_value(json!({
                     "attempt_id": uuid::Uuid::new_v4(),"stage":"repair","merge_sha":"a".repeat(40),
                     "deploy_target":"local","targets":["local"],"armed_at":cutoff,
                     "deployment_deadline":now,"checks":[]
                 })).unwrap()),
                 "owner" => {
-                    n.input.dependencies = vec!["land-dep".into()];
-                    n.input.wait = Some(NodeWait{kind:WaitKind::Node,reference:"land-wait".into()});
+                    n.input.dependencies = vec![format!("{prefix}-dep")];
+                    n.input.wait = Some(NodeWait{kind:WaitKind::Node,reference:format!("{prefix}-wait")});
                     n.auto_closed_from = Some(serde_json::from_value(json!({
                         "status":"blocked","stage":"hold","updated_at":cutoff,"to_status":"completed",
                         "to_stage":"end","issue_url":"https://github.com/org/repo/issues/1","synced_at":cutoff,
-                        "wait":{"kind":"node","ref":"land-restore"}
+                        "wait":{"kind":"node","ref":format!("{prefix}-restore")}
                     })).unwrap());
                 }
                 _ => {}
@@ -701,20 +713,21 @@ fn land_prune_keeps_referenced_recent_unfinished_and_non_land_nodes() {
         assert_eq!(ledger.nodes.len(), 12);
     }
     ledger.status = CampaignStatus::Active;
+    let [gone, skipped] = ["gone", "skipped"].map(|key| format!("{prefix}-{key}"));
     let summaries = ledger.prune_land_nodes(now);
     assert_eq!(
         summaries
             .iter()
             .map(|n| n["id"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["land-gone", "land-skipped"]
+        [&gone, &skipped]
     );
     assert_eq!(ledger.nodes.len(), 10);
     assert!(
         ledger
             .nodes
             .iter()
-            .all(|n| !matches!(n.input.id.as_str(), "land-gone" | "land-skipped"))
+            .all(|n| n.input.id != gone && n.input.id != skipped)
     );
 }
 
@@ -722,15 +735,16 @@ fn land_prune_keeps_referenced_recent_unfinished_and_non_land_nodes() {
 async fn postgres_idle_campaign_land_prune_advances_history_only_once_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    for (id, status) in [
-        ("active", CampaignStatus::Active),
-        ("paused", CampaignStatus::Paused),
-        ("completed", CampaignStatus::Completed),
+    for (id, node, status) in [
+        ("active", "land-old", CampaignStatus::Active),
+        ("active-dc", "dc-old", CampaignStatus::Active),
+        ("paused", "land-old", CampaignStatus::Paused),
+        ("completed", "dc-old", CampaignStatus::Completed),
     ] {
         let mut input = input();
         input.status = status;
         input.nodes.truncate(1);
-        input.nodes[0].id = "land-old".into();
+        input.nodes[0].id = node.into();
         create(&pool, id.into(), input).await.unwrap();
     }
     sqlx::query("UPDATE campaigns SET document = jsonb_set(document, '{nodes,0,updated_at}', to_jsonb('2001-01-01T00:00:00Z'::text))")
@@ -738,7 +752,12 @@ async fn postgres_idle_campaign_land_prune_advances_history_only_once_pg() {
     for _ in 0..2 {
         land_prune::sweep(&pool).await.unwrap();
     }
-    for (id, revision, nodes) in [("active", 2, 0), ("paused", 1, 1), ("completed", 1, 1)] {
+    for (id, revision, nodes) in [
+        ("active", 2, 0),
+        ("active-dc", 2, 0),
+        ("paused", 1, 1),
+        ("completed", 1, 1),
+    ] {
         let c = get(&pool, id).await.unwrap();
         assert_eq!((c.revision, c.nodes.len()), (revision, nodes));
         assert_eq!(history(&pool, id).await.unwrap().len() as i64, revision);
@@ -749,7 +768,7 @@ async fn postgres_idle_campaign_land_prune_advances_history_only_once_pg() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(events, 1);
+    assert_eq!(events, 2);
     pool.close().await;
     db.drop().await;
 }
