@@ -2288,6 +2288,26 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for name in ("Install Rust toolchain", "Setup sccache", "Ensure swap for the lib test build"):
             self.assertEqual({k: v for k, v in steps[name].items() if k != "if"}, {k: v for k, v in pr_steps[name].items() if k != "if"})
 
+    def test_windows_cross_check_avoids_per_crate_gha_reads(self) -> None:
+        cross_check = "scripts/ci/windows_cross_check.py"
+        self.assertIn(f'"$PYTHON" {cross_check}', registry_text(REPO_ROOT))
+        target = subprocess.run([sys.executable, cross_check, "--print-target"], cwd=REPO_ROOT,
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(target, "x86_64-pc-windows-gnu")
+        warm = yaml.safe_load(LINUX_WARM_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["linux_cache_warm"]
+        cross = [step for step in warm["steps"] if cross_check in step.get("run", "")]
+        self.assertEqual([step["run"] for step in cross], [f"python3 {cross_check}"],
+                         "without the Windows GNU crates every dependency is a separate GHA cache read")
+        self.assertEqual(cross[0]["if"], "steps.cargo_cache.outputs.cache-hit != 'true'")
+        self.assertNotIn("continue-on-error", cross[0], "a partial archive would be saved under the full key")
+        budget = sum(step.get("timeout-minutes", 0) for step in warm["steps"])
+        self.assertGreaterEqual(warm["timeout-minutes"], budget + 30)
+        for path in (PR_WORKFLOW, MAIN_WORKFLOW):
+            job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["scripts_windows"]
+            run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
+            for name in ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"):
+                self.assertEqual(run["env"][name], warm["env"][name])
+
     def test_pr_script_checks_restore_the_archive_only_on_github_hosted_runners(self) -> None:
         for name, job_id, _, _, step in self.shared_target_archive_steps():
             if name == PR_WORKFLOW.name and job_id in ("rust_build", "scripts", "scripts_windows"):

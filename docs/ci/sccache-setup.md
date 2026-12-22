@@ -360,8 +360,10 @@ lane, and only `ci-linux-cache-warm.yml` saves it; every other user has
 sweep is reused and restores nothing on the self-hosted build runner. The warm
 always runs on `ubuntu-24.04`, when a `main` push changes the lock, a manifest,
 the toolchain or the cargo config, once a day inside the 7-day eviction window,
-and by hand. It builds `cargo test --lib --no-run` only when the archive for the
-current key is missing, is advisory, and never decides a PR.
+and by hand. When the archive for the current key is missing, it runs
+`cargo test --lib --no-run` and `scripts/ci/windows_cross_check.py`, so
+`scripts_windows` also finds its `x86_64-pc-windows-gnu` crates. If either fails,
+nothing is saved. The warm is advisory and never decides a PR.
 
 rust-cache hashes `CARGO*`/`RUST*` env into the key, so jobs whose own env differs
 set the same `CARGO_BUILD_JOBS` and `CARGO_PROFILE_*_DEBUG` on the cache step.
@@ -370,7 +372,23 @@ one saver that does not depend on sweep reuse or runner variables. Until the war
 has saved an archive for a new key, jobs restore the previous dependency set or
 build through sccache as before.
 
-Windows, nightly and the remaining PR jobs keep `cache-targets: false`.
+Windows runners, nightly and the remaining PR jobs keep `cache-targets: false`.
+
+Baseline for `Rust tests build and plan` (run 51021221635) and what to expect.
+The estimates are not CI measurements; fill in the last column from the first PR
+that runs after the warm has saved an archive.
+
+| Part of the step | Before | Estimate | Measured |
+|---|---:|---:|---|
+| Restore the archive | registry only, ~3s | 10-20s | pending |
+| Third-party crates | ~80s | ~0s | pending |
+| Workspace crates, link, list and plan | ~480s | ~480s | pending |
+| Whole step | 561s | 490-500s | pending |
+| Failed cache reads, `rust_build` | 262 of 842 | near 0 | pending |
+| Failed cache reads, `scripts_windows` | 372 of 827 | near 0 | pending |
+
+`lint` checks its crates with other settings, so it still asks sccache for the
+roughly 300 crates the archive does not hold.
 
 ### 4.2.1 Linker
 

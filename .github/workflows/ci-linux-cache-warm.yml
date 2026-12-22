@@ -35,7 +35,7 @@ jobs:
     name: Linux cache warm (ubuntu-24.04)
     runs-on: ubuntu-24.04
     continue-on-error: true
-    timeout-minutes: 90
+    timeout-minutes: 110
     env:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -68,3 +68,10 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: cargo test --workspace --exclude adk-upper-relay --lib --no-run
+      - name: Check Windows GNU dependencies
+        if: steps.cargo_cache.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: python3 scripts/ci/windows_cross_check.py
