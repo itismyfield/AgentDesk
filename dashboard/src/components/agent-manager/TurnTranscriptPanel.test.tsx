@@ -3,7 +3,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionTranscript } from "../../api";
-import { AgentToolCalls } from "../../kit/screens/agent-tool-calls";
 import TurnTranscriptPanel from "./TurnTranscriptPanel";
 
 const getAgentTranscripts = vi.fn();
@@ -85,7 +84,7 @@ it("reports an empty transcript list and a failed read", async () => {
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("offline");
 });
 
-it("renders AgentTiming spans and toggles AgentToolCalls summary when tool events exist", async () => {
+it("renders AgentTiming spans and lists the tool calls in their own view", async () => {
   const richTranscripts = [
     transcript("turn-tools", "2026-11-17T11:00:00Z", 120_000, {
       agent_id: "adk-cc",
@@ -108,31 +107,28 @@ it("renders AgentTiming spans and toggles AgentToolCalls summary when tool event
   const kinds = [...timing.querySelectorAll<HTMLElement>(".aui-agent-timing-span")].map((el) => el.dataset.kind);
   expect(kinds).toEqual(["thinking", "tool", "tool", "waiting"]);
 
-  const toggle = byTestId("turn-transcript-tool-calls-toggle") as HTMLButtonElement;
-  expect(toggle.textContent).toContain("Tool call summary (2)");
+  const callsTab = byTestId("turn-transcript-trace-tab-calls") as HTMLButtonElement;
+  expect(callsTab.textContent).toBe("Tool calls2");
   expect(byTestId("turn-transcript-tool-calls")).toBeNull();
 
-  await act(async () => toggle.click());
+  await act(async () => callsTab.click());
   const toolCalls = byTestId("turn-transcript-tool-calls")!;
-  const embeddedScreen = toolCalls.querySelector<HTMLElement>(".aui-agent-tool-calls")!;
-  expect(embeddedScreen).not.toBeNull();
-  expect(embeddedScreen.dataset.embedded).toBe("true");
-  expect(embeddedScreen.querySelector("nav")).toBeNull();
-  expect(toolCalls.querySelector(".aui-agent-tool-calls-live")).toBeNull();
-  expect(toolCalls.textContent).toContain("Bash");
-  expect(toolCalls.textContent).toContain("Write");
-  const values = [...embeddedScreen.querySelectorAll("tbody td")].map((cell) => cell.textContent);
-  expect(values).toEqual(expect.arrayContaining(["345 ms", "123"]));
-  const headers = [...embeddedScreen.querySelectorAll("th")].map((th) => th.textContent).filter(Boolean);
-  expect(headers).toEqual(["TIME", "TOOL", "INPUT", "STATUS", "DURATION", "TOKENS", "RUN", "Actions"]);
-  const statusEls = [...toolCalls.querySelectorAll<HTMLElement>(".aui-agent-tool-calls-status")];
-  expect(statusEls.map((el) => el.dataset.status)).toEqual(expect.arrayContaining(["done", "waiting"]));
-  expect(statusEls.map((el) => el.textContent)).toEqual(expect.arrayContaining(["Done", "Waiting"]));
+  const rows = [...toolCalls.querySelectorAll<HTMLElement>("[data-tool-call]")];
+  expect(rows.map((row) => row.dataset.status)).toEqual(["done", "waiting"]);
+  expect(rows[0]!.textContent).toContain("Bash");
+  expect(rows[0]!.textContent).toContain("Done");
+  expect(rows[0]!.textContent).toContain("cargo test");
+  expect(rows[0]!.textContent).toContain("345 ms · 123 tokens");
+  expect(rows[1]!.textContent).toContain("Write");
+  expect(rows[1]!.textContent).toContain("Waiting");
+  expect(byTestId("turn-tool-counts")!.textContent).toBe("Bash 1Write 1");
 
-  // Switching to a turn with no tool events hides the tool summary section.
   const secondTurn = container.querySelectorAll<HTMLButtonElement>("[data-turn]")[1]!;
   await act(async () => secondTurn.click());
-  expect(byTestId("turn-transcript-tool-calls-section")).toBeNull();
+  expect(byTestId("turn-transcript-trace-tab-calls")!.textContent).toBe("Tool calls");
+  expect(byTestId("turn-transcript-tool-calls")!.textContent).not.toContain("Bash");
+  expect(byTestId("turn-transcript-tool-calls")!.querySelectorAll("[data-tool-call]")).toHaveLength(0);
+  expect(byTestId("turn-transcript-tool-calls")!.textContent).toBe("No tools were called.");
 });
 
 it("shows quota/reply diagnostics and filters steps via in-memory search", async () => {
@@ -188,106 +184,4 @@ it("shows turn lineage and individual measured steps even when a step has no bod
   await act(async () => container.querySelector<HTMLButtonElement>('[data-step="1"]')!.click());
   expect(detail.textContent).toContain("Tokens29");
   expect(detail.textContent).not.toContain("23 ms");
-});
-
-it("enforces AgentToolCalls landmark, table, dialog focus, and loading live region semantics", async () => {
-  const sampleCalls = [
-    { id: "c1", toolId: "bash", at: "11:00:00", status: "done" as const, input: "cargo test", duration: "345 ms", tokens: 123, run: "run-1" },
-    { id: "c2", toolId: "write", at: "11:00:05", status: "failed" as const, input: "patch helper", duration: "120 ms", tokens: 45, run: "run-1" },
-  ];
-  const sampleTools = [
-    { id: "bash", name: "Bash", calls: 1 },
-    { id: "write", name: "Write", calls: 1 },
-  ];
-
-  // Embedded mode omits nested <main>, exposes table label/scopes, and manages dialog focus.
-  await act(async () =>
-    root.render(
-      <AgentToolCalls
-        embedded
-        live={false}
-        tools={sampleTools}
-        calls={sampleCalls}
-        labels={{ tableAria: "Tool calls", colActions: "Actions", open: "Open", close: "Close", detailAria: "Call details", loading: "Loading" }}
-      />,
-    ),
-  );
-  const embeddedEl = container.querySelector<HTMLElement>(".aui-agent-tool-calls")!;
-  expect(embeddedEl.querySelector("main")).toBeNull();
-  expect(embeddedEl.querySelector("div.aui-agent-tool-calls-main")).not.toBeNull();
-
-  const table = embeddedEl.querySelector<HTMLTableElement>("table.aui-agent-tool-calls-table")!;
-  expect(table.getAttribute("aria-label")).toBe("Tool calls");
-  const ths = [...table.querySelectorAll("th")];
-  expect(ths).toHaveLength(8);
-  expect(ths.every((th) => th.getAttribute("scope") === "col")).toBe(true);
-  expect(ths[7]!.querySelector(".aui-agent-tool-calls-sr-only")?.textContent).toBe("Actions");
-  expect(table.querySelector(".aui-agent-tool-calls-actions")).not.toBeNull();
-
-  // Status live region is mounted before loading begins.
-  const statusRegion = embeddedEl.querySelector<HTMLElement>('[role="status"]')!;
-  expect(statusRegion).not.toBeNull();
-  expect(statusRegion.getAttribute("aria-live")).toBe("polite");
-  expect(statusRegion.getAttribute("aria-atomic")).toBe("true");
-  expect(statusRegion.getAttribute("aria-busy")).toBeNull();
-  expect(statusRegion.textContent).toBe("");
-
-  // Opening detail renders <div role="dialog" aria-modal="false"> (not <aside>) and moves focus to Close.
-  const openButtons = [...table.querySelectorAll<HTMLButtonElement>("tbody button")];
-  const firstOpen = openButtons[0]!;
-  await act(async () => firstOpen.click());
-
-  const dialog = embeddedEl.querySelector<HTMLElement>('[role="dialog"]')!;
-  expect(dialog).not.toBeNull();
-  expect(dialog.tagName).toBe("DIV");
-  expect(dialog.getAttribute("aria-modal")).toBe("false");
-  expect(dialog.getAttribute("aria-label")).toBe("Call details");
-  expect(dialog.getAttribute("tabindex")).toBe("-1");
-  const closeButton = dialog.querySelector<HTMLButtonElement>("button")!;
-  expect(document.activeElement).toBe(closeButton);
-
-  // Closing via Close button restores focus to the triggering row button.
-  await act(async () => closeButton.click());
-  expect(embeddedEl.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(firstOpen);
-
-  // Re-opening and closing via Escape also restores focus to the trigger.
-  await act(async () => firstOpen.click());
-  expect(embeddedEl.querySelector('[role="dialog"]')).not.toBeNull();
-  await act(async () => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  });
-  expect(embeddedEl.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(firstOpen);
-
-  // If filtering hides the triggering row while dialog is open, closing falls back to the filter button.
-  await act(async () => firstOpen.click());
-  const filterButton = embeddedEl.querySelector<HTMLButtonElement>(".aui-agent-tool-calls-table-wrap > button")!;
-  await act(async () => filterButton.click());
-  expect(document.contains(firstOpen)).toBe(false);
-  await act(async () => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  });
-  expect(embeddedEl.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(filterButton);
-
-  // Standalone mode keeps <main> and loading state announces via the live region.
-  await act(async () =>
-    root.render(
-      <AgentToolCalls
-        embedded={false}
-        loading
-        tools={sampleTools}
-        calls={sampleCalls}
-        labels={{ loading: "Loading" }}
-      />,
-    ),
-  );
-  const standaloneEl = container.querySelector<HTMLElement>(".aui-agent-tool-calls")!;
-  expect(standaloneEl.querySelector("main.aui-agent-tool-calls-main")).not.toBeNull();
-  const loadingStatus = standaloneEl.querySelector<HTMLElement>('[role="status"]')!;
-  expect(loadingStatus.getAttribute("aria-live")).toBe("polite");
-  expect(loadingStatus.getAttribute("aria-atomic")).toBe("true");
-  expect(loadingStatus.getAttribute("aria-busy")).toBe("true");
-  expect(loadingStatus.textContent).toBe("Loading");
 });

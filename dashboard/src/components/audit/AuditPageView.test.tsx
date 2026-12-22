@@ -3,7 +3,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent } from "../../types";
 import AuditPageView from "./AuditPageView";
@@ -51,6 +51,11 @@ const AGENTS: Agent[] = [
   { id: "adk-main", name: "ADK Main", name_ko: "메인", status: "idle", cli_provider: "claude", discord_channel_cc: "1" } as Agent,
   { id: "relay-e2e", name: "Relay E2E", name_ko: "테스트", status: "idle", cli_provider: "claude", discord_channel_cc: "2" } as Agent,
 ];
+
+function Location() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="location">{pathname + search}</output>;
+}
 
 describe("AuditPageView", () => {
   afterEach(() => {
@@ -146,6 +151,32 @@ describe("AuditPageView", () => {
     expect(container.querySelector('[data-testid="audit-prompt-detail"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="audit-anchor-detail"]')).toBeNull();
 
+    await act(async () => root.unmount());
+  });
+
+  it("shows the same three agent tabs with prompts selected and goes back to agents and skills", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/agents/prompts"]}>
+            <AuditPageView isKo agents={AGENTS} isMobileViewport={false} />
+            <Location />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    const tabs = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="agents-nav-tabs"] [role="tab"]'));
+    const location = () => container.querySelector('[data-testid="location"]')!.textContent;
+    expect(tabs().map((tab) => [tab.textContent, tab.getAttribute("aria-selected")])).toEqual([
+      ["에이전트", "false"], ["스킬", "false"], ["프롬프트·앵커", "true"],
+    ]);
+    await act(async () => tabs()[1].click());
+    expect(location()).toBe("/agents?tab=skills");
+    await act(async () => tabs()[0].click());
+    expect(location()).toBe("/agents");
     await act(async () => root.unmount());
   });
 });

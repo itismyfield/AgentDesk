@@ -12,10 +12,11 @@ import {
   searchTranscriptEvents,
   stepsFromTranscriptEvents,
 } from "../../lib/agentObservability";
+import { getProviderLabel } from "../../app/providerTheme";
 import { Badge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
 import type { TimingActor, TimingKind, TimingSpan } from "../../kit/pro/agent-timing";
-import type { DeskCall, DeskTool } from "../../kit/screens/agent-tool-calls";
+import type { TurnToolCall } from "./TurnToolCallList";
 import { CopyWell, DetailHeading, KIT_TOUCH_BUTTON, PropList } from "./CardDetailParts";
 import {
   TurnTokenBudgetSection,
@@ -53,7 +54,6 @@ import {
   type TranscriptTone,
 } from "./TurnTranscriptModel";
 
-/** Maps turn events into proportional actor timing spans for AgentTiming. */
 export function buildTurnTiming(
   transcript: api.SessionTranscript,
   events: api.SessionTranscriptEvent[],
@@ -88,20 +88,19 @@ export function buildTurnTiming(
     cursor += (group.weight / totalWeight) * duration;
     return { actor: actorId, kind: group.kind, start, end: Number(cursor.toFixed(4)), label: group.label };
   });
-  return { actors: [{ id: actorId, name: actorName, kind: "agent" }], spans, duration };
+  return { actors: [{ id: actorId, name: actorName, kind: "agent", color: "var(--info)" }], spans, duration };
 }
 
-/** Aggregates tool_use/tool_result events for AgentToolCalls summary inspection. */
-export function buildTurnToolSummary(
+export function buildTurnToolCalls(
   transcript: api.SessionTranscript,
   events: api.SessionTranscriptEvent[],
   tr: (ko: string, en: string) => string,
-): { tools: DeskTool[]; calls: DeskCall[] } {
+): TurnToolCall[] {
   const parsed = parseTranscriptDate(transcript.created_at);
   const timePrefix = parsed ? parsed.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : null;
   const { pairedResultForUse, usedResult } = pairTranscriptToolEvents(events);
   const settled = isTranscriptTurnSettled(transcript, events);
-  const calls: DeskCall[] = [];
+  const calls: TurnToolCall[] = [];
   for (let i = 0; i < events.length; i += 1) {
     const event = events[i];
     const standaloneResult = event.kind === "tool_result" && !usedResult[i];
@@ -109,23 +108,19 @@ export function buildTurnToolSummary(
     const resultIndex = pairedResultForUse[i];
     const paired = resultIndex >= 0 ? events[resultIndex] : null;
     const name = event.tool_name || paired?.tool_name || tr("도구", "Tool");
-    const input = (event.summary || event.content || paired?.summary || paired?.content || "—").replace(/\s+/g, " ").trim().slice(0, 140);
+    const input = (event.summary || event.content || paired?.summary || paired?.content || "—").replace(/\s+/g, " ").trim().slice(0, 600);
     calls.push({
       id: `${transcript.turn_id}-call-${calls.length + 1}`,
-      toolId: name,
+      tool: name,
       at: timePrefix ? `${timePrefix} #${calls.length + 1}` : `#${calls.length + 1}`,
       status: resolveTranscriptCallStatus(event, paired, { settled }),
       duration: measuredMs(event.exec_ms),
       tokens: event.tokens ?? undefined,
       input,
-      run: transcript.turn_id,
     });
   }
 
-  const counts = new Map<string, number>();
-  for (const call of calls) counts.set(call.toolId, (counts.get(call.toolId) ?? 0) + 1);
-  const tools: DeskTool[] = Array.from(counts, ([name, count]) => ({ id: name, name, calls: count, connected: true }));
-  return { tools, calls };
+  return calls;
 }
 
 const measuredMs = (value: number | null | undefined) => value == null ? undefined : `${value} ms`;
@@ -146,13 +141,12 @@ const TONE_ICON: Record<TranscriptTone, LucideIcon> = {
   error: CircleAlert,
 };
 
-/** Name column and track share one grid; narrow panels stack the name over the bar. */
 const ROW_GRID = "grid grid-cols-[minmax(0,15rem)_minmax(0,1fr)] gap-x-3 @max-[40rem]/run:grid-cols-[9.5rem_minmax(0,1fr)] @max-[30rem]/run:grid-cols-1";
 
 function ToneTile({ tone, size = 18 }: { tone: TranscriptTone; size?: 18 | 22 }) {
   const Icon = TONE_ICON[tone];
   return (
-    <span aria-hidden="true" className="grid shrink-0 place-items-center rounded-[5px] bg-th-card-bg shadow-[0_0_0_0.5px_var(--th-border-subtle)]"
+    <span aria-hidden="true" className="grid shrink-0 place-items-center rounded-[5px]"
       style={{ width: size, height: size, color: TONE_STYLE[tone].text }}>
       <Icon size={size === 22 ? 13 : 11} />
     </span>
@@ -164,22 +158,21 @@ const PROVIDER_CODE: Record<string, string> = { claude: "CL", codex: "CX", gemin
 function ProviderTile({ provider }: { provider: string | null }) {
   const key = (provider ?? "").toLowerCase().replace(/[^a-z]/g, "");
   return (
-    <span aria-hidden="true" className="grid h-[22px] min-w-[22px] shrink-0 place-items-center rounded-md px-0.5 text-[10px] font-semibold uppercase tracking-tight text-th-text-primary"
+    <span aria-hidden="true" className="grid h-[22px] min-w-[22px] shrink-0 place-items-center rounded-md px-0.5 text-[11px] font-semibold uppercase tracking-tight text-(--fg)"
       style={{ background: `color-mix(in oklch, var(--${key || "api"}, var(--th-text-muted)) 26%, var(--th-card-bg))` }}>
       {PROVIDER_CODE[key] ?? (key.slice(0, 2) || "?")}
     </span>
   );
 }
 
-/** Tick labels above a track; the first hugs the left edge and the last the right. */
 function AxisRow({ ticks, position, label, testId }: { ticks: { at: number; text: string }[]; position: (value: number) => number; label?: string; testId?: string }) {
   return (
     <div aria-hidden="true" className={`${ROW_GRID} h-6 px-2.5`} data-testid={testId}>
-      <span className="truncate pt-1 text-[11px] text-th-text-muted @max-[30rem]/run:hidden">{label}</span>
+      <span className="truncate pt-1 text-[11px] text-(--fg-muted) @max-[30rem]/run:hidden">{label}</span>
       <div className="relative min-w-0">
         {ticks.map((tick, index) => (
           <span key={`${tick.at}-${index}`}
-            className={`absolute top-1 whitespace-nowrap text-[11px] leading-4 text-th-text-muted ${index === 0 ? "" : index === ticks.length - 1 ? "-translate-x-full" : "-translate-x-1/2"} ${index % 2 === 1 ? "@max-[30rem]/run:invisible" : ""}`}
+            className={`absolute top-1 whitespace-nowrap text-[11px] leading-4 text-(--fg-muted) ${index === 0 ? "" : index === ticks.length - 1 ? "-translate-x-full" : "-translate-x-1/2"} ${index % 2 === 1 ? "@max-[30rem]/run:invisible" : ""}`}
             style={{ left: `${position(tick.at)}%` }}>
             {tick.text}
           </span>
@@ -193,23 +186,23 @@ function GridLines({ positions }: { positions: number[] }) {
   return (
     <>
       {positions.map((left, index) => (
-        <i key={index} aria-hidden="true" className="pointer-events-none absolute inset-y-0 border-l border-dashed border-th-border-subtle opacity-60" style={{ left: `${left}%` }} />
+        <i key={index} aria-hidden="true" className="pointer-events-none absolute inset-y-0 border-l border-(--line-soft)" style={{ left: `${left}%` }} />
       ))}
     </>
   );
 }
 
-/** A bar on the shared axis with its label beside it; near the right edge the label moves to the bar's left. */
 function TrackBar({ left, width, tone, label, failed }: { left: number; width: number; tone: TranscriptTone; label: string; failed?: boolean }) {
   const end = left + width;
-  const flip = end > 84;
+  const inside = end > 84 && left < 16;
+  const flip = end > 84 && !inside;
   const style = TONE_STYLE[tone];
-  const labelStyle: CSSProperties = flip ? { right: `calc(${100 - left}% + 4px)` } : { left: `calc(${end}% + 4px)` };
+  const labelStyle: CSSProperties = inside ? { left: `calc(${left}% + 4px)` } : flip ? { right: `calc(${100 - left}% + 4px)` } : { left: `calc(${end}% + 4px)` };
   return (
     <>
       <span className="absolute top-1/2 h-3.5 -translate-y-1/2 rounded motion-safe:transition-[left,width] motion-safe:duration-300"
         style={{ left: `${left}%`, width: `max(3px, ${width}%)`, background: style.bar, boxShadow: `inset 0 0 0 0.5px ${style.border}` }} />
-      <span className={`absolute top-1/2 h-[18px] -translate-y-1/2 whitespace-nowrap rounded bg-th-card-bg px-1 text-xs leading-[18px] ${failed ? "text-[color-mix(in_oklch,var(--err)_72%,var(--th-text-primary))]" : "text-th-text-secondary"}`}
+      <span className={`absolute top-1/2 h-[18px] -translate-y-1/2 whitespace-nowrap rounded px-1 text-xs leading-[18px] ${failed ? "text-(--err-fg)" : "text-(--fg-dim)"}`}
         style={labelStyle}>
         {label}
       </span>
@@ -217,7 +210,6 @@ function TrackBar({ left, width, tone, label, failed }: { left: number; width: n
   );
 }
 
-/** Walks row buttons with the arrow keys inside a list. */
 function moveRowFocus(event: KeyboardEvent<HTMLElement>, selector: string) {
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(selector));
@@ -227,7 +219,6 @@ function moveRowFocus(event: KeyboardEvent<HTMLElement>, selector: string) {
   rows[Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)))]?.focus();
 }
 
-/** Turn transcripts laid out like a run: turns on a shared time axis, the chosen turn's summary and steps, then the chosen step's input or output. */
 export default function TurnTranscriptPanel({
   source,
   tr,
@@ -243,7 +234,6 @@ export default function TurnTranscriptPanel({
   const [copyState, setCopyState] = useState<"idle" | "done" | "error">("idle");
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [activeEventIndex, setActiveEventIndex] = useState<number | null>(null);
-  const [showToolCalls, setShowToolCalls] = useState(false);
   const [traceView, setTraceView] = useState<TranscriptTraceViewMode>("timing");
   const [stepQuery, setStepQuery] = useState("");
   const [matchCursor, setMatchCursor] = useState(0);
@@ -368,8 +358,8 @@ export default function TurnTranscriptPanel({
     () => (selectedTranscript ? buildTurnTiming(selectedTranscript, events, tr) : null),
     [selectedTranscript, events, tr],
   );
-  const toolSummary = useMemo(
-    () => (selectedTranscript ? buildTurnToolSummary(selectedTranscript, events, tr) : { tools: [], calls: [] }),
+  const toolCalls = useMemo(
+    () => (selectedTranscript ? buildTurnToolCalls(selectedTranscript, events, tr) : []),
     [selectedTranscript, events, tr],
   );
   const selectedStop = useMemo(
@@ -403,12 +393,12 @@ export default function TurnTranscriptPanel({
     (stepVirtualizer as { scrollToIndex?: (index: number, opts?: { align?: string }) => void }).scrollToIndex?.(targetIdx, { align: "center" });
   };
 
+  const hasEvents = events.length > 0;
   useEffect(() => {
-    setActiveEventIndex(events.length > 0 ? 0 : null);
+    setActiveEventIndex(hasEvents ? 0 : null);
     setMatchCursor(0);
-    // A newly chosen turn starts its steps from the top.
     stepListRef.current?.scrollTo({ top: 0 });
-  }, [selectedTranscript?.turn_id]);
+  }, [selectedTranscript?.turn_id, hasEvents]);
 
   useEffect(() => {
     setMatchCursor(0);
@@ -453,19 +443,19 @@ export default function TurnTranscriptPanel({
       <header className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         {!embedded && (
           <div className="min-w-0 flex-1 @max-[30rem]/run:basis-full">
-            <h4 id={`${id}-title`} className="m-0 text-sm font-medium text-th-text-heading">
+            <h4 id={`${id}-title`} className="m-0 text-sm font-medium text-(--fg)">
               {title ?? tr("턴 트랜스크립트", "Turn Transcript")}
             </h4>
-            <p className="m-0 mt-0.5 text-xs text-th-text-muted [word-break:keep-all]">
+            <p className="m-0 mt-0.5 text-xs text-(--fg-muted) [word-break:keep-all]">
               {tr("완료된 턴을 다시 살펴봅니다.", "Replay completed turns.")}
             </p>
           </div>
         )}
         <div className="ml-auto flex shrink-0 flex-wrap gap-2">
-          <Button variant="secondary" size="lg" className={KIT_TOUCH_BUTTON} icon={<RefreshCw />} onClick={() => setRefreshNonce((prev) => prev + 1)}>
+          <Button variant="ghost" size="sm" className={KIT_TOUCH_BUTTON} icon={<RefreshCw />} onClick={() => setRefreshNonce((prev) => prev + 1)}>
             {tr("새로고침", "Refresh")}
           </Button>
-          <Button variant="secondary" size="lg" className={KIT_TOUCH_BUTTON} icon={<Copy />} disabled={!selectedTranscript} onClick={() => void handleCopyAll()}>
+          <Button variant="ghost" size="sm" className={KIT_TOUCH_BUTTON} icon={<Copy />} disabled={!selectedTranscript} onClick={() => void handleCopyAll()}>
             {copyState === "done"
               ? tr("복사됨", "Copied")
               : copyState === "error"
@@ -477,23 +467,23 @@ export default function TurnTranscriptPanel({
 
       {loading ? (
         <div role="status" aria-label={tr("불러오는 중...", "Loading...")} className="flex flex-col gap-2">
-          <span className="text-sm text-th-text-muted">{tr("불러오는 중...", "Loading...")}</span>
+          <span className="text-sm text-(--fg-muted)">{tr("불러오는 중...", "Loading...")}</span>
           {[72, 54, 88].map((width) => (
-            <span key={width} aria-hidden="true" className="h-3 rounded bg-surface-medium motion-safe:animate-pulse" style={{ width: `${width}%` }} />
+            <span key={width} aria-hidden="true" className="h-3 rounded bg-(--bg-3) motion-safe:animate-pulse" style={{ width: `${width}%` }} />
           ))}
         </div>
       ) : error ? (
-        <p role="alert" className="m-0 rounded-[10px] bg-[color-mix(in_oklch,var(--err)_14%,transparent)] px-3 py-2.5 text-sm text-[color-mix(in_oklch,var(--err)_72%,var(--th-text-primary))] [overflow-wrap:anywhere]">
+        <p role="alert" className="m-0 rounded-(--r-md) bg-(--err-soft) px-3 py-2.5 text-sm text-(--err-fg) [overflow-wrap:anywhere]">
           {error}
         </p>
       ) : transcripts.length === 0 ? (
-        <p className="m-0 py-4 text-sm text-th-text-muted">
+        <p className="m-0 py-4 text-sm text-(--fg-muted)">
           {tr("표시할 턴 로그가 없습니다.", "No transcript available yet.")}
         </p>
       ) : (
         <>
           <section className="flex min-w-0 flex-col gap-1.5" aria-labelledby={`${id}-turns`}>
-            <DetailHeading id={`${id}-turns`} aside={<span className="text-xs text-th-text-muted">{tr(`${transcripts.length}개 턴 · 공통 시간축`, `${transcripts.length} turns · shared time axis`)}</span>}>
+            <DetailHeading id={`${id}-turns`} aside={<span className="text-xs text-(--fg-muted)">{tr(`${transcripts.length}개 턴 · 공통 시간축`, `${transcripts.length} turns · shared time axis`)}</span>}>
               {tr("턴", "Turns")}
             </DetailHeading>
             <AxisRow ticks={axis.ticks.map((tick) => ({ at: tick, text: formatAxisOffset(tick, isKo) }))} position={pct} label={tr("시작 기준", "From first start")} testId="turn-transcript-time-axis" />
@@ -510,8 +500,8 @@ export default function TurnTranscriptPanel({
                     <button type="button" data-turn={transcript.turn_id} aria-current={selected ? "true" : undefined}
                       aria-label={`${label}, ${meta}, ${duration}${hasError ? `, ${tr("오류 있음", "has errors")}` : ""}`}
                       onClick={() => setSelectedTurnId(transcript.turn_id)}
-                      className={`${ROW_GRID} min-h-11 w-full items-center gap-y-1 rounded-lg px-2.5 py-1 text-left transition-colors hover:bg-surface-light focus-visible:-outline-offset-2 ${selected ? "bg-surface-medium" : ""}`}>
-                      <span className="flex min-w-0 items-center gap-2 text-[13px] leading-5 text-th-text-primary">
+                      className={`${ROW_GRID} min-h-11 w-full items-center gap-y-1 rounded-(--r-sm) px-2.5 py-1 text-left transition-colors hover:bg-(--bg-3) focus-visible:-outline-offset-2 ${selected ? "bg-(--accent-soft)" : ""}`}>
+                      <span className="flex min-w-0 items-center gap-2 text-[13px] leading-5 text-(--fg)">
                         <ProviderTile provider={transcript.provider} />
                         <span className="truncate" title={`${label} · ${meta}`}>{label}</span>
                       </span>
@@ -534,11 +524,14 @@ export default function TurnTranscriptPanel({
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
                   <ProviderTile provider={selectedTranscript.provider} />
                   <div className="min-w-0">
-                    <h5 id={`${id}-run`} className="m-0 truncate text-[13px] font-medium leading-5 text-th-text-heading @max-[30rem]/run:whitespace-normal @max-[30rem]/run:[overflow-wrap:anywhere]">
+                    <h5 id={`${id}-run`} className="m-0 truncate text-[13px] font-medium leading-5 text-(--fg) @max-[30rem]/run:whitespace-normal @max-[30rem]/run:[overflow-wrap:anywhere]">
                       {transcriptSelectionLabel(selectedTranscript, isKo)}
                     </h5>
-                    <p className="m-0 truncate text-xs leading-4 text-th-text-muted">
-                      {(selectedTranscript.provider ?? "unknown").toUpperCase()} · {formatTranscriptTimestamp(selectedTranscript.created_at, isKo)}
+                    <p className="m-0 truncate text-xs leading-4 text-(--fg-muted)">
+                      {[
+                        getProviderLabel(selectedTranscript.provider ?? "unknown"),
+                        formatTranscriptTimestamp(selectedTranscript.created_at, isKo),
+                      ].filter((part) => part !== transcriptSelectionLabel(selectedTranscript, isKo)).join(" · ")}
                     </p>
                   </div>
                 </div>
@@ -558,21 +551,18 @@ export default function TurnTranscriptPanel({
                       {selectedReply.nudge === "go-ahead" ? tr("진행 확인 대기", "Needs go-ahead") : tr("답변 대기", "Awaiting reply")}
                     </Badge>
                   ) : null}
-                  <Badge size="md" tone={errorCount > 0 ? "danger" : "success"} dot>
-                    {errorCount > 0 ? tr(`오류 ${errorCount}`, `${errorCount} errors`) : tr("완료", "Completed")}
-                  </Badge>
                 </div>
               </div>
-              <dl className="m-0 grid grid-cols-4 gap-2.5 @max-[40rem]/run:grid-cols-2" data-testid="turn-transcript-summary">
+              <dl className="m-0 flex flex-wrap gap-x-5 gap-y-1 text-[13px] leading-5" data-testid="turn-transcript-summary">
                 {([
                   [tr("소요", "Duration"), selectedTranscript.duration_ms != null ? formatElapsedCompact(selectedTranscript.duration_ms, isKo) : "—", false],
                   [tr("이벤트", "Events"), String(events.length), false],
                   [tr("도구", "Tools"), String(toolCount), false],
                   [tr("오류", "Errors"), String(errorCount), errorCount > 0],
                 ] as const).map(([name, value, fail]) => (
-                  <div key={name} className="flex min-w-0 flex-col gap-0.5 rounded-xl bg-surface-subtle px-3.5 py-3 shadow-[inset_0_0_0_0.5px_var(--th-border-subtle)]">
-                    <dt className="truncate text-xs leading-4 text-th-text-muted">{name}</dt>
-                    <dd className={`m-0 truncate text-[15px] font-medium leading-[22px] ${fail ? "text-[color-mix(in_oklch,var(--err)_72%,var(--th-text-primary))]" : "text-th-text-primary"}`}>{value}</dd>
+                  <div key={name} className="flex items-baseline gap-1.5">
+                    <dt className="text-(--fg-muted)">{name}</dt>
+                    <dd className={`m-0 font-medium tabular-nums ${fail ? "text-(--err-fg)" : "text-(--fg)"}`}>{value}</dd>
                   </div>
                 ))}
               </dl>
@@ -585,9 +575,9 @@ export default function TurnTranscriptPanel({
               ]} />
 
               {(selectedStop || selectedLoop || selectedReply) ? (
-                <div data-testid="turn-transcript-diagnostics" className="flex min-w-0 flex-col gap-1.5 rounded-xl bg-surface-subtle px-3.5 py-2.5 text-xs shadow-[inset_0_0_0_0.5px_var(--th-border-subtle)]">
+                <div data-testid="turn-transcript-diagnostics" className="flex min-w-0 flex-col gap-1 text-[13px] leading-5">
                   {selectedStop ? (
-                    <p className="m-0 text-th-text-primary">
+                    <p className="m-0 text-(--fg)">
                       <strong className="font-semibold">{formatStopBadgeLabel(selectedStop, tr)}</strong>
                       {" — "}
                       {selectedStop.kind === "quota"
@@ -598,14 +588,14 @@ export default function TurnTranscriptPanel({
                     </p>
                   ) : null}
                   {selectedLoop ? (
-                    <p className="m-0 text-th-text-primary">
+                    <p className="m-0 text-(--fg)">
                       <strong className="font-semibold">{tr("반복 패턴", "Loop pattern")}</strong>
                       {" — "}
                       {formatLoopSummary(selectedLoop, tr)}
                     </p>
                   ) : null}
                   {selectedReply ? (
-                    <p className="m-0 text-th-text-primary [overflow-wrap:anywhere]">
+                    <p className="m-0 text-(--fg) [overflow-wrap:anywhere]">
                       <strong className="font-semibold">
                         {selectedReply.nudge === "go-ahead"
                           ? tr("진행 확인 질문", "Go-ahead question")
@@ -624,15 +614,11 @@ export default function TurnTranscriptPanel({
               {prompt && <CopyWell title={tr("사용자 요청", "Prompt")} value={prompt} tr={tr} testId="turn-transcript-prompt" />}
 
               <TurnTraceViewsSection
-                transcript={selectedTranscript}
                 events={events}
                 timing={timing}
-                toolSummary={toolSummary}
-                showToolCalls={showToolCalls}
-                onToggleToolCalls={() => setShowToolCalls((prev) => !prev)}
+                toolCalls={toolCalls}
                 view={traceView}
                 onViewChange={setTraceView}
-                isKo={isKo}
                 tr={tr}
               />
 
@@ -640,7 +626,7 @@ export default function TurnTranscriptPanel({
                 <>
                   <section className="flex min-w-0 flex-col gap-1.5" aria-labelledby={`${id}-steps`}>
                 <DetailHeading id={`${id}-steps`} aside={
-                  <ul aria-hidden="true" className="m-0 flex list-none flex-wrap justify-end gap-x-3 gap-y-1 p-0 text-xs text-th-text-secondary">
+                  <ul aria-hidden="true" className="m-0 flex list-none flex-wrap justify-end gap-x-3 gap-y-1 p-0 text-xs text-(--fg-dim)">
                     {TRANSCRIPT_TONES.map((tone) => (
                       <li key={tone} className="inline-flex items-center gap-1.5">
                         <i className="h-2 w-2.5 rounded-sm" style={{ background: TONE_STYLE[tone].bar, boxShadow: `inset 0 0 0 0.5px ${TONE_STYLE[tone].border}` }} />
@@ -650,12 +636,12 @@ export default function TurnTranscriptPanel({
                   </ul>
                 }>
                   {tr("실행 단계", "Steps")}
-                  {selectedEvent && <span className="ml-2 font-normal text-th-text-muted">{activeEventIndex! + 1}/{events.length}</span>}
+                  {selectedEvent && <span className="ml-2 font-normal text-(--fg-muted)">{activeEventIndex! + 1}/{events.length}</span>}
                 </DetailHeading>
                 {events.length > 0 && (
                   <div className="flex min-w-0 flex-wrap items-center gap-2 py-1" data-testid="turn-transcript-search">
                     <div className="relative flex min-w-[12rem] flex-1 items-center">
-                      <Search size={14} aria-hidden className="pointer-events-none absolute left-2.5 text-th-text-muted" />
+                      <Search size={14} aria-hidden className="pointer-events-none absolute left-2.5 text-(--fg-muted)" />
                       <input
                         type="search"
                         value={stepQuery}
@@ -669,21 +655,21 @@ export default function TurnTranscriptPanel({
                         placeholder={tr("단계·명령어·출력 검색…", "Find in steps, commands, output…")}
                         aria-label={tr("실행 단계 검색", "Search steps")}
                         data-testid="turn-transcript-search-input"
-                        className="min-h-11 w-full rounded-lg border border-th-border-subtle bg-th-card-bg pr-8 pl-8 text-xs text-th-text-primary placeholder:text-th-text-muted focus:outline-2 focus:outline-offset-0 focus:outline-(--accent) sm:min-h-8"
+                        className="min-h-11 w-full rounded-(--r-sm) border border-(--line) bg-(--bg-2) pr-8 pl-8 text-xs text-(--fg) placeholder:text-(--fg-muted) focus:outline-2 focus:outline-offset-0 focus:outline-(--accent) sm:min-h-8"
                       />
                       {stepQuery ? (
                         <button
                           type="button"
                           aria-label={tr("검색어 지우기", "Clear search")}
                           onClick={() => setStepQuery("")}
-                          className="absolute right-1.5 grid h-7 w-7 place-items-center rounded text-th-text-muted hover:bg-surface-light hover:text-th-text-primary"
+                          className="absolute right-1.5 grid h-7 w-7 place-items-center rounded text-(--fg-muted) hover:bg-(--bg-3) hover:text-(--fg)"
                         >
                           <X size={13} />
                         </button>
                       ) : null}
                     </div>
                     {stepQuery.trim() ? (
-                      <div className="flex shrink-0 items-center gap-1 text-xs text-th-text-secondary tabular-nums" data-testid="turn-transcript-search-nav">
+                      <div className="flex shrink-0 items-center gap-1 text-xs text-(--fg-dim) tabular-nums" data-testid="turn-transcript-search-nav">
                         <span className="px-1.5">
                           {matchedIndices.length > 0 ? `${matchCursor + 1} / ${matchedIndices.length}` : tr("0건", "0 matches")}
                         </span>
@@ -710,13 +696,13 @@ export default function TurnTranscriptPanel({
                   </div>
                 )}
                 {events.length === 0 ? (
-                  <p className="m-0 py-3 text-sm text-th-text-muted">
+                  <p className="m-0 py-3 text-sm text-(--fg-muted)">
                     {tr("이 턴에는 구조화 이벤트가 없습니다.", "No structured events for this turn.")}
                   </p>
                 ) : (
                   <div ref={stepListRef} className="max-h-[22rem] min-w-0 overflow-y-auto overscroll-contain" data-testid="turn-transcript-steps"
                     onKeyDown={(event) => moveRowFocus(event, "[data-step]")}>
-                    <div className="sticky top-0 z-10 bg-th-card-bg">
+                    <div className="sticky top-0 z-10 bg-(--bg-2)">
                       <AxisRow ticks={stepTicks.map((order) => ({ at: order, text: `#${order}` }))} position={(order) => stepPct(order - 0.5)} label={tr("이벤트 순서", "Event order")} />
                     </div>
                     <ul className="relative m-0 list-none p-0" style={{ height: stepVirtualizer.getTotalSize() }}>
@@ -734,12 +720,12 @@ export default function TurnTranscriptPanel({
                               aria-label={`${index + 1}. ${name}${preview ? `, ${preview}` : ""}`}
                               onClick={() => setActiveEventIndex(index)}
                               data-matched={matchedSet.has(index) ? "true" : undefined}
-                              className={`${ROW_GRID} min-h-11 w-full items-center gap-y-1 rounded-lg px-2.5 py-1 text-left transition-colors hover:bg-surface-light focus-visible:-outline-offset-2 ${active ? "bg-surface-medium" : matchedSet.has(index) ? "bg-[color-mix(in_oklch,var(--warn)_14%,transparent)]" : ""}`}>
+                              className={`${ROW_GRID} min-h-11 w-full items-center gap-y-1 rounded-(--r-sm) px-2.5 py-1 text-left transition-colors hover:bg-(--bg-3) focus-visible:-outline-offset-2 ${active ? "bg-(--accent-soft)" : matchedSet.has(index) ? "bg-[color-mix(in_oklch,var(--warn)_14%,transparent)]" : ""}`}>
                               <span className="flex min-w-0 items-center gap-2 text-[13px] leading-5">
                                 <ToneTile tone={tone} />
                                 <span className="min-w-0 truncate">
-                                  <span className="font-medium text-th-text-primary">{name}</span>
-                                  {preview && <span className="ml-1.5 text-th-text-muted">{preview}</span>}
+                                  <span className="font-medium text-(--fg)">{name}</span>
+                                  {preview && <span className="ml-1.5 text-(--fg-muted)">{preview}</span>}
                                 </span>
                               </span>
                               <span className="relative h-5 min-w-0">
@@ -760,12 +746,12 @@ export default function TurnTranscriptPanel({
                 const body = eventBody(selectedEvent);
                 const name = eventTitle(selectedEvent, tr);
                 return (
-                  <section className="flex min-w-0 flex-col gap-4 border-t border-th-border-subtle pt-4" aria-labelledby={`${id}-step`} data-testid="turn-transcript-step-detail">
+                  <section className="flex min-w-0 flex-col gap-4 border-t border-(--line-soft) pt-4" aria-labelledby={`${id}-step`} data-testid="turn-transcript-step-detail">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <ToneTile tone={tone} size={22} />
                       <div className="min-w-0 flex-1">
-                        <h5 id={`${id}-step`} className="m-0 truncate text-[13px] font-medium leading-5 text-th-text-heading">{name}</h5>
-                        <p className="m-0 text-xs leading-4 text-th-text-muted">{toneLabel(tone, tr)} · #{activeEventIndex! + 1}</p>
+                        <h5 id={`${id}-step`} className="m-0 truncate text-[13px] font-medium leading-5 text-(--fg)">{name}</h5>
+                        <p className="m-0 text-xs leading-4 text-(--fg-muted)">{toneLabel(tone, tr)} · #{activeEventIndex! + 1}</p>
                       </div>
                       <Badge tone={tone === "error" ? "danger" : "neutral"} dot>{tone === "error" ? tr("오류", "Error") : toneLabel(tone, tr)}</Badge>
                     </div>
@@ -784,7 +770,7 @@ export default function TurnTranscriptPanel({
                     ]} />
                     {body
                       ? <CopyWell title={eventBodyLabel(selectedEvent, tr)} value={body} tr={tr} testId="turn-transcript-step-body" />
-                      : <p className="m-0 text-sm text-th-text-muted">{tr("이 단계에는 본문이 없습니다.", "This step has no body.")}</p>}
+                      : <p className="m-0 text-sm text-(--fg-muted)">{tr("이 단계에는 본문이 없습니다.", "This step has no body.")}</p>}
                   </section>
                 );
               })()}

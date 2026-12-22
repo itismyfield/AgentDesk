@@ -11,11 +11,10 @@ import AgentFormModal from "../src/components/agent-manager/AgentFormModal";
 import { AgentInfoCardContent } from "../src/components/agent-manager/AgentInfoCardContent";
 import { turnMonitorSteps } from "../src/components/agent-manager/AgentInfoCardModel";
 import AgentPromptEditor, { hasMaskedPromptValue, parsePromptHeadings } from "../src/components/agent-manager/AgentPromptEditor";
-import { AgentsSummaryPane } from "../src/components/agent-manager/AgentsSummaryPane";
+import { AgentsUnlinkedSessions } from "../src/components/agent-manager/AgentsUnlinkedSessions";
 import { useDiscordChannels } from "../src/components/agent-manager/useAgentDetailData";
 import { AnchorAuditDetail } from "../src/components/audit/AnchorAuditPanel";
 import { PromptAuditDetail } from "../src/components/audit/PromptAuditPanel";
-import { UnlinkedSessions } from "../src/components/session-panel/SessionPanel";
 import type { Agent, DispatchedSession } from "../src/types";
 
 vi.mock("../src/api/httpClient", async (importOriginal) => {
@@ -30,7 +29,6 @@ vi.mock("../src/api", () => ({
       { agent_role_id: "agent-ada", agent_name: "Ada", skill_name: "shared-ops", calls: 3 },
     ],
   })),
-  getAgentCron: vi.fn(async () => []),
   getAgentSkills: vi.fn(async () => ({
     skills: [{ name: "agents-hub", description: "Dedicated roster hub skill" }],
     sharedSkills: [{ name: "shared-ops", description: "Shared ops runbook skill" }],
@@ -128,36 +126,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prompt editor & audit kit", () => {
-  it("renders provider distribution in AgentsSummaryPane and rounds CompactBreakdown headcount to whole integers", async () => {
-    const entries = [
-      { agent: { ...ADA, id: "a1", cli_provider: "claude" as const }, state: "working" as const, info: null, seenAt: null },
-      { agent: { ...ADA, id: "a2", cli_provider: "claude" as const }, state: "resting" as const, info: null, seenAt: null },
-      { agent: { ...ADA, id: "a3", cli_provider: "codex" as const }, state: "resting" as const, info: null, seenAt: null },
-    ];
-    act(() => {
-      root.render(
-        <AgentsSummaryPane
-          counted={entries}
-          entries={entries}
-          locale="ko"
-          tr={ko}
-          isKo
-          unlinkedSessions={[]}
-        />,
-      );
-    });
-    await flush();
-    const cardText = Array.from(
-      container.querySelectorAll(".aui-compact-breakdown-number, .aui-compact-breakdown-value, .aui-compact-breakdown-label"),
-      (el) => el.textContent ?? "",
-    ).join(" | ");
-    expect(cardText).toContain("Claude");
-    expect(cardText).toContain("Codex");
-    expect(cardText).not.toContain("부서");
-    expect(cardText).not.toMatch(/\d+\.\d+/);
-  });
-
+describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audit kit", () => {
   it("shows honest outer unlinked-session counts without re-flagging reconciled idle notes, previews /output?lines=80, and reconciles stale turns", async () => {
     const baseKey = "claude/discord_1/mac-mini:AgentDesk-claude-adk-cc-t9000000000000008476";
     const sessions = [
@@ -235,7 +204,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     const onSessionsChange = vi.fn();
     act(() => {
       root.render(
-        <UnlinkedSessions
+        <AgentsUnlinkedSessions
           sessions={sessions}
           locale="ko"
           tr={ko}
@@ -250,7 +219,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     expect(container.querySelector('[data-testid="unlinked-sessions-summary"]')?.textContent).toBe("작업 중 1 · 멈춤 2 · 쉬는 중 1");
 
     act(() => {
-      Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "보기")!.click();
+      container.querySelector<HTMLButtonElement>('[data-testid="agents-unlinked"] button')!.click();
     });
     await flush();
 
@@ -314,9 +283,9 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       { label: "Run vitest", kind: "run", status: "running", tool: "Bash", output: "npx vitest run" },
     ]);
 
-    vi.mocked(api.getAgentCron)
+    vi.mocked(api.getAgentTimeline)
       .mockRejectedValueOnce(new Error("transient network error"))
-      .mockResolvedValueOnce([{ id: "c1", name: "Nightly check", enabled: true, schedule: { kind: "every", everyMs: 3_600_000 } }] as never);
+      .mockResolvedValueOnce([{ id: "e1", source: "session", type: "session", title: "Nightly check", status: "completed", timestamp: NOW, duration_ms: null }] as never);
 
     const send = vi.fn(async () => Response.json({ ok: true }));
     vi.stubGlobal("fetch", send);
@@ -370,7 +339,6 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     expect(container.querySelector('[data-testid="agent-stop-feedback"]')?.textContent).toContain("턴 중단 요청을 보냈어요");
     expect(onUpdated).toHaveBeenCalled();
 
-    // Skill CompactBreakdown onSelect opens drilldown and filters skills
     const skillBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="agent-detail-skills"] button'))
       .find((b) => (b.getAttribute("aria-label") ?? "").startsWith("shared-ops,"))!;
     act(() => skillBtn.click());
@@ -379,16 +347,15 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     expect(drill.textContent).toContain("공유 스킬");
     expect(drill.textContent).toContain("Shared ops runbook skill");
 
-    // Open Cron section -> fails once -> click Retry while keeping section open -> loads job
-    const cronToggle = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="agent-detail-cron"] h3 button'))[0]!;
-    act(() => cronToggle.click());
+    const activity = () => container.querySelector<HTMLElement>('[data-testid="agent-detail-activity"]')!;
+    act(() => activity().querySelector<HTMLButtonElement>("h3 button")!.click());
     await flush();
-    expect(container.querySelector('[data-testid="agent-detail-cron"]')?.textContent).toContain("크론을 불러오지 못했어요");
-    const retryBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="agent-detail-cron"] button'))
-      .find((b) => b.textContent?.includes("다시 시도"))!;
+    expect(activity().textContent).toContain("활동 기록을 불러오지 못했어요");
+    const retryBtn = Array.from(activity().querySelectorAll("button")).find((b) => b.textContent?.includes("다시 시도"))!;
     act(() => retryBtn.click());
     await flush();
-    expect(container.querySelector('[data-testid="agent-detail-cron"]')?.textContent).toContain("Nightly check");
+    expect(activity().textContent).toContain("Nightly check");
+    expect(container.textContent).not.toContain("크론");
 
     // 401 channel lookup is NOT cached permanently and retries on auth recovery (focus)
     vi.mocked(api.getDiscordChannelInfo)
