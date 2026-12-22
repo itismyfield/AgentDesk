@@ -243,6 +243,10 @@ pub(crate) fn controls(capture: &str) -> Controls {
             confirm = Some("Enter to confirm");
         } else if ascii.contains("esc to cancel") {
             confirm = Some("Esc to cancel");
+        } else if ascii.contains("esc to close") {
+            confirm = Some("Esc to close");
+        } else if ascii.contains("esc to go back") {
+            confirm = Some("Esc to go back");
         } else if ascii.contains("enter") && ascii.contains("select") {
             confirm = Some("Enter to select");
         }
@@ -367,7 +371,7 @@ impl ModalScan {
         });
         static PANEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(concat!(
-                r"(?i)(?:^|·)\s*(?:❯\s*)?(?:press )?(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
+                r"(?i)(?:^|·)\s*(?:❯\s*)?(?:press )?(?:esc to (?:cancel|close|go back)|enter to (?:confirm|select))\s*(?:·|$)",
                 r"|^(?:❯\s*(?:\d+[.)]\s*)?|\d+[.)]\s*)(?:allow|deny|reject)\b",
                 r"|(?:(?:^|\?\s+)allow\s*(?:or|[/·])\s*(?:deny|reject)|^(?:allow|deny|reject))(?: (?:once|always|this time))?[.?]?$",
                 r"|^effort(?:$|\s{2,}|:|\s+.*[─\[])|^[←→/ ]+\s*(?:to )?adjust(?:$|\s*·|\s+enter to confirm)",
