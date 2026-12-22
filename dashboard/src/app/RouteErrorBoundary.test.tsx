@@ -365,7 +365,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     const form = container.querySelector("form")!;
     expect(main.className).toContain("bg-[var(--bg)]");
     expect(form.className).toContain("bg-[var(--bg-2)]");
-    expect(form.className).toContain("border-[var(--line)]");
+    expect(form.className).toContain("border-[var(--line-soft)]");
     expect(container.innerHTML).not.toMatch(/bg-gray-|text-gray-|border-gray-/);
   });
 
