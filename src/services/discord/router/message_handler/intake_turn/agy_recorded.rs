@@ -219,7 +219,7 @@ impl Candidate {
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
         if !handoff.is_some_and(|(permit, _)| permit.is_some()) {
-            return Err("agy previous output still has custody".into());
+            return Err(super::intake_turn::replay_start::PREVIOUS_TURN_OPEN.into());
         }
         let nonce = input
             .cancel
@@ -1431,6 +1431,174 @@ mod tests {
                 && posted.len() == 1
                 && notice.contains("세션 불일치")
                 && notice.contains("보존")
+        );
+        assert!(
+            notice.contains("자동으로 실행되지 않으니 다시 보내 주세요")
+                && !notice.contains("유실되지 않습니다"),
+            "{notice}"
+        );
+        let logs = QueueLogs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish();
+        crate::logging::test_capture::pin_callsite_interest();
+        {
+            let _capture = tracing::subscriber::set_default(subscriber);
+            crate::services::discord::turn_finalizer::handle_idle_queue_guard_skip(
+                &shared, &provider, channel, &snapshot,
+            )
+            .await;
+        }
+        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("KICKOFF:") && !logs.contains("recovery remains armed"),
+            "{logs}"
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct QueueLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for QueueLogs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn inputs_waiting_out_a_long_previous_turn_keep_their_budget_and_run_in_order() {
+        use crate::services::discord::{
+            busy_followup_retry_store as retry, idle_queue_take_next_soft_if_ready,
+            increment_global_active, mailbox_enqueue_intervention, mailbox_finish,
+            mailbox_snapshot, mailbox_try_start_turn, make_shared_data_for_tests,
+        };
+        use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let mut shared = make_shared_data_for_tests();
+        let provider = ProviderKind::Antigravity;
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        let channel = ChannelId::new(10196001);
+        let waiting = [MessageId::new(10196011), MessageId::new(10196012)];
+        for message in waiting {
+            let queued = mailbox_enqueue_intervention(
+                &shared,
+                &provider,
+                channel,
+                Intervention {
+                    author_id: serenity::UserId::new(7),
+                    author_is_bot: false,
+                    message_id: message,
+                    queued_generation: shared.restart.current_generation,
+                    source_message_ids: vec![message],
+                    source_message_queued_generations: Vec::new(),
+                    source_text_segments: Vec::new(),
+                    text: format!("waiting {message}"),
+                    mode: InterventionMode::Soft,
+                    created_at: std::time::Instant::now(),
+                    reply_context: None,
+                    has_reply_boundary: false,
+                    merge_consecutive: false,
+                    pending_uploads: Vec::new(),
+                },
+            )
+            .await;
+            assert!(queued.enqueued && !queued.merged);
+        }
+        let start = async |message: MessageId| {
+            let cancel = Arc::new(CancelToken::new());
+            assert!(
+                mailbox_try_start_turn(
+                    &shared,
+                    channel,
+                    cancel.clone(),
+                    serenity::UserId::new(7),
+                    message
+                )
+                .await
+            );
+            increment_global_active(&shared, "agy queued input");
+            cancel
+        };
+        let mut notices = Vec::new();
+        for _ in 0..2 * retry::MAX_BUSY_RETRY_COUNT + 2 {
+            let Some((taken, _, _lease)) =
+                idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
+                    .await
+                    .into_intervention()
+            else {
+                break;
+            };
+            let cancel = start(taken.message_id).await;
+            let mut state = InflightTurnState::new(
+                provider.clone(),
+                channel.get(),
+                None,
+                7,
+                taken.message_id.get(),
+                0,
+                taken.text.clone(),
+                None,
+                None,
+                None,
+                None,
+                0,
+            );
+            state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+            state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+            super::super::intake_turn::replay_start::hand_back_setup(
+                &shared,
+                &state,
+                &cancel,
+                Duration::from_secs(60),
+                "agy previous output still has custody".into(),
+                |_, _, text| {
+                    notices.push(text);
+                    std::future::ready(Ok(MessageId::new(10196100 + notices.len() as u64)))
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let snapshot = mailbox_snapshot(&shared, channel).await;
+        let queued: Vec<_> = snapshot
+            .intervention_queue
+            .iter()
+            .map(|item| {
+                (
+                    item.message_id,
+                    retry::input_class(&provider, channel, item),
+                )
+            })
+            .collect();
+        assert_eq!(
+            queued,
+            waiting.map(|message| (message, retry::RetryClass::Ready))
+        );
+        assert!(notices.is_empty(), "{notices:?}");
+        for message in waiting {
+            let (taken, _, _lease) =
+                idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
+                    .await
+                    .into_intervention()
+                    .expect("waiting input runs after the previous turn");
+            assert_eq!(taken.message_id, message);
+            start(message).await;
+            let finished = mailbox_finish::mailbox_finish_turn(&shared, &provider, channel).await;
+            assert!(finished.removed_token.is_some());
+        }
+        assert!(
+            mailbox_snapshot(&shared, channel)
+                .await
+                .intervention_queue
+                .is_empty()
         );
     }
 
