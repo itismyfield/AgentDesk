@@ -1,3 +1,4 @@
+use super::super::subagent_events::{subagent_parent_tool_use_id, user_status_events};
 use serde_json::Value;
 
 use crate::services::agent_protocol::{
@@ -137,6 +138,7 @@ fn background_bash_task_slots_enabled() -> bool {
 
 use crate::domain::tool_summary::tool_input_value;
 
+#[cfg(test)]
 pub(in crate::services::discord) fn status_events_from_tool_result(
     tool_name: Option<&str>,
     is_error: bool,
@@ -602,107 +604,6 @@ fn content_block_start_status_events(value: &Value, footer_mode_enabled: bool) -
     )
 }
 
-fn user_status_events(value: &Value) -> Vec<StatusEvent> {
-    // #3086: surface a TUI-parity `Done (...)` from each finished subagent's
-    // in-stream `toolUseResult` aggregate (no IO), keyed by the block's own
-    // `tool_use_id` (slot key, #3084). #3086 P1: a BATCHED record has one
-    // aggregate PER subagent — compute each from its own block (never attach the
-    // record-level aggregate to "the first id-bearing block", which mis-routes
-    // A's Done onto B). Legacy single-subagent keeps the record-level aggregate on
-    // the first id-bearing block; the panel drops an end whose id matches no slot.
-    let blocks = value
-        .get("message")
-        .and_then(|message| message.get("content"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-
-    // Per-block aggregates take precedence (each summary attributed to its own
-    // block); the record-level fallback is disabled when any block carries one.
-    let any_block_aggregate = blocks.iter().any(|block| {
-        block.get("type").and_then(Value::as_str) == Some("tool_result")
-            && crate::services::claude_tui::activity::events::summary_from_tool_use_result(block)
-                .is_some()
-    });
-
-    // Legacy single-subagent fallback: the record-level aggregate, owned by the
-    // first id-bearing block (exactly one finished subagent in that shape).
-    let record_summary = if any_block_aggregate {
-        None
-    } else {
-        super::subagent_rollout::subagent_completion_from_record(value)
-    };
-    let record_summary_owner_idx = record_summary.as_ref().and_then(|_| {
-        blocks.iter().position(|block| {
-            block.get("type").and_then(Value::as_str) == Some("tool_result")
-                && block
-                    .get("tool_use_id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| !id.trim().is_empty())
-        })
-    });
-
-    blocks
-        .iter()
-        .enumerate()
-        .flat_map(|(idx, block)| {
-            if block.get("type").and_then(Value::as_str) != Some("tool_result") {
-                return Vec::new();
-            }
-            let is_error = block
-                .get("is_error")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            // #3920: a successful async Agent launch ack keeps its slot alive as a
-            // background subagent across turns (it is NOT a completion).
-            if let Some(events) =
-                super::subagent_rollout::async_launch_promote_events(value, blocks, idx, is_error)
-            {
-                return events;
-            }
-
-            // This block's OWN aggregate (batched case), keyed by THIS block's
-            // tool_use_id; else the legacy record-level aggregate on the first
-            // id-bearing block.
-            let block_completion = super::subagent_rollout::subagent_completion_from_record(block);
-            let completion = block_completion.or_else(|| {
-                if Some(idx) == record_summary_owner_idx {
-                    record_summary.clone()
-                } else {
-                    None
-                }
-            });
-
-            if let Some((summary, agent_id, desc)) = completion {
-                // Pair by this block's own tool_use_id; the panel refuses the
-                // summary unless the id matches a real tracked slot.
-                let tool_use_id = block
-                    .get("tool_use_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                return vec![
-                    StatusEvent::ToolEnd { success: !is_error },
-                    StatusEvent::SubagentEnd {
-                        success: !is_error,
-                        agent_id,
-                        desc,
-                        tool_use_id,
-                        summary: Some(summary),
-                        // A summary-bearing end carries real accounting — a
-                        // genuine completion that always finalizes, never an ack.
-                        ack_only: false,
-                    },
-                ];
-            }
-
-            // #4396: an id-bearing block with NO aggregate still closes an
-            // exactly-id-matched subagent slot (see the helper's docs).
-            super::subagent_rollout::idful_tool_result_close_events(block, is_error)
-                .unwrap_or_else(|| status_events_from_tool_result(None, is_error))
-        })
-        .collect()
-}
-
 fn system_status_events(value: &Value) -> Vec<StatusEvent> {
     let workflow_events = status_events_from_workflow_json(value);
     if !workflow_events.is_empty() {
@@ -746,15 +647,6 @@ fn task_notification_agent_id(value: &Value, kind: &str) -> Option<String> {
 /// Returns the launching Task's tool-use id from a nested subagent record's
 /// top-level `parent_tool_use_id` (Claude Code marks every subagent-internal
 /// record with it). `None` for top-level records → normal panel path.
-fn subagent_parent_tool_use_id(value: &Value) -> Option<String> {
-    ["parent_tool_use_id", "parentToolUseId"]
-        .into_iter()
-        .find_map(|key| value.get(key).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-}
-
 /// Builds [`StatusEvent::SubagentActivity`] events for a nested subagent record,
 /// one per tool_use block, keyed by the parent Task id so the panel updates the
 /// owning slot's recent line with the tool class. Raw nested tool arguments stay

@@ -1,5 +1,5 @@
-use super::placeholder_live_events::{
-    notification_is_error, notification_is_terminal, status_events_from_json,
+use crate::services::claude_tui::activity::events::{
+    agent_id_from_tool_use_result, summary_from_tool_use_result, tool_use_result_is_async_launch,
 };
 use adk_runtime::services::discord::tui_task_card;
 use chrono::{DateTime, Utc};
@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::services::agent_protocol::{StatusEvent, SubagentSummary};
+
 pub enum Event {
     Start {
         tool: String,
@@ -72,7 +73,12 @@ pub fn read_events(
 fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<Event>) {
     let native = || row["sessionId"].as_str().map(str::to_owned);
     if row["type"] == "user" && row["message"]["content"].is_array() {
-        for status in status_events_from_json(row) {
+        let results = if subagent_parent_tool_use_id(row).is_none() {
+            user_status_events(row)
+        } else {
+            Vec::new()
+        };
+        for status in results {
             match status {
                 StatusEvent::SubagentStart {
                     tool_use_id: Some(tool),
@@ -216,4 +222,205 @@ pub(crate) fn read_complete_lines(
         offset += read as u64;
     }
     Ok(offset)
+}
+
+pub fn notification_is_terminal(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "completed"
+            | "done"
+            | "finished"
+            | "success"
+            | "failed"
+            | "error"
+            | "aborted"
+            | "killed"
+            | "stopped"
+            | "cancelled"
+            | "canceled"
+    )
+}
+
+pub fn notification_is_error(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "failed" | "error" | "aborted" | "killed" | "stopped" | "cancelled" | "canceled"
+    )
+}
+
+pub(super) fn subagent_parent_tool_use_id(value: &Value) -> Option<String> {
+    ["parent_tool_use_id", "parentToolUseId"]
+        .into_iter()
+        .find_map(|key| value.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+fn description_from_tool_use_result(value: &Value) -> Option<String> {
+    value
+        .get("toolUseResult")?
+        .as_object()?
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|desc| !desc.is_empty())
+        .map(str::to_string)
+}
+
+fn subagent_completion_from_record(
+    value: &Value,
+) -> Option<(SubagentSummary, Option<String>, Option<String>)> {
+    let (summary, agent_id) = summary_from_tool_use_result(value)?;
+    let desc = description_from_tool_use_result(value);
+    Some((summary, agent_id, desc))
+}
+
+fn idful_tool_result_close_events(block: &Value, is_error: bool) -> Option<Vec<StatusEvent>> {
+    let id = block
+        .get("tool_use_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?;
+    Some(vec![
+        StatusEvent::ToolEnd { success: !is_error },
+        StatusEvent::SubagentEnd {
+            success: !is_error,
+            agent_id: None,
+            desc: None,
+            tool_use_id: Some(id.to_string()),
+            summary: None,
+            ack_only: !is_error,
+        },
+    ])
+}
+
+fn async_launch_promote_events(
+    value: &Value,
+    blocks: &[Value],
+    idx: usize,
+    is_error: bool,
+) -> Option<Vec<StatusEvent>> {
+    let block = blocks.get(idx)?;
+    if is_error {
+        return None;
+    }
+    let record_owns_launch =
+        tool_use_result_is_async_launch(value) && Some(idx) == first_idful_tool_result_idx(blocks);
+    let is_async_launch = tool_use_result_is_async_launch(block) || record_owns_launch;
+    if !is_async_launch {
+        return None;
+    }
+    let tool_use_id = block
+        .get("tool_use_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
+    let agent_id = agent_id_from_tool_use_result(block).or_else(|| {
+        record_owns_launch
+            .then(|| agent_id_from_tool_use_result(value))
+            .flatten()
+    });
+    let desc = tool_use_id
+        .as_ref()
+        .is_none()
+        .then(|| {
+            description_from_tool_use_result(block).or_else(|| {
+                record_owns_launch
+                    .then(|| description_from_tool_use_result(value))
+                    .flatten()
+            })
+        })
+        .flatten();
+    Some(vec![
+        StatusEvent::ToolEnd { success: true },
+        StatusEvent::SubagentStart {
+            subagent_type: None,
+            desc,
+            agent_id,
+            tool_use_id,
+            background: true,
+        },
+    ])
+}
+
+fn first_idful_tool_result_idx(blocks: &[Value]) -> Option<usize> {
+    blocks.iter().position(|block| {
+        block.get("type").and_then(Value::as_str) == Some("tool_result")
+            && block
+                .get("tool_use_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.trim().is_empty())
+    })
+}
+
+pub(super) fn user_status_events(value: &Value) -> Vec<StatusEvent> {
+    let blocks = value
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let any_block_aggregate = blocks.iter().any(|block| {
+        block.get("type").and_then(Value::as_str) == Some("tool_result")
+            && summary_from_tool_use_result(block).is_some()
+    });
+
+    let record_summary = if any_block_aggregate {
+        None
+    } else {
+        subagent_completion_from_record(value)
+    };
+    let record_summary_owner_idx = record_summary
+        .as_ref()
+        .and_then(|_| first_idful_tool_result_idx(blocks));
+
+    blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, block)| {
+            if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                return Vec::new();
+            }
+            let is_error = block
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if let Some(events) = async_launch_promote_events(value, blocks, idx, is_error) {
+                return events;
+            }
+
+            let block_completion = subagent_completion_from_record(block);
+            let completion = block_completion.or_else(|| {
+                if Some(idx) == record_summary_owner_idx {
+                    record_summary.clone()
+                } else {
+                    None
+                }
+            });
+
+            if let Some((summary, agent_id, desc)) = completion {
+                let tool_use_id = block
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                return vec![
+                    StatusEvent::ToolEnd { success: !is_error },
+                    StatusEvent::SubagentEnd {
+                        success: !is_error,
+                        agent_id,
+                        desc,
+                        tool_use_id,
+                        summary: Some(summary),
+                        ack_only: false,
+                    },
+                ];
+            }
+
+            idful_tool_result_close_events(block, is_error)
+                .unwrap_or_else(|| vec![StatusEvent::ToolEnd { success: !is_error }])
+        })
+        .collect()
 }
