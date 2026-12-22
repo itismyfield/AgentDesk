@@ -265,26 +265,29 @@ fn codex_windows_without_a_composer_are_modal_and_live_composers_are_not() {
     use crate::services::tui_o::shadow::ShadowProvider;
 
     let windows = include_str!("../../../../tests/fixtures/tui_input/codex-0.179.0-windows.txt");
-    let observed: Vec<_> = windows
-        .split("=== ")
-        .skip(1)
-        .map(|window| {
-            let (name, pane) = window.split_once('\n').unwrap();
-            (
-                name,
-                judge_pane(ShadowProvider::Codex, pane) == PaneVerdict::Modal,
-                screen::delivery_veto(pane),
-                modal::startup_modal(pane).map(|(reason, _)| reason),
-            )
-        })
-        .collect();
-    assert_eq!(
-        observed,
-        [
-            ("approval", true, Some(Veto::Modal), None),
-            ("trust", true, Some(Veto::Modal), Some("folder trust")),
-            ("idle", false, None, None),
-            ("busy", false, None, None),
-        ]
-    );
+    let quoted = windows.replace("please runcmd", "explain esc to cancel");
+    for windows in [windows, quoted.as_str()] {
+        let observed: Vec<_> = windows
+            .split("=== ")
+            .skip(1)
+            .map(|window| {
+                let (name, pane) = window.split_once('\n').unwrap();
+                (
+                    name,
+                    judge_pane(ShadowProvider::Codex, pane) == PaneVerdict::Modal,
+                    screen::delivery_veto(pane),
+                    modal::startup_modal(pane).map(|(reason, _)| reason),
+                )
+            })
+            .collect();
+        assert_eq!(
+            observed,
+            [
+                ("approval", true, Some(Veto::Modal), None),
+                ("trust", true, Some(Veto::Modal), Some("folder trust")),
+                ("idle", false, None, None),
+                ("busy", false, None, None),
+            ]
+        );
+    }
 }
