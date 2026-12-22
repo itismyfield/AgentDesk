@@ -2,7 +2,7 @@
 mod background;
 pub mod events;
 pub mod processes;
-pub use background::{Background, Child, ChildCompletion};
+pub use background::{Background, Child, ChildCompletion, child_description};
 mod hooks;
 mod poll;
 mod source;
