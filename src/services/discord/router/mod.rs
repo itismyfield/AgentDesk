@@ -41,8 +41,8 @@ pub(super) use intake_gate::{
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use message_handler::set_hosted_tui_promote_busy_for_tests;
 pub(super) use message_handler::{
-    IntakeDeps, defer_promoted_dispatch_if_hosted_tui_busy, hosted_tui_promote_readiness_blocked,
-    start_headless_turn, start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
+    IntakeDeps, hosted_tui_promote_readiness_blocked, start_headless_turn,
+    start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
 };
 pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core, start_exact_retry};
 pub(in crate::services::discord) use ports::ROUTER_PORTS;

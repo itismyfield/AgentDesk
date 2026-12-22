@@ -117,9 +117,9 @@ impl Owner {
             }
             None => {
                 let digest = snapshot.queued_digest(0)?;
-                let binds = snapshot.admission_binds.iter().filter(
-                    |b| matches!(&b.at, BindAt::Queued { index: 0, item } if *item == digest),
-                );
+                let binds = snapshot
+                    .queued_binds(0)
+                    .filter(|b| matches!(&b.at, BindAt::Queued { item } if *item == digest));
                 binds.map(execution).collect()
             }
         };

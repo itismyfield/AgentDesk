@@ -10,7 +10,6 @@ mod already_finalized;
 pub(in crate::services::discord) use already_finalized::DuplicateCleanup;
 pub(super) use already_finalized::already_finalized_active_state;
 pub(in crate::services::discord) mod terminal_release;
-pub(in crate::services::discord) use terminal_release::rearm_queue_backstop_after_mailbox_release;
 
 #[derive(Clone, Copy)]
 struct ReactionCleanupRequest {
@@ -587,96 +586,6 @@ mod tests {
             .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(user_msg_id))
             .await;
         token
-    }
-
-    #[test]
-    fn mailbox_release_backstop_coalesces_duplicate_arms_and_eventually_fires_4906() {
-        with_isolated_runtime_root(|_root| {
-            test_rt().block_on(async {
-                use crate::services::turn_orchestrator::{
-                    Intervention, InterventionMode, SourceMessageTextSegment,
-                };
-                use std::sync::atomic::Ordering;
-
-                let shared = super::super::super::make_shared_data_for_tests();
-                let provider = ProviderKind::Claude;
-                let channel_id = ChannelId::new(4_906_201);
-                let queued_id = MessageId::new(4_906_202);
-                let intervention = Intervention {
-                    author_id: UserId::new(7),
-                    author_is_bot: false,
-                    message_id: queued_id,
-                    queued_generation: crate::services::discord::runtime_store::process_generation(),
-                    source_message_ids: vec![queued_id],
-                    source_message_queued_generations: Vec::new(),
-                    source_text_segments: vec![SourceMessageTextSegment::new(
-                        queued_id,
-                        "queued after mailbox release",
-                    )],
-                    text: "queued after mailbox release".to_string(),
-                    mode: InterventionMode::Soft,
-                    created_at: std::time::Instant::now(),
-                    reply_context: None,
-                    has_reply_boundary: false,
-                    merge_consecutive: false,
-                    pending_uploads: Vec::new(),
-                };
-                let enqueued = shared
-                    .mailbox(channel_id)
-                    .enqueue(
-                        intervention,
-                        crate::services::discord::queue_persistence_context(
-                            &shared,
-                            &provider,
-                            channel_id,
-                        ),
-                    )
-                    .await;
-                assert!(enqueued.enqueued);
-                let fires_before =
-                    crate::services::discord::queue_io::idle_queue_backstop_fires_for_tests();
-
-                assert!(
-                    rearm_queue_backstop_after_mailbox_release(
-                        &shared,
-                        &provider,
-                        channel_id,
-                        true,
-                        "test_mailbox_release",
-                    )
-                    .await
-                );
-                assert!(
-                    !rearm_queue_backstop_after_mailbox_release(
-                        &shared,
-                        &provider,
-                        channel_id,
-                        true,
-                        "test_mailbox_release_duplicate",
-                    )
-                    .await,
-                    "duplicate release/late-cleanup arms must coalesce"
-                );
-                assert_eq!(
-                    shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-                    1,
-                    "exactly one channel backstop is armed"
-                );
-
-                tokio::time::advance(
-                    crate::services::discord::queue_io::idle_queue_backstop_delay_for_tests(),
-                )
-                .await;
-                for _ in 0..8 {
-                    tokio::task::yield_now().await;
-                }
-                assert!(
-                    crate::services::discord::queue_io::idle_queue_backstop_fires_for_tests()
-                        > fires_before,
-                    "the coalesced release backstop must eventually execute its snapshot reconciliation"
-                );
-            });
-        });
     }
 
     #[test]
@@ -1270,23 +1179,6 @@ mod tests {
                         .is_none(),
                     "the late loser must release the matching mailbox token"
                 );
-                assert_eq!(
-                    shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-                    1,
-                    "mailbox release with backlog must arm one coalesced slow backstop"
-                );
-                assert!(
-                    !rearm_queue_backstop_after_mailbox_release(
-                        &shared,
-                        &provider,
-                        channel_id,
-                        true,
-                        "test_late_already_finalized_duplicate",
-                    )
-                    .await,
-                    "the admission edge and explicit duplicate backstop must not arm twice"
-                );
-
                 let released = completion_events
                     .try_recv()
                     .expect("late cleanup must publish mailbox release");
