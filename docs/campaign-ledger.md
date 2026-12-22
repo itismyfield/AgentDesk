@@ -17,7 +17,8 @@ more nodes. Saving fewer than 750 nodes rearms it. Completed nodes count toward
 the limit. A write that would retain more than 1,000 nodes still returns HTTP 400.
 
 On an active campaign, PUT/PATCH and an hourly leader job remove completed or
-skipped `land-*` nodes whose last server checkpoint is more than 24 hours old.
+skipped `land-*` and `dc-*` nodes whose last server checkpoint is more than 24
+hours old.
 A write that changes the node restarts that clock. Pruning happens under the
 campaign row lock before enforcing the node limit. A dependency, node wait
 (including the wait saved for an automatic close), or outstanding managed
