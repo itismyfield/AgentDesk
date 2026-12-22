@@ -10,7 +10,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 
 pub use crate::services::dispatched_sessions::{
     DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, KillTmuxOptions,
-    ListDispatchedSessionsQuery, TmuxOutputQuery, UpdateDispatchedSessionBody,
+    ListDispatchedSessionsQuery, SessionOutputQuery,
 };
 
 /// GET /api/dispatched-sessions
@@ -34,20 +34,6 @@ pub async fn hook_session(
         Json(body),
     )
     .await
-}
-
-/// DELETE /api/dispatched-sessions/cleanup — manual: delete disconnected sessions
-pub async fn cleanup_sessions(
-    State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::cleanup_sessions(State(state)).await
-}
-
-/// DELETE /api/dispatched-sessions/gc-threads — periodic: delete stale thread sessions
-pub async fn gc_thread_sessions(
-    State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::gc_thread_sessions(State(state)).await
 }
 
 /// DELETE /api/dispatched-sessions/webhook — delete a session by session_key
@@ -112,52 +98,19 @@ pub async fn clear_session_id_by_key(
     ))
 }
 
-/// PATCH /api/dispatched-sessions/:id
-pub async fn update_dispatched_session(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-    Json(body): Json<UpdateDispatchedSessionBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::update_dispatched_session(
-        State(state),
-        Path(id),
-        Json(body),
-    )
-    .await
-}
-
-/// GET /api/sessions/{id}/tmux-output?lines=N
-pub async fn tmux_output(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<i64>,
-    Query(params): Query<TmuxOutputQuery>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    crate::services::dispatched_sessions::tmux_output(
-        State(state),
-        headers,
-        Path(id),
-        Query(params),
-        crate::services::discord::admin_host_guard::session_key_refusal_port,
-        false,
-    )
-    .await
-}
-
 /// GET /api/sessions/{id}/output?lines=N
 pub async fn session_output(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Query(params): Query<TmuxOutputQuery>,
+    Query(params): Query<SessionOutputQuery>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    crate::services::dispatched_sessions::tmux_output(
+    crate::services::dispatched_sessions::session_output(
         State(state),
         headers,
         Path(id),
         Query(params),
         crate::services::discord::admin_host_guard::session_key_refusal_port,
-        true,
     )
     .await
 }

@@ -94,20 +94,8 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         ),
         ("cluster.nodes.*", fields_of::<ClusterNodeConfig>()),
         (
-            "cluster.blackout_windows.*.*",
-            fields_of::<ClusterBlackoutWindowConfig>(),
-        ),
-        (
-            "cluster.dispatch_routing",
-            fields_of::<ClusterDispatchRoutingConfig>(),
-        ),
-        (
             "cluster.intake_routing",
             fields_of::<ClusterIntakeRoutingConfig>(),
-        ),
-        (
-            "cluster.semaphores.*",
-            fields_of::<ClusterSemaphoreConfig>(),
         ),
         ("kanban", fields_of::<KanbanConfig>()),
         ("placeholder", fields_of::<PlaceholderConfig>()),

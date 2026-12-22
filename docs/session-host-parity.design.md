@@ -5,6 +5,7 @@
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/tmux_watcher/codex_replacement_tests.rs -->
 # 세션 호스트·표면·진입점 통합 설계 — #8118·#8125·#8128·#8122
+<!-- doc-path-refs: removed src/services/claude_tui/tui_relay.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/live_agent_recovery.rs src/services/discord/health/watcher_respawn.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/rebind_runtime.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/restore_inflight/output_paths.rs -->

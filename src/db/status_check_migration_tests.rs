@@ -919,7 +919,19 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "trigger:decision_input_events:adk_decision_selected_wakeup",
             ],
         ),
-        (255, &["column_default:message_outbox.bot.command"]),
+        (
+            255,
+            &[
+                "!table:resource_locks",
+                "!table:test_phase_runs",
+                "!table:messages",
+                "!table:message_outbox_redrive_audit",
+                "!table:dispatch_semaphore_holdings",
+                "table:issue_specs",
+                "table:transcript_rotation_requests",
+            ],
+        ),
+        (256, &["column_default:message_outbox.bot.command"]),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {

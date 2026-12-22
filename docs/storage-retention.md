@@ -12,8 +12,7 @@ Prerequisite context:
 
 - [#1091 / 909-2] Dynamic maintenance scheduler (`register_maintenance_job` /
   `spawn_maintenance_scheduler`) — **dead as of #5463**: it has zero registered
-  jobs and zero callers, so the dynamic slice of `/api/cron-jobs`
-  (`services::maintenance::list_maintenance_jobs`) is permanently empty. Every
+  jobs and zero callers. Every
   job below actually runs on the `src/server/maintenance` registry: node-local file
   sweeps on every node, everything else on the leader.
 - [#1092 / 909-3] Storage maintenance jobs wired: `target_sweep`,
@@ -75,7 +74,6 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `api_friction_events`                  | 90 days; repeat-pattern detection now counts events in this 90-day window instead of all time | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
 | PG `memento_feedback_turn_stats`          | 90 days (on `stat_date`, a `YYYY-MM-DD` string); the stats feedback totals now cover this 90-day window instead of all time | `DELETE` | `storage.db_retention` | Weekly   |
 | PG `dispatch_events`                      | 90 days, any dispatch status                | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
-| PG `message_outbox_redrive_audit`         | 90 days (on `requested_at`); a row stays while its `message_outbox` row exists, so the same idempotency key still replays | `DELETE` | `storage.db_retention` | Weekly   |
 | PG `auto_queue_entry_transitions`         | 90 days; kept: every transition of an entry whose run is open, and each live entry's latest transition and latest `skipped` one (phase gate `manual_skip`) | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
 | PG `dispatch_delivery_events`             | 90 days, superseded `failed` attempts only; kept: the one non-failed row per delivery key (sent/reserved/... dedupe record, unique by 0046), each key's latest attempt, each dispatch's latest row, every row of a `pending`/`dispatched` dispatch | `DELETE` (on `created_at`) | `storage.db_retention` | Weekly   |
 | PG `auto_queue_entry_dispatch_history`    | No own window: a row goes by `ON DELETE CASCADE` when either parent is deleted — its entry (a terminal entry whose `completed_at` is over 30 days old while its run is `completed` or `cancelled`) or its dispatch (`completed`, 90 days on `completed_at`); while both exist, admin reconcile and retry-owner lookups read it | None (CASCADE) | `storage.db_retention` (via parents) | Weekly   |
@@ -196,11 +194,8 @@ If post-rebuild size exceeds **30 GB**, something is wrong — see §6.
 
 The leader scheduler and each node's local scheduler start the jobs registered in
 `src/server/maintenance` on server boot. No operator action is required beyond
-restarting `dcserver` after the deploy. Verify:
-
-```bash
-curl -s http://localhost:8791/api/cron-jobs | jq '.[] | select(.name | startswith("storage."))'
-```
+restarting `dcserver` after the deploy. Verify in the dcserver log that the
+`storage.*` jobs ran.
 
 Each of `storage.target_sweep`, `storage.worktree_orphan_sweep`,
 `storage.hang_dump_cleanup`, `storage.db_retention` should be present with
@@ -234,8 +229,7 @@ weekly tick is cheaper than a manual step. Still, on the very first deploy:
     ```
 
 - **Postgres**: `storage.db_retention` runs weekly and is self-bootstrapping.
-  No manual DELETEs recommended. There is no manual-trigger API
-  (`/api/cron-jobs` is read-only); wait for the next scheduled run.
+  No manual DELETEs recommended. There is no manual-trigger API; wait for the next scheduled run.
 
 ---
 
@@ -272,7 +266,7 @@ and link it from the tracking issue.
 | logs/                   | <MB>       | TBD               |
 | PG total                | <GB>       | TBD               |
 
-Job run counts (from /api/cron-jobs):
+Job run counts (from the dcserver log):
 
 - storage.target_sweep: <n> runs, <n> errors
 - storage.worktree_orphan_sweep: <n> runs, <n> errors
@@ -313,9 +307,7 @@ Possible causes:
 1. **sccache not hitting cache.** Check `sccache --show-stats`. If "Compile
    requests" is high but "Cache hits" is low, the cache isn't warmed. See
    `docs/ci/sccache-setup.md` §4.
-2. **`storage.target_sweep` not running.** Confirm via `/api/cron-jobs` that the
-   job is `enabled: true` and `last_run_at` is within the last 30 days. If
-   `last_status = "error"`, inspect logs for "target_sweep completed" entries —
+2. **`storage.target_sweep` not running.** Look for "target_sweep completed" entries in the dcserver log within the last 30 days —
    the tracing line includes `cargo_sweep_available` and `invoked_sweep`, which
    localize the failure immediately.
 3. **`cargo-sweep` binary missing on the host.** The job logs a warning and
@@ -324,7 +316,7 @@ Possible causes:
 
 ### 6.2 Worktrees pile up under `~/.adk/release/worktrees/`
 
-- Check that the hourly job is running: `/api/cron-jobs | grep worktree_orphan_sweep`.
+- Check that the hourly job is running: look for `worktree_orphan_sweep` in the dcserver log.
 - If Postgres is down, the job self-skips to avoid false-positive deletes —
   you'll see a `pg_unavailable = true` log entry. Restore PG first.
 - The orphan detector compares directory paths against

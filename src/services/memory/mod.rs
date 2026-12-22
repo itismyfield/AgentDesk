@@ -1,5 +1,4 @@
 pub mod memento;
-mod memento_throttle;
 pub mod memento_writer_guard;
 mod runtime_state;
 
@@ -17,7 +16,6 @@ pub use memento::{
     MementoBackend, MementoRememberRequest, SessionAnchorRequest, load_session_anchor_snapshot,
     resolve_memento_agent_id, resolve_memento_workspace, sanitize_memento_workspace_segment,
 };
-pub use memento_throttle::{memento_call_metrics_snapshot, note_memento_tool_feedback_trigger};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_state::with_memento_test_endpoint;

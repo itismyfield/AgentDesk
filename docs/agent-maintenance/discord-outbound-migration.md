@@ -411,7 +411,6 @@ These overlap with §B.3 in some places — counted once here.
 | `src/server/routes/discord.rs` (`channel_messages`) | GET-only proxy to `discord.com/api/v10/channels/{id}/messages` |
 | `src/server/routes/discord.rs` (`channel_info`) | GET-only proxy to `/channels/{id}` |
 | `src/server/routes/discord.rs` (`list_bindings`) | DB-only, no Discord call |
-| `src/server/routes/messages.rs:61` (`create_message`) | INSERT into `messages` (postgres), not a Discord send |
 
 Dashboard never sends to Discord through these routes; the dashboard's send
 button hits the manual outbound API, which is covered under §3.A

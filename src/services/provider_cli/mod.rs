@@ -11,7 +11,7 @@ pub mod upgrade;
 pub use canary::{AgentInfo, select_canary_agent};
 pub use context::ProviderExecutionContext;
 pub use diagnostics::{
-    MigrationDiagnostics, ProviderCliActionRequest, ProviderCliStatusResponse, ProviderDiagnostics,
+    MigrationDiagnostics, ProviderCliStatusResponse, ProviderDiagnostics,
     migration_state_wire_value,
 };
 pub use registry::{

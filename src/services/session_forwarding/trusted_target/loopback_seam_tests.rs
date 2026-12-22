@@ -27,7 +27,6 @@ impl ForwardDnsResolver for Answers {
 
 fn cluster(origin: &str, allow_private: bool, allow_insecure_http: bool) -> ClusterConfig {
     let node = ClusterNodeConfig {
-        max_concurrent_dispatches: None,
         trusted_forward_origin: Some(origin.into()),
         allow_private_forwarding: allow_private,
         allow_insecure_http_forwarding: allow_insecure_http,

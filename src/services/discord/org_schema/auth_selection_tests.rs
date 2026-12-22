@@ -178,12 +178,6 @@ fn legacy_auth_paths_reexport_the_same_items() {
         write,
         org_writer::set_provider_primary_profile_at as fn(_, _, _) -> _
     ));
-    let channel_write: fn(&std::path::Path, &str, Option<&str>) -> Result<(), String> =
-        repository::set_channel_auth_profile_at;
-    assert!(std::ptr::fn_addr_eq(
-        channel_write,
-        org_writer::set_channel_auth_profile_at as fn(_, _, _) -> _
-    ));
     let read: fn() -> HashMap<String, ProviderAuthProfileDef> =
         crate::services::provider_auth_profile::queries::provider_auth_catalog;
     assert!(std::ptr::fn_addr_eq(

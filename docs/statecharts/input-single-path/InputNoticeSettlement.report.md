@@ -1,4 +1,5 @@
 # Input notice settlement and iMessage echo
+<!-- doc-path-refs: removed src/server/routes/messages.rs -->
 
 ## #8813 HTTP turn start
 

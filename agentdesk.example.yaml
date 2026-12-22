@@ -29,10 +29,8 @@ cluster:
   # HTTPS by default, have path `/`, and contain no userinfo, query, or fragment.
   nodes:
     example-main-node:
-      max_concurrent_dispatches: 4
       trusted_forward_origin: "https://main.example.net:8791"
     example-worker-node:
-      max_concurrent_dispatches: 4
       # Private RFC1918, IPv6 ULA, and Tailscale CGNAT addresses require this
       # node-specific opt-in. Loopback, link-local, metadata, unspecified,
       # multicast, and deprecated IPv6 site-local fec0::/10 targets remain
@@ -44,11 +42,6 @@ cluster:
       # together with allow_private_forwarding. HTTP to public or mixed DNS is
       # always rejected. HTTPS private forwarding does not need this flag.
       # allow_insecure_http_forwarding: true
-  blackout_windows:
-    example-main-node:
-      - start: "23:00"
-        end: "23:30"
-        reason: "maintenance"
   # Intake routing is opt-in. Keep disabled until runners advertise
   # intake_worker capability and the operator is ready to test observe/enforce.
   intake_routing:
