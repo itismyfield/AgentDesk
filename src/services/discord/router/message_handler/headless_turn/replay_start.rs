@@ -44,13 +44,13 @@ pub(super) struct Prepared<'a> {
 }
 
 impl Request<'_> {
-    fn queued_context(&self) -> Result<Option<String>, HeadlessTurnStartError> {
+    fn check_delivery_options(&self) -> Result<(), HeadlessTurnStartError> {
         if metadata_silent_flag(self.metadata) || metadata_delivery_bot(self.metadata).is_some() {
             return Err(HeadlessTurnStartError::Internal(
                 "queued input cannot preserve delivery options".into(),
             ));
         }
-        Ok(build_headless_trigger_context(self.source, self.metadata))
+        Ok(())
     }
 
     fn steering_context(&self) -> Option<String> {
@@ -72,15 +72,29 @@ impl Request<'_> {
         ) {
             use crate::services::agy_acp::recorded_steering::SteeringOffer;
             use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
-            self.queued_context()?;
-            if self.steering_context().is_some() {
+            use crate::services::routines::discord_port::RoutineTurnStartRequest;
+            self.check_delivery_options()?;
+            if crate::services::agy_acp::plan::separate_call(self.provider, self.text)
+                || self.source == Some(RoutineTurnStartRequest::SOURCE)
+                || self.metadata.is_some_and(|metadata| {
+                    ["routine_id", "routine_run_id", "routine_run_mode"]
+                        .iter()
+                        .any(|key| metadata.get(*key).is_some())
+                })
+            {
                 return self.enqueue().await.map(Some);
             }
             let offered = acp_steer::offer_body(
                 self.shared,
                 self.channel.get(),
                 self.reservation.user_msg_id().get(),
-                async { Some(decision_drain::turn_input(self.text)) },
+                async {
+                    Some(render_input_chunks(
+                        &[],
+                        self.steering_context(),
+                        decision_drain::turn_input(self.text),
+                    ))
+                },
             )
             .await;
             match offered {
@@ -113,13 +127,14 @@ impl Request<'_> {
             mailbox_enqueue_intervention, mailbox_has_blocking_active_turn,
             schedule_deferred_idle_queue_kickoff,
         };
+        self.check_delivery_options()?;
         let entry = turn_deliver::soft_input(
             self.reservation.user_msg_id(),
             self.owner,
             decision_drain::turn_input(self.text),
             self.metadata,
             Some("http_start"),
-            self.queued_context()?,
+            build_headless_trigger_context(self.source, self.metadata),
         );
         let outcome =
             mailbox_enqueue_intervention(self.shared, self.provider, self.channel, entry).await;

@@ -14,16 +14,13 @@ CANONICAL = {
     Path("src/db/replay_disposition/hold_notice/outbox.rs"),
     Path("src/services/message_outbox.rs"),
 }
-TEST_ONLY_PATHS = {
-    Path("src/services/message_outbox_circuit_authority_tests.rs"),
-}
 
 
 def audit(root: Path) -> list[str]:
     findings: list[str] = []
     for path in sorted((root / "src").rglob("*.rs")):
         relative = path.relative_to(root)
-        if relative in CANONICAL or relative in TEST_ONLY_PATHS:
+        if relative in CANONICAL:
             continue
         text = path.read_text(encoding="utf-8")
         if not OUTBOX_CANDIDATE.search(text):

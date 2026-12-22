@@ -152,11 +152,11 @@ fn write(
             })?,
     );
     let target = target()?;
+    let screen = composer_ready(&target, cancel, COMPOSER_READY_WAIT, working_dir)
+        .inspect_err(|reason| crate::services::claude_tui::owner_input::vetoed(reason))?;
     if owned {
-        owned_composer(&target, cancel, working_dir)?
-    } else {
-        composer_ready(&target, cancel, COMPOSER_READY_WAIT, working_dir)?;
-    };
+        owned_admission(&screen)?;
+    }
     restore().inspect_err(|_| {
         if owned {
             crate::services::claude_tui::owner_input::vetoed("pending_restore_refused");

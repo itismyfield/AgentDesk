@@ -89,11 +89,9 @@ impl Producer {
                     crate::services::tui_input::human_frame::history::v2::scoped_channel_ticket()?;
                 if ticket.channel_id != producer.key.channel_id.get()
                     || ticket.owning_episode
-                        != producer.intent.episode(
-                            ticket.key["identity"]["primary"]
-                                .as_u64()
-                                .ok_or("native original missing")?,
-                        )?
+                        != producer
+                            .intent
+                            .episode(ticket.key.primary().ok_or("native original missing")?)?
                 {
                     return Err(NoKey::from("native input owner changed"));
                 }

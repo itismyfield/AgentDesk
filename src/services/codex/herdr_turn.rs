@@ -620,8 +620,6 @@ fn owned_composer(
     if cancel_requested(cancel) {
         return Err(owned_hold("cancelled"));
     }
-    use crate::services::codex_tui::busy_inject::{Veto, admit};
-
     let capture = target
         .capture_ansi(-80)
         .ok_or_else(|| owned_hold("capture_unavailable"))?;
@@ -629,14 +627,18 @@ fn owned_composer(
         crate::services::claude_tui::owner_input::vetoed("startup_modal");
         return Err(SubmissionError::Legacy(error));
     }
-    admit(&capture, true).map_err(|veto| {
+    owned_admission(&capture)
+}
+
+fn owned_admission(capture: &str) -> Result<(), SubmissionError> {
+    use crate::services::codex_tui::busy_inject::{Veto, admit};
+    admit(capture, true).map_err(|veto| {
         owned_hold(if veto == Veto::Modal {
             "Modal"
         } else {
             "capture_unavailable"
         })
-    })?;
-    Ok(())
+    })
 }
 
 /// The launch of `turn`, for tests outside this module.

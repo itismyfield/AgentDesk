@@ -20,7 +20,7 @@ pub struct Header<'a> {
 
 /// The name the idle `[User: …]` header shows: whitespace collapsed, brackets and braces made
 /// parentheses, and `user <id>` when nothing is left.
-pub(crate) fn author_name(name: &str, id: impl std::fmt::Display) -> String {
+pub fn author_name(name: &str, id: impl std::fmt::Display) -> String {
     let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let base = if collapsed.is_empty() {
         format!("user {id}")

@@ -253,7 +253,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
                 crate::services::tui_input::human_frame::history::v2::scoped_channel_ticket()?;
             let attempt = serde_json::from_value::<
                 crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef,
-            >(ticket.key.clone())
+            >(ticket.key.to_value())
             .map_err(|error| error.to_string())?;
             let id = crate::services::turn_orchestrator::native_settlement::AttemptId {
                 namespace,

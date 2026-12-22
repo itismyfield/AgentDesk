@@ -14,6 +14,7 @@
 <!-- doc-path-refs: removed src/server/routes/message_outbox.rs src/services/message_outbox_recovery.rs src/services/message_outbox_recovery_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/stall_alert.rs src/services/discord/inflight/removal/custody_notice.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/adoption.rs -->
+<!-- doc-path-refs: removed src/services/message_outbox_circuit_authority_tests.rs -->
 
 좌표 기준 `92c480f00afc91d795607e4d15bf992d99a4f8c4` (S13 완료, 2026-11-12). 검색 모집단·원시 로그·정적 일치 행 수는 설계 기준 `5c3ed37cddc80036fa8a274419b0219f49926704`의 집계를 유지한다. 운영 설정·운영 DB는 열지 않았다. 함수·cfg(test)·입력/tx는 해당 소스와 대조했으며 숫자는 호출/실행 횟수가 아니다.
 

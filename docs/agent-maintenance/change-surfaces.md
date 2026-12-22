@@ -809,7 +809,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/tui_o/writer/pieces.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
-- `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`
 - `src/services/turn_orchestrator/native_settlement.rs`
 - `src/services/turn_orchestrator/native_settlement/state.rs`

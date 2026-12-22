@@ -242,6 +242,46 @@ async fn local_stop_continuation_is_not_an_idle_terminal() {
     );
 }
 
+#[tokio::test]
+async fn local_command_cannot_settle_a_continued_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let mut settled = Vec::new();
+    for (name, end) in [
+        (
+            "quiet stop summary",
+            json!({"type":"system","subtype":"stop_hook_summary","toolUseID":"stop",
+                "preventedContinuation":false,"hookErrors":[],"hookAdditionalContext":[],"stopReason":""}),
+        ),
+        (
+            "turn duration",
+            json!({"type":"system","subtype":"turn_duration"}),
+        ),
+    ] {
+        let r = Rig::new();
+        r.append(json!({"type":"result"}));
+        r.append(json!({"type":"user","uuid":"real","message":{"content":"work"}}));
+        r.append(end);
+        r.raw(&r.ctx, "Stop", "stop", false, true);
+        assert_eq!(
+            collector::observe(&r.session).foreground,
+            Foreground::Unknown,
+            "{name}"
+        );
+        r.append(json!({"type":"user","uuid":"cmd","message":{"content":"/letter"}}));
+        r.append(json!({"type":"system","subtype":"local_command","parentUuid":"cmd"}));
+        if collector::observe(&r.session).foreground == Foreground::Idle {
+            settled.push(name);
+        }
+        r.append(json!({"type":"system","subtype":"turn_duration"}));
+        assert_eq!(
+            collector::observe(&r.session).foreground,
+            Foreground::Idle,
+            "{name}: the continued turn's own end still settles it"
+        );
+    }
+    assert!(settled.is_empty(), "settled by /letter alone: {settled:?}");
+}
+
 struct Immediate(LivePorts);
 impl Ports for Immediate {
     fn binding_seq(&self, channel: u64) -> Result<u64, String> {

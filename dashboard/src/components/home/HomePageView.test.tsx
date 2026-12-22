@@ -26,6 +26,10 @@ vi.mock("../../contexts/WorkspaceContext", () => ({
     refreshAgents: vi.fn(),
   }),
 }));
+vi.mock("../decisions/decisionModel", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../decisions/decisionModel")>(),
+  useOpenDecisions: () => ({ data: { open_count: 0, decisions: [], next_cursor: null }, isError: false }),
+}));
 vi.mock("./useHomeData", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./useHomeData")>();
   return {

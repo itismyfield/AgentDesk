@@ -169,4 +169,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     pub fn read_sources_for_test(&mut self) -> Vec<UnitKey> {
         self.read_sources()
     }
+
+    pub fn collect_settled_for_test(&mut self) {
+        self.collect_settled();
+    }
 }

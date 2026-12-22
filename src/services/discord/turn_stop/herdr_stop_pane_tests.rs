@@ -942,6 +942,41 @@ fn herdr_text_stop_rejects_finished_or_unwitnessed_foreground() {
 }
 
 #[test]
+fn a_finished_herdr_turn_answers_a_stop_once_a_passing_transition_ends() {
+    use crate::services::session_host::herdr_socket_rig_tests::NODE;
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+
+    with_pool(|pool, root, runtime| {
+        let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, 860));
+        let (shared, provider, channel) = (&case.shared, &case.provider, case.channel);
+        case.append_claude_row(json!({
+            "type":"system","subtype":"turn_duration","timestamp":chrono::Utc::now(),"sessionId":"parent"
+        }));
+        case.screen(false);
+        let finish = crate::services::discord::mailbox_finish_turn;
+        let finished = runtime.block_on(finish(shared, provider, channel));
+        assert!(finished.removed_token.is_some());
+        let _turns = TestConfirmation::new(channel.get());
+        let hosts = crate::config::session_hosts::force_for_test;
+        let _hosts = hosts(Some(NODE), &[(channel.get(), NODE)]);
+        let _registry = case.rig.registry_on_this_thread();
+
+        let reply = runtime.block_on(async {
+            let transition = shared.session_transition_locks.acquire(channel);
+            let transition = transition.await.unwrap();
+            let ended = async {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                drop(transition);
+            };
+            tokio::join!(run_slash_stop(shared, provider, channel), ended).0
+        });
+
+        assert_eq!(reply.text(), "중지할 활성 턴이 없어요.");
+        assert_eq!(case.escapes(), 0);
+    });
+}
+
+#[test]
 fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
     use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;

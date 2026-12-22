@@ -136,6 +136,44 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
 }
 
 #[test]
+fn a_finished_turn_on_another_host_has_no_active_turn_to_stop() {
+    let fx = Fixture::new();
+    fx.serve(Server::Live);
+    run(async {
+        let (shared, _registry) = runtime().await;
+        let provider = ProviderKind::Claude;
+        for (n, finished, answer) in [
+            (0, true, "중지할 활성 턴이 없어요."),
+            (
+                1,
+                false,
+                "이 세션의 호스트를 확인하지 못해 중지하지 않았어요. 턴은 계속 진행돼요.",
+            ),
+        ] {
+            let channel = ChannelId::new(5_340_620_000 + n * 10);
+            let name = format!("AgentDesk-claude-i9737-{n}");
+            mark(&name, Mark::Herdr);
+            let token = bound_token(&provider, &name);
+            start(&shared, channel, &token).await;
+            if finished {
+                token.mark_completion_cleanup();
+            }
+
+            let typed = begin_user_stop(&shared, &provider, channel, true, "!stop").await;
+            let slash = crate::services::discord::commands::stop::run_slash_stop;
+            let slash = slash(&shared, &provider, channel).await;
+
+            assert_eq!(slash.text(), answer);
+            assert_eq!(matches!(typed, CommandStop::NoActiveTurn), finished);
+            assert_eq!(matches!(typed, CommandStop::ActiveTurnRefused), !finished);
+            assert!(!token.cancelled.load(Ordering::SeqCst));
+            assert!(mailbox_holds(&shared, channel, &token).await);
+        }
+    });
+    assert_eq!(fx.take_calls(), Vec::<String>::new());
+}
+
+#[test]
 fn a_judged_cancel_leaves_a_turn_that_replaced_the_judged_one() {
     let _fx = Fixture::new();
     run(async {
