@@ -66,13 +66,13 @@ const SECTION_LABELS: Partial<Record<AppSectionId, [string, string]>> = {
 };
 
 export function projectTone(project: Pick<HomeLegacySummary, "status" | "node_counts" | "pending_approvals">): DotTone {
-  if (project.pending_approvals.length > 0 || (project.node_counts.failed ?? 0) > 0 || (project.node_counts.blocked ?? 0) > 0) return "warn";
-  if (project.status === "active") return (project.node_counts.running ?? 0) > 0 ? "info" : "ok";
+  if (project.pending_approvals.length > 0 || project.node_counts.failed > 0 || project.node_counts.blocked > 0) return "warn";
+  if (project.status === "active") return project.node_counts.running > 0 ? "info" : "ok";
   return "neutral";
 }
 
 const openCount = (project: HomeLegacySummary) =>
-  Math.max(0, project.node_total - (project.node_counts.completed ?? 0) - (project.node_counts.skipped ?? 0));
+  Math.max(0, project.node_total - project.node_counts.completed - project.node_counts.skipped);
 
 function SidebarProjects({ isKo }: { isKo: boolean }) {
   const scope = useProjectScope();
