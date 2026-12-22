@@ -7,7 +7,6 @@ pub(crate) enum Home<'a> {
     Known(&'a str),
     Unknown,
     Conflict,
-    StorageUnknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +58,6 @@ pub(crate) fn choose_target<'a>(snapshot: &Snapshot<'a>) -> Target<'a> {
         Home::Known(home) => home,
         Home::Unknown => return Target::Held(Held::HomeUnknown),
         Home::Conflict => return Target::Held(Held::HomeConflict),
-        Home::StorageUnknown => return Target::Held(Held::StorageUnknown),
     };
     let [a, b] = snapshot.pair;
     if a.trim().is_empty() || b.trim().is_empty() || a == b {

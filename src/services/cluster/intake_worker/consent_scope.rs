@@ -1,32 +1,21 @@
-use super::BeforeEffects;
-use crate::db::intake_outbox::IntakeOutboxRow;
-use crate::db::intake_outbox_status::IntakeOutboxStatus;
-use crate::services::cluster::intake_worker::WorkerScopeKey;
+use super::*;
 
-tokio::task_local! {
-    static BEFORE_EFFECTS: std::cell::RefCell<Option<BeforeEffects>>;
+#[cfg(unix)]
+pub(super) fn verified(
+    proof: BeforeEffects,
+    request: &IntakeRequest,
+    waits: CheckpointWaits,
+) -> Option<BeforeEffects> {
+    intake_request_from_row(proof.row(), waits)
+        .is_ok_and(|original| original == *request)
+        .then_some(proof)
 }
 
-pub(crate) fn take(key: WorkerScopeKey) -> Option<BeforeEffects> {
-    let WorkerScopeKey { .. } = key;
-    BEFORE_EFFECTS
-        .try_with(|slot| slot.borrow_mut().take())
-        .ok()
-        .flatten()
-}
-
-pub(crate) async fn scope<T>(
-    key: WorkerScopeKey,
-    row: &IntakeOutboxRow,
-    execution: impl std::future::Future<Output = T>,
-) -> T {
-    let WorkerScopeKey { .. } = key;
-    let mut spawned = row.clone();
-    spawned.status = IntakeOutboxStatus::Spawned;
-    BEFORE_EFFECTS
-        .scope(
-            std::cell::RefCell::new(Some(BeforeEffects(spawned))),
-            execution,
-        )
-        .await
+impl WorkerTurn {
+    pub fn into_request(self) -> Result<IntakeRequest, &'static str> {
+        #[cfg(unix)]
+        verified(self.proof, &self.request, self.waits)
+            .ok_or("worker request does not match spawned intake")?;
+        Ok(self.request)
+    }
 }

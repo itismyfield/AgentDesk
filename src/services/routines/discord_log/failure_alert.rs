@@ -90,7 +90,7 @@ impl RoutineDiscordLogger {
             Err(error) => return RoutineDiscordLogStatus::failed(error),
         };
         let status = self
-            .log_actionable_to_routine_target_with_ttl(
+            .log_to_routine_target(
                 thread_store,
                 &routine.id,
                 &routine.name,
@@ -99,7 +99,7 @@ impl RoutineDiscordLogger {
                 CONSECUTIVE_FAILURES_REASON_CODE,
                 &session_key,
                 &message,
-                CONSECUTIVE_FAILURES_ALERT_TTL_SECS,
+                Some(CONSECUTIVE_FAILURES_ALERT_TTL_SECS),
             )
             .await;
         if status.status != "ok" {

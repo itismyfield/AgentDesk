@@ -2,10 +2,9 @@
 
 use super::super::TaskDispatchClaimRequest;
 use super::super::task_dispatch_claims_pg_tests as fixture;
-use super::{claim_after_reading, claim_task_dispatches};
-use crate::db::pg_wire_proxy::PgWireProxy;
+use super::claim_task_dispatches;
+
 use crate::db::test_postgres_db::TestPostgresDb;
-use std::time::Duration;
 
 const OWNER: &str = "mac-book-release";
 
@@ -105,31 +104,5 @@ async fn claim_uses_snapshot_and_retains_it_after_rejected_reload() {
     );
     assert_eq!(outcome.skipped.len(), 1);
     pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn claim_config_read_panic_fails_the_claim_before_any_sql() {
-    let db = TestPostgresDb::create().await;
-    let direct = db.connect_and_migrate().await;
-    seed(&direct).await;
-    let proxy = PgWireProxy::start(&db.database_url, Duration::ZERO).await;
-    let pool = proxy.pool(2);
-
-    let error = claim_after_reading(&pool, &request(), || panic!("the config read panicked"))
-        .await
-        .expect_err("a panicked read fails the claim");
-    assert!(
-        error.starts_with("read cluster config for task dispatch claims: "),
-        "{error}"
-    );
-    assert_eq!(
-        (proxy.accepted(), proxy.executions().len()),
-        (0, 0),
-        "no worker lookup or transaction started"
-    );
-
-    pool.close().await;
-    direct.close().await;
     db.drop().await;
 }

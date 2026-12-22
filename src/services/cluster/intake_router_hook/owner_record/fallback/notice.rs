@@ -1,7 +1,5 @@
 //! Stable transition identity and message preparation, without an event producer or sender.
 
-use poise::serenity_prelude::{CreateAllowedMentions, CreateMessage, Nonce};
-
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 use crate::services::message_outbox::dedupe_key_for_message;
 
@@ -105,19 +103,4 @@ pub(crate) fn prepare(
         dedupe_key,
         content,
     }))
-}
-
-impl Notice {
-    pub(crate) fn discord_message(&self) -> CreateMessage {
-        CreateMessage::new()
-            .content(&self.content)
-            .nonce(Nonce::String(self.nonce.clone()))
-            .enforce_nonce(true)
-            .allowed_mentions(
-                CreateAllowedMentions::new()
-                    .all_users(false)
-                    .all_roles(false)
-                    .everyone(false),
-            )
-    }
 }

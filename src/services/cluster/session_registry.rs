@@ -130,7 +130,6 @@ impl SessionRegistry {
     /// change that was published (or `None` if the entry was identical and no
     /// event was sent — idempotent reconciles do not spam the broadcast
     /// channel).
-    #[allow(dead_code)] // exercised only by #[cfg(test)] registry tests
     pub fn upsert(
         &self,
         matched: MatchedChannel,
@@ -216,7 +215,6 @@ impl SessionRegistry {
     }
 
     /// Single-entry lookup by tmux session name. Lock-cheap read.
-    #[allow(dead_code)] // exercised only by #[cfg(test)] registry tests
     pub fn lookup(&self, session_name: &str) -> Option<RegisteredSession> {
         self.inner
             .read()
@@ -229,7 +227,6 @@ impl SessionRegistry {
         self.inner.read().expect("session registry read lock").len()
     }
 
-    #[allow(dead_code)] // pairs with len(); exercised only by #[cfg(test)] tests
     pub fn is_empty(&self) -> bool {
         self.inner
             .read()
