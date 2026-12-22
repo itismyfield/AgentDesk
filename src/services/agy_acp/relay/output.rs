@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Entry, Record};
+use crate::domain::tool_summary::tool_key;
 use crate::services::agy_acp::{
     model::ModelOptions,
     protocol::{ToolCall, first_text, native_command_with_exit},
@@ -93,11 +94,11 @@ impl Tool {
             .as_str()
             .filter(|name| !name.trim().is_empty());
         let ids = ["edit_file", "call_mcp_tool", "manage_task", "update_steps"];
-        let title = call.title.filter(|name| ids.contains(name));
+        let title = call.title.map(tool_key);
         self.name = named
             .map(wire::bounded)
             .or(self.name.take())
-            .or_else(|| title.map(str::to_owned));
+            .or_else(|| title.filter(|name| ids.contains(&name.as_str())));
         let paths = [
             "AbsolutePath",
             "TargetFile",
@@ -121,26 +122,20 @@ impl Tool {
         }
     }
 
-    fn card(&self, finished: bool) -> Option<String> {
-        let name = match self.name.as_deref() {
-            Some("update_steps") => return None,
-            Some(name) => name,
-            None if self.steps_only => return None,
-            None => match self.kind.as_deref() {
-                Some("execute") => "Bash",
-                Some("read") => "Read",
-                Some("edit") => "Edit",
-                Some("write") => "Write",
-                Some("search") => "Grep",
-                Some("fetch") => "WebFetch",
-                _ if !finished && self.title.as_deref().is_none_or(str::is_empty) => return None,
-                _ => "",
-            },
-        };
-        let location = match self.locations.as_slice() {
-            [location] => Some(location),
+    fn card_name(&self) -> Option<&str> {
+        self.name.as_deref().or(match self.kind.as_deref() {
+            Some("execute") => Some("Bash"),
+            Some("read") => Some("Read"),
+            Some("edit") => Some("Edit"),
+            Some("write") => Some("Write"),
+            Some("search") => Some("Grep"),
+            Some("fetch") => Some("WebFetch"),
             _ => None,
-        };
+        })
+    }
+
+    fn card(&self, name: &str) -> String {
+        let location = self.locations.first().filter(|_| self.locations.len() == 1);
         let input = json!({
             "ServerName": self.mcp_server,
             "ToolName": self.mcp_tool,
@@ -159,8 +154,7 @@ impl Tool {
             Some("cancelled" | "canceled") => '·',
             _ => '?',
         };
-        let cwd = self.cwd.as_deref();
-        Some(render_activity_tool(name, &input.to_string(), cwd, status))
+        render_activity_tool(name, &input.to_string(), self.cwd.as_deref(), status)
     }
 }
 
@@ -210,7 +204,6 @@ impl TurnOutput {
                 })
                 .map_or(0, |index| index + 1)
         };
-        let tool_card = |id: &str| self.tools.get(id).and_then(|tool| tool.card(finished));
         let mut rendered = Vec::new();
         let mut activity = self.activity[..end].iter().enumerate().peekable();
         while let Some((ordinal, (body_offset, item))) = activity.next() {
@@ -226,7 +219,19 @@ impl TurnOutput {
                     }
                     render_activity_thought(&block)
                 }
-                Activity::Tool(id) => tool_card(id).into_iter().collect(),
+                Activity::Tool(id) => {
+                    let Some(tool) = self.tools.get(id) else {
+                        continue;
+                    };
+                    match tool.card_name() {
+                        _ if tool.name.is_none() && tool.steps_only => continue,
+                        Some(name) if tool_key(name) == "update_steps" => continue,
+                        None if !finished && tool.title.as_deref().is_none_or(str::is_empty) => {
+                            break;
+                        }
+                        name => vec![tool.card(name.unwrap_or_default())],
+                    }
+                }
             };
             rendered.extend(payloads.into_iter().enumerate().map(|(piece, payload)| {
                 RenderedActivity {

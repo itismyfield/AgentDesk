@@ -7,7 +7,7 @@ mod code_mode;
 #[cfg(test)]
 mod redact_boundary_tests;
 
-fn tool_key(name: &str) -> String {
+pub(crate) fn tool_key(name: &str) -> String {
     name.trim()
         .strip_prefix("functions.")
         .unwrap_or(name.trim())
@@ -915,12 +915,8 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
             None => shell_text(field(&value, &["command", "cmd"])?, cwd),
         },
         "Read" | "Edit" | "Write" => {
-            let paths: &[&str] = if key == "edit_file" {
-                &["Path", "path"]
-            } else {
-                &["file_path", "path", "notebook_path"]
-            };
-            let path = path_text(field(&value, paths)?, cwd)?;
+            let paths = ["file_path", "path", "Path", "notebook_path"];
+            let path = path_text(field(&value, &paths)?, cwd)?;
             Some(match edit_counts(&value) {
                 Some((added, removed)) => format!("{path} (+{added} −{removed})"),
                 None => path,
