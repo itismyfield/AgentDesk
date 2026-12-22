@@ -194,6 +194,29 @@ pub(crate) fn precondition_changed_response(
     )
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Default, serde::Serialize)]
+pub(crate) struct SessionReconcileResponse {
+    ok: bool,
+    session_key: String,
+    reconciled: bool,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'static str>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mailbox_foreground_released: Option<bool>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mailbox_release_verdict: Option<&'static str>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qualification: Option<&'static str>,
+}
+
 /// POST /api/sessions/{session_key}/reconcile-stale-turn
 pub async fn reconcile_stale_turn(
     State(state): State<AppState>,
@@ -229,23 +252,26 @@ pub async fn reconcile_stale_turn(
                 }
                 None => crate::services::discord::zombie_foreground_release::ZombieForegroundReleaseOutcome::default(),
             };
-            Ok(ok(serde_json::json!({
-                "ok": true,
-                "session_key": session_key,
-                "reconciled": true,
-                "status": "idle",
-                "mailbox_foreground_released": release.released,
-                "mailbox_release_verdict": release.verdict_str(),
-                "qualification": qualification.as_str(),
+            Ok(ok(serde_json::json!(SessionReconcileResponse {
+                ok: true,
+                session_key,
+                reconciled: true,
+                reason: None,
+                status: Some("idle"),
+                mailbox_foreground_released: Some(release.released),
+                mailbox_release_verdict: Some(release.verdict_str()),
+                qualification: Some(qualification.as_str()),
             })))
         }
         crate::services::stale_turn_reconciler::SessionReconcileOutcome::Unchanged => {
-            Ok(ok(serde_json::json!({
-                "ok": true,
-                "session_key": session_key,
-                "reconciled": false,
-                "reason": "session is live, or has an inflight turn record, \
-                           or its tmux evidence was not terminal",
+            Ok(ok(serde_json::json!(SessionReconcileResponse {
+                ok: true,
+                session_key,
+                reason: Some(
+                    "session is live, or has an inflight turn record, \
+                     or its tmux evidence was not terminal"
+                ),
+                ..Default::default()
             })))
         }
         crate::services::stale_turn_reconciler::SessionReconcileOutcome::PreconditionChanged(

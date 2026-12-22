@@ -2,6 +2,7 @@ use crate::utils::format::is_no_reply_only;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionTranscriptEventKind {
@@ -16,6 +17,7 @@ pub enum SessionTranscriptEventKind {
     System,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTranscriptEvent {
     pub kind: SessionTranscriptEventKind,
