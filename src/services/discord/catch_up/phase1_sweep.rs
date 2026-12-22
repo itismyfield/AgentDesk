@@ -50,9 +50,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         CatchUpRetryScanDecision::Proceed(retry_state) => retry_state,
         CatchUpRetryScanDecision::SkipConsumed => return Phase1ChannelOutcome::default(),
     };
-    // #4156: remember the budget this scan consumed so phase-2 can carry it
-    // forward even when phase-1 does not itself re-arm (which would leave the
-    // pending map empty by phase-2 time).
     if let Some(state) = retry_state {
         consumed_retry_states_this_cycle.insert(channel_id, state);
     }
@@ -80,7 +77,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
             return Phase1ChannelOutcome::default();
         }
         RuntimeChannelBindingStatus::Unknown => {
-            // An unread Recent or held range cannot yield a newer phase-2 settlement.
             if matches!(fetch_mode, CatchUpFetchMode::Recent)
                 || retry_state.is_some_and(|state| state.is_exhausted_hold())
             {
@@ -145,8 +141,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         phase1_read_through.insert(channel_id, newest.id.get());
     }
 
-    // Get bot's own user ID to filter out self-messages
-    // Collect existing message IDs in queue for dedup
     let known_snapshot = mailbox_snapshot(shared, channel_id).await;
     let (mut known_arms, mut existing_ids) = recovery_known_arms_and_ids(&known_snapshot);
     let fence = crate::services::discord::queue_io::held_sources::merge_v2_held_sources;
@@ -186,9 +180,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     )
     .await;
 
-    // #1227: emit a breakdown line for EVERY scanned channel — including
-    // 0-recovery — so operator can distinguish "no missed messages" from
-    // "limit too small" / "filter ate them" without re-reading the code.
     let ts = chrono::Local::now().format("%H:%M:%S");
     if stats.recovered > 0 {
         tracing::info!(target: "agentdesk::services::discord::catch_up",
@@ -235,7 +226,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     } else if matches!(fetch_mode, CatchUpFetchMode::Recent)
         && let Some(oldest) = messages.iter().map(|message| message.id.get()).min()
     {
-        // This is a query floor before the first observed input, not completion evidence.
         scan_progress::advance(
             provider,
             channel_id,

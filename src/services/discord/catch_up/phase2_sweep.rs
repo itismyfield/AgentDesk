@@ -79,17 +79,13 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         return 0;
     }
 
-    // Find the newest bot response (first bot message in newest-first order)
     let last_bot_idx = recent.iter().position(|m| {
         Some(m.author.id.get()) == current_bot_user_id && !m.content.trim().is_empty()
     });
 
-    // No bot response found — skip (new/inactive channel).
     let Some(last_bot_idx) = last_bot_idx else {
         return 0;
     };
-    // A bot post (e.g. a queued placeholder) answers nothing intake never recorded, so inputs
-    // past both the live intake checkpoint and phase 1's read range stay unanswered too.
     let live_checkpoint = shared.last_message_ids.get(&channel_id).map(|v| *v);
     let unrecorded = live_checkpoint
         .or_else(|| phase1_read_through.get(&channel_id).copied())
@@ -97,7 +93,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
             let floor = (phase1_read_through.get(&channel_id))
                 .map_or(checkpoint, |&read| read.max(checkpoint));
             let past = recent.iter().take_while(|m| m.id.get() > floor).count();
-            // Only an input extends the slice; our own posts alone keep the channel quiet.
             (recent[..past].iter())
                 .rposition(|m| Some(m.author.id.get()) != current_bot_user_id)
                 .map_or(0, |oldest_input| oldest_input + 1)
@@ -119,7 +114,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     )
     .await
     else {
-        // Phase 1 owns its read range, and /clear can advance the scan floor during the query.
         channel_scan.rearm_after_receipt_failure(provider, |progress| {
             let read_through = progress
                 .max(scan_after)
@@ -142,20 +136,13 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         });
         return 0;
     };
-    // Notice replies come from the whole fetched page, as in phase 1, not only the slice.
     let noticed = super::classification::noticed_messages(&recent, current_bot_user_id);
 
-    // Collect existing queue IDs for dedup from the same snapshot used for
-    // capacity so the initial phase2 claim boundary is internally coherent.
     let mailbox = mailbox_snapshot(shared, channel_id).await;
     let remaining_capacity = catch_up_remaining_queue_capacity(mailbox.intervention_queue.len());
-    // #5996: keep the arm that answered for each id — only the arm can say
-    // whether a membership carries the evidence an advance must earn.
     let (mut known_arms, mut existing_ids) = recovery_known_arms_and_ids(&mailbox);
     let fence = crate::services::discord::queue_io::held_sources::merge_v2_held_sources;
     fence(shared, channel_id, &mut known_arms, &mut existing_ids).await;
-    // Phase 1's ledger consult, re-read per channel. A Settled outcome
-    // skips (no enqueue): an answered message is never re-surfaced.
     #[cfg(unix)]
     super::super::outbound::completed_turn_ledger::o_pending::project(
         shared,
