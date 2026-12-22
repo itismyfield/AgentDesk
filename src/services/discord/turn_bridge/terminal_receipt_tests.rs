@@ -154,7 +154,7 @@ async fn run_with(
     let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
     bridge.completion_tx = Some(completion_tx);
     let (tx, rx) = std::sync::mpsc::channel();
-    super::super::bridge_entry_persist::spawn_turn_bridge(
+    super::super::spawn_turn_bridge(
         shared.clone(),
         cancel.clone(),
         rx,

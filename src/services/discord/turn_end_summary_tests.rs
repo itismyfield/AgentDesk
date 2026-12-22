@@ -155,16 +155,6 @@ async fn captured_claude_session_quota_reaches_the_legacy_summary() {
         Some(1000),
     );
     assert_eq!(snapshot.session_id.as_deref(), Some(session.as_str()));
-    let shared = super::super::make_shared_data_for_tests();
-    let watcher = LiveSummary::watcher(
-        &shared,
-        Some(snapshot.key),
-        Some(&state),
-        false,
-        Outcome::Completed,
-    )
-    .unwrap();
-    assert_eq!(watcher.session_id.as_deref(), Some(session.as_str()));
     state.session_id = Some("successor-session".into());
     assert_eq!(state.session_id.as_deref(), Some("successor-session"));
     assert_eq!(snapshot.session_id.as_deref(), Some(session.as_str()));

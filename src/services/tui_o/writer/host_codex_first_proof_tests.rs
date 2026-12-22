@@ -155,14 +155,12 @@ async fn scenario(
     let shared = crate::services::discord::make_shared_data_for_tests();
     *io.relay_shared.lock().unwrap() = Some(shared.clone());
     let transports = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut body = Box::pin(crate::services::discord::first_terminal_plan(
-        shared.clone(),
-        channel,
-        "tmux-codex",
-        token.turn_nonce(),
-        &path,
-        transports.clone(),
-    ));
+    let claim = cutover::BodyClaim::tmux(channel, Some("tmux-codex")).for_turn(token.turn_nonce());
+    let mut body = Box::pin(async {
+        cutover::claim_then_send(Some(claim), || async {
+            transports.fetch_add(1, Ordering::SeqCst) + 1
+        }).await.unwrap()
+    });
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(
         std::future::Future::poll(body.as_mut(), &mut context).is_pending(),

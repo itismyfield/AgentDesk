@@ -61,7 +61,7 @@ pub fn prove_claude_input(root: &std::path::Path, row: &mut InflightTurnState) {
     row.turn_start_offset = Some(0);
     row.last_offset = file.metadata().unwrap().len();
     row.tui_terminal_source_file_identity =
-        Some(crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(&file));
+        Some(crate::services::tui_o::shadow::capture::file_identity(&file.metadata().unwrap()));
     #[cfg(unix)]
     {
         crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(&session)

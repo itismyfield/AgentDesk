@@ -478,9 +478,6 @@ mod tests {
                     channel_id,
                     provider.clone(),
                     "requester".to_string(),
-                    None,
-                    None,
-                    true,
                 )
                 .await;
                 let blocked_snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
@@ -511,9 +508,6 @@ mod tests {
                     channel_id,
                     provider,
                     "requester".to_string(),
-                    None,
-                    None,
-                    true,
                 )
                 .await;
                 assert_eq!(
@@ -585,9 +579,6 @@ mod tests {
                     channel_id,
                     provider,
                     "requester".to_string(),
-                    None,
-                    None,
-                    true,
                 )
                 .await;
 
@@ -636,9 +627,6 @@ mod tests {
                     channel_id,
                     provider,
                     "requester".to_string(),
-                    None,
-                    None,
-                    true,
                 )
                 .await;
 
@@ -734,9 +722,6 @@ mod tests {
                 channel_id,
                 provider.clone(),
                 "requester".to_string(),
-                None,
-                None,
-                true,
             )
             .await;
             let queue = super::super::mailbox_snapshot(&shared, channel_id)
