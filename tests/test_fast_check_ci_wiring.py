@@ -390,10 +390,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
         steps = fake_jobs["test"]["steps"]
         rust_cache = next(step for step in steps if pinned_action(step.get("uses"), "Swatinem/rust-cache"))
         self.assertEqual(rust_cache["with"], {
-            "cache-targets": False,
+            "cache-targets": True,
             "cache-bin": False,
-            "shared-key": "cargo-dependencies-v2",
-            "save-if": "${{ github.ref == 'refs/heads/main' }}",
+            "shared-key": "cargo-target-debug0-v1",
+            "save-if": False,
         })
         prev_cache = next(step for step in steps if step.get("id") == "prev_bin_cache")
         self.assertTrue(pinned_action(prev_cache.get("uses"), "actions/cache"))
@@ -2212,6 +2212,32 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 (job_id, retry_name, "        timeout-minutes: 3\n",
                  "        timeout-minutes: 3\n        continue-on-error: true\n", checkout_error),
             ))
+
+    def test_linux_jobs_restore_one_target_archive_that_only_main_rust_build_saves(self) -> None:
+        shared_key = "cargo-target-debug0-v1"
+        prefixes = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
+        users, savers, key_envs = set(), [], set()
+        for path in (PR_WORKFLOW, MAIN_WORKFLOW, FAKE_WORKFLOW):
+            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_id, job in workflow["jobs"].items():
+                for step in job.get("steps", []):
+                    options = step.get("with", {})
+                    if not pinned_action(step.get("uses"), "Swatinem/rust-cache") or options["shared-key"] != shared_key:
+                        continue
+                    users.add((path.name, job_id))
+                    self.assertIs(options["cache-targets"], True)
+                    env = {**workflow["env"], **job.get("env", {}), **step.get("env", {})}
+                    key_envs.add(tuple(sorted((k, str(v)) for k, v in env.items() if k.startswith(prefixes))))
+                    if options["save-if"] is not False:
+                        savers.append((path.name, job_id, options["save-if"]))
+        shared = {"rust_build", "lint", "test_non_lib", "scripts", "scripts_windows"}
+        self.assertEqual(users, {(path.name, job) for path in (PR_WORKFLOW, MAIN_WORKFLOW) for job in shared}
+                         | {(FAKE_WORKFLOW.name, "test")})
+        self.assertEqual(len(key_envs), 1, "a differing CARGO/RUST env changes the rust-cache key and misses silently")
+        self.assertEqual([saver[:2] for saver in savers], [(MAIN_WORKFLOW.name, "rust_build")])
+        for ref, cold, saves in (("refs/heads/main", "", True), ("refs/heads/main", "1", False), ("refs/pull/1/merge", "", False)):
+            with self.subTest(ref=ref, cold=cold):
+                self.assertEqual(eval_expression(savers[0][2], {"github.ref": ref, "env.ADK_CI_COLD_BUILD": cold}), saves)
 
     def test_ci_sccache_server_outlives_the_uncached_lib_test_rustc(self) -> None:
         # The lib-test rustc runs 20+ minutes after the last cached request; hardening pins only the PR env.
