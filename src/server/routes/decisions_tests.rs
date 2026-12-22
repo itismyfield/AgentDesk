@@ -399,76 +399,39 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
     let mine = "ab".repeat(32);
     let post = ("POST", "/api/decisions");
     let (head, moved_head) = ("a1".repeat(20), "b2".repeat(20));
-    let (approve, reject) = (Some(1_i16), Some(2_i16));
+    let (lp, yes) = ("landing_prep", Some((owner, Some(1_i16))));
     let cases = [
         (
             "approved",
-            "landing_prep",
-            Some(json!({"head_sha": head.to_uppercase()})),
-            Some((owner, approve)),
+            lp,
+            json!({"head_sha": head.to_uppercase()}),
+            yes,
         ),
-        ("undecided", "landing_prep", Some(json!({})), None),
-        (
-            "rejected",
-            "landing_prep",
-            Some(json!({})),
-            Some((owner, reject)),
-        ),
-        (
-            "opinion-only",
-            "landing_prep",
-            Some(json!({})),
-            Some((owner, None)),
-        ),
-        (
-            "stranger",
-            "landing_prep",
-            Some(json!({})),
-            Some((stranger, approve)),
-        ),
+        ("undecided", lp, json!({}), None),
+        ("rejected", lp, json!({}), Some((owner, Some(2)))),
+        ("opinion-only", lp, json!({}), Some((owner, None))),
+        ("stranger", lp, json!({}), Some((stranger, Some(1)))),
         (
             "other-campaign",
-            "landing_prep",
-            Some(json!({"campaign_id": "elsewhere"})),
-            Some((owner, approve)),
+            lp,
+            json!({"campaign_id": "elsewhere"}),
+            yes,
         ),
-        (
-            "other-node",
-            "landing_prep",
-            Some(json!({"node_id": "elsewhere"})),
-            Some((owner, approve)),
-        ),
-        (
-            "other-sha",
-            "landing_prep",
-            Some(json!({"head_sha": moved_head})),
-            Some((owner, approve)),
-        ),
-        (
-            "other-phase",
-            "landing_prep",
-            Some(json!({"phase": "review"})),
-            Some((owner, approve)),
-        ),
-        (
-            "earlier-attempt",
-            "repair",
-            Some(json!({})),
-            Some((owner, approve)),
-        ),
-        ("unbound", "landing_prep", None, Some((owner, approve))),
+        ("other-node", lp, json!({"node_id": "elsewhere"}), yes),
+        ("other-sha", lp, json!({"head_sha": moved_head}), yes),
+        ("other-phase", lp, json!({"phase": "review"}), yes),
+        ("earlier-attempt", "repair", json!({}), yes),
+        ("unbound", lp, Value::Null, yes),
     ];
-    let ask = |node: &str, phase: &str, changed: &Option<Value>| {
+    let ask = |node: &str, phase: &str, changed: &Value| {
         let mut body = ask_body(node);
         body["idempotency_key"] = json!(node);
         body["options"][0]["key"] = json!("go");
         body["options"][1]["key"] = json!("stop");
-        if let Some(changed) = changed {
+        if let Some(changed) = changed.as_object() {
             let mut bound = json!({"campaign_id": "gate", "node_id": node, "phase": phase,
                 "head_sha": head, "attempt": 0, "approve": "go"});
-            for (field, value) in changed.as_object().unwrap() {
-                bound[field] = value.clone();
-            }
+            bound.as_object_mut().unwrap().extend(changed.clone());
             body["campaign_wait"] = bound;
         }
         body
@@ -500,20 +463,14 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
             continue;
         };
         let (id, serial) = (asked[index], index as u64);
-        assert!(
-            requests::begin_publication(&pool, id, 11, 12, 13, &[])
-                .await
-                .unwrap()
-        );
+        let (thread_id, message_id) = (7_438_100 + serial, 7_438_200 + serial);
         let posted = requests::PublicationOutcome::Disabled {
-            thread_id: 7_438_100 + serial,
-            message_id: 7_438_200 + serial,
+            thread_id,
+            message_id,
         };
-        assert!(
-            requests::settle_publication(&pool, id, posted)
-                .await
-                .unwrap()
-        );
+        let begun = requests::begin_publication(&pool, id, 11, 12, 13, &[]).await;
+        let settled = requests::settle_publication(&pool, id, posted).await;
+        assert!(begun.unwrap() && settled.unwrap(), "{node}");
         let request = requests::load(&pool, id).await.unwrap().unwrap();
         let said = (actor, 7_438_300 + serial);
         let admitted = discussion::admit(&pool, &request, said, ordinal, "답")
