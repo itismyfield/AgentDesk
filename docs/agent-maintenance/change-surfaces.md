@@ -1675,6 +1675,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
+- `src/services/discord/turn_finalizer/active_supply.rs`
 - `src/services/discord/turn_finalizer/native_effects.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_stop/codex_stop_delivery.rs`
