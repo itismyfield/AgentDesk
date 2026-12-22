@@ -234,6 +234,17 @@ impl Translations {
         }
     }
 
+    pub(super) fn resume(translated: impl IntoIterator<Item = (usize, usize)>) -> Self {
+        Self {
+            requested: translated.into_iter().collect(),
+            ..Self::new()
+        }
+    }
+
+    pub(super) fn unrequested(&self, ordinal: usize, piece: usize) -> bool {
+        !self.requested.contains(&(ordinal, piece))
+    }
+
     pub(super) fn start(&mut self, candidates: Vec<ThoughtPiece>) {
         if candidates.is_empty() {
             return;

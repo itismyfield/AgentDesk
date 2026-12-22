@@ -4,8 +4,11 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use uuid::Uuid;
 
-use super::translate::Translations;
-use super::{Effect, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease};
+use super::live::{VisibleCard, visible_cards};
+use super::translate::{ThoughtPiece, Translations};
+use super::{
+    Effect, Error, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease,
+};
 use crate::services::agy_acp::relay::{
     Header,
     launch::{RecordedObserver, recover_prompt},
@@ -134,19 +137,29 @@ pub async fn recover_custody(
                     .and_then(|nonce| Uuid::parse_str(nonce).ok())
                     == Some(key.nonce)
             });
-            let mut resumed = ResumedTurn {
-                root,
-                live: &mut activity,
-                translations: Translations::new(),
-                port,
-                delivery,
-            };
+            let mut translations = Translations::resume(activity.translated());
             if same_turn
                 && host == Some(HostRecovery::SameExecution)
                 && let Some(open) = prompt.as_ref().filter(|prompt| prompt.terminal.is_none())
             {
                 let relay = (dir, header, key);
-                match recover_prompt(relay, open, cancel, (gate, epoch), &mut resumed).await {
+                let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
+                let mut resumed = ResumedTurn {
+                    root,
+                    channel,
+                    translations: &mut translations,
+                    steps,
+                };
+                let (recovered, delivered) = tokio::join!(
+                    async move {
+                        recover_prompt(relay, open, cancel, (gate, epoch), &mut resumed).await
+                    },
+                    deliver_resumed(&mut activity, observed, port, delivery),
+                );
+                delivered.map_err(|error| {
+                    StoreError::Rejected(format!("agy resumed activity held: {error:?}"))
+                })?;
+                match recovered {
                     Ok(Some(terminal)) => prompt = Some(terminal),
                     Ok(None) => prompt = snapshot(dir, header, key, false).await?.0,
                     Err(error) => {
@@ -155,7 +168,6 @@ pub async fn recover_custody(
                     }
                 }
             }
-            let mut translations = resumed.translations;
             if let Some(prompt) = prompt {
                 activity
                     .capture(root, &prompt.output, prompt.terminal.as_ref())
@@ -217,15 +229,27 @@ pub async fn recover_custody(
     Ok(settled)
 }
 
-struct ResumedTurn<'a, 'b, P, L> {
-    root: &'a Path,
-    live: &'a mut LiveReplay<'b>,
-    translations: Translations,
-    port: &'a P,
-    delivery: &'a L,
+enum ResumedStep {
+    Cards(Vec<VisibleCard>),
+    Translated(ThoughtPiece),
 }
 
-impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for ResumedTurn<'_, '_, P, L> {
+struct ResumedTurn<'a> {
+    root: &'a Path,
+    channel: u64,
+    translations: &'a mut Translations,
+    steps: tokio::sync::mpsc::UnboundedSender<ResumedStep>,
+}
+
+impl ResumedTurn<'_> {
+    fn hand_over(&self, step: ResumedStep) -> Result<(), String> {
+        self.steps
+            .send(step)
+            .map_err(|_| "agy resumed delivery stopped".into())
+    }
+}
+
+impl RecordedObserver for ResumedTurn<'_> {
     async fn discard(&mut self, _: &str) -> Result<(), String> {
         Err("agy resumed turn keeps its recorded selector".into())
     }
@@ -239,23 +263,53 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for ResumedTurn<'_, '_
     }
 
     async fn flush_background(&mut self) -> Result<(), String> {
-        self.live
-            .apply_translations(&mut self.translations)
-            .map_err(|error| format!("agy thinking edit held: {error:?}"))?;
-        if let Err(error) = self.live.drain_all(self.port, self.delivery).await {
-            tracing::warn!(?error, "agy resumed activity remains in custody");
+        while let Some(thought) = self.translations.next_ready() {
+            self.hand_over(ResumedStep::Translated(thought))?;
         }
         Ok(())
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
-        let thoughts = self
-            .live
-            .capture(self.root, &prompt.output, prompt.terminal.as_ref())
-            .map_err(|error| format!("agy activity capture held: {error:?}"))?;
+        let terminal = prompt.terminal.as_ref();
+        let cards = visible_cards(self.root, self.channel, &prompt.output, terminal);
+        let thoughts = cards
+            .iter()
+            .filter(|card| card.thought && card.show)
+            .map(|card| &card.activity)
+            .filter(|card| self.translations.unrequested(card.ordinal, card.piece))
+            .map(|card| (card.ordinal, card.piece, card.payload.clone()))
+            .collect();
         self.translations.start(thoughts);
-        self.flush_background().await
+        self.hand_over(ResumedStep::Cards(cards))
     }
+}
+
+async fn deliver_resumed(
+    live: &mut LiveReplay<'_>,
+    mut steps: tokio::sync::mpsc::UnboundedReceiver<ResumedStep>,
+    port: &impl LiveTransport,
+    delivery: &impl DeliveryLease,
+) -> Result<(), Error> {
+    while let Some(first) = steps.recv().await {
+        let mut next = Some(first);
+        while let Some(step) = next {
+            match step {
+                ResumedStep::Cards(cards) => {
+                    live.record(cards)?;
+                }
+                ResumedStep::Translated((ordinal, piece, text)) => {
+                    live.apply_translation(ordinal, piece, text)?;
+                }
+            }
+            next = steps.try_recv().ok();
+        }
+        match live.drain_all(port, delivery).await {
+            Err(Error::Authority) => return Err(Error::Authority),
+            Ok(Progress::Complete) => {}
+            result => tracing::warn!(?result, "agy resumed activity remains in custody"),
+        }
+    }
+    Ok(())
 }
 
 async fn snapshot(

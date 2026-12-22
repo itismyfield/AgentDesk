@@ -117,58 +117,35 @@ impl<'a> LiveReplay<'a> {
         output: &TurnOutput,
         terminal: Option<&(u64, RecordedTerminal)>,
     ) -> Result<Vec<ThoughtPiece>, Error> {
-        let finished = matches!(
-            terminal,
-            Some((
-                _,
-                RecordedTerminal::Stop(
-                    StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
-                )
-            ))
-        );
-        let cards = output.render_activity(finished);
-        if cards.is_empty() {
-            return Ok(Vec::new());
-        }
-        let visible = |display: Display| {
-            tool_card_switch::effective(
-                display.global_enabled(),
-                &display.status(root, self.lease.key.destination.get()),
-            )
-        };
-        let tools = visible(Display::Tool);
-        let thoughts = visible(Display::Thinking);
+        let channel = self.lease.key.destination.get();
+        self.record(visible_cards(root, channel, output, terminal))
+    }
+
+    pub(super) fn record(&mut self, cards: Vec<VisibleCard>) -> Result<Vec<ThoughtPiece>, Error> {
+        let mut added = Vec::new();
         for card in cards {
-            let show = match &output.activity[card.ordinal].1 {
-                Activity::Thought(_) => thoughts,
-                Activity::Tool(_) => tools,
-            };
-            self.queue(card, show)?;
+            let previous = self.slots();
+            self.queue(card.activity, card.show)?;
+            if card.thought
+                && let Some(new) = self.cards().get(previous)
+                && let Some(write) = &new.pending
+            {
+                added.push((new.ordinal, new.piece, write.payload.clone()));
+            }
         }
-        let live = self
-            .journal
-            .state()
-            .live
-            .as_ref()
-            .expect("open live journal");
-        Ok(live
-            .cards
+        Ok(added)
+    }
+
+    pub(super) fn translated(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.cards()
             .iter()
-            .filter(|card| {
-                card.translated_payload.is_none()
-                    && matches!(
-                        output.activity.get(card.ordinal),
-                        Some((_, Activity::Thought(_)))
-                    )
-            })
-            .map(|card| {
-                let payload = card
-                    .pending
-                    .as_ref()
-                    .map_or(&card.payload, |write| &write.payload);
-                (card.ordinal, card.piece, payload.clone())
-            })
-            .collect())
+            .filter(|card| card.translated_payload.is_some())
+            .map(|card| (card.ordinal, card.piece))
+    }
+
+    fn cards(&self) -> &[Card] {
+        let live = self.journal.state().live.as_ref();
+        live.map_or(&[], |live| &live.cards)
     }
 
     pub(super) fn apply_translations(
@@ -195,34 +172,12 @@ impl<'a> LiveReplay<'a> {
         if self.journal.state().sealed() {
             return Ok(false);
         }
-        let live = self
-            .journal
-            .state()
-            .live
-            .as_ref()
-            .expect("open live journal");
-        let Some(index) = live
-            .cards
-            .iter()
-            .position(|card| card.ordinal == ordinal && card.piece == piece)
-        else {
+        let Some(index) = self.cards().iter().position(|card| {
+            card.ordinal == ordinal && card.piece == piece && card.translated_payload.is_none()
+        }) else {
             return Ok(false);
         };
-        if live.cards[index].translated_payload.is_some() {
-            return Ok(false);
-        }
-        self.commit(|state| {
-            let card = &mut state.live.as_mut().expect("open live journal").cards[index];
-            card.translated_payload = Some(translated.clone());
-            if let Some(pending) = &card.pending {
-                card.desired = (pending.payload != translated).then_some(translated);
-            } else if card.payload != translated {
-                card.pending = Some(CardWrite {
-                    payload: translated,
-                    attempt: Attempt::Prepared,
-                });
-            }
-        })?;
+        self.commit(|state| activity_card(state, index).translated_payload = Some(translated))?;
         Ok(true)
     }
 
@@ -265,15 +220,16 @@ impl<'a> LiveReplay<'a> {
             }
         }
         let write = CardWrite {
-            payload: card
-                .and_then(|index| live.cards[index].translated_payload.clone())
-                .unwrap_or(activity.payload),
+            payload: activity.payload,
             attempt: Attempt::Prepared,
         };
         if let Some(index) = card {
             let old = &live.cards[index];
             if old.body_offset != activity.body_offset {
                 return Err(damage("agy activity moved within its turn").into());
+            }
+            if old.translated_payload.is_some() {
+                return Ok(Progress::Complete);
             }
             if let Some(pending) = &old.pending {
                 let desired = (pending.payload != write.payload).then_some(write.payload);
@@ -513,7 +469,8 @@ impl<'a> LiveReplay<'a> {
         let Some(card) = state.live.as_ref().and_then(|live| live.cards.get(index)) else {
             return Ok(Progress::Complete);
         };
-        let Some(pending) = card.pending.as_ref() else {
+        let required = card.pending.is_some();
+        let Some(pending) = card.pending.clone().or_else(|| translation_edit(card)) else {
             return Ok(Progress::Complete);
         };
         let channel = self.lease.key.destination.get();
@@ -538,6 +495,9 @@ impl<'a> LiveReplay<'a> {
                 .as_ref()
                 .is_none_or(|receipt| receipt.bot == *bot)
         }) else {
+            if !required {
+                return Ok(Progress::Complete);
+            }
             if card.receipt.is_none() && pending.attempt != Attempt::Prepared {
                 return held(false, "attempt_bot_unverified");
             }
@@ -551,22 +511,21 @@ impl<'a> LiveReplay<'a> {
         let attempt = pending.attempt;
         let receipt = card.receipt.clone();
         let message = if let Some(receipt) = receipt.as_ref() {
-            match self
-                .edit(
-                    (index, attempt),
-                    port,
-                    receipt.message,
-                    bot,
-                    (&previous, &next),
-                )
-                .await?
-            {
-                Some(message) => message,
-                None => {
+            let edited = self
+                .edit(index, port, receipt.message, bot, (&previous, &next))
+                .await;
+            let required = self.cards()[index].pending.is_some();
+            match edited {
+                Ok(Some(message)) => message,
+                Ok(None) | Err(Error::Unconfirmed(_)) if !required => {
+                    return Ok(Progress::Complete);
+                }
+                Ok(None) => {
                     return Ok(Progress::Held(
                         "agy activity edit awaits confirmation".into(),
                     ));
                 }
+                Err(error) => return Err(error),
             }
         } else {
             match attempt {
@@ -632,8 +591,8 @@ impl<'a> LiveReplay<'a> {
             }
         };
         let result = self.commit(|state| {
-            let card = &mut state.live.as_mut().expect("open live journal").cards[index];
-            card.payload = card.pending.take().expect("open activity").payload;
+            let card = activity_card(state, index);
+            card.payload = pending.payload;
             card.receipt = Some(Receipt { message, bot });
             card.pending = card
                 .desired
@@ -653,7 +612,7 @@ impl<'a> LiveReplay<'a> {
 
     async fn edit(
         &mut self,
-        (index, attempt): (usize, Attempt),
+        index: usize,
         port: &impl LiveTransport,
         message: NonZeroU64,
         bot: NonZeroU64,
@@ -661,20 +620,30 @@ impl<'a> LiveReplay<'a> {
     ) -> Result<Option<NonZeroU64>, Error> {
         let channel = self.lease.key.destination.get();
         let read = super::super::confirm::bounded(port.activity(channel, message));
-        let Some(evidence) = guarded(self.gate, self.epoch, read, || Ok(()))
+        let current = guarded(self.gate, self.epoch, read, || Ok(()))
             .await?
             .map_err(Error::Unconfirmed)?
-        else {
-            return Ok(None);
-        };
-        if evidence.id != message || evidence.channel != channel || evidence.bot != bot.get() {
-            return Ok(None);
-        }
-        let current = hash_echo(&evidence.content);
-        if current == hash_echo(&next.payload) {
+            .filter(|found| {
+                found.id == message && found.channel == channel && found.bot == bot.get()
+            })
+            .map(|found| hash_echo(&found.content));
+        if current == Some(hash_echo(&next.payload)) {
             return Ok(Some(message));
         }
-        if current != hash_echo(&previous.payload) || attempt != Attempt::Prepared {
+        let prior = self.cards()[index].pending.clone();
+        if current != Some(hash_echo(&previous.payload)) {
+            if prior.is_none() {
+                self.commit(|state| {
+                    let card = activity_card(state, index);
+                    card.translated_payload = Some(card.payload.clone());
+                })?;
+            }
+            return Ok(None);
+        }
+        if prior
+            .as_ref()
+            .is_some_and(|write| write.attempt != Attempt::Prepared)
+        {
             return Ok(None);
         }
         let request = guarded(
@@ -683,7 +652,10 @@ impl<'a> LiveReplay<'a> {
             port.edit_activity(channel, message, previous, next),
             || {
                 Ok(self.journal.commit(|state| {
-                    activity_write(state, index).attempt = Attempt::HandedOff;
+                    activity_card(state, index).pending = Some(CardWrite {
+                        payload: next.payload.clone(),
+                        attempt: Attempt::HandedOff,
+                    });
                 })?)
             },
         );
@@ -696,7 +668,7 @@ impl<'a> LiveReplay<'a> {
         {
             Post::Created(id) if id == message => Ok(Some(message)),
             Post::NotSent(_) => {
-                self.commit(|state| activity_write(state, index).attempt = Attempt::Prepared)?;
+                self.commit(|state| activity_card(state, index).pending = prior)?;
                 Ok(None)
             }
             _ => Ok(None),
@@ -728,8 +700,63 @@ impl<'a> LiveReplay<'a> {
     }
 }
 
+pub(super) struct VisibleCard {
+    pub activity: RenderedActivity,
+    pub thought: bool,
+    pub show: bool,
+}
+
+pub(super) fn visible_cards(
+    root: &Path,
+    channel: u64,
+    output: &TurnOutput,
+    terminal: Option<&(u64, RecordedTerminal)>,
+) -> Vec<VisibleCard> {
+    let finished = matches!(
+        terminal,
+        Some((
+            _,
+            RecordedTerminal::Stop(
+                StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+            )
+        ))
+    );
+    let cards = output.render_activity(finished);
+    if cards.is_empty() {
+        return Vec::new();
+    }
+    let visible = |display: Display| {
+        tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
+    };
+    let (tools, thoughts) = (visible(Display::Tool), visible(Display::Thinking));
+    cards
+        .into_iter()
+        .map(|activity| {
+            let thought = matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
+            VisibleCard {
+                show: if thought { thoughts } else { tools },
+                thought,
+                activity,
+            }
+        })
+        .collect()
+}
+
+fn translation_edit(card: &Card) -> Option<CardWrite> {
+    card.receipt.as_ref()?;
+    let payload = card.translated_payload.clone()?;
+    (payload != card.payload).then_some(CardWrite {
+        payload,
+        attempt: Attempt::Prepared,
+    })
+}
+
+fn activity_card(state: &mut State, index: usize) -> &mut Card {
+    &mut state.live.as_mut().expect("open live journal").cards[index]
+}
+
 fn activity_write(state: &mut State, index: usize) -> &mut CardWrite {
-    state.live.as_mut().expect("open live journal").cards[index]
+    activity_card(state, index)
         .pending
         .as_mut()
         .expect("open activity")

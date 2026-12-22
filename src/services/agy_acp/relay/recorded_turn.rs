@@ -508,16 +508,12 @@ pub(crate) async fn recover_prompt(
     if update.borrow().epoch() != Some(authority.1) || prompt.terminal.is_some() {
         return Ok(None);
     }
-    let delivering = tokio::sync::Mutex::new(());
-    let expired = async {
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        let _delivered = delivering.lock().await;
-    };
     tokio::select! {
         biased;
         _ = update.changed() => Err("agy recovery controller authority changed".into()),
-        result = reattach_prompt(relay, prompt, cancel, authority, (observer, &delivering)) => result,
-        () = expired => Ok(None),
+        result = tokio::time::timeout(Duration::from_secs(10), reattach_prompt(relay, prompt, cancel, authority, observer)) => {
+            result.unwrap_or(Ok(None))
+        }
     }
 }
 
@@ -528,7 +524,7 @@ async fn reattach_prompt(
     prompt: &output::RecordedPrompt,
     cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
-    (observer, delivering): (&mut impl RecordedObserver, &tokio::sync::Mutex<()>),
+    observer: &mut impl RecordedObserver,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let (dir, header, key) = relay;
     if prompt.ownership() != (key, header.execution_nonce)
@@ -572,14 +568,15 @@ async fn reattach_prompt(
                 cancel.cloned(),
             )
         });
+        driver.read_prompt(relay).await?;
         loop {
+            if let Some(current) = driver
+                .prompt_reader
+                .as_ref()
+                .and_then(output::PromptReader::prompt)
+                .filter(|prompt| prompt.terminal.is_none())
             {
-                let _delivery = delivering.lock().await;
-                let current = driver
-                    .prompt_reader
-                    .as_ref()
-                    .and_then(output::PromptReader::prompt);
-                observer.observed(current.unwrap_or(prompt)).await?;
+                observer.observed(current).await?;
             }
             let ended = {
                 let next = driver.next_prompt(relay, seat.as_ref());
@@ -590,10 +587,7 @@ async fn reattach_prompt(
                         result = next.as_mut() => {
                             break result?.is_some_and(|prompt| prompt.terminal.is_some());
                         }
-                        () = observer.background_ready() => {
-                            let _delivery = delivering.lock().await;
-                            observer.flush_background().await?;
-                        }
+                        () = observer.background_ready() => observer.flush_background().await?,
                     }
                 }
             };
