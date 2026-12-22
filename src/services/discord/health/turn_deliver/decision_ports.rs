@@ -24,8 +24,8 @@ impl DecisionRuntime for HealthRegistry {
         shared.ok_or_else(|| "decision bot unavailable".into())
     }
 
-    async fn announce(&self) -> Result<Arc<discord::Http>, Error> {
-        super::super::resolve_utility_bot_http(self, UtilityBotRole::Announce)
+    async fn command(&self) -> Result<Arc<discord::Http>, Error> {
+        super::super::resolve_utility_bot_http(self, UtilityBotRole::Command)
             .await
             .map_err(|(_, error)| error.into())
     }

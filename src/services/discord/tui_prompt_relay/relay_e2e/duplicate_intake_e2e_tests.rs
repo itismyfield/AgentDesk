@@ -11,7 +11,7 @@ async fn fixture() -> Busy {
         .health_registry
         .as_ref()
         .unwrap()
-        .set_utility_bot_user_id_for_tests(UtilityBotRole::Announce, ANNOUNCE_ID)
+        .set_utility_bot_user_id_for_tests(UtilityBotRole::Command, ANNOUNCE_ID)
         .await;
     busy
 }

@@ -79,10 +79,10 @@ def _post(ctx, invoke, marker, expect_reply, timeout, quiet):
     else:
         response = _receipt(invoke(posts.handoff_args(ctx, marker, expect_reply)), {
             "to_agent_id": ctx.to_agent, "channel_id": channel, "channel_kind": ctx.channel_kind,
-            "bot": "announce", "prefixed": True,
+            "bot": "command", "prefixed": True,
         })
         expected = posts.handoff_content(ctx.from_agent, ctx.to_agent, marker, expect_reply)
-        bot = ctx.announce_bot_id
+        bot = ctx.command_bot_id
     message_id = response.get("message_id")
     if type(message_id) is not str or not message_id.isascii() or not message_id.isdecimal():
         raise SmokeFailure("CLI response has no Discord message ID")
@@ -141,7 +141,7 @@ def main(args, driver, *, admit=None, run=run) -> int:
         print("[e2e] CLI smoke is a standalone Herdr cell scenario", file=sys.stderr)
         return 2
     if args.dry_run:
-        print(f"[e2e] would run {scenario} cell={args.cell}: announce true/false, long send, start-turn, owned force-kill")
+        print(f"[e2e] would run {scenario} cell={args.cell}: command true/false, long send, start-turn, owned force-kill")
         return 0
     if not args.allow_destructive or os.environ.get("AGENTDESK_E2E_ALLOW_DESTRUCTIVE") != "1":
         print("[e2e] CLI smoke requires both destructive opt-ins", file=sys.stderr)
