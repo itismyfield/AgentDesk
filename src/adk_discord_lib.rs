@@ -141,7 +141,6 @@ pub mod services {
     pub use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_hosting;
     pub(crate) use adk_runtime::services::provider_output_guard;
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_host;
     #[cfg(any(test, feature = "test-support"))]
