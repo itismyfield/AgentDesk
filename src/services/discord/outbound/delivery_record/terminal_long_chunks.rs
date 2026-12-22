@@ -2,9 +2,6 @@ use super::{self as dr, WatcherDeliveryTarget};
 use crate::services::discord::SharedData;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-/// Lease-captured immutable identity for a watcher terminal delivery commit.
-/// Exact receipts still require a matching fresh inflight row; the pinned user
-/// message id is used only for post-persist completed-turn settlement.
 #[derive(Clone, Copy)]
 pub struct WatcherDeliveryIdentity {
     pub generation_mtime_ns: i64,
@@ -44,14 +41,6 @@ pub(in crate::services::discord) struct WatcherTerminalDeliveryProof {
     pub(in crate::services::discord) raw_body: String,
 }
 
-/// Admit a delivery epilogue for the captured source identity.
-///
-/// #4911 R10: the returned guard is an admission counter, not mutual exclusion —
-/// it keeps a frontier RESET from rewinding underneath an in-flight delivery, and
-/// nothing more. Two concurrent deliveries are serialized by the record flock in
-/// `delivery_record.rs`, not here, so this must not be read as "the epilogue runs
-/// atomically". Admission gates on the source incarnation only; a concurrent
-/// advance of `committed_offset` is harmless and must not reject a live delivery.
 pub fn begin_watcher_delivery_mutation(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -65,8 +54,6 @@ pub fn begin_watcher_delivery_mutation(
         channel_id,
         identity.lease_reset_incarnation,
     )?;
-    // Re-read under the guard: a reset can no longer land, so an unchanged
-    // generation here holds for the rest of this epilogue.
     (dr::current_generation_mtime_ns(tmux_session_name) == identity.generation_mtime_ns).then_some(
         WatcherDeliveryMutation {
             _guard: guard,
@@ -144,9 +131,6 @@ pub(in crate::services::discord) fn advance_watcher_terminal_delivery(
     }
 }
 
-/// Record only after watcher transport, lease commit, and in-memory advance all
-/// succeed. The mutation guard prevents a reset from crossing the lease-time
-/// identity snapshot and durable record mutation.
 pub fn record_watcher_terminal_delivery(
     target: WatcherDeliveryTarget<'_>,
     identity: WatcherDeliveryIdentity,
@@ -188,10 +172,6 @@ pub fn record_watcher_terminal_delivery(
     }
 }
 
-/// #5071 T1 S3a: returns the guarded result rather than a bare bool so the caller
-/// can both keep its legacy `frontier_committed` decision (via
-/// [`legacy_watcher_delivery_committed`]) and journal the honest distinction
-/// between a durably recorded delivery and a proof-less advance.
 pub(in crate::services::discord) fn commit_legacy_watcher_delivery(
     target: WatcherDeliveryTarget<'_>,
     identity: WatcherDeliveryIdentity,
@@ -212,8 +192,6 @@ pub(in crate::services::discord) fn commit_legacy_watcher_delivery(
     )
 }
 
-/// The legacy frontier-committed predicate, unchanged in meaning: both a durable
-/// record and a proof-less advance moved the watermark.
 pub(in crate::services::discord) fn legacy_watcher_delivery_committed(
     result: GuardedWatcherDeliveryResult,
 ) -> bool {

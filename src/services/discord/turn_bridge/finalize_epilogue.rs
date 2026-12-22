@@ -683,7 +683,6 @@ mod tests {
             let path = rig.root.path().join(format!("{channel}.jsonl"));
             std::fs::write(&path, transcript).unwrap();
             let _confirmation = rig.bind_transcript(&provider, &path).await;
-            // The queue as the mailbox and the disk hold it: items, dispatch marker and lease.
             let held = |channel_id: ChannelId| {
                 let shared = shared.clone();
                 async move {

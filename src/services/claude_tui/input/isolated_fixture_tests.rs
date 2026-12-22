@@ -30,7 +30,6 @@ pub fn wait(phase: &str, mut ready: impl FnMut() -> bool) {
     eprintln!("fixture phase={phase} reached");
 }
 
-/// Append a scripted answer and its idle marker, optionally with an explicit terminal record.
 pub fn append_turn_answer(transcript: &Path, answer: &str, session: Option<&str>, idle: &str) {
     use std::io::Write;
 
@@ -228,7 +227,6 @@ while True:
     }
     root
 }
-/// A composer showing `body` at the prompt, as the frame renderer draws it.
 pub fn screen(body: &str) -> String {
     format!(
         "{}\n❯\u{a0}{}\n{}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
@@ -238,8 +236,6 @@ pub fn screen(body: &str) -> String {
     )
 }
 
-/// A real pane that draws `before`, records the first payload of `frame`'s length, then draws
-/// `own`; each Enter is counted and draws `after`. Returns the pane id.
 pub fn frame_renderer(
     f: &Fixture,
     name: &str,

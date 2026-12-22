@@ -96,7 +96,6 @@ pub(in crate::services::discord) async fn herdr_resume(
     }))
 }
 
-/// Whether the channel's owner takes a synthetic start, the only path a continuation has.
 pub(super) async fn owner_takes(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

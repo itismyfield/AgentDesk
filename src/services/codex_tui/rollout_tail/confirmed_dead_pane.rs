@@ -1,4 +1,3 @@
-// Three EOF probes span two 100ms waits, filtering one transient clean negative without delaying real death for seconds.
 const DEAD_PANE_CONFIRMATIONS: usize = 3;
 
 #[derive(Default)]
@@ -18,7 +17,6 @@ impl ConfirmedDeadPane {
         liveness: crate::services::session_host::HostLiveness,
         rollout: Option<(&std::fs::File, u64)>,
     ) -> bool {
-        // Recheck the opened file after the probe, which may have blocked while the writer appended.
         let quiet = rollout.is_none_or(|(file, offset)| {
             file.metadata()
                 .is_ok_and(|metadata| metadata.len() <= offset)

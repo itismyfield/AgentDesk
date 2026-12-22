@@ -938,8 +938,6 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
     }
 }
 
-/// A host reboot after every logged record: the transcript's volume comes back under another
-/// device number, so each recorded identity keeps its inode and loses its device.
 fn reboot_renumbers_the_volume() {
     use crate::services::tui_prompt_dedupe::binding_events as events;
     let shift = |source: Option<&mut Value>| {
@@ -983,7 +981,6 @@ fn a_herdr_execution_retired_by_each_host_reboot_resumes_its_renumbered_transcri
         assert_eq!(fx.row(), Some(HostedState::Bound), "turn {turn}");
         sends += 2;
         assert_eq!(fx.rig.sends().len(), sends, "turn {turn}");
-        // Recovery retires the execution the reboot ended; its transcript comes back renumbered.
         let HostedRecord::Known(mut record) = fx.record() else {
             panic!("turn {turn} left no hosted record");
         };
@@ -991,8 +988,6 @@ fn a_herdr_execution_retired_by_each_host_reboot_resumes_its_renumbered_transcri
         fx.store(&record);
         reboot_renumbers_the_volume();
     }
-    // A Retired row of another execution proves nothing about the one that logged the binding:
-    // its renumbered transcript is refused, and nothing is launched, logged or stored.
     let HostedRecord::Known(mut record) = fx.record() else {
         panic!("no hosted record");
     };

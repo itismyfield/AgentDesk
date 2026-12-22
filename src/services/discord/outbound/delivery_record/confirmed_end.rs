@@ -3,19 +3,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns;
 use poise::serenity_prelude::ChannelId;
 
-/// Monotonic-CAS advance of the channel's `confirmed_end_offset` watermark to
-/// `committed_end_offset`, pairing the pre-CAS `.generation` mtime on a real
-/// advance and recording the `tmux_confirmed_end_monotonic` invariant. #3041
-/// P1-1 makes this `pub(in crate::services::discord)`. The watcher commits its
-/// delivery lease and then calls this to advance the watermark INLINE
-/// (synchronously) on a `Delivered` outcome — the lease commit + this inline
-/// advance are the single thing that advances the watermark for the watcher
-/// terminal path (§5.2). (The `TurnFinalizer` actor's `CommitDelivery`/
-/// `ReleaseDelivery` handlers are DORMANT — retained for a later phase, NOT the
-/// live watcher path after the R2 revert.) The monotonic CAS keeps the advance
-/// idempotent: a second `Delivered` commit of an already-confirmed range
-/// observes `cur >= committed_end_offset` and does not move (and does not
-/// refresh the mtime), so no double-advance.
 pub fn advance_watcher_confirmed_end(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -38,9 +25,6 @@ pub fn advance_watcher_confirmed_end(
     );
 }
 
-/// Advance a delivery range only for the immutable source generation captured
-/// with its bytes. Callers hold the relay-frontier mutation guard, so reset
-/// incarnation is stable while this validates and advances.
 pub(in crate::services::discord) fn advance_watcher_confirmed_end_for_generation(
     target: WatcherDeliveryTarget<'_>,
     committed_end_offset: u64,
@@ -60,9 +44,6 @@ pub(in crate::services::discord) fn advance_watcher_confirmed_end_for_generation
     )
 }
 
-/// The `(shared state, provider, channel, tmux session)` tuple every watcher
-/// delivery advance is scoped to. Bundled so the guarded funnel's helpers stay
-/// within the argument-count ratchet instead of carrying an `allow`.
 #[derive(Clone, Copy)]
 pub struct WatcherDeliveryTarget<'a> {
     pub shared: &'a SharedData,

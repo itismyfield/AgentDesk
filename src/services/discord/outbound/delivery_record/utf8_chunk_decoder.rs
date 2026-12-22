@@ -44,13 +44,6 @@ impl Utf8ChunkDecoder {
         decoded
     }
 
-    /// #5979 (I18): the read that refills an EMPTY `all_data`. A watcher rewind
-    /// empties the buffer and re-anchors it at the rewound cursor without reaching
-    /// this decoder, so gluing the abandoned read's split-scalar tail onto the
-    /// replay would re-anchor `all_data` at the tail's offset and shift every
-    /// forwarded `source_span` off the file. A read that does not continue the
-    /// tail drops it; a continuing read (#5833 cancelled-turn resume), an empty
-    /// read, and any read into a non-empty buffer keep the ordinary carry.
     pub fn decode_source_for_buffer(
         &mut self,
         chunk: &[u8],
@@ -64,7 +57,6 @@ impl Utf8ChunkDecoder {
         self.decode_source(chunk, offset, source)
     }
 
-    /// The file offset one past the buffered tail, when there is one.
     fn pending_end_offset(&self) -> Option<u64> {
         self.pending_start_offset
             .and_then(|start| start.checked_add(self.pending.len() as u64))

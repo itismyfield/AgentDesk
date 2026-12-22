@@ -75,37 +75,22 @@ pub(in crate::services::discord) fn kick(shared: &Arc<SharedData>, channel: Chan
     tokio::spawn(async move { resume_owed(&shared, channel).await });
 }
 
-/// What `/effort` did to the channel's TUI after its level was saved.
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum Restart {
-    /// The TUI ended. `continues`: a turn was cut and its continuation is admitted, so the owner
-    /// resumes the session now, else the next input does. `told`: that turn's notice is staged.
     Restarted { continues: bool, told: bool },
-    /// The TUI ended and its turn was cut; the continuation's admission is not confirmed yet and
-    /// is asked again, under the same ticket, on the owner's next wake.
     Admitting { told: bool },
-    /// Nothing was ended, for this reason.
     Kept(String),
-    /// The TUI ended and its turn was cut, but the continuation is not admitted.
     Unfinished(String),
 }
 
-/// Where a restart's intent stands after one pass of the steps left once its TUI ended.
 pub(super) enum Step {
-    Admitted {
-        told: bool,
-    },
-    Admitting {
-        told: bool,
-    },
-    /// The old process's end is not recorded yet: the intent stays prepared and is retried.
+    Admitted { told: bool },
+    Admitting { told: bool },
     Unproven(String),
     Cancelled,
     Refused(String),
 }
 
-/// The intent still owing a step its restart did not finish, read after an unconfirmed commit is
-/// settled (its barrier can hold an intent the committed snapshot lacks); `true` if that released it.
 pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Option<Intent>, bool) {
     let Some(mailbox) = shared.mailbox_peek(channel) else {
         return (None, false);
@@ -117,8 +102,6 @@ pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Optio
     read.await.unwrap_or((None, false))
 }
 
-/// Closes `operation`'s continuation and barrier; `true` once that commit is confirmed. A commit
-/// that fails leaves it to the next wake.
 pub(super) async fn cancel(shared: &Arc<SharedData>, channel: ChannelId, operation: &str) -> bool {
     match super::intent::cancel(shared, channel, operation.to_owned()).await {
         Ok(cancelled) => cancelled,
@@ -129,8 +112,6 @@ pub(super) async fn cancel(shared: &Arc<SharedData>, channel: ChannelId, operati
     }
 }
 
-/// The steps left once the old TUI ended: end record, ready, notice and admission. Each repeats
-/// safely, so a later wake or a restarted server reruns them for the stored intent.
 pub(super) async fn advance(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -169,7 +150,6 @@ pub(super) async fn advance(
             Err(reason) => return Step::Refused(reason),
         }
     }
-    // Staged once the end is proven, keyed by the cut turn, however often this runs.
     let told = match shared.pg_pool.as_ref() {
         Some(pool) => {
             let staged = notice::interrupted(pool, provider.as_str(), channel.get(), &episode);
@@ -196,8 +176,6 @@ fn request_of(intent: &Intent) -> Request {
     }
 }
 
-/// Records where the ended process's transcript ends, read off the async workers. A pane that
-/// bound no transcript leaves no open turn to close.
 async fn end_record(
     provider: &ProviderKind,
     (channel, tmux, operation): (u64, String, String),
@@ -218,8 +196,6 @@ enum Admission {
     Rejected(String),
 }
 
-/// Admits the cut episode's one continuation at the owner's front under the ticket its intent
-/// holds, so a repeat admits nothing new. An unconfirmed admission is asked again under that ticket.
 async fn admit(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -227,7 +203,6 @@ async fn admit(
     intent: &Intent,
 ) -> Admission {
     if matches!(provider, ProviderKind::Claude) {
-        // The resumed CLI must not continue the cut turn itself: the continuation submits first.
         crate::services::claude_tui::session::expect_owner_first_submit(&intent.native_session);
     }
     let start = crate::services::discord::router::message_handler::owner_admit_start;

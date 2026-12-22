@@ -84,7 +84,6 @@ pub async fn session_output<R>(
         );
     };
 
-    // Lookup session row. Prefer Postgres (authoritative) when available.
     let session_row = match dispatched_sessions_db::load_session_by_id_pg(pool, id).await {
         Ok(value) => value,
         Err(error) => {

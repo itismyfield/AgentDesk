@@ -103,17 +103,10 @@ pub(in crate::services::discord) fn runtime_activity_heartbeat_at(
     .unwrap_or(fallback_now)
 }
 
-/// Outcome of a single `last_heartbeat` refresh attempt, used for auditable
-/// logging at the `touch_session_activity` boundary (#3053). Distinguishes
-/// which candidate key path matched so silent no-ops (the original failure
-/// mode where TUI/watcher activity refreshed a non-matching row) are visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeartbeatRefreshMatch {
-    /// One of the namespaced/legacy `session_key` candidates matched.
     SessionKey,
-    /// Fell back to `provider + thread_channel_id` and matched.
     ThreadChannelFallback,
-    /// No row matched any candidate — activity went unobserved by idle-kill.
     NoMatch,
 }
 
@@ -128,8 +121,6 @@ impl HeartbeatRefreshOutcome {
     }
 }
 
-// Tmux watcher output is activity, but reusing hook_session here would also
-// overwrite status/tokens defaults. Touch only last_heartbeat instead.
 pub async fn refresh_session_heartbeat_from_tmux_output(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
@@ -148,9 +139,6 @@ pub async fn refresh_session_heartbeat_from_tmux_output(
     .refreshed()
 }
 
-/// Same as `refresh_session_heartbeat_from_tmux_output` but reports which
-/// candidate key matched and how many rows were touched, so callers can emit
-/// auditable activity logs (#3053).
 pub async fn refresh_session_heartbeat_from_tmux_output_detailed(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
@@ -232,13 +220,6 @@ pub async fn refresh_session_heartbeat_from_tmux_output_detailed(
     }
 }
 
-/// Single auditable entry point for runtime-observed session activity (#3053).
-/// Refreshes `sessions.last_heartbeat = NOW()` for the row idle-kill selects
-/// on and logs the resolved `session_key`, BOTH candidate keys (namespaced +
-/// legacy `host:tmux`), rows-affected, `reason`/`source`, and whether the
-/// `thread_channel_id` fallback was used — the original #3053 failure mode was
-/// a silent no-op refresh of a non-matching row, after which idle-kill killed
-/// the live session. Returns true when at least one row was touched.
 pub async fn touch_session_activity(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
@@ -282,8 +263,6 @@ pub async fn touch_session_activity(
             "touch_session_activity: refreshed idle-kill heartbeat (#3053)"
         );
     } else {
-        // No row matched — idle-kill will not observe this activity. This is the
-        // exact #3053 failure mode, so warn (not debug) to make it actionable.
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!(
             source,
