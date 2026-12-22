@@ -183,7 +183,7 @@ Create Discord bots in the [Discord Developer Portal](https://discord.com/develo
 
 | Bot key | Role | Required Permissions |
 |---------|------|---------------------|
-| **`announce`** | Authoritative trigger source: agent-to-agent messages and handoffs routed through `/api/discord/send` and `agentdesk send-to-agent`. Other agent bots treat its messages as turn triggers. | Administrator (simplest) or Send Messages + Manage Messages + Manage Channels + Manage Roles |
+| **`command`** | Authoritative trigger source: agent-to-agent messages and handoffs routed through `/api/discord/send` and `agentdesk send-to-agent`. Other agent bots treat its messages as turn triggers. Its former name `announce` is still accepted, and startup moves the old bot key and `credential/announce_bot_token` to the new name. | Administrator (simplest) or Send Messages + Manage Messages + Manage Channels + Manage Roles |
 | **`notify`** | Informational notifications only — issue announcement cards and system alerts. Its user id is intentionally NOT in `allowed_bot_ids`, so its messages do not trigger agent turns. | Send Messages, Read Message History |
 | **Per-provider** (`claude`, `codex`, …) | User-facing bots humans @-mention in agent channels. When a user posts in a channel mapped to one of these bots, AgentDesk runs a turn for that provider. Add one bot per provider you plan to use. | Send Messages, Read Message History, Manage Messages, Create Public Threads, Send Messages in Threads (the wizard's generated invite includes all of these) |
 
@@ -229,7 +229,7 @@ See [FEATURES.md](FEATURES.md) for operational boundaries and [the generated rou
 ### Multi-Bot Architecture
 Each bot identity has a distinct role so message intent stays unambiguous:
 
-- **`announce`** is the authoritative trigger source. It posts agent-to-agent messages and handoffs routed through `/api/discord/send`. Other agent bots accept its messages as turn triggers when its user id is listed under `auth.allowed_bot_ids`.
+- **`command`** is the authoritative trigger source. It posts agent-to-agent messages and handoffs routed through `/api/discord/send`. Other agent bots accept its messages as turn triggers when its user id is listed under `auth.allowed_bot_ids`.
 - **`notify`** delivers informational notifications — issue announcement cards and system alerts. Its user id is intentionally omitted from `allowed_bot_ids`, so its posts never trigger an agent turn.
 - **Per-provider bots** (`claude`, `codex`, optionally `antigravity`) are the user-facing identities humans @-mention in agent channels. A user message in a channel mapped to one of these bots starts a turn for that provider.
 
@@ -423,7 +423,7 @@ agentdesk.routines.register({
 });
 ```
 
-An Agent action queues one Announce input to the primary channel (`execution_mode: "channel"`) or a new public thread for the run (`"thread"` or omitted). Success means the input was queued, not that a provider ran or replied. For limits, checkpoints, and migration details, see the [routine runtime guide](docs/routines/runtime-reliability.md).
+An Agent action queues one command-bot input to the primary channel (`execution_mode: "channel"`) or a new public thread for the run (`"thread"` or omitted). Success means the input was queued, not that a provider ran or replied. For limits, checkpoints, and migration details, see the [routine runtime guide](docs/routines/runtime-reliability.md).
 
 Check windows, once-per-window runs, and token webhooks are described in [conditional routine triggers](docs/routines/conditional-triggers.md).
 
@@ -453,7 +453,7 @@ agentdesk deploy                                 # Build workspace + promote to 
 `agentdesk send` posts to `/api/discord/send` on the local Full server. Use
 the configured loopback port or set `AGENTDESK_API_URL` to a loopback origin
 without a path, query or fragment. The default source is `system` and the default
-bot is `announce`. Each invocation gets a new delivery ID. To retry a
+bot is `command`. Each invocation gets a new delivery ID. To retry a
 specific operation, supply the same `--delivery-id <ID>` on the first attempt
 and every retry with the same payload. While the server process retains its
 receipts, retries skip confirmed chunks. Check delivery after a lost response

@@ -1220,6 +1220,11 @@
       "path": "migrations/postgres/0253_routine_post_prompt.sql",
       "sha256": "15d43aaea16d94e471675ef18d266b1e007ac9e36d4130cb3035b49787d7aced",
       "version": 253
+    },
+    {
+      "path": "migrations/postgres/0254_message_outbox_command_default.sql",
+      "sha256": "5bf1d7da4ed3ddf6f51f1f99319ac0ef5964e254b4ed2e76e7aaecfb622e9e47",
+      "version": 254
     }
   ],
   "version": 1

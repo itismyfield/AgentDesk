@@ -136,7 +136,7 @@ agents:
   # Each worker owns one (provider, runtime) cell and one channel under
   # the `ADK E2E` Discord category. Channel IDs below are placeholders —
   # `scripts/setup-multi-provider-e2e.sh` provisions the real category +
-  # channels through the announce bot and emits the ids to paste in.
+  # channels through the command bot and emits the ids to paste in.
   # e2e_cell separates TUI output alarms from operational health once a real channel ID is set.
   # The orchestrator drives fan-out by `send-to-agent` to each worker.
   - id: adk-claude-tui-e2e

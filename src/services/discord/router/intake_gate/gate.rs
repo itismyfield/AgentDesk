@@ -170,13 +170,13 @@ pub(in crate::services::discord) enum TurnMessageRejection {
 #[derive(Clone, Copy, Default)]
 pub(in crate::services::discord) struct TurnBotIds<'a> {
     pub allowed: &'a [u64],
-    pub announce: Option<u64>,
+    pub command: Option<u64>,
     pub notify: Option<u64>,
 }
 
 impl TurnBotIds<'_> {
     pub(in crate::services::discord) fn is_known_sender(self, id: u64) -> bool {
-        self.allowed.contains(&id) || self.announce == Some(id)
+        self.allowed.contains(&id) || self.command == Some(id)
     }
 
     fn is_known_target(self, id: u64) -> bool {
@@ -260,14 +260,14 @@ pub(super) fn should_start_attachment_only_turn(text: &str, saved_attachment_cou
 /// non-guarantee list.
 pub(super) fn should_admit_turn_message(
     allowed_bot_ids: &[u64],
-    announce_bot_id: Option<u64>,
+    command_bot_id: Option<u64>,
     author_id: u64,
     author_is_bot: bool,
     text: &str,
 ) -> bool {
     crate::services::discord::turn_admission::is_allowed_turn_sender(
         allowed_bot_ids,
-        announce_bot_id,
+        command_bot_id,
         author_id,
         author_is_bot,
         text,
@@ -346,7 +346,7 @@ mod tests {
                 ..Default::default()
             },
             TurnBotIds {
-                announce: Some(43),
+                command: Some(43),
                 ..Default::default()
             },
             TurnBotIds {

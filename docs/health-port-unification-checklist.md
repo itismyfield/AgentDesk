@@ -5,16 +5,16 @@ AgentDesk prompt/skill/memory assets should follow these rules after the `/api/d
 - [x] Do not hardcode port `8798` in prompts, skills, docs, or memory notes.
 - [x] Use the active `server.port` value for local API calls such as `http://127.0.0.1:<port>/api/discord/send`.
 - [x] Do not reference `AGENTDESK_HEALTH_PORT`; the separate health listener no longer exists.
-- [x] Use `credential/announce_bot_token` and `credential/notify_bot_token` as the bot-token source for agent-to-agent routing.
-- [x] Use `POST /api/discord/bot-tokens/reload` after rotating `credential/announce_bot_token` or `credential/notify_bot_token`; each bot response has a `status` such as `reloaded` or `missing_or_invalid` plus a `previous_client_kept` boolean without exposing token material. The response includes `report.scopes.utility_rest_clients.restart_required=false`.
+- [x] Use `credential/command_bot_token` and `credential/notify_bot_token` as the bot-token source for agent-to-agent routing.
+- [x] Use `POST /api/discord/bot-tokens/reload` after rotating `credential/command_bot_token` or `credential/notify_bot_token`; each bot response has a `status` such as `reloaded` or `missing_or_invalid` plus a `previous_client_kept` boolean without exposing token material. The response includes `report.scopes.utility_rest_clients.restart_required=false`.
 - [x] Treat provider runtime bot tokens as restart-scoped: `SharedData.cached_bot_token` is a `OnceCell`, so this reload endpoint does not rotate gateway/provider bots until dcserver restarts. Check `report.scopes.provider_runtime_cached_token.restart_required=true`, `report.scopes.provider_gateway_session.restart_required=true`, or `/api/health/detail` `bot_token_reload_scopes.*.restart_required`.
 - [x] Treat `/api/health` and `/api/discord/send` as endpoints on the same axum server.
 
 ## Bot Token Rotation Procedure
 
-Utility bot rotation (`announce` / `notify`):
+Utility bot rotation (`command` / `notify`):
 
-1. Write the new token to `credential/announce_bot_token` and/or `credential/notify_bot_token` in the active AgentDesk runtime root.
+1. Write the new token to `credential/command_bot_token` and/or `credential/notify_bot_token` in the active AgentDesk runtime root. Startup moves a legacy `credential/announce_bot_token` to `credential/command_bot_token`; a different file already at the new name wins and the old file stays.
 2. Reload the utility REST clients from the dcserver host:
 
    ```bash
@@ -28,7 +28,7 @@ Utility bot rotation (`announce` / `notify`):
      -H "Authorization: Bearer $AGENTDESK_API_TOKEN" | jq .
    ```
 
-3. Confirm `report.announce.status` and/or `report.notify.status` is `reloaded`. If a rotated utility credential reports `missing_or_invalid`, fix the file and call the endpoint again. Do not paste token values into logs or issue comments.
+3. Confirm `report.command.status` and/or `report.notify.status` is `reloaded`. If a rotated utility credential reports `missing_or_invalid`, fix the file and call the endpoint again. Do not paste token values into logs or issue comments.
 
 Provider runtime / gateway bot rotation:
 
