@@ -102,10 +102,7 @@ impl<'a> ClaudeRecord<'a> {
     }
 
     pub(crate) fn api_refusal(self) -> bool {
-        self.kind == ClaudeKind::Assistant
-            && !self.sidechain
-            && self.raw["isApiErrorMessage"] == true
-            && self.message["stop_reason"] == "refusal"
+        crate::services::tui_o::shadow::identity::claude_response::api_refusal(self.raw)
     }
 
     pub(crate) fn refusal(self) -> bool {

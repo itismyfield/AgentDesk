@@ -37,6 +37,7 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
 };
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    clear_from_component: |_, _, _, _, _| unexpected_port("clear_from_component"),
     catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),
     idle_tmux_repair_ready_for_input:
         super::super::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input,

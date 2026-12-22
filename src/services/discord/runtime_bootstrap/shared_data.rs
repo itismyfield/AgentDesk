@@ -2,6 +2,13 @@ use super::*;
 use crate::services::discord::shared_state::RuntimePorts;
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    clear_from_component: |http, shared, provider, channel, actor| Box::pin(async move {
+        use crate::services::discord::commands::ClearCommand;
+        match ClearCommand::Slash.run(http, shared, provider, channel, actor).await {
+            Ok(report) if report.confirmed() => report.reply(),
+            _ => "세션 초기화를 확인하지 못했어요. 직접 `/clear`를 입력해 주세요.".to_owned(),
+        }
+    }),
     catch_up_retry_sweep: crate::services::discord::catch_up::catch_up_missed_messages_for_retry,
     idle_tmux_repair_ready_for_input:
         crate::services::discord::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input,

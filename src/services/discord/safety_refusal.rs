@@ -1,6 +1,5 @@
 use poise::serenity_prelude as serenity;
 
-use super::commands::ClearCommand;
 use super::{Data, Error, check_owner, safety_refusal_card};
 
 pub(super) async fn component(
@@ -53,12 +52,12 @@ async fn apply(
         (data.shared.router_ports.owner_wake)(&data.shared, channel);
         return "현재 세션을 유지했어요. 이어서 입력해 주세요.".to_owned();
     }
-    let (shared, provider) = (&data.shared, &data.provider);
-    let cleared = ClearCommand::Slash
-        .run(&ctx.http, shared, provider, channel, component.user.id)
-        .await;
-    match cleared {
-        Ok(report) if report.confirmed() => report.reply(),
-        _ => "세션 초기화를 확인하지 못했어요. 직접 `/clear`를 입력해 주세요.".to_owned(),
-    }
+    (data.shared.runtime_ports.clear_from_component)(
+        &ctx.http,
+        &data.shared,
+        &data.provider,
+        channel,
+        component.user.id,
+    )
+    .await
 }

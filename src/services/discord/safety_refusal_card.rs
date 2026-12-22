@@ -6,7 +6,10 @@ use poise::serenity_prelude::{ButtonStyle, ChannelId, CreateButton, Http, Messag
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{a2ui::DiscordMessage, http::dispatch_channel_edit, outbound::raw_output};
+use super::{
+    a2ui::DiscordMessage,
+    http::{dispatch_channel_card, dispatch_channel_edit},
+};
 
 const PROMPT: &str = "⚠️ 연속 2회 Claude 안전 검토로 응답이 중단되었습니다. 아래에서 선택하거나 `/model`로 모델을 바꿔 이어갈 수 있어요.";
 
@@ -54,7 +57,7 @@ pub fn refused(
     Some(tokio::spawn(async move {
         let id = ChannelId::new(channel);
         let body = render(Some(choice));
-        let sent = raw_output::request(id, http.send_message(id, Vec::new(), &body)).await;
+        let sent = dispatch_channel_card(&http, id, &body).await;
         if let Some(mut state) = REFUSALS.get_mut(&channel)
             && state.card == Some(choice)
         {

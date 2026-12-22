@@ -41,6 +41,13 @@ pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
 
 /// Catch-up, restart and recovery operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
+    pub clear_from_component: for<'a> fn(
+        &'a Arc<serenity::Http>,
+        &'a Arc<SharedData>,
+        &'a ProviderKind,
+        ChannelId,
+        serenity::UserId,
+    ) -> PortFuture<'a, String>,
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     pub idle_tmux_repair_ready_for_input: fn(&ProviderKind, u64, &str) -> bool,
     #[cfg(unix)]

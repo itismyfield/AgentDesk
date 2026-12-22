@@ -4,7 +4,6 @@
 use serde_json::Value;
 
 use super::{ShadowProvider, THINKING_LABEL_VERSION, UnitKind};
-use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::discord::response_sanitizer::is_standalone_tui_response_chrome;
 // Variant values only: the write-zero allowlist audits these two, not ProviderKind's methods.
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
@@ -78,6 +77,15 @@ pub(crate) fn claude_turn_end(record: &Value) -> bool {
     envelope_is_turn_end_terminator(&ClaudeKind, record)
 }
 
+pub(crate) mod claude_response {
+    pub(crate) fn api_refusal(record: &serde_json::Value) -> bool {
+        record["type"] == "assistant"
+            && record["isSidechain"] != true
+            && record["isApiErrorMessage"] == true
+            && record["message"]["stop_reason"] == "refusal"
+    }
+}
+
 fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     // Strict E wins over any other reading of the row, e.g. an interrupt marker user row.
     if claude_turn_end(record) {
@@ -86,7 +94,7 @@ fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     match str_at(record, "type") {
         Some("assistant")
             if identity_version >= super::SAFETY_REFUSAL_VERSION
-                && ClaudeRecord::new(record).api_refusal() =>
+                && claude_response::api_refusal(record) =>
         {
             Vec::new()
         }
