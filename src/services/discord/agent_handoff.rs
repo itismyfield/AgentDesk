@@ -7,10 +7,14 @@ use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
+use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::outbound::key::ManualOutboundDeliveryId;
+use crate::services::discord::command_audit::CommandActor;
+use crate::services::discord::outbound::send_gate::{
+    ManualOutboundOptions, send_message_with_backends_and_delivery_options,
+};
 use crate::services::provider::ProviderKind;
 
-mod announce;
-pub(crate) use announce::{AgentAnnounceRequest, send_agent_handoff};
 mod js_handoff;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,10 +70,10 @@ impl AgentHandoffError {
         }
     }
 
-    fn announce_bot_not_configured() -> Self {
+    fn command_bot_not_configured() -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            body: json!({"error": "announce bot not configured"}),
+            body: json!({"error": "command bot not configured"}),
         }
     }
 
@@ -442,6 +446,109 @@ pub(crate) async fn start_agent_handoff_turn(
     map_turn_start_result(&target, result)
 }
 
+pub(crate) struct AgentCommandRequest<'a> {
+    pub(crate) from_agent_id: &'a str,
+    pub(crate) to_agent_id: &'a str,
+    pub(crate) message: &'a str,
+    pub(crate) channel_kind: AgentHandoffChannelKind,
+    pub(crate) prefix: bool,
+    pub(crate) expect_reply: Option<bool>,
+    pub(crate) delivery_id: Option<ManualOutboundDeliveryId<'a>>,
+}
+
+pub(crate) async fn send_agent_handoff(
+    registry: &HealthRegistry,
+    pg_pool: &PgPool,
+    request: AgentCommandRequest<'_>,
+    audit_actor: CommandActor,
+) -> Result<AgentHandoffResponse, AgentHandoffError> {
+    let AgentCommandRequest {
+        from_agent_id,
+        to_agent_id,
+        message,
+        channel_kind,
+        prefix,
+        expect_reply,
+        delivery_id,
+    } = request;
+    let from_agent_id = from_agent_id.trim();
+    if from_agent_id.is_empty() {
+        return Err(AgentHandoffError::bad_request("from_agent_id is required"));
+    }
+    let to_agent_id = to_agent_id.trim();
+    if to_agent_id.is_empty() {
+        return Err(AgentHandoffError::bad_request("to_agent_id is required"));
+    }
+    if message.is_empty() {
+        return Err(AgentHandoffError::bad_request("message is required"));
+    }
+
+    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id)
+        .await
+        .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
+        .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id))?;
+
+    let Some(channel_id) =
+        channel_for_kind(&bindings, channel_kind).or_else(|| bindings.primary_channel())
+    else {
+        return Err(AgentHandoffError::channel_kind_unset(
+            to_agent_id,
+            channel_kind,
+            available_channel_kinds(&bindings),
+        ));
+    };
+
+    let reply_route = if expect_reply == Some(true) {
+        resolve_reply_route(pg_pool, from_agent_id).await?
+    } else {
+        ReplyRoute::Mailbox
+    };
+    let content = build_agent_handoff_content(
+        from_agent_id,
+        to_agent_id,
+        message,
+        prefix,
+        expect_reply,
+        reply_route,
+    );
+    let target = format!("channel:{channel_id}");
+    let (status, response_body) = send_message_with_backends_and_delivery_options(
+        registry,
+        Some(pg_pool),
+        &target,
+        &content,
+        from_agent_id,
+        UtilityBotRole::Command.alias(),
+        None,
+        delivery_id,
+        ManualOutboundOptions {
+            command_audit_actor: Some(audit_actor),
+            ..Default::default()
+        },
+    )
+    .await;
+    let status = crate::utils::http_status::parse_health_status_code(status);
+    let response_json: Value = serde_json::from_str(&response_body)
+        .unwrap_or_else(|_| json!({"error": response_body.clone()}));
+
+    if !status.is_success() {
+        return Err(map_send_failure(status, response_json));
+    }
+
+    Ok(AgentHandoffResponse {
+        to_agent_id: to_agent_id.to_string(),
+        channel_id,
+        channel_kind: channel_kind.as_str(),
+        message_id: response_json
+            .get("message_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        bot: UtilityBotRole::Command.alias(),
+        prefixed: prefix,
+    })
+}
+
 fn channel_for_kind(
     bindings: &AgentChannelBindings,
     channel_kind: AgentHandoffChannelKind,
@@ -483,8 +590,8 @@ fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
         if let Some(detail) = detail {
             body["error"] = json!(detail);
         }
-    } else if lowered.contains("announce bot not configured") {
-        return AgentHandoffError::announce_bot_not_configured();
+    } else if lowered.contains("command bot not configured") {
+        return AgentHandoffError::command_bot_not_configured();
     } else if (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
         && lowered.contains("discord send failed")
     {
@@ -719,10 +826,10 @@ mod tests {
         }
         let error = map_send_failure(
             StatusCode::SERVICE_UNAVAILABLE,
-            json!({"ok":false,"error":"announce bot not configured"}),
+            json!({"ok":false,"error":"command bot not configured"}),
         );
         assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(error.body(), json!({"error":"announce bot not configured"}));
+        assert_eq!(error.body(), json!({"error":"command bot not configured"}));
     }
 
     // ── #3556 turn-trigger handoff ────────────────────────────────────────
