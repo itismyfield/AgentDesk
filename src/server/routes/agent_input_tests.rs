@@ -1115,7 +1115,6 @@ mod dashboard_response_types {
         bindings.response::<SessionListResponse>();
         bindings.response::<DispatchedSessionListResponse>();
         bindings.response::<campaigns::CampaignListResponse>();
-        bindings.response::<campaigns::CampaignDigestListResponse>();
         bindings.response::<campaigns::CampaignDetailResponse<'static>>();
         bindings.response::<health_api::dashboard_response::PublicHealthResponse>();
         bindings.response::<handlers::RoutineListResponse>();
