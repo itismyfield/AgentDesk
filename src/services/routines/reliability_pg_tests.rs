@@ -585,5 +585,153 @@ async fn latest_runs_return_each_routines_newest_run_pg() {
     db.drop().await;
 }
 
+const DECISION_SCRIPT: &str = r#"agentdesk.routines.register({
+  name: "Decision wait",
+  tick(ctx) {
+    if (ctx.trigger?.source === "decision") {
+      return { action: "complete", result: { trigger: ctx.trigger } };
+    }
+    return { action: "pause", decision: {
+      title: "Ship it?",
+      context: "The build is ready.",
+      options: [{ label: "Ship", key: "ship" }, { label: "Stop", key: "reject" }],
+      expiresAt: new Date(Date.parse(ctx.now) + 3600000).toISOString(),
+    }};
+  }
+});"#;
+
+#[tokio::test(flavor = "current_thread")]
+async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
+         VALUES ('decision-agent', 'decision agent', 'claude', '6553001', '6553001')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("decision-wait.js");
+    std::fs::write(&path, DECISION_SCRIPT).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(temp.path(), &path).unwrap();
+    let store = store(&pool);
+    let mut routine = new_routine("decision-wait", Some("decision-agent"), None);
+    routine.script_ref = Some(script_ref);
+    routine.schedule = None;
+    store.attach_routine(routine).await.unwrap();
+
+    let (_, asked) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(asked[0].status, "paused", "{asked:?}");
+    let requests: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(requests, 1);
+
+    let restarted = || self::store(&pool);
+    let select = |run: String, ordinal: i16| {
+        let pool = &pool;
+        async move {
+            sqlx::query(
+                "INSERT INTO decision_input_events (event_id, kind, source_key, origin,
+                     requester_agent_id, logical_channel_id, actor_user_id, text_sha256,
+                     request_id, option_ordinal)
+                 SELECT request_id, 'selection', request_id::TEXT, request_id::TEXT,
+                        'decision-agent', '6553001', '1', 's', request_id, $2
+                 FROM decision_requests JOIN routine_runs ON decision_request_id = request_id
+                 WHERE id = $1",
+            )
+            .bind(run)
+            .bind(ordinal)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    };
+    let expire = |run: String| {
+        let pool = &pool;
+        async move {
+            sqlx::query(
+                "UPDATE decision_requests SET expires_at = NOW() - INTERVAL '1 second'
+                 WHERE request_id = (SELECT decision_request_id FROM routine_runs WHERE id = $1)",
+            )
+            .bind(run)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    };
+    let tick_now = || async {
+        sqlx::query("UPDATE routines SET next_due_at = NOW() WHERE status = 'enabled'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, asked) = run_due_tick(&restarted(), &loader, None, None, 1, false)
+            .await
+            .unwrap();
+        asked[0].clone()
+    };
+    assert_eq!(store.settle_decision_waits().await.unwrap(), 0);
+    let routine_id = asked[0].routine_id.clone();
+
+    let first = asked[0].run_id.clone();
+    select(first.clone(), 1).await;
+    expire(first.clone()).await;
+    assert_eq!(restarted().settle_decision_waits().await.unwrap(), 1);
+    assert_eq!(restarted().settle_decision_waits().await.unwrap(), 0);
+    assert_eq!(run_row(&pool, &first).await.0, "succeeded");
+    let interrupted = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    sqlx::query(
+        "UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
+    )
+    .bind(&interrupted.run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(store.recover_stale_running_runs().await.unwrap().len(), 1);
+    let (_, resumed) = run_due_tick(&restarted(), &loader, None, None, 5, false)
+        .await
+        .unwrap();
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    let result = run_row(&pool, &resumed[0].run_id).await.2.unwrap();
+    assert_eq!(result["trigger"]["option_key"], "ship");
+    assert_eq!(result["trigger"]["outcome"], "selected");
+    let (_, again) = run_due_tick(&restarted(), &loader, None, None, 5, false)
+        .await
+        .unwrap();
+    assert!(again.is_empty(), "{again:?}");
+
+    for (reject, outcome) in [(true, "rejected"), (false, "expired")] {
+        let waiting = tick_now().await;
+        assert_eq!(waiting.status, "paused", "{waiting:?}");
+        match reject {
+            true => select(waiting.run_id.clone(), 2).await,
+            false => expire(waiting.run_id.clone()).await,
+        }
+        assert_eq!(restarted().settle_decision_waits().await.unwrap(), 1);
+        let (status, _, result) = run_row(&pool, &waiting.run_id).await;
+        assert_eq!(status, "skipped");
+        assert_eq!(result.unwrap()["reason"], format!("decision_{outcome}"));
+        let routine = store.get_routine(&routine_id).await.unwrap().unwrap();
+        assert_eq!(routine.status, "enabled");
+        assert_eq!((routine.pause_reason, routine.next_due_at), (None, None));
+        let told = run_row(&pool, &tick_now().await.run_id).await.2.unwrap();
+        assert_eq!(told["trigger"]["outcome"], outcome);
+    }
+    let closed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests WHERE closed_at IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(closed, 1);
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[path = "reliability_pg_tests/run_diagnostics_tests.rs"]
 mod run_diagnostics_tests;

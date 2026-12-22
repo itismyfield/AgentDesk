@@ -4,6 +4,17 @@ use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
+use crate::db::decisions::requests::{self, AskOption};
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionAsk {
+    pub title: String,
+    pub context: String,
+    pub options: Vec<AskOption>,
+    pub expires_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum RoutineAction {
     Complete {
@@ -24,6 +35,7 @@ pub enum RoutineAction {
         result_json: Option<Value>,
         checkpoint: Option<Value>,
         last_result: Option<String>,
+        decision: Option<DecisionAsk>,
     },
     Agent {
         prompt: String,
@@ -79,12 +91,15 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             })
         }
         "pause" => {
-            reject_unknown_keys(obj, &["reason", "result"])?;
+            reject_unknown_keys(obj, &["reason", "result", "decision"])?;
             Ok(RoutineAction::Pause {
                 reason: optional_string(obj, "reason")?,
                 result_json: optional_value(obj, "result"),
                 checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
+                decision: optional_value(obj, "decision")
+                    .map(decision_ask)
+                    .transpose()?,
             })
         }
         "agent" => {
@@ -123,6 +138,20 @@ pub(super) fn retired_target(record: &Value) -> bool {
     ]
     .into_iter()
     .any(private)
+}
+
+fn decision_ask(value: Value) -> Result<DecisionAsk> {
+    let ask: DecisionAsk = serde_json::from_value(value)
+        .map_err(|e| anyhow!("RoutineAction.pause.decision is invalid: {e}"))?;
+    if ask.title.trim().is_empty() {
+        bail!("RoutineAction.pause.decision.title must not be empty");
+    }
+    if ask.expires_at <= Utc::now() {
+        bail!("RoutineAction.pause.decision.expiresAt must be in the future");
+    }
+    requests::stored_options(&ask.options)
+        .map_err(|rule| anyhow!("RoutineAction.pause.decision: {rule}"))?;
+    Ok(ask)
 }
 
 fn reject_unknown_keys(obj: &Map<String, Value>, specific: &[&str]) -> Result<()> {

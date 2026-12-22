@@ -4,7 +4,9 @@ use poise::serenity_prelude::{AutoArchiveDuration, ChannelId, ChannelType, Creat
 use serde_json::{Value, json};
 
 use super::discord_port::RoutineBotHttpPort;
-use super::provider_choice::{AgentProviderChannels, ProviderChoice, channel_snowflake};
+use super::provider_choice::{
+    AgentProviderChannels, ProviderChoice, ProviderRoute, channel_snowflake,
+};
 use super::store::{ClaimedRoutineRun, CloseOutcome, RoutineStore};
 use crate::services::message_outbox::OutboxMessage;
 
@@ -63,6 +65,21 @@ pub(super) async fn enqueue(
     )
 }
 
+pub(super) async fn agent_channel<'a>(
+    store: &RoutineStore,
+    claimed: &'a ClaimedRoutineRun,
+) -> Result<(&'a str, ProviderRoute, u64)> {
+    let agent_id = claimed
+        .agent_id
+        .as_deref()
+        .ok_or_else(|| anyhow!("routine agent is required"))?;
+    let channels = AgentProviderChannels::load(store.pool(), agent_id).await?;
+    let route = channels.route(agent_id, &ProviderChoice::default())?;
+    let parent = channel_snowflake(&route.channel)
+        .ok_or_else(|| anyhow!("invalid routine input channel"))?;
+    Ok((agent_id, route, parent))
+}
+
 async fn prepare(
     store: &RoutineStore,
     bot_http: Option<&dyn RoutineBotHttpPort>,
@@ -79,14 +96,7 @@ async fn prepare(
     };
     store.validate_agent_input_checkpoint(checkpoint)?;
     let bot_http = bot_http.ok_or_else(|| anyhow!("routine Discord input unavailable"))?;
-    let agent_id = claimed
-        .agent_id
-        .as_deref()
-        .ok_or_else(|| anyhow!("routine agent is required"))?;
-    let channels = AgentProviderChannels::load(store.pool(), agent_id).await?;
-    let route = channels.route(agent_id, &ProviderChoice::default())?;
-    let parent = channel_snowflake(&route.channel)
-        .ok_or_else(|| anyhow!("invalid routine input channel"))?;
+    let (agent_id, route, parent) = agent_channel(store, claimed).await?;
     let provider = route.provider.as_str();
     let target = bot_http.input_target(provider, parent, thread).await?;
     let content = match target.mention {

@@ -1,0 +1,2 @@
+key: 565-routine-decision-wait
+| `routine-run` decision wait: ask → choice, rejection or expiry → resume (#8211, #9020) | `e2a2e34d71` | Split ask, expiry decided before the lock and repeated settlement violate the wait contract | Request and pause commit together, a committed choice beats expiry, and the answer reaches one finished tick across a restart. [Model report](routine-run/routine-decision-wait.report.md) · [Chart](routine-run/routine-decision-wait.chart.mmd) |

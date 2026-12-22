@@ -1,0 +1,4 @@
+routine-run/RoutineDecisionWaitDoubleResume.cfg	RoutineDecisionWait	ResumesOnce,ToldOnce	-
+routine-run/RoutineDecisionWaitFixed.cfg	RoutineDecisionWait	-	-
+routine-run/RoutineDecisionWaitSplitAsk.cfg	RoutineDecisionWait	WaitHasRequest	-
+routine-run/RoutineDecisionWaitStaleExpiry.cfg	RoutineDecisionWait	ChoiceBeatsExpiry	-

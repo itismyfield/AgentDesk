@@ -528,17 +528,46 @@ async fn close_action(
             result_json,
             checkpoint,
             last_result,
+            decision,
         } => {
             let result_json =
                 result_json.or_else(|| reason.as_ref().map(|reason| json!({ "reason": reason })));
-            let closed = store
-                .pause_after_run(
-                    &claimed.run_id,
-                    result_json.clone(),
-                    checkpoint,
-                    last_result.as_deref().or(reason.as_deref()),
-                )
-                .await?;
+            let last_result = last_result.as_deref().or(reason.as_deref());
+            let closed = match &decision {
+                None => {
+                    store
+                        .pause_after_run(
+                            &claimed.run_id,
+                            result_json.clone(),
+                            checkpoint,
+                            last_result,
+                        )
+                        .await?
+                }
+                Some(ask) => {
+                    let asked = async {
+                        let (agent, _, channel) =
+                            super::channel_input::agent_channel(store, &claimed).await?;
+                        let saved = (result_json.clone(), checkpoint);
+                        store
+                            .pause_for_decision(
+                                &claimed.run_id,
+                                (agent, channel),
+                                ask,
+                                saved,
+                                last_result,
+                            )
+                            .await
+                    };
+                    match asked.await {
+                        Ok(closed) => closed,
+                        Err(error) => {
+                            let pause = pause_on_terminal_failure;
+                            return claimed::fail_tick(store, claimed, error, pause).await;
+                        }
+                    }
+                }
+            };
             if !closed {
                 return Ok(None);
             }

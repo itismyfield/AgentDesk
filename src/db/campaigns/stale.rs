@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -17,6 +17,7 @@ pub const OPEN_ISSUES_REFRESHED_AT_KEY: &str = "github_sync.open_issues_refreshe
 #[serde(rename_all = "snake_case")]
 pub enum StaleReason {
     WaitSatisfied,
+    WaitRejected,
     Overdue,
     BlockedWithoutWait,
 }
@@ -44,7 +45,7 @@ pub struct OpenIssueWithoutNode {
     pub finished_nodes: Vec<String>,
 }
 
-pub type SatisfiedWaits = HashMap<String, HashSet<String>>;
+pub type JudgedWaits = HashMap<String, HashMap<String, StaleReason>>;
 
 #[derive(sqlx::FromRow)]
 struct SnapshotRow {
@@ -59,12 +60,12 @@ struct SnapshotRow {
 pub fn stale_nodes(
     campaign: &Campaign,
     now: DateTime<Utc>,
-    satisfied_waits: &SatisfiedWaits,
+    judged_waits: &JudgedWaits,
 ) -> Vec<StaleNode> {
     if campaign.status != CampaignStatus::Active {
         return Vec::new();
     }
-    let satisfied = satisfied_waits.get(&campaign.id);
+    let judged = judged_waits.get(&campaign.id);
     let statuses: HashMap<&str, NodeStatus> = campaign
         .nodes
         .iter()
@@ -101,13 +102,18 @@ pub fn stale_nodes(
                 })
             };
             let blocked = node.status == NodeStatus::Blocked;
+            let judged = judged.and_then(|nodes| nodes.get(&node.id));
             let reasons: Vec<StaleReason> = [
                 (
                     blocked
                         && (node.wait.as_ref().is_some_and(|wait| {
                             wait_satisfied(wait, &statuses, now) || deploy_wait(wait)
-                        }) || satisfied.is_some_and(|ids| ids.contains(&node.id))),
+                        }) || judged == Some(&StaleReason::WaitSatisfied)),
                     StaleReason::WaitSatisfied,
+                ),
+                (
+                    blocked && judged == Some(&StaleReason::WaitRejected),
+                    StaleReason::WaitRejected,
                 ),
                 (
                     node.due_at.is_some_and(|due| due < now),
@@ -146,23 +152,30 @@ fn wait_satisfied(
     }
 }
 
-pub async fn satisfied_waits(
+pub async fn judged_waits(
     pool: &PgPool,
     campaigns: &[Campaign],
     owner: Option<u64>,
-) -> Result<SatisfiedWaits, CampaignError> {
-    let mut satisfied = closed_issue_waits(pool, campaigns).await?;
-    for (campaign_id, node_id) in approved_decision_waits(pool, campaigns, owner).await? {
-        satisfied.entry(campaign_id).or_default().insert(node_id);
+) -> Result<JudgedWaits, CampaignError> {
+    let mut judged = closed_issue_waits(pool, campaigns).await?;
+    for (campaign_id, node_id, approved) in decided_decision_waits(pool, campaigns, owner).await? {
+        let reason = match approved {
+            true => StaleReason::WaitSatisfied,
+            false => StaleReason::WaitRejected,
+        };
+        judged
+            .entry(campaign_id)
+            .or_default()
+            .insert(node_id, reason);
     }
-    Ok(satisfied)
+    Ok(judged)
 }
 
-async fn approved_decision_waits(
+async fn decided_decision_waits(
     pool: &PgPool,
     campaigns: &[Campaign],
     owner: Option<u64>,
-) -> Result<Vec<(String, String)>, CampaignError> {
+) -> Result<Vec<(String, String, bool)>, CampaignError> {
     let Some(owner) = owner.filter(|id| *id != 0) else {
         return Ok(Vec::new());
     };
@@ -197,15 +210,16 @@ async fn approved_decision_waits(
         return Ok(Vec::new());
     }
     Ok(sqlx::query_as(
-        "SELECT k.binding->>'campaign_id', k.binding->>'node_id'
+        "SELECT k.binding->>'campaign_id', k.binding->>'node_id',
+                COALESCE(r.campaign_wait->>'approve' = o.option_key, FALSE)
          FROM UNNEST($1::UUID[], $2::JSONB[]) AS k(request_id, binding)
-         JOIN decision_requests r ON r.request_id = k.request_id
-         JOIN decision_input_events s ON s.request_id = r.request_id AND s.kind = 'selection'
-         JOIN decision_options o
+         JOIN decision_requests r
+           ON r.request_id = k.request_id AND r.campaign_wait - 'approve' = k.binding
+         LEFT JOIN decision_input_events s
+           ON s.request_id = r.request_id AND s.kind = 'selection'
+         LEFT JOIN decision_options o
            ON o.request_id = r.request_id AND o.ordinal = s.option_ordinal
-         WHERE r.campaign_wait - 'approve' = k.binding
-           AND r.campaign_wait->>'approve' = o.option_key
-           AND s.actor_user_id = $3",
+         WHERE s.actor_user_id = $3 OR (s.event_id IS NULL AND r.closed_at IS NOT NULL)",
     )
     .bind(&requests)
     .bind(&bindings)
@@ -217,7 +231,7 @@ async fn approved_decision_waits(
 async fn closed_issue_waits(
     pool: &PgPool,
     campaigns: &[Campaign],
-) -> Result<SatisfiedWaits, CampaignError> {
+) -> Result<JudgedWaits, CampaignError> {
     let mut waiting = Vec::new();
     for campaign in campaigns
         .iter()
@@ -264,7 +278,7 @@ async fn closed_issue_waits(
     .bind(OPEN_ISSUES_REFRESHED_AT_KEY)
     .fetch_all(pool)
     .await?;
-    let mut satisfied = SatisfiedWaits::new();
+    let mut satisfied = JudgedWaits::new();
     for ((campaign_id, node_id), _, _) in closed
         .into_iter()
         .filter_map(|idx| waiting.get(usize::try_from(idx - 1).ok()?))
@@ -272,7 +286,7 @@ async fn closed_issue_waits(
         satisfied
             .entry(campaign_id.clone())
             .or_default()
-            .insert(node_id.clone());
+            .insert(node_id.clone(), StaleReason::WaitSatisfied);
     }
     Ok(satisfied)
 }

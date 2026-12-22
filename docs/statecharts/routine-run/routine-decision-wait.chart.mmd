@@ -1,0 +1,14 @@
+stateDiagram-v2
+    [*] --> Running
+    Running --> Failed: checkpoint too large, no channel or invalid ask; no request stored
+    Running --> Waiting: request, run link and pause_reason=decision commit together
+    Waiting --> Selected: option chosen, even after the deadline if committed first
+    Waiting --> Rejected: option key reject, or closed without a choice
+    Waiting --> Expired: deadline passed and a reread under the request lock finds no choice
+    Waiting --> PostFailed: Discord refused the forum post
+    Selected --> Resumed: run succeeded; routine enabled and due now
+    Rejected --> Resumed: run skipped; routine back on its schedule
+    Expired --> Resumed: run skipped and request closed; routine back on its schedule
+    PostFailed --> Resumed: run skipped and request closed; routine back on its schedule
+    Resumed --> Resumed: tick interrupted or failed; the same answer is given again
+    Resumed --> [*]: a tick that got the answer finishes
