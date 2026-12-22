@@ -3,7 +3,7 @@ use std::{fs, path::Path};
 fn main() {
     rerun_if_changed_recursively(Path::new("migrations/postgres"));
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        let source = "src/server/routes/desktop_handoff/sc_capture.m";
+        let source = "native/macos/sc_capture.m";
         println!("cargo:rerun-if-changed={source}");
         cc::Build::new()
             .file(source)

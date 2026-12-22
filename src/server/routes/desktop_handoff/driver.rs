@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::HandoffError;
+use super::error::HandoffError;
 
 pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<(), HandoffError> {
     fn unavailable<E>(_: E) -> HandoffError {

@@ -1,4 +1,4 @@
-use super::HandoffError;
+use super::error::HandoffError;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use tokio::sync::watch;

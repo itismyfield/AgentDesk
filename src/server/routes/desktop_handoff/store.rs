@@ -1,4 +1,5 @@
 use super::capture::{Capture, CaptureBackend};
+use super::error::HandoffError;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -71,7 +72,7 @@ impl Sessions {
             tokio::spawn(async move {
                 let mut session = session.lock().await;
                 if session.resume.take().is_some() {
-                    session.capture.stop(super::HandoffError::Closed);
+                    session.capture.stop(HandoffError::Closed);
                     super::driver::close(&bin, &session.driver).await;
                 }
             });
