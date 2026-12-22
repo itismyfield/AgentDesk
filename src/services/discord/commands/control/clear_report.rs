@@ -41,6 +41,7 @@ pub(in crate::services::discord) struct ClearReport {
     /// The session transition stayed held past its wait, so the clear went ahead without it.
     pub(super) transition_busy: bool,
     pub(super) turn_removed: bool,
+    pub(super) turn_continues: bool,
     pub(super) stop_unconfirmed: bool,
     pub(super) end_unconfirmed: bool,
     pub(super) previous_session_unconfirmed: bool,
@@ -138,8 +139,15 @@ impl ClearReport {
             Some(ids) => format!("대기 메시지 {}건을 비웠어요.", ids.len()),
             None => COUNT_UNKNOWN.to_string(),
         };
+        if self.turn_continues {
+            return format!(
+                "{count}\n초기화를 완료하지 못했어요. 현재 턴이 계속 실행 중이에요. 턴이 끝날 때까지 기다리거나 잠시 후 /clear를 다시 실행해 주세요."
+            );
+        }
         if self.native_completion == Some(false) {
-            return format!("{count}\n세션 정리를 아직 확인하지 못했어요.");
+            return format!(
+                "{count}\n세션 정리를 아직 확인하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요."
+            );
         }
         let mut lines = match &self.execution {
             Some(ExecutionCleanup::Superseded) => {
