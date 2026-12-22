@@ -7,7 +7,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 const PING_EVERY: Duration = Duration::from_secs(10);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Frame {
     pub jpeg: Bytes,
     pub native: (u32, u32),
@@ -18,7 +18,9 @@ type Latest = Result<Frame, HandoffError>;
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn publish(sender: &watch::Sender<Latest>, next: Latest) {
     sender.send_if_modified(|slot| {
-        if matches!(slot, Err(HandoffError::Closed | HandoffError::WindowClosed)) {
+        if matches!(slot, Err(HandoffError::Closed | HandoffError::WindowClosed))
+            || matches!((&*slot, &next), (Ok(old), Ok(new)) if old == new)
+        {
             return false;
         }
         *slot = next;
@@ -74,66 +76,65 @@ impl CaptureBackend for ScreenCaptureKit {
 
 pub(super) async fn stream(
     mut socket: WebSocket,
+    frames: watch::Receiver<Latest>,
+    displayed: watch::Sender<(u32, u32)>,
+    replaced: oneshot::Receiver<()>,
+) {
+    let Some(code) = (tokio::select! {
+        biased;
+        result = replaced => Some(if result.is_ok() { 4003 } else { 4001 }),
+        result = send_frames(&mut socket, frames, displayed) => result,
+    }) else {
+        return;
+    };
+    let close = Message::Close(Some(CloseFrame {
+        code,
+        reason: "".into(),
+    }));
+    let _ = send(&mut socket, close).await;
+}
+
+async fn send(socket: &mut WebSocket, message: Message) -> Option<()> {
+    timeout(Duration::from_secs(3), socket.send(message))
+        .await
+        .ok()?
+        .ok()
+}
+
+async fn send_frames(
+    socket: &mut WebSocket,
     mut frames: watch::Receiver<Latest>,
     displayed: watch::Sender<(u32, u32)>,
-    mut replaced: oneshot::Receiver<()>,
-) {
+) -> Option<u16> {
     frames.mark_changed();
     let mut pings = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut answered = true;
     loop {
         tokio::select! {
-            _ = &mut replaced => break,
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
                     answered = true;
                     continue;
                 }
-                _ => break,
+                _ => return None,
             },
             _ = pings.tick() => {
-                if !std::mem::take(&mut answered)
-                    || !matches!(
-                        timeout(Duration::from_secs(3), socket.send(Message::Ping(Bytes::new()))).await,
-                        Ok(Ok(()))
-                    )
-                {
-                    break;
+                if !std::mem::take(&mut answered) {
+                    return None;
                 }
+                send(socket, Message::Ping(Bytes::new())).await?;
                 continue;
             }
             _ = frames.changed() => {}
         }
-        let latest = frames.borrow_and_update().clone();
-        let (message, size) = match latest {
-            Ok(frame) => (Message::Binary(frame.jpeg), Some(frame.native)),
-            Err(reason) => {
-                let code = if matches!(reason, HandoffError::WindowClosed) {
-                    4002
-                } else {
-                    4001
-                };
-                (
-                    Message::Close(Some(CloseFrame {
-                        code,
-                        reason: "".into(),
-                    })),
-                    None,
-                )
-            }
+        let frame = match frames.borrow_and_update().clone() {
+            Ok(frame) => frame,
+            Err(HandoffError::WindowClosed) => return Some(4002),
+            Err(_) => return Some(4001),
         };
-        tokio::select! {
-            biased;
-            _ = &mut replaced => break,
-            sent = timeout(Duration::from_secs(3), socket.send(message)) => {
-                if !matches!(sent, Ok(Ok(()))) {
-                    break;
-                }
-            }
-        }
-        let Some(size) = size else { break };
-        displayed.send_replace(size);
+        send(socket, Message::Binary(frame.jpeg)).await?;
+        displayed.send_replace(frame.native);
     }
 }
 

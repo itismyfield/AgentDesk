@@ -24,10 +24,14 @@ function tapPoint(event: PointerEvent<HTMLImageElement>, frame: Display, release
   const u = (x - rect.width / 2) / (width * scale) + 0.5;
   const v = (y - rect.height / 2) / (height * scale) + 0.5;
   if (!release && (u < 0 || u > 1 || v < 0 || v > 1)) return;
+  const input = { u: clamp(u, 0, 1), v: clamp(v, 0, 1) };
   return {
-    input: { u: clamp(u, 0, 1), v: clamp(v, 0, 1) },
+    input,
     id: event.pointerId, x, y, time: performance.now(),
-    marker: { left: `${clamp(100 * x / rect.width, 0, 100)}%`, top: `${clamp(100 * y / rect.height, 0, 100)}%` },
+    marker: {
+      left: `${50 + (input.u - 0.5) * width * scale * 100 / rect.width}%`,
+      top: `${50 + (input.v - 0.5) * height * scale * 100 / rect.height}%`,
+    },
   };
 }
 
@@ -163,6 +167,7 @@ function useHandoff(id: string, finish: (end: End) => void) {
           socket = undefined;
           if (code === 4001) return end(closed());
           if (code === 4002) return stopWindow(windowClosed);
+          if (code === 4003) return end({ title: "다른 창에서 연결했어요", message: "새로 연결한 창에서 계속해 주세요." });
           retry();
         };
       } catch {

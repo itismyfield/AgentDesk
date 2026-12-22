@@ -11,11 +11,9 @@ use super::error::HandoffError;
 
 const REPAINT_WINDOW: Duration = Duration::from_millis(150);
 
-#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Effect {
     Reported,
     Unverifiable,
-    Missing,
 }
 
 pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Effect, HandoffError> {
@@ -62,8 +60,7 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Effect, 
                 | "input_not_supported"
                 | "direct_input_required",
             ) => Err(HandoffError::DirectOnly),
-            Some("background_unavailable") => Err(HandoffError::BackgroundUnavailable),
-            Some("no_effect") => Ok(Effect::Missing),
+            Some("background_unavailable" | "no_effect") => Err(HandoffError::NoEffect),
             Some(
                 "foreground_unavailable"
                 | "select_menu_would_raise_window"
@@ -71,7 +68,7 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Effect, 
                 | "window_not_key",
             ) => Err(HandoffError::InputRefused),
             Some("no_focused_text_input") => Err(HandoffError::NoFocusedTextInput),
-            _ if result["effect"] == "no_effect" => Ok(Effect::Missing),
+            _ if result["effect"] == "no_effect" => Err(HandoffError::NoEffect),
             _ if !finished.status.success()
                 || result["ok"] == false
                 || output["isError"] == true
@@ -96,17 +93,14 @@ pub(super) async fn input<T>(
 ) -> Result<(), HandoffError> {
     if matches!(tool, "click" | "drag") {
         args["delivery_mode"] = json!("background");
-        let retry = match call(bin, tool, args.clone()).await {
-            Err(HandoffError::BackgroundUnavailable) | Ok(Effect::Missing) => true,
-            Ok(Effect::Unverifiable) if tool == "drag" => {
-                tokio::time::timeout(REPAINT_WINDOW, frames.changed())
-                    .await
-                    .is_err()
-            }
+        match call(bin, tool, args.clone()).await {
+            Err(HandoffError::NoEffect) => {}
+            Ok(Effect::Unverifiable)
+                if tool == "drag"
+                    && tokio::time::timeout(REPAINT_WINDOW, frames.changed())
+                        .await
+                        .is_err() => {}
             result => return result.map(drop),
-        };
-        if !retry {
-            return Ok(());
         }
         args["delivery_mode"] = json!("foreground");
     }

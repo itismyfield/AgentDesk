@@ -291,7 +291,9 @@ async fn stream(
     let frames = session.capture.frames.subscribe();
     let displayed = session.capture.displayed.clone();
     let (active, replaced) = oneshot::channel();
-    session.active_stream = Some(active);
+    if let Some(previous) = session.active_stream.replace(active) {
+        let _ = previous.send(());
+    }
     Ok(ws
         .max_message_size(1024)
         .on_upgrade(move |socket| capture::stream(socket, frames, displayed, replaced)))

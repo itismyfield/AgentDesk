@@ -16,7 +16,7 @@ pub(super) enum HandoffError {
     WindowClosed,
     DirectOnly,
     InputRefused,
-    BackgroundUnavailable,
+    NoEffect,
     NoFocusedTextInput,
 }
 
@@ -30,9 +30,7 @@ impl IntoResponse for HandoffError {
             Self::NodeNotServing => (StatusCode::SERVICE_UNAVAILABLE, "handoff_node_not_serving"),
             Self::WindowClosed => (StatusCode::CONFLICT, "window_closed"),
             Self::DirectOnly => (StatusCode::FORBIDDEN, "direct_only"),
-            Self::InputRefused | Self::BackgroundUnavailable => {
-                (StatusCode::CONFLICT, "input_refused")
-            }
+            Self::InputRefused | Self::NoEffect => (StatusCode::CONFLICT, "input_refused"),
             Self::NoFocusedTextInput => (StatusCode::CONFLICT, "no_focused_text_input"),
         };
         let message = matches!(self, Self::Closed).then_some(CLOSED_MESSAGE);
