@@ -1,3 +1,4 @@
+import type * as Wire from "../api/generated/dashboardResponses";
 import type {
   OnboardingChannel, OnboardingConnectionStatus, OnboardingGuild,
   OnboardingProviderCheckResponse, OnboardingValidateTokenResponse,
@@ -69,65 +70,15 @@ export interface OnboardingDraft {
   confirmRerunOverwrite: boolean;
 }
 
-interface ServerOnboardingDraftBotInfo {
-  valid?: boolean;
-  bot_id?: string;
-  bot_name?: string;
-  error?: string;
-}
-
-interface ServerOnboardingDraftProviderBot {
-  provider?: ProviderBotEntry["provider"];
-  token?: string;
-  bot_info?: ServerOnboardingDraftBotInfo | null;
-}
-
-interface ServerOnboardingDraftAgent {
-  id?: string;
-  name?: string;
-  name_en?: string;
-  description?: string;
-  description_en?: string;
-  prompt?: string;
-  custom?: boolean;
-}
-
-interface ServerOnboardingDraftChannelAssignment {
-  agent_id?: string;
-  agent_name?: string;
-  recommended_name?: string;
-  channel_id?: string;
-  channel_name?: string;
-}
-
-interface ServerOnboardingDraft {
-  version?: number;
-  updated_at_ms?: number;
-  step?: number;
-  provider_bots?: ServerOnboardingDraftProviderBot[];
-  command_token?: string;
-  notify_token?: string;
-  command_bot_info?: ServerOnboardingDraftBotInfo | null;
-  notify_bot_info?: ServerOnboardingDraftBotInfo | null;
-  provider_statuses?: Record<string, ProviderStatus>;
-  selected_template?: string | null;
-  agents?: ServerOnboardingDraftAgent[];
-  custom_name?: string;
-  custom_desc?: string;
-  custom_name_en?: string;
-  custom_desc_en?: string;
-  expanded_agent?: string | null;
-  selected_guild?: string;
-  channel_assignments?: ServerOnboardingDraftChannelAssignment[];
-  owner_id?: string;
-  has_existing_setup?: boolean;
-  confirm_rerun_overwrite?: boolean;
-}
-
+type ServerOnboardingDraft = Partial<Omit<Wire.OnboardingDraft, "provider_bots" | "agents" | "channel_assignments">> & {
+  provider_bots?: Partial<Wire.OnboardingDraftProviderBot>[];
+  agents?: Partial<Wire.OnboardingDraftAgent>[];
+  channel_assignments?: Partial<Wire.OnboardingDraftChannelAssignment>[];
+};
 
 export const ONBOARDING_DRAFT_STORAGE_KEY = STORAGE_KEYS.onboardingDraft;
 
-function normalizeBotInfo(parsed: ServerOnboardingDraftBotInfo | BotInfo | null | undefined): BotInfo | null {
+function normalizeBotInfo(parsed: Wire.OnboardingDraftBotInfo | BotInfo | null | undefined): BotInfo | null {
   if (!parsed) return null;
   return {
     valid: Boolean(parsed.valid),
@@ -137,11 +88,14 @@ function normalizeBotInfo(parsed: ServerOnboardingDraftBotInfo | BotInfo | null 
   };
 }
 
+const isBotProvider = (provider: string): provider is ProviderBotEntry["provider"] =>
+  provider === "claude" || provider === "codex" || provider === "gemini";
+
 function normalizeProviderBots(parsed: Partial<OnboardingDraft>["providerBots"]): ProviderBotEntry[] {
   const bots: ProviderBotEntry[] = [];
   for (const entry of Array.isArray(parsed) ? parsed : []) {
     const provider = entry?.provider ?? "claude";
-    if (provider === "claude" || provider === "codex" || provider === "gemini") {
+    if (isBotProvider(provider)) {
       bots.push({
         provider,
         token: entry?.token ?? "",
@@ -227,11 +181,12 @@ export function serverDraftToLocalDraft(serverDraft: ServerOnboardingDraft | nul
     step: typeof serverDraft.step === "number" ? serverDraft.step : 1,
     providerBots:
       Array.isArray(serverDraft.provider_bots) && serverDraft.provider_bots.length > 0
-        ? serverDraft.provider_bots.map((entry) => ({
-            provider: entry.provider ?? "claude",
-            token: entry.token ?? "",
-            botInfo: normalizeBotInfo(entry.bot_info),
-          }))
+        ? serverDraft.provider_bots.flatMap((entry) => {
+            const provider = entry.provider ?? "claude";
+            return isBotProvider(provider)
+              ? [{ provider, token: entry.token ?? "", botInfo: normalizeBotInfo(entry.bot_info) }]
+              : [];
+          })
         : undefined,
     commandToken: serverDraft.command_token ?? "",
     notifyToken: serverDraft.notify_token ?? "",

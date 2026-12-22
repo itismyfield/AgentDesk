@@ -237,7 +237,7 @@ describe("AgentsTab detail and filters", () => {
     setViewport(false);
     vi.mocked(api.getDiscordBindings).mockClear().mockReturnValueOnce(new Promise(() => {}));
     vi.mocked(providers.getProviderAuthProfiles).mockResolvedValueOnce({
-      providers: [{ id: "codex", default_home: "", accounts: [{ id: "default", home: "" }, { id: "work", home: "" }] }],
+      providers: [{ id: "codex", default_home: "", primary_profile_id: "default", accounts: ["default", "work"].map((id) => ({ id, home: "", bound_agents: [], bound_channels: [], usage: null })) }],
       agent_profile_overrides: [{ agent_id: "agent-ada", provider: "codex", profile_id: "work" }],
     });
     const render = (agents: Agent[]) => act(() => root.render(<MemoryRouter><Harness agents={agents} /></MemoryRouter>));

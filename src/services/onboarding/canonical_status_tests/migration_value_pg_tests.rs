@@ -255,3 +255,75 @@ fn onboarding_preserves_old_draft_when_saved_as_provider_bot() {
     assert_eq!(migrated["provider_bots"][0]["provider"], "claude");
     assert_eq!(migrated["provider_bots"][1]["provider"], "codex");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn onboarding_draft_responses_keep_their_json_bodies() {
+    use crate::services::onboarding::{OnboardingDraft, draft_delete, draft_get, draft_put};
+    use serde_json::json;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let draft: OnboardingDraft = serde_json::from_value(json!({
+        "version": 1, "updated_at_ms": 7, "step": 2,
+        "provider_bots": [{"provider": "codex", "token": "fixture"}],
+        "provider_statuses": {"codex": {"installed": true}},
+        "agents": [{"id": "coder"}],
+        "channel_assignments": [{"agent_id": "coder"}],
+    }))
+    .unwrap();
+    let secret_policy = json!({
+        "stores_raw_tokens": false,
+        "returns_raw_tokens_in_draft": false,
+        "masked_in_status_after_completion": true,
+        "cleared_on_complete": true,
+        "cleared_on_delete": true,
+    });
+    let stored = json!({
+        "version": 1, "updated_at_ms": 7, "step": 2,
+        "provider_bots": [{"provider": "codex", "token": "", "bot_info": null}],
+        "command_token": "", "notify_token": "",
+        "command_bot_info": null, "notify_bot_info": null,
+        "provider_statuses": {"codex": {"installed": true, "logged_in": false, "version": null}},
+        "selected_template": null,
+        "agents": [{"id": "coder", "name": "", "name_en": null, "description": "",
+                    "description_en": null, "prompt": "", "custom": false}],
+        "custom_name": "", "custom_desc": "", "custom_name_en": "", "custom_desc_en": "",
+        "expanded_agent": null, "selected_guild": "",
+        "channel_assignments": [{"agent_id": "coder", "agent_name": "", "recommended_name": "",
+                                 "channel_id": "", "channel_name": ""}],
+        "owner_id": "", "has_existing_setup": false, "confirm_rerun_overwrite": false,
+    });
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let state = crate::app_state::AppState::<()> {
+        pg_pool: None,
+        config: std::sync::Arc::new(crate::config::Config::default()),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: None,
+        cluster_instance_id: None,
+    };
+    let (_, body) = draft_put(draft)
+        .await
+        .unwrap_or_else(|_| panic!("draft put"));
+    assert_eq!(
+        json!(body.0),
+        json!({"ok": true, "available": true, "draft": stored, "secret_policy": secret_policy})
+    );
+    let (_, body) = draft_get(&state)
+        .await
+        .unwrap_or_else(|_| panic!("draft get"));
+    assert_eq!(
+        json!(body.0),
+        json!({
+            "available": true, "completed": false, "draft": stored,
+            "setup_mode": "fresh", "resume_state": "draft_available",
+            "completion_state": null, "secret_policy": secret_policy,
+        })
+    );
+    let (_, body) = draft_delete()
+        .await
+        .unwrap_or_else(|_| panic!("draft delete"));
+    assert_eq!(
+        json!(body.0),
+        json!({"ok": true, "available": false, "secret_policy": secret_policy})
+    );
+}

@@ -38,7 +38,7 @@ describe("AgentInfoOperationsSections activity", () => {
   it("shows routing criteria separately from session execution metrics", async () => {
     const decision_trace = {
       policy_name: "intake_routing", hit_policy: "first_match", matched_rule_ids: ["preferred_label_match"],
-      inputs: { target_instance_id: "worker-label", eligible_candidates: 3 },
+      inputs: { target_instance_id: "worker-label", requirements_checked: false, eligible_candidates: 3 },
     };
     const routing: api.TimelineEvent = { ...ROUTING, decision_trace };
     await act(async () => root.render(<AgentActivitySection tr={enTr} isKo={false} fold={openFold} timeline={[routing]} audit={[]} />));
@@ -47,7 +47,7 @@ describe("AgentInfoOperationsSections activity", () => {
 
     const owner: api.TimelineEvent = {
       ...routing,
-      decision_trace: { ...decision_trace, matched_rule_ids: ["live_session_owner"], inputs: { target_instance_id: "worker-owner" } },
+      decision_trace: { ...decision_trace, matched_rule_ids: ["live_session_owner"], inputs: { target_instance_id: "worker-owner", requirements_checked: false } },
     };
     await act(async () => root.render(<AgentActivitySection tr={enTr} isKo={false} fold={openFold} timeline={[owner]} audit={[]} />));
     expect(container.textContent).toContain("live_session_owner");

@@ -36,6 +36,7 @@ const MAX_ONBOARDING_DRAFT_PROVIDER_STATUSES: usize = 8;
 const MAX_ONBOARDING_DRAFT_FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
 const ONBOARDING_NEW_AGENT_STATUS: &str = "idle";
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct OnboardingDraftBotInfo {
@@ -45,6 +46,7 @@ struct OnboardingDraftBotInfo {
     error: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct OnboardingDraftProviderBot {
@@ -63,6 +65,7 @@ impl Default for OnboardingDraftProviderBot {
     }
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct OnboardingDraftProviderStatus {
@@ -71,6 +74,7 @@ struct OnboardingDraftProviderStatus {
     version: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct OnboardingDraftAgent {
@@ -83,6 +87,7 @@ struct OnboardingDraftAgent {
     custom: bool,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct OnboardingDraftChannelAssignment {
@@ -93,6 +98,7 @@ struct OnboardingDraftChannelAssignment {
     channel_name: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct OnboardingDraft {
@@ -251,14 +257,51 @@ fn sanitize_draft_owner_id(owner_id: &str) -> String {
     }
 }
 
-fn onboarding_draft_secret_policy_value() -> serde_json::Value {
-    json!({
-        "stores_raw_tokens": false,
-        "returns_raw_tokens_in_draft": false,
-        "masked_in_status_after_completion": true,
-        "cleared_on_complete": true,
-        "cleared_on_delete": true,
-    })
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct OnboardingDraftSecretPolicy {
+    stores_raw_tokens: bool,
+    returns_raw_tokens_in_draft: bool,
+    masked_in_status_after_completion: bool,
+    cleared_on_complete: bool,
+    cleared_on_delete: bool,
+}
+
+const ONBOARDING_DRAFT_SECRET_POLICY: OnboardingDraftSecretPolicy = OnboardingDraftSecretPolicy {
+    stores_raw_tokens: false,
+    returns_raw_tokens_in_draft: false,
+    masked_in_status_after_completion: true,
+    cleared_on_complete: true,
+    cleared_on_delete: true,
+};
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingDraftResponse {
+    available: bool,
+    completed: bool,
+    draft: Option<OnboardingDraft>,
+    setup_mode: OnboardingSetupMode,
+    resume_state: OnboardingResumeState,
+    completion_state: Option<OnboardingCompletionState>,
+    secret_policy: OnboardingDraftSecretPolicy,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingDraftSavedResponse {
+    ok: bool,
+    available: bool,
+    draft: OnboardingDraft,
+    secret_policy: OnboardingDraftSecretPolicy,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingDraftDeletedResponse {
+    ok: bool,
+    available: bool,
+    secret_policy: OnboardingDraftSecretPolicy,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -451,7 +494,9 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
 
 /// GET /api/onboarding/draft
 /// Returns the in-progress onboarding draft, distinct from completed setup summary.
-pub async fn draft_get<R>(state: &AppState<R>) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn draft_get<R>(
+    state: &AppState<R>,
+) -> AppResult<(StatusCode, Json<OnboardingDraftResponse>)> {
     let completed = if let Some(pool) = state.pg_pool_ref() {
         match onboarding_has_agents_pg(pool).await {
             Ok(completed) => completed,
@@ -480,21 +525,23 @@ pub async fn draft_get<R>(state: &AppState<R>) -> AppResult<(StatusCode, Json<se
 
     Ok((
         StatusCode::OK,
-        Json(json!({
-            "available": available,
-            "completed": completed,
-            "draft": draft,
-            "setup_mode": onboarding_setup_mode(completed),
-            "resume_state": onboarding_resume_state(available, completion_state.as_ref()),
-            "completion_state": onboarding_completion_state_value(completion_state.as_ref()),
-            "secret_policy": onboarding_draft_secret_policy_value(),
-        })),
+        Json(OnboardingDraftResponse {
+            available,
+            completed,
+            draft,
+            setup_mode: onboarding_setup_mode(completed),
+            resume_state: onboarding_resume_state(available, completion_state.as_ref()),
+            completion_state,
+            secret_policy: ONBOARDING_DRAFT_SECRET_POLICY,
+        }),
     ))
 }
 
 /// PUT /api/onboarding/draft
 /// Persists the in-progress onboarding draft required to resume across browsers.
-pub async fn draft_put(body: OnboardingDraft) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn draft_put(
+    body: OnboardingDraft,
+) -> AppResult<(StatusCode, Json<OnboardingDraftSavedResponse>)> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| AppError::internal("cannot determine runtime root"))?;
 
@@ -509,18 +556,18 @@ pub async fn draft_put(body: OnboardingDraft) -> AppResult<(StatusCode, Json<ser
 
     Ok((
         StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "available": true,
-            "draft": draft,
-            "secret_policy": onboarding_draft_secret_policy_value(),
-        })),
+        Json(OnboardingDraftSavedResponse {
+            ok: true,
+            available: true,
+            draft,
+            secret_policy: ONBOARDING_DRAFT_SECRET_POLICY,
+        }),
     ))
 }
 
 /// DELETE /api/onboarding/draft
 /// Explicitly removes the in-progress onboarding draft.
-pub async fn draft_delete() -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn draft_delete() -> AppResult<(StatusCode, Json<OnboardingDraftDeletedResponse>)> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| AppError::internal("cannot determine runtime root"))?;
 
@@ -528,11 +575,11 @@ pub async fn draft_delete() -> AppResult<(StatusCode, Json<serde_json::Value>)> 
 
     Ok((
         StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "available": false,
-            "secret_policy": onboarding_draft_secret_policy_value(),
-        })),
+        Json(OnboardingDraftDeletedResponse {
+            ok: true,
+            available: false,
+            secret_policy: ONBOARDING_DRAFT_SECRET_POLICY,
+        }),
     ))
 }
 
