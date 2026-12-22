@@ -29,6 +29,7 @@ use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_fenced,
     terminate_herdr_once,
 };
+use crate::services::turn_orchestrator::native_settlement::{AttemptId, OriginalGroup};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxSnapshot, MailboxUnreachable,
 };
@@ -700,7 +701,7 @@ async fn terminate_with_scope(
         _ => None,
     };
     let idle_group = match (idle, &turn) {
-        (Some(_), Some(turn)) => idle_cleanup::native_group(&shared, turn, record).await,
+        (Some(_), Some(turn)) => idle_native_group(&shared, turn, record).await,
         _ => None,
     };
     let expired = |authorized: bool| {
@@ -1132,13 +1133,37 @@ where
     retire_confirmed(pool, row, record).await
 }
 
+async fn idle_native_group(
+    shared: &SharedData,
+    turn: &CapturedTurn,
+    record: &HostedExecution,
+) -> Option<(AttemptId, OriginalGroup)> {
+    let owners = shared.restart.native_channel_owners.get()?;
+    let owner = owners.existing(turn.key.channel_id.get()).await.ok()??;
+    let state = owner.lock().await;
+    let settlement = state.settlement();
+    let mut matching = settlement.attempts().filter_map(|(id, attempt)| {
+        let fence = settlement.control_fence(id)?;
+        let episode = fence.episode();
+        if episode.user_message_id != turn.key.user_msg_id
+            || Some(episode.turn_nonce.as_str()) != turn.nonce()
+            || fence.execution_nonce() != record.execution_nonce
+        {
+            return None;
+        }
+        Some((id.clone(), attempt.attribution.as_ref()?.original_group()))
+    });
+    let group = matching.next()?;
+    matching.next().is_none().then_some(group)
+}
+
 async fn idle_channel_expired(
     shared: &SharedData,
     mailbox: Option<&ChannelMailboxHandle>,
     provider: &ProviderKind,
     channel: ChannelId,
     expiring: Option<(&CapturedTurn, u64)>,
-    group: Option<&crate::services::turn_orchestrator::native_settlement::OriginalGroup>,
+    group: Option<&OriginalGroup>,
 ) -> bool {
     let current = shared.mailbox_peek(channel);
     let same_actor = match (mailbox, &current) {

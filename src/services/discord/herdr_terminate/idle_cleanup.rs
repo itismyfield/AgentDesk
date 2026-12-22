@@ -3,32 +3,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePolicy};
 use crate::services::session_host::operation_policy::terminate_enabled;
-use crate::services::turn_orchestrator::native_settlement::{AttemptId, OriginalGroup};
 use sqlx::PgPool;
-
-pub(super) async fn native_group(
-    shared: &super::SharedData,
-    turn: &super::CapturedTurn,
-    record: &HostedExecution,
-) -> Option<(AttemptId, OriginalGroup)> {
-    let owners = shared.restart.native_channel_owners.get()?;
-    let owner = owners.existing(turn.key.channel_id.get()).await.ok()??;
-    let state = owner.lock().await;
-    let settlement = state.settlement();
-    let mut matching = settlement.attempts().filter_map(|(id, attempt)| {
-        let fence = settlement.control_fence(id)?;
-        let episode = fence.episode();
-        if episode.user_message_id != turn.key.user_msg_id
-            || Some(episode.turn_nonce.as_str()) != turn.nonce()
-            || fence.execution_nonce() != record.execution_nonce
-        {
-            return None;
-        }
-        Some((id.clone(), attempt.attribution.as_ref()?.original_group()))
-    });
-    let group = matching.next()?;
-    matching.next().is_none().then_some(group)
-}
 
 pub(super) async fn current<F: Future<Output = bool>>(
     pool: &PgPool,
