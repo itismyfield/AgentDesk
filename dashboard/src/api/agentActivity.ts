@@ -1,19 +1,16 @@
 import { z } from "zod";
-import { routingDecisionTraceSchema } from "../types/routingDecision";
+import type * as Wire from "./generated/dashboardResponses";
+import type { AgentTimelineEvent, AgentTurnResponse, AgentTurnStopResponse } from "./generated/dashboardResponses";
 import type { DispatchedSession, DispatchedSessionStatus } from "../types";
 import { parsePgTimestamp } from "../lib/pgTimestamp";
-import { readCachedSnapshot, request, requestUnchecked, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions, type WireInput } from "./httpClient";
 
-const stoppedTurn = z.object({
-  ok: z.boolean(), agent_id: z.string().optional(), session_key: z.string().optional(),
-  status: z.string().optional(), error: z.string().optional(),
-});
-export type StopAgentTurnResponse = z.infer<typeof stoppedTurn>;
+export type { AgentTurnStopResponse as StopAgentTurnResponse };
 
-export function stopAgentTurn(agentId: string): Promise<StopAgentTurnResponse> {
+export function stopAgentTurn(agentId: string): Promise<AgentTurnStopResponse> {
   return request(
     `/api/agents/${encodeURIComponent(agentId)}/turn/stop`,
-    { method: "POST", maxRetries: 0, suppressErrorToast: true }, stoppedTurn,
+    { method: "POST", maxRetries: 0, suppressErrorToast: true }, "AgentTurnStopResponse",
   );
 }
 
@@ -114,6 +111,7 @@ const transcriptSchema = z.object({
   created_at: z.string(),
 });
 const transcriptsResponse = z.object({ transcripts: z.array(transcriptSchema) });
+export type AgentTranscriptsInput = WireInput<typeof transcriptsResponse, Wire.AgentTranscriptsResponse>;
 export type SessionTranscriptEvent = z.infer<typeof eventSchema>;
 export type SessionTranscriptEventKind = SessionTranscriptEvent["kind"];
 export type SessionTranscript = z.infer<typeof transcriptSchema>;
@@ -125,23 +123,10 @@ export async function getAgentTranscripts(agentId: string, limit = 8): Promise<S
   return data.transcripts;
 }
 
-const turnToolEvent = z.object({
-  kind: z.enum(["thinking", "tool"]), status: z.enum(["info", "running", "success", "error"]),
-  tool_name: z.string().nullish(), summary: z.string(), line: z.string(),
-});
-const nullableText = z.string().nullable();
-const agentTurn = z.object({
-  agent_id: z.string(), status: z.string(), started_at: nullableText, updated_at: nullableText,
-  recent_output: nullableText, recent_output_source: z.string(), session_key: nullableText,
-  tmux_session: nullableText, provider: nullableText, thread_channel_id: nullableText,
-  active_dispatch_id: nullableText, last_heartbeat: nullableText, current_tool_line: nullableText,
-  prev_tool_status: nullableText, tool_events: z.array(turnToolEvent), tool_count: z.number(),
-});
-export type AgentTurnToolEvent = z.infer<typeof turnToolEvent>;
-export type AgentTurnState = z.infer<typeof agentTurn>;
+export type { AgentTurnResponse as AgentTurnState, TurnToolEvent as AgentTurnToolEvent } from "./generated/dashboardResponses";
 
-export function getAgentTurn(agentId: string, options?: RequestOptions): Promise<AgentTurnState> {
-  return request(`/api/agents/${encodeURIComponent(agentId)}/turn`, options, agentTurn);
+export function getAgentTurn(agentId: string, options?: RequestOptions): Promise<AgentTurnResponse> {
+  return request(`/api/agents/${encodeURIComponent(agentId)}/turn`, options, "AgentTurnResponse");
 }
 
 // ── Agent Skills ──
@@ -154,23 +139,11 @@ export function getAgentSkills(agentId: string) {
 
 // ── Agent Timeline ──
 
-const timelineEventSchema = z.object({
-  id: z.string(),
-  source: z.enum(["session", "dispatch"]),
-  type: z.string(),
-  title: z.string().nullable(),
-  status: z.string().nullable(),
-  timestamp: z.number().nullable(),
-  duration_ms: z.number().nullable(),
-  detail: z.record(z.string(), z.unknown()).nullish(),
-  decision_trace: routingDecisionTraceSchema.nullish(),
-});
-const timelineResponse = z.object({ events: z.array(timelineEventSchema) });
-export type TimelineEvent = z.infer<typeof timelineEventSchema>;
+export type { AgentTimelineEvent as TimelineEvent };
 
-export async function getAgentTimeline(agentId: string, limit = 30): Promise<TimelineEvent[]> {
+export async function getAgentTimeline(agentId: string, limit = 30): Promise<AgentTimelineEvent[]> {
   const data = await request(
-    `/api/agents/${encodeURIComponent(agentId)}/timeline?limit=${limit}`, undefined, timelineResponse,
+    `/api/agents/${encodeURIComponent(agentId)}/timeline?limit=${limit}`, undefined, "AgentTimelineResponse",
   );
   return data.events;
 }

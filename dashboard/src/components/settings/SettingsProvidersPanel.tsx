@@ -184,7 +184,7 @@ function AccountRow({
       {buckets.length > 0 && !account.usage?.unsupported ? (
         <div className="mt-2.5 flex flex-col gap-2.5">
           {buckets.map((bucket, index) => (
-            <UsageBar key={`${bucket.name ?? bucket.label ?? index}`} bucket={bucket} warningPct={warningPct} dangerPct={dangerPct} tr={tr} />
+            <UsageBar key={bucket.name ?? index} bucket={bucket} warningPct={warningPct} dangerPct={dangerPct} tr={tr} />
           ))}
         </div>
       ) : isPrimary ? null : (
@@ -194,7 +194,7 @@ function AccountRow({
   );
 }
 
-function formatReset(reset: number | undefined, tr: Tr): string | null {
+function formatReset(reset: number | null | undefined, tr: Tr): string | null {
   if (!reset || reset <= 0) return null;
   const date = new Date(reset < 1e12 ? reset * 1000 : reset);
   if (!Number.isFinite(date.getTime())) return null;
@@ -204,7 +204,7 @@ function formatReset(reset: number | undefined, tr: Tr): string | null {
 
 function UsageBar({ bucket, warningPct, dangerPct, tr }: { bucket: ProviderAuthUsageBucket; warningPct: number; dangerPct: number; tr: Tr }) {
   const percent = usageBarPercent(bucket);
-  const label = usageBucketLabel(bucket.label ?? bucket.name ?? "", tr) || tr("사용량", "Usage");
+  const label = usageBucketLabel(bucket.name ?? "", tr) || tr("사용량", "Usage");
   const level = percent !== null && percent >= dangerPct ? "danger" : percent !== null && percent >= warningPct ? "warning" : "normal";
   const tone = level === "danger" ? "err" : level === "warning" ? "warn" : "muted";
   const reset = formatReset(bucket.reset, tr);

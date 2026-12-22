@@ -35,8 +35,39 @@ pub async fn store_external_usage_pg(
     Ok(result.rows_affected() != 0)
 }
 
+#[cfg(feature = "dashboard-ts")]
+#[derive(ts_rs::TS)]
+pub struct RateLimitBucket {
+    pub name: String,
+    pub limit: f64,
+    pub used: Option<f64>,
+    pub remaining: Option<f64>,
+    pub reset: Option<f64>,
+    #[ts(optional = nullable)]
+    pub utilization: Option<f64>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct RateLimitProviderPayload {
+    pub provider: String,
+    pub profile_id: String,
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Vec<RateLimitBucket>"))]
+    pub buckets: Vec<Value>,
+    pub fetched_at: i64,
+    pub stale: bool,
+    pub source: String,
+    pub stale_sec: i32,
+    pub captured_at_millis: Option<i64>,
+    pub available: bool,
+    pub unsupported: bool,
+    pub reason: Option<String>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct RateLimitsResponse {
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Vec<RateLimitProviderPayload>"))]
     pub providers: Vec<Value>,
 }
 
@@ -111,23 +142,19 @@ fn provider_payloads(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Value> {
             .get("reason")
             .and_then(|value| value.as_str())
             .map(str::to_string);
-        let source: String = row.get("source");
-        let stale_sec: i32 = row.get("stale_sec");
-        let stale: bool = row.get("stale");
-        let captured_at_millis: Option<i64> = row.get("captured_at_millis");
 
-        providers.push(json!({
-            "provider": provider,
-            "profile_id": profile_id,
-            "buckets": buckets,
-            "fetched_at": fetched_at,
-            "stale": stale,
-            "source": source,
-            "stale_sec": stale_sec,
-            "captured_at_millis": captured_at_millis,
-            "available": row.get::<bool, _>("available"),
-            "unsupported": unsupported,
-            "reason": reason,
+        providers.push(json!(RateLimitProviderPayload {
+            provider,
+            profile_id,
+            buckets,
+            fetched_at,
+            stale: row.get("stale"),
+            source: row.get("source"),
+            stale_sec: row.get("stale_sec"),
+            captured_at_millis: row.get("captured_at_millis"),
+            available: row.get("available"),
+            unsupported,
+            reason,
         }));
     }
 

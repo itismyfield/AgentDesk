@@ -18,8 +18,8 @@ use crate::services::{
 use super::respond::require_config_pool;
 use super::{AppState, agents_turn_target::resolve_agent_turn_target};
 
-mod anchors;
-mod projection;
+pub(super) mod anchors;
+pub(super) mod projection;
 #[cfg(test)]
 mod tests;
 

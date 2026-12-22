@@ -1,8 +1,9 @@
 use chrono::{DateTime, Utc};
-use serde::Serialize;
 use sqlx::PgPool;
 
-use super::serialization::{AgentSkillView, DispatchedSessionView};
+use super::serialization::{
+    AgentSkillView, AgentTimelineDetail, AgentTimelineEvent, DispatchedSessionView,
+};
 use crate::services::session_activity::SessionActivityResolver;
 use adk_runtime::services::analytics::routing_audit;
 
@@ -48,23 +49,6 @@ struct AgentDispatchedSessionRow {
     last_heartbeat: Option<DateTime<Utc>>,
     thread_channel_id: Option<String>,
     kanban_card_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, sqlx::FromRow)]
-struct AgentTimelineEventRow {
-    id: String,
-    source: String,
-    #[serde(rename = "type")]
-    #[sqlx(rename = "type")]
-    event_type: String,
-    title: Option<String>,
-    status: Option<String>,
-    timestamp: Option<i64>,
-    duration_ms: Option<i64>,
-    #[serde(skip)]
-    dispatch_id: Option<String>,
-    #[serde(skip)]
-    route_detail: Option<serde_json::Value>,
 }
 
 pub(super) fn pg_timestamp_to_rfc3339(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -300,11 +284,11 @@ pub fn build_channel_deeplinks(
     }
 }
 
-pub async fn load_agent_timeline_pg_json(
+pub async fn load_agent_timeline_pg(
     pool: &PgPool,
     agent_id: &str,
     limit: i64,
-) -> Result<Vec<serde_json::Value>, AgentQueryLookupError> {
+) -> Result<Vec<AgentTimelineEvent>, AgentQueryLookupError> {
     if !agent_exists_pg(pool, agent_id).await? {
         return Err(AgentQueryLookupError::AgentNotFound);
     }
@@ -346,18 +330,16 @@ pub async fn load_agent_timeline_pg_json(
     .bind(routing_audit::ACTOR)
     .fetch_all(pool)
     .await?;
-    Ok(build_agent_timeline_json(rows))
+    Ok(build_agent_timeline(rows))
 }
 
-fn build_agent_timeline_json(rows: Vec<AgentTimelineEventRow>) -> Vec<serde_json::Value> {
+fn build_agent_timeline(rows: Vec<AgentTimelineEvent>) -> Vec<AgentTimelineEvent> {
     rows.into_iter()
-        .filter_map(|mut row| {
-            let dispatch_id = row.dispatch_id.take();
-            let route_detail = row.route_detail.take();
-            let mut event = serde_json::json!(row);
-            if let Some(dispatch_id) = dispatch_id {
-                event["decision_trace"] = routing_audit::decision_trace(route_detail?)?;
-                event["detail"] = serde_json::json!({"dispatch_id": dispatch_id});
+        .filter_map(|mut event| {
+            if let Some(dispatch_id) = event.dispatch_id.take() {
+                let route_detail = event.route_detail.take()?;
+                event.decision_trace = Some(routing_audit::decision_trace(route_detail)?);
+                event.detail = Some(AgentTimelineDetail { dispatch_id });
             }
             Some(event)
         })
@@ -442,34 +424,76 @@ mod tests {
 
     #[test]
     fn timeline_service_maps_happy_row() {
-        let events = build_agent_timeline_json(vec![AgentTimelineEventRow {
-            id: "dispatch-1".to_string(),
-            source: "dispatch".to_string(),
-            event_type: "implementation".to_string(),
-            title: Some("Implement service split".to_string()),
-            status: Some("completed".to_string()),
-            timestamp: Some(1_777_777_000),
-            duration_ms: Some(4200),
-            ..Default::default()
-        }]);
+        let events = build_agent_timeline(vec![
+            AgentTimelineEvent {
+                id: "dispatch-1".to_string(),
+                source: "dispatch".to_string(),
+                event_type: "implementation".to_string(),
+                title: Some("Implement service split".to_string()),
+                status: Some("completed".to_string()),
+                timestamp: Some(1_777_777_000),
+                duration_ms: Some(4200),
+                ..Default::default()
+            },
+            AgentTimelineEvent {
+                id: "route:7".to_string(),
+                source: "dispatch".to_string(),
+                event_type: "routing".to_string(),
+                title: Some("runner-1".to_string()),
+                status: Some("selected".to_string()),
+                timestamp: Some(1_777_776_000),
+                dispatch_id: Some("intake:1".to_string()),
+                route_detail: Some(json!({
+                    "agent_id": "project-agentdesk",
+                    "target_instance_id": "runner-1",
+                    "matched_rule_ids": ["preferred_label_match"],
+                    "eligible_candidates": 2,
+                    "requirements_checked": false,
+                })),
+                ..Default::default()
+            },
+        ]);
+        let events: Vec<_> = events.iter().map(|event| json!(event)).collect();
 
         assert_eq!(
             events,
-            vec![json!({
-                "id": "dispatch-1",
-                "source": "dispatch",
-                "type": "implementation",
-                "title": "Implement service split",
-                "status": "completed",
-                "timestamp": 1_777_777_000,
-                "duration_ms": 4200,
-            })]
+            vec![
+                json!({
+                    "id": "dispatch-1",
+                    "source": "dispatch",
+                    "type": "implementation",
+                    "title": "Implement service split",
+                    "status": "completed",
+                    "timestamp": 1_777_777_000,
+                    "duration_ms": 4200,
+                }),
+                json!({
+                    "id": "route:7",
+                    "source": "dispatch",
+                    "type": "routing",
+                    "title": "runner-1",
+                    "status": "selected",
+                    "timestamp": 1_777_776_000,
+                    "duration_ms": null,
+                    "detail": {"dispatch_id": "intake:1"},
+                    "decision_trace": {
+                        "policy_name": "intake_routing",
+                        "hit_policy": "first_match",
+                        "matched_rule_ids": ["preferred_label_match"],
+                        "inputs": {
+                            "target_instance_id": "runner-1",
+                            "eligible_candidates": 2,
+                            "requirements_checked": false,
+                        },
+                    },
+                })
+            ]
         );
     }
 
     #[test]
     fn timeline_service_maps_empty_rows() {
-        let events = build_agent_timeline_json(Vec::new());
+        let events = build_agent_timeline(Vec::new());
 
         assert!(events.is_empty());
     }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ProviderAuthUsage } from "../../api/generated/dashboardResponses";
 import {
   accountIsDefault,
   loginAttachInstruction,
@@ -14,9 +15,10 @@ const provider = (id: string, accounts: Array<Partial<ProviderAuthAccount>>, pri
   id,
   default_home: `~/.${id}`,
   primary_profile_id: primary,
-  accounts: accounts.map((account, index) => ({ id: index === 0 ? "default" : `extra-${index}`, home: `~/.${id}`, ...account })),
+  accounts: accounts.map((account, index) => ({ id: index === 0 ? "default" : `extra-${index}`, home: `~/.${id}`, bound_agents: [], bound_channels: [], usage: null, ...account })),
 });
-const used = (utilization: number | null) => ({ usage: { buckets: [{ name: "5h", utilization }] } });
+const usage = (value: Partial<ProviderAuthUsage>) => ({ usage: { buckets: [], stale: false, unsupported: false, reason: null, ...value } });
+const used = (utilization: number | null) => usage({ buckets: [{ name: "5h", limit: 100, used: null, remaining: null, reset: null, utilization }] });
 
 describe("Settings Providers extra-account helpers", () => {
   it("tells the default sign-in apart from extra accounts", () => {
@@ -46,10 +48,10 @@ describe("Settings Providers extra-account helpers", () => {
 
   it("never reports unreadable usage as healthy", () => {
     const summaries = summarizeProviders([
-      provider("claude", [{ usage: { buckets: [], unsupported: true } }]),
+      provider("claude", [usage({ unsupported: true })]),
       provider("codex", [{ usage: null }]),
       provider("codex", [used(null)]),
-      provider("claude", [{ usage: { buckets: [], stale: true } }]),
+      provider("claude", [usage({ stale: true })]),
     ], 75, 90, ko);
     expect(summaries.map((item) => item.status)).toEqual(["unknown", "unknown", "unknown", "degraded"]);
     expect(summaries[0].value).toBe("사용량 확인 불가");
