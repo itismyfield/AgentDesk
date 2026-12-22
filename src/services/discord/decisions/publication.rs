@@ -61,20 +61,18 @@ pub(super) async fn publish(
     let title: String = request.title.chars().take(100).collect();
     let channel = discord::ChannelId::new(forum.id);
     let mentions = discord::CreateAllowedMentions::new().users([owner]);
-    let rows = buttons(request, &handles, true);
     let sections = sections(request, owner, "게시 준비 중");
+    let message = layout(
+        request,
+        &sections,
+        &buttons(request, &handles, true),
+        mentions,
+    );
+    let body = json!({"name": title, "message": message});
     let posted = if request.images.is_empty() {
-        let message = discord::CreateMessage::new()
-            .content(sections.join(""))
-            .allowed_mentions(mentions)
-            .components(rows);
-        channel
-            .create_forum_post(&ctx.http, discord::CreateForumPost::new(title, message))
-            .await
+        (ctx.http.create_forum_post(channel, &body, None).await)
             .map_err(|e| (decision_forums::status(&e), e.to_string()))
     } else {
-        let message = layout(request, sections, rows, mentions);
-        let body = json!({"name": title, "message": message});
         post_images(&ctx.http, channel, body, request)
             .await
             .map_err(|e| (e.status().map(|s| s.as_u16()), e.to_string()))
@@ -174,13 +172,11 @@ pub(super) async fn reconcile(
         let marker = marker(request.request_id);
         let matches = |text: &str| text.ends_with(&marker);
         let components = &starter["components"][0]["components"];
-        if starter["content"].as_str().is_some_and(matches)
-            || components.as_array().is_some_and(|parts| {
-                parts
-                    .iter()
-                    .any(|part| part["content"].as_str().is_some_and(matches))
-            })
-        {
+        if components.as_array().is_some_and(|parts| {
+            parts
+                .iter()
+                .any(|part| part["content"].as_str().is_some_and(matches))
+        }) {
             requests::settle_publication(pool, request.request_id, receipt(thread.id)).await?;
             return Ok(());
         }
@@ -257,7 +253,7 @@ async fn render(
     owner: discord::UserId,
 ) -> Result<discord::ChannelId, Error> {
     let sections = sections(request, owner, &status(request));
-    let text = sections.join("");
+    let text = sections.join("\n");
     if request.rendered.as_deref() == Some(text.as_str()) {
         return parsed(&request.publication.forum_thread_id);
     }
@@ -265,18 +261,9 @@ async fn render(
     let disabled = request.lifecycle != Lifecycle::Open;
     let starter = parsed(&request.publication.forum_message_id)?;
     let mentions = discord::CreateAllowedMentions::new();
-    let rows = buttons(request, &request.button_handles, disabled);
-    if request.images.is_empty() {
-        let edit = discord::EditMessage::new()
-            .content(&text)
-            .allowed_mentions(mentions)
-            .components(rows);
-        crate::services::discord::http::dispatch_channel_edit(http, thread, starter, edit).await?;
-    } else {
-        let message = layout(request, sections, rows, mentions);
-        crate::services::discord::http::dispatch_channel_edit(http, thread, starter, message)
-            .await?;
-    }
+    let buttons = buttons(request, &request.button_handles, disabled);
+    let message = layout(request, &sections, &buttons, mentions);
+    crate::services::discord::http::dispatch_channel_edit(http, thread, starter, message).await?;
     discussion::rendered(pool, request.request_id, &text).await?;
     Ok(thread)
 }
@@ -322,50 +309,51 @@ pub(super) fn recommendation(percent: Option<i16>) -> String {
 }
 
 fn sections(request: &RequestRow, owner: discord::UserId, status: &str) -> Vec<String> {
-    let mut parts = vec![format!(
-        "<@{owner}> **{}**\n{}\n",
-        request.title, request.context
-    )];
-    for (index, option) in request.options.iter().enumerate() {
+    let context = format!("<@{owner}> **{}**\n{}", request.title, request.context);
+    let options = request.options.iter().enumerate().map(|(index, option)| {
         let chance = recommendation(option.recommendation_percent);
-        let detail = match option.detail.trim() {
-            "" => String::new(),
-            detail => format!(" — {detail}"),
-        };
-        parts.push(format!(
-            "\n{}. {} ({chance}){detail}",
+        format!(
+            "**{}. {}** · {chance}\n{}",
             index + 1,
-            option.label
-        ));
-    }
-    parts.push(format!(
-        "\n\n{} · ref={}\n{status}\n{}",
-        request.agent_id,
-        request.request_ref,
-        marker(request.request_id)
-    ));
-    parts
+            option.label,
+            option.detail.trim()
+        )
+    });
+    let asker = format!("{} · ref={}", request.agent_id, request.request_ref);
+    let footer = (asker.lines().chain(status.lines()))
+        .map(|line| format!("-# {line}\n"))
+        .chain([marker(request.request_id)])
+        .collect();
+    std::iter::once(context)
+        .chain(options)
+        .chain([footer])
+        .map(|section| section.trim().to_owned())
+        .collect()
 }
 
 fn layout(
     request: &RequestRow,
-    sections: Vec<String>,
-    rows: Vec<discord::CreateActionRow>,
+    sections: &[String],
+    buttons: &[discord::CreateButton],
     mentions: discord::CreateAllowedMentions,
 ) -> DiscordMessage {
     let mut parts = Vec::new();
-    let mut text = String::new();
     let end = sections.len() - 1;
-    for (index, section) in sections.into_iter().enumerate() {
-        text.push_str(&section);
-        let place = match index {
-            0 => Some("context".to_owned()),
-            n if n == end => None,
-            n => match &request.options[n - 1].key {
-                Some(key) => Some(format!("option:{key}")),
-                None => continue,
-            },
+    for (index, section) in sections.iter().enumerate() {
+        let text = json!({"type":10, "content":section});
+        let (part, place) = match index {
+            0 => (text, Some("context".to_owned())),
+            n if n == end => (text, None),
+            n => {
+                let key = request.options[n - 1].key.as_deref().unwrap_or_default();
+                let part = json!({"type":9, "components":[text], "accessory":buttons[n - 1]});
+                (part, Some(format!("option:{key}")))
+            }
         };
+        if index > 0 {
+            parts.push(json!({"type":14}));
+        }
+        parts.push(part);
         let items: Vec<_> = request
             .images
             .iter()
@@ -378,29 +366,21 @@ fn layout(
                 item
             })
             .collect();
-        if !items.is_empty() || index == end {
-            parts.push(json!({"type":10, "content":text.trim()}));
-            text.clear();
-        }
         if !items.is_empty() {
             parts.push(json!({"type":12, "items":items}));
         }
     }
-    parts.extend(rows.into_iter().map(|row| json!(row)));
     DiscordMessage::container(parts, json!(mentions))
 }
 
-fn buttons(request: &RequestRow, ids: &[String], disabled: bool) -> Vec<discord::CreateActionRow> {
-    let button = |(index, id): (usize, &String)| {
-        let label = format!("{}. {}", index + 1, request.options[index].label);
-        discord::CreateButton::new(id)
-            .label(label.chars().take(80).collect::<String>())
-            .disabled(disabled)
-    };
-    let row = ids
-        .iter()
-        .take(request.options.len())
-        .enumerate()
-        .map(button);
-    vec![discord::CreateActionRow::Buttons(row.collect())]
+fn buttons(request: &RequestRow, ids: &[String], disabled: bool) -> Vec<discord::CreateButton> {
+    let options = request.options.iter().zip(ids).enumerate();
+    options
+        .map(|(index, (option, id))| {
+            let label = format!("{}. {}", index + 1, option.label);
+            discord::CreateButton::new(id)
+                .label(label.chars().take(80).collect::<String>())
+                .disabled(disabled)
+        })
+        .collect()
 }

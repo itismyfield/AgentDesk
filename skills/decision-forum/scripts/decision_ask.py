@@ -65,7 +65,7 @@ def prepare(spec: dict) -> dict:
     texts.extend(o[key] for o in request["options"] for key in ("label", "detail"))
     units = sum(len(text.encode("utf-16-le")) // 2 for text in texts)
     if units > ASKED_LIMIT:
-        raise ValueError(f"DECISION_TOO_LONG {units}/{ASKED_LIMIT} UTF-16 단위 (Discord 게시 한도 2,000)")
+        raise ValueError(f"DECISION_TOO_LONG {units}/{ASKED_LIMIT} UTF-16 단위")
     return request
 
 
