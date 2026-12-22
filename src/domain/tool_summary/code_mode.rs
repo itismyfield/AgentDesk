@@ -35,7 +35,7 @@ pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
         calls.push((label, detail));
     }
     let (label, detail) = calls.first()?;
-    let preferred = detail.as_ref().and_then(|_| leading_description(source));
+    let preferred = leading_description(source);
     let mut out = match preferred.as_ref().or(detail.as_ref()) {
         Some(detail) => format!("{label} · {detail}"),
         None => label.clone(),
@@ -55,23 +55,42 @@ fn leading_description(source: &str) -> Option<String> {
     description_text(comments.find(|c| !c.starts_with("@exec:"))?, true)
 }
 
-pub(super) fn shell_target(masked: &str, cwd: Option<&str>) -> Option<(String, String)> {
+fn shell_words(line: &str) -> impl Iterator<Item = &str> {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!("{WORD}|&&|[;&|<>]")).expect("shell command and separators")
+        Regex::new(&format!(r"{WORD}|&&|\S")).expect("shell command and separators")
     });
-    let mut words = WORDS.find_iter(masked).map(|m| m.as_str());
-    let mut base = std::path::PathBuf::from(cwd.unwrap_or_default());
-    let executable = loop {
+    WORDS
+        .find_iter(line)
+        .take_while(move |m| !line[m.end()..].starts_with(['\\', '\'', '"']))
+        .map(|m| m.as_str())
+}
+
+fn shell_executable<'a>(
+    words: &mut impl Iterator<Item = &'a str>,
+    base: &mut std::path::PathBuf,
+) -> Option<&'a str> {
+    loop {
         match words.next()? {
             w if shell_assignment_key(w).is_some() => (),
             "cd" => {
                 base.push(words.next()?.trim_matches(['\'', '"']));
                 words.next().filter(|w| matches!(*w, "&&" | ";"))?;
             }
-            w if CARD_EXECUTABLES.contains(&w) => break w,
+            w if CARD_EXECUTABLES.contains(&w) => return Some(w),
             _ => return None,
         }
-    };
+    }
+}
+
+pub(super) fn first_executable(raw: &str) -> Option<String> {
+    let mut words = shell_words(raw.lines().next()?);
+    shell_executable(&mut words, &mut std::path::PathBuf::new()).map(str::to_owned)
+}
+
+pub(super) fn shell_target(masked: &str, cwd: Option<&str>) -> Option<(String, String)> {
+    let mut words = shell_words(masked);
+    let mut base = std::path::PathBuf::from(cwd.unwrap_or_default());
+    let executable = shell_executable(&mut words, &mut base)?;
     let mut label = executable.to_string();
     let subcommand = matches!(executable, "cargo" | "gh" | "git" | "npm");
     let mut head = subcommand || matches!(executable, "rg" | "grep" | "sed");
