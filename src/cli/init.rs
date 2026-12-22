@@ -335,9 +335,6 @@ fn default_agent_prompt(role_id: &str) -> String {
 ## working_rules
 - Follow the shared agent rules
 - Ask clarifying questions only when requirements are genuinely ambiguous
-
-## response_contract
-- Be concise and actionable
 "#,
         role_id, role_id
     )

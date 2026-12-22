@@ -16,7 +16,6 @@ RUNTIME_GUIDE_PATHS=(
     prompts/shared-agent-rules.md
     prompts/channel-role-binding.md
     prompts/longterm-memory.md
-    prompts/queued-turn-rules.md
     prompts/secretary-delegation.md
 )
 
