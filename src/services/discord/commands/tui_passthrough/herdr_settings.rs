@@ -148,8 +148,6 @@ fn ready(capture: &str) -> bool {
         ))
 }
 
-/// One Escape closes a dialog left open, which would take the next prompt's Enter as its answer;
-/// an idle composer never gets a stray one.
 fn close_after(pane: &HerdrTarget, timeout: Duration, reason: String) -> String {
     let modal = tc::tmux_capture_indicates_claude_tui_interactive_modal;
     let closed = if screen(pane).map_or(true, |c| modal(&c)) {
@@ -163,7 +161,6 @@ fn close_after(pane: &HerdrTarget, timeout: Duration, reason: String) -> String 
     }
 }
 
-/// Types a settings command with its value, which opens no picker, then waits for `applied`.
 fn submit(
     pane: &HerdrTarget,
     timeout: Duration,
