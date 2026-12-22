@@ -126,6 +126,31 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertNotIn("default_preferred_labels:", cluster.group(1))
         self.assertIn("operator-init-portable.py --root ~/.adk/release", text)
 
+    def test_session_host_guidance_matches_supported_paths(self):
+        readme = self.read("README.md")
+        current = readme.split("\n## Direction\n", 1)[0]
+        current += readme.split("\n## Limitations\n", 1)[1].split("\n## ", 1)[0]
+        features = self.read("FEATURES.md").split("\n## Routines\n", 1)[0]
+        for path, text in (("README.md", current), ("FEATURES.md", features)):
+            with self.subTest(path=path):
+                self.assertIsNone(re.search(
+                    r"(?i)\b(?:can use|falls back to)\s+`?ProcessBackend\b"
+                    r"|\bwithout either,?\s+a backend process mode\b", text
+                ), "A missing session host does not enable a process fallback")
+                self.assertRegex(text, r"(?i)\bHerdr\b[^.\n]*\bendpoint")
+                self.assertRegex(text, r"(?i)\b(?:legacy tmux|tmux[^.\n]*(?:legacy|retir))")
+                self.assertRegex(text, r"(?i)\bheadless\b")
+                self.assertRegex(text, r"(?i)\breattach\w*\b")
+        with self.subTest(path="agentdesk.example.yaml"):
+            example = self.read("agentdesk.example.yaml")
+            self.assertIsNone(re.search(
+                r"(?im)^\s*#\s*(?:for tmux-only use\b|add this worker's channel to session_hosts\.tmux_channels\b)",
+                example,
+            ), "New TUI channels must not be directed to a tmux-only setup")
+            template = example.split("# session_hosts:\n", 1)[1].split("\nsession_hosts:", 1)[0]
+            self.assertRegex(template, r"(?m)^# +default_endpoint: +\S+")
+            self.assertNotRegex(template, r"(?m)^# +tmux_channels:")
+
     def test_readme_quick_start_matches_release_install_contract(self):
         quick_start = self.read("README.md").split("## Quick Start\n", 1)[1].split("\n## ", 1)[0]
         with self.subTest("published artifacts"):

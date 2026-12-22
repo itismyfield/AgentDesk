@@ -291,7 +291,7 @@ async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Va
             .unwrap_or_else(|_| panic!("turn status"));
     pool.close().await;
     pg_db.drop().await;
-    status
+    serde_json::json!(status)
 }
 
 const MAIN: &str = "remote-i8489:AgentDesk-claude-adk-cc";

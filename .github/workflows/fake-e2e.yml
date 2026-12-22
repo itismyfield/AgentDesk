@@ -33,11 +33,14 @@ jobs:
         uses: ./.github/actions/sccache-or-nothing
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - uses: ./.github/actions/ensure-swap
       - name: Prepare fake E2E binaries
         run: bash scripts/ci/prepare-fake-e2e.sh

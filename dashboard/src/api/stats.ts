@@ -1,7 +1,6 @@
 import type { DashboardStats, TokenAnalyticsResponse } from "../types";
 import {
   request,
-  requestUnchecked,
   readCachedGet,
   SLOW_AGGREGATE_GET,
   type CachedGetEntry,
@@ -28,12 +27,12 @@ export async function getTokenAnalytics(
   // Together these restore the explicit-refresh contract Codex flagged on
   // PR #1258 while still letting background traffic skip the ~9s scan.
   const force = opts?.forceRefresh ? "&fresh=1" : "";
-  return requestUnchecked(`/api/token-analytics?period=${period}${force}`, {
+  return request(`/api/token-analytics?period=${period}${force}`, {
     ...SLOW_AGGREGATE_GET,
     signal: opts?.signal,
     cache: opts?.forceRefresh ? "reload" : "default",
     suppressErrorToast: opts?.suppressErrorToast,
-  });
+  }, "TokenAnalyticsData");
 }
 
 export function getCachedTokenAnalytics(

@@ -25,16 +25,16 @@ mod draft_hold;
 pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
 
 use crate::services::provider::{CancelToken, cancel_requested};
-use crate::services::tui_input::literal_chunks::split_literal_chunks;
+pub(crate) use crate::services::tui_input::prompt_plan::validate_prompt_text;
+pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 
 pub(crate) const PASTE_STEP: &str = "paste-buffer";
 
-const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 const PROMPT_READY_CAPTURE_SCROLLBACK: i32 = -80;
 const PROMPT_READY_DEBUG_TAIL_LINES: usize =
     crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES;
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
-pub const FOLLOWUP_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(45);
+pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 const PROMPT_READY_TIMEOUT_ERROR_PREFIX: &str = "timeout waiting for claude tui";
 pub const PROMPT_READY_CANCELLED_ERROR: &str = "claude tui prompt readiness wait cancelled";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,16 +65,8 @@ fn followup_prompt_ready_timeout() -> Duration {
     if let Some(timeout) = FOLLOWUP_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {
         return timeout;
     }
-    crate::config_live_reload::current()
-        .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)
-        .filter(|secs| *secs > 0)
-        // Clamp to a generous upper bound (24h) so a bad hot-reload value (e.g.
-        // u64::MAX) cannot overflow `Instant + Duration` at the deadline
-        // computation and panic the readiness wait.
-        .map(|secs| Duration::from_secs(secs.min(86_400)))
-        .unwrap_or(FOLLOWUP_PROMPT_READY_TIMEOUT)
+    crate::config_live_reload::followup_prompt_ready_timeout(FOLLOWUP_PROMPT_READY_TIMEOUT)
 }
-
 fn fresh_prompt_ready_timeout() -> Duration {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(timeout) = FRESH_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {
@@ -111,33 +103,6 @@ pub struct PromptReadinessSnapshot {
     pub tmux_pane_alive: bool,
     pub capture_available: bool,
     pub pane_tail: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TuiInputAction {
-    Literal(String),
-    PasteBuffer(String),
-    Enter,
-    Escape,
-    CtrlU,
-    Backspace(usize),
-    Left,
-    Right,
-}
-
-pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
-    validate_prompt_text(prompt)?;
-    validate_prompt_not_empty(prompt)?;
-    let mut actions = if prompt.contains(['\n', '\r']) {
-        vec![TuiInputAction::PasteBuffer(prompt.to_string())]
-    } else {
-        split_literal_chunks(prompt, DEFAULT_LITERAL_CHUNK_CHARS)
-            .into_iter()
-            .map(TuiInputAction::Literal)
-            .collect::<Vec<_>>()
-    };
-    actions.push(TuiInputAction::Enter);
-    Ok(actions)
 }
 
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
@@ -318,36 +283,8 @@ pub fn final_prompt_ready(snapshot: &PromptReadinessSnapshot) -> bool {
 }
 
 fn prompt_ready_debug_tail(pane: &str) -> String {
-    let mut lines = pane
-        .lines()
-        .rev()
-        .take(PROMPT_READY_DEBUG_TAIL_LINES)
-        .map(|line| line.trim_end_matches('\r'))
-        .collect::<Vec<_>>();
-    lines.reverse();
-    lines.join("\n").trim().to_string()
+    crate::services::tui_input::prompt_plan::debug_tail(pane, PROMPT_READY_DEBUG_TAIL_LINES)
 }
-
-pub(crate) fn validate_prompt_text(input: &str) -> Result<(), String> {
-    // Block terminal control channels such as ESC bracketed-paste markers,
-    // DEL, and C1 controls before either literal send or tmux paste-buffer
-    // delivery can relay them into the hosted TUI.
-    if input
-        .chars()
-        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-    {
-        return Err("prompt contains unsupported terminal control characters".to_string());
-    }
-    Ok(())
-}
-
-fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
-    if input.trim().is_empty() {
-        return Err("prompt must contain non-whitespace text".to_string());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,8 +436,11 @@ mod tests {
     fn prompt_rejects_terminal_control_characters() {
         for prompt in [
             "hello\u{1b}[201~", // ESC bracketed-paste end marker
-            "hello\u{7f}",      // DEL
-            "hello\u{85}",      // C1 control NEXT LINE
+            "ring\u{07}bell",
+            "form\u{0c}feed",
+            "hello\u{1b}stop",
+            "hello\u{7f}",
+            "hello\u{85}",
         ] {
             let error = plan_prompt_submit(prompt).unwrap_err();
 

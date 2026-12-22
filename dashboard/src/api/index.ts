@@ -45,7 +45,7 @@ export {
   pauseRoutine,
   resumeRoutine,
 } from "./client";
-export type { RoutingDecisionTrace } from "../types/routingDecision";
+export type { RoutingDecisionTrace } from "./generated/dashboardResponses";
 export type {
   AgentTurnToolEvent,
   AgentTurnState,

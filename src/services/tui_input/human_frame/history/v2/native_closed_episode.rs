@@ -80,8 +80,7 @@ impl Registry {
         ticket: &Ticket,
         proof: Value,
     ) -> Result<(), String> {
-        self.fixture_registration(namespace, &ticket.key, |registration| {
-            let saved = (registration.native_settlement.as_mut()).ok_or("fixture missing")?;
+        self.fixture_settlement_mut(namespace, ticket, "fixture missing", |saved| {
             let ack = digest(&saved.ticket, &proof)?;
             saved.extra.insert(PROOF.into(), proof);
             saved.extra.insert(ACK.into(), ack);

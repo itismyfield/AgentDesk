@@ -804,3 +804,68 @@ pub fn force_pre_key_hold_for_test(channel: u64) -> impl Drop {
     assert!(previous.is_none());
     Reset(channel)
 }
+
+#[cfg(unix)]
+pub(crate) fn dispatch_owned_or_direct<A, R>(
+    arg: A,
+    owned: impl FnOnce(LaunchHook, A) -> R,
+    direct: impl FnOnce(A) -> R,
+) -> R {
+    match launch_hook() {
+        Some(hook) => owned(hook, arg),
+        None => direct(arg),
+    }
+}
+#[cfg(unix)]
+pub(crate) fn run_owned_hook<T: Send + 'static>(
+    hook: LaunchHook,
+    lineage: Lineage,
+    target: serde_json::Value,
+    source: serde_json::Value,
+    fence: Option<String>,
+    missing: &'static str,
+    effect: impl FnOnce(String, &mut Option<T>) -> Result<(), guarded_outcome::SubmissionError>
+    + Send
+    + 'static,
+) -> Result<T, String> {
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let ticket = slot.clone();
+    hook(
+        lineage,
+        target,
+        source,
+        fence,
+        Box::new(move |frame| {
+            let mut value = None;
+            let result = effect(frame, &mut value);
+            *ticket.lock().unwrap_or_else(|e| e.into_inner()) = value;
+            result
+        }),
+    )?;
+    slot.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .ok_or_else(|| missing.to_string())
+}
+#[cfg(unix)]
+pub(crate) fn run_herdr_hook<T: Send + 'static>(
+    hook: LaunchHook,
+    lineage: Lineage,
+    target: serde_json::Value,
+    source: serde_json::Value,
+    fence: String,
+    effect: impl FnOnce(String) -> Result<T, guarded_outcome::SubmissionError> + Send + 'static,
+) -> Result<T, String> {
+    run_owned_hook(
+        hook,
+        lineage,
+        target,
+        source,
+        Some(fence),
+        "herdr turn: the owner submitted without a ticket",
+        move |frame, ticket| {
+            *ticket = Some(effect(frame)?);
+            Ok(())
+        },
+    )
+}

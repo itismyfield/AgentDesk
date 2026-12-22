@@ -4,7 +4,7 @@ const campaignStatusSchema = z.enum(["planned", "active", "paused", "completed",
 const campaignNodeStatusSchema = z.enum(["pending", "running", "blocked", "completed", "failed", "skipped"] satisfies Wire.NodeStatus[]);
 const phase = z.enum(["design", "implement", "review", "repair", "landing_prep", "ci", "deploy_check"] satisfies Wire.NodePhase[]).nullable();
 const attempts = z.number().nullable();
-import { ApiRequestError, request } from "./httpClient";
+import { ApiRequestError, request, type WireInput } from "./httpClient";
 
 const idSchema = z
   .string()
@@ -145,10 +145,6 @@ const campaignGetResponseSchema = z.looseObject({
 const campaignSaveResponseSchema = z.looseObject({
   campaign: campaignSchema,
 });
-const campaignDeleteResponseSchema = z.looseObject({
-  deleted: z.string(),
-  deleted_revisions: z.number().int().nonnegative(),
-});
 
 export type CampaignStatus = z.infer<typeof campaignStatusSchema>;
 export type CampaignNodeStatus = z.infer<typeof campaignNodeStatusSchema>;
@@ -158,9 +154,9 @@ export type CampaignNodeLive = z.infer<typeof campaignNodeLiveSchema>;
 export type CampaignLaunchEntry = z.infer<typeof launchOrderEntrySchema>;
 export type CampaignPriorityStall = z.infer<typeof priorityStallEntrySchema>;
 
-type CampaignWireInput<Schema extends z.ZodType, Response extends z.input<Schema>> = Response;
-export type CampaignListInput = CampaignWireInput<typeof campaignListResponseSchema, Wire.CampaignListResponse | Wire.CampaignSummaryList>;
-export type CampaignDetailInput = CampaignWireInput<typeof campaignGetResponseSchema, Wire.CampaignDetailResponse>;
+export type CampaignListInput = WireInput<typeof campaignListResponseSchema, Wire.CampaignListResponse | Wire.CampaignSummaryList>;
+export type CampaignDetailInput = WireInput<typeof campaignGetResponseSchema, Wire.CampaignDetailResponse>;
+export type CampaignSaveInput = WireInput<typeof campaignSaveResponseSchema, Wire.CampaignWriteResponse>;
 
 /** Campaign id, then node id. */
 export type CampaignLive = Record<string, Record<string, CampaignNodeLive>>;
@@ -252,10 +248,10 @@ export async function updateCampaignNode(campaign: Campaign, updated: CampaignNo
   return result.campaign;
 }
 
-export async function deleteCampaign(id: string): Promise<{ deleted: string; deleted_revisions: number }> {
+export async function deleteCampaign(id: string): Promise<Wire.CampaignDeleteResponse> {
   return request(
     `/api/campaigns/${encodeURIComponent(id)}`,
     { method: "DELETE", suppressErrorToast: true },
-    campaignDeleteResponseSchema,
+    "CampaignDeleteResponse",
   );
 }

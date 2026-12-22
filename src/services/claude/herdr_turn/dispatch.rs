@@ -1,6 +1,6 @@
 use super::pending::pending_source;
 use super::*;
-use crate::services::herdr_launch::ChildLaunchPlan;
+use crate::services::herdr_launch::{ChildLaunchPlan, check_child};
 
 pub fn execute(
     turn: HerdrTurn<'_>,
@@ -18,29 +18,21 @@ pub fn execute_planned(
 ) -> Result<(), String> {
     crate::config::test_instance::environment::claude_launch_admission()?;
     let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
-    if let Some(plan) = &child {
-        plan.check(&turn.owner, &turn.endpoint)?;
-        if !turn.force_fresh || !plan.admits(turn.row.unwrap_or(&HostedRecord::Legacy)) {
-            return Err("child execution predecessor changed".into());
-        }
-    }
+    check_child(
+        child.as_ref(),
+        &turn.owner,
+        &turn.endpoint,
+        turn.row,
+        turn.force_fresh,
+        "child execution predecessor changed",
+    )?;
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
-    if (herdr_stop_settlement_available()
-        || crate::services::tui_o::exact_submission::logical_key().is_some())
-        && let Some(token) = turn.cancel.as_deref()
-        && token
-            .try_prepare_herdr_interrupt(ProviderKind::Claude, &turn.owner)
-            .is_none()
-    {
-        return Err(
-            match token.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                true => {
-                    crate::services::claude_tui::input::PROMPT_READY_CANCELLED_ERROR.to_string()
-                }
-                false => "herdr turn: the token holds another turn's stop state".to_string(),
-            },
-        );
-    }
+    before_start::prepare_interrupt(
+        ProviderKind::Claude,
+        &turn.owner,
+        turn.cancel.as_deref(),
+        crate::services::claude_tui::input::PROMPT_READY_CANCELLED_ERROR,
+    )?;
     before_start::observed_execution(turn.cancel.as_deref(), || {
         use crate::services::claude_tui::owner_input::Lineage;
         let (attached, lineage) = match turn.row {
