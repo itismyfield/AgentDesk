@@ -1094,7 +1094,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         rig.mock.lock().unwrap().messages[0].2 = "1. 진행 (70%)".into();
         let open = rig.read(id).await;
         let chosen = click(&open, OWNER, &open.button_handles[1], 800);
-        assert!(discussion::select(&chosen, &rig.shared).await.unwrap());
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
         rig.sweep().await;
         rig.sweep().await;
         {
