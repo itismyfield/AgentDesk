@@ -57,7 +57,7 @@ export function formatDateShort(ts: number | null, isKo: boolean, now = Date.now
   if (hours < 24) return isKo ? `${hours}시간 전` : `${hours}h ago`;
   if (days === 1) return isKo ? "어제" : "Yesterday";
   if (days < 7) return isKo ? `${days}일 전` : `${days}d ago`;
-  return new Date(ts).toLocaleDateString(isKo ? "ko-KR" : "en-US", { month: "short", day: "numeric" });
+  return new Date(ts).toLocaleDateString(isKo ? "ko-KR" : "en-US", { month: "short", day: "numeric", timeZone: "Asia/Seoul" });
 }
 
 /** Breakdown rows: the most called skills, with how many skills were called at all. */

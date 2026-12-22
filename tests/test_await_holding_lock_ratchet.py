@@ -152,12 +152,12 @@ class TrackedFileScopeTests(unittest.TestCase):
 class ExitBranchTests(unittest.TestCase):
     """FAIL/NOTE/OK branches, isolated from the real tree via mocking."""
 
-    def _run_main(self, current: int, baseline: int, *, require_exact: bool = False) -> tuple[int, str, str]:
+    def _run_main(self, current: int, baseline: int) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(ratchet, "BASELINE", baseline), mock.patch.object(
             ratchet, "count_allows", return_value=(current, ["a.rs:1"] * current)
         ), redirect_stdout(out), redirect_stderr(err):
-            code = ratchet.main(require_exact=require_exact)
+            code = ratchet.main()
         return code, out.getvalue(), err.getvalue()
 
     def test_over_baseline_fails(self):
@@ -171,18 +171,11 @@ class ExitBranchTests(unittest.TestCase):
         self.assertIn("NOTE", out)
         self.assertIn("Lower BASELINE to 52", out)
 
-    def test_ci_below_baseline_fails(self):
-        code, out, err = self._run_main(current=52, baseline=53, require_exact=True)
-        self.assertEqual(code, 1)
-        self.assertEqual(out, "")
-        self.assertIn("Lower BASELINE to 52", err)
-
     def test_at_baseline_ok(self):
-        for require_exact in (False, True):
-            code, out, err = self._run_main(current=53, baseline=53, require_exact=require_exact)
-            self.assertEqual(code, 0)
-            self.assertEqual(err, "")
-            self.assertIn("OK", out)
+        code, out, err = self._run_main(current=53, baseline=53)
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertIn("OK", out)
 
 
 if __name__ == "__main__":

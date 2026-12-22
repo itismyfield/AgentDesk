@@ -105,6 +105,14 @@ describe("statsModel", () => {
     ).toEqual({ value: "+100%", tone: "up" });
   });
 
+  it("gives no change rate once usage is ten times the earlier half", () => {
+    const window = (later: number) => [100, 100, later, later].map((total_tokens, index) => ({
+      date: `2026-05-1${index}`, total_tokens, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost: 0,
+    }));
+    expect(buildWindowDelta(window(1_090))).toEqual({ value: "+990%", tone: "up" });
+    expect(buildWindowDelta(window(1_100))).toBeNull();
+  });
+
   it("ranks agents by tokens and keeps their prompt volume, cache hit rate and savings", () => {
     const items = buildAgentItems(analyticsFixture());
     expect(items.map((row) => row.id)).toEqual(["pm", "qa"]);
@@ -120,14 +128,11 @@ describe("statsModel", () => {
     expect(items[1]).toMatchObject({ id: "qa", savedCost: null, share: 30, cacheHitRate: 0 });
   });
 
-  it("colors agents and token kinds with distinct data series, never status or provider colors", () => {
-    const data = analyticsFixture();
-    data.receipt.agents = ["a", "b", "c", "d", "e"].map((agent, index) => ({ agent, tokens: 10 - index, cost: 0, percentage: 20 }));
-    const agents = buildAgentItems(data).map((item) => item.color);
+  it("colors token kinds with distinct data series, never status or provider colors", () => {
     const kinds = dailySeries((messages) => messages.en).map((item) => item.color);
     const banned = /--(?:aui-)?(?:ok|warn|err|danger|info|provider-\w+|claude|codex|gemini|qwen|opencode|copilot|antigravity|api)\b/;
-    expect([...agents, ...kinds].filter((color) => banned.test(color))).toEqual([]);
-    expect([new Set(agents).size, new Set(kinds).size]).toEqual([5, 4]);
+    expect(kinds.filter((color) => banned.test(color))).toEqual([]);
+    expect(new Set(kinds).size).toBe(4);
   });
 
   it("leaves agent prompt detail empty when the receipt has no token split", () => {

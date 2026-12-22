@@ -9,7 +9,6 @@ export { describeDegradedReason };
 type Tr = (ko: string, en: string) => string;
 export type ConnectionTone = "ok" | "warn" | "unknown";
 export interface ConnectionStatusRow { key: "bot" | "server" | "owner" | "ai"; label: string; value: string; detail?: string; tone: ConnectionTone }
-export interface IntegrationCardSpec { id: string; name: string; enabled: boolean; count?: number; meta: string; pausedLabel: string; disabledReason?: string }
 type Source<T> = { data: T | undefined; isError: boolean; isPending: boolean; dataUpdatedAt?: number; isFetching?: boolean; refetch?: () => unknown };
 
 function pendingText(source: Source<unknown>, tr: Tr): string | null {
@@ -66,46 +65,6 @@ export function connectionStatusRows(onboarding: Source<OnboardingConnectionStat
   };
 
   return [bot, resolve("server", serverLabel), resolve("owner", ownerLabel), resolve("ai", aiLabel)];
-}
-
-export function buildIntegrationCards(onboarding: Source<OnboardingConnectionStatus>, health: Source<HealthResponse>, connectors: Source<OperatorConnectorsResponse>, tr: Tr, isKo: boolean): IntegrationCardSpec[] {
-  const limited = publicOnlyHealthNote(health.data, tr);
-  const bots = health.data && !limited ? health.data.providers ?? [] : [];
-  const connected = bots.filter((b) => b.connected), offline = bots.filter((b) => !b.connected);
-  const activeNames = connected.map((b) => providerDisplayName(b.name)).join(", ");
-  const cards: IntegrationCardSpec[] = [
-    {
-      id: "discord-runtime", name: tr("Discord 서버 · 게이트웨이", "Discord server & gateway"),
-      enabled: connected.length > 0 || Boolean(onboarding.data?.guild_id), count: connected.length || undefined,
-      meta: connected.length > 0 ? tr(`${activeNames} 봇 연결됨${onboarding.data?.guild_id ? ` · 서버 ${onboarding.data.guild_id}` : " · 런타임 활성"}`, `${activeNames} connected${onboarding.data?.guild_id ? ` · Guild ${onboarding.data.guild_id}` : " · Runtime active"}`) : (onboarding.data?.guild_id ? tr(`서버 ID ${onboarding.data.guild_id}`, `Server ID ${onboarding.data.guild_id}`) : ""),
-      pausedLabel: pendingText(health, tr) ?? tr("연결된 Discord 봇이 없어요", "No Discord bots connected"),
-      disabledReason: offline.length > 0 ? tr(`연결 끊김: ${offline.map((b) => providerDisplayName(b.name)).join(", ")}`, `Disconnected: ${offline.map((b) => providerDisplayName(b.name)).join(", ")}`) : undefined,
-    },
-    {
-      id: "ai-providers", name: tr("AI 프로바이더 런타임", "AI provider runtime"),
-      enabled: connected.length > 0 || Boolean(onboarding.data?.bot_providers?.provider),
-      count: connected.reduce((s, b) => s + (b.sessions ?? 0), 0) || connected.length || undefined,
-      meta: connected.length > 0 ? tr(`${activeNames} 사용 중 · 활성 턴 ${connected.reduce((s, b) => s + b.active_turns, 0)}개`, `Using ${activeNames} · ${connected.reduce((s, b) => s + b.active_turns, 0)} active turns`) : tr("온보딩 설정 완료", "Configured via setup"),
-      pausedLabel: pendingText(health, tr) ?? tr("연결된 AI 프로바이더가 없어요", "No AI providers active"),
-    },
-  ];
-  for (const connector of connectors.data?.connectors ?? []) {
-    const metaInfo = settingKeyMeta(connector.id), ready = connector.state === "ready", setup = connectorSetupSteps(connector, isKo);
-    const stateLabel = connectorState(connector.state, tr);
-    const why = connector.reason ? connectorReason(connector.reason, tr) : stateLabel;
-    const redundantWhy =
-      !connector.reason ||
-      why === stateLabel ||
-      (connector.state === "skipped" && connector.reason === "disabled");
-    cards.push({
-      id: connector.id, name: (isKo ? metaInfo?.labelKo : metaInfo?.labelEn) ?? connector.name, enabled: ready,
-      count: connector.capabilities.length || undefined,
-      meta: ready ? `${tr("준비됨", "Ready")}${connector.source ? ` · ${connector.source}` : ` · ${connector.env_var}`}` : why,
-      pausedLabel: redundantWhy ? why : `${stateLabel} · ${why}`,
-      disabledReason: ready ? undefined : (setup.steps[0] || connector.env_var),
-    });
-  }
-  return cards;
 }
 
 const ROW_KEYS: Record<ConnectionStatusRow["key"], string> = { bot: "health.providers", server: "onboarding.guild_id", owner: "onboarding.owner_id", ai: "onboarding.bot_providers" };
@@ -172,12 +131,12 @@ export interface ConnectionSources { statusRows: ConnectionStatusRow[]; health: 
 export function connectionItems({ statusRows, health, retention, connectors }: ConnectionSources, tr: Tr, isKo: boolean): CatalogItem[] {
   const data = health.data, limited = publicOnlyHealthNote(data, tr);
   const limitedFacts: Array<[string, string]> = limited ? [[tr("자세한 지표", "Details"), limited]] : [];
-  const healthFacts: StatusDetail["facts"] = data && !limited ? buildSignalCards(data, isKo).map((s) => [s.label, s.value, s.note]) : limitedFacts;
+  const healthFacts: StatusDetail["facts"] = data && !limited ? buildSignalCards(data, isKo).map((s) => (s.key === "pending_queue" ? [s.label, s.value, s.note] : [s.label, s.value])) : limitedFacts;
   if (data?.uptime_secs) healthFacts.push([tr("가동 시간", "Uptime"), formatDurationCompact(data.uptime_secs, isKo)]);
   const items = [statusItem("health.status", undefined, pendingText(health, tr) ?? translateStatus(data?.status ?? "", isKo), {
     tone: !data ? "unknown" : data.status === "healthy" ? "ok" : "warn", facts: healthFacts,
     notes: data ? buildConnectionSignalRows(data, isKo).map((r) => ({ title: r.label, detail: r.detail, tone: r.severity === "danger" ? "danger" as const : "warn" as const, tooltip: r.rawKey, count: r.count })) : [],
-    ...freshness(health),
+    ...freshness(health), refresh: undefined,
   }, isKo)];
   for (const row of statusRows) {
     const providers = row.key === "bot" && data && !limited ? data.providers ?? [] : [];

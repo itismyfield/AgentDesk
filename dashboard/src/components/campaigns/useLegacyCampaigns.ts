@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCampaignDetail, getCampaigns, type Campaign, type CampaignLive } from "../../api/campaigns";
 import { campaignRawEdges } from "./campaignGraphRouting";
+import { ApiRequestError } from "../../api/httpClient";
 import { groupViewScope, pruneStoredView, storedGroupViewCampaigns } from "./campaignViewStorage";
 
 /** Never let an older read replace a revision this screen already holds, nor a summary replace the same revision in full. */
@@ -13,12 +14,15 @@ export function newest(current: Campaign[], values: Campaign[]): Campaign[] {
   });
 }
 
+export interface DetailError { id: string; message: string; notFound: boolean }
+
 /** Ledger campaigns: the whole list on mount, on refresh and on the panel's slower list beat; the shown campaign on each poll. */
 export function useLegacyCampaigns() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [live, setLive] = useState<CampaignLive>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<DetailError | null>(null);
   const [refreshedAt, setRefreshedAt] = useState<number | null>(null);
   const mounted = useRef(true);
   const listRequest = useRef(0);
@@ -50,7 +54,7 @@ export function useLegacyCampaigns() {
       setCampaigns((current) => newest(current, values));
       setError(null); setRefreshedAt(Date.now());
     } catch (cause) {
-      if (mounted.current && id === listRequest.current) setError(cause instanceof Error ? cause.message : "Unable to load campaigns");
+      if (mounted.current && id === listRequest.current) setError(cause instanceof Error ? cause.message : "Unable to load projects");
     } finally { if (mounted.current && id === listRequest.current) setLoading(false); }
   }, []);
 
@@ -60,23 +64,34 @@ export function useLegacyCampaigns() {
       const { campaign, live: nodeLive } = await getCampaignDetail(campaignId);
       if (!mounted.current || id !== detailRequest.current) return;
       setLive((current) => ({ ...current, [campaignId]: nodeLive }));
-      setCampaigns((current) => current.map((value) => value.id === campaignId ? newest([value], [campaign])[0] : value));
-      setError(null); setRefreshedAt(Date.now());
+      setCampaigns((current) => current.some((value) => value.id === campaignId)
+        ? current.map((value) => value.id === campaignId ? newest([value], [campaign])[0] : value)
+        : [...current, campaign]);
+      setDetailError(null);
     } catch (cause) {
-      if (mounted.current && id === detailRequest.current) setError(cause instanceof Error ? cause.message : "Unable to load campaigns");
+      if (!mounted.current || id !== detailRequest.current) return;
+      setDetailError({
+        id: campaignId,
+        message: cause instanceof Error ? cause.message : "Unable to load the project",
+        notFound: cause instanceof ApiRequestError && cause.status === 404,
+      });
     }
   }, []);
 
   const onSaved = useCallback((updated: Campaign) => {
     // A read started before this save must not replace its result.
     listRequest.current++; detailRequest.current++;
-    setLoading(false); setError(null); setRefreshedAt(Date.now());
+    setLoading(false); setDetailError(null);
     setCampaigns((current) => current.map((value) => value.id === updated.id && updated.revision >= value.revision ? updated : value));
+  }, []);
+
+  const forget = useCallback((campaignId: string) => {
+    setCampaigns((current) => current.filter((value) => value.id !== campaignId));
   }, []);
 
   const onDeleted = useCallback((campaignId: string) => {
     listRequest.current++; detailRequest.current++;
-    setLoading(false); setError(null); setRefreshedAt(Date.now());
+    setLoading(false); setDetailError(null);
     setLive((current) => {
       if (!(campaignId in current)) return current;
       const rest = { ...current };
@@ -86,5 +101,5 @@ export function useLegacyCampaigns() {
     setCampaigns((current) => current.filter((value) => value.id !== campaignId));
   }, []);
 
-  return { campaigns, live, loading, error, refreshedAt, refresh, refreshCampaign, onSaved, onDeleted };
+  return { campaigns, live, loading, error, detailError, refreshedAt, refresh, refreshCampaign, forget, onSaved, onDeleted };
 }

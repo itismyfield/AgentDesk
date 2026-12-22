@@ -75,16 +75,6 @@ export function getProviderMeta(provider: string | null | undefined): ProviderMe
   };
 }
 
-export function getProviderSeries(provider: string | null | undefined): string[] {
-  const accent = getProviderAccent(provider);
-  return [
-    accent,
-    `color-mix(in oklch, ${accent} 82%, var(--fg) 18%)`,
-    `color-mix(in oklch, ${accent} 70%, var(--bg-3) 30%)`,
-    `color-mix(in oklch, ${accent} 58%, var(--accent) 42%)`,
-  ];
-}
-
 export function getProviderLevelColors(
   provider: string | null | undefined,
   level: ProviderLevel,

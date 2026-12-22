@@ -6,7 +6,6 @@ import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { Select } from "../../kit/free/select-clean";
-import { HandoffSwimlanes, type HandoffItem, type HandoffLane, type HandoffStatus } from "../../kit/pro/handoff-swimlanes";
 import {
   GanttTimeline,
   computeTaskWaves,
@@ -17,7 +16,7 @@ import {
 } from "../../kit/pro/gantt-timeline";
 import { Cap, Chip, KitCard, MeterBar, Num, RowButton, Well } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
-import { compareCampaignCriticalPath, computeCampaignCriticalPath, type CriticalPathMode } from "./campaignCriticalPath";
+import { computeCampaignCriticalPath, type CriticalPathMode } from "./campaignCriticalPath";
 import CampaignGroupOverview, { buildCampaignGroupOverview, groupCycleText } from "./CampaignGroupOverview";
 import CampaignGroupTasks from "./CampaignGroupTasks";
 import { campaignRawEdges, rawEdgeId } from "./campaignGraphRouting";
@@ -29,8 +28,8 @@ import { loadCampaignView, storedEditorScopes } from "./campaignViewStorage";
 import { keptDraft, type EditScope } from "./relationsEditorModel";
 import { TaskGroupHeading } from "./TaskListParts";
 
-type RelationsMode = "timeline" | "graph" | "swimlanes";
-type SwimlaneScope = "active" | "all";
+type RelationsMode = "timeline" | "graph";
+type TaskScope = "active" | "all";
 
 const GANTT_STATUS_TEAMS: GanttTeam[] = [
   { id: "done", name: "Done", tone: "green" },
@@ -40,16 +39,6 @@ const GANTT_STATUS_TEAMS: GanttTeam[] = [
   { id: "pending", name: "Pending", tone: "teal" },
 ];
 
-const SWIMLANE_STATUS: Record<CampaignNodeStatus, HandoffStatus> = {
-  pending: "queued",
-  running: "active",
-  blocked: "waiting",
-  completed: "done",
-  failed: "failed",
-  skipped: "skipped",
-};
-
-const SWIMLANE_COLORS = ["#0190fe", "#10b981", "#f59e0b", "#06b6d4", "#ec4899", "#3b82f6"];
 const isActiveNode = (node: CampaignNode) => node.status !== "completed" && node.status !== "skipped";
 const cssEscape = (id: string) =>
   typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(id) : id.replace(/([^\w-])/g, "\\$1");
@@ -103,22 +92,20 @@ function GroupList({ campaign, live, onOpen, tr, children }: {
   </div>;
 }
 
-/** 관계도: switch between Wave GanttTimeline, spatial group/task DAG, and cross-group HandoffSwimlanes while keeping group context intact. */
 export default function CampaignRelations({ campaign, live, selectedId, onOpen, onEdit, tr }: {
   campaign: Campaign; live?: Record<string, CampaignNodeLive>; selectedId: string | null; onOpen: (id: string | null) => void; onEdit?: (scope: EditScope) => void; tr: Tr;
 }) {
   const phone = useIsMobile();
   const [modeChoice, setModeChoice] = useState<RelationsMode | null>(null);
-  const viewMode: RelationsMode = modeChoice ?? (phone ? "timeline" : "graph");
+  const viewMode: RelationsMode = modeChoice ?? "timeline";
   const setViewMode = (next: RelationsMode) => setModeChoice(next);
   const [chosen, setChosen] = useState<string | null>(null);
   const [group, setGroup] = useState<string | null>(null);
   const [task, setTask] = useState<string | null>(null);
-  const [swimlaneChoice, setSwimlaneChoice] = useState<{ campaignId: string; scope: SwimlaneScope } | null>(null);
+  const [scopeChoice, setScopeChoice] = useState<{ campaignId: string; scope: TaskScope } | null>(null);
   const [phoneGraphLayout, setPhoneGraphLayout] = useState<"canvas" | "list">("canvas");
   const [criticalOpen, setCriticalOpen] = useState(false);
   const [criticalModeChoice, setCriticalModeChoice] = useState<{ campaignId: string; mode: CriticalPathMode } | null>(null);
-  const [whatIfState, setWhatIfState] = useState<{ campaignId: string; deltas: Record<string, number> } | null>(null);
   const listId = useId();
   const root = useRef<HTMLDivElement>(null);
   const selected = campaign.nodes.find((node) => node.id === selectedId);
@@ -134,53 +121,17 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
   const defaultCriticalMode: CriticalPathMode = activeCount > 0 && hasCompletedTasks ? "remaining" : "structural";
   const criticalMode: CriticalPathMode =
     criticalModeChoice?.campaignId === campaign.id ? criticalModeChoice.mode : defaultCriticalMode;
-  const whatIfDeltas = useMemo(
-    () => (whatIfState?.campaignId === campaign.id ? whatIfState.deltas : {}),
-    [whatIfState, campaign.id],
-  );
-  const comparison = useMemo(
-    () => compareCampaignCriticalPath(campaign.nodes, criticalMode, whatIfDeltas),
-    [campaign.nodes, criticalMode, whatIfDeltas],
-  );
-  const criticalActive = criticalOpen || comparison.hasWhatIf;
+  const path = useMemo(() => computeCampaignCriticalPath(campaign.nodes, { mode: criticalMode }), [campaign.nodes, criticalMode]);
 
-  const adjustWhatIf = (targetId: string, step: number) => {
-    setCriticalOpen(true);
-    setWhatIfState((prev) => {
-      const base = prev?.campaignId === campaign.id ? prev.deltas : {};
-      const cur = base[targetId] ?? 0;
-      const baseDur = comparison.baseline.nodes.get(targetId)?.baseDuration ?? 1;
-      const nextDelta = Math.max(-baseDur, Math.min(6, cur + step));
-      const next = { ...base };
-      if (nextDelta === 0) delete next[targetId];
-      else next[targetId] = nextDelta;
-      return { campaignId: campaign.id, deltas: next };
-    });
-  };
-  const resetWhatIf = () => setWhatIfState({ campaignId: campaign.id, deltas: {} });
+  const defaultScope: TaskScope = campaign.nodes.length > 24 && activeCount > 0 && activeCount < campaign.nodes.length ? "active" : "all";
+  const chosenScope = scopeChoice?.campaignId === campaign.id ? scopeChoice.scope : defaultScope;
+  const taskScope: TaskScope = chosenScope === "active" && activeCount === 0 ? "all" : chosenScope;
+  const activeOnly = taskScope === "active";
 
-  const defaultSwimlaneScope: SwimlaneScope =
-    campaign.nodes.length > 24 && activeCount > 0 && activeCount < campaign.nodes.length ? "active" : "all";
-  const swimlaneScope: SwimlaneScope =
-    swimlaneChoice?.campaignId === campaign.id
-      ? swimlaneChoice.scope === "active" && activeCount === 0
-        ? "all"
-        : swimlaneChoice.scope
-      : defaultSwimlaneScope;
-  const activeOnly = swimlaneScope === "active";
-
-  const [simPick, setSimPick] = useState<{ campaignId: string; id: string } | null>(null);
-  // Keep group spatial context when inside a group instead of replacing the entire canvas on task selection.
   const inGroup = viewMode === "graph" && !phoneListMode && group !== null;
   const activeTaskInGroup = inGroup
     ? (selected && campaignGroup(selected) === group ? selected.id : task)
     : null;
-  const simTaskId =
-    selected?.id ??
-    activeTaskInGroup ??
-    (simPick?.campaignId === campaign.id ? simPick.id : null);
-  const simTask = simTaskId ? byId.get(simTaskId) : undefined;
-  const simSched = simTask ? comparison.simulated.nodes.get(simTask.id) : undefined;
   const editScope = (): EditScope => inGroup ? { kind: "group", key: group } : selected ? { kind: "task", id: selected.id, depth: 1 }
     : { kind: "group", key: chosen ?? group ?? campaignGroup(campaign.nodes.find((node) => (node.dependencies ?? []).length) ?? campaign.nodes[0]) };
 
@@ -202,82 +153,14 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
   };
   const name = (key: string) => key || tr("미분류", "Ungrouped");
 
-  const swimlanes = useMemo(() => {
-    const visibleNodes = activeOnly ? campaign.nodes.filter(isActiveNode) : campaign.nodes;
-    const visibleIds = new Set(visibleNodes.map((node) => node.id));
-    const lanes: HandoffLane[] = grouped.flatMap((entry, index) => {
-      const activeInLane = entry.nodes.filter(isActiveNode).length;
-      if (activeOnly && activeInLane === 0) return [];
-      return [{
-        id: `group:${entry.key}`,
-        name: entry.key || tr("미분류", "Ungrouped"),
-        kind: "agent" as const,
-        role: activeOnly
-          ? tr(`활성 ${activeInLane}/${entry.progress.total}개 · ${entry.progress.percent}%`, `${activeInLane}/${entry.progress.total} active · ${entry.progress.percent}%`)
-          : tr(`작업 ${entry.progress.total}개 · ${entry.progress.percent}%`, `${entry.progress.total} tasks · ${entry.progress.percent}%`),
-        color: SWIMLANE_COLORS[index % SWIMLANE_COLORS.length],
-      }];
-    });
-    const tasks: HandoffItem[] = visibleNodes.map((node) => {
-      const num = campaignTaskNumber(node);
-      const taskView = legacyTask(node, live?.[node.id]);
-      const isBlocked = taskView.attention && !taskView.gate && taskView.status !== "failed";
-      return {
-        id: node.id,
-        laneId: `group:${campaignGroup(node)}`,
-        title: num ? `${num} ${campaignTaskTitle(node)}` : node.title,
-        status: isBlocked ? "waiting" : SWIMLANE_STATUS[taskView.status],
-        kind: isBlocked ? "gate" : "task",
-        predecessors: (node.dependencies ?? []).filter((dep) => visibleIds.has(dep)),
-        duration: tr(...taskView.ledger.caption),
-        detail: [taskView.stage, cleanBlocker(node.blocker) ?? node.summary?.trim()].filter(Boolean).join(" · ") || undefined,
-      };
-    });
-    return {
-      lanes,
-      tasks,
-      hiddenGroups: grouped.length - lanes.length,
-      hiddenTasks: campaign.nodes.length - visibleNodes.length,
-    };
-  }, [activeOnly, grouped, campaign.nodes, live, tr]);
-
-  const swimlaneLabels = useMemo(() => ({
-    progress: (done: number, total: number) =>
-      activeOnly
-        ? tr(`진행·막힘 ${total}개`, `${total} active / blocked`)
-        : tr(`${done}/${total} 완료`, `${done} of ${total} done`),
-    waiting: tr("막힌 작업 확인 필요", "Blocked tasks need attention"),
-    approve: tr("상세 열기", "Open details"),
-    reject: tr("닫기", "Dismiss"),
-    close: tr("닫기", "Close"),
-    empty: tr("표시할 작업이 없어요.", "No tasks to display."),
-    loading: tr("스윔레인을 불러오는 중", "Loading swimlanes"),
-    after: (titles: string) => tr(`선행: ${titles}`, `After ${titles}`),
-    status: {
-      queued: tr("대기", "Queued"),
-      active: tr("진행 중", "Running"),
-      waiting: tr("막힘", "Blocked"),
-      done: tr("완료", "Done"),
-      failed: tr("실패", "Failed"),
-      skipped: tr("건너뜀", "Skipped"),
-    },
-    kind: {
-      task: tr("작업", "Task"),
-      gate: tr("막힘 게이트", "Blocked gate"),
-      start: tr("시작", "Start"),
-      end: tr("완료", "End"),
-    },
-  }), [activeOnly, tr]);
-
   const ganttData = useMemo(() => {
     const fullWaves = computeTaskWaves(
       campaign.nodes.map((n) => ({ id: n.id, dependsOn: n.dependencies ?? [] })),
     );
-    // Keep completed Wave-1 columns monotonic on the Gantt chart when all tasks are shown so active dependents never trigger curW <= dep.end conflict.
-    const ganttWaveSched = criticalActive
+    const ganttWaveSched = criticalOpen
       ? criticalMode === "remaining" && !activeOnly && hasCompletedTasks
-        ? computeCampaignCriticalPath(campaign.nodes, { mode: "structural", whatIfDeltas })
-        : comparison.simulated
+        ? computeCampaignCriticalPath(campaign.nodes, { mode: "structural" })
+        : path
       : null;
     const visibleNodes = activeOnly ? campaign.nodes.filter(isActiveNode) : campaign.nodes;
     const visibleIds = new Set(visibleNodes.map((n) => n.id));
@@ -299,7 +182,7 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
     const ganttTasks: GanttTask[] = visibleNodes.map((node) => {
       const num = campaignTaskNumber(node);
       const taskView = legacyTask(node, live?.[node.id]);
-      const sched = comparison.simulated.nodes.get(node.id);
+      const sched = path.nodes.get(node.id);
       const waveNode = ganttWaveSched?.nodes.get(node.id);
       const w = waveNode
         ? { start: waveNode.waveStart, end: waveNode.waveEnd }
@@ -336,7 +219,6 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
               : sched.duration > 0
                 ? tr(`여유 +${sched.slack}`, `Slack +${sched.slack}`)
                 : null,
-            sched.delta ? (sched.delta > 0 ? `+${sched.delta}` : String(sched.delta)) : null,
           ]
             .filter(Boolean)
             .join(" · ")
@@ -369,12 +251,12 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
       hiddenGroups: grouped.length - ganttGroups.length,
       hiddenTasks: campaign.nodes.length - visibleNodes.length,
     };
-  }, [activeOnly, campaign.nodes, comparison.simulated, criticalActive, criticalMode, criticalOpen, grouped, hasCompletedTasks, live, tr, whatIfDeltas]);
+  }, [activeOnly, campaign.nodes, path, criticalMode, criticalOpen, grouped, hasCompletedTasks, live, tr]);
 
   const criticalTimelineCss = useMemo(() => {
-    if (!criticalOpen || comparison.simulated.criticalNodeIds.size === 0) return "";
-    const critIds = [...comparison.simulated.criticalNodeIds].map((id) => `[data-task-id="${cssEscape(id)}"]`).join(", ");
-    const critRows = [...comparison.simulated.criticalNodeIds].map((id) => `:has([data-task-id="${cssEscape(id)}"])`).join(", ");
+    if (!criticalOpen || path.criticalNodeIds.size === 0) return "";
+    const critIds = [...path.criticalNodeIds].map((id) => `[data-task-id="${cssEscape(id)}"]`).join(", ");
+    const critRows = [...path.criticalNodeIds].map((id) => `:has([data-task-id="${cssEscape(id)}"])`).join(", ");
     return [
       `[data-critical-timeline="on"] button[data-task-id], [data-critical-timeline="on"] tr[data-task-id] { opacity: 0.44; transition: opacity 160ms ease, box-shadow 160ms ease; }`,
       `[data-critical-timeline="on"] .aui-gantt-timeline-row:has([data-task-id]):not(${critRows}) .aui-gantt-timeline-task-cell { opacity: 0.48; transition: opacity 160ms ease; }`,
@@ -383,7 +265,7 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
       `[data-critical-timeline="on"] tr:is(${critIds}) td:first-child { box-shadow: inset 3px 0 0 var(--accent); font-weight: 600; }`,
       `@media (prefers-reduced-motion: reduce) { [data-critical-timeline="on"] [data-task-id], [data-critical-timeline="on"] .aui-gantt-timeline-task-cell { transition: none !important; } }`,
     ].join("\n");
-  }, [criticalOpen, comparison.simulated.criticalNodeIds]);
+  }, [criticalOpen, path.criticalNodeIds]);
 
   const ganttLabels = useMemo<Partial<GanttTimelineLabels>>(() => ({
     filterPlaceholder: tr("작업·이슈 검색", "Filter tasks"),
@@ -417,12 +299,9 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
     dependencyConflict: tr("실패 또는 순환 의존", "Failed or cyclic dependency"),
   }), [tr]);
 
-  const stepperBtnClass =
-    "!m-0 inline-flex min-h-7 max-[899px]:!min-h-11 [@media(pointer:coarse)]:!min-h-11 max-[899px]:min-w-11 [@media(pointer:coarse)]:min-w-11 cursor-pointer items-center justify-center !rounded-md !border-0 !bg-transparent px-2 text-xs font-medium text-[var(--fg)] tabular-nums transition-colors hover:!bg-[var(--bg-3)] focus-visible:outline-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))] disabled:cursor-default disabled:opacity-40";
-
   return <div ref={root} className="campaign-relations grid min-w-0 gap-3">
-    <div className="min-w-0 overflow-hidden rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-1)]">
-      <header className="flex min-h-14 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--line-soft)] px-4 py-3">
+    <div className={viewMode === "timeline" ? "min-w-0" : "min-w-0 overflow-hidden rounded-[var(--r-lg)] border border-[var(--line-soft)] bg-[var(--bg-2)]"}>
+      <header className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 ${viewMode === "timeline" ? "pb-3" : "border-b border-[var(--line-soft)] px-4 py-3"}`}>
         {inGroup ? <div className="flex min-w-0 items-center gap-1">
           <IconButton data-relations-back icon={<ArrowLeft aria-hidden />} label={tr("전체 그룹으로 돌아가기", "Back to all groups")} onClick={back} />
           <nav aria-label={tr("이동 줄", "Breadcrumb")} className="min-w-0"><ol className="m-0 flex min-w-0 list-none items-center gap-1 p-0 text-[15px]">
@@ -437,9 +316,7 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
         </div> : <div className="grid min-w-0 gap-0.5">
           <strong className="truncate text-[15px] text-[var(--fg)]">
             {viewMode === "timeline"
-              ? tr("선행 차수 타임라인", "Wave timeline")
-              : viewMode === "swimlanes"
-                ? tr("그룹 스윔레인", "Group swimlanes")
+              ? tr("선행 순서", "Order")
                 : tr("그룹 관계", "Group connections")}
           </strong>
           <Cap><Num>{tr(`그룹 ${groups}개 · 작업 ${campaign.nodes.length}개`, `${groups} groups · ${campaign.nodes.length} tasks`)}</Num></Cap>
@@ -457,15 +334,15 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
           >
             {tr("크리티컬 패스", "Critical path")}
           </Button>
-          {(viewMode === "swimlanes" || viewMode === "timeline") && (
+          {viewMode === "timeline" && (
             <div className="min-w-0 max-w-full flex-1 sm:w-[17.5rem] sm:flex-none">
-              <SegmentedControl<SwimlaneScope>
+              <SegmentedControl<TaskScope>
                 variant="tray"
                 fullWidth
                 size="sm"
-                aria-label={tr("스윔레인 작업 필터", "Swimlane task filter")}
-                value={swimlaneScope}
-                onChange={(next) => setSwimlaneChoice({ campaignId: campaign.id, scope: next })}
+                aria-label={tr("작업 범위", "Task scope")}
+                value={taskScope}
+                onChange={(next) => setScopeChoice({ campaignId: campaign.id, scope: next })}
                 options={[
                   { value: "active", label: tr(`진행·막힘 (${activeCount})`, `Active (${activeCount})`), disabled: activeCount === 0 },
                   { value: "all", label: tr(`전체 (${campaign.nodes.length})`, `All (${campaign.nodes.length})`) },
@@ -484,7 +361,6 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
               options={[
                 { value: "timeline", label: tr("타임라인", "Timeline") },
                 { value: "graph", label: tr("그래프", "Graph") },
-                { value: "swimlanes", label: tr("스윔레인", "Swimlanes") },
               ]}
             />
           </div>
@@ -511,7 +387,7 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
           {onEdit && <Button variant="secondary" size="sm" className="max-[899px]:!min-h-11 [@media(pointer:coarse)]:!min-h-11" onClick={() => onEdit(editScope())}>{kept ? tr("이어서 편집", "Continue editing") : tr("편집", "Edit")}</Button>}
         </div>
       </header>
-      {criticalActive && (
+      {criticalOpen && (
         <div
           data-testid="critical-path-bar"
           className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[var(--line-soft)] bg-[var(--bg-2)] px-4 py-2.5 text-xs"
@@ -532,129 +408,33 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
             )}
             <Num className="font-medium text-[var(--fg)] [word-break:keep-all]">
               {tr(
-                `최장 ${comparison.simulated.totalDuration}단계 · 핵심 작업 ${comparison.simulated.criticalNodeIds.size}개`,
-                `${comparison.simulated.totalDuration} steps · ${comparison.simulated.criticalNodeIds.size} critical`,
+                `최장 ${path.totalDuration}단계 · 핵심 작업 ${path.criticalNodeIds.size}개`,
+                `${path.totalDuration} steps · ${path.criticalNodeIds.size} critical`,
               )}
             </Num>
-            {comparison.hasWhatIf && (
-              <>
-                <Chip
-                  data-testid="whatif-delta-chip"
-                  className="tabular-nums"
-                  tone={comparison.durationDelta > 0 ? "warn" : comparison.durationDelta < 0 ? "ok" : "info"}
-                >
-                  {comparison.durationDelta > 0
-                    ? tr(`전체 +${comparison.durationDelta}단계 지연`, `+${comparison.durationDelta} steps delayed`)
-                    : comparison.durationDelta < 0
-                      ? tr(`전체 ${comparison.durationDelta}단계 단축`, `${comparison.durationDelta} steps saved`)
-                      : tr("여유 단계 내 흡수 (지연 0)", "Absorbed by slack (0 delay)")}
-                </Chip>
-                {comparison.pathShifted && (
-                  <Chip tone="accent" data-testid="whatif-shifted-chip">
-                    {tr("병목 경로 이동됨", "Critical path shifted")}
-                  </Chip>
-                )}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  data-testid="whatif-reset"
-                  className="max-[899px]:!min-h-11 [@media(pointer:coarse)]:!min-h-11"
-                  onClick={resetWhatIf}
-                >
-                  {tr("초기화", "Reset")}
-                </Button>
-              </>
-            )}
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <div className="w-44 min-w-0 sm:w-52">
-              <Select
-                size="sm"
-                aria-label={tr("What-if 대상 작업", "What-if target task")}
-                placeholder={tr("시뮬레이션 작업 선택", "Choose task to simulate")}
-                value={simTask?.id ?? null}
-                options={campaign.nodes.map((n) => ({
-                  value: n.id,
-                  label: `${campaignTaskNumber(n) ?? n.id} ${campaignTaskTitle(n)}`,
-                }))}
-                onChange={(nextId) => setSimPick({ campaignId: campaign.id, id: nextId })}
-              />
-            </div>
-            {simTask && simSched ? (
-              <>
-                <Chip tone={simSched.critical ? "accent" : "neutral"} className="tabular-nums">
-                  {simSched.critical
-                    ? tr("병목 · 여유 0", "Critical · 0 slack")
-                    : tr(`여유 +${simSched.slack}단계`, `Slack +${simSched.slack}`)}
-                </Chip>
-                <div
-                  role="group"
-                  aria-label={tr("What-if 단계 조절", "What-if step adjustment")}
-                  className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--th-card-bg)] p-0.5"
-                >
-                  <button
-                    type="button"
-                    data-testid="whatif-minus"
-                    disabled={simSched.duration <= 0}
-                    className={stepperBtnClass}
-                    onClick={() => adjustWhatIf(simTask.id, -1)}
-                  >
-                    −1
-                  </button>
-                  <Num className="px-2 text-xs font-medium whitespace-nowrap text-[var(--fg)]">
-                    {tr(
-                      `소요 ${simSched.duration}단계${simSched.delta ? ` (${simSched.delta > 0 ? `+${simSched.delta}` : simSched.delta})` : ""}`,
-                      `${simSched.duration} step${simSched.duration === 1 ? "" : "s"}${simSched.delta ? ` (${simSched.delta > 0 ? `+${simSched.delta}` : simSched.delta})` : ""}`,
-                    )}
-                  </Num>
-                  <button
-                    type="button"
-                    data-testid="whatif-plus-1"
-                    disabled={simSched.delta >= 6}
-                    className={stepperBtnClass}
-                    onClick={() => adjustWhatIf(simTask.id, 1)}
-                  >
-                    +1
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="whatif-plus-2"
-                    disabled={simSched.delta >= 6}
-                    className={stepperBtnClass}
-                    onClick={() => adjustWhatIf(simTask.id, 2)}
-                  >
-                    +2
-                  </button>
-                </div>
-              </>
-            ) : (
-              <Cap className="[word-break:keep-all]">
-                {tr("작업을 고르면 지연·단축 What-if 파급을 실험할 수 있어요.", "Select a task to simulate delay or speedup impact.")}
-              </Cap>
-            )}
           </div>
         </div>
       )}
       {viewMode === "timeline" ? (
-        <div className="p-3 sm:p-4" data-critical-timeline={criticalOpen ? "on" : undefined}>
+        <div data-critical-timeline={criticalOpen ? "on" : undefined}>
           {criticalTimelineCss && <style>{criticalTimelineCss}</style>}
           {activeOnly && ganttData.hiddenTasks > 0 && (
             <p role="status" data-testid="timeline-filter-caption" className="m-0 pb-2.5 text-xs text-[var(--fg-muted)]">
               <Num>
                 {ganttData.hiddenGroups > 0
                   ? tr(
-                      `완료·건너뜀 그룹 ${ganttData.hiddenGroups}개 · 작업 ${ganttData.hiddenTasks}개를 숨겼어요. 선행 차수(Wave)는 전체 캠페인 기준을 유지해요.`,
+                      `완료·건너뜀 그룹 ${ganttData.hiddenGroups}개 · 작업 ${ganttData.hiddenTasks}개를 숨겼어요. 선행 차수(Wave)는 전체 프로젝트 기준을 유지해요.`,
                       `Hiding ${ganttData.hiddenGroups} completed/skipped groups and ${ganttData.hiddenTasks} tasks. Wave numbers preserve the full campaign DAG.`,
                     )
                   : tr(
-                      `완료·건너뜀 작업 ${ganttData.hiddenTasks}개를 숨겼어요. 선행 차수(Wave)는 전체 캠페인 기준을 유지해요.`,
+                      `완료·건너뜀 작업 ${ganttData.hiddenTasks}개를 숨겼어요. 선행 차수(Wave)는 전체 프로젝트 기준을 유지해요.`,
                       `Hiding ${ganttData.hiddenTasks} completed/skipped tasks. Wave numbers preserve the full campaign DAG.`,
                     )}
               </Num>
             </p>
           )}
           <GanttTimeline
-            key={`${campaign.id}:${swimlaneScope}`}
+            key={`${campaign.id}:${taskScope}`}
             embedded
             readOnly
             axisMode="wave"
@@ -669,42 +449,15 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
             labels={ganttLabels}
           />
         </div>
-      ) : viewMode === "swimlanes" ? (
-        <div className="overflow-x-auto p-3 sm:p-4">
-          {activeOnly && swimlanes.hiddenTasks > 0 && (
-            <p role="status" data-testid="swimlanes-filter-caption" className="m-0 pb-2.5 text-xs text-[var(--fg-muted)]">
-              <Num>
-                {swimlanes.hiddenGroups > 0
-                  ? tr(
-                      `완료·건너뜀 그룹 ${swimlanes.hiddenGroups}개 · 작업 ${swimlanes.hiddenTasks}개를 숨겼어요.`,
-                      `Hiding ${swimlanes.hiddenGroups} completed/skipped groups and ${swimlanes.hiddenTasks} tasks.`,
-                    )
-                  : tr(
-                      `완료·건너뜀 작업 ${swimlanes.hiddenTasks}개를 숨겼어요.`,
-                      `Hiding ${swimlanes.hiddenTasks} completed/skipped tasks.`,
-                    )}
-              </Num>
-            </p>
-          )}
-          <HandoffSwimlanes
-            title={tr("그룹 간 작업 인계 흐름", "Cross-group task handoffs")}
-            lanes={swimlanes.lanes}
-            tasks={swimlanes.tasks}
-            labels={swimlaneLabels}
-            onSelect={onOpen}
-            onApprove={(id) => onOpen(id)}
-            style={{ width: "100%", maxWidth: "none" }}
-          />
-        </div>
       ) : selected && !inGroup ? (
         <div className="p-4"><CampaignNeighborhood nodes={campaign.nodes} selectedId={selected.id} visibleIds={all} onSelect={onOpen} tr={tr} /></div>
       ) : phoneListMode ? (
         <GroupList campaign={campaign} live={live} onOpen={openGroup} tr={tr}><TieLines campaign={campaign} tr={tr} /></GroupList>
       ) : inGroup ? (
         <CampaignGroupTasks key={group} campaign={campaign} live={live} group={group} chosen={activeTaskInGroup} onChoose={setTask} onGoto={goto} onGotoGroup={(key) => openGroup(key)}
-          onOpenTask={(id) => { setTask(id); onOpen(id); }} canvasHeight={phone ? "360px" : undefined} criticalPath={criticalOpen ? comparison.simulated : null} tr={tr} />
+          onOpenTask={(id) => { setTask(id); onOpen(id); }} canvasHeight={phone ? "360px" : undefined} criticalPath={criticalOpen ? path : null} tr={tr} />
       ) : (
-        <CampaignGroupOverview campaignId={campaign.id} nodes={campaign.nodes} live={live} chosen={chosen} onChoose={setChosen} onOpenGroup={openGroup} onOpenTask={goto} canvasHeight={phone ? "360px" : undefined} criticalPath={criticalOpen ? comparison.simulated : null} tr={tr} />
+        <CampaignGroupOverview campaignId={campaign.id} nodes={campaign.nodes} live={live} chosen={chosen} onChoose={setChosen} onOpenGroup={openGroup} onOpenTask={goto} canvasHeight={phone ? "360px" : undefined} criticalPath={criticalOpen ? path : null} tr={tr} />
       )}
     </div>
     {phoneListMode && viewMode === "graph" && group !== null && <div data-relations-list><KitCard pad="none">

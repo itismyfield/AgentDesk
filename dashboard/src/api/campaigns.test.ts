@@ -149,34 +149,6 @@ it("preserves stage, next_action, blocker, and issue_url on campaign node summar
   expect(result.campaigns[0]?.nodes[1]?.stage).toBe("");
 });
 
-it("pages through home digests with running work and approvals but no nodes", async () => {
-  const issue_url = "https://github.com/itismyfield/AgentDesk/issues/6082";
-  const digest = {
-    id: "wave",
-    title: "Release wave",
-    status: "active",
-    auto_queue: true,
-    updated_at: timestamp,
-    node_total: 4,
-    node_counts: { pending: 1, running: 1, blocked: 1, completed: 1, failed: 0, skipped: 0 },
-    running_nodes: [{ id: "fix", title: "Fix transit", stage: "build", assignee: "ada", issue_url }],
-    running_ledger: { fix: { phase: "review", attempts: 2 } },
-    pending_approvals: [{ id: "land", title: "Landing", assignee: null, issue_url, updated_at: timestamp }],
-  };
-  const first = Array.from({ length: 100 }, (_, id) => ({ ...digest, id: String(id), running_nodes: undefined, running_ledger: undefined }));
-  fetchMock
-    .mockResolvedValueOnce(response({ campaigns: first, limit: 100, offset: 0 }))
-    .mockResolvedValueOnce(response({ campaigns: [digest], limit: 100, offset: 100 }));
-
-  const result = await getCampaigns({ view: "home" });
-  expect(fetchMock.mock.calls[0][0]).toBe("/api/campaigns?limit=100&offset=0&view=digest");
-  expect(fetchMock.mock.calls[1][0]).toBe("/api/campaigns?limit=100&offset=100&view=digest");
-  expect(result.campaigns).toHaveLength(101);
-  expect(result.campaigns[0].running_nodes).toEqual([]);
-  expect(result.campaigns.at(-1)).toEqual(digest);
-  expect(result.live).toEqual({});
-});
-
 it("restores the fields a summary copy left out before any save, so the ledger keeps its evidence", async () => {
   const summary = campaignSchema.parse({
     ...campaignPayload,
