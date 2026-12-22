@@ -1185,17 +1185,18 @@ fn write_credential_token(
         .and_then(UtilityBotRole::legacy_alias)
         .map(|legacy| crate::runtime_layout::credential_token_path(runtime_root, legacy));
 
-    match token.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => crate::utils::secret_file::write_secret_file(&path, format!("{value}\n"))
-            .map_err(|e| e.to_string())?,
-        None => {
-            if path.exists() {
-                std::fs::remove_file(path).map_err(|e| e.to_string())?;
-            }
+    let cleared = match token.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => {
+            crate::utils::secret_file::write_secret_file(&path, format!("{value}\n"))
+                .map_err(|e| e.to_string())?;
+            None
         }
-    }
-    if let Some(legacy_path) = legacy_path.filter(|path| path.exists()) {
-        std::fs::remove_file(legacy_path).map_err(|e| e.to_string())?;
+        None => Some(path),
+    };
+    for stale in cleared.into_iter().chain(legacy_path) {
+        if stale.exists() {
+            std::fs::remove_file(stale).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }

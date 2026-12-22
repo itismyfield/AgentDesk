@@ -14,7 +14,7 @@ pub(super) fn remove_promoted_credential(
     let source = credential_token_path(root, legacy);
     let target = credential_token_path(root, name);
     if path_exists(&source) && path_exists(&target) && same_credential(&source, &target)? {
-        fs::remove_file(&source)?;
+        remove_file_if_present(&source)?;
     }
     Ok(())
 }
