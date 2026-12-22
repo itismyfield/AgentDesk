@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
@@ -60,82 +61,90 @@ impl CatchUpFetchRequest {
     }
 }
 
-#[async_trait::async_trait]
 pub(super) trait CatchUpDiscordApi: Sync {
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         None
     }
 
-    async fn current_user_id(&self) -> Result<Option<u64>, String>;
+    fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>>;
 
-    async fn resolve_runtime_channel_binding_status(
-        &self,
-        provider: &ProviderKind,
+    fn resolve_runtime_channel_binding_status<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
-    ) -> RuntimeChannelBindingStatus;
+    ) -> BoxFuture<'a, RuntimeChannelBindingStatus>;
 
-    async fn fetch_messages(
+    fn fetch_messages(
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> Result<Vec<serenity::Message>, String>;
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>>;
 
-    async fn cleanup_recovered_catch_up_hourglass(
-        &self,
-        shared: &Arc<SharedData>,
+    fn cleanup_recovered_catch_up_hourglass<'a>(
+        &'a self,
+        shared: &'a Arc<SharedData>,
         channel_id: ChannelId,
         message_id: MessageId,
-    );
+    ) -> BoxFuture<'a, ()>;
 
     /// Both phases commit recoveries through this one call.
-    async fn enqueue_intervention(
-        &self,
-        shared: &Arc<SharedData>,
-        provider: &ProviderKind,
+    fn enqueue_intervention<'a>(
+        &'a self,
+        shared: &'a Arc<SharedData>,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
         intervention: Intervention,
         observed: ClaimObservation,
-    ) -> MailboxEnqueueOutcome {
-        let observed = Some(observed);
-        queue_io::mailbox_enqueue_observed_intervention(
-            shared,
-            provider,
-            channel_id,
-            intervention,
-            observed,
-        )
-        .await
+    ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
+        Box::pin(async move {
+            let observed = Some(observed);
+            queue_io::mailbox_enqueue_observed_intervention(
+                shared,
+                provider,
+                channel_id,
+                intervention,
+                observed,
+            )
+            .await
+        })
     }
 
-    async fn record_too_old_dead_letter(
-        &self,
-        pool: Option<&sqlx::PgPool>,
+    fn record_too_old_dead_letter<'a>(
+        &'a self,
+        pool: Option<&'a sqlx::PgPool>,
         record: crate::db::relay_dead_letter::RelayDeadLetterRecord,
-    ) -> Option<crate::db::relay_dead_letter::TooOldRecordOutcome> {
-        crate::db::relay_dead_letter::record_too_old(pool, record).await
+    ) -> BoxFuture<'a, Option<crate::db::relay_dead_letter::TooOldRecordOutcome>> {
+        Box::pin(async move { crate::db::relay_dead_letter::record_too_old(pool, record).await })
     }
 
-    async fn utility_bot_user_ids(
-        &self,
-        shared: &SharedData,
-    ) -> (
-        health::UtilityBotUserIdResolution,
-        health::UtilityBotUserIdResolution,
-    ) {
-        let Some(registry) = health::registry_for(shared) else {
-            return (
-                health::UtilityBotUserIdResolution::Unconfigured,
-                health::UtilityBotUserIdResolution::Unconfigured,
-            );
-        };
+    fn utility_bot_user_ids<'a>(
+        &'a self,
+        shared: &'a SharedData,
+    ) -> BoxFuture<
+        'a,
         (
-            registry
-                .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Command)
-                .await,
-            registry
-                .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Notify)
-                .await,
-        )
+            health::UtilityBotUserIdResolution,
+            health::UtilityBotUserIdResolution,
+        ),
+    > {
+        Box::pin(async move {
+            let Some(registry) = health::registry_for(shared) else {
+                return (
+                    health::UtilityBotUserIdResolution::Unconfigured,
+                    health::UtilityBotUserIdResolution::Unconfigured,
+                );
+            };
+            (
+                registry
+                    .utility_bot_user_id_resolution(
+                        crate::domain::bot_role::UtilityBotRole::Command,
+                    )
+                    .await,
+                registry
+                    .utility_bot_user_id_resolution(crate::domain::bot_role::UtilityBotRole::Notify)
+                    .await,
+            )
+        })
     }
 }
 
@@ -143,48 +152,55 @@ pub(super) struct SerenityCatchUpDiscordApi<'a> {
     pub(super) http: &'a Arc<serenity::Http>,
 }
 
-#[async_trait::async_trait]
 impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         Some(self.http)
     }
 
-    async fn current_user_id(&self) -> Result<Option<u64>, String> {
-        self.http
-            .get_current_user()
-            .await
-            .map(|user| Some(user.id.get()))
-            .map_err(|err| err.to_string())
+    fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
+        Box::pin(async move {
+            self.http
+                .get_current_user()
+                .await
+                .map(|user| Some(user.id.get()))
+                .map_err(|err| err.to_string())
+        })
     }
 
-    async fn resolve_runtime_channel_binding_status(
-        &self,
-        provider: &ProviderKind,
+    fn resolve_runtime_channel_binding_status<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
-    ) -> RuntimeChannelBindingStatus {
-        resolve_runtime_channel_binding_status(self.http, provider, channel_id).await
+    ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
+        Box::pin(async move {
+            resolve_runtime_channel_binding_status(self.http, provider, channel_id).await
+        })
     }
 
-    async fn fetch_messages(
+    fn fetch_messages(
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> Result<Vec<serenity::Message>, String> {
-        channel_id
-            .messages(self.http, request.into_get_messages())
-            .await
-            .map_err(|err| err.to_string())
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+        Box::pin(async move {
+            channel_id
+                .messages(self.http, request.into_get_messages())
+                .await
+                .map_err(|err| err.to_string())
+        })
     }
 
-    async fn cleanup_recovered_catch_up_hourglass(
-        &self,
-        shared: &Arc<SharedData>,
+    fn cleanup_recovered_catch_up_hourglass<'a>(
+        &'a self,
+        shared: &'a Arc<SharedData>,
         channel_id: ChannelId,
         message_id: MessageId,
-    ) {
-        reaction_cleanup::cleanup_recovered_catch_up_hourglass(
-            self.http, shared, channel_id, message_id,
-        )
-        .await;
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            reaction_cleanup::cleanup_recovered_catch_up_hourglass(
+                self.http, shared, channel_id, message_id,
+            )
+            .await;
+        })
     }
 }
