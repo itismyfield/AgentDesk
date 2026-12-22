@@ -321,8 +321,15 @@ async fn capture(
     if width > 1280 || height > 1280 || reader.info().animation_control.is_some() {
         return Err(HandoffError::Unavailable);
     }
-    let mut pixels = vec![0; reader.output_buffer_size().ok_or(HandoffError::Unavailable)?];
-    let info = reader.next_frame(&mut pixels).map_err(|_| HandoffError::Unavailable)?;
+    let mut pixels = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or(HandoffError::Unavailable)?
+    ];
+    let info = reader
+        .next_frame(&mut pixels)
+        .map_err(|_| HandoffError::Unavailable)?;
     let hash = Sha256::new()
         .chain_update(width.to_be_bytes())
         .chain_update(height.to_be_bytes())
