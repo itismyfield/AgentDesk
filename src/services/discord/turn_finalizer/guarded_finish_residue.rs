@@ -38,6 +38,16 @@ pub async fn handle_idle_queue_guard_skip(
         return;
     }
 
+    if super::super::queue_dispatch::only_parked_inputs(shared, provider, channel_id, snapshot) {
+        tracing::info!(
+            channel_id = channel_id.get(),
+            provider = provider.as_str(),
+            queue_depth = snapshot.intervention_queue.len(),
+            "KICKOFF: queued inputs spent their retry budget; they stay queued and will not start automatically"
+        );
+        return;
+    }
+
     let slow_backstop_armed =
         super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
             shared,

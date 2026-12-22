@@ -150,13 +150,32 @@ pub(super) async fn stop(
 }
 
 #[cfg(unix)]
+use super::agy_recorded::SetupError;
+
+#[cfg(unix)]
+fn setup_failure_reason(error: &str) -> &'static str {
+    match error {
+        "agy delivery journal unavailable" => "전달 기록 판독 실패",
+        "session_mismatch" => "세션 불일치(상주 릴레이 전환 대기)",
+        "pending_rpc" | "activity_not_quiet" => "직전 작업 정리 중",
+        "relay_ended" | "socket_unavailable" => "릴레이 프로세스 종료 또는 미응답",
+        "cli_launch_failed" => "CLI 실행 실패/미발견",
+        "setup_incomplete" => "세션 초기화 미완료",
+        "agy recorded turn awaits custody recovery" => "세션 준비 시간 초과",
+        "agy recorded execution is still unsettled" => "앞 실행 기록이 정리되지 않음",
+        "agy recorded channel transition busy" => "채널 세션 전환 진행 중",
+        _ => "실행 준비 중 내부 오류",
+    }
+}
+
+#[cfg(unix)]
 pub(in crate::services::discord::router::message_handler) async fn defer_unsettled_setup(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     state: &InflightTurnState,
     cancel: &Arc<CancelToken>,
     elapsed: std::time::Duration,
-    error: String,
+    error: SetupError,
 ) -> Result<IntakeExecution, Error> {
     use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
     use crate::services::discord::placeholder_controller::edit_message_with_retry;
@@ -186,27 +205,26 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
     state: &InflightTurnState,
     cancel: &Arc<CancelToken>,
     elapsed: std::time::Duration,
-    error: String,
+    error: SetupError,
     notify: impl FnOnce(ChannelId, Option<MessageId>, String) -> F,
 ) -> Result<IntakeExecution, Error> {
     use crate::services::discord::busy_followup_retry_store as retry;
     let provider = ProviderKind::Antigravity;
     let channel = state.channel_id;
     let id = state.effective_busy_followup_retry_user_msg_id();
-    let decision = retry::record_attempt(
-        &provider,
-        (channel, id, 0),
-        &state.source_message_ids,
-        elapsed,
-    );
-    let reason = match error.as_str() {
-        "session_mismatch" => "세션 불일치(상주 릴레이 전환 대기)",
-        "pending_rpc" | "activity_not_quiet" => "직전 작업 정리 중",
-        "relay_ended" | "socket_unavailable" => "릴레이 프로세스 종료 또는 미응답",
-        "cli_launch_failed" => "CLI 실행 실패/미발견",
-        _ => "세션 초기화 미완료",
+    let (decision, reason) = match &error {
+        SetupError::PreviousTurnOpen => (None, "앞 턴이 아직 끝나지 않음"),
+        SetupError::Failed(detail) => (
+            Some(retry::record_attempt(
+                &provider,
+                (channel, id, 0),
+                &state.source_message_ids,
+                elapsed,
+            )),
+            setup_failure_reason(detail),
+        ),
     };
-    tracing::warn!(channel, %error, "agy setup unsettled; input returns to mailbox retry");
+    tracing::warn!(channel, %error, reason, charged = decision.is_some(), "agy setup unsettled; input returns to mailbox retry");
     let defer = crate::services::discord::live_bridge::defer_unstarted_turn;
     if !defer(
         shared,
@@ -225,10 +243,10 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
         None => IntakeExecution::Deferred,
     };
     match decision {
-        Err(error) => tracing::warn!(channel,%error,"agy retry budget unavailable"),
-        Ok(decision) if decision.capped => {
+        Some(Err(error)) => tracing::warn!(channel,%error,"agy retry budget unavailable"),
+        Some(Ok(decision)) if decision.capped => {
             let text = format!(
-                "⚠ Antigravity 세션 정착 대기 재시도 한도({}회)에 도달해 자동 재시도를 중단했습니다. 사유: {reason}. 입력은 큐에 보존되었으며 유실되지 않습니다.",
+                "⚠ Antigravity 세션 정착 대기 재시도 한도({}회)에 도달해 자동 재시도를 중단했습니다. 사유: {reason}. 이 입력은 큐에 보존되지만 자동으로 실행되지 않으니 다시 보내 주세요.",
                 retry::MAX_BUSY_RETRY_COUNT
             );
             let existing = decision

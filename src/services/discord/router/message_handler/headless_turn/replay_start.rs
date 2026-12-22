@@ -250,7 +250,7 @@ impl Request<'_> {
         let (recorded, host) = candidate
             .prepare(http, self.shared, state, input, start)
             .await
-            .map_err(HeadlessTurnStartError::Conflict)?;
+            .map_err(|error| HeadlessTurnStartError::Conflict(error.to_string()))?;
         Ok(Some((recorded, host)))
     }
 
