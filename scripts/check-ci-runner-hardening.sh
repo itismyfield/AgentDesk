@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a2616
 verify_helper_hash scripts/ci/reuse_pr_sweep.py c39fa376a6aaa2ee443b2d1a5d91b248d034120b7aab0aee5765978441cafe15 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 48ce50e80ab89b6e50df5ff27178ee2141124f9ee8e594334d55cac46d01b9b6 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 3305c3441e6423bfe3d09058c7131aa2966d1a3d3562cdfeb51d99894be25917 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -717,7 +717,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "a8fe4c61d66b2c92cdbf6c1efaebbcb82c8c57dc2307c32bb2e86a69d2e036a9",
+    "job_sha256" => "654a24541958bbe55e5921f4289bff591e46afe61d29077da658037b74ed67ec",
     "cargo_steps" => {
       "cargo check" => {
         "commands" => ["cargo check --workspace --all-targets"],
@@ -731,7 +731,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(cross_os_gate),
     "runs_on" => '${{ matrix.os }}',
-    "job_sha256" => "52d8a9971b178ccf121f52144ac2731fbb18104478d5ff6e6ab2bf7085e9b1cf",
+    "job_sha256" => "163e261160815d71d93d739372bdc30f3440b8866dc161e17295fa9d82cddcbb",
     "cargo_steps" => {
       "Writer namespace exact Windows targets" => {
         "commands" => ["./scripts/ci/run-writer-namespace-windows-targets.sh"],

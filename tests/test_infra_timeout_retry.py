@@ -263,6 +263,19 @@ except KeyboardInterrupt:
         self.assertIn("decision=no-op:unknown", self.run_classifier())
         self.assertNotIn("suspected-job-timeout", self.summary)
 
+    def test_timed_out_windows_job_retries_once(self):
+        self.attempt["conclusion"] = self.latest["conclusion"] = "timed_out"
+        self.job.update(name="Script checks runner (windows)", conclusion="timed_out")
+        self.assertIn("decision=rerun-requested:infra", self.run_classifier(dry_run=False))
+        self.assertIn("decision=no-op:attempt-cap", self.run_classifier(attempt=2))
+        self.assertEqual(sum(call[:2] == ["run", "rerun"] for call in self.calls), 1)
+
+    def test_explicit_timeout_retries_unless_regression(self):
+        self.log = "The job exceeded the maximum execution time of 45 minutes.\n"
+        self.assertIn("decision=would-rerun:infra", self.run_classifier())
+        self.log += "FAILED (failures=1)\n"
+        self.assertIn("decision=no-op:regression", self.run_classifier())
+
     def test_second_attempt_never_retries(self):
         self.assertIn("decision=no-op:attempt-cap", self.run_classifier(attempt=2))
         self.assertEqual(self.calls, [])
@@ -287,17 +300,17 @@ except KeyboardInterrupt:
         for job_id in ("scripts_guards", "scripts_census"):
             self.assertEqual(int(step["env"]["GUARDS_TIMEOUT_MINUTES"]), jobs[job_id]["timeout-minutes"])
 
-    def test_workflow_allows_only_failed_or_cancelled_initial_runs(self):
+    def test_workflow_allows_only_retryable_initial_runs(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci-pr-infra-retry.yml").read_text())
         self.assertNotIn("checks", workflow["permissions"])
         self.assertNotIn("checks", workflow["jobs"]["retry"]["permissions"])
         condition = workflow["jobs"]["retry"]["if"]
-        for conclusion in ("failure", "cancelled", "success", "skipped"):
+        for conclusion in ("failure", "cancelled", "timed_out", "success", "skipped"):
             for attempt in (1, 2):
                 expression = condition.replace("github.event.workflow_run.conclusion", repr(conclusion))
                 expression = expression.replace("github.event.workflow_run.run_attempt", str(attempt))
                 actual = eval(expression.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
-                self.assertEqual(actual, conclusion in ("failure", "cancelled") and attempt == 1)
+                self.assertEqual(actual, conclusion in ("failure", "cancelled", "timed_out") and attempt == 1)
 
 
 class QuietFixtureCleanup(unittest.TestCase):
