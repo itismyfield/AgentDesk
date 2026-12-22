@@ -5,7 +5,6 @@ use anyhow::{Error, Result, anyhow};
 mod automation_inventory;
 
 mod decision_wait;
-pub use decision_wait::{DecisionWait, PAUSE_REASON_DECISION};
 mod definition_writes;
 mod execution_modes;
 mod hook;
@@ -54,6 +53,17 @@ pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
 /// and are conservatively excluded from auto-resume.
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
+pub const PAUSE_REASON_DECISION: &str = "decision";
+
+pub struct DecisionWait {
+    pub agent_id: String,
+    pub channel_id: u64,
+    pub request_ref: String,
+    pub title: String,
+    pub context: String,
+    pub options: Vec<crate::db::decisions::requests::OptionRow>,
+    pub expires_at: DateTime<Utc>,
+}
 
 pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
     terminal_failure_pause_reason(pause_on_terminal_failure).is_some()

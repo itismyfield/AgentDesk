@@ -1,25 +1,12 @@
 use anyhow::{Result, anyhow};
-use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{ClaimedRoutineRun, RoutineStore};
+use super::{ClaimedRoutineRun, DecisionWait, PAUSE_REASON_DECISION, RoutineStore};
 use crate::db::decisions::discussion;
-use crate::db::decisions::requests::{self, NewRequest, OptionRow, REJECT_KEY};
-
-pub const PAUSE_REASON_DECISION: &str = "decision";
-
-pub struct DecisionWait {
-    pub agent_id: String,
-    pub channel_id: u64,
-    pub request_ref: String,
-    pub title: String,
-    pub context: String,
-    pub options: Vec<OptionRow>,
-    pub expires_at: DateTime<Utc>,
-}
+use crate::db::decisions::requests::{self, NewRequest, REJECT_KEY};
 
 impl DecisionWait {
     pub(super) async fn store(&self, tx: &mut Transaction<'_, Postgres>) -> Result<Uuid> {
