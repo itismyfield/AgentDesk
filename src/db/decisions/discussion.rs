@@ -21,7 +21,8 @@ pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid
                                       AND NOT EXISTS (SELECT 1 FROM decision_followups f
                                                       WHERE f.request_id = r.request_id
                                                         AND f.kind = 'notice'
-                                                        AND f.idempotency_key = e.source_message_id))))
+                                                        AND f.idempotency_key =
+                                                            COALESCE(e.source_message_id, e.event_id::TEXT)))))
                 OR EXISTS (SELECT 1 FROM decision_followups f
                            JOIN message_outbox o ON o.id = f.outbox_id
                            WHERE f.request_id = r.request_id
@@ -101,64 +102,119 @@ pub async fn pending(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, String)>, sql
     .await
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Source {
+    Discord(u64),
+    Dashboard { idempotency_key: Option<Uuid> },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admission {
+    Recorded(Uuid),
+    Repeated { event_id: Uuid, same_text: bool },
+    AlreadySelected(i16),
+    Closed,
+    NotPublished,
+}
+
 pub async fn admit(
     pool: &PgPool,
     request: &RequestRow,
-    (actor, message): (u64, u64),
+    (actor, source): (u64, Source),
     ordinal: Option<i16>,
     text: &str,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Admission, sqlx::Error> {
     let id = request.request_id;
+    let event = Uuid::new_v4();
+    let digest = hex::encode(Sha256::digest(text.as_bytes()));
+    let (name, message) = match source {
+        Source::Discord(message) => ("discord", Some(message.to_string())),
+        Source::Dashboard { .. } => ("dashboard", None),
+    };
+    let (kind, key, origin) = match (ordinal, source) {
+        (Some(_), _) => (
+            "selection",
+            format!("selection:{id}"),
+            format!("decision:{event}"),
+        ),
+        (None, Source::Discord(message)) => (
+            "opinion",
+            format!("opinion:{message}"),
+            format!("decision:{event}:opinion:{message}"),
+        ),
+        (None, Source::Dashboard { idempotency_key }) => (
+            "opinion",
+            format!("opinion:{id}:{}", idempotency_key.unwrap_or(event)),
+            format!("decision:{event}"),
+        ),
+    };
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT 1 FROM decision_requests WHERE request_id = $1 FOR UPDATE")
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    let event = Uuid::new_v4();
-    let (kind, key, origin) = match ordinal {
-        Some(_) => (
-            "selection",
-            format!("selection:{id}"),
-            format!("decision:{event}"),
-        ),
-        None => (
-            "opinion",
-            format!("opinion:{message}"),
-            format!("decision:{event}:opinion:{message}"),
-        ),
-    };
-    let inserted: i64 = sqlx::query_scalar(
+    let (selected, closed, published): (Option<i16>, bool, bool) = sqlx::query_as(
+        "SELECT (SELECT s.option_ordinal FROM decision_input_events s
+                        WHERE s.request_id = r.request_id AND s.kind = 'selection'),
+                r.closed_at IS NOT NULL, COALESCE(p.state = 'disabled', FALSE)
+         FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
+         WHERE r.request_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let seen: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT event_id, text_sha256 FROM decision_input_events
+         WHERE kind = 'opinion' AND (source_key = $1 OR source_message_id = $2)",
+    )
+    .bind(&key)
+    .bind(&message)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((event_id, held)) = seen {
+        let same_text = held == digest;
+        return Ok(Admission::Repeated {
+            event_id,
+            same_text,
+        });
+    }
+    if let Some(ordinal) = selected {
+        return Ok(Admission::AlreadySelected(ordinal));
+    }
+    if closed {
+        return Ok(Admission::Closed);
+    }
+    if !published {
+        return Ok(Admission::NotPublished);
+    }
+    sqlx::query(
         "WITH admitted AS (
              INSERT INTO decision_input_events
                  (event_id, kind, source_key, origin, requester_agent_id, logical_channel_id,
                   actor_user_id, text_sha256, request_id, option_ordinal, pending_text,
-                  source_message_id)
-             SELECT $1, $2, $3, $4, r.requester_agent_id, r.target_channel_id, $5, $6,
-                    r.request_id, $8, $9, $10
-             FROM decision_requests r JOIN decision_publications p USING (request_id)
-             WHERE r.request_id = $7 AND r.closed_at IS NULL AND p.state = 'disabled'
-               AND NOT EXISTS (SELECT 1 FROM decision_input_events s
-                               WHERE s.request_id = $7 AND s.kind = 'selection')
-             ON CONFLICT DO NOTHING RETURNING event_id
-         ), attempted AS (
-             INSERT INTO decision_delivery_attempts (event_id)
-             SELECT event_id FROM admitted
-             WHERE NOT (SELECT record_only FROM decision_requests WHERE request_id = $7)
+                  source_message_id, source)
+             SELECT $1, $2, $3, $4, requester_agent_id, target_channel_id, $5, $6, request_id,
+                    $8, $9, $10, $11
+             FROM decision_requests WHERE request_id = $7
+             RETURNING event_id
          )
-         SELECT COUNT(*) FROM admitted",
+         INSERT INTO decision_delivery_attempts (event_id)
+         SELECT event_id FROM admitted
+         WHERE NOT (SELECT record_only FROM decision_requests WHERE request_id = $7)",
     )
     .bind(event)
     .bind(kind)
     .bind(key)
     .bind(origin)
     .bind(actor.to_string())
-    .bind(hex::encode(Sha256::digest(text.as_bytes())))
+    .bind(digest)
     .bind(id)
     .bind(ordinal)
     .bind(text)
-    .bind(message.to_string())
-    .fetch_one(&mut *tx)
+    .bind(message)
+    .bind(name)
+    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(inserted == 1)
+    Ok(Admission::Recorded(event))
 }
