@@ -229,6 +229,72 @@ fn duplicate_receipt_has_one_owner_and_commits_once() {
 }
 
 #[test]
+fn clear_cannot_discard_a_held_follower_of_the_current_execution() {
+    let mut owner = fresh();
+    let mut primary = targeted(plan_for("primary", 1, 1), "current");
+    let SettlementEvent::Plan {
+        attribution: Some(attr),
+        ..
+    } = &mut primary
+    else {
+        unreachable!()
+    };
+    let episode = serde_json::from_value(serde_json::json!({
+        "user_message_id":1,"turn_nonce":"turn","generation":1
+    }))
+    .unwrap();
+    attr.owning_episode = Some(episode);
+    let primary_episode = ClearEpisode {
+        attempt: id("primary"),
+        episode: attr.owning_episode.clone().unwrap(),
+        target: attr.key.attempt.target.clone(),
+    };
+    durable(&mut owner, primary).unwrap();
+    run(&mut owner, "primary", MarkKeyed).unwrap();
+    durable(&mut owner, targeted(plan_for("held", 2, 2), "current")).unwrap();
+    let held = id("held");
+    let group = owner
+        .attempt(&held)
+        .unwrap()
+        .attribution
+        .as_ref()
+        .unwrap()
+        .original_group();
+    for command in [MarkKeyed, CommitControl(Control::Cancelled { row: None })] {
+        run(&mut owner, "held", command).unwrap();
+        let before = owner.attempt(&held).unwrap().clone();
+        let fence = ClearFence {
+            request: uuid::Uuid::new_v4(),
+            epoch: EPOCH,
+            revision: owner.revision(),
+            episode: Some(primary_episode.clone()),
+            targets: ClearTargets {
+                originals: [2].into(),
+                settled: [held.key.clone()].into(),
+                ..Default::default()
+            },
+            selector: SelectorExpectation::VerifiedAbsent,
+            queue: Some(
+                serde_json::from_value(serde_json::json!({
+                    "originals":[], "reservation":null, "retained":[group], "marker":null
+                }))
+                .unwrap(),
+            ),
+            host: None,
+        };
+        assert_eq!(
+            durable(
+                &mut owner,
+                SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence)))
+            ),
+            Err(ControlMismatch)
+        );
+        assert_eq!(owner.attempt(&held), Some(&before));
+        assert!(owner.clear_fence().is_none());
+    }
+}
+
+#[test]
 fn control_and_result_race_fixes_one_outcome() {
     let mut settlement = fresh();
     for (key, n) in [("x", 1), ("y", 2), ("z", 3)] {

@@ -9,6 +9,12 @@ use super::terminal_handler::{
     },
 };
 use super::{Arc, ChannelId, SharedData, TurnKey};
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+};
 use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::{self, InflightTurnState};
@@ -27,6 +33,7 @@ use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason,
     NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
 };
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::{future::Future, pin::Pin};
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -109,8 +116,181 @@ impl Port {
     }
 }
 
+pub async fn canonical_host(
+    shared: &SharedData,
+    pool: &sqlx::PgPool,
+    channel: ChannelId,
+) -> HostedLookup {
+    let channel_id = channel.get().to_string();
+    load_hosted_execution_pg(
+        pool,
+        HostedLookupKey::Canonical {
+            provider: shared.provider.as_str(),
+            identity: CanonicalSessionIdentity {
+                kind: SessionIdentityKind::DiscordChannel,
+                discord_token_hash: &shared.token_hash,
+                channel_id: &channel_id,
+            },
+        },
+    )
+    .await
+}
+
+enum TmuxExecution {
+    Running(String),
+    Ended,
+    Unknown,
+}
+
+fn observe_tmux(owner: &str) -> TmuxExecution {
+    use crate::services::claude::session_handoff::{EarlierExecution, LegacyTmux, Liveness};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        SpawnNonceMarker, observe_spawn_nonce_marker,
+    };
+
+    match (
+        observe_spawn_nonce_marker(owner),
+        LegacyTmux(owner).liveness(),
+    ) {
+        (SpawnNonceMarker::Unreadable, _) | (_, Liveness::Unknown(_)) => TmuxExecution::Unknown,
+        (_, Liveness::Ended) => TmuxExecution::Ended,
+        (SpawnNonceMarker::Known(nonce), Liveness::Running) => TmuxExecution::Running(nonce),
+        (SpawnNonceMarker::Absent, Liveness::Running) => TmuxExecution::Unknown,
+    }
+}
+
+pub async fn recover_ended(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    clear: Option<(&HostedLookup, Option<&AttemptId>)>,
+) -> Result<Option<HashSet<AttemptId>>, String> {
+    let mut deferred = HashSet::new();
+    let state = owner.lock().await;
+    let settlement = state.settlement();
+    if settlement
+        .clear_fence()
+        .is_some_and(|clear| !clear.confirmed())
+    {
+        return Ok(None);
+    }
+    let mut candidates = settlement.held_recovery_candidates(shared.provider.as_str());
+    if candidates.is_empty() {
+        return Ok(Some(deferred));
+    }
+    let _driver = match clear {
+        Some(_) => None,
+        None => match owner.clear_driver.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(_) => return Ok(None),
+        },
+    };
+    drop(state);
+    let pool = shared
+        .pg_pool
+        .as_ref()
+        .ok_or("native recovery database unavailable")?;
+    let lookup;
+    let (host, protected) = match clear {
+        Some((host, episode)) => (host, episode.cloned()),
+        None => {
+            lookup = canonical_host(shared, pool, channel).await;
+            (&lookup, None)
+        }
+    };
+    let mailbox = shared.mailbox(channel);
+    let record = match host {
+        HostedLookup::Missing => None,
+        HostedLookup::Found(row) => Some(&row.record),
+        HostedLookup::Conflict(_) | HostedLookup::Unknown(_) => {
+            return Err("native recovery selector unconfirmed".into());
+        }
+    };
+    match record {
+        Some(HostedRecord::Known(host)) if host.state != HostedState::Retired => {
+            candidates.retain(|(_, group, _)| {
+                group.0.attempt.target.execution_nonce != host.execution_nonce
+            });
+        }
+        Some(HostedRecord::Unknown(_)) => return Err("native recovery host unknown".into()),
+        None if clear.is_none() => {
+            let snapshot = mailbox
+                .try_snapshot()
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+            if snapshot.cancel_token.is_some()
+                || snapshot.active_turn_nonce.is_some()
+                || snapshot.active_user_message_id.is_some()
+            {
+                return Ok(Some(deferred));
+            }
+        }
+        Some(HostedRecord::Legacy | HostedRecord::Known(_)) if clear.is_none() => {
+            let mut sessions = HashMap::new();
+            for (_, group, _) in &candidates {
+                let target = &group.0.attempt.target;
+                if target.host == "tmux"
+                    && let Entry::Vacant(slot) = sessions.entry(target.owner.clone())
+                {
+                    let name = target.owner.clone();
+                    let status = tokio::task::spawn_blocking(move || observe_tmux(&name))
+                        .await
+                        .unwrap_or(TmuxExecution::Unknown);
+                    slot.insert(status);
+                }
+            }
+            candidates.retain(|(id, group, _)| {
+                let target = &group.0.attempt.target;
+                if target.host == "herdr" {
+                    return true;
+                }
+                match sessions.get(&target.owner) {
+                    Some(TmuxExecution::Running(nonce)) => *nonce != target.execution_nonce,
+                    Some(TmuxExecution::Ended) => true,
+                    Some(TmuxExecution::Unknown) | None => {
+                        deferred.insert(id.clone());
+                        false
+                    }
+                }
+            });
+        }
+        _ => {}
+    }
+    if candidates.is_empty() {
+        return Ok(Some(deferred));
+    }
+    let persistence = shared.queue_persistence_context(&shared.provider, channel);
+    mailbox.v2_ensure_channel(&persistence, channel).await?;
+    let ended = mailbox
+        .v2_request(move |slot| {
+            let queue = slot.as_mut().ok_or("native queue unavailable")?;
+            queue.recover()?;
+            Ok(candidates
+                .into_iter()
+                .filter_map(|(id, group, keyed)| {
+                    (protected.as_ref() != Some(&id) && queue.holds_native_group(&group))
+                        .then_some((id, keyed))
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?;
+    for (id, keyed) in ended {
+        if keyed {
+            cancel_captured(owner, &shared.provider, channel.get(), &id, true).await?;
+        }
+        if !NativeEffectPorts::new(shared)
+            .drive_execution(owner, &id, true)
+            .await?
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(deferred))
+}
+
 async fn recover_terminated(
     owner: &ChannelOwner,
+    deferred: &HashSet<AttemptId>,
     provider: &ProviderKind,
     channel: u64,
 ) -> Result<(), String> {
@@ -120,7 +300,8 @@ async fn recover_terminated(
             .settlement()
             .attempts()
             .filter(|(id, attempt)| {
-                attempt.phase.unresolved()
+                !deferred.contains(*id)
+                    && attempt.phase.unresolved()
                     && state.settlement().native_control_result(id)
                         == Some(NativeControlResult::Ended)
             })
@@ -128,7 +309,7 @@ async fn recover_terminated(
             .collect::<Vec<_>>()
     };
     for id in attempts {
-        cancel_captured(owner, provider, channel, &id).await?;
+        cancel_captured(owner, provider, channel, &id, false).await?;
     }
     Ok(())
 }
@@ -138,13 +319,50 @@ pub async fn cancel_captured(
     provider: &ProviderKind,
     channel: u64,
     id: &AttemptId,
+    ended: bool,
 ) -> Result<(), String> {
     let ticket = store
         .lock()
         .await
         .native_ticket(id)
         .ok_or("native control ticket missing")?;
-    let row = capture_row(provider, channel, &ticket)?;
+    let row = if ended
+        && let Some(episode) = ticket
+            .owning_episode
+            .as_ref()
+            .filter(|e| !e.extra.contains_key("execution"))
+    {
+        let target = &ticket.key["attempt"]["target"];
+        let source = ticket.source.as_ref();
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel,
+            None,
+            0,
+            episode.user_message_id,
+            0,
+            String::new(),
+            source.map(|s| s.session_id.clone()),
+            target["owner"].as_str().map(str::to_owned),
+            source.map(|s| s.transcript.display().to_string()),
+            None,
+            0,
+        );
+        row.born_generation = episode.generation;
+        row.turn_nonce = Some(episode.turn_nonce.clone());
+        let nonce = target["execution_nonce"]
+            .as_str()
+            .ok_or("native execution missing")?
+            .to_owned();
+        match target["host"].as_str() {
+            Some("herdr") => row.hosted_execution_nonce = Some(nonce),
+            Some("tmux") => row.tmux_execution_nonce = Some(nonce),
+            _ => return Err("native execution unknown".into()),
+        }
+        Some(row)
+    } else {
+        capture_row(provider, channel, &ticket)?
+    };
     super::native_control::cancel_owned(store, id, row.as_ref()).await
 }
 
@@ -612,28 +830,44 @@ impl Port {
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
         }
-        if let Err(detail) = recover_terminated(&owner, &self.shared.provider, self.channel).await {
-            tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
-        }
-        if let Some(ports) = self
-            .shared
-            .restart
-            .native_channel_owners
-            .get()
-            .and_then(|owners| owners.clear_ports())
+        let deferred = match recover_ended(&self.shared, ChannelId::new(self.channel), &owner, None)
+            .await
         {
-            (ports.resume)(&self.shared, ChannelId::new(self.channel)).await;
+            Ok(Some(deferred)) => deferred,
+            Ok(None) => {
+                if let Some(ports) = self
+                    .shared
+                    .restart
+                    .native_channel_owners
+                    .get()
+                    .and_then(|owners| owners.clear_ports())
+                {
+                    (ports.resume)(&self.shared, ChannelId::new(self.channel)).await;
+                }
+                return;
+            }
+            Err(detail) => {
+                tracing::warn!(channel_id = self.channel, %detail, "native execution recovery pending");
+                return;
+            }
+        };
+        if let Err(detail) =
+            recover_terminated(&owner, &deferred, &self.shared.provider, self.channel).await
+        {
+            tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
         }
         let (unbound, effects) = {
             let handle = owner.lock().await;
             let state = handle.settlement();
             let unbound: Vec<_> = state
                 .attempts()
+                .filter(|(id, _)| !deferred.contains(*id))
                 .filter(|(_, input)| matches!(input.phase, AttemptPhase::Keyed { .. }))
                 .filter_map(|(id, _)| Some((id.clone(), handle.native_ticket(id)?)))
                 .collect();
             let effects: Vec<_> = state
                 .attempts()
+                .filter(|(id, _)| !deferred.contains(*id))
                 .filter(|(_, a)| {
                     matches!(
                         a.phase,
