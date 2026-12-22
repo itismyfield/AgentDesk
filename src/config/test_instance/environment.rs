@@ -299,6 +299,19 @@ pub(super) fn home_at(root: &Path, provider: &str) -> Result<PathBuf, String> {
     }
 }
 
+pub(crate) fn default_provider_home(
+    provider: &str,
+    configured: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if super::requested() {
+        return provider_home(provider).ok().flatten();
+    }
+    configured
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(format!(".{provider}"))))
+}
+
 pub fn provider_home(provider: &str) -> Result<Option<PathBuf>, String> {
     let Some(snapshot) = scope()? else {
         return Ok(None);

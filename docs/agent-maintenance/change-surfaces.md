@@ -1644,6 +1644,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/config/test_instance/environment.rs`
 - `src/db/campaigns.rs`
 - `src/db/postgres.rs`
+- `src/domain/tool_summary.rs`
 - `src/receipt.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/claude.rs`
