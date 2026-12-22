@@ -24,7 +24,7 @@ pub(super) fn canonical_category(category: &str) -> &'static str {
     match category {
         "agents" => "agents",
         "dispatches" | "dispatched-sessions" | "internal" | "sessions" => "dispatches",
-        "campaigns" | "cron" | "queue" => "queue",
+        "campaigns" | "queue" => "queue",
         "routines" => "routines",
         "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
         | "provider-cli" | "claude-accounts" => "ops",
@@ -66,7 +66,7 @@ pub(crate) fn category_to_group(category: &str) -> &'static str {
         "agents" => "agents",
         // integrations — discord, github, provider, mcp
         "discord" | "github" => "integrations",
-        "campaigns" | "queue" | "cron" | "routines" => "automation",
+        "campaigns" | "queue" | "routines" => "automation",
         // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
         // observability — analytics, metrics, events, slo, diagnostics,
@@ -84,7 +84,7 @@ pub(crate) fn group_description(group: &str) -> &'static str {
         "runtime" => "Turns, sessions, and server lifecycle surfaces.",
         "agents" => "Agent registry, turn control, setup wizard, and role metadata.",
         "integrations" => "Discord, GitHub, and provider/MCP integration entrypoints.",
-        "automation" => "Campaigns, routines, cron, and scheduled maintenance jobs.",
+        "automation" => "Campaigns and routines.",
         "config" => {
             "Settings, onboarding, skill catalog, knowledge, and source-of-truth config surfaces."
         }
@@ -144,7 +144,7 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         "campaigns" => "Durable campaign DAG checkpoints, evidence, and revision history.",
         "agents" => "Agent registry, turn control, setup, and activity timelines.",
         "dispatches" => "Session lifecycle.",
-        "queue" => "Campaigns, cron, mailbox inputs and turn control.",
+        "queue" => "Campaigns, mailbox inputs and turn control.",
         "ops" => "Health, auth, docs, analytics, stats, and monitoring surfaces.",
         "integrations" => "Discord, GitHub, and calendar integration entrypoints.",
         "admin" => "Onboarding, settings, and skills.",
@@ -153,7 +153,6 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         }
         "analytics" => "Operational analytics, receipts, and rate-limit views.",
         "auth" => "Current authentication session state.",
-        "cron" => "Registered cron jobs per agent.",
         "cluster" => "Multinode worker-node registry, heartbeat, and role diagnostics.",
         "discord" => {
             "Discord delivery helpers, explicit DM notifications, and bindings. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."

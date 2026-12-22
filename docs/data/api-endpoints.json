@@ -1421,12 +1421,6 @@
   },
   {
     "category": "agents",
-    "description": "List cron jobs for agent",
-    "method": "GET",
-    "path": "/api/agents/{id}/cron"
-  },
-  {
-    "category": "agents",
     "description": "List skills for agent",
     "method": "GET",
     "path": "/api/agents/{id}/skills"

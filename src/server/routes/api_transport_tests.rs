@@ -1331,10 +1331,9 @@ mod pg_less_contracts {
     }
 
     #[tokio::test]
-    async fn pg_less_docs_and_cron_bodies() {
+    async fn pg_less_docs_bodies() {
         use StatusCode as S;
         assert_cases(vec![
-            ("GET", "/api/agents/a-1/cron", "", S::OK, json!({"jobs":[]})),
             (
                 "GET",
                 "/api/docs/no-such-segment",
