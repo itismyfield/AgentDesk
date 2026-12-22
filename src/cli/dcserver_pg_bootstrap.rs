@@ -170,7 +170,13 @@ const LAST_SEQUENTIAL_MIGRATION: i64 = 9999;
 fn schema_ahead_detail(status: &MigrationStatus) -> Option<String> {
     let latest = *status.resolved_versions.iter().max()?;
     let ahead = &status.missing_from_resolved;
-    let drift_ceiling = latest.min(LAST_SEQUENTIAL_MIGRATION);
+    let drift_ceiling = status
+        .resolved_versions
+        .iter()
+        .copied()
+        .filter(|version| *version <= LAST_SEQUENTIAL_MIGRATION)
+        .max()
+        .unwrap_or(0);
     if ahead.is_empty() || ahead.iter().any(|version| *version <= drift_ceiling) {
         return None;
     }
@@ -523,6 +529,15 @@ mod tests {
         assert!(schema_ahead_detail(&status(&resolved, &[20261222120000])).is_some());
         assert!(schema_ahead_detail(&status(&resolved, &[254])).is_none());
         assert!(schema_ahead_detail(&status(&resolved, &[254, 20261222120000])).is_none());
+    }
+
+    #[test]
+    fn a_new_sequential_migration_is_ahead_of_a_binary_with_timestamps() {
+        let resolved: Vec<i64> = (1..=255).chain([20261222233000]).collect();
+        assert!(schema_ahead_detail(&status(&resolved, &[256])).is_some());
+        assert!(schema_ahead_detail(&status(&resolved, &[256, 20261222120000])).is_some());
+        assert!(schema_ahead_detail(&status(&resolved, &[100])).is_none());
+        assert!(schema_ahead_detail(&status(&resolved, &[100, 256])).is_none());
     }
 
     /// Writes `bytes` beside `path` and renames it over, as the deploy does.
