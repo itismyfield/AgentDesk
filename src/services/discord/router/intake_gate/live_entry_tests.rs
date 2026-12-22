@@ -53,6 +53,7 @@ struct HttpState {
     calls: Arc<Mutex<Vec<(Method, String)>>>,
     notices: Arc<Mutex<Vec<String>>>,
     channels: ChannelReplies,
+    starter: Arc<Mutex<Option<Value>>>,
 }
 
 async fn discord_http(State(state): State<HttpState>, request: Request<Body>) -> Response {
@@ -79,6 +80,18 @@ async fn discord_http(State(state): State<HttpState>, request: Request<Body>) ->
             "parent_id": null
         }))
         .into_response();
+    }
+    if method == Method::GET
+        && path.contains("/messages/")
+        && let Some(card) = state.starter.lock().unwrap().as_ref()
+        && path
+            == format!(
+                "/api/v10/channels/{}/messages/{}",
+                card["channel_id"].as_str().unwrap(),
+                card["id"].as_str().unwrap()
+            )
+    {
+        return axum::Json(card.clone()).into_response();
     }
     if method == Method::GET && path.ends_with("/messages") {
         return axum::Json(json!([])).into_response();
@@ -124,6 +137,7 @@ struct Transport {
     calls: Arc<Mutex<Vec<(Method, String)>>>,
     notices: Arc<Mutex<Vec<String>>>,
     channels: ChannelReplies,
+    starter: Arc<Mutex<Option<Value>>>,
     http: tokio::task::JoinHandle<()>,
     gateway: tokio::task::JoinHandle<()>,
 }
@@ -162,12 +176,14 @@ impl Transport {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let notices = Arc::new(Mutex::new(Vec::new()));
         let channels = ChannelReplies::default();
+        let starter = Arc::default();
         let app = axum::Router::new()
             .fallback(discord_http)
             .with_state(HttpState {
                 calls: calls.clone(),
                 notices: notices.clone(),
                 channels: channels.clone(),
+                starter: Arc::clone(&starter),
             });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
@@ -178,6 +194,7 @@ impl Transport {
             calls,
             notices,
             channels,
+            starter,
             http,
             gateway,
         }
@@ -1140,6 +1157,18 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 let policy = route::observe_intake_channel(&transport.ctx.http, thread).await;
                 assert_eq!(policy.effective_channel_id(), parent);
 
+                #[cfg(unix)]
+                {
+                    let mut card = crate::services::discord::test_fixtures::discord_http::message_json(
+                        thread.get(),parent.get(),transport.ctx.cache.current_user().id.get(),"완료","2026-12-05T14:08:00Z");
+                    card["author"]["bot"] = json!(true);
+                    card["components"] = json!([{"type":1,"components":[{"type":2,"style":1,"custom_id":"adk:bg:connect","label":"스레드 연결"}]}]);
+                    *transport.starter.lock().unwrap() = Some(card);
+                    let mut output_reply = reply.clone();
+                    output_reply.id = serenity::MessageId::new(first.id.get()+7);
+                    transport.send(&data,output_reply.clone()).await;
+                    assert!(observed.borrow().iter().all(|(_,req)| req.user_msg_id != output_reply.id));
+                }
                 let rows = observed.borrow();
                 let delivered = rows.iter().find(|(_, request)| request.user_msg_id == dispatch.id)
                     .expect("explicitly allowed driver input must reach the thread");
