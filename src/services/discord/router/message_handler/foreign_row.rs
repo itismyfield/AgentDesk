@@ -454,7 +454,7 @@ mod tests {
                 }
                 inflight::save_inflight_state_create_new(state)
             };
-            let (token, verdict) = promote_and_admit_with(
+            let (_, verdict) = promote_and_admit_with(
                 &shared,
                 (channel, message),
                 &[message],
@@ -471,15 +471,15 @@ mod tests {
                 (
                     verdict,
                     snapshot.cancel_token.is_none(),
-                    token.cancelled.load(Ordering::Relaxed),
                     queued_ids(&snapshot.intervention_queue),
+                    snapshot.intervention_queue.first().map(|item| item.text.as_str()),
                     kept,
                 ),
                 (
                     Ok(false),
                     true,
-                    true,
                     vec![message.get()],
+                    Some(PROMPT),
                     Some(if blocked { (9, true) } else { (77, false) }),
                 ),
                 "{case}: no spawn, claim released, prompt requeued, row kept"

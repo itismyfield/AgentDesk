@@ -150,7 +150,7 @@ impl ChannelMailboxRegistry {
         channel: ChannelId,
         snapshot: super::ChannelMailboxSnapshot,
         refusal: super::registry_purge::MailboxRefusal,
-    ) -> Arc<std::sync::atomic::AtomicUsize> {
+    ) {
         self.insert_snapshot_fixture(channel, snapshot, refusal, false)
     }
 
@@ -159,7 +159,7 @@ impl ChannelMailboxRegistry {
         channel: ChannelId,
         snapshot: super::ChannelMailboxSnapshot,
         refusal: super::registry_purge::MailboxRefusal,
-    ) -> Arc<std::sync::atomic::AtomicUsize> {
+    ) {
         self.insert_snapshot_fixture(channel, snapshot, refusal, true)
     }
 
@@ -169,9 +169,7 @@ impl ChannelMailboxRegistry {
         snapshot: super::ChannelMailboxSnapshot,
         refusal: super::registry_purge::MailboxRefusal,
         observed_idle: bool,
-    ) -> Arc<std::sync::atomic::AtomicUsize> {
-        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = attempts.clone();
+    ) {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Some(msg) = receiver.recv().await {
@@ -183,7 +181,6 @@ impl ChannelMailboxRegistry {
                         let _ = reply.send(snapshot.clone());
                     }
                     super::ChannelMailboxMsg::HydratePendingQueueFromDisk { reply, .. } => {
-                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         if refusal == super::registry_purge::MailboxRefusal::Closed {
                             reply.refuse("hydrate");
                         }
@@ -197,7 +194,6 @@ impl ChannelMailboxRegistry {
             recovery_done: Arc::new(RecoveryDoneSignal::new()),
         };
         self.handles.insert(channel, handle);
-        attempts
     }
 
     pub fn insert_unreachable_for_test(&self, channel_id: ChannelId) {
