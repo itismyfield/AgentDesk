@@ -12,7 +12,7 @@ use super::AppState;
 pub(super) mod dashboard_response;
 pub(super) mod deploy_checks;
 use crate::db::campaigns::issue_sync::{DriftEntry, drift_entries};
-use crate::db::campaigns::stale::{open_issues_without_node, satisfied_waits, stale_nodes};
+use crate::db::campaigns::stale::{open_issues_without_node, settled_waits, stale_nodes};
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use dashboard_response::{
@@ -205,14 +205,12 @@ async fn list_annotations(
         })
         .collect();
     let now = chrono::Utc::now();
-    let satisfied = satisfied_waits(pool, campaigns, owner)
-        .await
-        .map_err(error)?;
+    let settled = settled_waits(pool, campaigns, owner).await.map_err(error)?;
     let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
     let nodes = campaigns
         .iter()
         .filter_map(|campaign| {
-            let entries = stale_nodes(campaign, now, &satisfied);
+            let entries = stale_nodes(campaign, now, &settled);
             (!entries.is_empty()).then(|| (campaign.id.clone(), entries))
         })
         .collect();
@@ -237,10 +235,10 @@ pub async fn get(
     let live = live.remove(&campaign.id).unwrap_or_default();
     let issue_drift = drift_entries(&campaign);
     let owner = state.config.discord.owner_id;
-    let satisfied = satisfied_waits(pool, std::slice::from_ref(&campaign), owner)
+    let settled = settled_waits(pool, std::slice::from_ref(&campaign), owner)
         .await
         .map_err(error)?;
-    let stale = stale_nodes(&campaign, chrono::Utc::now(), &satisfied);
+    let stale = stale_nodes(&campaign, chrono::Utc::now(), &settled);
     let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
     let body = serialized(&CampaignDetailResponse {
         campaign: &campaign,

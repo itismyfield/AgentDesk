@@ -259,7 +259,8 @@ active campaigns with `reasons`: `overdue` (past `due_at`), `wait_satisfied`
 `issue` wait names an issue missing from a complete open-issue list that
 github-sync read after the node was last written, or its `decision` wait is
 approved as described below; `human` and a `deploy` wait without managed
-verification surface only through `due_at`) and
+verification surface only through `due_at`), `wait_rejected` (blocked while its
+`decision` wait ended without approval, as described below) and
 `blocked_without_wait` (blocked without `wait` or `due_at`, from documents
 written before the fields existed). Each entry carries `node_id`, `issue_url`,
 `status`, `phase`, `due_at`, `wait` and `reasons`.
@@ -270,8 +271,11 @@ The binding must equal the node's current campaign, id, `phase`, `head_sha` and
 `attempts` (null counts as 0), the final choice must be the option whose key is
 `approve`, and the chooser must be the current `discord.owner_id`. An opinion, a
 rejection, a request without a binding, or a node without `phase` or `head_sha`
-never satisfies it. Ask first, then block the node with the returned request id;
-an approval neither changes the node's status nor launches anything.
+never satisfies it. Under the same binding, another option chosen by the current
+owner, or a request closed without a choice, reports `wait_rejected`; an unbound
+or unanswered request surfaces only through `due_at`. Ask first, then block the
+node with the returned request id; neither outcome changes the node's status or
+launches anything.
 
 Each github-sync cycle also reads up to 1000 open issues per repo into
 `github_open_issues` and records the read time in `kv_meta` under
