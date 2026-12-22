@@ -1,0 +1,70 @@
+name: CI Linux cache warm
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - crates/*/Cargo.toml
+      - rust-toolchain*
+      - .cargo/**
+      - .github/workflows/ci-linux-cache-warm.yml
+  schedule:
+    - cron: "45 16 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-linux-cache-warm
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: sccache
+  SCCACHE_CACHE_SIZE: 10G
+  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_IDLE_TIMEOUT: "0"
+  SCCACHE_GHA_RW_MODE: READ_WRITE
+
+permissions:
+  contents: read
+
+jobs:
+  linux_cache_warm:
+    name: Linux cache warm (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        uses: ./.github/actions/sccache-or-nothing
+      - name: Cache Cargo dependencies
+        id: cargo_cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: true
+          cache-bin: false
+          shared-key: cargo-target-debug0-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Ensure swap for the lib test build
+        uses: ./.github/actions/ensure-swap
+        with: {size-gb: "24"}
+      - name: Build lib test dependencies
+        if: steps.cargo_cache.outputs.cache-hit != 'true'
+        timeout-minutes: 45
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: cargo test --workspace --exclude adk-upper-relay --lib --no-run

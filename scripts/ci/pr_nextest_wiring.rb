@@ -161,7 +161,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "d66e3ff89e248ad7a83a41f378f90dddc62daa27f4892623bb31af56d44ebd66",
+    "rust_build" => "287c8923b8a574c612ce70b318bcaa835c67efde03ffb247d53769087875c778",
     "rust_tests" => "b21c42052e4f7347f773e72bcdf7c7fca91fac84573acb590196375b3fd46437",
     "test_inventory" => "b66c38c336579175fe749ca2315299cf24bd3bcb8a1bf05d900d1acda2e89aff",
     "test_evidence" => "1468037786d017d3f0fa2812fb9cb306774a25de37b4f8bec1b8a053807a28c0",
@@ -317,7 +317,7 @@ module PrNextestWiring
       [
         {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
         {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing", "with" => {"enabled" => "${{ runner.environment == 'github-hosted' }}"}},
-        {"name" => "Cache Cargo dependencies", "uses" => rust_cache, "env" => {"CARGO_BUILD_JOBS" => "2", "CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"}, "with" => {"cache-targets" => "true", "cache-bin" => "false", "shared-key" => "cargo-target-debug0-v1", "save-if" => "false"}},
+        {"name" => "Cache Cargo dependencies", "if" => "runner.environment == 'github-hosted'", "uses" => rust_cache, "env" => {"CARGO_BUILD_JOBS" => "2", "CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"}, "with" => {"cache-targets" => "true", "cache-bin" => "false", "shared-key" => "cargo-target-debug0-v1", "save-if" => "false"}},
         {"name" => "Ensure swap", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"},
       ]
     else

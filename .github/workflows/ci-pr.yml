@@ -1332,7 +1332,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 5a74120467908495155f0b2dc4af3f0c79a03409ba099ccbec1b0ea575fe4492
+          pin scripts/check-ci-runner-hardening.sh 40fece85bb26f317b4e47f87b034b138f8ba84e190972528c73da65eb5249947
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1756,6 +1756,7 @@ jobs:
         with:
           enabled: ${{ runner.environment == 'github-hosted' }}
       - name: Cache Cargo dependencies for lib inventory
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           CARGO_BUILD_JOBS: "2"
@@ -1843,6 +1844,7 @@ jobs:
         with:
           enabled: ${{ runner.environment == 'github-hosted' }}
       - name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           CARGO_BUILD_JOBS: "2"

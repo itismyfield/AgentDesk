@@ -355,14 +355,20 @@ archive, `cargo-target-debug0-v1`, that holds the registry and the compiled
 third-party crates. The action drops workspace crates before saving, so sccache
 is only asked for what the archive does not cover. The old quota failure does
 not return because there is one archive per dependency set instead of one per
-lane, and only CI Main `rust_build` saves it; every other user has
-`save-if: false`.
+lane, and only `ci-linux-cache-warm.yml` saves it; every other user has
+`save-if: false`. CI Main cannot be the saver: `rust_build` is skipped when a PR
+sweep is reused and restores nothing on the self-hosted build runner. The warm
+always runs on `ubuntu-24.04`, when a `main` push changes the lock, a manifest,
+the toolchain or the cargo config, once a day inside the 7-day eviction window,
+and by hand. It builds `cargo test --lib --no-run` only when the archive for the
+current key is missing, is advisory, and never decides a PR.
 
 rust-cache hashes `CARGO*`/`RUST*` env into the key, so jobs whose own env differs
 set the same `CARGO_BUILD_JOBS` and `CARGO_PROFILE_*_DEBUG` on the cache step.
 `tests/test_fast_check_ci_wiring.py` checks that the env matches and that there is
-one saver. Until CI Main has saved an archive for a new key, jobs restore the
-previous dependency set or build through sccache as before.
+one saver that does not depend on sweep reuse or runner variables. Until the warm
+has saved an archive for a new key, jobs restore the previous dependency set or
+build through sccache as before.
 
 Windows, nightly and the remaining PR jobs keep `cache-targets: false`.
 

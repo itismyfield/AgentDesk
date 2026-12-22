@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a2616
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 9e505b41732cb09fe1237f705d1d832a3ef2a50ae92426e08f9eb0988c416447 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 40f241d433decf3b6e1c65d32da273da9ed2b3f6779b60732b0fe94d26858e40 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 2081b1dbd585d6c0430d01548d2c50836d860b070aea7b1402c088aabbc4c974 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -654,6 +654,7 @@ setup_specs = {
   },
   "Cache Cargo dependencies for lib inventory" => {
     "uses" => "Swatinem/rust-cache",
+    "if" => "runner.environment == 'github-hosted'",
     "cache-targets" => true,
     "cache-bin" => false,
     "shared-key" => "cargo-target-debug0-v1",
@@ -680,7 +681,7 @@ setup_specs.each do |name, spec|
   end
   spec.each do |key, expected|
     next if key == "uses" || key == "toolchain"
-    unless step.dig("with", key) == expected
+    unless (key == "if" ? step["if"] : step.dig("with", key)) == expected
       warn "#{path}: Script checks #{name.inspect} must retain #{key}=#{expected.inspect}"
       exit 1
     end

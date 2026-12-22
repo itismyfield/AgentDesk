@@ -179,7 +179,7 @@ jobs:
           cache-targets: true
           cache-bin: false
           shared-key: cargo-target-debug0-v1
-          save-if: ${{ github.ref == 'refs/heads/main' && env.ADK_CI_COLD_BUILD != '1' }}
+          save-if: false
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
