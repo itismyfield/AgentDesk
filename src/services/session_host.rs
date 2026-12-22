@@ -33,7 +33,7 @@ pub mod idle_workspaces;
 pub mod surface_policy;
 pub mod thread_host;
 pub mod thread_launch;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(unix)]
 pub use herdr_registry::HerdrRegistry;
 #[cfg(any(test, feature = "test-support"))]
 pub mod herdr_socket_rig_tests;

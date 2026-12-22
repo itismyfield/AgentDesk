@@ -145,15 +145,9 @@ pub mod services {
     pub mod message_outbox_circuit_authority;
     #[cfg(test)]
     mod message_outbox_circuit_authority_tests;
-    pub mod message_outbox_recovery;
-    pub mod message_outbox_recovery_support;
-    #[cfg(test)]
-    mod message_outbox_recovery_tests;
     pub mod onboarding;
     #[allow(dead_code)]
     pub mod operator_connectors;
-    #[allow(dead_code)]
-    pub mod pr_summary;
     pub mod provider_exec;
     pub mod queue;
     pub mod routines;

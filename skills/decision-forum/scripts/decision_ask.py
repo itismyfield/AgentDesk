@@ -65,15 +65,14 @@ def prepare(spec: dict) -> dict:
     texts.extend(o[key] for o in request["options"] for key in ("label", "detail"))
     units = sum(len(text.encode("utf-16-le")) // 2 for text in texts)
     if units > ASKED_LIMIT:
-        raise ValueError(f"DECISION_TOO_LONG {units}/{ASKED_LIMIT} UTF-16 단위 (Discord 게시 한도 2,000)")
+        raise ValueError(f"DECISION_TOO_LONG {units}/{ASKED_LIMIT} UTF-16 단위")
     return request
 
 
 def decide_script(given: str | None) -> Path:
     if given or os.environ.get("GEMINI_DECISION_SCRIPT"):
         return Path(given or os.environ["GEMINI_DECISION_SCRIPT"])
-    roots = [Path(__file__).resolve().parents[2]]
-    roots += [Path.home() / at / "skills" for at in (".claude", ".codex", ".gemini/config")]
+    roots = [Path.home() / at / "skills" for at in (".claude", ".codex", ".gemini/config")]
     scripts = [root / "gemini-decision" / "scripts" / "decide.py" for root in roots]
     return next((script for script in scripts if script.is_file()), scripts[0])
 
@@ -94,7 +93,12 @@ def percents(request: dict, script: Path, timeout: float) -> list[int] | None:
         whole = [int(share) for share in shares]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError,
             ZeroDivisionError, OverflowError) as error:
-        print(f"decision_ask: no recommendation ({type(error).__name__})", file=sys.stderr)
+        stderr = getattr(error, "stderr", None) or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        lines = stderr.rstrip().splitlines()
+        detail = f": {lines[-1]}" if lines else ""
+        print(f"decision_ask: no recommendation ({type(error).__name__}){detail}", file=sys.stderr)
         return None
     by_rest = sorted(range(len(shares)), key=lambda i: whole[i] - shares[i])
     for index in by_rest[: 100 - sum(whole)]:

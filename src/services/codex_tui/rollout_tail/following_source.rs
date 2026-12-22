@@ -70,9 +70,7 @@ pub fn tail_fixed_recovery_rollout(
     )
 }
 
-pub(super) fn tail_rollout_file_until_assistant_response_with_pane_busy_probe<
-    L: Into<HostLiveness>,
->(
+pub(super) fn tail_rollout<L: Into<HostLiveness>>(
     rollout_path: &Path,
     start_offset: u64,
     initial_session_id: Option<String>,

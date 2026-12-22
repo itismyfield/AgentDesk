@@ -189,7 +189,6 @@ fn clean_nonempty(value: Option<&str>) -> Option<String> {
 }
 
 /// Public so onboarding/health-check can use the exact same resolution contract.
-#[allow(dead_code)]
 pub fn resolve_codex_path() -> Option<String> {
     crate::services::platform::resolve_provider_binary("codex").resolved_path
 }
@@ -535,7 +534,6 @@ pub fn execute_command_simple_cancellable(
     prompt: &str,
     cancel_token_arc: Option<std::sync::Arc<CancelToken>>,
 ) -> Result<String, String> {
-    let cancel_token = cancel_token_arc.as_deref();
     let session_selection =
         crate::services::provider_hosting::resolve_provider_session_selection_with_capability(
             &ProviderKind::Codex,
@@ -564,35 +562,19 @@ pub fn execute_command_simple_cancellable(
     crate::services::platform::apply_binary_resolution(&mut command, &resolution);
     // Own a process group so cancellation also terminates wrappers and grandchildren.
     crate::services::process::configure_child_process_group(&mut command);
-    let mut child = command
+    command
         .args(&args)
         .current_dir(working_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to start Codex: {}", e))?;
-
-    let child_pid = child.id();
-    register_child_pid(cancel_token, child_pid);
-    if cancel_requested(cancel_token) {
-        kill_child_tree(&mut child);
-        return Err("Codex request cancelled".to_string());
-    }
-
-    // `wait_with_output` blocks this thread, so a watcher kills the child tree when a cancel arrives mid-flight.
-    let cancel_watcher =
-        crate::services::process::spawn_simple_cancel_watcher(cancel_token_arc.clone(), child_pid);
-
-    let output_result = child.wait_with_output();
-    cancel_watcher.disarm();
-    let was_cancelled = cancel_requested(cancel_token);
-    let output = output_result.map_err(|e| format!("Failed to read Codex output: {}", e))?;
-
-    if was_cancelled {
-        return Err("Codex request cancelled".to_string());
-    }
-
+        .stderr(Stdio::piped());
+    let output = crate::services::process::run_simple_cancellable_command(
+        command,
+        cancel_token_arc,
+        None,
+        "Codex",
+        "Failed to read Codex output",
+    )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {

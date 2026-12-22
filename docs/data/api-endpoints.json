@@ -321,14 +321,14 @@
     "example": {
       "request": {},
       "response": {
+        "status": "ready",
         "hub_instance_id": "hub",
         "hub_tailnet_origin": "https://hub.example-tailnet.ts.net",
         "postgres": {
-          "database": "agentdesk",
           "host": "db.example-tailnet.ts.net",
-          "port": 5432
+          "port": 5432,
+          "database": "agentdesk"
         },
-        "status": "ready",
         "trusted_forward_origin": "https://hub.example-tailnet.ts.net"
       },
       "scenario": "happy",
@@ -373,593 +373,6 @@
     },
     "method": "GET",
     "path": "/api/cluster/machine-resources/history",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl http://localhost:8791/api/cluster/sessions",
-    "description": "Protected diagnostic readout of the in-memory SessionRegistry populated by SessionDiscovery (Epic #2285 / E2 / #2344).",
-    "example": {
-      "request": {},
-      "response": {
-        "count": 1,
-        "sessions": [
-          {
-            "first_seen_at": "2026-05-17T03:00:00Z",
-            "last_seen_at": "2026-05-17T03:01:10Z",
-            "matched": {
-              "agent_id": "td",
-              "channel_id": "1234",
-              "expected_rollout_path": "/tmp/agentdesk-AgentDesk-codex-1234.jsonl",
-              "expected_session_name": "AgentDesk-codex-1234",
-              "provider": "codex"
-            }
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/cluster/sessions",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl --get http://localhost:8791/api/cluster/routing-diagnostics --data-urlencode 'required={\"labels\":[\"mac-book\"],\"providers\":[\"codex\"]}'",
-    "description": "Explain which multinode workers satisfy a required capability set and why excluded workers do not match.",
-    "error_example": {
-      "request": {},
-      "response": {
-        "error": "postgres unavailable"
-      },
-      "scenario": "error",
-      "status": 503
-    },
-    "example": {
-      "request": {
-        "required": "{\"labels\":[\"mac-book\"],\"providers\":[\"codex\"],\"mcp\":{\"filesystem\":{\"healthy\":true}}}"
-      },
-      "response": {
-        "decisions": [
-          {
-            "eligible": true,
-            "instance_id": "mac-book-release",
-            "reasons": []
-          },
-          {
-            "eligible": false,
-            "instance_id": "mac-mini-release",
-            "reasons": [
-              "missing label 'mac-book'"
-            ]
-          }
-        ],
-        "required": {
-          "labels": [
-            "mac-book"
-          ],
-          "mcp": {
-            "filesystem": {
-              "healthy": true
-            }
-          },
-          "providers": [
-            "codex"
-          ]
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/cluster/routing-diagnostics",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl http://localhost:8791/api/cluster/resource-locks",
-    "description": "List active multinode resource locks used to serialize exclusive worker resources such as Unreal editor/test execution.",
-    "error_example": {
-      "request": {},
-      "response": {
-        "error": "postgres unavailable"
-      },
-      "scenario": "error",
-      "status": 503
-    },
-    "example": {
-      "request": {
-        "include_expired": false
-      },
-      "response": {
-        "default_ttl_secs": 900,
-        "locks": [
-          {
-            "created_at": "2026-05-01T06:10:00Z",
-            "expires_at": "2026-05-01T06:25:00Z",
-            "heartbeat_at": "2026-05-01T06:10:00Z",
-            "holder_instance_id": "mac-book-release",
-            "holder_job_id": "phase-compile",
-            "lock_key": "unreal:project:CookingHeart",
-            "metadata": {
-              "phase": "compile"
-            },
-            "updated_at": "2026-05-01T06:10:00Z"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/cluster/resource-locks",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/cluster/resource-locks/acquire -H 'content-type: application/json' -d '{\"lock_key\":\"unreal:project:CookingHeart\",\"holder_instance_id\":\"mac-book-release\",\"holder_job_id\":\"phase-compile\"}'",
-    "description": "Acquire or renew a PG-backed exclusive resource lock. Conflicting active holders return 409 with the current holder.",
-    "error_example": {
-      "request": {
-        "holder_instance_id": "mac-mini-release",
-        "holder_job_id": "phase-compile",
-        "lock_key": "unreal:project:CookingHeart"
-      },
-      "response": {
-        "acquired": false,
-        "current": {
-          "holder_instance_id": "mac-book-release"
-        },
-        "lock": null
-      },
-      "scenario": "error",
-      "status": 409
-    },
-    "example": {
-      "request": {
-        "holder_instance_id": "mac-book-release",
-        "holder_job_id": "phase-compile",
-        "lock_key": "unreal:project:CookingHeart",
-        "metadata": {
-          "phase": "compile"
-        },
-        "ttl_secs": 900
-      },
-      "response": {
-        "acquired": true,
-        "current": null,
-        "lock": {
-          "holder_instance_id": "mac-book-release",
-          "holder_job_id": "phase-compile",
-          "lock_key": "unreal:project:CookingHeart"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/cluster/resource-locks/acquire",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/cluster/resource-locks/heartbeat -H 'content-type: application/json' -d '{\"lock_key\":\"unreal:project:CookingHeart\",\"holder_instance_id\":\"mac-book-release\",\"holder_job_id\":\"phase-compile\"}'",
-    "description": "Extend a resource lock only when the same holder still owns the lock.",
-    "error_example": {
-      "request": {},
-      "response": {
-        "error": "lock is not held by requester or has expired",
-        "ok": false
-      },
-      "scenario": "error",
-      "status": 409
-    },
-    "example": {
-      "request": {
-        "holder_instance_id": "mac-book-release",
-        "holder_job_id": "phase-compile",
-        "lock_key": "unreal:project:CookingHeart",
-        "ttl_secs": 900
-      },
-      "response": {
-        "lock": {
-          "lock_key": "unreal:project:CookingHeart"
-        },
-        "ok": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/cluster/resource-locks/heartbeat",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/cluster/resource-locks/release -H 'content-type: application/json' -d '{\"lock_key\":\"unreal:project:CookingHeart\",\"holder_instance_id\":\"mac-book-release\",\"holder_job_id\":\"phase-compile\"}'",
-    "description": "Release a resource lock only when lock key, holder instance, and holder job all match.",
-    "example": {
-      "request": {
-        "holder_instance_id": "mac-book-release",
-        "holder_job_id": "phase-compile",
-        "lock_key": "unreal:project:CookingHeart"
-      },
-      "response": {
-        "released": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/cluster/resource-locks/release",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/cluster/resource-locks/reclaim-expired",
-    "description": "Delete expired resource locks so crashed workers do not permanently hold exclusive resources.",
-    "example": {
-      "request": {},
-      "response": {
-        "reclaimed": 1
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/cluster/resource-locks/reclaim-expired",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl --get http://localhost:8791/api/cluster/test-phase-runs --data-urlencode phase_key=unreal-smoke --data-urlencode head_sha=abc123",
-    "description": "List deterministic test phase evidence records by phase, head SHA, and status for multinode merge gates.",
-    "error_example": {
-      "request": {},
-      "response": {
-        "error": "postgres unavailable"
-      },
-      "scenario": "error",
-      "status": 503
-    },
-    "example": {
-      "request": {
-        "head_sha": "abc123",
-        "phase_key": "unreal-smoke",
-        "status": "passed"
-      },
-      "response": {
-        "runs": [
-          {
-            "completed_at": "2026-05-01T06:30:00Z",
-            "evidence": {
-              "log": "passed"
-            },
-            "head_sha": "abc123",
-            "id": "tpr-123",
-            "idempotency_key": "unreal-smoke:abc123",
-            "phase_key": "unreal-smoke",
-            "required_capabilities": {
-              "labels": [
-                "mac-book"
-              ],
-              "unreal": true
-            },
-            "resource_lock_key": "unreal:project:CookingHeart",
-            "status": "passed"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/cluster/test-phase-runs",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/cluster/test-phase-runs/upsert -H 'content-type: application/json' -d '{\"phase_key\":\"unreal-smoke\",\"head_sha\":\"abc123\",\"status\":\"passed\"}'",
-    "description": "Create or update the idempotent evidence row for one test phase and commit head SHA.",
-    "error_example": {
-      "request": {
-        "head_sha": "abc123",
-        "phase_key": ""
-      },
-      "response": {
-        "error": "phase_key is required"
-      },
-      "scenario": "error",
-      "status": 400
-    },
-    "example": {
-      "request": {
-        "card_id": "card-881",
-        "evidence": {
-          "result": "passed",
-          "runner": "deterministic-phase-runner"
-        },
-        "head_sha": "abc123",
-        "holder_instance_id": "mac-book-release",
-        "holder_job_id": "phase-unreal-smoke-abc123",
-        "issue_id": "881",
-        "phase_key": "unreal-smoke",
-        "required_capabilities": {
-          "labels": [
-            "mac-book"
-          ],
-          "unreal": true
-        },
-        "resource_lock_key": "unreal:project:CookingHeart",
-        "status": "passed"
-      },
-      "response": {
-        "run": {
-          "head_sha": "abc123",
-          "idempotency_key": "unreal-smoke:abc123",
-          "phase_key": "unreal-smoke",
-          "status": "passed"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/cluster/test-phase-runs/upsert",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/cluster/test-phase-runs/start -H 'content-type: application/json' -d '{\"phase_key\":\"unreal-smoke\",\"head_sha\":\"abc123\",\"resource_lock_key\":\"unreal:project:CookingHeart\",\"holder_instance_id\":\"mac-book-release\",\"holder_job_id\":\"phase-unreal-smoke-abc123\"}'",
-    "description": "Acquire the required resource lock and mark a deterministic test phase as running.",
-    "error_example": {
-      "request": {},
-      "response": {
-        "current_lock": {
-          "holder_instance_id": "mac-mini-release"
-        },
-        "lock": null,
-        "run": null,
-        "started": false
-      },
-      "scenario": "error",
-      "status": 409
-    },
-    "example": {
-      "request": {
-        "head_sha": "abc123",
-        "holder_instance_id": "mac-book-release",
-        "holder_job_id": "phase-unreal-smoke-abc123",
-        "phase_key": "unreal-smoke",
-        "required_capabilities": {
-          "labels": [
-            "mac-book"
-          ],
-          "unreal": true
-        },
-        "resource_lock_key": "unreal:project:CookingHeart",
-        "ttl_secs": 900
-      },
-      "response": {
-        "current_lock": null,
-        "lock": {
-          "lock_key": "unreal:project:CookingHeart"
-        },
-        "run": {
-          "head_sha": "abc123",
-          "phase_key": "unreal-smoke",
-          "status": "running"
-        },
-        "started": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/cluster/test-phase-runs/start",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/cluster/test-phase-runs/complete -H 'content-type: application/json' -d '{\"phase_key\":\"unreal-smoke\",\"head_sha\":\"abc123\",\"status\":\"passed\",\"release_lock\":true}'",
-    "description": "Record terminal phase evidence and optionally release the resource lock held by the runner.",
-    "error_example": {
-      "request": {
-        "head_sha": "abc123",
-        "phase_key": "unreal-smoke",
-        "status": "running"
-      },
-      "response": {
-        "error": "complete requires status passed, failed, or canceled"
-      },
-      "scenario": "error",
-      "status": 400
-    },
-    "example": {
-      "request": {
-        "evidence": {
-          "log_path": "Saved/Logs/phase.log",
-          "result": "passed"
-        },
-        "head_sha": "abc123",
-        "phase_key": "unreal-smoke",
-        "release_lock": true,
-        "status": "passed"
-      },
-      "response": {
-        "lock_released": true,
-        "run": {
-          "head_sha": "abc123",
-          "phase_key": "unreal-smoke",
-          "status": "passed"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/cluster/test-phase-runs/complete",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl --get http://localhost:8791/api/cluster/test-phase-runs/evidence --data-urlencode phase_key=unreal-smoke --data-urlencode head_sha=abc123",
-    "description": "Fetch the latest passing evidence for a required phase/head SHA pair. Merge gates should use this shape before accepting phase evidence.",
-    "error_example": {
-      "request": {
-        "head_sha": "missing",
-        "phase_key": "unreal-smoke"
-      },
-      "response": {
-        "error": "passing evidence not found",
-        "ok": false
-      },
-      "scenario": "error",
-      "status": 404
-    },
-    "example": {
-      "request": {
-        "head_sha": "abc123",
-        "phase_key": "unreal-smoke"
-      },
-      "response": {
-        "ok": true,
-        "run": {
-          "evidence": {
-            "result": "passed"
-          },
-          "head_sha": "abc123",
-          "phase_key": "unreal-smoke",
-          "status": "passed"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/cluster/test-phase-runs/evidence",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/cluster/task-dispatches/claim -H 'content-type: application/json' -d '{\"claim_owner\":\"mac-book-release\",\"limit\":10}'",
-    "description": "Atomically claim pending task_dispatches for a worker with PG row locking, capability-match diagnostics, and named semaphore routing constraints. Named semaphore acquire happens in this claim transaction after route owner selection; dispatch terminal statuses release holdings, and expired holdings are reclaimed before each claim.",
-    "error_example": {
-      "request": {
-        "claim_owner": ""
-      },
-      "response": {
-        "error": "claim_owner is required"
-      },
-      "scenario": "error",
-      "status": 400
-    },
-    "example": {
-      "request": {
-        "claim_owner": "mac-book-release",
-        "dispatch_type": "implementation",
-        "limit": 10,
-        "ttl_secs": 600
-      },
-      "response": {
-        "claimed": [
-          {
-            "claim_owner": "mac-book-release",
-            "id": "dispatch-123",
-            "required_capabilities": {
-              "required": {
-                "labels": [
-                  "mac-book"
-                ],
-                "semaphores": [
-                  "ue_editor"
-                ]
-              }
-            }
-          }
-        ],
-        "skipped": [
-          {
-            "id": "dispatch-456",
-            "reasons": [
-              "semaphore 'ue_editor' exhausted for per-node:mac-mini-release (1/1 active)"
-            ]
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/cluster/task-dispatches/claim",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl --get http://localhost:8791/api/cluster/issue-specs --data-urlencode card_id=card-881",
-    "description": "List parsed Issue-as-Spec contracts, including required phases consumed by merge gates.",
-    "example": {
-      "request": {
-        "card_id": "card-881"
-      },
-      "response": {
-        "specs": [
-          {
-            "card_id": "card-881",
-            "issue_id": "881",
-            "required_phases": [
-              "unreal-smoke"
-            ],
-            "validation_errors": []
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/cluster/issue-specs",
-    "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/cluster/issue-specs/upsert -H 'content-type: application/json' -d '{\"issue_id\":\"881\",\"body\":\"## Acceptance Criteria\\n- Done\\n\\n## Test Plan\\n- Test\\n\\n## Definition of Done\\n- Ship\"}'",
-    "description": "Parse a GitHub issue body into acceptance criteria, test plan, DoD, and required phase keys.",
-    "error_example": {
-      "request": {
-        "body": "",
-        "issue_id": ""
-      },
-      "response": {
-        "error": "issue_id is required"
-      },
-      "scenario": "error",
-      "status": 400
-    },
-    "example": {
-      "request": {
-        "body": "## Acceptance Criteria\n- Evidence is persisted\n\n## Test Plan\n- Run regression\n\n## Definition of Done\n- Gate consumes evidence\n\n## Required Phases\n- Unreal Smoke",
-        "card_id": "card-881",
-        "head_sha": "abc123",
-        "issue_id": "881",
-        "issue_number": 881,
-        "repo_id": "itismyfield/AgentDesk"
-      },
-      "response": {
-        "spec": {
-          "issue_id": "881",
-          "required_phases": [
-            "unreal-smoke"
-          ],
-          "validation_errors": []
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/cluster/issue-specs/upsert",
     "subcategory": "cluster"
   },
   {
@@ -1112,7 +525,7 @@
         "type": "string"
       },
       "bot": {
-        "description": "Delivery bot: announce (default) or notify",
+        "description": "Delivery bot: command (default) or notify",
         "location": "body",
         "required": false,
         "type": "string"
@@ -1159,80 +572,6 @@
   },
   {
     "category": "integrations",
-    "curl_example": "curl -X POST http://127.0.0.1:8791/api/discord/bot-tokens/reload",
-    "description": "Reload announce/notify Discord utility bot tokens",
-    "error_example": {
-      "request": {},
-      "response": {
-        "error": "auth_token required for non-loopback host",
-        "ok": false
-      },
-      "scenario": "error",
-      "status": 403
-    },
-    "example": {
-      "request": {},
-      "response": {
-        "ok": true,
-        "report": {
-          "announce": {
-            "bot": "announce",
-            "credential": "credential/announce_bot_token",
-            "previous_client_kept": false,
-            "reloaded": true,
-            "status": "reloaded",
-            "user_id_cache_invalidated": true
-          },
-          "any_reloaded": true,
-          "notify": {
-            "bot": "notify",
-            "credential": "credential/notify_bot_token",
-            "previous_client_kept": false,
-            "reloaded": true,
-            "status": "reloaded",
-            "user_id_cache_invalidated": true
-          },
-          "provider_cached_bot_token_scope": "announce/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only",
-          "runtime_root_available": true,
-          "scopes": {
-            "provider_gateway_session": {
-              "detail": "Discord gateway sessions are created by provider runtimes at startup; reconnecting them with a rotated token requires a dcserver restart.",
-              "live_reload_supported": false,
-              "restart_required": true,
-              "scope": "provider_gateway_session",
-              "status": "restart_required",
-              "token_source": "discord.bots.<name>.token or credential/<name>_bot_token selected at provider runtime startup"
-            },
-            "provider_runtime_cached_token": {
-              "detail": "SharedData.cached_bot_token is a OnceCell per provider runtime, so rotated provider REST fallback credentials are not adopted until dcserver restarts.",
-              "live_reload_supported": false,
-              "restart_required": true,
-              "scope": "provider_runtime_cached_token",
-              "status": "restart_required",
-              "token_source": "discord.bots.<name>.token or credential/<name>_bot_token selected at provider runtime startup"
-            },
-            "utility_rest_clients": {
-              "detail": "POST /api/discord/bot-tokens/reload rebuilds announce/notify HealthRegistry REST clients in place.",
-              "live_reload_supported": true,
-              "restart_required": false,
-              "scope": "utility_rest_clients",
-              "status": "reload_supported",
-              "token_source": "credential/announce_bot_token and credential/notify_bot_token"
-            }
-          },
-          "utility_bot_user_ids_invalidated": true
-        },
-        "status": "reloaded"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/discord/bot-tokens/reload",
-    "subcategory": "discord"
-  },
-  {
-    "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/discord/send-to-agent -H 'Content-Type: application/json' -d '{\"role_id\":\"project-agentdesk\",\"message\":\"deploy done\"}'",
     "description": "Send a Discord message by agent role_id",
     "error_example": {
@@ -1252,7 +591,7 @@
       "request": {
         "body": {
           "message": "deploy done",
-          "mode": "announce",
+          "mode": "command",
           "role_id": "project-agentdesk"
         }
       },
@@ -1273,9 +612,9 @@
         "type": "string"
       },
       "mode": {
-        "description": "Delivery bot: announce (default) or notify",
+        "description": "Delivery bot: command (default) or notify",
         "enum": [
-          "announce",
+          "command",
           "notify"
         ],
         "location": "body",
@@ -1660,13 +999,6 @@
   },
   {
     "category": "admin",
-    "description": "List onboarding candidate channels",
-    "method": "GET",
-    "path": "/api/onboarding/channels",
-    "subcategory": "onboarding"
-  },
-  {
-    "category": "admin",
     "description": "Persist onboarding channel selection",
     "example": {
       "request": {
@@ -1859,7 +1191,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/message -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"message\":\"hello\",\"channel_kind\":\"cc\",\"prefix\":true,\"expect_reply\":true}'",
-    "description": "Send a trigger-capable agent handoff via the announce bot",
+    "description": "Send a trigger-capable agent handoff via the command bot",
     "error_example": {
       "request": {
         "body": {
@@ -1894,7 +1226,7 @@
         }
       },
       "response": {
-        "bot": "announce",
+        "bot": "command",
         "channel_id": "example-id-19d-03",
         "channel_kind": "cc",
         "message_id": "example-id-19d-12",
@@ -1966,7 +1298,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
-    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting an announce message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the announce-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
+    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting a command-bot message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the message-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
     "error_example": {
       "request": {
         "body": {
@@ -2088,12 +1420,6 @@
   },
   {
     "category": "agents",
-    "description": "List cron jobs for agent",
-    "method": "GET",
-    "path": "/api/agents/{id}/cron"
-  },
-  {
-    "category": "agents",
     "description": "List skills for agent",
     "method": "GET",
     "path": "/api/agents/{id}/skills"
@@ -2164,34 +1490,6 @@
     "method": "POST",
     "path": "/api/internal/node-probe/readiness",
     "subcategory": "cluster"
-  },
-  {
-    "category": "agents",
-    "description": "Read central hard execution requirements. Constraints also apply to existing session owners.",
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Agent ID.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/agents/{id}/execution-requirements"
-  },
-  {
-    "category": "agents",
-    "description": "Replace os, arch, nodes, tools, repositories and backends requirements. An empty object clears requirements. Unknown fields or invalid identifiers are rejected. Full runtime only.",
-    "method": "PUT",
-    "params": {
-      "id": {
-        "description": "Agent ID.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/agents/{id}/execution-requirements"
   },
   {
     "category": "dispatches",
@@ -2552,13 +1850,6 @@
   },
   {
     "category": "integrations",
-    "description": "List GitHub repos",
-    "method": "GET",
-    "path": "/api/github/repos",
-    "subcategory": "github"
-  },
-  {
-    "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/github/issues/create -H 'Content-Type: application/json' -d '{\"repo\":\"ADK\",\"title\":\"Example\",\"background\":\"bg\",\"content\":[\"do thing\"],\"dod\":[\"it works\"]}'",
     "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies in the rendered `## 의존성` section. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Validation errors return HTTP 422.",
     "dry_run_example": {
@@ -2715,30 +2006,6 @@
   },
   {
     "category": "integrations",
-    "description": "Register GitHub repo",
-    "example": {
-      "request": {
-        "body": {
-          "id": "itismyfield/AgentDesk"
-        }
-      },
-      "response": {
-        "repo": {
-          "display_name": "AgentDesk",
-          "id": "itismyfield/AgentDesk",
-          "last_synced_at": null,
-          "sync_enabled": true
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/github/repos",
-    "subcategory": "github"
-  },
-  {
-    "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/github/repos/itismyfield/AgentDesk/sync -H 'Authorization: Bearer <token>'",
     "description": "Synchronously fetch GitHub issues for one registered repo, refresh the open issue snapshot, make linked campaign nodes follow their issues, and update github_repos.last_synced_at. `campaign_nodes_failed` is true when the campaign step could not load campaigns or read issues from GitHub; `deferred_nodes` only waited for a fresher read. Request body: none. Requirements: the repo must already exist in github_repos (register with POST /api/github/repos or configure it), Postgres must be available, and the server host must have authenticated gh CLI access to the target repo. Auth: include Authorization: Bearer <token> when config.server.auth_token is set; local unauthenticated use is allowed only when server auth is disabled.",
     "error_example": {
@@ -2801,153 +2068,10 @@
     "subcategory": "github"
   },
   {
-    "category": "integrations",
-    "description": "List GitHub repos for dashboard",
-    "method": "GET",
-    "path": "/api/github-repos",
-    "subcategory": "github-dashboard"
-  },
-  {
-    "category": "integrations",
-    "description": "List GitHub issues for dashboard",
-    "example": {
-      "request": {
-        "query": {
-          "limit": 20,
-          "repo": "itismyfield/AgentDesk",
-          "state": "open"
-        }
-      },
-      "response": {
-        "issues": [
-          {
-            "number": 4227,
-            "state": "OPEN",
-            "title": "Docs inventory sweep"
-          }
-        ],
-        "repo": "itismyfield/AgentDesk"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/github-issues",
-    "subcategory": "github-dashboard"
-  },
-  {
-    "category": "integrations",
-    "description": "Close GitHub issue from dashboard",
-    "example": {
-      "request": {
-        "path": {
-          "number": 4227,
-          "owner": "itismyfield",
-          "repo": "AgentDesk"
-        }
-      },
-      "response": {
-        "number": 4227,
-        "ok": true,
-        "repo": "itismyfield/AgentDesk"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "PATCH",
-    "path": "/api/github-issues/{owner}/{repo}/{number}/close",
-    "subcategory": "github-dashboard"
-  },
-  {
     "category": "ops",
     "description": "Get system stats",
     "method": "GET",
     "path": "/api/stats",
-    "subcategory": "stats"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -H 'Authorization: Bearer <dashboard-token>' 'http://localhost:8791/api/search?q=8377'",
-    "description": "Read-only search using dashboard authentication. Returns up to 30 results, with at most 10 per kind (agent, campaign, routine). Campaigns come from the ledger and carry source legacy. Matching is case-insensitive and literal. Exact IDs rank ahead of prefixes and substrings. Result strings are redacted for secrets and email addresses. Each result has kind, id and title, plus status, repo and number when available. A database failure returns HTTP 500.",
-    "error_example": {
-      "request": {
-        "query": {
-          "q": "8377"
-        }
-      },
-      "response": {
-        "code": "database",
-        "context": {},
-        "error": "search database unavailable"
-      },
-      "scenario": "error",
-      "status": 500
-    },
-    "example": {
-      "request": {
-        "query": {
-          "q": "8377"
-        }
-      },
-      "response": {
-        "results": [
-          {
-            "id": "8377",
-            "kind": "agent",
-            "title": "Dashboard search"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "q": {
-        "description": "Search term. Missing, empty or whitespace-only terms return an empty results array.",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/search"
-  },
-  {
-    "category": "ops",
-    "description": "Get hourly Memento logical call counts and dedup hit rates",
-    "example": {
-      "request": {
-        "query": {
-          "hours": 24
-        }
-      },
-      "response": {
-        "searchObservability": {
-          "feedback_counts_by_trigger_type": {
-            "automatic": 2,
-            "voluntary": 5
-          }
-        },
-        "summary": {
-          "dedup_hits": 3,
-          "logical_calls": 12
-        },
-        "window_hours": 24
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "hours": {
-        "default": 24,
-        "description": "Trailing window size in hours (1-168)",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      }
-    },
-    "path": "/api/stats/memento",
     "subcategory": "stats"
   },
   {
@@ -3230,63 +2354,6 @@
   },
   {
     "category": "dispatches",
-    "description": "Delete stale dispatched sessions",
-    "example": {
-      "request": {},
-      "response": {
-        "deleted": 2,
-        "ok": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "DELETE",
-    "path": "/api/dispatched-sessions/cleanup",
-    "subcategory": "dispatched-sessions"
-  },
-  {
-    "category": "dispatches",
-    "description": "Garbage-collect orphaned thread sessions",
-    "example": {
-      "request": {},
-      "response": {
-        "gc_threads": 2,
-        "ok": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "DELETE",
-    "path": "/api/dispatched-sessions/gc-threads",
-    "subcategory": "dispatched-sessions"
-  },
-  {
-    "category": "dispatches",
-    "description": "Update dispatched session",
-    "example": {
-      "request": {
-        "body": {
-          "active_dispatch_id": "dispatch-1",
-          "model": "gpt-5",
-          "status": "working",
-          "tokens": 1024
-        },
-        "path": {
-          "id": 42
-        }
-      },
-      "response": {
-        "ok": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "PATCH",
-    "path": "/api/dispatched-sessions/{id}",
-    "subcategory": "dispatched-sessions"
-  },
-  {
-    "category": "dispatches",
     "description": "Session webhook",
     "example": {
       "request": {
@@ -3407,7 +2474,10 @@
         "lifecycle_path": "herdr-terminate",
         "ok": true,
         "queue_preserved": true,
-        "termination": {"detail": "retired", "result": "retired"},
+        "termination": {
+          "detail": "retired",
+          "result": "retired"
+        },
         "tmux_killed": false
       },
       "scenario": "happy",
@@ -3574,124 +2644,6 @@
     "subcategory": "sessions"
   },
   {
-    "category": "dispatches",
-    "description": "List recorded session termination events",
-    "example": {
-      "request": {
-        "query": {
-          "dispatch_id": "dispatch-1",
-          "limit": 1
-        }
-      },
-      "response": {
-        "events": [
-          {
-            "created_at": "2026-05-16T04:15:48.151Z",
-            "dispatch_id": "dispatch-1",
-            "id": 862,
-            "killer_component": "tmux_watcher",
-            "last_offset": null,
-            "probe_snapshot": null,
-            "reason_code": "dead_after_turn",
-            "reason_text": "watcher cleanup: dead session after turn",
-            "session_key": "mac-mini:AgentDesk-example-channel-03",
-            "tmux_alive": false
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "card_id": {
-        "description": "Filter events by linked kanban card id",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "dispatch_id": {
-        "description": "Filter events by task dispatch id",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "limit": {
-        "default": 50,
-        "description": "Maximum events to return (capped at 500)",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      },
-      "session_key": {
-        "description": "Filter events by host-qualified session key",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/session-termination-events",
-    "subcategory": "sessions"
-  },
-  {
-    "category": "dispatches",
-    "description": "List messages",
-    "example": {
-      "request": {
-        "query": {
-          "limit": 20,
-          "receiverId": "project-agentdesk",
-          "receiverType": "agent"
-        }
-      },
-      "response": {
-        "messages": [
-          {
-            "content": "status?",
-            "id": 1,
-            "message_type": "chat",
-            "receiver_id": "project-agentdesk",
-            "sender_type": "ceo"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/messages",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Create message",
-    "example": {
-      "request": {
-        "body": {
-          "content": "Please review the docs",
-          "message_type": "chat",
-          "receiver_id": "project-agentdesk",
-          "receiver_type": "agent",
-          "sender_id": "operator",
-          "sender_type": "ceo"
-        }
-      },
-      "response": {
-        "content": "Please review the docs",
-        "id": 1,
-        "message_type": "chat",
-        "receiver_id": "project-agentdesk",
-        "receiver_type": "agent",
-        "sender_type": "ceo"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/messages",
-    "subcategory": "messages"
-  },
-  {
     "category": "integrations",
     "description": "List Discord bindings",
     "method": "GET",
@@ -3701,7 +2653,7 @@
   {
     "category": "integrations",
     "curl_example": "curl 'http://localhost:8791/api/discord/channels/123456789012345678/messages?limit=5'",
-    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the announce bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the announce bot's message request. Check the bot's channel and message history permissions.",
+    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the command bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the command bot's message request. Check the bot's channel and message history permissions.",
     "error_example": {
       "request": {
         "path": {
@@ -3873,49 +2825,8 @@
     "subcategory": "skills"
   },
   {
-    "category": "admin",
-    "description": "Preview or prune stale skill metadata",
-    "example": {
-      "request": {
-        "query": {
-          "dry_run": true
-        }
-      },
-      "response": {
-        "dry_run": true,
-        "ok": true,
-        "skill_usage_policy": "preserved",
-        "soft_deleted_from_skills": 0,
-        "stale_count": 1,
-        "stale_skill_ids": [
-          "old-skill"
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "dry_run": {
-        "description": "When true, report stale skill ids without deleting skills rows",
-        "location": "query",
-        "required": false,
-        "type": "boolean"
-      }
-    },
-    "path": "/api/skills/prune",
-    "subcategory": "skills"
-  },
-  {
-    "category": "queue",
-    "description": "List cron jobs",
-    "method": "GET",
-    "path": "/api/cron-jobs",
-    "subcategory": "cron"
-  },
-  {
     "category": "routines",
-    "description": "List durable routines with optional agent/status filters. Each routine carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
+    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
     "example": {
       "request": {
         "query": {
@@ -3933,6 +2844,7 @@
               "started_at": "2026-10-31T03:00:00Z",
               "status": "succeeded"
             },
+            "post_prompt": true,
             "script_ref": "daily-summary.js",
             "status": "enabled"
           }
@@ -4162,7 +3074,7 @@
   },
   {
     "category": "routines",
-    "description": "Attach a QuickJS routine. A command runner returns 422. Agent actions queue one input to the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
+    "description": "Attach a QuickJS routine. A command runner returns 422. Agent actions start one turn in the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
     "example": {
       "request": {
         "body": {
@@ -4180,6 +3092,7 @@
           "execution_compatibility": "legacy_fresh",
           "execution_mode": null,
           "id": "routine-1",
+          "post_prompt": true,
           "runner": {
             "kind": "quickjs",
             "script_ref": "daily-summary.js"
@@ -4229,6 +3142,12 @@
         "required": false,
         "type": "string"
       },
+      "post_prompt": {
+        "description": "Post the agent prompt in Discord when true (default), or only a start notice when false; null returns 422",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "runner": {
         "description": "Optional QuickJS runner; requires execution_mode. Its script_ref, if supplied, must match the top-level script_ref",
         "location": "body",
@@ -4249,35 +3168,6 @@
       }
     },
     "path": "/api/routines"
-  },
-  {
-    "category": "routines",
-    "description": "Get one durable routine row with its stored and effective execution modes, execution compatibility, and runner. Agent actions inherit the primary channel and its settings.",
-    "example": {
-      "request": {
-        "path": {
-          "id": "routine-1"
-        }
-      },
-      "response": {
-        "routine": {
-          "id": "routine-1",
-          "script_ref": "daily-summary.js"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Routine id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/routines/{id}"
   },
   {
     "category": "routines",
@@ -4326,6 +3216,12 @@
         "required": false,
         "type": "string|null"
       },
+      "post_prompt": {
+        "description": "Post the agent prompt in Discord when true, or only a start notice when false. Omit to keep the stored value; null returns 422",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "runner": {
         "description": "QuickJS runner matching script_ref; null and command runners return 422",
         "location": "body",
@@ -4337,49 +3233,6 @@
         "location": "body",
         "required": false,
         "type": "string|null"
-      }
-    },
-    "path": "/api/routines/{id}"
-  },
-  {
-    "category": "routines",
-    "description": "Hard-delete a detached routine and its routine_runs history. Returns 403 when an owned routine's caller agent scope is absent, unresolved, or different; returns 409 when the routine is not detached or has an in-flight run.",
-    "example": {
-      "request": {
-        "headers": {
-          "x-agent-id": "codex"
-        },
-        "path": {
-          "id": "routine-1"
-        }
-      },
-      "response": {
-        "ok": true,
-        "routine_id": "routine-1",
-        "run_history_deleted": 3
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "DELETE",
-    "params": {
-      "id": {
-        "description": "Routine id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "x-agent-id": {
-        "description": "Self-asserted caller agent scope; required to match the owner for owned routines",
-        "location": "header",
-        "required": false,
-        "type": "string"
-      },
-      "x-channel-id": {
-        "description": "Self-asserted caller channel scope resolved to an agent id; required for owned routines when x-agent-id is absent",
-        "location": "header",
-        "required": false,
-        "type": "string"
       }
     },
     "path": "/api/routines/{id}"
@@ -4848,40 +3701,6 @@
   },
   {
     "category": "ops",
-    "description": "List channel monitoring status entries",
-    "example": {
-      "request": {
-        "path": {
-          "channel_id": "example-id-19d-03"
-        }
-      },
-      "response": {
-        "active_count": 1,
-        "entries": [
-          {
-            "description": "Relay queue is healthy",
-            "key": "relay"
-          }
-        ],
-        "status": "ok"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "channel_id": {
-        "description": "Discord channel ID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/channels/{channel_id}/monitoring",
-    "subcategory": "monitoring"
-  },
-  {
-    "category": "ops",
     "description": "Remove a channel monitoring status entry",
     "example": {
       "request": {
@@ -4920,20 +3739,6 @@
     "description": "List audit logs newest first (limit defaults to 20). Use entity=session for session logs, entityId for the session ID, actor for an exact actor match, and since for an inclusive RFC 3339 lower bound with Z or a numeric UTC offset (URL-encode + as %2B). An invalid since returns 400. Session responses include logs and daily_counts, an ascending array of {date, count} for matching rows with timestamps, bucketed at midnight KST (Asia/Seoul) before applying limit. entityType is an alias for entity. Kanban queries continue to accept entityType=kanban_card, entityId, and agentId (assigned agent). Use entity=task_dispatch and optional entityId for dispatch routing decisions. Recorded capability selections include the same decision_trace as the agent timeline, never raw routing diagnostics. They are excluded from unfiltered queries.",
     "method": "GET",
     "path": "/api/audit-logs",
-    "subcategory": "analytics"
-  },
-  {
-    "category": "ops",
-    "description": "Quota observations from the serving node, available in Full and Runner profiles under the configured API authentication. Returns hostname, instance_id and provider entries for claude, codex, antigravity_claude and antigravity_gemini. Provider status is ok, stale (last Claude snapshot after a failed refresh) or unavailable (accounts empty). Accounts expose only slot_id, masked label, active, paused, measured_at and windows. Claude windows are 5h, 7d and fable_7d. Codex windows are 5h, 7d and credits. Both Antigravity entries expose an unmeasured usage window. Missing measurements have used: null. Reported credits use native units and may include a balance. Valid reset times use resets_at_kst with +09:00. Account state and measurement timestamps may be null.",
-    "method": "GET",
-    "path": "/api/quotas/local",
-    "subcategory": "analytics"
-  },
-  {
-    "category": "ops",
-    "description": "Quota observations for the serving node and registered peers. Requires an admin API runtime profile and uses the configured API authentication. Returns registry_status (ok or unavailable) and a nodes array. Each node has instance_id, hostname, lookup_status (reached, lookup_failed or unsupported), nullable lookup_error, and providers in the same format as /api/quotas/local. A timed-out peer has lookup_error timeout. A peer returning 404 is unsupported. Failed and unsupported nodes have providers: null. Reached nodes preserve provider status, measured zeroes, null measurements, and +09:00 reset times. The response is available when individual peers or the registry fail.",
-    "method": "GET",
-    "path": "/api/quotas/overview",
     "subcategory": "analytics"
   },
   {
@@ -5016,73 +3821,7 @@
   },
   {
     "category": "ops",
-    "description": "Home KPI sparkline data — tokens, cost, and rate-limit utilization in a single payload (#1242). Each series exposes `label`, `unit`, and a `values` array sized to the requested `days` window so a sparkline component can render any tile with the same axis. The rate-limit section returns one entry per provider with `current_pct`, `unsupported`, `stale`, `reason`, and a flat `values` sparkline; providers without telemetry come back with `unsupported: true` and an empty `values` array so the dashboard can render a placeholder.",
-    "example": {
-      "request": {
-        "query": {
-          "days": 14
-        }
-      },
-      "response": {
-        "cost": {
-          "label": "API cost",
-          "unit": "usd",
-          "values": [
-            0.0,
-            0.0
-          ]
-        },
-        "dates": [
-          "2026-04-14",
-          "2026-04-15",
-          "..."
-        ],
-        "days": 14,
-        "generated_at": "2026-04-27T00:00:00Z",
-        "rate_limit": {
-          "label": "Rate limit",
-          "providers": [
-            {
-              "current_pct": 25.0,
-              "provider": "claude",
-              "reason": null,
-              "stale": false,
-              "unsupported": false,
-              "values": [
-                25.0,
-                25.0
-              ]
-            }
-          ],
-          "unit": "percent"
-        },
-        "tokens": {
-          "label": "Today's tokens",
-          "unit": "tokens",
-          "values": [
-            0,
-            0
-          ]
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "days": {
-        "description": "Lookback window in days (default 14, clamped to [1, 30])",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      }
-    },
-    "path": "/api/home/kpi-trends",
-    "subcategory": "analytics"
-  },
-  {
-    "category": "ops",
-    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues and assets whose `period_end` is more than 7 calendar days ago; `expired_deleted` counts issues only. Answers the summary only.",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Stored issues and assets are never deleted by age; `expired_deleted` is always 0. Answers the summary only.",
     "error_example": {
       "request": {
         "body": {
@@ -5169,10 +3908,15 @@
   },
   {
     "category": "ops",
-    "description": "List retained release-note issue summaries, newest `period_end` first. Issues whose `period_end` is more than 7 calendar days ago are hidden.",
+    "description": "List release-note issue summaries, newest `period_end` first, without an age limit. `next_cursor` is null on the last page; otherwise pass it back as `cursor`. A malformed cursor answers 400 with `context.reason` = `invalid_cursor`; restart from the first page.",
     "example": {
-      "request": {},
+      "request": {
+        "query": {
+          "limit": 1
+        }
+      },
       "response": {
+        "next_cursor": "2026-12-03_2026-12-02",
         "notes": [
           {
             "created_at": "2026-12-03T00:00:05Z",
@@ -5188,12 +3932,27 @@
       "status": 200
     },
     "method": "GET",
+    "params": {
+      "cursor": {
+        "description": "Opaque `next_cursor` from the previous page.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "limit": {
+        "default": 50,
+        "description": "Issues per page, clamped to 1..=200.",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      }
+    },
     "path": "/api/release-notes",
     "subcategory": "analytics"
   },
   {
     "category": "ops",
-    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown ids and issues whose `period_end` is more than 7 calendar days ago answer 404.",
+    "description": "One release-note issue in full (summary fields plus `messages` and `data_model`), whatever its age. Unknown ids answer 404.",
     "error_example": {
       "request": {
         "path": {
@@ -5312,7 +4071,7 @@
   },
   {
     "category": "ops",
-    "description": "Get the original image bytes with the validated Content-Type, Cache-Control: no-store and X-Content-Type-Options: nosniff. Missing assets and those whose period_end is more than 7 calendar days ago return 404. The next release-note PUT purges expired assets.",
+    "description": "Get the original image bytes with the validated Content-Type, Cache-Control: no-store and X-Content-Type-Options: nosniff. Missing assets return 404. Assets are never deleted by age.",
     "error_example": {
       "request": {
         "path": {
@@ -5410,33 +4169,6 @@
   },
   {
     "category": "ops",
-    "description": "Agent-friendly API inventory with categories, params, and examples",
-    "example": {
-      "request": {},
-      "response": {
-        "categories": [
-          {
-            "count": 16,
-            "name": "routines"
-          }
-        ],
-        "endpoints": [
-          {
-            "category": "routines",
-            "method": "GET",
-            "path": "/api/routines"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "path": "/api/help",
-    "subcategory": "docs"
-  },
-  {
-    "category": "ops",
     "curl_example": "curl http://localhost:8791/api/docs",
     "description": "List the seven top-level documentation groups and guide index, return the flat endpoint list with ?format=flat, or filter to a single category with ?category=",
     "example": {
@@ -5448,7 +4180,7 @@
               "dispatches",
               "sessions"
             ],
-            "description": "Turns, sessions, message log, and server lifecycle surfaces.",
+            "description": "Turns, sessions, and server lifecycle surfaces.",
             "name": "runtime"
           }
         ],
@@ -5494,9 +4226,9 @@
       "response": {
         "categories": [
           {
-            "canonical_path": "/api/docs/automation/routines",
+            "name": "routines",
             "endpoint_count": 16,
-            "name": "routines"
+            "canonical_path": "/api/docs/automation/routines"
           }
         ],
         "group": "automation"
@@ -5674,40 +4406,6 @@
     "subcategory": "memory"
   },
   {
-    "category": "admin",
-    "description": "Remove a PostgreSQL local_memory fragment by id. Auto-detects runtime-active memento, but memento forget is not implemented on this HTTP route; when runtime-active memento is selected the endpoint returns 501 instead of deleting local fallback rows. If memento is unavailable, or ADK_FORCE_LOCAL_MEMORY=1 is set, the route uses local fallback access.",
-    "example": {
-      "request": {
-        "body": {
-          "id": "memento:release"
-        }
-      },
-      "response": {
-        "code": "memento_forget_unsupported",
-        "detected_backend": "memento",
-        "error": "memento forget bridge is not implemented on /api/memory/forget",
-        "local_fallback_available": true,
-        "local_fallback_hint": "set ADK_FORCE_LOCAL_MEMORY=1 to query/delete only PostgreSQL local_memory fallback rows",
-        "ok": false,
-        "operation": "forget",
-        "source": "memento"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "id": {
-        "description": "Fragment id returned by remember",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/memory/forget",
-    "subcategory": "memory"
-  },
-  {
     "category": "agents",
     "description": "Agent diagnostic snapshot by id or role identifier.",
     "method": "GET",
@@ -5720,60 +4418,6 @@
       }
     },
     "path": "/api/agents/diag/{identifier}"
-  },
-  {
-    "category": "ops",
-    "description": "Reset agents currently marked working back to idle and report rows updated.",
-    "method": "POST",
-    "path": "/api/hook/reset-status"
-  },
-  {
-    "category": "admin",
-    "description": "Record one skill usage event with optional agent, role, and session context.",
-    "method": "POST",
-    "params": {
-      "agent_id": {
-        "description": "Optional agent id",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "role_id": {
-        "description": "Optional role id used to resolve an agent when agent_id is absent",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "session_key": {
-        "description": "Optional session key associated with the usage event",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "skill_id": {
-        "description": "Skill identifier to record",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/hook/skill-usage",
-    "subcategory": "skills"
-  },
-  {
-    "category": "dispatches",
-    "description": "Mark the matching session disconnected by session key.",
-    "method": "DELETE",
-    "params": {
-      "sessionKey": {
-        "description": "Session key to mark disconnected",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/hook/session/{sessionKey}",
-    "subcategory": "sessions"
   },
   {
     "category": "dispatches",
@@ -5836,66 +4480,6 @@
     },
     "path": "/api/herdr/terminate",
     "subcategory": "sessions"
-  },
-  {
-    "category": "integrations",
-    "description": "Fetch a GitHub PR summary from the AgentDesk cache, with gh CLI fallback on cache miss.",
-    "method": "GET",
-    "params": {
-      "expected_head_sha": {
-        "description": "Use cache only when the head SHA matches",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "force_refresh": {
-        "description": "Bypass cached value and refetch",
-        "location": "query",
-        "required": false,
-        "type": "boolean"
-      },
-      "pr": {
-        "description": "Pull request number",
-        "location": "query",
-        "required": true,
-        "type": "integer"
-      },
-      "repo": {
-        "description": "Repository in owner/name form",
-        "location": "query",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/github/pr-summary",
-    "subcategory": "github"
-  },
-  {
-    "category": "integrations",
-    "description": "Invalidate one cached GitHub PR summary entry.",
-    "method": "POST",
-    "params": {
-      "pr": {
-        "description": "Pull request number",
-        "location": "body",
-        "required": true,
-        "type": "integer"
-      },
-      "repo": {
-        "description": "Repository in owner/name form",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/github/pr-summary/invalidate",
-    "subcategory": "github"
-  },
-  {
-    "category": "ops",
-    "description": "List maintenance job status records from PostgreSQL.",
-    "method": "GET",
-    "path": "/api/maintenance/jobs"
   },
   {
     "category": "dispatches",
@@ -5987,49 +4571,6 @@
     },
     "method": "GET",
     "path": "/api/provider-cli",
-    "subcategory": "provider-cli"
-  },
-  {
-    "category": "ops",
-    "description": "Apply an operator action to a provider migration state. Actions: confirm_promote, rollback, rollback_to_previous.",
-    "example": {
-      "request": {
-        "body": {
-          "action": "confirm_promote",
-          "evidence": "operator approved via Discord"
-        }
-      },
-      "response": {
-        "action": "confirm_promote",
-        "provider": "codex",
-        "state": "ProviderAgentsMigrated",
-        "updated_at": "2026-01-01T00:00:00Z"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "PATCH",
-    "params": {
-      "action": {
-        "description": "confirm_promote | rollback | rollback_to_previous",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "evidence": {
-        "description": "Optional operator note recorded in migration history",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "provider": {
-        "description": "Provider id: codex or claude",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/provider-cli/{provider}",
     "subcategory": "provider-cli"
   },
   {
@@ -6267,44 +4808,6 @@
     "subcategory": "providers"
   },
   {
-    "category": "integrations",
-    "description": "Set or clear a channel binding auth_profile in org.yaml. Null clears to the implicit default.",
-    "example": {
-      "request": {
-        "body": {
-          "auth_profile": "work"
-        },
-        "path": {
-          "id": "example-id-19d-09"
-        }
-      },
-      "response": {
-        "auth_profile": "work",
-        "channel_id": "example-id-19d-09",
-        "ok": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "PATCH",
-    "params": {
-      "auth_profile": {
-        "description": "Catalog id, empty/default, or null to clear",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "id": {
-        "description": "Discord channel id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/channels/{id}",
-    "subcategory": "discord"
-  },
-  {
     "category": "ops",
     "description": "Switch the machine-global Claude auth by account slot via cswap --switch-to (single-flight, 20s timeout). Schedules a best-effort leader rate-limit refresh; the switch applies on the receiving node only.",
     "example": {
@@ -6384,169 +4887,6 @@
     },
     "path": "/api/cluster/gateway/release",
     "subcategory": "cluster"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl 'http://localhost:8791/api/message-outbox/failed?ids=13651,13652,13653'",
-    "description": "Inspect only the requested message_outbox IDs with bounded content/error previews and semantic sibling state.",
-    "error_example": {
-      "request": {
-        "query": {
-          "ids": "all"
-        }
-      },
-      "response": {
-        "error": "ids must be a comma-separated list of positive integers",
-        "ok": false
-      },
-      "scenario": "error",
-      "status": 400
-    },
-    "example": {
-      "request": {
-        "query": {
-          "ids": "13651,13652,13653"
-        }
-      },
-      "response": {
-        "count": 1,
-        "missing_ids": [],
-        "ok": true,
-        "rows": [
-          {
-            "bot": "notify",
-            "content_hash": "blake3-hex",
-            "content_snippet": "…",
-            "dedupe_key": "message_outbox:v1:…",
-            "error_snippet": "source not allowed for this caller",
-            "id": 13651,
-            "retry_count": 5,
-            "semantic_siblings": [],
-            "status": "failed",
-            "target": "channel:example-id-19d-05"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "ids": {
-        "description": "Comma-separated exact message_outbox IDs; 1 to 50 positive unique IDs. No all/mass mode.",
-        "location": "query",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/message-outbox/failed",
-    "subcategory": "health"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8791/api/message-outbox/failed/redrive -H 'Content-Type: application/json' -d '{\"ids\":[13651,13652,13653],\"idempotency_key\":\"failed-outbox-redrive-v1\",\"reason\":\"recover verified P0 incident rows\"}'",
-    "description": "Dry-run by default or idempotently redrive only requested failed message_outbox rows after source and semantic-sibling preflight.",
-    "dry_run_example": {
-      "request": {
-        "body": {
-          "idempotency_key": "failed-outbox-redrive-v1",
-          "ids": [
-            13651,
-            13652,
-            13653
-          ],
-          "reason": "recover verified P0 incident rows"
-        }
-      },
-      "response": {
-        "dry_run": true,
-        "ok": true,
-        "results": [
-          {
-            "id": 13651,
-            "outcome": "would_redrive"
-          }
-        ]
-      },
-      "scenario": "dry_run",
-      "status": 200
-    },
-    "error_example": {
-      "request": {
-        "body": {
-          "dry_run": false,
-          "idempotency_key": "issue-4424-v1",
-          "ids": [
-            13651
-          ],
-          "reason": "operator recovery"
-        }
-      },
-      "response": {
-        "code": "source_not_allowed",
-        "error": "message_outbox row 13651 source `unknown` is not registered for LoopbackInternal",
-        "id": 13651,
-        "ok": false
-      },
-      "scenario": "error",
-      "status": 409
-    },
-    "example": {
-      "request": {
-        "body": {
-          "dry_run": false,
-          "idempotency_key": "failed-outbox-redrive-v1",
-          "ids": [
-            13651,
-            13652,
-            13653
-          ],
-          "reason": "recover verified P0 incident rows"
-        }
-      },
-      "response": {
-        "dry_run": false,
-        "idempotency_key": "failed-outbox-redrive-v1",
-        "ok": true,
-        "results": [
-          {
-            "id": 13651,
-            "outcome": "redriven"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "dry_run": {
-        "description": "Defaults true; false applies only would_redrive outcomes.",
-        "location": "body",
-        "required": false,
-        "type": "boolean"
-      },
-      "idempotency_key": {
-        "description": "Stable operator key, at most 128 bytes; replaying it never mutates again.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "ids": {
-        "description": "1 to 50 exact positive unique message_outbox IDs; no all/mass mode.",
-        "location": "body",
-        "required": true,
-        "type": "array<integer>"
-      },
-      "reason": {
-        "description": "Operator audit reason, at most 500 bytes.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/message-outbox/failed/redrive",
-    "subcategory": "health"
   },
   {
     "category": "ops",
@@ -6958,100 +5298,6 @@
       }
     },
     "path": "/api/campaigns/{id}",
-    "subcategory": "campaigns"
-  },
-  {
-    "category": "queue",
-    "curl_example": "curl -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" \"$ADK_URL/api/campaigns/release-a/nodes/review\"",
-    "description": "Read one stored campaign node with its full details, evidence and evidence records. Returns 200 on success, 401 for missing or invalid credentials when authentication is required, 404 if the campaign does not exist or the requested node is not in that campaign, 503 without a PostgreSQL pool and 500 on a database error.",
-    "error_example": {
-      "request": {
-        "path": {
-          "id": "release-a",
-          "node_id": "missing"
-        }
-      },
-      "response": {
-        "code": "not_found",
-        "context": {},
-        "error": "campaign node not found"
-      },
-      "scenario": "error",
-      "status": 404
-    },
-    "example": {
-      "request": {
-        "path": {
-          "id": "release-a",
-          "node_id": "review"
-        }
-      },
-      "response": {
-        "node": {
-          "acceptance": [],
-          "assignee": null,
-          "attempts": null,
-          "benefit": null,
-          "blocker": null,
-          "checks": [],
-          "dependencies": [],
-          "details": "Check the release build.",
-          "due_at": null,
-          "evidence": [
-            "Review log"
-          ],
-          "evidence_records": [
-            {
-              "command": null,
-              "head_sha": null,
-              "recorded_at": null,
-              "references": [
-                "Build log"
-              ],
-              "result": "Passed",
-              "summary": "Build"
-            }
-          ],
-          "findings": [],
-          "group": null,
-          "head_sha": null,
-          "id": "review",
-          "issue_url": null,
-          "next_action": null,
-          "phase": null,
-          "phase_entered_at": null,
-          "post_merge_hold": null,
-          "pr_url": null,
-          "provider": null,
-          "round": 1,
-          "session_id": null,
-          "stage": "review",
-          "status": "running",
-          "summary": null,
-          "title": "Review",
-          "updated_at": "2026-09-20T00:00:00Z",
-          "wait": null
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Campaign ID.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "node_id": {
-        "description": "Node ID within the campaign.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/campaigns/{id}/nodes/{node_id}",
     "subcategory": "campaigns"
   },
   {
@@ -7480,13 +5726,6 @@
   },
   {
     "category": "ops",
-    "description": "Wait for the active TUI session's next event. Only loopback peers or a valid configured Bearer token are accepted; when `server.auth_token` is unset, loopback is required.",
-    "method": "POST",
-    "path": "/tui/wait",
-    "subcategory": "auth"
-  },
-  {
-    "category": "ops",
     "description": "Mounted when the provider hook receiver is configured. Receive a provider lifecycle hook. Only loopback peers or a valid configured Bearer token are accepted; when `server.auth_token` is unset, loopback is required.",
     "method": "POST",
     "params": {
@@ -7794,17 +6033,17 @@
         "required": false,
         "type": "string"
       },
-      "record_only": {
-        "description": "true: record the choice and opinions for GET only and never send them to a session",
-        "location": "body",
-        "required": false,
-        "type": "boolean"
-      },
       "ref": {
         "description": "Short reference the requester uses for this request",
         "location": "body",
         "required": true,
         "type": "string"
+      },
+      "record_only": {
+        "description": "true: record the choice and opinions for GET only and never send them to a session",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "target": {
         "description": "{channel_id}: the agent's channel or a thread under it; optional when record_only",
@@ -7911,14 +6150,14 @@
     "description": "Post the requester's text in the Decision thread and mention the owner. It never changes the request: an open request still takes a choice and a closed one stays closed, archived and locked. 202 with created true when stored for posting, 200 with created false when the same key already carried the same text, 409 idempotency_conflict when the key carried another text, 409 decision_not_published before the post is confirmed, 422 for an empty or too long body. A post whose outcome is unknown is looked up and never posted again. The caller must present the capability the request was asked under, otherwise 403 not_request_owner. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
-        "body": {
-          "body": "내일 오전에 배포합니다."
-        },
         "header": {
           "X-AgentDesk-Decision-Owner": "<64 hex>"
         },
         "path": {
           "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "내일 오전에 배포합니다."
         }
       },
       "response": {
@@ -7930,14 +6169,14 @@
     },
     "example": {
       "request": {
-        "body": {
-          "body": "내일 오전에 배포합니다."
-        },
         "header": {
           "X-AgentDesk-Decision-Owner": "<64 hex>"
         },
         "path": {
           "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "내일 오전에 배포합니다."
         }
       },
       "response": {
@@ -7981,14 +6220,14 @@
     "description": "Conclude the Decision request: from this answer on no choice or opinion is admitted and no stored input starts, then the conclusion is posted and the thread is archived and locked. 202 with created true when this call closed it, 200 with created false when it was already closed with the same conclusion, 409 decision_already_closed when it was concluded otherwise, 422 for an empty or too long body. An input already being written to the session is settled by its own evidence, not undone. The caller must present the capability the request was asked under, otherwise 403 not_request_owner. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
-        "body": {
-          "body": "내일 오전에 배포합니다."
-        },
         "header": {
           "X-AgentDesk-Decision-Owner": "<64 hex>"
         },
         "path": {
           "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "내일 오전에 배포합니다."
         }
       },
       "response": {
@@ -8000,14 +6239,14 @@
     },
     "example": {
       "request": {
-        "body": {
-          "body": "내일 오전에 배포합니다."
-        },
         "header": {
           "X-AgentDesk-Decision-Owner": "<64 hex>"
         },
         "path": {
           "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "내일 오전에 배포합니다."
         }
       },
       "response": {
@@ -8039,6 +6278,143 @@
       }
     },
     "path": "/api/decisions/{id}/close"
+  },
+  {
+    "category": "ops",
+    "description": "Whether this browser is a connected owner device: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
+    "method": "GET",
+    "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Ask the owner to connect this browser. 201 {pairing} sets the HttpOnly adk_pairing cookie (10 minutes) and the bot sends discord.owner_id one DM with the same two-digit display_code and the buttons 이 기기 연결 and 거절. Nothing is typed anywhere. A browser whose request is still waiting gets 200 with the same pairing and no second DM; after dm_state failed a new request is made. pairing is {pairing_id, display_code, state, dm_state, expires_at}: state is pending, approved, rejected, expired or consumed, and dm_state is pending, sent or failed. A request lives 5 minutes and an approval 5 more. Requires an Origin that matches Host (403 origin_mismatch). 429 pairing_rate_limited with Retry-After after 3 new requests in 10 minutes; 503 owner_not_configured. The body is {}.",
+    "method": "POST",
+    "path": "/api/user-session/pairings",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Read the pairing this browser opened. Rejected and expired requests still answer 200 with their state. A missing or different adk_pairing cookie and an unknown id all answer 403 pairing_browser_mismatch.",
+    "method": "GET",
+    "params": {
+      "pairing_id": {
+        "description": "Pairing id from POST /api/user-session/pairings",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/user-session/pairings/{pairing_id}",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Exchange an approved pairing for a 90-day session. Only the browser holding the adk_pairing cookie may do it, and only once: concurrent calls issue one session. 200 answers like GET /api/user-session, sets the HttpOnly adk_user_session cookie and clears adk_pairing. Requires an Origin that matches Host (403 origin_mismatch). 403 pairing_browser_mismatch, pairing_rejected or owner_required (the owner changed); 409 pairing_pending or pairing_already_used; 410 pairing_expired; 503 owner_not_configured.",
+    "method": "POST",
+    "params": {
+      "pairing_id": {
+        "description": "Approved pairing id",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Disconnect this device: the session in the adk_user_session cookie is revoked and the cookie cleared. Answers {revoked: true} also without a session. Requires an Origin that matches Host (403 origin_mismatch).",
+    "method": "DELETE",
+    "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "agents",
+    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed or null), options, selection ({ordinal, label, selected_at, selected_by, source} or null; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
+    "method": "GET",
+    "params": {
+      "status": {
+        "description": "open (default), selecting, closed or all",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "limit": {
+        "description": "1 to 200, default 50",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "cursor": {
+        "description": "next_cursor of the previous page, for the same status",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision-inbox"
+  },
+  {
+    "category": "agents",
+    "description": "One decision as {decision}: the list item plus opinions, an array of {event_id, source, created_at, text, delivery}. text is kept only for record_only requests and is null otherwise. Supports ETag with If-None-Match. 404 decision_not_found.",
+    "method": "GET",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}"
+  },
+  {
+    "category": "agents",
+    "description": "Record the owner's choice. The dashboard and Discord share one record and the first choice wins. 201 {recorded: true, lifecycle, selection}; 200 with recorded false when the same option was already chosen; 409 already_selected with context.selection when another option was; 409 decision_closed or decision_not_published. Requires a connected owner device: 403 user_session_required (the server token or X-Agent-Id alone is not enough) or owner_required; 400 actor_ambiguous when both a session and a registered X-Agent-Id are sent. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 422 option_not_found.",
+    "method": "POST",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "option_ordinal": {
+        "description": "One-based option number",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}/selection"
+  },
+  {
+    "category": "agents",
+    "description": "Send an opinion outside the options as the owner. 201 {recorded: true, event_id}; 200 with recorded false for the same key and text; 409 idempotency_conflict for the same key with another text; 409 already_selected, decision_closed or decision_not_published. The caller rules are those of the selection route. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 422 opinion_length.",
+    "method": "POST",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "text": {
+        "description": "1 to 1800 UTF-16 units",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "idempotency_key": {
+        "description": "UUID of this opinion; repeat it when retrying",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}/opinions"
   },
   {
     "category": "agents",

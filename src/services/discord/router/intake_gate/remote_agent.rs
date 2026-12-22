@@ -43,7 +43,7 @@ pub(super) async fn consumes(
             data.shared.known_slash_commands.get(),
             TurnBotIds {
                 allowed: &[],
-                announce: None,
+                command: None,
                 notify: None,
             },
         )

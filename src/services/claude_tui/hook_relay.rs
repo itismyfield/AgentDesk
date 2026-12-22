@@ -336,17 +336,7 @@ fn relay_event_session_id(provider: &str, command_session_id: &str, payload: &Va
 }
 
 fn payload_session_id(payload: &Value) -> Option<String> {
-    for key in ["session_id", "sessionId", "sessionID"] {
-        if let Some(session_id) = payload
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return Some(session_id.to_string());
-        }
-    }
-    payload.get("payload").and_then(payload_session_id)
+    crate::services::tui_input::payload_text(payload, &["session_id", "sessionId", "sessionID"])
 }
 
 fn relay_cli_name(provider: &str) -> &'static str {
@@ -649,30 +639,22 @@ fn handoff_hook_relay_failure(
     let request = prepare_hook_relay_failure_marker(endpoint, provider, event, session_id, error)?;
     let encoded = serde_json::to_string(&request)
         .map_err(|err| format!("serialize hook relay failure marker handoff: {err}"))?;
-    let executable = std::env::current_exe()
-        .map_err(|err| format!("resolve hook relay failure marker worker: {err}"))?;
-    let mut command = Command::new(executable);
+    let mut command = reentry_command("hook relay failure marker worker")?;
+    command.stdout(Stdio::null());
     #[cfg(test)]
     command.args([
         "--ignored",
         "--exact",
         "services::claude_tui::hook_relay::tests::failure_marker_worker_subprocess_entry",
     ]);
-    crate::config::test_instance::configure_reentry_command(&mut command)?;
-    let child = command
-        .env(FAILURE_MARKER_WORKER_ENV, encoded)
-        .env_remove(NON_WAIT_RELAY_WORKER_ENV)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn_reaping()
-        .map_err(|err| format!("start hook relay failure marker worker: {err}"))?;
-    // The reaper owns the worker until natural exit; the worker also survives
-    // the one-shot hook CLI exiting before it.
-    drop(child);
-    Ok(())
+    spawn_reentry_worker(
+        &mut command,
+        encoded,
+        FAILURE_MARKER_WORKER_ENV,
+        NON_WAIT_RELAY_WORKER_ENV,
+        "hook relay failure marker worker",
+    )
 }
-
 pub fn run_failure_marker_worker_from_env() -> Option<Result<(), String>> {
     if let Some(encoded) = std::env::var_os(FAILURE_MARKER_WORKER_ENV) {
         return Some(
@@ -1450,4 +1432,29 @@ mod tests {
         assert_eq!(sweep(next_hour).unwrap().await.unwrap(), 1);
         assert!(!recent.exists());
     }
+}
+
+fn reentry_command(label: &str) -> Result<Command, String> {
+    std::env::current_exe()
+        .map(Command::new)
+        .map_err(|err| format!("resolve {label}: {err}"))
+}
+
+fn spawn_reentry_worker(
+    command: &mut Command,
+    encoded: String,
+    set: &str,
+    clear: &str,
+    label: &str,
+) -> Result<(), String> {
+    crate::config::test_instance::configure_reentry_command(command)?;
+    let child = command
+        .env(set, encoded)
+        .env_remove(clear)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn_reaping()
+        .map_err(|err| format!("start {label}: {err}"))?;
+    drop(child);
+    Ok(())
 }

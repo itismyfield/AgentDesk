@@ -4,7 +4,10 @@ server:
   # Peers outside loopback and Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48),
   # private LAN included: tailnet_only = 403 (default; `enforce` is its old name),
   # log = warn only, off = no filter.
-  # peer_filter: tailnet_only
+  peer_filter: tailnet_only
+  browser_guard: enforce
+  auth_token: null
+  allow_insecure_nonloopback_bind: false
 
 decision_gate:
   enabled: true
@@ -21,6 +24,13 @@ cluster:
   enabled: false
   role: auto
   runtime_profile: full
+  instance_id: null
+  execution_slots: null
+  heartbeat_interval_secs: 10
+  lease_ttl_secs: 30
+  api_base_url: null
+  labels: []
+  capabilities: {}
   # Optional operator-owned settings per node. Keys match runner `instance_id`
   # first, then hostname for dispatch caps. Authenticated session forwarding is
   # fail-closed: `trusted_forward_origin` must exactly match the runner's
@@ -29,10 +39,8 @@ cluster:
   # HTTPS by default, have path `/`, and contain no userinfo, query, or fragment.
   nodes:
     example-main-node:
-      max_concurrent_dispatches: 4
       trusted_forward_origin: "https://main.example.net:8791"
     example-worker-node:
-      max_concurrent_dispatches: 4
       # Private RFC1918, IPv6 ULA, and Tailscale CGNAT addresses require this
       # node-specific opt-in. Loopback, link-local, metadata, unspecified,
       # multicast, and deprecated IPv6 site-local fec0::/10 targets remain
@@ -43,12 +51,7 @@ cluster:
       # for an operator-controlled private/Tailscale development origin, and only
       # together with allow_private_forwarding. HTTP to public or mixed DNS is
       # always rejected. HTTPS private forwarding does not need this flag.
-      # allow_insecure_http_forwarding: true
-  blackout_windows:
-    example-main-node:
-      - start: "23:00"
-        end: "23:30"
-        reason: "maintenance"
+      allow_insecure_http_forwarding: false
   # Intake routing is opt-in. Keep disabled until runners advertise
   # intake_worker capability and the operator is ready to test observe/enforce.
   intake_routing:
@@ -61,29 +64,53 @@ cluster:
     stale_claim_recovery_secs: 60
     max_attempts_per_message: 5
     retry_authorization_secs: 300
-  # #4351. The gateway node is the node every conversational tmux session runs
-  # on. Left unset, the Discord gateway lease is pure first-come, so restart
-  # ordering silently decides where sessions live. Set it to pin the gateway to
-  # one instance: a non-preferred node yields the lease when this node is
-  # online, and takes it when this node is offline (failover is unchanged).
+    capacity_aware: false
+    input_fallback_enabled: false
+    input_fallback_scope: pilot
+    input_fallback_pilot_channel_ids: []
+    input_fallback_pair_instance_ids: []
+  # Prefer this instance for the Discord gateway lease, not for session placement.
+  # If unset, the first eligible node takes the lease. Other nodes can take over
+  # when the preferred gateway is offline.
   # gateway_preferred_instance_id: "example-main-node"
-  # gateway_yield_grace_secs: 90
+  gateway_preferred_instance_id: null
+  gateway_yield_grace_secs: 90
   # An idle gateway lease session is ended by PostgreSQL after this many seconds,
   # so a holder that lost its network path cannot keep the lease. 0 disables it.
-  # gateway_lease_idle_expiry_secs: 300
+  gateway_lease_idle_expiry_secs: 300
+  gateway_handback_breaker:
+    enabled: true
+    window_secs: 600
+    max_empty: 2
+    suppress_secs: 1800
 
 discord:
   guild_id: null
   owner_id: null
+  message_read_channel_ids: []
+  decisions:
+    forums_by_category: {}
+  secretary_channels: []
   bots:
     provider:
       provider: claude
+      token: null
+      agent: null
+      auth:
+        allowed_channel_ids: null
+        require_mention_channel_ids: null
+        allowed_user_ids: null
+        allowed_tools: null
+        allow_all_users: null
+        allowed_bot_ids: null
     provider_2:
       provider: codex
 
 providers:
   claude:
     runtime: tui
+    tui_hosting: null
+    transcript_homes: []
     # NOTE: `providers.claude.runtime` is unrelated to the top-level
     # `runtime:` section near the bottom of this file (which controls
     # turn/stale timeouts). Always refer to this field by its full path
@@ -118,11 +145,27 @@ agents:
     name_ko: "테크니컬 디렉터"
     provider: claude
     # Optional. Defaults to false for new Claude TUI sessions.
-    # claude:
-    #   code_mode: true
+    claude:
+      code_mode: false
+    o_home: null
+    peer_keywords: []
+    avatar_emoji: null
+    preferred_intake_node_labels: null
     channels:
       claude:
         id: "123456789012345678"
+        o_home: null
+        owner_id: null
+        aliases: []
+        provider: null
+        tui_hosting: null
+        model: null
+        reasoning_effort: null
+        peer_agents: null
+        thread_inherit: true
+        a2ui_enabled: false
+        dispatch_profile: null
+        isolate_override: null
         name: "td-cc"
         workspace: "~/.adk/release/workspaces/ch-td"
         prompt_file: "~/.adk/release/config/agents/ch-td.prompt.md"
@@ -136,7 +179,7 @@ agents:
   # Each worker owns one (provider, runtime) cell and one channel under
   # the `ADK E2E` Discord category. Channel IDs below are placeholders —
   # `scripts/setup-multi-provider-e2e.sh` provisions the real category +
-  # channels through the announce bot and emits the ids to paste in.
+  # channels through the command bot and emits the ids to paste in.
   # e2e_cell separates TUI output alarms from operational health once a real channel ID is set.
   # The orchestrator drives fan-out by `send-to-agent` to each worker.
   - id: adk-claude-tui-e2e
@@ -153,7 +196,7 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-claude-tui-e2e.prompt.md"
         runtime: tui
 
-  # Add this worker's channel to session_hosts.tmux_channels when enabling a Herdr default.
+  # Legacy tmux compatibility test cell, not a template for new TUI channels.
   - id: adk-claude-tui-2-e2e
     peer_directory: false
     name: "ADK Claude tui (tmux) E2E"
@@ -195,10 +238,10 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-e2e-orchestrator.prompt.md"
         runtime: tui
 
-# Host selection takes effect on restart. Replace the sample ID with your Discord channel ID.
-# An explicit Herdr channel mapping overrides the default. List tmux exceptions in tmux_channels.
-# For tmux-only use, omit default_endpoint and list every Claude or Codex TUI channel in tmux_channels.
-# Enable runtime.herdr_turn_enabled for Claude and runtime.herdr_codex_turn_enabled for Codex on Herdr.
+# For new managed TUI channels on Unix, configure a Herdr endpoint on the execution node.
+# An explicit Herdr channel mapping overrides default_endpoint. Host selection takes effect on restart.
+# Enable runtime.herdr_turn_enabled for Claude or runtime.herdr_codex_turn_enabled for Codex.
+# Leave tmux_channels unset for new channels. For a legacy binding, use its actual Discord channel ID.
 # session_hosts:
 #   herdr:
 #     default_endpoint: example-local
@@ -208,16 +251,25 @@ agents:
 #         socket_path: /example/herdr/herdr.sock
 #         herdr_home: /example/herdr
 #         herdr_session: agentdesk
-#   tmux_channels: ["123456789012345679"]
-session_hosts: {}
+#   # tmux_channels: ["123456789012345679"]
+session_hosts:
+  herdr:
+    endpoints: {}
+    default_endpoint: null
+    channels: {}
+    idle_workspace_minutes: null
+  tmux_channels: []
 
 github:
   repos:
     - "owner/repo"
   repo_aliases: {}
+  repo_dirs: {}
+  sync_interval_minutes: 5
 
 memory:
   backend: auto
+  shared_knowledge_injection: auto
   file:
     sak_path: "memories/shared-agent-knowledge/shared_knowledge.md"
     sam_path: "memories/shared-agent-memory"
@@ -228,6 +280,7 @@ memory:
 
 data:
   dir: "~/.adk"
+  db_name: "agentdesk.db"
 
 # PostgreSQL control-plane 연결 설정입니다. 기본값은 enabled=false, 127.0.0.1:5432/agentdesk, user=agentdesk입니다.
 # routines/cluster/dispatch 저장소를 실제 PG로 사용할 때 활성화하고, foreground_reserve 기본 6은 전경 turn용 여유 풀입니다.
@@ -237,14 +290,17 @@ database:
   port: 5432
   dbname: "agentdesk"
   user: "agentdesk"
+  password: null
   pool_max: 18
   foreground_reserve: 6
 
-kanban: {}
+kanban:
+  relay_alert_threshold: null
 
 placeholder:
   # Discord status-panel UI 플래그입니다. 기본값은 two_message_panel_enabled=false입니다.
   two_message_panel_enabled: false
+  tool_activity_display: summary
 
 runtime:
   # #5071 T3 execution-identity fence rollout: legacy (default) keeps the
@@ -255,14 +311,20 @@ runtime:
   # value still matches the live one. Caveats: observe and enforce each read the
   # per-spawn .spawn_nonce marker twice per destruction decision, so leaving
   # legacy is what turns that marker I/O on (#5399 stopped legacy from paying
-  # for a comparison it discards); a missing or unreadable nonce is a deny under
-  # enforce, which means a host with no tmux marker store refuses both paths
-  # unconditionally; and no mode restores the #5067 in-flight emission fences
-  # T3-A1 removed.
+  # for a comparison it discards). In enforce mode, a missing or unreadable
+  # marker blocks those two legacy watcher removals, including on hosts without
+  # a tmux marker store. No mode restores the #5067 in-flight emission fences.
   execution_identity_mode: legacy
+  publication_permit_mode: legacy
+  relay_verdict_source: structural
+  intake_delivery_sweep_dispatched_cutoff_secs: null
+  intake_delivery_sweep_spawned_cutoff_secs: null
+  intake_delivery_sweep_batch_limit: null
   context_compact_percent: 60
   context_compact_percent_codex: 75
   context_compact_percent_claude: 70
+  transcript_rotation_soft_bytes: null
+  context_compact_window_claude: null
   # Minimum context occupancy (tokens) before model-aware compaction is requested.
   context_compact_lower_bound_tokens: 300000
   rate_limit_warning_pct: 80
@@ -272,13 +334,31 @@ runtime:
   # Unset or zero retains the 60s default. This example explicitly allows
   # 300s for a slow model to emit its first line.
   stream_json_startup_output_timeout_secs: 300
+  session_context_recent_pairs: null
+  followup_prompt_ready_timeout_secs: null
+  queue_owner_pre_key_hold_enabled: null
+  tui_hook_buffer_ttl_secs: null
+  tui_unclaimed_stop_delay_ms: null
+  dispatch_rate_limit_gate_enabled: null
+  dispatch_rate_limit_gate_danger_pct: null
+  herdr_turn_enabled: null
+  herdr_codex_turn_enabled: null
+  herdr_cancel_enabled: null
+  herdr_terminate_enabled: null
   reset_overrides_on_restart: false
 
 tui_o:
-  writer: {}
+  writer:
+    channels: []
+    all_tui: null
+    late_adopt: null
+    dormant_channels: []
   tool_cards:
     enabled: true
-  turn: {}
+  turn:
+    channels: []
+    all_owned: null
+  alert_channel_id: null
 
 agy_acp:
   enabled: false
@@ -348,3 +428,4 @@ config_hot_reload: true
 
 remote_agents:
   bindings: []
+  mailbox: null

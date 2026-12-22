@@ -1,52 +1,10 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::super::respond::{Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::routines::execution_mode::is_definition_constraint_violation;
 use crate::services::routines::store::RoutineRecord;
-use crate::services::routines::{
-    DeleteRoutineResult, RoutineStore, is_resume_routine_requires_next_due_at,
-};
-
-pub(super) fn delete_routine_response(
-    routine_id: &str,
-    result: DeleteRoutineResult,
-) -> AppResult<Reply> {
-    match result {
-        DeleteRoutineResult::Deleted {
-            run_history_deleted,
-            ..
-        } => Ok(ok(json!({
-            "ok": true,
-            "routine_id": routine_id,
-            "run_history_deleted": run_history_deleted,
-        }))),
-        DeleteRoutineResult::NotFound { .. } => Err(AppError::not_found(format!(
-            "routine {routine_id} not found"
-        ))),
-        DeleteRoutineResult::NotDetached { status, .. } => Err(AppError::conflict(format!(
-            "routine {routine_id} must be detached before delete; current status is {status}"
-        ))),
-        DeleteRoutineResult::InFlight { .. } => Err(AppError::conflict(format!(
-            "routine {routine_id} has an in-flight run and cannot be deleted"
-        ))),
-        DeleteRoutineResult::Forbidden {
-            owner,
-            caller_agent_id,
-        } => Err(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            format!(
-                "routine {routine_id} belongs to agent {owner}; {}",
-                caller_agent_id.map_or_else(
-                    || "caller agent scope could not be resolved".to_string(),
-                    |caller| format!("caller agent {caller} cannot delete it")
-                )
-            ),
-        )),
-    }
-}
+use crate::services::routines::{RoutineStore, is_resume_routine_requires_next_due_at};
 
 pub(super) fn unprocessable(message: String) -> AppError {
     AppError::new(
@@ -97,6 +55,7 @@ pub(super) struct PublicRoutineRecord {
     discord_thread_id: Option<String>,
     in_flight_run_id: Option<String>,
     pause_reason: Option<String>,
+    post_prompt: bool,
     wake_on_check: bool,
     one_shot: bool,
     expires_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -119,6 +78,7 @@ pub(super) fn public_record(routine: RoutineRecord) -> PublicRoutineRecord {
         discord_thread_id: routine.discord_thread_id,
         in_flight_run_id: routine.in_flight_run_id,
         pause_reason: routine.pause_reason,
+        post_prompt: routine.post_prompt,
         wake_on_check: routine.wake_on_check,
         one_shot: routine.one_shot,
         expires_at: routine.expires_at,

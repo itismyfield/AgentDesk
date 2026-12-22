@@ -7,10 +7,8 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::{
 };
 use crate::db::dispatched_sessions::hosted_execution::*;
 use crate::db::dispatched_sessions::{HookSessionUpsert, reset_provider_session_pg};
+use crate::services::dispatched_sessions::hosted_cleanup::delete_session_by_key_pg;
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_with_probe_pg;
-use crate::services::dispatched_sessions::hosted_cleanup::{
-    cleanup_disconnected_sessions_pg, delete_session_by_key_pg,
-};
 use crate::services::session_host::{self, SessionPresence};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -933,21 +931,6 @@ const KEPT: [&str; 8] = [
 ];
 
 #[tokio::test]
-async fn hosted_execution_bulk_cleanup_keeps_live_and_unknown_rows_pg() {
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    seed_retention(&pool, "disc-", "2000", "disconnected", false).await;
-    insert_session(&pool, "idle-legacy", "idle", None).await;
-
-    assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 1);
-    let mut expected: Vec<String> = KEPT.iter().map(|name| format!("disc-{name}")).collect();
-    expected.push("idle-legacy".into());
-    assert_eq!(remaining_keys(&pool).await, expected);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn hosted_execution_explicit_delete_refuses_live_and_unknown_rows_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -988,7 +971,7 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
         "non-utf8",
         "alias",
     ];
-    for site in ["bulk", "gc", "explicit"] {
+    for site in ["gc", "explicit"] {
         let name_of = |name: &str| format!("AgentDesk-claude-{site}-{name}");
         let key = |name: &str| format!("test-host:{}", name_of(name));
         for (index, name) in names.into_iter().enumerate() {
@@ -1014,7 +997,6 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
             }
         }
         match site {
-            "bulk" => assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 0),
             "gc" => {
                 let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |_| async {
                     panic!("unverified row reached the cleanup witness");
@@ -1325,91 +1307,6 @@ async fn hosted_execution_explicit_delete_sees_a_marker_written_during_its_lock_
     let result = delete.await.unwrap();
     assert!(result.is_err_and(|error| error.contains("non-tmux host marker")));
     assert_eq!(remaining_keys(&pool).await, [key]);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg() {
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    for (index, n) in [
-        "a-legacy",
-        "b-other-owner",
-        "c-respelled",
-        "d-retired",
-        "e-legacy",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        insert_session(&pool, n, "disconnected", None).await;
-        if !n.ends_with("legacy") {
-            let channel = format!("420{index}");
-            set_identity(&pool, n, &channel).await;
-            let retired = record(&owner(&channel), "n1", HostedState::Retired);
-            set_raw(&pool, n, Some(wire(&retired))).await;
-        }
-    }
-    // Two judged rows change while the bulk DELETE waits on their row locks.
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query(
-        "SELECT id FROM sessions WHERE session_key IN ('b-other-owner', 'c-respelled') FOR UPDATE",
-    )
-    .fetch_all(&mut *lock)
-    .await
-    .unwrap();
-    let task_pool = pool.clone();
-    let bulk = tokio::spawn(async move { cleanup_disconnected_sessions_pg(&task_pool).await });
-    await_lock_wait(&pool, "DELETE FROM sessions%").await;
-    let other = wire(&record(&owner_other(), "n1", HostedState::Retired));
-    set_raw_in(&mut lock, "b-other-owner", other).await;
-    let spelled = respelled(wire(&record(&owner("4202"), "n1", HostedState::Retired)));
-    set_raw_in(&mut lock, "c-respelled", spelled).await;
-    lock.commit().await.unwrap();
-    assert_eq!(bulk.await.unwrap(), Ok(1));
-    assert_eq!(
-        remaining_keys(&pool).await,
-        ["a-legacy", "b-other-owner", "c-respelled", "e-legacy"]
-    );
-
-    // A DELETE that fails after an earlier one in the batch leaves every row in place.
-    for (key, channel) in [("f-retired", "4205"), ("g-poison", "4206")] {
-        insert_session(&pool, key, "disconnected", None).await;
-        set_identity(&pool, key, channel).await;
-        let retired = record(&owner(channel), "n1", HostedState::Retired);
-        set_raw(&pool, key, Some(wire(&retired))).await;
-    }
-    sqlx::query(
-        "CREATE FUNCTION test_poison_delete() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN
-             IF OLD.session_key = 'g-poison' THEN RAISE EXCEPTION 'poisoned delete'; END IF;
-             RETURN OLD;
-         END $$",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "CREATE TRIGGER test_poison_delete BEFORE DELETE ON sessions
-         FOR EACH ROW EXECUTE FUNCTION test_poison_delete()",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let failed = cleanup_disconnected_sessions_pg(&pool).await;
-    assert!(failed.is_err_and(|error| error.contains("poisoned delete")));
-    assert_eq!(
-        remaining_keys(&pool).await,
-        [
-            "a-legacy",
-            "b-other-owner",
-            "c-respelled",
-            "e-legacy",
-            "f-retired",
-            "g-poison"
-        ]
-    );
     pool.close().await;
     db.drop().await;
 }
@@ -2207,7 +2104,7 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    for (site_index, site) in ["bulk", "explicit", "gc"].into_iter().enumerate() {
+    for (site_index, site) in ["explicit", "gc"].into_iter().enumerate() {
         let mut keys = Vec::new();
         for (index, marker) in ["herdr", "process", "unknown", "unreadable"]
             .into_iter()
@@ -2237,7 +2134,6 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
             keys.push(key);
         }
         match site {
-            "bulk" => assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 4),
             "explicit" => {
                 for key in &keys {
                     assert_eq!(
@@ -2266,43 +2162,6 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
     use crate::db::dispatched_sessions::apply_session_delete_pg;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    for (index, change) in ["raw", "status", "key"].into_iter().enumerate() {
-        let key = format!("snapshot-{change}");
-        let channel = format!("433{index}");
-        insert_session(&pool, &key, "disconnected", None).await;
-        set_identity(&pool, &key, &channel).await;
-        set_raw(
-            &pool,
-            &key,
-            Some(wire(&record(&owner(&channel), "old", HostedState::Retired))),
-        )
-        .await;
-        let candidate = load_session_delete_candidate_pg(&pool, &key)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(candidate.record_deletable());
-        match change {
-            "raw" => set_raw(&pool, &key, Some(wire(&pending(&owner(&channel), "new")))).await,
-            "status" => {
-                sqlx::query("UPDATE sessions SET status = 'idle' WHERE session_key = $1")
-                    .bind(&key)
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            _ => {
-                sqlx::query("UPDATE sessions SET session_key = session_key || '-new' WHERE session_key = $1").bind(&key).execute(&pool).await.unwrap();
-            }
-        }
-        assert_eq!(
-            delete_disconnected_sessions_pg(&pool, &[candidate])
-                .await
-                .unwrap(),
-            0,
-            "{change}"
-        );
-    }
     let key = "snapshot-explicit";
     insert_session(&pool, key, "idle", None).await;
     set_identity(&pool, key, "434").await;
@@ -2320,7 +2179,7 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
     set_raw(&pool, key, Some(wire(&pending(&owner("434"), "new")))).await;
     let result = apply_session_delete_pg(&pool, key, Some(&candidate)).await;
     assert!(result.is_err_and(|error| error.contains("changed after its hosted execution check")));
-    assert_eq!(remaining_keys(&pool).await.len(), 4);
+    assert_eq!(remaining_keys(&pool).await, [key]);
     pool.close().await;
     db.drop().await;
 }

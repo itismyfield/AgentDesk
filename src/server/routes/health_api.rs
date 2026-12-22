@@ -635,55 +635,6 @@ pub async fn send_handler(
     legacy_json_response(status_str, &response_body)
 }
 
-/// POST /api/discord/bot-tokens/reload — reload announce/notify REST clients.
-///
-/// Only the `HealthRegistry` utility bots rotate; provider runtime token caches are
-/// `OnceCell`s that need a dcserver restart, and the response reports each scope.
-/// Auth and `ConnectInfo` requirements as for `send_handler`.
-pub async fn reload_discord_bot_tokens_handler(
-    State(state): State<AppState>,
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    let registry = match discord_control_registry(&state, peer_addr, &headers) {
-        Ok(registry) => registry,
-        Err(response) => return *response,
-    };
-
-    let report = registry.reload_bot_tokens().await;
-    let status = if !report.runtime_root_available {
-        "runtime_root_unavailable"
-    } else if report.any_reloaded {
-        "reloaded"
-    } else if report.announce.previous_client_kept || report.notify.previous_client_kept {
-        "kept_previous_no_valid_credentials"
-    } else {
-        "no_valid_credentials_loaded"
-    };
-    tracing::info!(
-        status,
-        announce = ?report.announce.status,
-        notify = ?report.notify.status,
-        utility_bot_user_ids_invalidated = report.utility_bot_user_ids_invalidated,
-        "operator-triggered Discord utility bot token reload completed"
-    );
-
-    let http_status = if report.runtime_root_available {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
-    (
-        http_status,
-        Json(serde_json::json!({
-            "ok": report.any_reloaded,
-            "status": status,
-            "report": report,
-        })),
-    )
-        .into_response()
-}
-
 #[cfg(test)]
 mod tests;
 

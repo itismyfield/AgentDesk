@@ -32,6 +32,8 @@ mod headless_turn;
 pub(in crate::services::discord) mod mailbox;
 pub(crate) mod o_transition;
 mod provider_probe;
+mod provider_reasons;
+pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 pub(crate) mod runtime_registry;
 // #5071 T4-B2c (4987 S1): the relay-reachability observation library and
 // task. Unix-gated because its transcript coordinate is the `(dev, ino)`
@@ -133,6 +135,7 @@ pub(crate) use recovery::{
 pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(test)]
 pub(crate) use runtime_resolve::owner_runtime_for_tests;
+mod routine_delivery;
 pub(crate) mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
 use runtime_resolve::resolve_direct_channel_shared;
@@ -162,88 +165,6 @@ pub(super) enum ProviderRuntimeRole {
 impl ProviderRuntimeRole {
     pub(super) fn requires_gateway_connection(self) -> bool {
         matches!(self, Self::Gateway)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BotTokenReloadStatus {
-    Reloaded,
-    MissingOrInvalid,
-    RuntimeRootUnavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BotTokenReloadScopeStatus {
-    ReloadSupported,
-    RestartRequired,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BotTokenReloadScope {
-    pub scope: &'static str,
-    pub status: BotTokenReloadScopeStatus,
-    pub live_reload_supported: bool,
-    pub restart_required: bool,
-    pub token_source: &'static str,
-    pub detail: &'static str,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BotTokenReloadScopes {
-    pub utility_rest_clients: BotTokenReloadScope,
-    pub provider_runtime_cached_token: BotTokenReloadScope,
-    pub provider_gateway_session: BotTokenReloadScope,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BotTokenReloadEntry {
-    pub bot: &'static str,
-    pub credential: &'static str,
-    pub status: BotTokenReloadStatus,
-    pub reloaded: bool,
-    pub previous_client_kept: bool,
-    pub user_id_cache_invalidated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BotTokenReloadReport {
-    pub announce: BotTokenReloadEntry,
-    pub notify: BotTokenReloadEntry,
-    pub runtime_root_available: bool,
-    pub any_reloaded: bool,
-    pub utility_bot_user_ids_invalidated: bool,
-    pub scopes: BotTokenReloadScopes,
-    pub provider_cached_bot_token_scope: &'static str,
-}
-
-pub fn bot_token_reload_scopes() -> BotTokenReloadScopes {
-    BotTokenReloadScopes {
-        utility_rest_clients: BotTokenReloadScope {
-            scope: "utility_rest_clients",
-            status: BotTokenReloadScopeStatus::ReloadSupported,
-            live_reload_supported: true,
-            restart_required: false,
-            token_source: "credential/announce_bot_token and credential/notify_bot_token",
-            detail: "POST /api/discord/bot-tokens/reload rebuilds announce/notify HealthRegistry REST clients in place.",
-        },
-        provider_runtime_cached_token: BotTokenReloadScope {
-            scope: "provider_runtime_cached_token",
-            status: BotTokenReloadScopeStatus::RestartRequired,
-            live_reload_supported: false,
-            restart_required: true,
-            token_source: "discord.bots.<name>.token or credential/<name>_bot_token selected at provider runtime startup",
-            detail: "SharedData.cached_bot_token is a OnceCell per provider runtime, so rotated provider REST fallback credentials are not adopted until dcserver restarts.",
-        },
-        provider_gateway_session: BotTokenReloadScope {
-            scope: "provider_gateway_session",
-            status: BotTokenReloadScopeStatus::RestartRequired,
-            live_reload_supported: false,
-            restart_required: true,
-            token_source: "discord.bots.<name>.token or credential/<name>_bot_token selected at provider runtime startup",
-            detail: "Discord gateway sessions are created by provider runtimes at startup; reconnecting them with a rotated token requires a dcserver restart.",
-        },
     }
 }
 
@@ -436,8 +357,8 @@ impl HealthRegistry {
     /// Snapshot the announce-role HTTP client. This role is where `Manage
     /// Messages` permissions are concentrated, so pin/unpin lifecycle code
     /// prefers it over per-provider HTTP clients.
-    pub(crate) async fn announce_http_clone(&self) -> Option<Arc<serenity::Http>> {
-        self.utility_bot_http_clone(UtilityBotRole::Announce).await
+    pub(crate) async fn command_http_clone(&self) -> Option<Arc<serenity::Http>> {
+        self.utility_bot_http_clone(UtilityBotRole::Command).await
     }
 
     pub(crate) async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
@@ -645,127 +566,22 @@ impl HealthRegistry {
         self.discord_http.lock().await.push((provider, http));
     }
 
-    /// Load announce + notify bot tokens from the canonical runtime credential path.
     /// Call once at startup before the axum server begins accepting requests.
     pub async fn init_bot_tokens(&self) {
-        self.reload_bot_tokens_inner(false).await;
-    }
-
-    /// Issue #2047 Finding 11 — operator-triggered token rotation.
-    ///
-    /// Re-read the utility-bot credential files and rebuild the role-keyed
-    /// `serenity::Http` clients in place. Clients are replaced atomically
-    /// (per-mutex), and cached user ids are cleared so the next
-    /// `utility_bot_user_id` call re-derives them against the new token.
-    ///
-    /// Returns a structured report so operator surfaces can distinguish
-    /// "reloaded", "credential missing/invalid, kept prior client", and
-    /// "runtime root unavailable" without ever exposing token material.
-    pub async fn reload_bot_tokens(&self) -> BotTokenReloadReport {
-        self.reload_bot_tokens_inner(true).await
-    }
-
-    async fn reload_bot_tokens_inner(&self, rotation: bool) -> BotTokenReloadReport {
-        let runtime_root_available = super::runtime_store::agentdesk_root().is_some();
-        let announce_runtime = self.utility_bot(UtilityBotRole::Announce);
-        let notify_runtime = self.utility_bot(UtilityBotRole::Notify);
-        let (announce, notify) = if runtime_root_available {
-            (
-                self.reload_utility_bot_token(announce_runtime, rotation)
-                    .await,
-                self.reload_utility_bot_token(notify_runtime, rotation)
-                    .await,
-            )
-        } else {
-            let announce = self
-                .runtime_root_unavailable_reload_entry(announce_runtime)
-                .await;
-            let notify = self
-                .runtime_root_unavailable_reload_entry(notify_runtime)
-                .await;
-            if rotation {
-                tracing::warn!(
-                    "reload_bot_tokens called before agentdesk runtime root is initialised"
-                );
-            }
-            (announce, notify)
-        };
-
-        BotTokenReloadReport {
-            runtime_root_available,
-            any_reloaded: announce.reloaded || notify.reloaded,
-            utility_bot_user_ids_invalidated: announce.user_id_cache_invalidated
-                || notify.user_id_cache_invalidated,
-            scopes: bot_token_reload_scopes(),
-            provider_cached_bot_token_scope: "announce/notify HealthRegistry clients are reloaded; provider runtime SharedData.cached_bot_token is restart-only",
-            announce,
-            notify,
-        }
-    }
-
-    async fn reload_utility_bot_token(
-        &self,
-        runtime: &UtilityBotRuntime,
-        rotation: bool,
-    ) -> BotTokenReloadEntry {
-        let role = runtime.role;
-        let bot_name = role.alias();
-        let credential = role.credential_label();
-        if let Some(token) = crate::credential::read_bot_token(bot_name) {
+        for runtime in &self.utility_bots {
+            let bot_name = runtime.role.alias();
+            let Some(token) = crate::credential::read_utility_bot_token(runtime.role) else {
+                continue;
+            };
             let http = Arc::new(adk_runtime::services::discord_http::build_serenity_http(
                 &format!("Bot {token}"),
             ));
             *runtime.http.lock().await = Some(http);
-            // Invalidate the cached user-id so the next utility call re-resolves
-            // it via the rotated token; otherwise a stale id from a revoked bot
-            // account could leak into routing.
-            let mut user_id = runtime.user_id.lock().await;
-            *user_id = None;
+            *runtime.user_id.lock().await = None;
             runtime.token_generation.fetch_add(1, Ordering::SeqCst);
             let ts = chrono::Local::now().format("%H:%M:%S");
-            let emoji = role.log_emoji();
-            let action = if rotation { "reloaded" } else { "loaded" };
-            tracing::info!(
-                "  [{ts}] {emoji} {bot_name} bot {action} for /api/discord/send routing"
-            );
-            return BotTokenReloadEntry {
-                bot: bot_name,
-                credential,
-                status: BotTokenReloadStatus::Reloaded,
-                reloaded: true,
-                previous_client_kept: false,
-                user_id_cache_invalidated: true,
-            };
-        }
-
-        let previous_client_kept = runtime.http.lock().await.is_some();
-        if rotation {
-            tracing::warn!(
-                bot = bot_name,
-                "reload_bot_tokens: credential file missing or invalid; keeping previous client"
-            );
-        }
-        BotTokenReloadEntry {
-            bot: bot_name,
-            credential,
-            status: BotTokenReloadStatus::MissingOrInvalid,
-            reloaded: false,
-            previous_client_kept,
-            user_id_cache_invalidated: false,
-        }
-    }
-
-    async fn runtime_root_unavailable_reload_entry(
-        &self,
-        runtime: &UtilityBotRuntime,
-    ) -> BotTokenReloadEntry {
-        BotTokenReloadEntry {
-            bot: runtime.role.alias(),
-            credential: runtime.role.credential_label(),
-            status: BotTokenReloadStatus::RuntimeRootUnavailable,
-            reloaded: false,
-            previous_client_kept: runtime.http.lock().await.is_some(),
-            user_id_cache_invalidated: false,
+            let emoji = runtime.role.log_emoji();
+            tracing::info!("  [{ts}] {emoji} {bot_name} bot loaded for /api/discord/send routing");
         }
     }
 

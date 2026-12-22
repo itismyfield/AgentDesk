@@ -24,7 +24,7 @@ extract_function() {
     ' "${2:-${DEPLOY_SH%/*}/lib/deploy_rollback.sh}" "${DEPLOY_SH%/*}/lib/deploy_source.sh"
 }
 
-for fn in _rollback_release_binary _manifest_latest_migration_name _migration_floor_may_advance \
+for fn in _rollback_release_binary _manifest_source_field _migration_floor_may_advance _latest_postgres_migration_path \
     _rollback_would_brick_on_migration _prepare_release_source_provenance _write_release_source_manifest; do
     body="$(extract_function "$fn")"
     if [ -z "$body" ]; then
@@ -139,15 +139,55 @@ fi
 echo "== the migration guard judges the rollback target's record, not the new one =="
 eval "$(extract_function _rollback_would_brick_on_migration)"
 setup_root migration-guard
-mkdir -p "$ADK_REL/migrations"
+mkdir -p "$ADK_REL/migrations/postgres"
 printf '{"latest_postgres_migration":"0002_new.sql"}\n' >"$LIVE"
 printf '{"latest_postgres_migration":"0001_old.sql"}\n' >"$LIVE.prev"
-_latest_postgres_migration_path() { echo "$ADK_REL/migrations/0002_new.sql"; }
+REPO="$ADK_REL"
+: >"$REPO/migrations/postgres/0002_new.sql"
 RELEASE_SOURCE_ROLLBACK_RECORD="$LIVE.prev"
 if _rollback_would_brick_on_migration 2>/dev/null; then
     pass "rollback onto 0001 refused after 0002 was recorded for the new binary"
 else
     fail "migration guard read the new binary's record and allowed the rollback"
+fi
+
+echo "== a timestamp migration merged late still blocks the rollback =="
+setup_root timestamp-guard
+REPO="$TMP_ROOT/timestamp-repo"
+mkdir -p "$REPO/migrations/postgres"
+git -C "$REPO" init -q
+commit_repo() {
+    git -C "$REPO" add -A
+    git -C "$REPO" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m "$1"
+    git -C "$REPO" rev-parse HEAD
+}
+: >"$REPO/migrations/postgres/0255_old.sql"
+echo 'SELECT 1;' >"$REPO/migrations/postgres/20261222233000_late.sql"
+RELEASE_SOURCE_ROLLBACK_RECORD="$LIVE.prev"
+printf '{"repo_head":"%s","latest_postgres_migration":"20261222233000_late.sql"}\n' "$(commit_repo deployed)" >"$LIVE.prev"
+if [ "$(basename "$(_latest_postgres_migration_path)")" = 20261222233000_late.sql ]; then
+    pass "the timestamp migration is the latest one after 0255"
+else
+    fail "latest migration resolved to '$(_latest_postgres_migration_path)'"
+fi
+commit_repo "code only" >/dev/null
+if _rollback_would_brick_on_migration 2>/dev/null; then
+    fail "rollback refused although no migration was added"
+else
+    pass "rollback allowed while the migrations are the same"
+fi
+echo 'SELECT 2;' >"$REPO/migrations/postgres/20261222120000_early.sql"
+commit_repo "merged late with an earlier timestamp" >/dev/null
+if _rollback_would_brick_on_migration 2>/dev/null; then
+    pass "rollback refused after an earlier-numbered migration was added"
+else
+    fail "an earlier-numbered new migration did not block the rollback"
+fi
+printf '{"repo_head":"0000000000000000000000000000000000000001","latest_postgres_migration":"20261222233000_late.sql"}\n' >"$LIVE.prev"
+if _rollback_would_brick_on_migration 2>/dev/null; then
+    pass "rollback refused when the previous source is unknown to this clone"
+else
+    fail "an unresolvable previous source allowed the rollback"
 fi
 
 echo "== release provenance describes only the staged source =="

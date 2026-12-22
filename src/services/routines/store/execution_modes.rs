@@ -2,8 +2,9 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::services::routines::execution_mode::RunnerSpec;
-use crate::services::routines::execution_mode::{ClaimDefinitionRow, StoredExecutionDefinition};
+use crate::services::routines::execution_mode::{
+    ClaimDefinitionRow, RoutineExecutionMode, RunnerSpec, StoredExecutionDefinition,
+};
 
 impl RoutineStore {
     pub(super) async fn insert_scheduled_run(
@@ -31,7 +32,7 @@ impl RoutineStore {
     ) -> Result<()> {
         let row: ClaimDefinitionRow = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
-                    headless_failure_notice_limit, agent_id, discord_thread_id, wake_on_check, expires_at
+                    headless_failure_notice_limit, agent_id, discord_thread_id, post_prompt, wake_on_check, expires_at
              FROM routines WHERE id = $1",
         )
         .bind(routine_id)
@@ -77,6 +78,33 @@ impl RoutineStore {
         .await
         .map_err(|e| anyhow!("read routine run {run_id} execution mode: {e}"))?;
         mode.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its mode"))
+    }
+
+    pub async fn run_delivery_spec(
+        &self,
+        run_id: &str,
+    ) -> Result<(Option<RoutineExecutionMode>, bool)> {
+        let spec: Option<Value> =
+            sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(&*self.pool)
+                .await
+                .map_err(|e| anyhow!("read routine run {run_id} delivery spec: {e}"))?;
+        let spec = spec.unwrap_or_default();
+        let mode = match &spec["execution_mode"] {
+            Value::Null => None,
+            raw => Some(
+                raw.as_str()
+                    .and_then(RoutineExecutionMode::parse)
+                    .ok_or_else(|| anyhow!("routine run {run_id} has an invalid execution mode"))?,
+            ),
+        };
+        let post_prompt = match spec["post_prompt"] {
+            Value::Null => true,
+            Value::Bool(value) => value,
+            _ => return Err(anyhow!("routine run {run_id} has an invalid post_prompt")),
+        };
+        Ok((mode, post_prompt))
     }
 
     pub(in crate::services::routines) async fn run_script_flags(

@@ -3,8 +3,10 @@
 use crate::services::provider::ProviderRuntimeExt;
 use crate::services::session_forwarding::probe::ProbeError;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, RwLock};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -104,12 +106,22 @@ fn provider_reasons(provider: Option<&ProviderEvidence>, profile: &str) -> Vec<S
     let Some(provider) = provider else {
         return vec!["provider_not_probed".into()];
     };
+    if provider.failure.as_deref() == Some("provider_probe_timeout") {
+        return vec!["provider_probe_timeout".into()];
+    }
     let mut reasons = Vec::new();
     if !provider.cli_usable {
         reasons.push("provider_cli_unavailable".into());
     }
     if provider.credential_profiles.get(profile) != Some(&true) {
-        reasons.push("provider_credentials_missing".into());
+        reasons.push(
+            if provider.failure.as_deref() == Some("credential_probe_timeout") {
+                "provider_credential_probe_timeout"
+            } else {
+                "provider_credentials_missing"
+            }
+            .into(),
+        );
     }
     reasons
 }
@@ -146,18 +158,29 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
         return reasons;
     }
 
-    // Gateway startup can race the first registry probe. Check just this provider.
-    let provider = provider.clone();
-    tokio::task::spawn_blocking(move || {
+    let kind = provider.clone();
+    let task = tokio::task::spawn_blocking(move || {
         let catalog = provider_auth_profile::queries::provider_auth_catalog();
-        gateway_provider_reasons(
-            collect_fresh_provider(&provider, &catalog).ok().as_ref(),
-            &provider,
-            &profile,
-        )
-    })
-    .await
-    .unwrap_or_else(|_| vec!["execution_evidence_unavailable".into()])
+        collect_fresh_provider(&kind, &catalog)
+    });
+    let result = match tokio::time::timeout(PROVIDER_PROBE_TIMEOUT, task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(ProbeError::Unavailable),
+        Err(_) => Err(ProbeError::Timeout),
+    };
+    gateway_probe_reasons(result, provider, &profile)
+}
+
+fn gateway_probe_reasons(
+    result: Result<ProviderEvidence, ProbeError>,
+    provider: &ProviderKind,
+    profile: &str,
+) -> Vec<String> {
+    match result {
+        Ok(evidence) => gateway_provider_reasons(Some(&evidence), provider, profile),
+        Err(ProbeError::Timeout) => vec!["provider_probe_timeout".into()],
+        Err(_) => vec!["execution_evidence_unavailable".into()],
+    }
 }
 
 /// The first online peer whose fresh published evidence can execute this
@@ -399,7 +422,23 @@ pub(crate) fn publish(capabilities: &mut serde_json::Map<String, Value>) {
     );
 }
 
+const KEYCHAIN_CAPTURE_TIMEOUT: Duration = Duration::from_secs(4);
+const AUX_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const PROVIDER_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const COLLECTION_LIMIT: Duration = Duration::from_secs(10);
+
+const _: () = {
+    assert!(
+        platform::binary_resolver::VERSION_PROBE_TIMEOUT.as_millis()
+            < AUX_PROBE_TIMEOUT.as_millis()
+    );
+    assert!(KEYCHAIN_CAPTURE_TIMEOUT.as_millis() < AUX_PROBE_TIMEOUT.as_millis());
+    assert!(AUX_PROBE_TIMEOUT.as_millis() < PROVIDER_PROBE_TIMEOUT.as_millis());
+    assert!(PROVIDER_PROBE_TIMEOUT.as_millis() < COLLECTION_LIMIT.as_millis());
+    assert!(COLLECTION_LIMIT.as_millis() < 11_000);
+    assert!(13_000 < PROBE_INTERVAL.as_millis());
+    assert!(PROBE_INTERVAL.as_millis() * 4 <= PROBE_TTL_MS as u128);
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -468,6 +507,9 @@ impl ProviderObservation {
             .iter()
             .filter_map(|entry| {
                 let evidence = probe.providers.get(entry.id)?;
+                if evidence.failure.as_deref() == Some("provider_probe_timeout") {
+                    return None;
+                }
                 let mut check = ProviderCheck {
                     cli_installed: evidence.cli_installed,
                     cli_usable: evidence.cli_usable,
@@ -604,66 +646,93 @@ pub async fn refresh(config: Arc<Config>) -> Result<ProviderObservation, ProbeEr
 }
 
 fn collect(config: &Config, start: std::time::Instant) -> Result<ExecutionProbe, ProbeError> {
-    let observed_at_ms = chrono::Utc::now().timestamp_millis();
     let catalog = provider_auth_profile::queries::provider_auth_catalog();
+    collect_with(
+        config,
+        start,
+        ProbeBudgets {
+            collection: COLLECTION_LIMIT,
+            provider: PROVIDER_PROBE_TIMEOUT,
+            auxiliary: AUX_PROBE_TIMEOUT,
+        },
+        move |kind| collect_fresh_provider(kind, &catalog),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct ProbeBudgets {
+    collection: Duration,
+    provider: Duration,
+    auxiliary: Duration,
+}
+
+fn collect_with(
+    config: &Config,
+    start: std::time::Instant,
+    budgets: ProbeBudgets,
+    probe: impl Fn(&ProviderKind) -> Result<ProviderEvidence, ProbeError> + Send + Sync + 'static,
+) -> Result<ExecutionProbe, ProbeError> {
+    let observed_at_ms = chrono::Utc::now().timestamp_millis();
+    let limit = start + budgets.collection;
+    let deadline = limit.min(start + budgets.provider);
+    let probe = Arc::new(probe);
     let mut providers = BTreeMap::new();
+    let (tx, rx) = mpsc::channel();
     for entry in crate::services::provider::provider_registry() {
-        if start.elapsed() >= COLLECTION_LIMIT {
-            return Err(ProbeError::Timeout);
+        let Some(kind) = entry.kind() else { continue };
+        providers.insert(
+            entry.id.to_owned(),
+            ProviderEvidence {
+                cli_installed: false,
+                cli_usable: false,
+                version: None,
+                failure: Some("provider_probe_timeout".into()),
+                credential_profiles: BTreeMap::new(),
+                authentication_verified: false,
+                quota_verified: false,
+            },
+        );
+        let tx = tx.clone();
+        let probe = probe.clone();
+        thread::spawn(move || {
+            if let Ok(evidence) = probe(&kind)
+                && Instant::now() < deadline
+            {
+                let _ = tx.send((entry.id, evidence));
+            }
+        });
+    }
+    drop(tx);
+    let auxiliary = limit.min(start + budgets.auxiliary);
+    let (tx, aux) = mpsc::channel();
+    collect_tools(config, tx.clone());
+    collect_repositories(config, auxiliary, tx);
+    let mut tools = BTreeMap::new();
+    let mut repositories = BTreeMap::new();
+    while let Ok(item) = aux.recv_timeout(auxiliary.saturating_duration_since(Instant::now())) {
+        if Instant::now() >= auxiliary {
+            break;
         }
-        if let Some(kind) = entry.kind() {
-            providers.insert(
-                entry.id.to_owned(),
-                collect_fresh_provider(&kind, &catalog)?,
-            );
+        match item {
+            Auxiliary::Tool(name, present) => {
+                tools.insert(name, present);
+            }
+            Auxiliary::Repository(id, ready) => {
+                repositories.insert(id, ready);
+            }
         }
     }
-    if start.elapsed() >= COLLECTION_LIMIT {
+    drop(aux);
+    let mut completed = false;
+    while let Ok((id, evidence)) =
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        completed = true;
+        providers.insert(id.to_owned(), evidence);
+    }
+    if !completed || Instant::now() >= limit {
         return Err(ProbeError::Timeout);
     }
-    let mut tool_names = vec!["git"];
-    if let Some(configured) = config
-        .cluster
-        .capabilities
-        .get("tools")
-        .and_then(Value::as_array)
-    {
-        tool_names.extend(configured.iter().filter_map(Value::as_str).take(32));
-    }
-    let tools: BTreeMap<_, _> = tool_names
-        .into_iter()
-        .filter(|name| {
-            !name.is_empty()
-                && name.len() <= 64
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        })
-        .map(|name| {
-            (
-                name.to_owned(),
-                platform::binary_resolver::resolve_binary_with_login_shell(name).is_some(),
-            )
-        })
-        .collect();
-    let repositories = config
-        .github
-        .repo_dirs
-        .keys()
-        .take(64)
-        .map(|id| {
-            let ready = crate::services::git::resolve_repo_dir_for_id(Some(id))
-                .ok()
-                .flatten()
-                .is_some_and(|path| {
-                    std::path::Path::new(&path).is_dir()
-                        && crate::services::git::repo_resolver::repo_id_for_dir(&path).as_deref()
-                            == Some(id)
-                });
-            (id.clone(), ready)
-        })
-        .collect();
-    let backends = vec!["process".into()];
     let root = crate::config::runtime_root().unwrap_or_else(|| config.data.dir.clone());
     Ok(ExecutionProbe {
         schema: 1,
@@ -677,9 +746,63 @@ fn collect(config: &Config, start: std::time::Instant) -> Result<ExecutionProbe,
         providers,
         tools,
         repositories,
-        backends,
+        backends: vec!["process".into()],
         disk_free_bytes: crate::services::disk_monitor::probe(&root).map(|p| p.free_bytes),
     })
+}
+
+enum Auxiliary {
+    Tool(String, bool),
+    Repository(String, bool),
+}
+
+fn collect_tools(config: &Config, tx: mpsc::Sender<Auxiliary>) {
+    let configured = config.cluster.capabilities.get("tools").cloned();
+    thread::spawn(move || {
+        let mut tool_names = vec!["git"];
+        if let Some(configured) = configured.as_ref().and_then(Value::as_array) {
+            tool_names.extend(configured.iter().filter_map(Value::as_str).take(32));
+        }
+        let names: Vec<_> = tool_names
+            .into_iter()
+            .filter(|name| {
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            })
+            .collect();
+        for (name, path) in platform::binary_resolver::resolve_binaries_with_shared_path(&names) {
+            if tx
+                .send(Auxiliary::Tool(name.to_owned(), path.is_some()))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
+fn collect_repositories(config: &Config, deadline: Instant, tx: mpsc::Sender<Auxiliary>) {
+    let ids: Vec<_> = config.github.repo_dirs.keys().take(64).cloned().collect();
+    let workers = ids.len().min(4);
+    let queue = Arc::new(std::sync::Mutex::new(ids.into_iter()));
+    for _ in 0..workers {
+        let tx = tx.clone();
+        let queue = queue.clone();
+        thread::spawn(move || {
+            while Instant::now() < deadline {
+                let Some(id) = queue.lock().ok().and_then(|mut ids| ids.next()) else {
+                    break;
+                };
+                let ready = crate::services::git::repo_resolver::verified_repo_dir(&id);
+                if tx.send(Auxiliary::Repository(id, ready)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
 }
 
 fn capture_keychain(mut command: std::process::Command) -> Result<Option<Vec<u8>>, ()> {
@@ -697,7 +820,7 @@ fn capture_keychain(mut command: std::process::Command) -> Result<Option<Vec<u8>
     else {
         return Ok(None);
     };
-    match capture_group_output(child, Duration::from_secs(2), 64 * 1024, || false) {
+    match capture_group_output(child, KEYCHAIN_CAPTURE_TIMEOUT, 64 * 1024, || false) {
         Ok(output) if output.stop == GroupStop::Exited && !output.capture_incomplete => {
             Ok(output.status.success().then_some(output.stdout.bytes))
         }
@@ -709,8 +832,16 @@ fn collect_fresh_provider(
     kind: &ProviderKind,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> Result<ProviderEvidence, ProbeError> {
-    let id = kind.as_str();
     let entry = kind.registry_entry().ok_or(ProbeError::Unavailable)?;
+    let login_fixture = *kind == ProviderKind::Claude
+        && crate::config::test_instance::environment::claude_login_enabled();
+    let credential = thread::spawn(move || {
+        if login_fixture {
+            Ok(crate::config::test_instance::environment::claude_login_presence().unwrap_or(false))
+        } else {
+            provider_auth::readiness_credential_present(entry.id, &entry.auth, capture_keychain)
+        }
+    });
     let resolution = if *kind == ProviderKind::Claude {
         crate::services::claude_command::ClaudeBinary::resolve()
             .ok()
@@ -726,26 +857,39 @@ fn collect_fresh_provider(
     let (version, failure) = resolved
         .map(|(path, r)| platform::binary_resolver::probe_resolved_binary_version(path, r))
         .unwrap_or_default();
-    let login_fixture = *kind == ProviderKind::Claude
-        && crate::config::test_instance::environment::claude_login_enabled();
-    let default_present = if login_fixture {
-        crate::config::test_instance::environment::claude_login_presence().unwrap_or(false)
-    } else {
-        provider_auth::readiness_credential_present(id, &entry.auth, capture_keychain)
-            .map_err(|_| ProbeError::Timeout)?
-    };
-    Ok(ProviderEvidence {
-        cli_installed: resolved.is_some(),
+    let default_present = credential.join().map_err(|_| ProbeError::Unavailable)?;
+    Ok(provider_evidence(
+        resolved.is_some(),
+        version,
+        failure,
+        default_present,
+        |present| credential_profiles(kind, catalog, present),
+    ))
+}
+
+fn provider_evidence(
+    cli_installed: bool,
+    version: Option<String>,
+    failure: Option<String>,
+    default_present: Result<bool, ()>,
+    profiles: impl FnOnce(bool) -> BTreeMap<String, bool>,
+) -> ProviderEvidence {
+    ProviderEvidence {
+        cli_installed,
         cli_usable: version.is_some() && failure.is_none(),
         version: version
             .as_deref()
             .and_then(version_number)
             .map(str::to_owned),
-        failure,
-        credential_profiles: credential_profiles(kind, catalog, default_present),
+        failure: if default_present.is_err() {
+            Some("credential_probe_timeout".into())
+        } else {
+            failure
+        },
+        credential_profiles: profiles(default_present.unwrap_or(false)),
         authentication_verified: false,
         quota_verified: false,
-    })
+    }
 }
 
 fn credential_profiles(

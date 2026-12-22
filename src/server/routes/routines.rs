@@ -55,6 +55,8 @@ pub struct AttachRoutineBody {
     pub discord_thread_id: Option<String>,
     pub execution_mode: Option<String>,
     pub runner: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    post_prompt: Option<Option<bool>>,
     pub wake_on_check: Option<bool>,
     pub one_shot: Option<bool>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -78,6 +80,8 @@ pub struct PatchRoutineBody {
     runner: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     agent_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    post_prompt: Option<Option<bool>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -120,6 +124,7 @@ impl PatchRoutineBody {
         RoutinePatch {
             execution_definition,
             agent_id: self.agent_id.flatten(),
+            post_prompt: self.post_prompt.flatten(),
             name: self.name,
             schedule: self.schedule,
             next_due_at: self.next_due_at,
@@ -130,8 +135,6 @@ impl PatchRoutineBody {
     }
 }
 
-#[path = "routines/audit.rs"]
-mod audit;
 #[cfg(test)]
 #[path = "routines/execution_mode_http_tests.rs"]
 mod execution_mode_http_tests;
@@ -145,9 +148,9 @@ mod helpers;
 mod responses;
 
 pub use self::handlers::{
-    attach_routine, delete_routine, detach_routine, get_routine, list_routine_runs, list_routines,
-    patch_routine, pause_routine, resume_routine, routine_metrics, routine_run_archive,
-    run_routine_now, search_routine_run_results,
+    attach_routine, detach_routine, list_routine_runs, list_routines, patch_routine, pause_routine,
+    resume_routine, routine_metrics, routine_run_archive, run_routine_now,
+    search_routine_run_results,
 };
 
 #[cfg(test)]

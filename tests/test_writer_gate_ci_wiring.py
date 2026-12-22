@@ -74,8 +74,6 @@ class WriterGateCiWiringTests(unittest.TestCase):
             prefetch = {
                 'source scripts/ci/nextest-timing-prefetch.sh "$RUNNER_TEMP"',
                 'nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \\',
-                'nextest_phase relay python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"',
-                'nextest_phase source-compare python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \\',
                 'nextest_phase plan python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \\',
                 'nextest_phase selector python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"',
             }

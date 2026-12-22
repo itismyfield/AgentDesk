@@ -2141,7 +2141,7 @@ mod rebind_origin_reap_tests {
             0, // request_owner
             0, // user_msg_id
             0, // current_msg_id
-            "/api/inflight/rebind".to_string(),
+            "adopted session".to_string(),
             None,
             Some(format!("AgentDesk-codex-adk-cdx-{channel_id}")),
             Some("/tmp/out.jsonl".to_string()),

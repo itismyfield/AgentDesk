@@ -41,12 +41,6 @@ pub struct LoginCompleteBody {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct AuthProfilePatchBody {
-    #[serde(default, deserialize_with = "deserialize_auth_profile_patch")]
-    pub auth_profile: Option<Value>,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct PrimaryProfileBody {
     #[serde(default)]
     pub profile_id: Option<String>,
@@ -61,7 +55,7 @@ pub(super) fn deserialize_auth_profile_patch<'de, D: serde::Deserializer<'de>>(
 /// GET /api/provider-auth-profiles
 pub async fn list_provider_auth_profiles(
     State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<ProviderAuthProfilesResponse>)> {
     let catalog = queries::provider_auth_catalog();
     let primary_profiles = queries::provider_auth_primary_profiles();
     let bindings = queries::list_profile_bindings();
@@ -114,32 +108,80 @@ pub async fn list_provider_auth_profiles(
                 &usage_by_key,
             ));
         }
-        providers.push(json!({
-            "id": id,
-            "default_home": default_home,
-            "primary_profile_id": primary_profiles.get(*id).cloned().unwrap_or_else(|| "default".to_string()),
-            "accounts": accounts,
-        }));
+        providers.push(ProviderAuthProvider {
+            id,
+            default_home,
+            primary_profile_id: primary_profiles
+                .get(*id)
+                .cloned()
+                .unwrap_or_else(|| "default".to_string()),
+            accounts,
+        });
     }
 
-    let agent_profile_overrides: Vec<Value> = bindings
+    let agent_profile_overrides = bindings
         .iter()
         .filter(|binding| binding.channel_id.is_none())
-        .map(|binding| {
-            json!({
-                "agent_id": binding.agent_id.clone(),
-                "provider": binding.provider.clone(),
-                "profile_id": if binding.is_explicit { Value::String(binding.profile_id.clone()) } else { Value::Null },
-            })
+        .map(|binding| AgentAuthProfileOverride {
+            agent_id: binding.agent_id.clone(),
+            provider: binding.provider.clone(),
+            profile_id: binding.is_explicit.then(|| binding.profile_id.clone()),
         })
         .collect();
     Ok((
         StatusCode::OK,
-        Json(json!({
-            "providers": providers,
-            "agent_profile_overrides": agent_profile_overrides,
-        })),
+        Json(ProviderAuthProfilesResponse {
+            providers,
+            agent_profile_overrides,
+        }),
     ))
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct ProviderAuthProfilesResponse {
+    providers: Vec<ProviderAuthProvider>,
+    agent_profile_overrides: Vec<AgentAuthProfileOverride>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct ProviderAuthProvider {
+    id: &'static str,
+    default_home: String,
+    primary_profile_id: String,
+    accounts: Vec<ProviderAuthAccount>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct ProviderAuthAccount {
+    id: String,
+    home: String,
+    bound_agents: Vec<String>,
+    bound_channels: Vec<String>,
+    usage: Option<ProviderAuthUsage>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct ProviderAuthUsage {
+    #[cfg_attr(
+        test,
+        ts(as = "Vec<crate::services::analytics::api_usage::RateLimitBucket>")
+    )]
+    buckets: Vec<Value>,
+    stale: bool,
+    unsupported: bool,
+    reason: Option<String>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct AgentAuthProfileOverride {
+    agent_id: String,
+    provider: String,
+    profile_id: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -373,26 +415,6 @@ pub fn apply_agent_auth_profile_patch(
         .map_err(write_error)
 }
 
-/// PATCH /api/channels/{id}
-pub async fn patch_channel_auth_profile(
-    Path(channel_id): Path<String>,
-    Json(body): Json<AuthProfilePatchBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    let Some(value) = body.auth_profile.as_ref() else {
-        return Err(AppError::bad_request("auth_profile is required"));
-    };
-    repository::set_channel_auth_profile(&channel_id, parse_auth_profile_patch(value)?)
-        .map_err(write_error)?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "channel_id": channel_id,
-            "auth_profile": value,
-        })),
-    ))
-}
-
 fn parse_auth_profile_patch(value: &Value) -> Result<Option<&str>, AppError> {
     match value {
         Value::Null => Ok(None),
@@ -419,7 +441,7 @@ fn account_payload(
     provider: &ProviderKind,
     bindings: &[ProfileBinding],
     usage_by_key: &HashMap<(String, String), Value>,
-) -> Value {
+) -> ProviderAuthAccount {
     let mut bound_agents: Vec<String> = bindings
         .iter()
         .filter(|binding| {
@@ -440,22 +462,19 @@ fn account_payload(
     bound_channels.dedup();
     let usage = usage_by_key
         .get(&(provider.as_str().to_string(), profile_id.to_string()))
-        .cloned()
-        .map(|entry| {
-            json!({
-                "buckets": entry.get("buckets").cloned().unwrap_or_else(|| json!([])),
-                "stale": entry.get("stale").and_then(Value::as_bool).unwrap_or(false),
-                "unsupported": entry.get("unsupported").and_then(Value::as_bool).unwrap_or(false),
-                "reason": entry.get("reason").cloned().unwrap_or(Value::Null),
-            })
+        .map(|entry| ProviderAuthUsage {
+            buckets: entry["buckets"].as_array().cloned().unwrap_or_default(),
+            stale: entry["stale"].as_bool().unwrap_or(false),
+            unsupported: entry["unsupported"].as_bool().unwrap_or(false),
+            reason: entry["reason"].as_str().map(str::to_string),
         });
-    json!({
-        "id": profile_id,
-        "home": home,
-        "bound_agents": bound_agents,
-        "bound_channels": bound_channels,
-        "usage": usage,
-    })
+    ProviderAuthAccount {
+        id: profile_id.to_string(),
+        home: home.to_string(),
+        bound_agents,
+        bound_channels,
+        usage,
+    }
 }
 
 fn spawn_login_tmux(
@@ -593,6 +612,7 @@ mod tests {
             &bindings,
             &usage,
         );
+        let account = json!(account);
         assert_eq!(account["id"], "work");
         assert_eq!(account["bound_agents"], json!(["coder"]));
         assert_eq!(account["usage"]["buckets"][0]["used"], 20);
@@ -603,9 +623,7 @@ mod tests {
 
     #[test]
     fn provider_auth_profile_writes_preserve_http_error_contract() {
-        use repository::{
-            remove_provider_auth_profile, set_agent_auth_profile, set_channel_auth_profile,
-        };
+        use repository::{remove_provider_auth_profile, set_agent_auth_profile};
         use std::fs;
 
         let remove = |id: &str| remove_provider_auth_profile(id, "codex");
@@ -649,13 +667,12 @@ provider_auth_fallbacks: {codex: {fallback_profile: fallback}}
         cases.extend([
             (remove("absent"), StatusCode::NOT_FOUND, "auth profile 'absent' not found".into()),
             (set_agent_auth_profile("absent", None), StatusCode::NOT_FOUND, format!("agent 'absent' not found in '{}'", org.display())),
-            (set_channel_auth_profile("absent", None), StatusCode::NOT_FOUND, format!("channel 'absent' not found in '{}'", org.display())),
             (remove("agent-only"), StatusCode::CONFLICT, "auth profile 'agent-only' is still bound to agents [worker] or channels []; select default first".into()),
             (remove("channel-only"), StatusCode::CONFLICT, "auth profile 'channel-only' is still bound to agents [] or channels [42]; select default first".into()),
             (remove("fallback"), StatusCode::CONFLICT, "auth profile 'fallback' is still bound to a fallback policy; detach it first".into()),
             (remove("primary"), StatusCode::BAD_REQUEST, "auth profile 'primary' is the provider primary; select another primary first".into()),
             (set_agent_auth_profile("worker", Some("absent")), StatusCode::BAD_REQUEST, "unknown auth_profile 'absent'".into()),
-            (set_channel_auth_profile("42", Some("alternate")), StatusCode::BAD_REQUEST, "auth_profile 'alternate' provider 'claude' does not match channel '42' provider 'codex'".into()),
+            (set_agent_auth_profile("worker", Some("alternate")), StatusCode::BAD_REQUEST, "auth_profile 'alternate' provider 'claude' does not match agent 'worker' provider 'codex'".into()),
         ]);
         for (result, expected, message) in cases {
             let (status, Json(body)) = write_error(result.unwrap_err()).into_json_response();
@@ -674,11 +691,6 @@ provider_auth_fallbacks: {codex: {fallback_profile: fallback}}
             parse_auth_profile_patch(&json!("default")).unwrap(),
             Some("default")
         );
-        let explicit: AuthProfilePatchBody =
-            serde_json::from_value(json!({"auth_profile": null})).unwrap();
-        assert_eq!(explicit.auth_profile, Some(Value::Null));
-        let absent: AuthProfilePatchBody = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(absent.auth_profile, None);
         let agent_body: super::super::agents_crud::UpdateAgentBody =
             serde_json::from_value(json!({"auth_profile": null})).unwrap();
         assert!(format!("{agent_body:?}").contains("auth_profile: Some(Null)"));

@@ -1,7 +1,8 @@
 use super::host_input;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
-use crate::services::tui_input::literal_chunks::split_literal_chunks;
-const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
+pub use crate::services::tui_input::prompt_plan::{
+    PromptReadinessSnapshot, TuiInputAction, plan_prompt_submit,
+};
 
 #[cfg(unix)]
 pub mod compact;
@@ -27,44 +28,10 @@ pub(crate) use modal::pane_shows_codex_interactive_modal;
 
 const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
 const PROMPT_READY_DEBUG_TAIL_BYTES: usize = 4096;
-pub const PROMPT_READY_CANCELLED_ERROR: &str = "codex tui prompt readiness wait cancelled";
+pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LEGACY_INPUT.cancelled();
 
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
     error.starts_with("timeout waiting for codex tui")
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PromptReadinessSnapshot {
-    pub composer_marker_detected: bool,
-    pub tmux_pane_alive: bool,
-    pub capture_available: bool,
-    pub pane_tail: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TuiInputAction {
-    Literal(String),
-    PasteBuffer(String),
-    Enter,
-    Escape,
-}
-
-/// Plan the sequence of tmux input actions required to deliver `prompt`
-/// to a Codex TUI composer. Multiline prompts use a paste buffer so
-/// embedded newlines do not get interpreted as `Enter` submissions.
-pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
-    validate_prompt_text(prompt)?;
-    validate_prompt_not_empty(prompt)?;
-    let mut actions = if prompt.contains(['\n', '\r']) {
-        vec![TuiInputAction::PasteBuffer(prompt.to_string())]
-    } else {
-        split_literal_chunks(prompt, DEFAULT_LITERAL_CHUNK_CHARS)
-            .into_iter()
-            .map(TuiInputAction::Literal)
-            .collect::<Vec<_>>()
-    };
-    actions.push(TuiInputAction::Enter);
-    Ok(actions)
 }
 
 #[derive(Debug)]
@@ -99,41 +66,14 @@ pub enum CodexPaneBusySignal {
 }
 
 fn prompt_ready_debug_tail(pane: &str) -> String {
-    let mut lines = pane
-        .lines()
-        .rev()
-        .take(PROMPT_READY_DEBUG_TAIL_LINES)
-        .map(|line| line.trim_end_matches('\r'))
-        .collect::<Vec<_>>();
-    lines.reverse();
-    let tail = lines.join("\n");
-    crate::utils::format::safe_suffix(tail.trim(), PROMPT_READY_DEBUG_TAIL_BYTES).to_string()
+    let tail =
+        crate::services::tui_input::prompt_plan::debug_tail(pane, PROMPT_READY_DEBUG_TAIL_LINES);
+    crate::utils::format::safe_suffix(&tail, PROMPT_READY_DEBUG_TAIL_BYTES).to_string()
 }
-
-fn validate_prompt_text(input: &str) -> Result<(), String> {
-    // Block terminal control channels such as ESC bracketed-paste markers,
-    // DEL, and C1 controls before either literal send or tmux paste-buffer
-    // delivery can relay them into the hosted Codex TUI. Mirrors
-    // claude_tui::input::validate_prompt_text.
-    if input
-        .chars()
-        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-    {
-        return Err("prompt contains unsupported terminal control characters".to_string());
-    }
-    Ok(())
-}
-
-fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
-    if input.trim().is_empty() {
-        return Err("prompt must contain non-whitespace text".to_string());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_input::prompt_plan::DEFAULT_LITERAL_CHUNK_CHARS;
     const CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS: std::time::Duration =
         std::time::Duration::from_secs(90);
 
@@ -237,25 +177,6 @@ mod tests {
     // ------------------------------------------------------------------
     // plan_prompt_submit
     // ------------------------------------------------------------------
-
-    // U-3+ Bare ESC / BEL / FF must all be rejected by the validator before
-    // any tmux delivery — mirrors claude_tui::input coverage.
-    #[test]
-    fn bare_control_bytes_are_rejected() {
-        for prompt in [
-            "hello\u{1b}stop", // bare ESC
-            "ring\u{07}bell",  // BEL
-            "form\u{0c}feed",  // FF
-            "hello\u{7f}",     // DEL
-            "hello\u{85}",     // C1 NEXT LINE
-        ] {
-            let error = plan_prompt_submit(prompt).unwrap_err();
-            assert_eq!(
-                error,
-                "prompt contains unsupported terminal control characters"
-            );
-        }
-    }
 
     // U-5 8 KiB single-line prompt → Literal chunks bounded by
     // DEFAULT_LITERAL_CHUNK_CHARS, followed by Enter, reassembling

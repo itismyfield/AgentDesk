@@ -54,7 +54,7 @@ pulldown-cmark = "0.9.6"
 rand = "0.8"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query"] }
-rquickjs = { version = "0.9", features = ["bindgen", "classes", "properties", "parallel"], optional = true }
+rquickjs = { version = "0.15", features = ["bindgen", "classes", "properties", "parallel"], optional = true }
 same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -74,15 +74,18 @@ zstd = { version = "=0.13.4", default-features = false, optional = true }
 
 [dev-dependencies]
 adk-base = { path = "../adk-base", features = ["test-support"] }
-adk-engine = { path = "../adk-engine", features = ["test-support"] }
-adk-runtime = { path = "../adk-runtime", features = ["test-support"] }
+adk-engine = { path = "../adk-engine", features = ["test-support", "dashboard-ts"] }
+adk-runtime = { path = "../adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "../adk-test-support" }
 axum = { version = "0.8", features = ["ws", "macros"] }
 filetime = "0.2"
+png = "0.18"
 proptest = { version = "1.11", default-features = false, features = ["std"] }
-rquickjs = { version = "0.9", features = ["bindgen", "classes", "properties", "parallel"] }
+reqwest = { version = "0.13", default-features = false, features = ["multipart"] }
+rquickjs = { version = "0.15", features = ["bindgen", "classes", "properties", "parallel"] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 zstd = { version = "=0.13.4", default-features = false }

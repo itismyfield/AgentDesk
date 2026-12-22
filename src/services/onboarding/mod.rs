@@ -2,8 +2,8 @@ mod channel;
 mod provider;
 
 pub use channel::{
-    ChannelsBody, ChannelsQuery, OnboardingChannelsResponse, OnboardingValidateTokenResponse,
-    ValidateTokenBody, channels, channels_post, validate_token,
+    ChannelsBody, OnboardingChannelsResponse, OnboardingValidateTokenResponse, ValidateTokenBody,
+    channels_post, validate_token,
 };
 pub use provider::{
     CheckProviderBody, GeneratePromptBody, OnboardingPromptResponse,
@@ -22,6 +22,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::app_state::AppState;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::error::{AppError, AppResult};
 use crate::utils::discord::parse_owner_id;
 
@@ -35,6 +36,7 @@ const MAX_ONBOARDING_DRAFT_PROVIDER_STATUSES: usize = 8;
 const MAX_ONBOARDING_DRAFT_FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
 const ONBOARDING_NEW_AGENT_STATUS: &str = "idle";
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct OnboardingDraftBotInfo {
@@ -44,6 +46,7 @@ struct OnboardingDraftBotInfo {
     error: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct OnboardingDraftProviderBot {
@@ -62,6 +65,7 @@ impl Default for OnboardingDraftProviderBot {
     }
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct OnboardingDraftProviderStatus {
@@ -70,6 +74,7 @@ struct OnboardingDraftProviderStatus {
     version: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct OnboardingDraftAgent {
@@ -82,6 +87,7 @@ struct OnboardingDraftAgent {
     custom: bool,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct OnboardingDraftChannelAssignment {
@@ -92,6 +98,7 @@ struct OnboardingDraftChannelAssignment {
     channel_name: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct OnboardingDraft {
@@ -100,9 +107,11 @@ pub struct OnboardingDraft {
     step: u8,
     #[serde(alias = "command_bots")]
     provider_bots: Vec<OnboardingDraftProviderBot>,
-    announce_token: String,
+    #[serde(alias = "announce_token")]
+    command_token: String,
     notify_token: String,
-    announce_bot_info: Option<OnboardingDraftBotInfo>,
+    #[serde(alias = "announce_bot_info")]
+    command_bot_info: Option<OnboardingDraftBotInfo>,
     notify_bot_info: Option<OnboardingDraftBotInfo>,
     provider_statuses: BTreeMap<String, OnboardingDraftProviderStatus>,
     selected_template: Option<String>,
@@ -179,7 +188,7 @@ impl OnboardingDraft {
         for bot in &mut self.provider_bots {
             bot.token.clear();
         }
-        self.announce_token.clear();
+        self.command_token.clear();
         self.notify_token.clear();
         self
     }
@@ -248,14 +257,51 @@ fn sanitize_draft_owner_id(owner_id: &str) -> String {
     }
 }
 
-fn onboarding_draft_secret_policy_value() -> serde_json::Value {
-    json!({
-        "stores_raw_tokens": false,
-        "returns_raw_tokens_in_draft": false,
-        "masked_in_status_after_completion": true,
-        "cleared_on_complete": true,
-        "cleared_on_delete": true,
-    })
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct OnboardingDraftSecretPolicy {
+    stores_raw_tokens: bool,
+    returns_raw_tokens_in_draft: bool,
+    masked_in_status_after_completion: bool,
+    cleared_on_complete: bool,
+    cleared_on_delete: bool,
+}
+
+const ONBOARDING_DRAFT_SECRET_POLICY: OnboardingDraftSecretPolicy = OnboardingDraftSecretPolicy {
+    stores_raw_tokens: false,
+    returns_raw_tokens_in_draft: false,
+    masked_in_status_after_completion: true,
+    cleared_on_complete: true,
+    cleared_on_delete: true,
+};
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingDraftResponse {
+    available: bool,
+    completed: bool,
+    draft: Option<OnboardingDraft>,
+    setup_mode: OnboardingSetupMode,
+    resume_state: OnboardingResumeState,
+    completion_state: Option<OnboardingCompletionState>,
+    secret_policy: OnboardingDraftSecretPolicy,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingDraftSavedResponse {
+    ok: bool,
+    available: bool,
+    draft: OnboardingDraft,
+    secret_policy: OnboardingDraftSecretPolicy,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingDraftDeletedResponse {
+    ok: bool,
+    available: bool,
+    secret_policy: OnboardingDraftSecretPolicy,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -277,7 +323,7 @@ struct BotProviders {
 #[derive(Serialize, Default)]
 struct RedactedBotTokens {
     provider: (),
-    announce: (),
+    command: (),
     notify: (),
     provider2: (),
 }
@@ -448,7 +494,9 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
 
 /// GET /api/onboarding/draft
 /// Returns the in-progress onboarding draft, distinct from completed setup summary.
-pub async fn draft_get<R>(state: &AppState<R>) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn draft_get<R>(
+    state: &AppState<R>,
+) -> AppResult<(StatusCode, Json<OnboardingDraftResponse>)> {
     let completed = if let Some(pool) = state.pg_pool_ref() {
         match onboarding_has_agents_pg(pool).await {
             Ok(completed) => completed,
@@ -477,21 +525,23 @@ pub async fn draft_get<R>(state: &AppState<R>) -> AppResult<(StatusCode, Json<se
 
     Ok((
         StatusCode::OK,
-        Json(json!({
-            "available": available,
-            "completed": completed,
-            "draft": draft,
-            "setup_mode": onboarding_setup_mode(completed),
-            "resume_state": onboarding_resume_state(available, completion_state.as_ref()),
-            "completion_state": onboarding_completion_state_value(completion_state.as_ref()),
-            "secret_policy": onboarding_draft_secret_policy_value(),
-        })),
+        Json(OnboardingDraftResponse {
+            available,
+            completed,
+            draft,
+            setup_mode: onboarding_setup_mode(completed),
+            resume_state: onboarding_resume_state(available, completion_state.as_ref()),
+            completion_state,
+            secret_policy: ONBOARDING_DRAFT_SECRET_POLICY,
+        }),
     ))
 }
 
 /// PUT /api/onboarding/draft
 /// Persists the in-progress onboarding draft required to resume across browsers.
-pub async fn draft_put(body: OnboardingDraft) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn draft_put(
+    body: OnboardingDraft,
+) -> AppResult<(StatusCode, Json<OnboardingDraftSavedResponse>)> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| AppError::internal("cannot determine runtime root"))?;
 
@@ -506,18 +556,18 @@ pub async fn draft_put(body: OnboardingDraft) -> AppResult<(StatusCode, Json<ser
 
     Ok((
         StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "available": true,
-            "draft": draft,
-            "secret_policy": onboarding_draft_secret_policy_value(),
-        })),
+        Json(OnboardingDraftSavedResponse {
+            ok: true,
+            available: true,
+            draft,
+            secret_policy: ONBOARDING_DRAFT_SECRET_POLICY,
+        }),
     ))
 }
 
 /// DELETE /api/onboarding/draft
 /// Explicitly removes the in-progress onboarding draft.
-pub async fn draft_delete() -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn draft_delete() -> AppResult<(StatusCode, Json<OnboardingDraftDeletedResponse>)> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| AppError::internal("cannot determine runtime root"))?;
 
@@ -525,11 +575,11 @@ pub async fn draft_delete() -> AppResult<(StatusCode, Json<serde_json::Value>)> 
 
     Ok((
         StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "available": false,
-            "secret_policy": onboarding_draft_secret_policy_value(),
-        })),
+        Json(OnboardingDraftDeletedResponse {
+            ok: true,
+            available: false,
+            secret_policy: ONBOARDING_DRAFT_SECRET_POLICY,
+        }),
     ))
 }
 
@@ -538,7 +588,8 @@ pub async fn draft_delete() -> AppResult<(StatusCode, Json<serde_json::Value>)> 
 #[derive(Debug, Deserialize, Clone)]
 pub struct CompleteBody {
     pub token: String,
-    pub announce_token: Option<String>,
+    #[serde(alias = "announce_token")]
+    pub command_token: Option<String>,
     pub notify_token: Option<String>,
     pub provider_token_2: Option<String>,
     pub provider_provider_2: Option<String>,
@@ -1177,17 +1228,24 @@ fn write_credential_token(
     let credential_dir = crate::runtime_layout::credential_dir(runtime_root);
     std::fs::create_dir_all(&credential_dir).map_err(|e| e.to_string())?;
     let path = crate::runtime_layout::credential_token_path(runtime_root, bot_name);
+    let legacy_path = UtilityBotRole::from_alias(bot_name)
+        .and_then(UtilityBotRole::legacy_alias)
+        .map(|legacy| crate::runtime_layout::credential_token_path(runtime_root, legacy));
 
-    match token.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => crate::utils::secret_file::write_secret_file(&path, format!("{value}\n"))
-            .map_err(|e| e.to_string()),
-        None => {
-            if path.exists() {
-                std::fs::remove_file(path).map_err(|e| e.to_string())?;
-            }
-            Ok(())
+    let cleared = match token.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => {
+            crate::utils::secret_file::write_secret_file(&path, format!("{value}\n"))
+                .map_err(|e| e.to_string())?;
+            None
+        }
+        None => Some(path),
+    };
+    for stale in cleared.into_iter().chain(legacy_path) {
+        if stale.exists() {
+            std::fs::remove_file(stale).map_err(|e| e.to_string())?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1200,12 +1258,12 @@ mod credential_token_permission_tests {
         let root = temp.path();
         std::fs::create_dir_all(crate::runtime_layout::config_dir(root)).unwrap();
 
-        write_credential_token(root, "announce", Some("announce-token")).unwrap();
+        write_credential_token(root, "command", Some("command-token")).unwrap();
 
-        let token_path = crate::runtime_layout::credential_token_path(root, "announce");
+        let token_path = crate::runtime_layout::credential_token_path(root, "command");
         assert_eq!(
             std::fs::read_to_string(&token_path).unwrap(),
-            "announce-token\n"
+            "command-token\n"
         );
 
         #[cfg(unix)]
@@ -1597,8 +1655,9 @@ fn write_agentdesk_config(
         .map_err(|e| format!("Failed to write config {}: {e}", config_path.display()))
 }
 
-const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 5] = [
+const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 6] = [
     "onboarding_bot_token",
+    "onboarding_command_token",
     "onboarding_announce_token",
     "onboarding_notify_token",
     "onboarding_provider_token_2",
@@ -1965,7 +2024,10 @@ fn persist_complete_filesystem_artifacts(
     write_agentdesk_config(root, body, provider, resolved_channels)
         .map_err(|error| format!("failed to write agentdesk.yaml: {error}"))?;
     for (name, token) in [
-        ("announce", body.announce_token.as_deref()),
+        (
+            UtilityBotRole::Command.alias(),
+            body.command_token.as_deref(),
+        ),
         ("notify", body.notify_token.as_deref()),
     ] {
         write_credential_token(root, name, token)
@@ -1980,7 +2042,7 @@ fn persist_complete_filesystem_artifacts(
         "config_path": onboarding_config_path(root).display().to_string(),
         "workspace_root": workspaces_dir.display().to_string(),
         "workspace_count": resolved_channels.len(),
-        "announce_credential_path": credential_path("announce"),
+        "command_credential_path": credential_path(UtilityBotRole::Command.alias()),
         "notify_credential_path": credential_path("notify"),
     }))
 }
@@ -2005,7 +2067,7 @@ async fn complete_reply<R>(state: &AppState<R>, body: &CompleteBody) -> Complete
     };
 
     let discord_token = body
-        .announce_token
+        .command_token
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())

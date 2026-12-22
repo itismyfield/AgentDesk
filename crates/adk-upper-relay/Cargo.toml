@@ -17,6 +17,7 @@ workspace = true
 adk-discord = { path = "../adk-discord", features = ["test-support"] }
 adk-engine = { path = "../adk-engine", features = ["dashboard-ts"] }
 adk-runtime = { path = "../adk-runtime", features = ["test-support"] }
+png = "0.18"
 reqwest = { version = "0.13", default-features = false, features = ["multipart"] }
 serde_json = "1"
 serde_yaml = "0.9"

@@ -27,39 +27,20 @@ pub(super) fn settle(
 ) -> io::Result<()> {
     let channel = ownership_context(context)?;
     loop {
-        let mut failure = None;
-        let committed = commit_with(channel, |writer| {
-            let result = (|| {
-                validate_current()?;
-                let records = ownership_records(channel)?;
-                if records.len() as u64 != writer.last_seq {
-                    return Err(invalid("Codex writer/history revision mismatch"));
-                }
-                let fold = fold_records(context, &records)?;
-                plan_companion(
-                    Request {
-                        context,
-                        claim,
-                        decision: Decision::Verified(source.clone()),
-                        published_at: None,
-                        executed: Some(validate_pending),
-                    },
-                    writer.last_seq,
-                    records,
-                    fold,
-                )
-            })();
-            match result {
-                Ok(plan) => plan,
-                Err(error) => {
-                    failure = Some(error);
-                    Planned::Keep(Committed::Unchanged)
-                }
-            }
+        let committed = commit_folded(channel, context, validate_current, |seq, records, fold| {
+            plan_companion(
+                Request {
+                    context,
+                    claim,
+                    decision: Decision::Verified(source.clone()),
+                    published_at: None,
+                    executed: Some(validate_pending),
+                },
+                seq,
+                records,
+                fold,
+            )
         })?;
-        if let Some(error) = failure {
-            return Err(error);
-        }
         if committed != Committed::Appended {
             return Ok(());
         }

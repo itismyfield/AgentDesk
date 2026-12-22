@@ -15,22 +15,15 @@ use std::sync::{
 };
 use tower::ServiceExt;
 
-const NODE_PATHS: [(&str, Method); 3] = [
+const NODE_PATHS: [(&str, Method); 2] = [
     ("/api/internal/node-probe", Method::GET),
-    ("/api/internal/home-stop/v1", Method::POST),
     ("/api/internal/node-probe/readiness", Method::POST),
 ];
 const OTHER_INTERNAL: [&str; 2] = [
     "/api/internal/node-probe/suffix",
     "/api/dispatched-sessions/webhook",
 ];
-const HOOK_TUI: [&str; 5] = [
-    "/api/hook/reset-status",
-    "/api/hook/skill-usage",
-    "/api/hook/session/example",
-    "/hooks/claude/Stop",
-    "/tui/wait",
-];
+const PROVIDER_HOOK: &str = "/hooks/claude/Stop";
 
 fn state(token: Option<&str>, runner: bool) -> (AppState, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
@@ -81,15 +74,11 @@ fn protected(token: Option<&str>) -> (Router, tempfile::TempDir) {
         .iter()
         .map(|(p, _)| *p)
         .chain(OTHER_INTERNAL)
-        .chain(HOOK_TUI.into_iter().filter(|p| p.starts_with("/api/")))
         .chain(["/api/sessions/example/output"])
     {
         api = api.route(path.strip_prefix("/api").unwrap(), any(principal));
     }
-    let mut root_routes = Router::new();
-    for path in HOOK_TUI.into_iter().filter(|p| !p.starts_with("/api/")) {
-        root_routes = root_routes.route(path, any(principal));
-    }
+    let root_routes = Router::new().route(PROVIDER_HOOK, any(principal));
     let api = api.route_layer(middleware::from_fn_with_state(
         state.clone(),
         auth_middleware,
@@ -153,7 +142,7 @@ async fn socket_peer_and_route_matrix_preserves_control_boundaries() {
             assert_strength(&app, request(path, method, peer), internal).await;
         }
         let local = internal.filter(|s| *s == "Loopback");
-        for path in OTHER_INTERNAL.into_iter().chain(HOOK_TUI) {
+        for path in OTHER_INTERNAL.into_iter().chain([PROVIDER_HOOK]) {
             assert_strength(&app, request(path, Method::POST, peer), local).await;
         }
         assert_strength(
@@ -184,7 +173,7 @@ async fn receiver_token_and_bearer_precedence_remains_explicit() {
                 assert_strength(&app, req, expected).await;
             }
         }
-        for path in OTHER_INTERNAL.into_iter().chain(HOOK_TUI) {
+        for path in OTHER_INTERNAL.into_iter().chain([PROVIDER_HOOK]) {
             assert_strength(
                 &app,
                 request(path, Method::POST, Some("127.0.0.1:1")),

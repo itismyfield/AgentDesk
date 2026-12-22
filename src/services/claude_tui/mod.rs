@@ -25,6 +25,5 @@ pub mod source_verify;
 pub(crate) mod startup_dialog;
 pub mod submission_fence;
 pub mod transcript_tail;
-pub mod tui_relay;
 
 pub mod owner_input;

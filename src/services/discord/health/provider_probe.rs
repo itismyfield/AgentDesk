@@ -6,6 +6,11 @@ use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 
 use super::e2e_cells::E2eCells;
+use super::provider_reasons::{
+    PROVIDER_DEFERRED_HOOKS_BACKLOG, PROVIDER_DISCONNECTED, PROVIDER_GATEWAY_STANDBY,
+    PROVIDER_PENDING_QUEUE_DEPTH, PROVIDER_RECONCILE_IN_PROGRESS, PROVIDER_RECONCILE_STALLED,
+    PROVIDER_RECOVERING_CHANNELS, PROVIDER_RESTART_PENDING,
+};
 use super::{HealthStatus, ProviderEntry, ProviderRuntimeRole};
 use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
@@ -208,9 +213,11 @@ fn classify_provider(
 
     if role.requires_gateway_connection() && !signals.connected {
         status = status.worsen(HealthStatus::Unhealthy);
-        degraded_reasons.push(format!("provider:{provider_name}:disconnected"));
+        degraded_reasons.push(format!("provider:{provider_name}:{PROVIDER_DISCONNECTED}"));
     } else if role == ProviderRuntimeRole::Standby {
-        gateway_absent.push(format!("provider:{provider_name}:gateway_standby"));
+        gateway_absent.push(format!(
+            "provider:{provider_name}:{PROVIDER_GATEWAY_STANDBY}"
+        ));
     }
     if signals.tui_output_requires_gateway {
         gateway_absent.push(format!(
@@ -229,7 +236,9 @@ fn classify_provider(
     }
     if signals.restart_pending {
         status = status.worsen(HealthStatus::Unhealthy);
-        degraded_reasons.push(format!("provider:{provider_name}:restart_pending"));
+        degraded_reasons.push(format!(
+            "provider:{provider_name}:{PROVIDER_RESTART_PENDING}"
+        ));
     }
     if !signals.reconcile_done {
         // The promotion renames a finite obligation; the `status` and
@@ -240,9 +249,9 @@ fn classify_provider(
         // (`_defaults.sh::_health_json_has_reconcile_stalled`, #5071 S0 r2 F3).
         status = status.worsen(HealthStatus::Degraded);
         let reason = if reconcile_stalled(signals.reconcile_done, signals.reconcile_age) {
-            "reconcile_stalled"
+            PROVIDER_RECONCILE_STALLED
         } else {
-            "reconcile_in_progress"
+            PROVIDER_RECONCILE_IN_PROGRESS
         };
         degraded_reasons.push(format!("provider:{provider_name}:{reason}"));
         fully_recovered = false;
@@ -250,21 +259,21 @@ fn classify_provider(
     if signals.deferred_hooks > 0 {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(format!(
-            "provider:{provider_name}:deferred_hooks_backlog:{}",
+            "provider:{provider_name}:{PROVIDER_DEFERRED_HOOKS_BACKLOG}:{}",
             signals.deferred_hooks
         ));
     }
     if signals.queue_depth > 0 {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(format!(
-            "provider:{provider_name}:pending_queue_depth:{}",
+            "provider:{provider_name}:{PROVIDER_PENDING_QUEUE_DEPTH}:{}",
             signals.queue_depth
         ));
     }
     if signals.recovering_channels > 0 {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(format!(
-            "provider:{provider_name}:recovering_channels:{}",
+            "provider:{provider_name}:{PROVIDER_RECOVERING_CHANNELS}:{}",
             signals.recovering_channels
         ));
         fully_recovered = false;
@@ -356,6 +365,7 @@ mod tests {
 
     use std::time::Duration;
 
+    use super::super::provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
     use super::{ProviderProbeSignals, classify_provider};
     use crate::services::discord::health::role_expected::set_configured_runner_for_tests;
     use crate::services::discord::health::{
@@ -646,5 +656,77 @@ mod tests {
             stalled.degraded_reasons,
             ["provider:codex:reconcile_stalled"]
         );
+    }
+
+    fn reason_keyword(reason: &str) -> &str {
+        let rest = reason
+            .strip_prefix("provider:codex:")
+            .expect("classify_provider prefixes provider:codex:");
+        rest.split(':').next().expect("reason keyword")
+    }
+
+    #[test]
+    fn classify_provider_emits_only_listed_reason_keywords() {
+        let loaded = classify_provider(
+            "codex",
+            ProviderRuntimeRole::Gateway,
+            ProviderProbeSignals {
+                connected: false,
+                restart_pending: true,
+                reconcile_done: false,
+                reconcile_age: RECONCILE_STALL_AFTER,
+                deferred_hooks: 1,
+                queue_depth: 1,
+                recovering_channels: 1,
+                tui_output_requires_gateway: true,
+                role_expected_standby: false,
+            },
+        );
+        let standby = classify_provider(
+            "codex",
+            ProviderRuntimeRole::Standby,
+            ProviderProbeSignals {
+                connected: true,
+                restart_pending: false,
+                reconcile_done: true,
+                reconcile_age: Duration::ZERO,
+                deferred_hooks: 0,
+                queue_depth: 0,
+                recovering_channels: 0,
+                tui_output_requires_gateway: false,
+                role_expected_standby: false,
+            },
+        );
+        let in_progress = classify_provider(
+            "codex",
+            ProviderRuntimeRole::Gateway,
+            reconcile_pending_signals(Duration::ZERO),
+        );
+        let emitted: Vec<&str> = loaded
+            .degraded_reasons
+            .iter()
+            .chain(standby.degraded_reasons.iter())
+            .chain(in_progress.degraded_reasons.iter())
+            .map(String::as_str)
+            .collect();
+        for keyword in PROVIDER_BARE_REASONS
+            .iter()
+            .chain(PROVIDER_COUNTED_REASONS.iter())
+        {
+            assert!(
+                emitted
+                    .iter()
+                    .any(|reason| reason_keyword(reason) == *keyword),
+                "classify_provider did not emit {keyword}"
+            );
+        }
+        for reason in emitted {
+            let keyword = reason_keyword(reason);
+            assert!(
+                PROVIDER_BARE_REASONS.contains(&keyword)
+                    || PROVIDER_COUNTED_REASONS.contains(&keyword),
+                "{reason}"
+            );
+        }
     }
 }

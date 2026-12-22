@@ -498,11 +498,6 @@ pub(super) async fn run_completion_postlude(
         }
     }
 
-    // #4307 PR-A: persist per-turn memento recall/feedback stats so the
-    // /api/stats reader (load_memento_feedback_counts) surfaces real
-    // compliance/coverage counts. Restores the writer a1492c05 dropped when it
-    // removed the SQLite twin without porting the PG path. auto_tool_feedback_count
-    // is always 0 now that the dead auto-submit fallback is gone.
     if shared_owned.pg_pool.is_some()
         && let Some(analysis) = recall_feedback_analysis.as_ref()
         && analysis.recall_count > 0

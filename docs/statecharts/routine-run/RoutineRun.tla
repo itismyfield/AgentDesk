@@ -9,9 +9,11 @@ Windows == {2, 4}
 WindowEnd == [slot \in 0..4 |-> IF slot \in {1, 3} THEN slot + 1 ELSE 0]
 CanCheck == ~OncePerWindow \/ (WindowEnd[s.now] # 0 /\ s.now >= s.quietUntil)
 PreparedTarget == IF Mode = "thread" THEN s.run ELSE 0
-WakeWatch == Policy = "node_once_expiry"
+WakeWatch == Policy \in {"node_once_expiry", "late_submit", "expire_admitted"}
 Deadline == 3
-LivePhases == {"claimed", "ready", "locked", "staged", "accepted_tx"}
+LivePhases == {"claimed", "ready", "submitted", "admitted"}
+PreSubmit == {"claimed", "ready"}
+BeforeDeadline == ~WakeWatch \/ s.now < Deadline
 
 Init ==
     s = [run |-> 0, phase |-> "due", now |-> 0, seen |-> 0, quietUntil |-> 0,
@@ -20,7 +22,8 @@ Init ==
          posts |-> [run \in Runs |-> 0], target |-> [run \in Runs |-> 0],
          outcome |-> [run \in Runs |-> "none"], commit |-> 0, requiredUntil |-> 0,
          executor |-> "", placementAtClaim |-> "", closed |-> "none",
-         acceptedAt |-> 0, sent |-> 0]
+         submittedAt |-> 0, notice |-> [run \in Runs |-> "none"],
+         receipts |-> {}, retried |-> {}, priorProgress |-> <<0, 0>>]
 
 Advance == s.now < 4 /\ s' = [s EXCEPT !.now = @ + 1]
 Nodes == {"node_a", "node_b"}
@@ -30,7 +33,8 @@ ClaimAt(node) ==
     /\ s.phase = "due" /\ s.run < 2 /\ s.closed = "none"
     /\ (~WakeWatch \/ s.now < Deadline)
     /\ s' = [s EXCEPT !.run = @ + 1, !.phase = "claimed",
-                      !.executor = node, !.placementAtClaim = PlacedNode]
+                      !.executor = node, !.placementAtClaim = PlacedNode,
+                      !.priorProgress = <<s.seen, s.quietUntil>>]
 Claim == \E node \in Nodes: ClaimAt(node)
 
 SkipCheck ==
@@ -50,37 +54,52 @@ Check ==
                           !.pendingEnd = IF OncePerWindow THEN WindowEnd[s.now] ELSE 0]
 
 Rollback ==
-    /\ s.phase \in LivePhases
+    /\ s.phase \in PreSubmit
     /\ \E result \in {"failed", "interrupted", "paused"}:
          s' = [s EXCEPT !.phase = "terminal", !.outcome[s.run] = result]
 
-LockSettlement ==
-    /\ WakeWatch /\ s.phase = "ready"
-    /\ s' = [s EXCEPT !.phase = "locked"]
+PostPrompt(status) ==
+    /\ s.phase = "ready" /\ s.notice[s.run] = "none"
+    /\ s' = [s EXCEPT !.notice[s.run] = status,
+                      !.posts[s.run] = IF Policy = "post_starts_turn" THEN @ + 1 ELSE @]
+PostPromptOk == PostPrompt("ok")
+PostPromptFailed == PostPrompt("failed")
 
-StageEnqueue ==
-    /\ WakeWatch /\ s.phase = "locked" /\ s.now < Deadline
-    /\ s' = [s EXCEPT !.phase = "staged"]
+SubmitTurn ==
+    /\ s.phase = "ready" /\ (BeforeDeadline \/ Policy = "late_submit")
+    /\ (Policy # "block_after_post_failure" \/ s.notice[s.run] # "failed")
+    /\ s' = [s EXCEPT !.phase = "submitted", !.submittedAt = s.now]
 
-AcceptEnqueue ==
-    /\ WakeWatch /\ s.phase = "staged" /\ s.now < Deadline
-    /\ s' = [s EXCEPT !.phase = "accepted_tx", !.acceptedAt = s.now]
+AdmitTurn ==
+    /\ s.phase = "submitted" /\ s.run \notin s.receipts
+    /\ s' = [s EXCEPT !.phase = "admitted", !.posts[s.run] = @ + 1,
+                      !.receipts = @ \cup {s.run},
+                      !.target[s.run] = IF Policy = "shared_thread" THEN 1
+                                        ELSE IF Policy = "primary_fallback" THEN 0
+                                        ELSE PreparedTarget]
+
+AdmitTurnRefused ==
+    /\ s.phase = "submitted"
+    /\ s' = [s EXCEPT !.phase = "terminal", !.outcome[s.run] = "failed",
+                      !.seen = IF Policy = "refusal_consumes_progress" THEN s.pending ELSE @,
+                      !.quietUntil = IF Policy = "refusal_consumes_progress" THEN s.pendingEnd ELSE @]
+
+RecoverInterrupted ==
+    /\ s.phase \in {"submitted", "admitted"}
+    /\ s' = [s EXCEPT !.phase = "terminal", !.outcome[s.run] = "interrupted"]
 
 Expire ==
     /\ WakeWatch /\ s.closed = "none" /\ s.now >= Deadline
-    /\ s.phase \in {"due", "terminal", "claimed", "ready", "locked", "staged"}
+    /\ s.phase \in ({"due", "terminal"} \cup PreSubmit)
+        \/ (Policy = "expire_admitted" /\ s.phase = "admitted")
     /\ IF s.phase \in LivePhases
        THEN s' = [s EXCEPT !.phase = "terminal", !.closed = "expired", !.outcome[s.run] = "expired"]
        ELSE s' = [s EXCEPT !.phase = "terminal", !.closed = "expired"]
 
-CommitAnnounce ==
-    /\ s.phase = (IF WakeWatch THEN "accepted_tx" ELSE "ready")
+CommitTurnStarted ==
+    /\ (s.phase = "admitted" \/ (Policy = "commit_without_receipt" /\ s.phase = "ready"))
     /\ s' = [s EXCEPT !.phase = "terminal", !.outcome[s.run] = "input_enqueued",
                       !.closed = IF WakeWatch THEN "completed" ELSE @,
-                      !.posts[s.run] = @ + 1,
-                      !.target[s.run] = IF Policy = "shared_thread" THEN 1
-                                        ELSE IF Policy = "primary_fallback" THEN 0
-                                        ELSE PreparedTarget,
                       !.commit = s.pending, !.requiredUntil = s.pendingEnd,
                       !.seen = IF Policy = "drop_checkpoint" THEN @ ELSE s.pending,
                       !.quietUntil = IF Policy = "drop_quiet" THEN @ ELSE s.pendingEnd,
@@ -88,28 +107,33 @@ CommitAnnounce ==
                                 ELSE [@ EXCEPT ![s.pendingEnd] = @ + 1],
                       !.duplicateDetection = @ \/ s.pending = s.commit]
 
-SplitEnqueue ==
-    /\ Policy = "split_enqueue" /\ s.phase = "ready" /\ s.posts[s.run] = 0
-    /\ s' = [s EXCEPT !.posts[s.run] = 1, !.target[s.run] = PreparedTarget]
-
-Resend ==
-    /\ Policy = "resend" /\ s.phase = "terminal" /\ s.posts[s.run] = 1
-    /\ s' = [s EXCEPT !.posts[s.run] = 2]
-
-Send ==
-    /\ WakeWatch /\ s.closed = "completed" /\ s.sent = 0
-    /\ s' = [s EXCEPT !.sent = 1]
+ReplayOrigin ==
+    /\ s.run > 0 /\ s.phase = "terminal" /\ s.outcome[s.run] = "interrupted"
+    /\ s.run \in s.receipts /\ s.run \notin s.retried
+    /\ s' = [s EXCEPT !.retried = @ \cup {s.run},
+                      !.posts[s.run] = IF Policy = "resend" THEN @ + 1 ELSE @]
 
 NextRun == s.phase = "terminal" /\ s.run < 2 /\ s.closed = "none" /\ s' = [s EXCEPT !.phase = "due"]
-Work == SkipCheck \/ Check \/ Rollback \/ LockSettlement \/ StageEnqueue \/ AcceptEnqueue \/ Expire \/ CommitAnnounce
-Next == Advance \/ Claim \/ Work \/ NextRun \/ SplitEnqueue \/ Resend \/ Send
+Work == SkipCheck \/ Check \/ Rollback \/ SubmitTurn \/ AdmitTurn \/ AdmitTurnRefused
+        \/ RecoverInterrupted \/ Expire \/ CommitTurnStarted
+Next == Advance \/ Claim \/ Work \/ PostPromptOk \/ PostPromptFailed \/ NextRun \/ ReplayOrigin
 Spec == Init /\ [][Next]_vars /\ WF_vars(Work)
 
 NoDuplicateInput == \A run \in Runs: s.posts[run] <= 1
-EnqueueAndCompletionAtomic ==
-    \A run \in Runs: (s.posts[run] > 0) = (s.outcome[run] = "input_enqueued")
+NoticeNeverAdmits ==
+    \A run \in Runs: s.posts[run] > 0 => run \in s.receipts
+SuccessRequiresAdmission ==
+    \A run \in Runs: s.outcome[run] = "input_enqueued" => run \in s.receipts
+AdmissionDisposition ==
+    \A run \in s.receipts: s.outcome[run] \in {"input_enqueued", "interrupted"}
+                            \/ (s.run = run /\ s.phase = "admitted")
+NoProgressBeforeCompletion ==
+    s.run > 0 /\ s.outcome[s.run] # "input_enqueued" =>
+        <<s.seen, s.quietUntil>> = s.priorProgress
+FailedNoticeKeepsSubmitEnabled ==
+    s.phase = "ready" /\ s.notice[s.run] = "failed" /\ BeforeDeadline => ENABLED SubmitTurn
 CheckpointCommitted == s.seen = s.commit
-OutboxHasExpectedTarget ==
+ReceiptHasExpectedTarget ==
     \A run \in Runs: s.posts[run] > 0 => s.target[run] = IF Mode = "thread" THEN run ELSE 0
 ScriptHasNoAgentInput == Mode = "script" => (\A run \in Runs: s.posts[run] = 0)
 WindowQuietHasNoCheck == ~s.lateCheck
@@ -117,12 +141,10 @@ WindowClosedHasNoCheck == OncePerWindow => s.checked \subseteq {1, 3}
 WindowAtMostOneInput == \A end \in Windows: s.fires[end] <= 1
 WindowConsecutiveIdsFireOnce == ~s.duplicateDetection
 PlacementAtClaimMatches == s.executor = s.placementAtClaim
-WakeClosesWithEnqueue ==
-    WakeWatch => (s.closed = "completed") = (\E run \in Runs: s.posts[run] > 0)
-WakeExpiresWithoutEnqueue ==
-    WakeWatch /\ s.closed = "expired" => \A run \in Runs: s.posts[run] = 0
-WakeAcceptedBeforeExpiry ==
-    WakeWatch /\ s.closed = "completed" => s.acceptedAt < Deadline
-WakeSendFollowsCommit == s.sent > 0 => s.closed = "completed"
+WakeClosesWithSuccess ==
+    WakeWatch => (s.closed = "completed") = (\E run \in Runs: s.outcome[run] = "input_enqueued")
+WakeSubmitsBeforeExpiry ==
+    WakeWatch /\ (s.phase \in {"submitted", "admitted"} \/ s.closed = "completed") =>
+        s.submittedAt < Deadline
 ClaimEventuallyTerminates == (s.phase \in LivePhases) ~> (s.phase = "terminal")
 =============================================================================

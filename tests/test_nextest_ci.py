@@ -246,7 +246,7 @@ class SweepReuse(Fixture):
                     "repository": self.repo, "head_repository": self.repo, "head_sha": self.HEAD,
                     "head_branch": self.BRANCH, "run_attempt": 1, "status": "completed", "conclusion": "success"}
         names = ["Rust tests build and plan", "Rust tests base comparison", "Rust tests evidence",
-                 "Non-lib tests", "Lint runner", "CI required", "Script checks runner",
+                 "Non-lib tests", "Lint runner", "CI required", "fake_e2e / Fake Discord and Herdr", "Script checks runner",
                  *(f"Script checks runner ({shard})" for shard in ("guards", "census", "contracts", "contracts2", "contracts3", "e2e"))]
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
         self.audit_job = self.jobs[2]
@@ -371,6 +371,16 @@ class SweepReuse(Fixture):
             reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
             self.assertEqual(reused.read_bytes(), original.read_bytes())
 
+
+    def test_reuse_requires_the_source_run_to_have_passed_fake_e2e(self):
+        self.prepare_sweep()
+        fake = next(job for job in self.jobs if job["name"] == "fake_e2e / Fake Discord and Herdr")
+        for conclusion in ("skipped", "failure"):
+            for mode in ("main", "pr"):
+                with self.subTest(conclusion=conclusion, mode=mode), mock.patch.dict(fake, conclusion=conclusion):
+                    self.assertEqual(self.invoke(mode), "", self.out.getvalue())
+                    self.assertIn("required sweep jobs did not all succeed", self.out.getvalue())
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
 
     def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
         self.prepare_sweep()
@@ -2180,12 +2190,16 @@ class UpperArchiveFeatureParity(unittest.TestCase):
                     frontier.append(dep)
         return {name: enabled.get(name, set()) for name in built}
 
-    def test_upper_archives_share_the_root_feature_set(self):
+    @staticmethod
+    def manifests():
         import tomllib
         workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
         manifests = [workspace] + [tomllib.loads((ROOT / path / "Cargo.toml").read_text())
                                    for path in workspace["workspace"]["members"]]
-        members = {manifest["package"]["name"]: manifest for manifest in manifests}
+        return {manifest["package"]["name"]: manifest for manifest in manifests}
+
+    def test_upper_archives_share_the_root_feature_set(self):
+        members = self.manifests()
         _, *uppers = nci.nextest_archives.archive_groups(ROOT)
         self.assertTrue(uppers)
         upper_names = {selection[-1] for _, selection in uppers}
@@ -2195,6 +2209,27 @@ class UpperArchiveFeatureParity(unittest.TestCase):
             with self.subTest(archive=stem):
                 differing = {name: (sorted(root[name]), sorted(upper[name])) for name in root.keys() & upper.keys()
                              if root[name] != upper[name]}
+                self.assertEqual(differing, {})
+
+    def test_workspace_member_dev_deps_match_root_test_features(self):
+        import tomllib
+        members = self.manifests()
+        needs = {row["name"]: [dep.split()[0] for dep in row.get("dependencies", [])]
+                 for row in tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]}
+        needs |= {name: [dep for dep, _ in self.deps(manifest, ("dependencies", "build-dependencies"))]
+                  for name, manifest in members.items()}
+        root = self.features(members, ["agentdesk"])
+        for name in sorted(members.keys() - {"agentdesk"}):
+            built = self.features(members, [name])
+            reused, pending = set(), [dep for dep in built if dep in members and dep != name]
+            while pending:
+                package = pending.pop()
+                if package not in reused:
+                    reused.add(package)
+                    pending += [dep for dep in needs.get(package, []) if dep in built]
+            with self.subTest(member=name):
+                differing = {dep: (sorted(root[dep]), sorted(built[dep])) for dep in reused & root.keys()
+                             if root[dep] != built[dep]}
                 self.assertEqual(differing, {})
 
 

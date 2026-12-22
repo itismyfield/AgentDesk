@@ -103,7 +103,6 @@ pub mod services {
     pub(crate) use adk_engine::services::queue;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
-    pub(crate) use adk_engine::services::stale_turn_reconciler;
     pub(crate) use adk_engine::services::tool_output_guard;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::turn_lifecycle;
@@ -194,11 +193,11 @@ pub mod services {
         pub mod a2ui;
         pub mod adk_session;
         pub mod agentdesk_config;
-        pub mod announce_audit;
         pub mod answer_flush_barrier;
         pub mod bot_runtime;
         pub mod bot_settings_state;
         pub mod channel_effects;
+        pub mod command_audit;
         pub mod compact_turn_authority;
         pub mod completion_footer_metadata;
         pub mod delete_ownership;
@@ -394,7 +393,6 @@ pub mod services {
         pub use mailbox_finish::{mailbox_clear_channel, mailbox_finish_judged_turn};
         pub(in crate::services::discord) use mailbox_finish::{
             mailbox_clear_recovery_marker, mailbox_finish_turn, mailbox_finish_turn_if_matches,
-            mailbox_finish_turn_if_matches_episode_started_before,
         };
         use mailbox_ops::idle_queue_channel_has_kickable_backlog;
         use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
@@ -456,10 +454,7 @@ pub mod services {
         use session_runtime::{
             DiscordSession, select_restored_session_path, validate_live_channel_routing,
         };
-        use session_status_hook::{
-            post_canonical as post_adk_session_status_with_canonical_identity,
-            post_legacy as post_adk_session_status,
-        };
+        use session_status_hook::post_legacy as post_adk_session_status;
         pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
         use settings::{
             RoleBinding, load_last_session_path_async,

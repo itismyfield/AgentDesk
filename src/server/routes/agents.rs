@@ -5,31 +5,32 @@ use axum::{
     http::StatusCode,
 };
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{AppState, agents_turn_target::start_metadata, respond::require_db_pool};
+use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::error::{AppError, AppResult};
 use crate::services::agents::query::{
     AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
-    load_agent_dispatched_sessions_pg, load_agent_timeline_pg_json,
+    load_agent_dispatched_sessions_pg, load_agent_timeline_pg,
 };
 use crate::services::agents::serialization::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
     AgentTranscriptsResponse,
 };
 use crate::services::agents::turn::{
-    collect_turn_tool_events, inflight_recent_output, load_agent_turn_status_pg,
+    AgentTurnStatus, collect_turn_tool_events, inflight_recent_output, load_agent_turn_status_pg,
     load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
 };
+use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
+use crate::services::discord::command_audit::CommandActor;
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
 use crate::services::provider::ProviderKind;
 use crate::utils::api::bad_request;
-
-mod message;
-pub use message::agent_message;
 
 // ── Query types ──────────────────────────────────────────────
 
@@ -245,13 +246,6 @@ pub async fn agent_diag(
             "recorded_active_children": session.active_children,
             "oldest_child_spawned_at": oldest_child_spawned_at,
             "children": child_inventory,
-            // #tui-hook-ttl-buffer (TSK-P1-003 surfaced early per the missing
-            // output-schema contract): additive, process-global snapshot of the
-            // in-memory hook registry. New top-level field — existing diag
-            // consumers are unaffected. Shape is `HookRegistrySnapshot`
-            // (keys_tracked, buffered_event_count, claimed_keys, *_total
-            // counters, keys_with_unclaimed_stop). `null` only if serialization
-            // fails (it cannot for this plain struct).
             "hook_registry": serde_json::to_value(
                 crate::services::claude_tui::hook_registry::global_snapshot()
             ).ok(),
@@ -340,6 +334,14 @@ pub async fn agent_dispatched_sessions(
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct AgentTurnResponse {
+    #[serde(flatten)]
+    status: AgentTurnStatus,
+    turn_presence: Value,
+}
+
 /// GET /api/agents/:id/turn
 pub async fn agent_turn(
     State(state): State<AppState>,
@@ -347,10 +349,13 @@ pub async fn agent_turn(
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     match load_agent_turn_status_pg(pool, &id).await {
-        Ok((mut body, bindings)) => {
-            body["turn_presence"] = super::agents_turn_target::turn_presence(&bindings, &id);
-            Ok((StatusCode::OK, Json(body)))
-        }
+        Ok((status, bindings)) => Ok((
+            StatusCode::OK,
+            Json(json!(AgentTurnResponse {
+                status,
+                turn_presence: super::agents_turn_target::turn_presence(&bindings, &id),
+            })),
+        )),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
         Err(AgentQueryLookupError::Query(error)) => {
             Err(AppError::database(format!("query: {error}")))
@@ -624,6 +629,8 @@ fn start_error(
 
 #[path = "agents_stop.rs"]
 mod stop;
+#[cfg(test)]
+pub(crate) use stop::AgentTurnStopResponse;
 pub use stop::stop_agent_turn;
 
 /// GET /api/agents/:id/timeline?limit=30
@@ -635,7 +642,7 @@ pub async fn agent_timeline(
     let pool = require_db_pool(state.pg_pool_ref())?;
 
     let limit = params.limit.unwrap_or(30);
-    match load_agent_timeline_pg_json(pool, &id, limit).await {
+    match load_agent_timeline_pg(pool, &id, limit).await {
         Ok(events) => Ok((
             StatusCode::OK,
             Json(json!(AgentTimelineResponse { events })),
@@ -669,6 +676,71 @@ pub async fn agent_transcripts(
             })),
         )),
         Err(e) => Err(AppError::database(format!("transcripts: {e}"))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AgentMessageBody {
+    pub from_agent_id: String,
+    pub message: String,
+    #[serde(default)]
+    pub channel_kind: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<bool>,
+    #[serde(default)]
+    pub expect_reply: Option<bool>,
+    pub correlation_id: Option<String>,
+    pub semantic_event_id: Option<String>,
+}
+
+pub async fn agent_message(
+    State(state): State<super::AppState>,
+    axum::extract::Path(to_agent_id): axum::extract::Path<String>,
+    principal: Option<axum::Extension<RequestPrincipal>>,
+    axum::Json(body): axum::Json<AgentMessageBody>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let delivery_id = match ManualOutboundDeliveryId::parse_optional(
+        body.correlation_id.as_deref(),
+        body.semantic_event_id.as_deref(),
+    ) {
+        Ok(id) => id,
+        Err(error) => return bad_request(error),
+    };
+    let Some(pool) = state.pg_pool_ref() else {
+        return super::respond::pool_unavailable();
+    };
+    let Some(registry) = state.health_registry.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "Discord not available (standalone mode)"})),
+        );
+    };
+
+    let channel_kind = match crate::domain::agent_handoff::AgentHandoffChannelKind::parse(
+        body.channel_kind.as_deref(),
+    ) {
+        Ok(channel_kind) => channel_kind,
+        Err(error) => return bad_request(error),
+    };
+
+    match send_agent_handoff(
+        registry,
+        pool,
+        AgentCommandRequest {
+            from_agent_id: &body.from_agent_id,
+            to_agent_id: &to_agent_id,
+            message: &body.message,
+            channel_kind,
+            prefix: body.prefix.unwrap_or(true),
+            expect_reply: body.expect_reply,
+            delivery_id,
+        },
+        CommandActor::from(principal.map_or(AuthStrength::None, |p| p.0.auth_strength)),
+    )
+    .await
+    {
+        Ok(response) => (StatusCode::OK, Json(response.to_value())),
+        Err(error) => (error.status(), Json(error.body())),
     }
 }
 

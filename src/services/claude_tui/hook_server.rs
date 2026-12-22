@@ -201,6 +201,21 @@ pub fn current_hook_endpoint() -> Option<String> {
 pub fn subscribe_hook_events() -> broadcast::Receiver<HookEvent> {
     HOOK_SERVER_STATE.subscribe()
 }
+pub(crate) fn drain_matching_hooks(
+    rx: &mut broadcast::Receiver<HookEvent>,
+    mut matched: impl FnMut(&HookEvent) -> bool,
+    mut lagged: impl FnMut(u64),
+) -> bool {
+    use broadcast::error::TryRecvError;
+    loop {
+        match rx.try_recv() {
+            Ok(event) if matched(&event) => return true,
+            Ok(_) => {}
+            Err(TryRecvError::Lagged(skipped)) => lagged(skipped),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return false,
+        }
+    }
+}
 
 /// Publishes `event` to the live hook subscribers as the receiver would.
 #[cfg(any(test, feature = "test-support"))]
@@ -686,16 +701,7 @@ fn is_noise_field(key: &str, value: &Value) -> bool {
 }
 
 fn payload_session_id(payload: &Value) -> Option<String> {
-    payload
-        .get("session_id")
-        .and_then(Value::as_str)
-        .and_then(non_empty_string)
-        .or_else(|| {
-            payload
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .and_then(non_empty_string)
-        })
+    crate::services::tui_input::first_nonempty_str(payload, &["session_id", "sessionId"])
 }
 
 fn non_empty_string(value: &str) -> Option<String> {

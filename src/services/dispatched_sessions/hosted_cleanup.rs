@@ -4,19 +4,10 @@ pub mod thread_gc;
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::{
-    CleanupRow, changed_after_check, delete_disconnected_sessions_pg, load_cleanup_row_pg,
-    load_disconnected_cleanup_rows_pg, load_session_delete_candidate_pg, wait_out_row_lock_pg,
+    CleanupRow, changed_after_check, load_cleanup_row_pg, load_session_delete_candidate_pg,
+    wait_out_row_lock_pg,
 };
 use crate::db::dispatched_sessions::{DeleteSessionResult, apply_session_delete_pg};
-
-pub async fn cleanup_disconnected_sessions_pg(pool: &PgPool) -> Result<u64, String> {
-    let judged = load_disconnected_cleanup_rows_pg(pool)
-        .await?
-        .into_iter()
-        .filter(CleanupRow::record_deletable)
-        .collect::<Vec<_>>();
-    delete_disconnected_sessions_pg(pool, &judged).await
-}
 
 pub async fn delete_session_by_key_pg(
     pool: &PgPool,

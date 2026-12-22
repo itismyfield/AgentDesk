@@ -160,6 +160,7 @@ impl AgentTurnSessionRow {
     }
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TurnToolEvent {
     pub kind: &'static str,
@@ -239,7 +240,7 @@ async fn load_agent_turn_rows_pg(
 pub async fn load_agent_turn_status_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
-) -> Result<(serde_json::Value, AgentChannelBindings), AgentQueryLookupError> {
+) -> Result<(AgentTurnStatus, AgentChannelBindings), AgentQueryLookupError> {
     let started = Instant::now();
     let bindings = load_agent_channel_bindings_pg(pool, agent_id)
         .await?
@@ -260,7 +261,7 @@ pub async fn load_agent_turn_status_pg(
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
     let sessions = resolve_agent_turn_sessions(rows);
     let session = select_agent_turn_session(&sessions);
-    let status = json!(build_agent_turn_status(agent_id, session, &sessions));
+    let status = build_agent_turn_status(agent_id, session, &sessions);
     tracing::debug!(
         agent_id,
         session_rows = raw.len(),
@@ -270,9 +271,10 @@ pub async fn load_agent_turn_status_pg(
     Ok((status, bindings))
 }
 
-#[derive(Serialize)]
-struct AgentTurnStatusPayload<'a> {
-    agent_id: &'a str,
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct AgentTurnStatus {
+    agent_id: String,
     status: &'static str,
     started_at: Option<String>,
     updated_at: Option<String>,
@@ -288,30 +290,32 @@ struct AgentTurnStatusPayload<'a> {
     prev_tool_status: Option<String>,
     tool_events: Vec<TurnToolEvent>,
     tool_count: usize,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     host_unsupported: Option<String>,
-    active_sessions: Vec<ActiveSessionPayload<'a>>,
+    active_sessions: Vec<ActiveAgentSession>,
 }
 
-#[derive(Serialize)]
-struct ActiveSessionPayload<'a> {
-    session_key: &'a str,
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+struct ActiveAgentSession {
+    session_key: String,
     tmux_session: Option<String>,
-    provider: Option<&'a str>,
+    provider: Option<String>,
     status: &'static str,
-    thread_channel_id: Option<&'a str>,
-    active_dispatch_id: Option<&'a str>,
-    session_created_at: Option<&'a str>,
-    last_heartbeat: Option<&'a str>,
+    thread_channel_id: Option<String>,
+    active_dispatch_id: Option<String>,
+    session_created_at: Option<String>,
+    last_heartbeat: Option<String>,
 }
 
-fn build_agent_turn_status<'a>(
-    agent_id: &'a str,
+fn build_agent_turn_status(
+    agent_id: &str,
     session: Option<AgentTurnSession>,
-    sessions: &'a [AgentTurnSession],
-) -> AgentTurnStatusPayload<'a> {
-    let mut payload = AgentTurnStatusPayload {
-        agent_id,
+    sessions: &[AgentTurnSession],
+) -> AgentTurnStatus {
+    let mut payload = AgentTurnStatus {
+        agent_id: agent_id.to_string(),
         status: "idle",
         started_at: None,
         updated_at: None,
@@ -331,15 +335,15 @@ fn build_agent_turn_status<'a>(
         active_sessions: sessions
             .iter()
             .filter(|session| session.is_working)
-            .map(|session| ActiveSessionPayload {
-                session_key: &session.session_key,
+            .map(|session| ActiveAgentSession {
+                session_key: session.session_key.clone(),
                 tmux_session: extract_tmux_name(&session.session_key),
-                provider: session.provider.as_deref(),
+                provider: session.provider.clone(),
                 status: session.effective_status,
-                thread_channel_id: session.thread_channel_id.as_deref(),
-                active_dispatch_id: session.effective_active_dispatch_id.as_deref(),
-                session_created_at: session.created_at.as_deref(),
-                last_heartbeat: session.last_heartbeat.as_deref(),
+                thread_channel_id: session.thread_channel_id.clone(),
+                active_dispatch_id: session.effective_active_dispatch_id.clone(),
+                session_created_at: session.created_at.clone(),
+                last_heartbeat: session.last_heartbeat.clone(),
             })
             .collect(),
     };

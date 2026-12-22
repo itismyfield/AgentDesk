@@ -2,7 +2,7 @@
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use crate::services::{agent_protocol::RuntimeHandoffKind, session_host};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
@@ -249,15 +249,7 @@ impl UserReceipt {
             Self::snapshot(
                 session,
                 prompt,
-                TuiRuntimeBinding {
-                    runtime_kind: RuntimeHandoffKind::ClaudeTui,
-                    output_path: path.into(),
-                    relay_output_path: None,
-                    input_fifo_path: None,
-                    session_id: Some(sid.into()),
-                    last_offset: 0,
-                    relay_last_offset: None,
-                },
+                TuiRuntimeBinding::claude(path.into(), Some(sid.into()), 0),
                 true,
             )
         })
@@ -614,20 +606,8 @@ pub fn revalidate_native_pin(pin: &crate::services::provider::native_stop::Nativ
 }
 
 fn open(path: &str) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("transcript is not a regular file"));
-    }
-    Ok(file)
+    crate::services::tui_input::provider_io::ReadMode::Transcript.open_regular_readonly(path)
 }
-
 fn same_file(file: &File, path: &str) -> bool {
     #[cfg(unix)]
     {
@@ -694,15 +674,7 @@ mod tests {
         }
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &session,
-            TuiRuntimeBinding {
-                runtime_kind: RuntimeHandoffKind::ClaudeTui,
-                output_path: path.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: sid.map(str::to_owned),
-                last_offset: end,
-                relay_last_offset: None,
-            },
+            TuiRuntimeBinding::claude(path.display().to_string(), sid.map(str::to_owned), end),
         );
         let before = native_read_byte_total();
         let pin = UserReceipt::native_pin_before_tail(&session, "own", sid, end);
@@ -746,19 +718,15 @@ mod tests {
         let path = dir.path().join("handoff.jsonl");
         std::fs::write(&path, "").unwrap();
         let session = format!("a2-handoff-{}", uuid::Uuid::new_v4());
-        let binding = TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some("receipt-sid".into()),
-            last_offset: 0,
-            relay_last_offset: None,
-        };
+        let binding =
+            TuiRuntimeBinding::claude(path.display().to_string(), Some("receipt-sid".into()), 0);
         tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding.clone());
         let mut receipt = UserReceipt::before(&session, "my input", None).unwrap();
         writeln!(
-            OpenOptions::new().append(true).open(&path).unwrap(),
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap(),
             "{}",
             json!({"type":"user", "sessionId":"receipt-sid", "message":{"content":"my input"}})
         )
@@ -790,15 +758,7 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &session,
-            TuiRuntimeBinding {
-                runtime_kind: RuntimeHandoffKind::ClaudeTui,
-                output_path: path.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some("sid".into()),
-                last_offset: 0,
-                relay_last_offset: None,
-            },
+            TuiRuntimeBinding::claude(path.display().to_string(), Some("sid".into()), 0),
         );
         let mut receipt = UserReceipt::before(&session, frame, None).unwrap();
         std::fs::write(

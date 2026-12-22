@@ -26,9 +26,5 @@
     "id": "-id", "target": "@target", "content": "'[redacted]'", "status": null,
     "source": null, "cancelled_at": null, "created_at": null, "sent_at": null,
     "next_attempt_at": null, "retry_count": null
-  },
-  "resource_locks": {
-    "lock_key": "@alias", "holder_instance_id": "@alias", "holder_job_id": "@alias",
-    "expires_at": null, "heartbeat_at": null, "created_at": null, "updated_at": null
   }
 }

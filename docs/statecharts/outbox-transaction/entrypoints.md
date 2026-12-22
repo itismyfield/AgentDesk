@@ -11,6 +11,7 @@
 <!-- doc-path-refs: removed src/services/auto_queue/transactions/retry.rs src/services/auto_queue/view_admin_routes.rs src/services/discord/turn_bridge/completion_guard/completion_postgres.rs -->
 <!-- doc-path-refs: removed src/services/dispatch_watchdog.rs src/services/dispatched_sessions/termination/task_effects.rs src/services/kanban_cards/entry_transactions.rs -->
 # Outbox 진입점 전수표
+<!-- doc-path-refs: removed src/server/routes/message_outbox.rs src/services/message_outbox_recovery.rs src/services/message_outbox_recovery_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/stall_alert.rs src/services/discord/inflight/removal/custody_notice.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/adoption.rs -->
 
@@ -395,8 +396,8 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/maintenance/jobs/db_retention.rs:624`|dto.git-grep.txt|`db_retention_preserves_permanent_outbox_dedupe_sentinels`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention.rs:637`|i7353-d1314-calls.txt|`db_retention_preserves_permanent_outbox_dedupe_sentinels`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention.rs:639`|dto.git-grep.txt|`db_retention_preserves_permanent_outbox_dedupe_sentinels`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/maintenance/jobs/db_retention/record_caps.rs:515`|i7353-d1314-calls.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/maintenance/jobs/db_retention/record_caps.rs:517`|dto.git-grep.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/maintenance/jobs/db_retention/record_caps.rs`|i7353-d1314-calls.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/maintenance/jobs/db_retention/record_caps.rs`|dto.git-grep.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox.rs:923`|dto.git-grep.txt|`headless_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox.rs:957`|i7353-d1314-calls.txt|`typed_outbox_core_preserves_cancel_at_the_observation_site`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox.rs:977`|dto.git-grep.txt|`forbidden_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|

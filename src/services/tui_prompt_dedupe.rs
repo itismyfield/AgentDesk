@@ -4,7 +4,7 @@ pub mod hosted_source;
 pub mod pending;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -201,6 +201,55 @@ pub struct TuiRuntimeBinding {
 }
 
 impl TuiRuntimeBinding {
+    pub fn claude(output_path: String, session_id: Option<String>, last_offset: u64) -> Self {
+        Self::new(
+            RuntimeHandoffKind::ClaudeTui,
+            output_path,
+            session_id,
+            last_offset,
+            (None, None),
+        )
+    }
+
+    pub fn codex(
+        path: impl AsRef<Path>,
+        session_id: Option<String>,
+        last_offset: u64,
+        relay: (Option<String>, Option<u64>),
+    ) -> Self {
+        let path = path.as_ref().display().to_string();
+        Self::new(
+            RuntimeHandoffKind::CodexTui,
+            path,
+            session_id,
+            last_offset,
+            relay,
+        )
+    }
+
+    fn codex_claim(path: impl AsRef<Path>, session_id: Option<&str>) -> Self {
+        let id = session_id.map(str::to_owned);
+        Self::codex(path, id, 0, (None, Some(0)))
+    }
+
+    fn new(
+        runtime_kind: RuntimeHandoffKind,
+        output_path: String,
+        session_id: Option<String>,
+        last_offset: u64,
+        (relay_output_path, relay_last_offset): (Option<String>, Option<u64>),
+    ) -> Self {
+        Self {
+            runtime_kind,
+            output_path,
+            session_id,
+            last_offset,
+            relay_output_path,
+            relay_last_offset,
+            input_fifo_path: None,
+        }
+    }
+
     pub fn relay_output_path(&self) -> &str {
         self.relay_output_path
             .as_deref()
@@ -322,6 +371,11 @@ struct PromptKey {
 }
 
 impl PromptKey {
+    fn valid(provider: &str, tmux: &str) -> Option<Self> {
+        let key = Self::new(provider, tmux);
+        (!key.provider.is_empty() && !key.key.is_empty()).then_some(key)
+    }
+
     fn new(provider: &str, key: &str) -> Self {
         Self {
             provider: normalize_provider(provider),
@@ -510,4 +564,31 @@ mod test_clock {
             recorded
         }
     }
+}
+
+fn with_dedupe_key<R: Default>(
+    provider: &str,
+    tmux: &str,
+    op: impl FnOnce(&mut TuiPromptDedupeState, PromptKey) -> R,
+) -> R {
+    let Some(key) = PromptKey::valid(provider, tmux) else {
+        return R::default();
+    };
+    op(&mut live_state(), key)
+}
+fn with_scoped_dedupe_key<R: Default>(
+    provider: &str,
+    tmux: &str,
+    channel: u64,
+    op: impl FnOnce(&mut TuiPromptDedupeState, PromptKey) -> R,
+) -> R {
+    if channel == 0 {
+        return R::default();
+    }
+    with_dedupe_key(provider, tmux, op)
+}
+fn live_state() -> std::sync::MutexGuard<'static, TuiPromptDedupeState> {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    state.purge_expired();
+    state
 }

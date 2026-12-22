@@ -39,11 +39,11 @@ verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 verify_helper_hash scripts/ci/actions_supply_chain.rb 22cccaab780e3934388c4236891b8d9bf932bfd798a4cd6f1d750addebcd0223 || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a26161fc8cc1c99a59e5a3f470ca207c85c4ff3c0bc2203 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py c39fa376a6aaa2ee443b2d1a5d91b248d034120b7aab0aee5765978441cafe15 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0fd68229621c2fadf5c76740baa41f49ae6375b4968eb5edcc9e5c4652c8b2a1 || exit 1
-verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 2081b1dbd585d6c0430d01548d2c50836d860b070aea7b1402c088aabbc4c974 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 48ce50e80ab89b6e50df5ff27178ee2141124f9ee8e594334d55cac46d01b9b6 || exit 1
+verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
@@ -362,7 +362,7 @@ unless duplicate_job_ids.empty?
 end
 
 expected_concurrency = {
-  "group" => 'ci-pr-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}',
+  "group" => 'ci-pr-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == \'labeled\' && github.event.label.name != \'ci-retest\' && format(\'-ignore-{0}\', github.run_id) || \'\' }}',
   "cancel-in-progress" => true,
 }
 unless document["concurrency"] == expected_concurrency
@@ -385,13 +385,13 @@ unless trigger_events == ["pull_request"]
   warn "#{path}: required PR contexts must be triggered only by pull_request"
   exit 1
 end
-unless trigger["pull_request"] == {"types" => %w[opened synchronize reopened ready_for_review]}
-  warn "#{path}: pull_request must retain the default events plus ready_for_review"
+unless trigger["pull_request"] == {"types" => %w[opened synchronize reopened ready_for_review labeled]}
+  warn "#{path}: pull_request must retain the default events plus ready_for_review and labeled"
   exit 1
 end
 shard_ids = PrNextestWiring::SCRIPT_JOBS.keys
 script_needs = (Array(jobs.dig("required_contexts", "needs")) & shard_ids) | shard_ids
-script_gate = PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")
+script_gate = PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}")
 script_checks_job = jobs["scripts"]
 abort "#{path}: Script checks runner job (scripts) must be a YAML mapping" unless script_checks_job.is_a?(Hash)
 abort "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback" unless script_checks_job["if"] == script_gate
@@ -402,15 +402,16 @@ abort "#{path}: Script checks runner job must retain exact needs: changes" unles
 built_gate = PrNextestWiring::BUILT_GATE
 relay_gate = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}"
 cross_os_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
+label_gate = "github.event.action != 'labeled' || github.event.label.name == 'ci-retest'"
 expected_closure_if = {
-  "changes" => "${{ !github.event.pull_request.draft }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
+  "changes" => "${{ !github.event.pull_request.draft && (#{label_gate}) }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
   "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_non_lib" => PrNextestWiring::NON_LIB_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
 }.merge(script_needs.to_h { |id| [id, script_gate] }).merge({
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate, "fake_e2e" => PrNextestWiring::PR_FAKE.fetch("if"),
-  "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
+  "required_contexts" => "${{ always() && (#{label_gate}) }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 })
 %w[lint dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
@@ -459,9 +460,9 @@ pin_run = <<~SH
        python3 scripts/check_writer_gate_ci_wiring.py
      SH
 expected_required_job = {
-  "name" => "CI required",
+  "name" => "${{ (#{label_gate}) && 'CI required' || 'CI required (label ignored)' }}",
   "needs" => expected_closure_if.keys - %w[required_contexts rust_scope],
-  "if" => "${{ always() }}",
+  "if" => expected_closure_if.fetch("required_contexts"),
   "runs-on" => "ubuntu-24.04",
   "timeout-minutes" => 15,
   "permissions" => {"contents" => "read"},
@@ -490,7 +491,7 @@ required_source = if required_key_node
 end
 required_source = required_source&.sub(script_needs.map { |id| "      - #{id}\n" }.join, "      - <script-jobs>\n")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "f76c64493c607583cb7d6de4a4621e308ab98ab9af43013c8ea9733352fa6c65"
+unless required_source_sha256 == "f71f671e0df369118a1a49030b215e83798a6013347d4f4bbd48a21b9b16d974"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -653,9 +654,11 @@ setup_specs = {
   },
   "Cache Cargo dependencies for lib inventory" => {
     "uses" => "Swatinem/rust-cache",
-    "cache-targets" => false,
+    "if" => "runner.environment == 'github-hosted'",
+    "cache-targets" => true,
     "cache-bin" => false,
-    "shared-key" => "cargo-dependencies-v2",
+    "shared-key" => "cargo-target-debug0-v1",
+    "save-if" => false,
   },
 }
 setup_specs.each do |name, spec|
@@ -678,7 +681,7 @@ setup_specs.each do |name, spec|
   end
   spec.each do |key, expected|
     next if key == "uses" || key == "toolchain"
-    unless step.dig("with", key) == expected
+    unless (key == "if" ? step["if"] : step.dig("with", key)) == expected
       warn "#{path}: Script checks #{name.inspect} must retain #{key}=#{expected.inspect}"
       exit 1
     end

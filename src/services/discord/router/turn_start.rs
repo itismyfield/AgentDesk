@@ -23,6 +23,7 @@ pub(crate) struct HeadlessTurnReservation {
     /// How the start claims the mailbox: at once, or behind input queued or reserved before it.
     admission: TurnAdmissionOrder,
     pub(super) http_input: bool,
+    pub(super) preserve_prompt_whitespace: bool,
 }
 
 impl HeadlessTurnReservation {
@@ -30,6 +31,13 @@ impl HeadlessTurnReservation {
         Self {
             http_input: true,
             ..self.behind_queue()
+        }
+    }
+
+    pub(in crate::services::discord) fn preserving_prompt_whitespace(self) -> Self {
+        Self {
+            preserve_prompt_whitespace: true,
+            ..self
         }
     }
 
@@ -133,6 +141,7 @@ pub(in crate::services::discord) fn owner_headless_turn(
         placeholder_msg_id,
         admission,
         http_input: false,
+        preserve_prompt_whitespace: false,
     }
 }
 
@@ -142,6 +151,7 @@ pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReser
         placeholder_msg_id: next_headless_turn_message_id(),
         admission: TurnAdmissionOrder::Immediate,
         http_input: false,
+        preserve_prompt_whitespace: false,
     }
 }
 
@@ -359,26 +369,38 @@ pub(super) async fn emit_planned_session_strategy(
         return;
     };
     let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
-    if awaits_proof && selection.0.is_none() && selection.2.is_some() {
-        let event = session_strategy_lifecycle_event(None, selection.1, selection.2);
+    let planned_fresh = (selection.0.is_none() && selection.2.is_some())
+        .then(|| session_strategy_lifecycle_event(None, selection.1, selection.2));
+    if awaits_proof && (planned_fresh.is_some() || *provider == ProviderKind::Antigravity) {
         let pool = pool.clone();
         let turn = turn_id.to_owned();
         let key = session_key.map(str::to_owned);
         let dispatch = dispatch_id.map(str::to_owned);
         let runtime = tokio::runtime::Handle::current();
-        crate::services::provider::session_prompt::on_fresh_launch(token, move |_| {
-            runtime.spawn(async move {
-                emit_session_strategy_lifecycle(
-                    Some(&pool),
-                    channel_id,
-                    &turn,
-                    key.as_deref(),
-                    dispatch.as_deref(),
-                    event,
-                )
-                .await;
-            });
-        });
+        crate::services::provider::session_prompt::on_fresh_launch_with_recovery(
+            token,
+            move |_, recovery_pairs| {
+                let Some(event) = recovery_pairs
+                    .map(|pairs| {
+                        session_strategy_lifecycle_event(None, "resume_failed", Some(pairs))
+                    })
+                    .or(planned_fresh)
+                else {
+                    return;
+                };
+                runtime.spawn(async move {
+                    emit_session_strategy_lifecycle(
+                        Some(&pool),
+                        channel_id,
+                        &turn,
+                        key.as_deref(),
+                        dispatch.as_deref(),
+                        event,
+                    )
+                    .await;
+                });
+            },
+        );
     }
     let Some(event) = planned_session_strategy_event(
         awaits_proof,

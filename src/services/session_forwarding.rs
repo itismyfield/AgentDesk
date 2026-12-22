@@ -292,20 +292,6 @@ async fn resolve_forward_target_with_capability(
     .await
 }
 
-pub async fn forward_session_output(
-    state: &ForwardCallerContext,
-    target: &TrustedForwardTarget,
-    session_id: i64,
-    lines: i32,
-) -> (StatusCode, Json<Value>) {
-    let endpoint = format!("/api/sessions/{session_id}/output");
-    let request = match trusted_request(state, target, reqwest::Method::GET, &endpoint) {
-        Ok(request) => request.query(&[("lines", lines)]),
-        Err(response) => return response,
-    };
-    forward_json_response(request, "output", target).await
-}
-
 pub async fn forward_force_kill(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
@@ -342,22 +328,6 @@ pub async fn forward_idle_cleanup(
         Err(response) => return response,
     };
     forward_json_response(request, "idle-cleanup", target).await
-}
-
-pub(crate) async fn forward_resume_candidates(
-    state: &ForwardCallerContext,
-    target: &TrustedForwardTarget,
-    session_key: &str,
-) -> (StatusCode, Json<Value>) {
-    let endpoint = format!(
-        "/api/sessions/{}/resume-candidates",
-        encode_path_segment(session_key)
-    );
-    let request = match trusted_request(state, target, reqwest::Method::GET, &endpoint) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    forward_json_response(request, "resume-candidates", target).await
 }
 
 pub async fn forward_resume_previous(
@@ -1104,11 +1074,9 @@ mod tests {
     }
 
     /// Every session forwarder, named by the operation it reports.
-    const FORWARDERS: [&str; 6] = [
-        "output",
+    const FORWARDERS: [&str; 4] = [
         "force-kill",
         "idle-cleanup",
-        "resume-candidates",
         "resume-previous",
         "cancel-turn",
     ];
@@ -1123,10 +1091,8 @@ mod tests {
     ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
         let key = "host:AgentDesk-claude-a";
         match operation {
-            "output" => super::forward_session_output(state, target, 7, 20).await,
             "force-kill" => super::forward_force_kill(state, target, key, "test").await,
             "idle-cleanup" => super::forward_idle_cleanup(state, target, key, "test", None).await,
-            "resume-candidates" => super::forward_resume_candidates(state, target, key).await,
             "resume-previous" => {
                 super::forward_resume_previous(state, target, key, None, None).await
             }

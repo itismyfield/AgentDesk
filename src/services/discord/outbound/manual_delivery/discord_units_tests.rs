@@ -45,6 +45,7 @@ impl ManualOutboundClient for MockManualOutboundClient {
         _target_channel: &str,
         _content: &str,
         _summary: Option<&str>,
+        _: Option<&str>,
     ) -> Result<String, DispatchMessagePostError> {
         Ok("attachment-message-1".to_string())
     }

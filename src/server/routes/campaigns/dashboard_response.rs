@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 
 use crate::db::campaigns::issue_sync::DriftEntry;
 use crate::db::campaigns::priority::{LaunchEntry, StallEntry};
@@ -34,18 +34,23 @@ pub(super) struct CampaignSummaryListResponse {
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
-pub(crate) struct CampaignDigestListResponse {
-    pub(super) campaigns: Vec<Value>,
-    pub(super) limit: i64,
-    pub(super) offset: i64,
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
 pub(super) struct CampaignStaleResponse {
     pub(super) nodes: BTreeMap<String, Vec<StaleNode>>,
     pub(super) open_issues_without_node: Vec<OpenIssueWithoutNode>,
     pub(super) open_issues_refreshed_at: BTreeMap<String, DateTime<Utc>>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct CampaignWriteResponse {
+    pub(super) campaign: Campaign,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct CampaignDeleteResponse {
+    pub(super) deleted: String,
+    pub(super) deleted_revisions: u64,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

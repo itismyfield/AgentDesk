@@ -3,7 +3,6 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
-use crate::services::session_forwarding::{self, ForwardCallerContext, ForwardResolution};
 
 pub(super) struct Capture {
     pub backend: &'static str,
@@ -78,20 +77,15 @@ pub async fn session_output<R>(
     let effective_lines = requested_lines.max(1).min(SESSION_OUTPUT_MAX_LINES);
 
     let Some(pool) = state.pg_pool_ref() else {
-        return (
+        return error_reply(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "postgres pool unavailable"})),
+            "postgres pool unavailable",
         );
     };
 
     let session_row = match dispatched_sessions_db::load_session_by_id_pg(pool, id).await {
         Ok(value) => value,
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": error})),
-            );
-        }
+        Err(error) => return error_reply(StatusCode::INTERNAL_SERVER_ERROR, error),
     };
 
     let Some((session_key, agent_id, provider, status, owner_instance_id)) = session_row else {
@@ -105,22 +99,20 @@ pub async fn session_output<R>(
     };
 
     let forward_context = ForwardCallerContext::from(&state);
-    match resolve_forwarded_session(
-        &forward_context,
-        &headers,
-        owner_instance_id.as_deref(),
-        pool,
-    )
-    .await
-    {
+    let owner = owner_instance_id.as_deref();
+    match resolve_forwarded_session(&forward_context, &headers, owner, pool).await {
         Ok(ForwardResolution::Forward(target)) => {
-            return session_forwarding::forward_session_output(
+            let endpoint = format!("/api/sessions/{id}/output");
+            let request = match session_forwarding::trusted_request(
                 &forward_context,
                 &target,
-                id,
-                effective_lines,
-            )
-            .await;
+                reqwest::Method::GET,
+                &endpoint,
+            ) {
+                Ok(request) => request.query(&[("lines", requested_lines)]),
+                Err(response) => return response,
+            };
+            return session_forwarding::forward_json_response(request, "output", &target).await;
         }
         Ok(_) => {}
         Err(reply) => return reply,

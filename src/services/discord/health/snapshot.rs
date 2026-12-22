@@ -14,6 +14,7 @@ mod relay_probe;
 // The per-channel assembly lives in a child so this registered giant does not grow.
 pub(super) mod health_observation;
 
+use super::HealthRegistry;
 use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
@@ -27,7 +28,6 @@ use super::redaction;
 use super::relay_snapshot::{RelayHealthBuildInput, build_relay_health_snapshot};
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
-use super::{BotTokenReloadScopes, HealthRegistry, bot_token_reload_scopes};
 use crate::services::discord::relay_health::{
     RelayActiveTurn, RelayHealthSnapshot, RelayStallState,
 };
@@ -150,8 +150,6 @@ pub struct DiscordHealthSnapshot {
     deferred_hooks: usize,
     queue_depth: usize,
     recovery_duration: f64,
-    #[cfg_attr(test, ts(skip))]
-    bot_token_reload_scopes: BotTokenReloadScopes,
     degraded_reasons: Vec<String>,
     #[serde(skip_serializing_if = "super::e2e_cells::E2eCells::is_empty")]
     #[cfg_attr(test, ts(skip))]
@@ -678,7 +676,6 @@ async fn build_health_snapshot_inner(
         deferred_hooks,
         queue_depth,
         recovery_duration,
-        bot_token_reload_scopes: bot_token_reload_scopes(),
         degraded_reasons,
         e2e_cells,
         expired_relay_ledgers,
@@ -857,10 +854,6 @@ mod tests {
     /// `AGENTDESK_ROOT_DIR` for the whole fixture, so it cannot be dropped
     /// before the two snapshot builds, and holding it across their `.await`s
     /// inside an `async fn` is exactly what `clippy::await_holding_lock` names.
-    /// Owning the guard OUTSIDE the async block keeps the env pinned without an
-    /// `#[allow]` — the same shape `health_api.rs`'s
-    /// `discord_bot_token_reload_router_reports_success_without_exposing_tokens`
-    /// uses for its env-guarded router test.
     #[cfg(unix)]
     #[test]
     fn summary_and_detail_agree_on_the_composite_relay_verdict_polarity() {
@@ -1401,9 +1394,10 @@ mod tests {
                 shared.turn_finalizer.guarded_finish_residues().insert(
                     channel,
                     crate::services::discord::turn_finalizer::GuardedFinishResidue {
-                        expected_user_msg_id: 5_068_300,
+                        turn_key: crate::services::discord::turn_finalizer::TurnKey::new(
+                            channel, 5_068_300, 0,
+                        ),
                         active_user_msg_id,
-                        generation: 0,
                         provider: ProviderKind::Claude,
                         terminal_turn_nonce: Some(nonce.clone()),
                         active_turn_nonce: Some(nonce),

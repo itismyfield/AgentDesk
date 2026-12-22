@@ -10,6 +10,7 @@ use crate::services::claude::herdr_turn::retry_probe::{self, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
 use crate::services::claude_tui::{busy_inject, owner_input as scope};
+use crate::services::codex_tui::input::submission::owned_prompt_frame as codex_herdr_frame;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::queue_io::decision_drain;
 use crate::services::discord::queue_io::input_owner::claude_handoff::bound_herdr;
@@ -1583,17 +1584,6 @@ fn created(
         *attempted.borrow_mut() = Some(result.clone());
         result.map_err(String::from)
     })
-}
-
-/// The bytes a Codex write types for `prompt`: the text of its submit plan.
-fn codex_herdr_frame(prompt: &str) -> Result<String, String> {
-    use crate::services::codex_tui::input::{TuiInputAction, plan_prompt_submit};
-    let plan = plan_prompt_submit(prompt)?;
-    let typed = plan.iter().filter_map(|action| match action {
-        TuiInputAction::Literal(text) | TuiInputAction::PasteBuffer(text) => Some(text.as_str()),
-        TuiInputAction::Enter | TuiInputAction::Escape => None,
-    });
-    Ok(typed.collect())
 }
 
 fn run(

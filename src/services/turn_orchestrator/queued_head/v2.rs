@@ -33,6 +33,7 @@ pub mod sources;
 pub(crate) mod start_failure;
 pub(crate) use super::v2_types::AttemptRef;
 pub use attempt::{EffectPermit, WriterLease};
+#[cfg(any(test, feature = "test-support"))]
 pub use commit::Fault;
 #[cfg(any(test, feature = "test-support"))]
 use source_admission::AdmitError;
@@ -51,6 +52,7 @@ pub struct Owner {
     pub path: PathBuf,
     pub bytes: Option<String>,
     pub(crate) pending: Option<(String, SnapshotV2)>,
+    #[cfg(any(test, feature = "test-support"))]
     pub fault: Fault,
     native_reservation: Option<uuid::Uuid>,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
@@ -80,7 +82,7 @@ pub struct Owner {
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
-    starts: start_failure::Starts,
+    start_closing: Option<serde_json::Value>,
     /// Warm for a first adoption, or once a restart's adoption settles a delivered input; until
     /// then its hold notice waits out the cold grace. Never persisted.
     warm: bool,
@@ -104,7 +106,7 @@ pub enum DriveBlock {
 
 #[cfg(unix)]
 pub struct DriveState {
-    pub source: (u64, u64),
+    pub source: Option<(u64, u64)>,
     pub blocked: Option<DriveBlock>,
     pub due: Option<u64>,
     pub changes: tokio::sync::watch::Receiver<()>,
@@ -152,7 +154,7 @@ impl Owner {
         let ticket = Ticket::new(raw)?;
         let prefix = format!("tk:{raw}:");
         let snapshots = std::iter::once(&self.snapshot).chain(self.pending.iter().map(|(_, s)| s));
-        let saved = snapshots.flat_map(|s| &s.admission_binds).find_map(|b| {
+        let saved = snapshots.flat_map(SnapshotV2::binds).find_map(|b| {
             b.receipt
                 .starts_with(&prefix)
                 .then_some(b.context.as_ref()?.original.as_ref()?)
@@ -183,10 +185,9 @@ impl Owner {
         };
         let mut contexts = self
             .snapshot
-            .admission_binds
-            .iter()
+            .queued_binds(index)
             .filter_map(|bind| match &bind.at {
-                BindAt::Queued { index: at, item } if *at == index && *item == digest => {
+                BindAt::Queued { item } if *item == digest => {
                     Some(bind.context.as_ref().and_then(|c| c.execution.as_ref()))
                 }
                 _ => None,
@@ -209,15 +210,6 @@ impl Owner {
         };
         let mut next = self.snapshot.clone();
         next.items[..=index].rotate_right(1);
-        for bind in &mut next.admission_binds {
-            if let BindAt::Queued { index: at, .. } = &mut bind.at {
-                if *at == index {
-                    *at = 0;
-                } else if *at < index {
-                    *at += 1;
-                }
-            }
-        }
         self.commit(next)?;
         self.revoke_front();
         self.held = None;
@@ -242,28 +234,8 @@ impl Owner {
             Some(raw) => sources::restore(raw, &namespace)?,
             None => SnapshotV2 {
                 version: 2,
-                admission_receipts: vec![],
-                unbound_admission_members: Default::default(),
-                admission_sequence: 0,
-                admission_binds: Vec::new(),
-                routine_withdrawals: Default::default(),
-                items: vec![],
-                head_injection: None,
-                retained_inputs: vec![],
-                refused_inputs: vec![],
-                readiness_holds: vec![],
-                unkeyed_attempts: vec![],
-                hold_notices: vec![],
-                refused_fronts: vec![],
-                terminal_identities: vec![],
-                native_clear: None,
-                source_bindings: Vec::new(),
                 namespace: Some(namespace),
-                owed_drop_receipts: Vec::new(),
-                unfinished_handoff: None,
-                effort_restart: None,
-                retry: Default::default(),
-                rotation: None,
+                ..Default::default()
             },
         };
         let mut owner = Self {
@@ -271,6 +243,7 @@ impl Owner {
             path,
             bytes,
             pending: None,
+            #[cfg(any(test, feature = "test-support"))]
             fault: Fault::None,
             native_reservation: None,
             unacknowledged: Vec::new(),
@@ -288,7 +261,7 @@ impl Owner {
             grant_number: 0,
             incarnation: uuid::Uuid::new_v4(),
             last_success_sequence: 0,
-            starts: start_failure::Starts::default(),
+            start_closing: None,
             warm,
             warming: false,
             #[cfg(unix)]
@@ -324,8 +297,7 @@ impl Owner {
             return Err(AdmitError::Full);
         }
         let mut next = self.snapshot.clone();
-        next.prune_binds();
-        next.items.push(item.clone());
+        next.push_item(item.clone());
         self.admit_commit(next, None)?;
         Ok(true)
     }
@@ -407,7 +379,7 @@ impl Owner {
         &mut self,
         mut next: SnapshotV2,
         attempt: AttemptIdentity,
-        payload: PreparedPayload,
+        mut payload: PreparedPayload,
     ) -> Result<AttemptRef, BeforeEffect> {
         if let Some(journal) = &next.unfinished_handoff {
             if attempt.target.host != "herdr"
@@ -418,7 +390,11 @@ impl Owner {
             }
             next.unfinished_handoff = None;
         }
-        let original = next.items.first().ok_or("empty queue")?.clone();
+        let mut original = next.items.first().ok_or("empty queue")?.clone();
+        original.entry = Default::default();
+        for follower in &mut payload.followers {
+            follower.entry = Default::default();
+        }
         if let Some(hold) = next.readiness_hold(&original) {
             if let Some(cold) = &hold.cold_pane
                 && (cold.attempt.provider != attempt.provider
@@ -432,7 +408,7 @@ impl Owner {
                 return Err("retry includes members outside its readiness hold".into());
             }
         }
-        self.time_first_attempt(&mut next, &original, &payload.followers);
+        self.time_first_attempt(&mut next, &original, &payload.followers)?;
         let identity = sources::identity(&original);
         let key = AttemptRef {
             identity: identity.clone(),
@@ -455,14 +431,15 @@ impl Owner {
         if !front_holds(&next.items, &head) {
             return Err("unit members differ from the queue front".into());
         }
-        let reset: Vec<_> = head.members().cloned().collect();
+        for item in next.items.iter_mut().take(head.members().count()) {
+            item.entry.start_failures = 0;
+        }
         next.head_injection = Some(head);
         next.bind_reserved();
         // A reserve that did not commit leaves the drive's right in place, so the drive stops.
         self.commit(next)?;
         self.native_reservation = None;
-        self.finish_boot_read(&reset[0]);
-        self.reset_start_failures(&reset);
+        Self::finish_boot_read(&mut self.unread_boot_holds, &self.snapshot.items[0]);
         self.revoke_front();
         Ok(key)
     }
@@ -553,7 +530,7 @@ impl Owner {
     fn front_block(&self, original: &PendingQueueItem) -> Option<DriveBlock> {
         if self.snapshot.head_injection.is_some() {
             Some(DriveBlock::HeadInjection)
-        } else if self.starts.closing.is_some() {
+        } else if self.start_closing.is_some() {
             Some(DriveBlock::StartClosing)
         } else if self.effort_blocks(Some(original)) {
             Some(DriveBlock::EffortRestart)
@@ -570,18 +547,23 @@ impl Owner {
             .head_injection
             .as_ref()
             .map(|head| &head.original)
-            .or_else(|| self.snapshot.items.first())?;
-        let blocked = self.front_block(original).or_else(|| {
-            if self.front_outstanding() {
-                Some(DriveBlock::OutstandingClaim)
-            } else {
-                self.front()
-                    .filter(|front| self.retry_waiting_for_recheck(front))
-                    .map(|_| DriveBlock::RetryWait)
-            }
+            .or_else(|| self.snapshot.items.first());
+        if original.is_none() && (!notices || self.snapshot.hold_notices.is_empty()) {
+            return None;
+        }
+        let blocked = original.and_then(|original| {
+            self.front_block(original).or_else(|| {
+                if self.front_outstanding() {
+                    Some(DriveBlock::OutstandingClaim)
+                } else {
+                    self.front()
+                        .filter(|front| self.retry_waiting_for_recheck(front))
+                        .map(|_| DriveBlock::RetryWait)
+                }
+            })
         });
         Some(DriveState {
-            source: (original.message_id, original.queued_generation),
+            source: original.map(|original| (original.message_id, original.queued_generation)),
             blocked,
             due: self.drive_due(notices),
             changes: self.drive_changes.subscribe(),
@@ -755,10 +737,15 @@ impl Owner {
 
     #[cfg(unix)]
     pub fn readiness_refused(&self, message: u64, generation: Option<u64>) -> bool {
-        self.snapshot.refused_fronts.iter().any(|refused| {
-            let id = &refused.input.identity;
-            id.primary == message && generation.is_none_or(|queued| queued == id.queued_generation)
-        })
+        self.snapshot
+            .closed
+            .refusals()
+            .filter(|r| r.input.attempt.is_none())
+            .any(|refused| {
+                let id = &refused.input.identity;
+                id.primary == message
+                    && generation.is_none_or(|queued| queued == id.queued_generation)
+            })
     }
 
     /// Withdraws that right; only taking or replacing the queue front itself does.
@@ -782,12 +769,11 @@ impl Owner {
         let names = |item: &PendingQueueItem| {
             item.message_id == message || item.source_message_ids.contains(&message)
         };
-        let settled = (s.terminal_identities.iter()).any(|t| {
+        let settled = (s.closed.terminals()).any(|t| {
             t.identity.primary == message
                 || t.identity.sources.iter().any(|x| x.message_id == message)
         });
-        let refused = (s.refused_inputs.iter()).any(|r| r.names(message))
-            || (s.refused_fronts.iter()).any(|r| r.names(message));
+        let refused = (s.closed.refusals()).any(|r| r.names(message));
         held.any(names) || settled || refused
     }
 

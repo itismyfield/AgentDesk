@@ -172,15 +172,11 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
         }
     }
     // The tmux launch handoff's registration, naming the launched native session.
-    let binding = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: transcript.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some(session_id.to_owned()),
-        last_offset: std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
-        relay_last_offset: None,
-    };
+    let binding = TuiRuntimeBinding::claude(
+        transcript.display().to_string(),
+        Some(session_id.to_owned()),
+        std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
+    );
     dedupe::register_tmux_channel(logical, channel);
     // A termination that chose this execution publishes and binds nothing of it.
     let child = matches!(

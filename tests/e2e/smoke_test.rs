@@ -1492,7 +1492,15 @@ mod fake_discord {
                     let warm = t.send("warm9879");
                     t.visible("ready9879").await;
                     t.completed(&warm).await;
-                    t.until("warm completion", || t.summaries() == 1).await;
+                    let holds = t.root.path().join("runtime/herdr_input_holds");
+                    t.until("warm completion", || {
+                        t.summaries() == 1
+                            && match std::fs::read_dir(&holds) {
+                                Ok(mut entries) => entries.next().is_none(),
+                                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                            }
+                    })
+                    .await;
                     t.restart_at_writer_boot().await;
                     let event = t.send("first9879");
                     t.visible("delivered9879").await;

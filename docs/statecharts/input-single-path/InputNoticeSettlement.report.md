@@ -1,4 +1,5 @@
 # Input notice settlement and iMessage echo
+<!-- doc-path-refs: removed src/server/routes/messages.rs -->
 
 ## #8813 HTTP turn start
 
@@ -51,7 +52,7 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 | Scheduled message creation (removed in #8710) | Former scheduled REST and owner-input paths | Metadata supplied the scheduled execution source, outside echo |
 | Discord send | `src/services/discord/outbound/send_api.rs:57` | outbound producer source, outside native input |
 | Send-to-agent | `src/server/routes/domains/ops.rs:43` at the design SHA, `:27` after #8813 | outbound route; no native input source contract |
-| Agent message | `src/server/routes/agents/message.rs` `AgentMessageBody`, `agent_message` | no source-bearing input DTO |
+| Agent message | `src/server/routes/agents.rs` `AgentMessageBody`, `agent_message` | no source-bearing input DTO |
 | Messages | `src/server/routes/messages.rs:36` | message storage DTO has no source |
 | Stop/cancel/resume/queue | `src/server/routes/domains/runtime.rs:90`, `:122` | no new source-bearing prompt; no new model action |
 

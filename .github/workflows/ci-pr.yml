@@ -2,12 +2,12 @@ name: CI PR
 on:
   # PR-only: drafts defer runners; the always() judge rejects drafts and cancelled needs.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 concurrency:
   # A PR number is unique inside the base repository, unlike `head_ref`: two
   # forks can use the same source branch name and must never cancel each other.
   # Manual dispatch has no PR payload, so isolate it by the selected ref.
-  group: ci-pr-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-pr-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci-retest' && format('-ignore-{0}', github.run_id) || '' }}
   # A newer push makes every result from the older SHA stale, so release its
   # hosted runners immediately. The required-context judge remains
   # fail-closed: cancellation may leave failed/cancelled contexts on the OLD
@@ -33,7 +33,7 @@ permissions:
 jobs:
   changes:
     name: Changed paths
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -156,7 +156,6 @@ jobs:
               - 'src/server/outbox_actionable_delivery.rs'
               - 'src/server/outbox_worker.rs'
               - 'src/server/outbox_worker/**'
-              - 'src/server/routes/message_outbox.rs'
               - 'src/server/worker_registry.rs'
               - 'src/server/mod.rs'
               - 'src/server/policy_tick_logging.rs'
@@ -174,10 +173,6 @@ jobs:
               - 'src/services/health_diagnostics.rs'
               - 'src/services/message_outbox.rs'
               - 'src/services/message_outbox/**'
-              # #5232 R3: part of the deliberate superset rather than a test target of their own.
-              - 'src/services/message_outbox_recovery.rs'
-              - 'src/services/message_outbox_recovery_support.rs'
-              - 'src/services/message_outbox_recovery_tests.rs'
               - 'src/services/platform/tmux.rs'
               - 'src/services/tmux_common.rs'
               - 'defaults.json'
@@ -854,10 +849,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
@@ -896,13 +891,6 @@ jobs:
           nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
             --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"
           mapfile -t archives < "$NEXTEST_DIR/archive-args"
-          nextest_phase relay "$BASH" -euo pipefail -c '
-          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
-          '
-          nextest_phase source-compare "$BASH" -euo pipefail -c '
-          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
-            --json-out "$NEXTEST_DIR/compare.json"
-          '
           nextest_timing_join
           nextest_phase plan python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
             "${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \
@@ -1005,6 +993,16 @@ jobs:
       - name: Download nextest plan metadata
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: nextest-plan-meta, path: "${{ runner.temp }}/nextest"}
+      - name: Verify compiled Rust test inventory
+        timeout-minutes: 5
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: |
+          NEXTEST_DIR="$RUNNER_TEMP/nextest"
+          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
+          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
+            --json-out "$NEXTEST_DIR/compare.json"
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1180,7 +1178,7 @@ jobs:
   test_evidence:
     name: Rust tests evidence
     needs: [changes, rust_build, rust_scope, rust_tests]
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1272,7 +1270,7 @@ jobs:
   # The one branch-protection check: every context nextest_required.py judges over these needs.
   # always(): a failed or cancelled need fails it; under success() it would skip, and a skip passes.
   required_contexts:
-    name: CI required
+    name: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') && 'CI required' || 'CI required (label ignored)' }}
     needs:
       - changes
       - rust_build
@@ -1295,7 +1293,7 @@ jobs:
       - check_fast_cross_os
       - check_fast_cross_os_targets
       - fake_e2e
-    if: ${{ always() }}
+    if: ${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1328,7 +1326,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 3da8b4d3b177f3830c6d9531647ce500d6c61efde17a8df381a251b59bcc3fe3
+          pin scripts/check-ci-runner-hardening.sh 20e8f8ea7a77542170c8dccf1b738d4e450fef29846380251fdfa1c9d374394b
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1538,11 +1536,14 @@ jobs:
           enabled: "false"
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for non-lib tests
         uses: ./.github/actions/ensure-swap
 
@@ -1636,18 +1637,13 @@ jobs:
       - name: Setup sccache
         uses: ./.github/actions/sccache-or-nothing
 
-      # `target/` is intentionally NOT cached — sccache (GHA-backed) handles
-      # compiled rustc output, and caching multi-GB `target/` directories
-      # starves the 10GB GHA cache quota, evicting sccache shards (observed
-      # Rust hit-rate collapse: 99.80% → 0.00% within hours of merges). See
-      # docs/ci/sccache-setup.md §4.2.
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
 
       - name: just fmt-check
         run: just fmt-check
@@ -1719,7 +1715,7 @@ jobs:
   win32_build_token_required_context:
     name: Win32 build-token required context
     needs: [changes, win32_build_token]
-    if: ${{ !github.event.pull_request.draft && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1731,7 +1727,7 @@ jobs:
   scripts:
     name: Script checks runner
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1754,12 +1750,17 @@ jobs:
         with:
           enabled: ${{ runner.environment == 'github-hosted' }}
       - name: Cache Cargo dependencies for lib inventory
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
@@ -1820,7 +1821,7 @@ jobs:
   scripts_windows:
     name: Script checks runner (windows)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     steps:
@@ -1837,12 +1838,17 @@ jobs:
         with:
           enabled: ${{ runner.environment == 'github-hosted' }}
       - name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
@@ -1870,7 +1876,7 @@ jobs:
   scripts_guards:
     name: Script checks runner (guards)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     steps:
@@ -1903,7 +1909,7 @@ jobs:
   scripts_e2e:
     name: Script checks runner (e2e)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     steps:
@@ -1943,7 +1949,7 @@ jobs:
   scripts_census:
     name: Script checks runner (census)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     steps:
@@ -1981,7 +1987,7 @@ jobs:
   scripts_contracts:
     name: Script checks runner (contracts)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 60
     steps:
@@ -2028,7 +2034,7 @@ jobs:
   scripts_contracts2:
     name: Script checks runner (contracts2)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 60
     steps:
@@ -2068,7 +2074,7 @@ jobs:
   scripts_contracts3:
     name: Script checks runner (contracts3)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 60
     steps:

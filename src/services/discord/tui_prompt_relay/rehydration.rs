@@ -187,24 +187,21 @@ pub(in crate::services::discord) fn codex_tui_rehydrated_binding_from_rollout_pa
     rollout_path: &Path,
     session_id: Option<String>,
 ) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
+    use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
     if !rollout_path.exists()
         || crate::services::codex_tui::rollout_index::rollout_is_subagent(rollout_path)
     {
         return None;
     }
-    let (relay_output_path, relay_last_offset) =
-        codex_marker::relay_checkpoint(tmux_session_name, rollout_path);
+    let relay = codex_marker::relay_checkpoint(tmux_session_name, rollout_path);
     let session_id = session_id.or_else(|| codex_rollout_session_id(rollout_path));
     let input_start = codex_marker::bootstrap(tmux_session_name, rollout_path, session_id.clone())?;
-    Some(crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::CodexTui,
-        output_path: rollout_path.display().to_string(),
-        relay_output_path,
-        input_fifo_path: None,
+    Some(TuiRuntimeBinding::codex(
+        rollout_path,
         session_id,
-        last_offset: input_start,
-        relay_last_offset,
-    })
+        input_start,
+        relay,
+    ))
 }
 
 #[cfg(all(test, unix))]

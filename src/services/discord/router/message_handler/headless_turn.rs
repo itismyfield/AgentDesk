@@ -48,11 +48,12 @@ async fn start_reserved_headless_turn_admitted(
             "DM turn targets are retired".into(),
         ));
     }
-    let prompt = match decision_drain::is_approved(prompt) {
-        true => prompt,
-        false => prompt.trim(),
+    let prompt = if decision_drain::is_approved(prompt) || reservation.preserve_prompt_whitespace {
+        prompt
+    } else {
+        prompt.trim()
     };
-    if prompt.is_empty() {
+    if prompt.is_empty() || (reservation.preserve_prompt_whitespace && prompt.trim().is_empty()) {
         return Err(HeadlessTurnStartError::Internal(
             "prompt is required".to_string(),
         ));
@@ -188,7 +189,7 @@ async fn start_reserved_headless_turn_admitted(
     let local_channel = (owner.is_none() && channel_input)
         .then_some(early_thread_parent.as_ref().map_or(channel_id, |p| p.0));
     #[cfg(unix)]
-    let recorded_candidate = replay_request.recorded_candidate(local_channel.is_some())?;
+    let mut recorded_candidate = replay_request.recorded_candidate(local_channel.is_some())?;
     #[cfg(unix)]
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
@@ -624,17 +625,33 @@ async fn start_reserved_headless_turn_admitted(
         && !replay_start::retrying()
         && !fresh_recovery
         && !session_was_cleared;
+    #[cfg(unix)]
+    let agy_resume = match recorded_candidate.as_mut() {
+        Some(candidate)
+            if !fresh_recovery
+                && !session_was_cleared
+                && !replay_start::retrying()
+                && session_retry_context.is_none() =>
+        {
+            candidate
+                .prompt_selector(shared, adk_session_key.as_deref())
+                .await
+        }
+        _ => None,
+    };
+    #[cfg(not(unix))]
+    let agy_resume: Option<String> = None;
     let channel_recent_context = load_channel_recent_context(
         shared.pg_pool.as_ref(),
         channel_id,
-        session_id.as_deref(),
+        agy_resume.as_deref().or(session_id.as_deref()),
         fresh_recovery,
         session_was_cleared,
         false,
         dispatch_profile,
         None,
         session_retry_context.as_ref(),
-        codex_restart,
+        codex_restart || agy_resume.is_some(),
     )
     .await;
     let selected_strategy = super::turn_context::panel_strategy(

@@ -511,7 +511,6 @@ mod tests {
         nodes.insert(
             "worker-a".to_string(),
             ClusterNodeConfig {
-                max_concurrent_dispatches: None,
                 trusted_forward_origin: origin.map(str::to_string),
                 allow_private_forwarding: allow_private,
                 allow_insecure_http_forwarding: allow_insecure_http,

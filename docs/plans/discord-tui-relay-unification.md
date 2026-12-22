@@ -182,7 +182,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   `relay_frames_received = 0` for adk-cc is *expected and harmless* — that path
   was never the claude-TUI relay owner. The cluster monitor showing the session
   "active/recovering with 0 frames" is a **reporting artifact**, not the stall.
-- **Confirmed live (2026-05-29):** `GET /api/cluster/sessions` reports channel
+- **Confirmed live (2026-05-29):** `GET /api/cluster/sessions` (since removed) reported channel
   `900000000000000185` (adk-cc, claude) with
   `expected_rollout_path=…AgentDesk-claude-adk-cc.jsonl` and
   `relay_frames_received=0`, while that `.jsonl` does not exist on disk (only
@@ -207,13 +207,13 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
 
 ### #2854 — reused live provider tmux session killed by stale cleanup
 
-- Codex wrapper path (`codex.rs`): `session_usable` requires a live
+- In the former Codex wrapper in `codex.rs`, `session_usable` required a live
   pane **and** `resolve_session_temp_path(…, "jsonl")` **and**
   `resolve_session_temp_path(…, "input")` **and** a pipe-input wrapper script.
-  When the pane is alive but the local jsonl/input FIFO/`.sh` files are
-  unresolvable, `session_usable = false`, so control falls to
+  When the pane was alive but the local jsonl/input FIFO/`.sh` files are
+  unresolvable, `session_usable = false` led to
   `else if session_exists { kill_session("stale local session cleanup before recreate") }`
-  (codex.rs) — killing the very session the higher-level session strategy
+  — killing the very session the higher-level session strategy
   selected for reuse (`resumed=true`, `tmux_alive=true`).
 - The same shape exists in `claude.rs` via
   `classify_local_tmux_startup_plan` → `RecreateStaleSession` (claude.rs,

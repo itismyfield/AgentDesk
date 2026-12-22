@@ -62,15 +62,7 @@ pub fn preservable_marker(
     let Some(context) = codex_verified::current_context(authority)? else {
         return Ok(None);
     };
-    let binding = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::CodexTui,
-        output_path: path.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: session_id.map(str::to_owned),
-        last_offset: 0,
-        relay_last_offset: Some(0),
-    };
+    let binding = TuiRuntimeBinding::codex_claim(path, session_id);
     let current = codex_verified::proof_for_binding(authority, &context, &binding)?;
     let marker = fs::read(marker_path(authority))
         .ok()

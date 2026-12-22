@@ -5,10 +5,8 @@ mod dashboard_provision;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
 mod github_sync;
-pub(crate) mod issue_specs;
 pub(crate) mod maintenance;
 mod maintenance_tick;
-pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
 pub(crate) mod outbox_worker;
@@ -19,11 +17,9 @@ use outbox_worker::settle::{
 mod rate_limit_profiles;
 mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
-pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_runtime;
 mod startup_preflight;
-pub(crate) mod test_phase_runs;
 mod web_surface;
 mod worker_recovery;
 mod worker_registry;
@@ -474,7 +470,7 @@ mod message_outbox_retry_tests {
             crate::services::message_outbox::OutboxMessage {
                 target: "channel:123",
                 content: "hello",
-                bot: "notify",
+                bot: "announce",
                 source: "system",
                 reason_code: None,
                 session_key: None,
@@ -485,6 +481,7 @@ mod message_outbox_retry_tests {
         .expect("new message outbox row");
         let claimed = super::claim_pending_message_outbox_batch_pg(&pool, "old-owner").await;
         assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].bot, "command");
 
         sqlx::query(
             "UPDATE message_outbox
@@ -598,7 +595,7 @@ mod message_outbox_retry_tests {
 
     /// Mutation sentinel: removing the drain loop's fence call turns this into a delivery.
     #[tokio::test]
-    async fn drain_fences_superseded_circuit_row_before_delivery_pg() {
+    async fn drain_skips_a_row_reclaimed_before_delivery_pg() {
         let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_drain_delivery_fence",
             "worker delivery fence drain integration",
@@ -608,83 +605,65 @@ mod message_outbox_retry_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
-            &pool,
-            crate::services::message_outbox::OutboxMessage {
-                target: "channel:777",
-                content: "fenced body",
-                bot: "notify",
-                source: "system",
-                reason_code: Some("fence"),
-                session_key: Some("channel:777"),
-            },
-            300,
-        )
-        .await
-        .expect("enqueue circuit row");
-        assert!(inserted);
-        let id: i64 = sqlx::query_scalar(
-            "UPDATE message_outbox
-                SET circuit_provider='discord',
-                    circuit_channel_id='777',
-                    circuit_episode_key='e1',
-                    circuit_baseline_relay_offset=10,
-                    circuit_open_generation=1,
-                    circuit_authority_epoch=1,
-                    circuit_dedupe_ttl_secs=300,
-                    circuit_owner_instance_id='node-a',
-                    circuit_owner_generation=7
-              WHERE target='channel:777'
-             RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("stamp circuit columns");
-        sqlx::query(
-            "INSERT INTO message_outbox_circuit_authority
-                 (provider,channel_id,owner_instance_id,owner_generation,episode_key,
-                  baseline_relay_offset,open_generation,authority_epoch)
-             VALUES ('discord','777','node-a',7,'e2',10,1,2)",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed superseded authority");
+        for target in ["channel:777", "channel:778"] {
+            let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
+                &pool,
+                crate::services::message_outbox::OutboxMessage {
+                    target,
+                    content: "fenced body",
+                    bot: "notify",
+                    source: "system",
+                    reason_code: Some("fence"),
+                    session_key: Some(target),
+                },
+                300,
+            )
+            .await
+            .expect("enqueue outbox row");
+            assert!(inserted);
+        }
 
         let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
-        let observed_delivery = observed.clone();
-        let drained = drain_message_outbox_batch_once(&pool, Some("fence-drain-test"), {
-            move |row| {
-                let observed_delivery = observed_delivery.clone();
-                async move {
-                    observed_delivery
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .push(row.id);
-                    ("200 OK".to_string(), String::new())
-                }
+        let drained = drain_message_outbox_batch_once(&pool, Some("fence-drain-test"), |row| {
+            let (observed, pool) = (observed.clone(), pool.clone());
+            async move {
+                observed
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(row.id);
+                sqlx::query("UPDATE message_outbox SET claim_owner = 'new-owner' WHERE id <> $1")
+                    .bind(row.id)
+                    .execute(&pool)
+                    .await
+                    .expect("reclaim the other row");
+                ("200 OK".to_string(), String::new())
             }
         })
         .await;
 
-        assert_eq!(drained, 1, "the row is claimed and accounted for");
-        assert!(
-            observed
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .is_empty(),
-            "a superseded circuit row must never reach deliver()"
+        assert_eq!(drained, 2, "both rows are claimed and accounted for");
+        let delivered = observed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            delivered.len(),
+            1,
+            "a reclaimed row must never reach deliver()"
         );
-        let row =
-            sqlx::query("SELECT status,delivery_fence_checked_at FROM message_outbox WHERE id=$1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .expect("load fenced row");
-        assert_eq!(row.get::<String, _>("status"), "cancelled");
+        let row = sqlx::query(
+            "SELECT status, claim_owner, delivery_fence_checked_at
+               FROM message_outbox WHERE id <> $1",
+        )
+        .bind(delivered[0])
+        .fetch_one(&pool)
+        .await
+        .expect("load reclaimed row");
+        assert_eq!(row.get::<String, _>("status"), "processing");
+        assert_eq!(row.get::<String, _>("claim_owner"), "new-owner");
         assert!(
             row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("delivery_fence_checked_at")
-                .is_some(),
-            "the fenced row must stamp delivery_fence_checked_at"
+                .is_none()
         );
 
         pool.close().await;
@@ -716,14 +695,6 @@ where
         use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome;
         match outbox_worker::fence_delivery(pg_pool, row).await {
             Ok(DeliveryFenceOutcome::Cleared) => {}
-            Ok(DeliveryFenceOutcome::Fenced) => {
-                tracing::info!(
-                    outbox_id = row.id,
-                    target = %row.target,
-                    "[outbox] delivery fenced before send"
-                );
-                continue;
-            }
             Ok(DeliveryFenceOutcome::LeaseLost) => {
                 tracing::warn!(
                     outbox_id = row.id,
@@ -802,18 +773,15 @@ where
     pending.len()
 }
 
-/// Auth-boundary tests for the root-mounted control-plane routers (`/tui/*`, `/hooks/*`).
-/// They live here because composing a router with `auth_middleware` is a server-layer job.
 #[cfg(test)]
 mod control_plane_auth_tests {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
     use axum::Router;
-    use axum::body::{Body, to_bytes};
+    use axum::body::Body;
     use axum::extract::ConnectInfo;
     use axum::http::{Method, Request, StatusCode, header::AUTHORIZATION};
-    use serde_json::Value;
     use tower::ServiceExt;
 
     use crate::server::routes::AppState;
@@ -821,7 +789,6 @@ mod control_plane_auth_tests {
     use crate::services::claude_tui::hook_server::{
         HookServerState, hook_receiver_router_with_state,
     };
-    use crate::services::claude_tui::tui_relay::router;
 
     fn test_app_state(auth_token: Option<&str>) -> AppState {
         let mut config = crate::config::Config::default();
@@ -841,36 +808,10 @@ mod control_plane_auth_tests {
         }
     }
 
-    fn protected_tui_router(auth_token: Option<&str>) -> Router {
-        router().layer(axum::middleware::from_fn_with_state(
-            test_app_state(auth_token),
-            auth_middleware,
-        ))
-    }
-
     fn protected_hook_router(auth_token: Option<&str>) -> Router {
         hook_receiver_router_with_state(HookServerState::new()).layer(
             axum::middleware::from_fn_with_state(test_app_state(auth_token), auth_middleware),
         )
-    }
-
-    fn tui_wait_request(peer: &str, token: Option<&str>) -> Request<Body> {
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri("/tui/wait")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"session_name":""}"#))
-            .expect("build request");
-        request.extensions_mut().insert(ConnectInfo(
-            peer.parse::<SocketAddr>().expect("valid socket addr"),
-        ));
-        if let Some(token) = token {
-            request.headers_mut().insert(
-                AUTHORIZATION,
-                format!("Bearer {token}").parse().expect("valid bearer"),
-            );
-        }
-        request
     }
 
     fn hook_request(peer: &str, token: Option<&str>) -> Request<Body> {
@@ -890,67 +831,6 @@ mod control_plane_auth_tests {
             );
         }
         request
-    }
-
-    async fn response_json(response: axum::response::Response) -> Value {
-        let bytes = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("read response body");
-        serde_json::from_slice(&bytes).expect("json response")
-    }
-
-    #[tokio::test]
-    async fn tui_wait_rejects_unauthenticated_non_loopback_when_protected() {
-        let app = protected_tui_router(Some("secret"));
-
-        let response = app
-            .oneshot(tui_wait_request("10.0.0.5:8791", None))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn tui_wait_rejects_unauthenticated_non_loopback_when_unconfigured() {
-        // Defense in depth: even with no auth_token configured ("local-only
-        // mode"), a non-loopback caller must NOT reach the control plane.
-        let app = protected_tui_router(None);
-
-        let response = app
-            .oneshot(tui_wait_request("10.0.0.5:8791", None))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn tui_wait_authorized_request_reaches_validation() {
-        let app = protected_tui_router(Some("secret"));
-
-        let response = app
-            .oneshot(tui_wait_request("10.0.0.5:8791", Some("secret")))
-            .await
-            .expect("response");
-        let status = response.status();
-        let body = response_json(response).await;
-
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["ok"], false);
-        assert_eq!(body["error"], "session_name is required");
-    }
-
-    #[tokio::test]
-    async fn tui_wait_allows_loopback_without_bearer_when_protected() {
-        let app = protected_tui_router(Some("secret"));
-
-        let response = app
-            .oneshot(tui_wait_request("127.0.0.1:8791", None))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]

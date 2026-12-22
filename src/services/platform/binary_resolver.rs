@@ -23,7 +23,7 @@ pub use runtime_path::{command_with_path, prepared_runtime_path, runtime_command
 #[cfg(any(windows, test))]
 mod windows_codex;
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
-const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const VERSION_PROBE_MAX_OUTPUT_BYTES: usize = 8 * 1024;
 const SHELL_ENV_DELIMITER: &str = "__AGENTDESK_SHELL_ENV__";
 
@@ -181,15 +181,25 @@ pub fn git_command() -> Command {
 }
 
 pub fn resolve_binary_with_login_shell(name: &str) -> Option<String> {
+    resolve_binaries_with_shared_path(&[name])
+        .next()?
+        .1
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+pub(crate) fn resolve_binaries_with_shared_path<'a>(
+    names: &'a [&'a str],
+) -> impl Iterator<Item = (&'a str, Option<PathBuf>)> + 'a {
     let cwd = current_dir_fallback();
-    if let Some(path) = resolve_in_paths(name, std::env::var_os("PATH"), &cwd) {
-        return Some(path.to_string_lossy().to_string());
-    }
-    if let Some(path) = resolve_in_paths(name, resolve_login_shell_path_os(), &cwd) {
-        return Some(path.to_string_lossy().to_string());
-    }
-    resolve_in_paths(name, join_paths_lossy(standard_fallback_dirs()), &cwd)
-        .map(|path| path.to_string_lossy().to_string())
+    let path = std::env::var_os("PATH");
+    let login = std::cell::LazyCell::new(resolve_login_shell_path_os);
+    let fallback = std::cell::LazyCell::new(|| join_paths_lossy(standard_fallback_dirs()));
+    names.iter().map(move |&name| {
+        let found = resolve_in_paths(name, path.clone(), &cwd)
+            .or_else(|| resolve_in_paths(name, (*login).clone(), &cwd))
+            .or_else(|| resolve_in_paths(name, (*fallback).clone(), &cwd));
+        (name, found)
+    })
 }
 
 /// Public generic provider-binary resolver.

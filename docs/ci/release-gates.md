@@ -169,7 +169,7 @@ invocation 하한은 이 게이트가 보장하지 않는다.
 lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대조
 (`scripts/ci/rust_test_sources.py compare`), 그리고 `test_evidence` 감사가 맡는다. Main의
 12개 worker의 실행 의존성은 `rust_build` 하나다. 소스 배선은 병렬 `scripts_contracts`에서
-검사하고, 컴파일된 시험 목록과 소스 및 relay authority 계약의 대조는 `test_evidence`에서 실행한다. 시험 삭제나
+검사하고, 컴파일된 시험 목록과 소스 및 relay authority 계약의 대조는 Main은 `test_inventory`, PR은 `base_compare`에서 실행한다. 시험 삭제나
 `#[ignore]` 전환은 `scripts/ci/test-removal-justifications.txt`의 정확한 ID·종류 행이 있어야 통과한다.
 
 ### Gate ↔ 실제 커맨드
@@ -186,7 +186,8 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 
 브랜치 보호의 필수 check는 `ci-pr.yml`의 `required_contexts` job 하나, 이름 `CI required`다.
 모든 PR 이벤트(fork·Dependabot 포함)에서 같은 native job이고, Checks API로 게시하지 않는다.
-- `if: ${{ always() }}`로 돈다. needs 가운데 하나가 failure·cancelled면 `CI required`가 실패한다.
+- `always()`로 돈다. `ci-retest`가 아닌 라벨 이벤트만 건너뛰고, 그때 이름은 `CI required (label ignored)`라 필수 check를 채우지 않는다.
+  `ci-retest` 라벨은 head를 바꾸지 않고 최신 main과의 병합 결과로 전체를 다시 돌린다. 이미 붙어 있으면 떼었다 다시 붙인다. needs 가운데 하나가 failure·cancelled면 `CI required`가 실패한다.
   `success()` 기본값이면 그 경우 job이 skip되고, 필수 check의 skip은 통과로 읽힌다.
 - 판정은 `nextest_required.py required-gate`가 `toJSON(needs)`로 한다. `Lint`·`Script checks` 등 9개 하위 판정을
   로그와 step summary에 이름·결과·근거로 남기고, 하나라도 FAIL이면 job이 실패한다. 어느 하위 판정도 읽지 않는

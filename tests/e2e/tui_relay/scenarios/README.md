@@ -100,7 +100,7 @@ hand.
 
 Initial claims in `E-50`/`E-51` cover common message delivery only. Their
 `send_discord_prompt` step calls `DiscordClient.send` with `channel_id` and
-`content`; the send API defaults to source `system` and the announce bot
+`content`; the send API defaults to source `system` and the command bot
 (`scripts/e2e/tui_relay/discord.py`, `src/services/discord/outbound/send_api.rs`).
 That transport is `input_source: legacy_automation`, not human input.
 `output_path: unspecified` records that these assertions do not observe a

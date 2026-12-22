@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -107,7 +108,8 @@ struct More {
             root = Path(temporary)
             (root / SOURCE).parent.mkdir()
             (root / SOURCE).write_text(
-                "#[derive(Deserialize)] struct Config { server: Server, new_setting: bool }",
+                "#[derive(Deserialize)] struct Config { server: Server, new_setting: bool }\n"
+                "#[derive(Deserialize)] struct Server { new_setting: bool }",
                 encoding="utf-8",
             )
             example = root / EXAMPLE
@@ -117,10 +119,178 @@ struct More {
             self.assertIn("missing top-level keys: new_setting", diagnostic.getvalue())
             self.assertNotIn("unknown", diagnostic.getvalue())
 
-            example.write_text("server: {}\nnew_setting: false\n", encoding="utf-8")
+            example.write_text("server:\n  new_setting: false\nnew_setting: false\n", encoding="utf-8")
             with redirect_stdout(io.StringIO()) as summary:
                 self.assertEqual(main(root), 0)
             self.assertIn("PASS: 2 top-level keys", summary.getvalue())
+
+    def run_fixture(self, rust, example, modules=()):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / SOURCE).parent.mkdir()
+            (root / SOURCE).write_text(rust, encoding="utf-8")
+            for name, content in modules:
+                module = root / "src" / name
+                module.parent.mkdir(parents=True, exist_ok=True)
+                module.write_text(content, encoding="utf-8")
+            (root / EXAMPLE).write_text(example, encoding="utf-8")
+            with redirect_stderr(io.StringIO()) as diagnostic, redirect_stdout(io.StringIO()):
+                result = main(root)
+            return result, diagnostic.getvalue()
+
+    def test_nested_serde_keys_are_scoped_to_each_parent(self):
+        rust = """
+#[derive(Deserialize)]
+struct Config {
+    left: Option<Entry>,
+    right: Entry,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Entry {
+    enabled_flag: bool,
+    #[serde(rename(deserialize = "literal.dot", serialize = "published"))]
+    internal_name: bool,
+    #[serde(skip)]
+    computed: bool,
+    #[serde(skip_deserializing)]
+    write_only: bool,
+}
+"""
+        entry = '  enabled-flag: true\n  "literal.dot": true\n'
+        self.assertEqual(self.run_fixture(rust, f"left:\n{entry}right:\n{entry}"), (0, ""))
+        cases = (
+            (
+                f'left:\n  enabled-flag: true\n  # "literal.dot": true\nright:\n{entry}',
+                ("missing", "left", "literal.dot"),
+            ),
+            (
+                f"left:\n{entry}right:\n{entry}  computed: true\n",
+                ("unknown", "right", "computed"),
+            ),
+            (
+                f"left:\n{entry}right:\n{entry}  write_only: true\n",
+                ("unknown", "right", "write_only"),
+            ),
+            (
+                f"left:\n{entry}right:\n{entry}  published: true\n",
+                ("unknown", "right", "published"),
+            ),
+            (
+                f"left:\n{entry}right:\n{entry}  literal.dot: false\n",
+                ("duplicate", "right", "literal.dot"),
+            ),
+            (
+                f"left:\n{entry}right: {{}}\n",
+                ("missing", "right", "enabled-flag", "literal.dot"),
+            ),
+            (
+                f"left:\n{entry}right: null\n",
+                ("right",),
+            ),
+        )
+        for example, needles in cases:
+            with self.subTest(example=example):
+                code, diagnostic = self.run_fixture(rust, example)
+                self.assertEqual(code, 1, diagnostic)
+                for needle in needles:
+                    self.assertIn(needle, diagnostic)
+
+    def test_structured_collection_rows_supply_keys_as_a_union(self):
+        rust = """
+#[derive(Deserialize)]
+struct Config {
+    entries: Vec<Entry>,
+    named: std::collections::BTreeMap<String, Entry>,
+    freeform: BTreeMap<String, String>,
+}
+#[derive(Deserialize)]
+struct Entry { mode: String, limit: Option<u32> }
+"""
+        example = """
+entries:
+  - mode: first
+  - limit: 2
+named:
+  "arbitrary.name":
+    mode: second
+  another:
+    limit: 3
+freeform:
+  any-name: a
+  another: b
+"""
+        self.assertEqual(self.run_fixture(rust, example), (0, ""))
+        for changed, parent, child, reason in (
+            (example.replace("  - limit: 2\n", ""), "entries", "limit", "missing"),
+            (example.replace("  another:\n    limit: 3\n", ""), "named", "limit", "missing"),
+            (example.replace("  - limit: 2", "  - limit: 2\n    typo: 4"), "entries", "typo", "unknown"),
+            (example.replace("    mode: second", "    mode: second\n    typo: 5"), "named", "typo", "unknown"),
+        ):
+            with self.subTest(changed=changed):
+                code, diagnostic = self.run_fixture(rust, changed)
+                self.assertEqual(code, 1, diagnostic)
+                for needle in (parent, child, reason):
+                    self.assertIn(needle, diagnostic)
+
+    def test_resolves_nested_fields_through_group_alias_and_glob_reexports(self):
+        rust = """
+use crate::entrypoints::*;
+#[derive(Deserialize)]
+struct Config { external: DiskAlias, in_line: InlineAlias }
+"""
+        modules = (
+            ("entrypoints/mod.rs", """
+mod disk;
+mod inline {
+    #[derive(Deserialize)]
+    pub struct Settings { inline_key: bool }
+}
+pub use self::{disk::Settings as DiskAlias, inline::Settings as InlineAlias};
+"""),
+            ("entrypoints/disk.rs", """
+#[derive(Deserialize)]
+pub struct Settings { disk_key: bool }
+"""),
+        )
+        example = "external:\n  disk_key: true\nin_line:\n  inline_key: true\n"
+        self.assertEqual(self.run_fixture(rust, example, modules), (0, ""))
+        code, diagnostic = self.run_fixture(rust, example.replace("  inline_key: true", "  disk_key: true"), modules)
+        self.assertEqual(code, 1, diagnostic)
+        self.assertIn("missing in_line keys: inline_key", diagnostic)
+        self.assertIn("unknown in_line keys: disk_key", diagnostic)
+
+    def test_tracked_nested_keys_are_required_under_their_own_paths(self):
+        tracked_example = (ROOT / EXAMPLE).read_text(encoding="utf-8")
+        cases = (
+            (("agy_acp",), "thinking_translate_endpoint"),
+            (("decision_gate", "features", "api"), "deadline_ms"),
+            (("agents", "*", "channels", "*"), "isolate_override"),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            copy = Path(temporary).resolve() / EXAMPLE
+            with patch("scripts.check_config_example_keys.EXAMPLE", copy):
+                for path, key in cases:
+                    with self.subTest(path=path):
+                        document = yaml.safe_load(tracked_example)
+                        rows = [document]
+                        for segment in path:
+                            if segment == "*":
+                                rows = [child for row in rows for child in (row.values() if isinstance(row, dict) else row)]
+                            else:
+                                rows = [row[segment] for row in rows if segment in row]
+                        containing = [row for row in rows if key in row]
+                        self.assertTrue(containing)
+                        for row in containing:
+                            del row[key]
+                        copy.write_text(yaml.safe_dump(document), encoding="utf-8")
+                        with redirect_stderr(io.StringIO()) as diagnostic, redirect_stdout(io.StringIO()):
+                            self.assertEqual(main(ROOT), 1)
+                        self.assertIn(f"missing {'.'.join(path)} keys: {key}", diagnostic.getvalue())
+
+                copy.write_text(tracked_example, encoding="utf-8")
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(ROOT), 0)
 
     def test_tracked_example_matches_config_source(self):
         expected = RustConfigKeys((ROOT / SOURCE).read_text(encoding="utf-8")).keys()

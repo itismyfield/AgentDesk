@@ -364,11 +364,6 @@ pub struct InflightTurnState {
     pub restart_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_attempt: Option<String>,
-    /// #897 counter-model re-review — `true` when this inflight was
-    /// synthesised by `POST /api/inflight/rebind` to adopt a live tmux
-    /// session that had no real user-authored turn driving it (zero-valued
-    /// `user_msg_id` / `current_msg_id` / `request_owner_user_id`).
-    ///
     /// Callers that route or persist based on "is there a live foreground
     /// turn" must treat a rebind-origin inflight as **absent**. This state
     /// exists only to surface a live adopted tmux session through inflight /

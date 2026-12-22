@@ -1,30 +1,15 @@
 #[cfg(unix)]
-use super::input::PROMPT_READY_CANCELLED_ERROR;
-#[cfg(unix)]
 use super::input::TuiInputAction;
+pub(crate) use crate::services::claude_tui::host_input::LegacyInput::Codex as LEGACY_INPUT;
 pub(crate) use crate::services::claude_tui::host_input::{
     InputRefusal, InputRun, PlanRun, StopCause,
 };
 #[cfg(unix)]
-use crate::services::claude_tui::host_input::{PlanAction, Protocol, Step, writer};
+use crate::services::claude_tui::host_input::{Protocol, writer};
 #[cfg(unix)]
 use crate::services::provider::CancelToken;
 #[cfg(unix)]
-use crate::services::session_host::HostKey;
-#[cfg(unix)]
 use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
-
-#[cfg(unix)]
-impl PlanAction for TuiInputAction {
-    fn step(&self) -> Step<'_> {
-        match self {
-            Self::Literal(text) => Step::Literal(text),
-            Self::PasteBuffer(text) => Step::Paste(text),
-            Self::Enter => Step::Key(HostKey::Enter),
-            Self::Escape => Step::Key(HostKey::Escape),
-        }
-    }
-}
 
 /// A plan on a Herdr pane: its own gate admits each write, and only a confirmed write succeeds.
 #[cfg(unix)]
@@ -114,26 +99,5 @@ pub(crate) fn run_guarded_herdr(
         guarded.run(&actions, check)
     } else {
         guarded.run(actions, check)
-    }
-}
-
-#[cfg(unix)]
-fn refusal_error(run: &InputRun) -> String {
-    match run {
-        InputRun::Indeterminate { .. } => format!("codex tui input held after mutation: {run:?}"),
-        _ => format!("codex tui input refused before mutation: {run:?}"),
-    }
-}
-
-#[cfg(unix)]
-pub(crate) fn legacy_result(run: InputRun) -> Result<(), String> {
-    match run {
-        InputRun::Applied => Ok(()),
-        InputRun::Cancelled { .. } => Err(PROMPT_READY_CANCELLED_ERROR.to_string()),
-        InputRun::Indeterminate {
-            cause: StopCause::Send(error),
-            ..
-        } => Err(error),
-        stopped => Err(refusal_error(&stopped)),
     }
 }

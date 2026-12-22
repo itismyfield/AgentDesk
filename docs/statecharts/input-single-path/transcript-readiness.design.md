@@ -149,7 +149,7 @@ binding_events는 tui_prompt_dedupe/다. 같은 이름의 Discord owner와 구�
 | provider.rs:628, :784, :804; pane_readiness.rs | 일반/legacy wrapper fallback. ClaudeTui scrape 금지 계약은 이미 있음 |
 | [T3 이전 host gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/host_gate.rs#L151); [T3 이전 terminal readiness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_readiness.rs#L586); [T3 이전 idle read](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_stream_collector/idle_read.rs#L39) | watcher/completion/idle cleanup는 #8081. 새 input proof가 cleanup 권한이 되지 않음 |
 | discord/turn_presence/activity.rs:1039 | presence final_prompt_ready는 #8081 |
-| discord/turn_stop/claude_stop_pane.rs:56, claude_stop_delivery.rs:225 | /stop 판정은 #8081 |
+| discord/turn_stop/claude_stop_pane.rs, claude_stop_delivery.rs:225 | /stop 판정은 #8081 |
 | claude/herdr_turn/composer.rs:95, :111; [T3 이전 herdr return](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/herdr_return.rs#L178); claude/session_handoff.rs | reverse /exit의 기존 composer/stash 보호 유지. forward exact close를 되돌리지 않음 |
 | discord/commands/tui_passthrough/herdr_settings.rs:103, :110 | 사용자가 요청한 model/fast/effort UI. 선택/focus 확인은 필요하지만 일반 prompt readiness fallback으로 사용하지 않음 |
 

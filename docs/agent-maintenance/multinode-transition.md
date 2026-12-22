@@ -111,7 +111,7 @@
   completed validation, or prove bad-row absence fail-closed, in addition to
   checking both concurrent indexes are present and `indisvalid=true`. Recovery
   that records an already-applied manual migration must never copy the 64-hex
-  SHA-256 from `immutable-checksums.json` into `_sqlx_migrations`; that manifest
+  SHA-256 printed by the migration checksum guard into `_sqlx_migrations`; it
   verifies exact migration file bytes only. `_sqlx_migrations.checksum` must be
   the 96-hex SHA-384 resolved from those bytes by the exact pinned SQLx
   migrator. For diagnosis and any approved guarded row repair, follow the
@@ -346,15 +346,12 @@ A nonterminal provider runs as a process rather than starting a terminal session
 
 - feature: `multinode / memory_cache`
 - canonical_modules: backend selection is in `src/services/memory/mod.rs`
-  (`build_resolved_memory_backend`); Memento call metrics live in a process-wide
-  hourly bucket map in `src/services/memory/memento_throttle.rs`
-  (`HOUR_BUCKETS`). Other process-local telemetry includes observability globals in `src/services/observability/mod.rs`
+  (`build_resolved_memory_backend`). Process-local telemetry includes observability globals in `src/services/observability/mod.rs`
   (`OBSERVABILITY_RUNTIME`) and `src/services/observability/metrics.rs`
   (`GLOBAL_COUNTERS`).
 - legacy_modules: none.
 - do_not_edit_without_migration_plan: process-global memory and observability
-  cache state, especially `memento_throttle.rs` and observability global
-  registries.
+  cache state, especially observability global registries.
 - active_callsite_coverage: node-local. These caches are optimization and
   telemetry state, not cluster consensus.
 - invariants: `heartbeat_capability_registry_routing`.
@@ -374,7 +371,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
 | GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
 | Provider executions are node-owned | Herdr reader and the provider execution context | A transport or endpoint lookup failure does not grant reassignment or termination. |
 | MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
-| Memory/cache local | `src/services/memory/memento_throttle.rs` (`HOUR_BUCKETS`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local telemetry caches must not be treated as cluster truth. |
+| Memory/cache local | `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local telemetry caches must not be treated as cluster truth. |
 
 ## Leader-Only Side Effects
 
@@ -400,18 +397,8 @@ A nonterminal provider runs as a process rather than starting a terminal session
 - Node-local MCP calls and credentials: `src/services/mcp_config.rs`
   (`provider_has_mcp_server`, `sync_codex_mcp_servers`),
   `src/services/memory/memento.rs` (`initialize_session`).
-- Local resource locks for exclusive editor/test execution: #880 owns the durable
-  lock implementation; the lock acquisition is worker-local but must be recorded
-  in PG before the local tool starts.
-- Deterministic test phase evidence: #881 starts at
-  `src/server/test_phase_runs.rs`, `migrations/postgres/0033_test_phase_runs.sql`,
-  and `/api/cluster/test-phase-runs*`. `start` acquires the durable resource
-  lock and records a running row; `complete` records terminal evidence and can
-  release the lock. Each phase/head SHA pair has an idempotent evidence row so
-  later merge gates can require the exact tested commit before accepting a phase.
-- Local telemetry capture and cache state: `src/services/memory/memento_throttle.rs`
-  (`throttle_state`), `src/services/observability/mod.rs` (`OBSERVABILITY_RUNTIME`),
-  `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`).
+- Local telemetry capture and cache state: `src/services/observability/mod.rs`
+  (`OBSERVABILITY_RUNTIME`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`).
 - #3262 Claude auto-compact `/compact` injection trigger state:
   `src/services/claude_compact_trigger.rs`. The once-per-fill-cycle "armed" latch
   is a **worker-local** process-global `LazyLock<Mutex<HashMap<channel_id, bool>>>`
@@ -444,15 +431,6 @@ A nonterminal provider runs as a process rather than starting a terminal session
   PostgreSQL, record ownership/attempt state, and make delivery idempotent.
 - Current anchors: `dispatch_outbox` was retired in #9278; the claim invariant
   continues to apply to any future multi-consumer durable queue.
-
-### `resource_locks_before_exclusive_editor_test`
-
-- Any exclusive editor, simulator, or hardware-bound test must acquire a durable
-  `resource_locks` record before launching local work, and must release or expire
-  that record on worker death.
-- Current anchors: #880 owns the missing resource-lock table and API.
-- Enablement condition: two workers contending for the same Unreal editor/test
-  resource cannot run the exclusive phase concurrently.
 
 ### `heartbeat_capability_registry_routing`
 
@@ -492,16 +470,13 @@ A nonterminal provider runs as a process rather than starting a terminal session
 | #877 `[multinode 2] leader-only singleton fence for supervised workers and merge side effects` | `singleton_on_leader` |
 | #878 `[multinode 3] task_dispatches / dispatch_outbox PG lease claim + idempotency` | `pg_lease_backed_claim`, `singleton_on_leader` |
 | #879 `[multinode 4] worker capability registry + node-local MCP routing` | `heartbeat_capability_registry_routing` |
-| #880 `[multinode 5] Unreal resource_locks for exclusive editor/test execution` | `resource_locks_before_exclusive_editor_test`, `heartbeat_capability_registry_routing` |
-| #881 `[multinode 6] Unreal test_phase_runs + deterministic phase runner` | `resource_locks_before_exclusive_editor_test`, `merge_gate_tested_head_sha_phase_evidence` — evidence store/API and lock-backed start/complete runner API added |
 | #882 `[multinode 7] issue_specs + Issue-as-Spec / phase-plan generation` | `merge_gate_tested_head_sha_phase_evidence` |
 | #883 `[multinode 8] merge gate: required phase evidence + tested head SHA` | `merge_gate_tested_head_sha_phase_evidence`, `singleton_on_leader` |
 | #884 `[multinode 9] two-node nightly regression / chaos suite for MacBook + Mac mini` | all invariants |
 
 ## Tests Required Before Enablement
 
-- Two-node nightly regression (#884): every PR, main and nightly nextest run includes
-  `multinode_regression::` and the merge-gate policy tests; the physical MacBook + Mac mini smoke
+- Two-node smoke (#884): the physical MacBook + Mac mini smoke
   procedure lives in `docs/agent-maintenance/multinode-two-node-smoke.md`.
 - Worker heartbeat expiry (#876/#879): start a worker with provider and MCP
   capabilities, stop heartbeats, and assert new work is not routed to it after
@@ -647,8 +622,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   force-kill, kill-tmux, cancel-turn, and
   resume-previous fence the expected
   owner header against the current PostgreSQL `sessions.instance_id` and local
-  instance before any node-local read/mutation; draft #4916 must apply the same
-  shared path to resume-candidates. Classification: leader/gateway-originated HTTP
+  instance before any node-local read/mutation. Classification: leader/gateway-originated HTTP
   routing to worker-local session state using existing PostgreSQL owner authority;
   no new leader election, lease, schema, or durable outbox. Rolling order is (1)
   configure trusted origins on every node, including explicit private/Tailscale
@@ -828,23 +802,6 @@ new binary runs there. The canonical redeploy regenerates the plist from
   change gateway lease acquisition, singleton ownership, worker routing, or
   node-local/shared-Postgres authority. Explicit authenticated `/stop`
   cancellation remains on its existing owner.
-
-- #4424 message_outbox source-contract recovery: the protected
-  `GET /api/message-outbox/failed` inspection route is read-only on any control
-  node, while `POST /api/message-outbox/failed/redrive` is classified as a
-  **leader-owned operator side effect** and the deployment runbook must target
-  the active leader. The mutation itself is shared-Postgres durable and
-  identity-safe: migration 0081 records a unique
-  `(message_outbox_id,idempotency_key)` audit claim, the service locks exact
-  requested rows, revalidates the central Loopback source contract, suppresses
-  active/sent semantic siblings and duplicate failed identities, and only then
-  updates the same failed row to pending. Consequently an accidental retry or
-  concurrent call on another node converges to `idempotent_replay`/no-op rather
-  than a second pending row or send. The normal message_outbox worker retains
-  its existing PG claim-owner fencing; no worker scope, gateway lease, target
-  authorization, or worker-local relay ownership changes. Operational live
-  redrive remains outside the implementation PR and is performed by the
-  orchestrator only after deploy and independent review.
 
 - #4230 S11 turn-bridge helper-zone retirement: the remaining free helpers in
   `turn_bridge/mod.rs` moved verbatim to `retry_state.rs`, `provider_stream/mod.rs`,

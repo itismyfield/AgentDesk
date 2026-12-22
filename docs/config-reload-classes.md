@@ -99,8 +99,6 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.labels` | restart | `src/services/cluster/node_registry.rs` bootstrap (labels JSON captured into spawn_heartbeat_loop) |
 | `cluster.capabilities` | restart | `src/services/cluster/node_registry.rs` bootstrap (base_capabilities captured into heartbeat) |
 | `cluster.nodes` | restart | `src/services/cluster/node_registry.rs` bootstrap and forwarding trust from boot AppState |
-| `cluster.blackout_windows` | restart | `src/services/cluster/routing_constraint.rs` BlackoutWindowConstraint::from_config |
-| `cluster.dispatch_routing.constraints` | restart | `src/services/cluster/routing_constraint.rs` constraints_from_cluster_config |
 | `cluster.intake_routing.capacity_aware` | live | `src/services/cluster/execution_capacity.rs` automatic_enabled (config::snapshot) |
 | `cluster.intake_routing.enabled` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot) |
 | `cluster.intake_routing.mode` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker |
@@ -113,8 +111,6 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_scope` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.intake_routing.input_fallback_pilot_channel_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
-| `cluster.semaphores.*.capacity` | live | `src/services/cluster/task_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
-| `cluster.semaphores.*.scope` | live | `src/services/cluster/task_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
 | `placeholder` | restart | `src/cli/dcserver.rs` handle_dcserver (UiFeatureFlags into SharedData) |
 | `runtime.execution_identity_mode` | live | `src/config/runtime_settings.rs` ExecutionIdentityMode |

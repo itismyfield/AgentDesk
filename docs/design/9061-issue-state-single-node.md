@@ -130,7 +130,7 @@ PATCH는 새 칸을 다른 칸과 똑같이 받는다(명시적 `null`은 비움
 ### 2.2 GET `stale` 맵
 
 `GET /api/campaigns`(view `full`·`summary`)와 `GET /api/campaigns/{id}`가 `stale`을 낸다.
-`view=digest`는 내지 않는다. 저장하지 않고 매 요청 계산한다(보고만 — `issue_drift`처럼 서버가 아무것도
+저장하지 않고 매 요청 계산한다(보고만 — `issue_drift`처럼 서버가 아무것도
 고치지 않는다). 본문 전체로 ETag를 만드는 기존 규칙(`revalidated_json`) 그대로라 stale이 바뀌면 ETag도 바뀐다.
 
 목록 형식:
@@ -254,7 +254,7 @@ node field`)이나 `stale` 없음으로 실패하는 것을 확인한다. 범주
 | `src/github/sync/open_issues.rs` (제안) | 열린 이슈 읽기·스냅숏 교체·`kv_meta` 시각 | +90 |
 | `src/github/sync.rs` (giant) | 호출 한 줄과 `mod` 한 줄만 | +3 |
 | `src/server/routes/campaigns.rs` | `list_with_live`·`get`에 `stale` 붙이기 | +25 |
-| `migrations/postgres/0227_github_open_issues.sql` (제안) + `migrations/postgres/immutable-checksums.json`(생성) | 새 테이블 | +12 |
+| `migrations/postgres/0227_github_open_issues.sql` (제안) | 새 테이블 | +12 |
 
 추정: prod 7파일, 순증 약 +420(상한 30파일·+1,500 안). 시험은 별도로 약 +350.
 더 작게 가려면 열린 이슈 대조(`github_open_issues` 테이블·새 child·마이그레이션)를 뒤 조각으로 미루고

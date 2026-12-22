@@ -1,4 +1,3 @@
-import { z } from "zod";
 import {
   useCallback,
   useEffect,
@@ -29,8 +28,8 @@ type Setter<T> = Dispatch<SetStateAction<T>>;
 
 interface UseOnboardingDraftLifecycleArgs {
   agents: AgentDef[];
-  announceBotInfo: BotInfo | null;
-  announceToken: string;
+  commandBotInfo: BotInfo | null;
+  commandToken: string;
   channelAssignments: ChannelAssignment[];
   providerBots: ProviderBotEntry[];
   completionChecklist: CompletionChecklistItem[] | null;
@@ -51,8 +50,8 @@ interface UseOnboardingDraftLifecycleArgs {
   selectedGuild: string;
   selectedTemplate: string | null;
   setAgents: Setter<AgentDef[]>;
-  setAnnounceBotInfo: Setter<BotInfo | null>;
-  setAnnounceToken: Setter<string>;
+  setCommandBotInfo: Setter<BotInfo | null>;
+  setCommandToken: Setter<string>;
   setChannelAssignments: Setter<ChannelAssignment[]>;
   setProviderBots: Setter<ProviderBotEntry[]>;
   setCompletionChecklist: Setter<CompletionChecklistItem[] | null>;
@@ -79,16 +78,10 @@ interface UseOnboardingDraftLifecycleArgs {
   suppressNextServerDraftSyncRef: MutableRefObject<boolean>;
 }
 
-const draftMutation = z.object({ ok: z.literal(true), available: z.boolean() });
-const draftResponse = z.object({
-  resume_state: z.enum(["none", "draft_available", "partial_apply"]).optional(),
-  draft: z.looseObject({ version: z.number().optional(), step: z.number().optional(), updated_at_ms: z.number().optional() }).nullish(),
-});
-
 export function useOnboardingDraftLifecycle({
   agents,
-  announceBotInfo,
-  announceToken,
+  commandBotInfo,
+  commandToken,
   channelAssignments,
   providerBots,
   completionChecklist,
@@ -109,8 +102,8 @@ export function useOnboardingDraftLifecycle({
   selectedGuild,
   selectedTemplate,
   setAgents,
-  setAnnounceBotInfo,
-  setAnnounceToken,
+  setCommandBotInfo,
+  setCommandToken,
   setChannelAssignments,
   setProviderBots,
   setCompletionChecklist,
@@ -145,9 +138,9 @@ export function useOnboardingDraftLifecycle({
           ? draft.providerBots
           : [{ provider: "claude", token: "", botInfo: null }],
       );
-      setAnnounceToken(draft.announceToken);
+      setCommandToken(draft.commandToken);
       setNotifyToken(draft.notifyToken);
-      setAnnounceBotInfo(draft.announceBotInfo);
+      setCommandBotInfo(draft.commandBotInfo);
       setNotifyBotInfo(draft.notifyBotInfo);
       setProviderStatuses(draft.providerStatuses);
       setSelectedTemplate(draft.selectedTemplate);
@@ -169,8 +162,8 @@ export function useOnboardingDraftLifecycle({
     [
       initialDraftRef,
       setAgents,
-      setAnnounceBotInfo,
-      setAnnounceToken,
+      setCommandBotInfo,
+      setCommandToken,
       setChannelAssignments,
       setProviderBots,
       setCompletionChecklist,
@@ -198,9 +191,9 @@ export function useOnboardingDraftLifecycle({
     initialDraftRef.current = null;
     setStep(1);
     setProviderBots([{ provider: "claude", token: "", botInfo: null }]);
-    setAnnounceToken("");
+    setCommandToken("");
     setNotifyToken("");
-    setAnnounceBotInfo(null);
+    setCommandBotInfo(null);
     setNotifyBotInfo(null);
     setProviderStatuses({});
     setSelectedTemplate(null);
@@ -222,12 +215,12 @@ export function useOnboardingDraftLifecycle({
     void request("/api/onboarding/draft", {
       method: "DELETE",
       suppressErrorToast: true,
-    }, draftMutation).catch(() => {});
+    }, "OnboardingDraftDeletedResponse").catch(() => {});
   }, [
     initialDraftRef,
     setAgents,
-    setAnnounceBotInfo,
-    setAnnounceToken,
+    setCommandBotInfo,
+    setCommandToken,
     setChannelAssignments,
     setProviderBots,
     setCompletionChecklist,
@@ -262,7 +255,7 @@ export function useOnboardingDraftLifecycle({
           request("/api/onboarding/status", { maxRetries: 0, shareInflight: false, suppressErrorToast: true }, "OnboardingConnectionStatus"),
           request("/api/onboarding/draft", {
             maxRetries: 0, shareInflight: false, suppressErrorToast: true,
-          }, draftResponse).catch((error: unknown) => {
+          }, "OnboardingDraftResponse").catch((error: unknown) => {
             if (error instanceof ApiRequestError) return null;
             throw error;
           }),
@@ -338,9 +331,9 @@ export function useOnboardingDraftLifecycle({
       updatedAtMs: Date.now(),
       step,
       providerBots,
-      announceToken,
+      commandToken,
       notifyToken,
-      announceBotInfo,
+      commandBotInfo,
       notifyBotInfo,
       providerStatuses,
       selectedTemplate,
@@ -377,7 +370,7 @@ export function useOnboardingDraftLifecycle({
         method: "DELETE",
         signal: controller.signal,
         suppressErrorToast: true,
-      }, draftMutation).catch(() => {});
+      }, "OnboardingDraftDeletedResponse").catch(() => {});
       return () => controller.abort();
     }
 
@@ -396,9 +389,9 @@ export function useOnboardingDraftLifecycle({
             token: bot.token,
             bot_info: bot.botInfo,
           })),
-          announce_token: nextDraft.announceToken,
+          command_token: nextDraft.commandToken,
           notify_token: nextDraft.notifyToken,
-          announce_bot_info: nextDraft.announceBotInfo,
+          command_bot_info: nextDraft.commandBotInfo,
           notify_bot_info: nextDraft.notifyBotInfo,
           provider_statuses: nextDraft.providerStatuses,
           selected_template: nextDraft.selectedTemplate,
@@ -429,7 +422,7 @@ export function useOnboardingDraftLifecycle({
           confirm_rerun_overwrite: nextDraft.confirmRerunOverwrite,
         }),
         signal: controller.signal,
-      }, draftMutation).catch(() => {});
+      }, "OnboardingDraftSavedResponse").catch(() => {});
     }, 300);
 
     return () => {
@@ -438,8 +431,8 @@ export function useOnboardingDraftLifecycle({
     };
   }, [
     agents,
-    announceBotInfo,
-    announceToken,
+    commandBotInfo,
+    commandToken,
     channelAssignments,
     providerBots,
     completionChecklist,

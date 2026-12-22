@@ -1,6 +1,18 @@
 use super::*;
 use crate::services::agents::turn::find_agent_turn_session_pg;
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct AgentTurnStopResponse {
+    #[cfg_attr(test, ts(skip))]
+    #[serde(flatten)]
+    details: Value,
+    ok: bool,
+    agent_id: String,
+    session_key: String,
+    status: &'static str,
+}
+
 /// POST /api/agents/:id/turn/stop
 pub async fn stop_agent_turn(
     State(state): State<AppState>,
@@ -48,10 +60,6 @@ pub async fn stop_agent_turn(
                 body["intent"].as_str(),
                 Some("recorded" | "already_recorded")
             );
-            body["ok"] = json!(accepted);
-            body["agent_id"] = json!(id);
-            body["session_key"] = json!(session.session_key);
-            body["status"] = json!(if accepted { "stopping" } else { "refused" });
             body["queue_preserved"] = json!(true);
             body["turn_completed_at"] = serde_json::Value::Null;
             return (
@@ -60,7 +68,13 @@ pub async fn stop_agent_turn(
                 } else {
                     StatusCode::CONFLICT
                 },
-                Json(body),
+                Json(json!(AgentTurnStopResponse {
+                    details: body,
+                    ok: accepted,
+                    agent_id: id,
+                    session_key: session.session_key.clone(),
+                    status: if accepted { "stopping" } else { "refused" },
+                })),
             );
         }
     }
@@ -105,18 +119,22 @@ pub async fn stop_agent_turn(
             ),
         );
     };
-    let (status, Json(mut body)) = crate::services::dispatched_sessions::stop_agent_process(
+    let (status, Json(details)) = crate::services::dispatched_sessions::stop_agent_process(
         &state,
         &session.session_key,
         nonce,
         &format!("사용자가 {id} 에이전트 턴 수동 중단"),
     )
     .await;
-    body["agent_id"] = json!(id);
-    body["status"] = json!(if status.is_success() {
-        "stopped"
-    } else {
-        "refused"
-    });
-    (status, Json(body))
+    let ok = status.is_success();
+    (
+        status,
+        Json(json!(AgentTurnStopResponse {
+            details,
+            ok,
+            agent_id: id,
+            session_key: session.session_key,
+            status: if ok { "stopped" } else { "refused" },
+        })),
+    )
 }

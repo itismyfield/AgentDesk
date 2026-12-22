@@ -1,6 +1,6 @@
 use crate::services::session_host::SessionPresence;
 
-pub use crate::domain::host_observation::{HostKind, HostLiveness};
+pub use crate::domain::host_observation::{HostKind, HostLiveness, HostPresence};
 
 /// Key a host finds a session by. The tmux name doubles as the process-registry
 /// key; a Herdr ref holds only the pane id, its endpoint lives on the host.

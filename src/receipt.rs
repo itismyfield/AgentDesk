@@ -14,6 +14,7 @@ use std::{cmp, fs};
 
 // ── Public types ───────────────────────────────────────────────
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ReceiptData {
     pub period_label: String,
@@ -30,6 +31,7 @@ pub struct ReceiptData {
     pub agents: Vec<AgentShare>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelLineItem {
     pub model: String,
@@ -44,12 +46,14 @@ pub struct ModelLineItem {
     pub provider: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ReceiptStats {
     pub total_messages: u64,
     pub total_sessions: u64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderShare {
     pub provider: String,
@@ -57,6 +61,7 @@ pub struct ProviderShare {
     pub percentage: f64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentShare {
     pub agent: String,
@@ -69,6 +74,7 @@ pub struct AgentShare {
     pub percentage: f64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TokenAnalyticsData {
     pub period: String,
@@ -81,6 +87,7 @@ pub struct TokenAnalyticsData {
     pub heatmap: Vec<TokenHeatmapCell>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TokenAnalyticsSummary {
     pub total_tokens: u64,
@@ -93,6 +100,7 @@ pub struct TokenAnalyticsSummary {
     pub peak_day: Option<TokenPeakDay>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TokenPeakDay {
     pub date: String,
@@ -100,6 +108,7 @@ pub struct TokenPeakDay {
     pub cost: f64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct DailyTokenUsage {
     pub date: String,
@@ -111,6 +120,7 @@ pub struct DailyTokenUsage {
     pub cost: f64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TokenHeatmapCell {
     pub date: String,
@@ -140,24 +150,25 @@ struct FileStamp {
 #[derive(Clone)]
 struct CachedClaudeRecord {
     timestamp: DateTime<Utc>,
-    model: String,
+    model: Arc<str>,
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
     cwd_count: usize,
-    session_id: Option<String>,
+    has_session_id: bool,
 }
 
 #[derive(Clone)]
 struct CachedClaudeFile {
+    session_id: Option<String>,
     cwds: Vec<String>,
     records: Vec<CachedClaudeRecord>,
 }
 
 #[derive(Clone)]
 struct CachedCodexTurn {
-    model: String,
+    model: Arc<str>,
     snapshots: Vec<(DateTime<Utc>, CodexTokenUsage)>,
 }
 
@@ -817,15 +828,26 @@ fn first_resolved_cwd_agent(
     (None, None)
 }
 
+fn intern_model(models: &mut HashSet<Arc<str>>, name: &str) -> Arc<str> {
+    if let Some(model) = models.get(name) {
+        return Arc::clone(model);
+    }
+    let model: Arc<str> = name.into();
+    models.insert(Arc::clone(&model));
+    model
+}
+
 fn parse_claude_file(path: &Path) -> CachedClaudeFile {
     record_file_parse(path);
     let mut cwds: Vec<String> = Vec::new();
+    let mut models = HashSet::new();
     let mut sid: Option<String> = None;
     let mut by_request: HashMap<String, CachedClaudeRecord> = HashMap::new();
     let mut no_reqid_records: Vec<CachedClaudeRecord> = Vec::new();
 
     let Ok(file) = fs::File::open(path) else {
         return CachedClaudeFile {
+            session_id: None,
             cwds,
             records: Vec::new(),
         };
@@ -906,13 +928,13 @@ fn parse_claude_file(path: &Path) -> CachedClaudeFile {
 
         let rec = CachedClaudeRecord {
             timestamp: ts,
-            model: model.into(),
+            model: intern_model(&mut models, model),
             input_tokens: usage.input_tokens.unwrap_or(0),
             output_tokens: usage.output_tokens.unwrap_or(0),
             cache_read_tokens: usage.cache_read_input_tokens.unwrap_or(0),
             cache_creation_tokens: usage.cache_creation_input_tokens.unwrap_or(0),
             cwd_count: cwds.len(),
-            session_id: sid.clone(),
+            has_session_id: sid.is_some(),
         };
 
         if let Some(req_id) = parsed.request_id {
@@ -924,7 +946,11 @@ fn parse_claude_file(path: &Path) -> CachedClaudeFile {
 
     let mut records: Vec<CachedClaudeRecord> = by_request.into_values().collect();
     records.extend(no_reqid_records);
-    CachedClaudeFile { cwds, records }
+    CachedClaudeFile {
+        session_id: sid,
+        cwds,
+        records,
+    }
 }
 
 fn materialize_claude_records(
@@ -948,14 +974,18 @@ fn materialize_claude_records(
         };
         out.push(UsageRecord {
             timestamp: rec.timestamp,
-            model: rec.model.clone(),
+            model: rec.model.to_string(),
             input_tokens: rec.input_tokens,
             output_tokens: rec.output_tokens,
             cache_read_tokens: rec.cache_read_tokens,
             cache_creation_tokens: rec.cache_creation_tokens,
             provider: "Claude".into(),
             agent,
-            session_id: rec.session_id.clone(),
+            session_id: cached
+                .session_id
+                .as_ref()
+                .filter(|_| rec.has_session_id)
+                .cloned(),
         });
     }
 }
@@ -963,10 +993,11 @@ fn materialize_claude_records(
 fn parse_codex_file(path: &Path) -> CachedCodexFile {
     record_file_parse(path);
     let mut cwds: Vec<String> = Vec::new();
+    let mut models = HashSet::new();
     let mut sid: Option<String> = None;
     let mut turns: Vec<CachedCodexTurn> = Vec::new();
     let mut current_turn = CachedCodexTurn {
-        model: String::from("codex"),
+        model: intern_model(&mut models, "codex"),
         snapshots: Vec::new(),
     };
 
@@ -1022,7 +1053,7 @@ fn parse_codex_file(path: &Path) -> CachedCodexFile {
                 };
             }
             if let Some(m) = parsed.payload.and_then(|p| p.model) {
-                current_turn.model = m.into_owned();
+                current_turn.model = intern_model(&mut models, &m);
             }
             continue;
         }
@@ -1096,7 +1127,7 @@ fn materialize_codex_records(
             previous_total = Some(total);
             if delta.input_tokens > 0 || delta.cached_input_tokens > 0 || delta.output_tokens > 0 {
                 out.push(codex_usage_record(
-                    turn.model.clone(),
+                    turn.model.to_string(),
                     agent.clone(),
                     cached.session_id.clone(),
                     pending_timestamp.unwrap_or_else(Utc::now),
@@ -2657,6 +2688,116 @@ mod tests {
             assert_eq!(a.future, b.future);
             assert!((a.cost - b.cost).abs() < 1e-12);
         }
+    }
+
+    fn cached_source(path: &Path) -> Arc<CachedParsedFile> {
+        Arc::clone(
+            &USAGE_FILE_CACHE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)[path]
+                .parsed,
+        )
+    }
+
+    #[test]
+    fn cached_claude_records_share_names_without_backfilling_the_session() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude/projects");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("receipt.jsonl");
+        let stamp = "2020-01-01T00:00:00Z";
+        let time: DateTime<Utc> = stamp.parse().unwrap();
+        let start = time - Duration::seconds(1);
+        let mut lines = vec![usage_line(stamp); 64];
+        let mut first: Value = serde_json::from_str(&lines[0]).unwrap();
+        first["sessionId"] = Value::Null;
+        first["timestamp"] = start.to_rfc3339().into();
+        lines[0] = first.to_string();
+        let mut switched: Value = serde_json::from_str(&lines[32]).unwrap();
+        switched["sessionId"] = "ignored-after-first".into();
+        switched["message"]["model"] = "claude-haiku-4-5".into();
+        lines[32] = switched.to_string();
+        fs::write(&path, lines.join("\n")).unwrap();
+
+        let reference = uncached_scan_reference(home.path(), start, time);
+        assert_receipt_equivalent(
+            &collect_from_home(home.path(), start, time, "window"),
+            &build_receipt_data(&reference, start, time, "window"),
+        );
+        let records = scan_usage_records(home.path(), start, time);
+        assert_eq!(records.len(), 64);
+        assert!(records[0].session_id.is_none());
+        assert!(
+            records[1..]
+                .iter()
+                .all(|r| r.session_id.as_deref() == Some("s1"))
+        );
+        let parsed = cached_source(&path);
+        let CachedParsedFile::Claude(file) = parsed.as_ref() else {
+            panic!("expected Claude")
+        };
+        assert_eq!(file.session_id.as_deref(), Some("s1"));
+        let main_model = &file.records[0].model;
+        for row in file.records.iter().filter(|row| row.model == *main_model) {
+            assert!(Arc::ptr_eq(&row.model, main_model));
+        }
+        type PreviousRow = (DateTime<Utc>, String, [u64; 4], usize, Option<String>);
+        assert!(size_of::<CachedClaudeRecord>() + size_of::<&str>() <= size_of::<PreviousRow>());
+        assert_eq!(file_parse_count_for(&path), 1);
+        fs::write(&path, switched.to_string()).unwrap();
+        let after = scan_usage_records(home.path(), time, time);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].session_id.as_deref(), Some("ignored-after-first"));
+        assert_eq!(after[0].model, "claude-haiku-4-5");
+        assert_eq!(file_parse_count_for(&path), 2);
+    }
+
+    #[test]
+    fn cached_codex_turns_share_models_across_switches_and_inheritance() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".codex/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("receipt.jsonl");
+        let stamp = "2020-01-01T00:00:00Z";
+        let time: DateTime<Utc> = stamp.parse().unwrap();
+        let mut lines = vec![r#"{"type":"session_meta","id":"first"}"#.to_owned()];
+        for (i, model) in [None, Some("gpt-5.4"), None, Some("codex"), Some("gpt-5.4")]
+            .into_iter()
+            .enumerate()
+        {
+            lines.push(
+                serde_json::json!({"type":"turn_context","payload":{"model":model}}).to_string(),
+            );
+            lines.push(serde_json::json!({"type":"event_msg","timestamp":stamp,"payload":{
+                "type":"token_count","info":{"total_token_usage":{"input_tokens":i + 1,"output_tokens":0}}
+            }}).to_string());
+        }
+        lines.push(r#"{"type":"session_meta","id":"last"}"#.to_owned());
+        fs::write(&path, lines.join("\n")).unwrap();
+
+        let rows = scan_usage_records(home.path(), time, time);
+        assert_eq!(
+            rows.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(),
+            ["codex", "gpt-5.4", "gpt-5.4", "codex", "gpt-5.4"]
+        );
+        assert!(
+            rows.iter()
+                .all(|r| r.session_id.as_deref() == Some("last") && r.input_tokens == 1)
+        );
+        let parsed = cached_source(&path);
+        let CachedParsedFile::Codex(file) = parsed.as_ref() else {
+            panic!("expected Codex")
+        };
+        for (first, repeated) in [(0, 3), (1, 2), (1, 4)] {
+            assert!(Arc::ptr_eq(
+                &file.turns[first].model,
+                &file.turns[repeated].model
+            ));
+        }
+        assert!(
+            size_of::<CachedCodexTurn>()
+                < size_of::<(String, Vec<(DateTime<Utc>, CodexTokenUsage)>)>()
+        );
     }
 
     #[test]

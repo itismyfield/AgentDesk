@@ -73,18 +73,6 @@ pub async fn get(pool: &sqlx::PgPool, agent: &str) -> Result<Option<Value>, sqlx
         .await
 }
 
-pub async fn set(pool: &sqlx::PgPool, agent: &str, value: &Value) -> Result<bool, sqlx::Error> {
-    Ok(
-        sqlx::query("UPDATE agents SET execution_requirements=$2, updated_at=NOW() WHERE id=$1")
-            .bind(agent)
-            .bind(value)
-            .execute(pool)
-            .await?
-            .rows_affected()
-            > 0,
-    )
-}
-
 pub(crate) async fn for_channel(
     pool: &sqlx::PgPool,
     channel: &str,

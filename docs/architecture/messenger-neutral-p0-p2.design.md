@@ -142,7 +142,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 
 ### 층 래칫
 
-현재 층은 `scripts/audit_maintainability/layers.toml:349`의 vocabulary 0 < foundation 1 < adapter 2 < application 3 < discord 4 < assembly 5다. 구체 규칙은 domain::outbound=0(44행), message_split=1(34행), services::discord=4(116행), turn_lifecycle=3(265행), tui_o=4 및 자식 override들이다.
+현재 층은 `scripts/audit_maintainability/layers.toml`의 vocabulary 0 < foundation 1 < adapter 2 < application 3 < discord 4 < assembly 5다. 구체 규칙은 domain::outbound=0(44행), message_split=1(34행), services::discord=4(116행), turn_lifecycle=3(265행), tui_o=4 및 자식 override들이다.
 
 새 `services::engine_runtime`은 application, legacy_state는 adapter로 **실제 타입 의존에 맞게** 등록한다. 단순 역의존 숨김을 위한 application→discord 재분류나 baseline 상향은 하지 않는다. 새 app struct의 필드/제네릭/alias/impl bound 전체가 아래 층에서 닫혀야 한다. 이전한 값 선언은 옛 Discord 경로로 재수출하되 canonical target이 새 아래 모듈이어야 한다. 아래 모듈의 `use super::*`가 Discord root를 끌어오는 이동은 불허한다.
 

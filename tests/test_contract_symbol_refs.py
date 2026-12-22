@@ -27,6 +27,7 @@ from pathlib import Path
 
 import yaml
 from tests.test_high_risk_recovery_path_filter import pattern_to_regex, select
+from scripts.check_relay_authority_contract import JUDGE_NAME
 from scripts.ci.script_check_registry import registry_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -591,7 +592,7 @@ class WiringTest(unittest.TestCase):
         sys.path.insert(0, str(REPO_ROOT / "scripts" / "ci"))
         import nextest_required
         sys.path.pop(0)
-        self.assertEqual(judge["name"], nextest_required.GATE)
+        self.assertEqual(judge["name"], JUDGE_NAME)
         self.assertLessEqual({"Lint", "Fast check (ubuntu-latest)"}, set(nextest_required.CONTEXTS))
 
 

@@ -845,66 +845,6 @@ pub async fn load_agent_status_payload_pg(
     }))
 }
 
-#[derive(sqlx::FromRow)]
-struct SessionUpdateRow {
-    id: i64,
-    session_key: String,
-    instance_id: Option<String>,
-    agent_id: Option<String>,
-    status: Option<String>,
-    provider: Option<String>,
-    session_info: Option<String>,
-    model: Option<String>,
-    tokens: i64,
-    cwd: Option<String>,
-    active_dispatch_id: Option<String>,
-    last_heartbeat: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-pub async fn load_session_update_payload_pg(
-    pool: &PgPool,
-    id: i64,
-) -> Result<Option<serde_json::Value>, String> {
-    let row = sqlx::query_as::<_, SessionUpdateRow>(
-        "SELECT
-            id,
-            session_key,
-            instance_id,
-            agent_id,
-            status,
-            provider,
-            session_info,
-            model,
-            tokens,
-            cwd,
-            active_dispatch_id,
-            last_heartbeat
-         FROM sessions
-         WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load postgres session update payload for {id}: {error}"))?;
-
-    Ok(row.map(|row| {
-        json!({
-            "id": row.id.to_string(),
-            "session_key": row.session_key,
-            "instance_id": row.instance_id,
-            "agent_id": row.agent_id,
-            "status": row.status,
-            "provider": row.provider,
-            "session_info": row.session_info,
-            "model": row.model,
-            "tokens": row.tokens,
-            "cwd": row.cwd,
-            "active_dispatch_id": row.active_dispatch_id,
-            "last_heartbeat": row.last_heartbeat.map(|value| value.to_rfc3339()),
-        })
-    }))
-}
-
 pub async fn idle_released_turn_pg(
     pool: &PgPool,
     session_key: &str,
@@ -1063,15 +1003,6 @@ pub struct HookSessionUpsert<'a> {
 pub struct DeleteSessionResult {
     pub session_id: Option<i64>,
     pub deleted: u64,
-}
-
-pub struct UpdateSessionParams<'a> {
-    pub status: Option<&'a str>,
-    pub active_dispatch_id: Option<&'a str>,
-    pub model: Option<&'a str>,
-    pub tokens: Option<i64>,
-    pub cwd: Option<&'a str>,
-    pub session_info: Option<&'a str>,
 }
 
 /// Upsert a hook session row.
@@ -1319,45 +1250,4 @@ pub async fn clear_session_id_by_key_pg<'a>(
         None => None,
     };
     Ok((tx, cleared))
-}
-
-pub async fn update_session_pg(
-    pool: &PgPool,
-    id: i64,
-    params: UpdateSessionParams<'_>,
-) -> Result<u64, String> {
-    // #2045 Finding 6 (P1): mirror `upsert_hook_session_pg` semantics so PATCH
-    // callers cannot leave a zombie `active_dispatch_id` linked to a session
-    // they just transitioned to `disconnected`/`aborted`, and so the PATCH
-    // bumps `last_heartbeat` the same way the hook does. Without these two,
-    // PATCH self-reports from a worker would leave dashboard rows displaying
-    // stale active dispatches and the SessionActivityResolver would treat the
-    // session as inactive even when the caller has just provided a fresh
-    // state report.
-    sqlx::query(
-        "UPDATE sessions
-         SET status = COALESCE($1, status),
-             active_dispatch_id = CASE
-                 WHEN $1 IS NOT NULL AND lower($1) IN ('disconnected', 'aborted') THEN NULL
-                 WHEN $2::TEXT IS NOT NULL THEN $2
-                 ELSE active_dispatch_id
-             END,
-             model = COALESCE($3, model),
-             tokens = COALESCE($4, tokens),
-             cwd = COALESCE($5, cwd),
-             session_info = COALESCE($6, session_info),
-             last_heartbeat = NOW()
-         WHERE id = $7",
-    )
-    .bind(params.status)
-    .bind(params.active_dispatch_id)
-    .bind(params.model)
-    .bind(params.tokens)
-    .bind(params.cwd)
-    .bind(params.session_info)
-    .bind(id)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected())
-    .map_err(|error| format!("{error}"))
 }

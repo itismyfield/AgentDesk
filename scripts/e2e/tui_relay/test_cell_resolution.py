@@ -31,7 +31,7 @@ class CellHelpers(unittest.TestCase):
         from tui_relay import cli_cell_context, cli_cell_smoke
 
         parent, other, thread, original = "13000", "13001", "14000", "14001"
-        notify, provider, announce = "15001", "15002", "15003"
+        notify, provider, command = "15001", "15002", "15003"
         instance = "58bc3957-0103-4be4-ac69-1602377bcf6e"
         for fault in ("", "wrong-bot", "missing-post", "reordered-long", "foreign-session", "replaced-turn", "not-settled", "tmux-only", "changed-terminal-row"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
@@ -54,7 +54,7 @@ class CellHelpers(unittest.TestCase):
                     instance_id=instance, root=root, binary=root / "runtime/agentdesk",
                     environment={"AGENTDESK_API_URL":args.base_url}, cell=args.cell, channel_id=parent,
                     from_channel_id=other, from_agent="codex", to_agent="claude", channel_kind="cc",
-                    announce_bot_id=announce, provider_bot_id=provider, notify_bot_id=notify, verify=Mock(),
+                    command_bot_id=command, provider_bot_id=provider, notify_bot_id=notify, verify=Mock(),
                 )
                 ctx.owned_threads = cli_cell_context.CellThreads(
                     SimpleNamespace(manifest={"profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
@@ -79,7 +79,7 @@ class CellHelpers(unittest.TestCase):
                     return dict(id=str(mid), channel_id=channel, content=content, author=dict(id=author, bot=True))
 
                 def thread_api(role, method, route, body=None):
-                    self.assertEqual(role, "announce" if method == "GET" else "notify")
+                    self.assertEqual(role, "command" if method == "GET" else "notify")
                     if (method, route) == ("POST", f"/channels/{parent}/threads"):
                         self.assertEqual(body["type"], 11)
                         return dict(type=11, id=thread, parent_id=parent, owner_id=notify, name=body["name"])
@@ -150,8 +150,8 @@ class CellHelpers(unittest.TestCase):
                             )
                             text = f"[codex → claude 핸드오프]\n\n{val('--message')}\n\n──────────\n{contract}"
                             if fault != "missing-post" or want != "true":
-                                public.append(post(mid, parent, notify if fault == "wrong-bot" else announce, text))
-                            reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="announce",
+                                public.append(post(mid, parent, notify if fault == "wrong-bot" else command, text))
+                            reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="command",
                                          prefixed=True, message_id=mid)
                     elif name == "send":
                         self.assertNotIn("--source", tail)

@@ -1,0 +1,4 @@
+[
+  "!index:idx_turn_lifecycle_events_turn_id",
+  "index:idx_turn_lifecycle_events_turn_channel_created_at"
+]

@@ -444,6 +444,7 @@ pub fn make_shared_data_for_tests_with_ports(
             reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
             deferred_hook_channels: dashmap::DashMap::new(),
+            queue_transition_waiters: Default::default(),
             recovery_started_at: std::time::Instant::now(),
             recovery_duration_ms: std::sync::atomic::AtomicU64::new(0),
             global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -579,7 +580,7 @@ pub(super) fn provider_native_output_offset_for_stop(
 ) -> Option<u64> {
     use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     use crate::services::discord::inflight::load_inflight_state_read_only;
-    use crate::services::provider::parse_provider_and_channel_from_tmux_name;
+    use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
 
     let state = load_inflight_state_read_only(&ProviderKind::Codex, channel_id.get())?;
     let codex = match parse_provider_and_channel_from_tmux_name(tmux_session_name) {

@@ -99,8 +99,8 @@ Session watchers retain turn ownership, host reconciliation and mailbox wakeups.
 ### CI lib-test identity
 
 There is no checked-in lib-test manifest. Adding or renaming a Rust lib test needs only the
-standard test attribute and a reachable `mod`: `rust_build` lists the compiled tests with nextest and
-`scripts/ci/rust_test_sources.py compare` fails when the source walk and the list disagree. Deleting a
+standard test attribute and a reachable `mod`: `rust_build` lists the compiled tests with nextest and,
+in the PR `base_compare` job, `scripts/ci/rust_test_sources.py compare` fails when the source walk and the list disagree. Deleting a
 test or turning it `#[ignore]` needs an exact ID and kind row in
 `scripts/ci/test-removal-justifications.txt`; `test_evidence` then audits that every planned test ran.
 
@@ -158,8 +158,10 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   writer-protection/aggregate pair, the nextest jobs (`rust_build`,
   `rust_tests`, `test_evidence`) and the `required_contexts` judge. The judge is
   one native job, `CI required`, the only branch-protection check. On every PR
-  event it runs under `if: ${{ always() }}`, so a failed or cancelled need fails
-  it instead of skipping it. Its judge step runs
+  event except a label other than `ci-retest` it runs under `always()`, so a failed
+  or cancelled need fails it instead of skipping it. An ignored label skips it under
+  the name `CI required (label ignored)`, because a skipped `CI required` would satisfy
+  branch protection. Its judge step runs
   `scripts/ci/nextest_required.py required-gate` over `toJSON(needs)`; each of
   the contexts (`Fake Discord E2E`, `Lint`, `Script checks`, ...) is a sub-verdict printed with
   its evidence in the log and step summary, and any failed sub-verdict or
@@ -188,7 +190,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | job | needs | job-level `if` |
   |---|---|---|
   | `base_compare` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
-  | `changes` | none | `${{ !github.event.pull_request.draft }}` |
+  | `changes` | none | `${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
   | `check_fast_cross_os` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `check_fast_cross_os_targets` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `dashboard` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}` |
@@ -196,13 +198,13 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
   | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}` |
-  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() }}` |
+  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
   | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
   | `rust_tests` | `changes`, `rust_build`, `rust_scope` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}` |
-  | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}` |
+  | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
+  | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
+  | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.result != 'skipped' }}` |
   | `test_non_lib` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}` |
   <!-- /required-gate-wiring -->
 
@@ -293,10 +295,6 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     after their external authority check, or delete it when that check is stale;
     expired held rows are bounded by the shared outbox GC so a crash before the
     sidecar records the staged id cannot create permanent housekeeping residue.
-    `src/services/message_outbox_recovery.rs`
-    plus `message_outbox_recovery_support.rs` own exact-ID inspection and
-    idempotent failed-row redrive (all below the giant-file threshold once
-    `#[cfg(test)] mod` blocks are excluded; bugfix only until split).
 - active_callsite_coverage: see
   [`discord-outbound-migration.md`](discord-outbound-migration.md) (table is
   the authoritative coverage record).
@@ -530,8 +528,7 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
 
 ### `dashboard_routes`
 
-- canonical_modules: `src/server/routes/*.rs` (per-domain route module), including
-  the protected exact-ID `src/server/routes/message_outbox.rs` operator surface.
+- canonical_modules: `src/server/routes/*.rs` (per-domain route module).
   The auto-queue, kanban, escalation and review decision routes were removed.
 - legacy_modules: none; retired route fallback history is documented in
   `known-legacy.md`.
@@ -544,11 +541,6 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
 - active_callsite_coverage: retired DB compatibility history is tracked in
   `known-legacy.md`.
 - invariants:
-  - `/api/inflight/rebind` is the only synthetic inflight writer: in
-    `src/server/routes/health_api.rs` (a production giant, so keep it named
-    here — the `giant_files` warning check resolves giants by the explicit path
-    written on this page), `health_api::rebind_inflight_handler` delegates to
-    `health::handle_rebind_inflight` for the write.
   - Dashboard routes never write to canonical config files; they read DB
     state and emit events.
 - allowed_changes: existing route responsibilities may grow for fixes and
@@ -581,8 +573,7 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
 
 - canonical_modules: `src/config.rs`, `src/runtime_layout/mod.rs`,
   `src/server/mod.rs`, `src/receipt.rs`, `src/github/sync.rs`,
-  `src/services/cluster/task_claims/claim.rs` (cluster-aware
-  task-dispatch claim coordination), `src/services/cluster/node_registry.rs`
+  `src/services/cluster/node_registry.rs`
   (cluster role/leader-failover coordination), `src/server/worker_registry.rs`
   (supervised-worker registry / leader-only lifecycle), and
   `src/server/worker_recovery.rs` (worker-local restart budget/backoff execution).
@@ -790,11 +781,12 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/init.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/campaigns.rs`
-- `src/db/dispatched_sessions/hosted_execution.rs`
 - `src/db/postgres.rs`
+- `src/domain/tool_summary.rs`
 - `src/receipt.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/claude.rs`
+- `src/services/claude/herdr_turn.rs`
 - `src/services/claude/herdr_turn/handoff.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`
@@ -804,6 +796,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/previous_provider_session.rs`
+- `src/services/discord/router/intake_dispatch/boot_custody.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
@@ -827,6 +820,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`
-- `src/services/turn_orchestrator/native_settlement/phase.rs`
+- `src/services/turn_orchestrator/native_settlement.rs`
+- `src/services/turn_orchestrator/native_settlement/state.rs`
+- `src/services/turn_orchestrator/native_settlement/store.rs`
+- `src/services/turn_orchestrator/queued_head.rs`
 - `src/services/turn_orchestrator/queued_head/v2/source_admission.rs`
 <!-- END GENERATED: GIANT PATHS -->

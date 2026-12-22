@@ -4,8 +4,8 @@
 
 A channel binding identifies the agent, provider, and workspace. A role can have multiple provider-specific bindings, such as a Claude channel and a Codex channel. Threads can inherit their parent's binding. Human messages and authorized handoffs enter the turn intake; notices posted by an informational bot are not new work. See the [Discord command policy](docs/discord-command-policy.md) and [session lifecycle](docs/discord-session-lifecycle.md).
 
-- **Herdr:** Managed Claude and Codex TUI sessions can start and attach on configured Herdr endpoints. The host must prove the expected server, pane, and execution identity before acting on a session. See the [Herdr operator runbook](docs/agent-maintenance/herdr-runbook.md).
-- **Other runtime paths:** tmux still supports legacy TUI paths, and headless provider processes serve non-interactive turns. A running child process is not a reattachable interactive pane. Native installations do not imply every host mode is available on every OS.
+- **Managed terminals:** Use a configured Herdr endpoint for new Claude and Codex TUI channels on Unix. After a server restart, AgentDesk can reattach to a surviving pane only if the endpoint, pane binding and process identity match. See the [Herdr operator runbook](docs/agent-maintenance/herdr-runbook.md).
+- **Other execution paths:** The legacy tmux host remains for existing TUI configurations during retirement. Headless turns run the provider CLI directly; they are not a fallback for an unavailable managed terminal. Resuming a saved conversation in a new process is not reattaching to the original process.
 - **Transcript output (`tui_o`):** The writer follows the recorded provider transcript, publishes response and tool activity to Discord, and records delivery evidence. Output ownership and verified source identity decide what can be recovered; ambiguous evidence is not permission to resend.
 - **Antigravity:** Antigravity uses its CLI. The optional `agy_acp.enabled` route uses a resident ACP client for human-authored turns and is off by default.
 

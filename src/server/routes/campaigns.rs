@@ -12,12 +12,12 @@ use super::AppState;
 pub(super) mod dashboard_response;
 pub(super) mod deploy_checks;
 use crate::db::campaigns::issue_sync::{DriftEntry, drift_entries};
-use crate::db::campaigns::stale::{open_issues_without_node, satisfied_waits, stale_nodes};
+use crate::db::campaigns::stale::{judged_waits, open_issues_without_node, stale_nodes};
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use dashboard_response::{
-    CampaignDetailResponse, CampaignDigestListResponse, CampaignListResponse, CampaignLive,
-    CampaignStaleResponse, CampaignSummaryListResponse,
+    CampaignDeleteResponse, CampaignDetailResponse, CampaignListResponse, CampaignLive,
+    CampaignStaleResponse, CampaignSummaryListResponse, CampaignWriteResponse,
 };
 
 /// A ledger write carries the whole DAG, so campaign routes need far more than the
@@ -108,8 +108,6 @@ pub enum ListView {
     Full,
     /// Drops the node fields only the task details show; the detail GET stays full.
     Summary,
-    /// Returns home progress counts and pending approvals.
-    Digest,
 }
 
 /// Most of a ledger's bytes; a summary campaign carries `nodes_partial: true` instead.
@@ -145,13 +143,6 @@ pub async fn list(
     let pool = state.require_pg_pool()?;
     let owner = state.config.discord.owner_id;
     let body = match query.view {
-        ListView::Digest => serialized(&CampaignDigestListResponse {
-            campaigns: campaigns::list_digest(pool, limit, offset)
-                .await
-                .map_err(error)?,
-            limit,
-            offset,
-        }),
         ListView::Full => {
             let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
             let (live, issue_drift, stale) = list_annotations(pool, owner, &campaigns).await?;
@@ -205,14 +196,12 @@ async fn list_annotations(
         })
         .collect();
     let now = chrono::Utc::now();
-    let satisfied = satisfied_waits(pool, campaigns, owner)
-        .await
-        .map_err(error)?;
+    let judged = judged_waits(pool, campaigns, owner).await.map_err(error)?;
     let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
     let nodes = campaigns
         .iter()
         .filter_map(|campaign| {
-            let entries = stale_nodes(campaign, now, &satisfied);
+            let entries = stale_nodes(campaign, now, &judged);
             (!entries.is_empty()).then(|| (campaign.id.clone(), entries))
         })
         .collect();
@@ -237,10 +226,10 @@ pub async fn get(
     let live = live.remove(&campaign.id).unwrap_or_default();
     let issue_drift = drift_entries(&campaign);
     let owner = state.config.discord.owner_id;
-    let satisfied = satisfied_waits(pool, std::slice::from_ref(&campaign), owner)
+    let judged = judged_waits(pool, std::slice::from_ref(&campaign), owner)
         .await
         .map_err(error)?;
-    let stale = stale_nodes(&campaign, chrono::Utc::now(), &satisfied);
+    let stale = stale_nodes(&campaign, chrono::Utc::now(), &judged);
     let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
     let body = serialized(&CampaignDetailResponse {
         campaign: &campaign,
@@ -292,7 +281,7 @@ fn ledger_body<T>(body: Result<Json<T>, JsonRejection>) -> AppResult<T> {
 pub async fn create(
     State(state): State<AppState>,
     body: Result<Json<CreateCampaign>, JsonRejection>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<CampaignWriteResponse>)> {
     let body = ledger_body(body)?;
     body.read_only_priority.reject()?;
     let id = body.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -311,7 +300,7 @@ pub async fn replace(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Result<Json<ReplaceCampaign>, JsonRejection>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<CampaignWriteResponse>> {
     let body = ledger_body(body)?;
     body.read_only_priority.reject()?;
     if body.nodes_partial {
@@ -326,8 +315,8 @@ pub async fn replace(
 pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<Json<Value>> {
-    let revisions = campaigns::delete(state.require_pg_pool()?, &id)
+) -> AppResult<Json<CampaignDeleteResponse>> {
+    let deleted_revisions = campaigns::delete(state.require_pg_pool()?, &id)
         .await
         .map_err(|e| match e {
             CampaignError::Conflict => AppError::conflict(
@@ -335,31 +324,17 @@ pub async fn delete(
             ),
             other => error(other),
         })?;
-    Ok(Json(
-        json!({ "deleted": id, "deleted_revisions": revisions }),
-    ))
-}
-
-pub async fn get_node(
-    State(state): State<AppState>,
-    Path((id, node_id)): Path<(String, String)>,
-) -> AppResult<Json<Value>> {
-    let campaign = campaigns::get(state.require_pg_pool()?, &id)
-        .await
-        .map_err(error)?;
-    let node = campaign
-        .nodes
-        .into_iter()
-        .find(|node| node.input.id == node_id)
-        .ok_or_else(|| AppError::not_found("campaign node not found"))?;
-    Ok(Json(json!({ "node": node })))
+    Ok(Json(CampaignDeleteResponse {
+        deleted: id,
+        deleted_revisions,
+    }))
 }
 
 pub async fn patch_node(
     State(state): State<AppState>,
     Path((id, node_id)): Path<(String, String)>,
     Json(body): Json<PatchCampaignNode>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<CampaignWriteResponse>> {
     let pool = state.require_pg_pool()?;
     let mut campaign = campaigns::get(pool, &id).await.map_err(error)?;
     if campaign.revision != body.expected_revision {
@@ -412,7 +387,7 @@ async fn replace_campaign(
     id: &str,
     expected_revision: i64,
     input: CampaignInput,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<CampaignWriteResponse>> {
     let pool = state.require_pg_pool()?;
     let targets = crate::server::campaign_deploy_checks::targets(
         &state.config,
@@ -424,7 +399,7 @@ async fn replace_campaign(
     Ok(campaign_write_response(write))
 }
 
-fn campaign_write_response(write: campaigns::CampaignWrite) -> Json<Value> {
+fn campaign_write_response(write: campaigns::CampaignWrite) -> Json<CampaignWriteResponse> {
     let campaign = write.campaign;
     if write.warn_node_limit {
         crate::services::observability::record_campaign_node_limit_near(
@@ -432,7 +407,7 @@ fn campaign_write_response(write: campaigns::CampaignWrite) -> Json<Value> {
             campaign.nodes.len(),
         );
     }
-    Json(json!({ "campaign": campaign }))
+    Json(CampaignWriteResponse { campaign })
 }
 
 #[cfg(test)]
@@ -851,142 +826,6 @@ mod tests {
             list_get("summary", Some(etag)).await.0,
             StatusCode::NOT_MODIFIED
         );
-        pool.close().await;
-        fixture.drop().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_campaign_list_digest_preserves_home_counts_and_approvals_pg() {
-        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let app = app(pool.clone());
-        let node = |id: &str, status: &str, stage: &str| {
-            let mut node =
-                json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1});
-            if status == "blocked" {
-                node["wait"] = json!({"kind": "human", "ref": "approver decides"});
-                node["due_at"] = json!("2999-01-01T00:00:00Z");
-            }
-            node
-        };
-        let mut current = node("current", "running", "리뷰 → 착지 승인 대기 -> → ");
-        current["title"] = json!("Ready for landing");
-        current["assignee"] = json!("worker");
-        current["issue_url"] = json!("https://github.com/example/project/issues/42");
-        current["details"] = json!("Long task notes");
-        let mut next_action = node("next-action", "failed", "review");
-        next_action["next_action"] = json!("review -> AWAITING\u{a0}USER APPROVAL");
-        let mut blocker = node("blocker", "pending", "review");
-        blocker["blocker"] = json!("리뷰 -> 결정 포럼 승인 대기");
-        let old = json!({"id": "older", "title": "Closed", "status": "cancelled", "round": 1,
-            "nodes": [node("closed-approval", "blocked", "awaiting human approval")]});
-        assert_eq!(
-            request(&app, Method::POST, "/campaigns", Some(old), true)
-                .await
-                .0,
-            StatusCode::CREATED
-        );
-        let input = json!({"id": "digest", "title": "Digest", "status": "paused", "round": 1,
-        "auto_queue": true, "nodes": [
-            current,
-            node("past", "blocked", "착지 승인 대기 → review -> done"),
-            node("completed", "completed", "awaiting landing approval"),
-            node("skipped", "skipped", "사용자 승인 대기"),
-            next_action,
-            blocker,
-            node("running", "running", "implement"),
-        ]});
-        let (status, created) = request(&app, Method::POST, "/campaigns", Some(input), true).await;
-        assert_eq!(status, StatusCode::CREATED);
-
-        let path = "/campaigns?view=digest&limit=1";
-        let get_page = |etag: Option<HeaderValue>| {
-            let app = app.clone();
-            async move {
-                let mut req = Request::builder()
-                    .uri(path)
-                    .header(header::AUTHORIZATION, "Bearer campaign-test-token");
-                if let Some(etag) = etag {
-                    req = req.header(header::IF_NONE_MATCH, etag);
-                }
-                app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap()
-            }
-        };
-        let response = get_page(None).await;
-        assert_eq!(
-            response.status(),
-            StatusCode::OK,
-            "authenticated digest GET"
-        );
-        let etag = response.headers()[header::ETAG].clone();
-        let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-        let page: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(page["limit"], 1);
-        assert_eq!(page["offset"], 0);
-        assert!(page.get("live").is_none());
-        assert!(page.get("issue_drift").is_none());
-        let listed = page["campaigns"].as_array().unwrap();
-        assert_eq!(listed.len(), 1);
-        let digest = &listed[0];
-        for field in [
-            "id",
-            "title",
-            "status",
-            "auto_queue",
-            "revision",
-            "round",
-            "updated_at",
-        ] {
-            assert_eq!(digest[field], created["campaign"][field], "{field}");
-        }
-        assert_eq!(digest["nodes_partial"], true);
-        assert!(digest.get("nodes").is_none());
-        assert_eq!(digest["node_total"], 7);
-        assert_eq!(
-            digest["node_counts"],
-            json!({"pending": 1, "running": 2, "blocked": 1,
-            "completed": 1, "failed": 1, "skipped": 1})
-        );
-        let approvals = digest["pending_approvals"].as_array().unwrap();
-        assert_eq!(
-            approvals
-                .iter()
-                .map(|node| node["id"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["current", "next-action", "blocker"]
-        );
-        assert_eq!(
-            approvals[0],
-            json!({"id": "current", "title": "Ready for landing",
-            "assignee": "worker", "issue_url": "https://github.com/example/project/issues/42",
-            "updated_at": created["campaign"]["nodes"][0]["updated_at"]})
-        );
-
-        assert_eq!(
-            get_page(Some(etag)).await.status(),
-            StatusCode::NOT_MODIFIED
-        );
-        let (status, second) = request(
-            &app,
-            Method::GET,
-            "/campaigns?view=digest&limit=1&offset=1",
-            None,
-            true,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(second["offset"], 1);
-        assert_eq!(second["campaigns"][0]["id"], "older");
-        assert_eq!(second["campaigns"][0]["pending_approvals"], json!([]));
-        assert_eq!(second["campaigns"][0]["node_counts"]["completed"], 0);
-
-        let mut resave = digest.clone();
-        resave["expected_revision"] = digest["revision"].clone();
-        let (status, _) = request(&app, Method::PUT, "/campaigns/digest", Some(resave), true).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (status, full) = request(&app, Method::GET, "/campaigns/digest", None, true).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(full["campaign"], created["campaign"]);
         pool.close().await;
         fixture.drop().await;
     }

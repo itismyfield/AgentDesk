@@ -150,19 +150,7 @@ pub async fn run_inner(config: &Config, pg_pool: Option<PgPool>) -> Result<Sweep
 
     // A failed keep-set query must skip all deletions: an empty fallback set would make
     // every live worktree look unowned.
-    let mut active_cwds = match fetch_active_cwds(&pool).await {
-        Ok(set) => set,
-        Err(error) => {
-            tracing::warn!(
-                target: "maintenance",
-                job = "storage.worktree_orphan_sweep",
-                error = %error,
-                "active-dispatch keep-set query failed; cannot prove no live owner — skipping all deletions this run (fail-closed)"
-            );
-            return Ok(report);
-        }
-    };
-    let resumable_cwds = match fetch_resumable_cwds(&pool).await {
+    let active_cwds = match fetch_resumable_cwds(&pool).await {
         Ok(set) => set,
         Err(error) => {
             tracing::warn!(
@@ -174,20 +162,6 @@ pub async fn run_inner(config: &Config, pg_pool: Option<PgPool>) -> Result<Sweep
             return Ok(report);
         }
     };
-    active_cwds.extend(resumable_cwds);
-    let active_dispatch_worktrees = match fetch_active_dispatch_worktree_paths(&pool).await {
-        Ok(set) => set,
-        Err(error) => {
-            tracing::warn!(
-                target: "maintenance",
-                job = "storage.worktree_orphan_sweep",
-                error = %error,
-                "active-dispatch worktree-path keep-set query failed; cannot prove no live owner — skipping all deletions this run (fail-closed)"
-            );
-            return Ok(report);
-        }
-    };
-    active_cwds.extend(active_dispatch_worktrees);
     report.active_cwd_count = active_cwds.len() as u64;
 
     let live_paths = collect_live_host_paths(Some(&pool)).await?;
@@ -356,25 +330,6 @@ fn cleanup_managed_candidate(path: &Path) -> CleanupOutcome {
     (0, 0, Some(reason))
 }
 
-/// `sessions.cwd` of sessions bound to an active (`pending`/`dispatched`) dispatch.
-async fn fetch_active_cwds(pool: &PgPool) -> Result<HashSet<String>> {
-    let rows: Vec<(Option<String>,)> = sqlx::query_as(
-        "SELECT DISTINCT s.cwd
-         FROM sessions s
-         JOIN task_dispatches d
-           ON d.id = s.active_dispatch_id
-         WHERE d.status IN ('pending', 'dispatched')
-           AND s.cwd IS NOT NULL",
-    )
-    .fetch_all(pool)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .filter_map(|(cwd,)| cwd.filter(|s| !s.is_empty()))
-        .collect())
-}
-
 /// Cwds of resumable sessions, so the next turn's `--resume` still finds its worktree.
 ///
 /// Keyed on a non-null provider session GUID (clearing a session nulls it); the 30-day
@@ -398,52 +353,6 @@ async fn fetch_resumable_cwds(pool: &PgPool) -> Result<HashSet<String>> {
         .into_iter()
         .filter_map(|(cwd,)| cwd.filter(|s| !s.is_empty()))
         .collect())
-}
-
-/// Dispatch JSON keys naming an owned worktree; mirrors `WORKTREE_PATH_REFERENCE_KEYS`
-/// in `crate::kanban::terminal_cleanup`.
-const DISPATCH_WORKTREE_PATH_KEYS: &[&str] = &["worktree_path", "completed_worktree_path"];
-
-/// Worktree paths claimed by active (`pending`/`dispatched`) dispatches or by
-/// `pr_tracking`: the refs `terminal_cleanup::active_worktree_refs_pg` also honors.
-///
-/// A dispatch records its worktree at create time, before any session cwd or tmux pane
-/// exists, so without this set a new managed worktree would look unowned.
-async fn fetch_active_dispatch_worktree_paths(pool: &PgPool) -> Result<HashSet<String>> {
-    let mut paths = HashSet::new();
-
-    // `::TEXT` decodes the same whether the column is TEXT or JSON/JSONB.
-    let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT context::TEXT, result::TEXT
-         FROM task_dispatches
-         WHERE status IN ('pending', 'dispatched')",
-    )
-    .fetch_all(pool)
-    .await?;
-
-    for (context_raw, result_raw) in rows {
-        for raw in [context_raw, result_raw].into_iter().flatten() {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-                continue;
-            };
-            for key in DISPATCH_WORKTREE_PATH_KEYS {
-                if let Some(path) = value
-                    .get(*key)
-                    .and_then(|field| field.as_str())
-                    .map(str::trim)
-                    .filter(|field| !field.is_empty())
-                {
-                    paths.insert(path.to_string());
-                }
-            }
-        }
-    }
-
-    Ok(paths)
 }
 
 /// True when `candidate` is `dir` or lies under it at a `/` boundary, so a cwd or pane
@@ -901,96 +810,6 @@ mod resumable_keep_set_query_pg_tests {
         assert!(
             !kept.contains("/wt/chan5-old"),
             "an older session for the same channel must NOT add a second worktree"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-}
-
-#[cfg(test)]
-mod active_dispatch_worktree_keep_set_pg_tests {
-    //! Runs the real `fetch_active_dispatch_worktree_paths` queries against Postgres.
-    use super::fetch_active_dispatch_worktree_paths;
-    use crate::db::test_postgres_db::TestPostgresDb;
-
-    async fn seed_dispatch(
-        pool: &sqlx::PgPool,
-        id: &str,
-        status: &str,
-        context: Option<&str>,
-        result: Option<&str>,
-    ) {
-        sqlx::query(
-            "INSERT INTO task_dispatches (id, to_agent_id, status, context, result) \
-             VALUES ($1, 'agent-1', $2, $3, $4)",
-        )
-        .bind(id)
-        .bind(status)
-        .bind(context)
-        .bind(result)
-        .execute(pool)
-        .await
-        .expect("seed task_dispatches row");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn active_dispatch_worktree_paths_are_collected() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        // (1) pending dispatch with context.worktree_path → KEPT.
-        seed_dispatch(
-            &pool,
-            "d-pending",
-            "pending",
-            Some(r#"{"worktree_path":"/wt/managed-pending"}"#),
-            None,
-        )
-        .await;
-        // (2) dispatched dispatch with result.completed_worktree_path → KEPT.
-        seed_dispatch(
-            &pool,
-            "d-dispatched",
-            "dispatched",
-            None,
-            Some(r#"{"completed_worktree_path":"/wt/managed-completed"}"#),
-        )
-        .await;
-        // (3) terminal dispatch → not in the active set (terminal cleanup owns it).
-        seed_dispatch(
-            &pool,
-            "d-completed",
-            "completed",
-            Some(r#"{"worktree_path":"/wt/managed-terminal"}"#),
-            None,
-        )
-        .await;
-        // (4) pending dispatch with no worktree_path → contributes nothing.
-        seed_dispatch(
-            &pool,
-            "d-no-wt",
-            "pending",
-            Some(r#"{"auto_queue":true}"#),
-            None,
-        )
-        .await;
-
-        let kept = fetch_active_dispatch_worktree_paths(&pool)
-            .await
-            .expect("query active-dispatch worktree paths");
-
-        assert!(
-            kept.contains("/wt/managed-pending"),
-            "a pending dispatch's context.worktree_path must be kept"
-        );
-        assert!(
-            kept.contains("/wt/managed-completed"),
-            "a dispatched dispatch's result.completed_worktree_path must be kept"
-        );
-        assert!(
-            !kept.contains("/wt/managed-terminal"),
-            "a terminal dispatch's worktree must NOT be in the active keep-set"
         );
 
         pool.close().await;

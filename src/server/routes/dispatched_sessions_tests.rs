@@ -109,23 +109,20 @@ async fn session_output_of_a_tmux_only_row_is_not_attached_pg() {
         "/api",
         crate::server::routes::compose_api_router(state.clone()).with_state(state),
     );
-    {
-        let route = "output";
-        let uri = format!("/api/sessions/{id}/{route}?lines=5");
-        let request = axum::http::Request::builder().uri(uri);
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(status, StatusCode::OK, "{route}: {body}");
-        assert_eq!(body["available"], false, "{route}: {body}");
-        assert_eq!(body["unavailable_reason"], "session_output_not_attached");
-        assert_eq!(body["recent_output"], "", "{route}: {body}");
-    }
+    let uri = format!("/api/sessions/{id}/output?lines=5");
+    let request = axum::http::Request::builder().uri(uri);
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["available"], false, "{body}");
+    assert_eq!(body["unavailable_reason"], "session_output_not_attached");
+    assert_eq!(body["recent_output"], "", "{body}");
     let calls = std::fs::read_to_string(calls.path()).unwrap();
     assert_eq!(calls, "", "tmux calls");
     drop(app);

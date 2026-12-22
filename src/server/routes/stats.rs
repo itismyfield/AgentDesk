@@ -1,22 +1,13 @@
-use axum::{
-    Json,
-    extract::{Query, State},
-};
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use axum::{Json, extract::State};
+use serde::Serialize;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 
 use super::AppState;
-use super::respond::{Reply, ok, require_config_pool};
+use super::respond::require_config_pool;
 use crate::db::session_status::is_active_status;
 use crate::error::{AppError, AppResult};
 use crate::services::session_activity::SessionActivityResolver;
-
-#[derive(Debug, Deserialize)]
-pub struct MementoStatsQuery {
-    pub hours: Option<usize>,
-}
 
 struct AgentStatsRow {
     id: String,
@@ -169,61 +160,10 @@ pub async fn get_stats(State(state): State<AppState>) -> AppResult<Json<Dashboar
     Ok(Json(body))
 }
 
-/// GET /api/stats/memento
-pub async fn get_memento_stats(
-    State(state): State<AppState>,
-    Query(params): Query<MementoStatsQuery>,
-) -> Reply {
-    let hours = params.hours.unwrap_or(24).clamp(1, 24 * 7);
-    let mut snapshot = crate::services::memory::memento_call_metrics_snapshot(hours);
-    append_memento_feedback_stats(&mut snapshot, &state).await;
-    ok(snapshot)
-}
-
-async fn append_memento_feedback_stats(snapshot: &mut serde_json::Value, state: &AppState) {
-    let Some((automatic, voluntary)) = load_memento_feedback_counts(state).await else {
-        return;
-    };
-
-    if let Some(observability) = snapshot
-        .get_mut("searchObservability")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        observability.insert(
-            "persisted_feedback_counts_by_trigger_type".to_string(),
-            json!({
-                "automatic": automatic,
-                "voluntary": voluntary,
-            }),
-        );
-    }
-}
-
-async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
-    let row = sqlx::query(
-        "SELECT
-            COALESCE(SUM(auto_tool_feedback_count), 0)::BIGINT AS automatic,
-            COALESCE(SUM(manual_tool_feedback_count), 0)::BIGINT AS voluntary
-         FROM memento_feedback_turn_stats",
-    )
-    .fetch_one(state.pg_pool_ref()?)
-    .await
-    .ok()?;
-    Some((
-        row.try_get("automatic").ok()?,
-        row.try_get("voluntary").ok()?,
-    ))
-}
-
 #[cfg(test)]
 pub(super) mod memento_feedback_stats_pg_tests {
-    use super::{
-        AppState, get_stats_pg, load_memento_feedback_counts, load_working_session_rows_pg,
-    };
+    use super::{get_stats_pg, load_working_session_rows_pg};
     use crate::db::dispatch_test_db::DispatchPostgresTestDb;
-    use crate::db::session_transcripts::{
-        MementoFeedbackTurnStat, record_memento_feedback_turn_stats,
-    };
     use crate::logging::test_capture::pin_callsite_interest;
     use std::{
         future::Future,
@@ -240,7 +180,6 @@ pub(super) mod memento_feedback_stats_pg_tests {
     };
 
     const PG_TEST_PREFIX: &str = "agentdesk_pg_stats";
-    const PG_TEST_LABEL: &str = "stats memento feedback counts pg test";
 
     pub(in crate::server::routes) async fn count_statements<T>(
         future: impl Future<Output = T>,
@@ -311,71 +250,6 @@ pub(super) mod memento_feedback_stats_pg_tests {
                 "dispatched_count": 2
             })
         );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    fn test_state_with_pg(pg_pool: sqlx::PgPool) -> AppState {
-        let tx = crate::eventbus::new_broadcast();
-        let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
-        AppState {
-            pg_pool: Some(pg_pool),
-            config: std::sync::Arc::new(crate::config::Config::default()),
-            broadcast_tx: tx,
-            batch_buffer: buf,
-            health_registry: None,
-            cluster_instance_id: None,
-        }
-    }
-
-    fn stat(turn_id: &str, manual: i64, manual_covered: i64, auto: i64) -> MementoFeedbackTurnStat {
-        MementoFeedbackTurnStat {
-            turn_id: turn_id.to_string(),
-            stat_date: "2026-07-08".to_string(),
-            agent_id: "project-agentdesk".to_string(),
-            provider: "codex".to_string(),
-            recall_count: 6,
-            manual_tool_feedback_count: manual,
-            manual_covered_recall_count: manual_covered,
-            auto_tool_feedback_count: auto,
-            covered_recall_count: manual_covered,
-        }
-    }
-
-    // #4307 PR-A: prove the restored writer round-trips through the /api/stats
-    // reader (`load_memento_feedback_counts`): the reader returns the real
-    // persisted SUM(auto_tool_feedback_count) / SUM(manual_tool_feedback_count),
-    // and the writer's ON CONFLICT(turn_id) upsert replaces a turn in place.
-    #[tokio::test]
-    async fn load_memento_feedback_counts_returns_persisted_writer_values_pg() {
-        let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, PG_TEST_LABEL).await;
-        let pool = pg_db.connect_and_migrate().await;
-        let state = test_state_with_pg(pool.clone());
-
-        // Empty table: the reader returns real zero sums (COALESCE), not None.
-        assert_eq!(load_memento_feedback_counts(&state).await, Some((0, 0)));
-
-        // Production-shaped row (auto is always 0 post-#4307) ...
-        record_memento_feedback_turn_stats(Some(&pool), &stat("turn-1", 1, 1, 0))
-            .await
-            .expect("write turn-1");
-        // ... plus a row with a non-zero auto count so the reader's `automatic`
-        // sum column is exercised end-to-end, not just defaulted to 0.
-        record_memento_feedback_turn_stats(Some(&pool), &stat("turn-2", 2, 2, 3))
-            .await
-            .expect("write turn-2");
-
-        // automatic = 0 + 3, voluntary = 1 + 2.
-        assert_eq!(load_memento_feedback_counts(&state).await, Some((3, 3)));
-
-        // ON CONFLICT(turn_id) DO UPDATE replaces turn-2 in place (no dup row).
-        record_memento_feedback_turn_stats(Some(&pool), &stat("turn-2", 5, 4, 1))
-            .await
-            .expect("upsert turn-2");
-
-        // automatic = 0 + 1, voluntary = 1 + 5.
-        assert_eq!(load_memento_feedback_counts(&state).await, Some((1, 6)));
 
         pool.close().await;
         pg_db.drop().await;

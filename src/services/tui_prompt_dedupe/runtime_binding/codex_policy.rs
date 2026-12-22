@@ -129,15 +129,8 @@ pub fn codex_verified_source_allowed_under_source_authority(
     let Some(proof) = fold.verified else {
         return false;
     };
-    let binding = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::CodexTui,
-        output_path: path.to_owned(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some(session_id.unwrap_or(&proof.source.session_id).to_owned()),
-        last_offset: 0,
-        relay_last_offset: Some(0),
-    };
+    let binding =
+        TuiRuntimeBinding::codex_claim(path, Some(session_id.unwrap_or(&proof.source.session_id)));
     codex_verified::consumer_allowed(authority, &binding)
 }
 

@@ -6,7 +6,6 @@
 //! With `dry_run = true` every DELETE becomes a `SELECT COUNT(*)` and no archive or
 //! aggregate write runs, so the DB is untouched.
 
-mod queue_and_dispatch;
 mod record_caps;
 use anyhow::Result;
 use serde::Serialize;
@@ -60,27 +59,17 @@ impl RetentionReport {
 
 const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
 const OUTBOX_RETENTION_DAYS: i32 = 7;
-const AUTO_QUEUE_RETENTION_DAYS: i32 = 30;
-const DISPATCH_RETENTION_DAYS: i32 = 90;
 const TURN_LIFECYCLE_RETENTION_DAYS: i32 = 30; // operational telemetry, several rows per turn
 const SKILL_USAGE_RETENTION_DAYS: i32 = 90; // dashboard analytics
 const TURNS_RETENTION_DAYS: i32 = 90; // token/cost analytics, archived before delete
 // Archive rows go 180 days after the original `created_at`; how long a row stays after
 // archiving depends on when the weekly job runs.
 const TRANSCRIPT_ARCHIVE_RETENTION_DAYS: i32 = TRANSCRIPT_RETENTION_DAYS + 90;
-const RUNTIME_DECISIONS_RETENTION_DAYS: i32 = 90; // supervisor audit log
 const SLO_AGGREGATES_RETENTION_DAYS: i32 = 90; // SLO trend history
 const AUDIT_RECORD_RETENTION_DAYS: i32 = 180; // audit, recovery-audit and termination logs
 const API_FRICTION_EVENT_RETENTION_DAYS: i32 = 90; // repeat-pattern detection window
 const MEMENTO_FEEDBACK_STATS_RETENTION_DAYS: i32 = 90; // feedback totals window
-const DISPATCH_EVENT_RETENTION_DAYS: i32 = 90; // status-transition log of any dispatch
-const REDRIVE_AUDIT_RETENTION_DAYS: i32 = 90; // outbox redrive idempotency ledger
-const ENTRY_TRANSITION_RETENTION_DAYS: i32 = 90; // auto-queue entry status transitions
-const DELIVERY_EVENT_RETENTION_DAYS: i32 = 90; // dispatch delivery attempts
-const REVIEW_TUNING_RETENTION_DAYS: i32 = 90; // review tuning outcomes (the aggregate reads 30 days)
-const REVIEW_DECISION_RETENTION_DAYS: i32 = 90; // review decision items, on `decided_at`
 const CHECKPOINT_EVENT_RETENTION_DAYS: i32 = 90; // agent recovery checkpoint WAL, on `at`
-const SERVER_CAMPAIGN_KEEP_ROWS: i32 = 5_000; // newest rows per campaign, current run kept whole
 const API_FRICTION_ISSUE_RETENTION_DAYS: i32 = 365; // after the fingerprint's events are gone
 // `find_origin_receipt` looks up archived turns with no age bound, so keep them well past
 // the 90-day hot window.
@@ -117,10 +106,6 @@ async fn db_retention_pass(
         OUTBOX_RETENTION_DAYS,
     )
     .await?;
-    yield_to_foreground(&should_yield).await;
-    queue_and_dispatch::retain_auto_queue_entries(pool, dry_run, &mut report).await?;
-    yield_to_foreground(&should_yield).await;
-    queue_and_dispatch::retain_task_dispatches(pool, dry_run, &mut report).await?;
     yield_to_foreground(&should_yield).await;
     retain_table_by_where(
         pool,
@@ -841,54 +826,6 @@ mod tests {
             .await,
             1,
             "fresh skill_usage row must survive"
-        );
-
-        pool.close().await;
-        db.drop().await;
-    }
-
-    async fn ids(pool: &PgPool, sql: &'static str) -> Vec<String> {
-        sqlx::query_scalar(sql)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_else(|err| panic!("id query `{sql}`: {err}"))
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn db_retention_deletes_aged_terminal_entries_of_finished_runs_only() {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_db_retention_terminal_entries",
-            "db_retention terminal auto-queue entries",
-        )
-        .await;
-        let pool = db.connect_and_migrate().await;
-        sqlx::raw_sql(
-            "INSERT INTO kanban_cards (id, title) SELECT 'card-' || n, 'c' FROM generate_series(1, 7) n;
-             INSERT INTO auto_queue_runs (id, status) VALUES ('run-done', 'completed'), ('run-live', 'active');
-             INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, status, completed_at) VALUES
-                 ('e-done', 'run-done', 'card-1', 'done', NOW() - INTERVAL '40 days'),
-                 ('e-failed', 'run-done', 'card-2', 'failed', NOW() - INTERVAL '40 days'),
-                 ('e-skipped', 'run-done', 'card-3', 'skipped', NOW() - INTERVAL '40 days'),
-                 ('e-cancelled', 'run-done', 'card-4', 'user_cancelled', NOW() - INTERVAL '40 days'),
-                 ('e-fresh', 'run-done', 'card-5', 'done', NOW() - INTERVAL '5 days'),
-                 ('e-pending', 'run-done', 'card-6', 'pending', NULL),
-                 ('e-live-run', 'run-live', 'card-7', 'done', NOW() - INTERVAL '40 days');",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed auto-queue entries");
-
-        let dry = db_retention_job(&pool, true).await.expect("dry-run pass");
-        let would = dry.get("auto_queue_entries", "delete_would");
-        assert_eq!(would.map(|t| t.rows_affected), Some(4));
-        let report = db_retention_job(&pool, false)
-            .await
-            .expect("retention pass");
-        let deleted = report.get("auto_queue_entries", "delete");
-        assert_eq!(deleted.map(|t| t.rows_affected), Some(4));
-        assert_eq!(
-            ids(&pool, "SELECT id FROM auto_queue_entries ORDER BY id").await,
-            ["e-fresh", "e-live-run", "e-pending"]
         );
 
         pool.close().await;

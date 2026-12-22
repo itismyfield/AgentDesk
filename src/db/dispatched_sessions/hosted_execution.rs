@@ -849,53 +849,6 @@ impl CleanupRow {
     }
 }
 
-/// Candidate snapshots in the same order used by bulk cleanup.
-pub async fn load_disconnected_cleanup_rows_pg(pool: &PgPool) -> Result<Vec<CleanupRow>, String> {
-    let rows = sqlx::query(
-        "SELECT s.id, s.session_key, s.provider, s.identity_kind, s.discord_token_hash,
-                s.channel_id, s.hosted_execution,
-                ARRAY(SELECT a.session_key FROM session_key_aliases a
-                      WHERE a.session_id = s.id) AS aliases
-         FROM sessions s WHERE s.status = 'disconnected' ORDER BY s.id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("{error}"))?;
-    rows.iter()
-        .map(CleanupRow::read)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("{error}"))
-}
-
-/// Applies the service's judged snapshots in one transaction with the original predicates.
-pub async fn delete_disconnected_sessions_pg(
-    pool: &PgPool,
-    judged: &[CleanupRow],
-) -> Result<u64, String> {
-    let mut tx = pool.begin().await.map_err(|error| format!("{error}"))?;
-    let mut deleted = 0;
-    for row in judged {
-        let delete = sqlx::query(
-            "DELETE FROM sessions
-             WHERE id = $1 AND status = 'disconnected'
-               AND hosted_execution::TEXT IS NOT DISTINCT FROM $2::JSONB::TEXT
-               AND provider IS NOT DISTINCT FROM $3 AND identity_kind IS NOT DISTINCT FROM $4
-               AND discord_token_hash IS NOT DISTINCT FROM $5
-               AND channel_id IS NOT DISTINCT FROM $6 AND session_key IS NOT DISTINCT FROM $7
-               AND agentdesk_hosted_execution_deletable(hosted_execution)",
-        )
-        .bind(row.id);
-        deleted += row
-            .bind_recheck(delete)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| format!("{error}"))?
-            .rows_affected();
-    }
-    tx.commit().await.map_err(|error| format!("{error}"))?;
-    Ok(deleted)
-}
-
 /// Reads one row as cleanup judges it; alias keys are ordered so two reads compare equal.
 pub async fn load_cleanup_row_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,

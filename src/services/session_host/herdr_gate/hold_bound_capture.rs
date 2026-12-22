@@ -11,7 +11,10 @@ use crate::services::{
     codex_tui::readiness,
     provider::ProviderKind,
     session_host::HostLiveness,
-    tui_prompt_dedupe::{TuiRuntimeBinding, binding_context, runtime_binding_for_tmux_session},
+    tui_prompt_dedupe::{
+        TuiRuntimeBinding, binding_context, binding_events::SourceId,
+        runtime_binding_for_tmux_session,
+    },
     tui_turn_state,
 };
 
@@ -167,67 +170,80 @@ impl HerdrTarget {
         children
             .into_iter()
             .map(|(pid, parent)| {
-                if parent != provider || pane.os.parent(pid).ok()? != provider {
-                    return None;
-                }
-                let start = pane.os.start(pid).ok()?;
-                let latest_start = match start.identity {
-                    provenance::StartIdentity::LinuxTicks(_) => {
-                        start.wall_clock.checked_add(pane_probe::START_SLACK)?
-                    }
-                    provenance::StartIdentity::Darwin { .. } => start.wall_clock,
-                };
-                if start.wall_clock < provider_start.wall_clock || latest_start >= cutoff {
-                    return None;
-                }
-                let exec = pane.os.exec_path(pid)?;
-                let argv = pane.os.argv(pid).ok()?;
-                let env = pane.os.environ(pid).ok()?;
-                let mut bindings = env
-                    .iter()
-                    .filter_map(|entry| entry.strip_prefix("AGENTDESK_BINDING_CONTEXT="));
-                let binding = Path::new(bindings.next()?);
-                if bindings.next().is_some()
-                    || binding_context::context_names_execution(
-                        &context.provider,
-                        &expected.binding_nonce,
-                        binding,
-                    )
-                    .ok()
-                    .as_ref()
-                        != Some(context)
-                {
-                    return None;
-                }
-                if !resident_server_command(Path::new(&exec), &argv) {
-                    let (commands, search_path) = profile.get_or_init(|| {
-                        let commands = profile_stdio_commands(
-                            &context.provider,
-                            context.provider_root.as_deref(),
-                        );
-                        let path = pane.os.environ(provider).ok().and_then(|env| {
-                            let mut paths =
-                                env.iter().filter_map(|entry| entry.strip_prefix("PATH="));
-                            let path = paths.next()?;
-                            paths.next().is_none().then(|| path.to_owned())
-                        });
-                        (commands, path)
-                    });
-                    if !commands.iter().any(|command| {
-                        command.matches(Path::new(&exec), &argv, search_path.as_deref())
-                    }) {
+                let resident = (|| {
+                    if parent != provider || pane.os.parent(pid).ok()? != provider {
                         return None;
                     }
+                    let start = pane.os.start(pid).ok()?;
+                    let latest_start = match start.identity {
+                        provenance::StartIdentity::LinuxTicks(_) => {
+                            start.wall_clock.checked_add(pane_probe::START_SLACK)?
+                        }
+                        provenance::StartIdentity::Darwin { .. } => start.wall_clock,
+                    };
+                    if start.wall_clock < provider_start.wall_clock || latest_start >= cutoff {
+                        return None;
+                    }
+                    let exec = pane.os.exec_path(pid)?;
+                    let argv = pane.os.argv(pid).ok()?;
+                    let env = pane.os.environ(pid).ok()?;
+                    let mut bindings = env
+                        .iter()
+                        .filter_map(|entry| entry.strip_prefix("AGENTDESK_BINDING_CONTEXT="));
+                    let binding = Path::new(bindings.next()?);
+                    if bindings.next().is_some()
+                        || binding_context::context_names_execution(
+                            &context.provider,
+                            &expected.binding_nonce,
+                            binding,
+                        )
+                        .ok()
+                        .as_ref()
+                            != Some(context)
+                    {
+                        return None;
+                    }
+                    if !resident_server_command(Path::new(&exec), &argv) {
+                        let (commands, search_path) = profile.get_or_init(|| {
+                            let commands = profile_stdio_commands(
+                                &context.provider,
+                                context.provider_root.as_deref(),
+                            );
+                            let path = pane.os.environ(provider).ok().and_then(|env| {
+                                let mut paths =
+                                    env.iter().filter_map(|entry| entry.strip_prefix("PATH="));
+                                let path = paths.next()?;
+                                paths.next().is_none().then(|| path.to_owned())
+                            });
+                            (commands, path)
+                        });
+                        if !commands.iter().any(|command| {
+                            command.matches(Path::new(&exec), &argv, search_path.as_deref())
+                        }) {
+                            return None;
+                        }
+                    }
+                    if pane.os.start(pid).ok()?.identity != start.identity {
+                        return None;
+                    }
+                    Some(ResidentProcess {
+                        pid,
+                        start: start.identity,
+                        exec,
+                        argv,
+                    })
+                })();
+                if resident.is_none() {
+                    let exec = pane.os.exec_path(pid).unwrap_or_default();
+                    let program = Path::new(&exec).file_name();
+                    tracing::info!(
+                        pid,
+                        parent,
+                        ?program,
+                        "idle cleanup kept by a child process"
+                    );
                 }
-                if pane.os.start(pid).ok()?.identity != start.identity {
-                    return None;
-                }
-                Some(ResidentProcess {
-                    pid,
-                    start: start.identity,
-                    exec,
-                    argv,
-                })
+                resident
             })
             .collect::<Option<_>>()
             .ok_or(ForegroundBusy)
@@ -268,7 +284,21 @@ impl HerdrTarget {
         let provider = provider.ok_or(Provider)?;
         let context = context.map_err(|_| Context)?;
         let binding = binding.ok_or(Binding)?;
-        let path = Path::new(binding.relay_output_path());
+        let read_pin = || {
+            let channel = context
+                .channel_id
+                .filter(|_| provider == ProviderKind::Claude)?;
+            binding_context::current_transcript_pin("claude", session, channel, nonce, |_| None)
+                .map(|(_, pin)| pin)
+        };
+        let pin = read_pin();
+        let path = match &pin {
+            _ if binding.runtime_kind == RuntimeHandoffKind::CodexTui => {
+                Path::new(&binding.output_path)
+            }
+            Some(pin) => &pin.path,
+            None => Path::new(binding.relay_output_path()),
+        };
         let latest = || tui_turn_state::latest_provider_record_unix_nanos(&provider, path);
         let last = latest().ok_or(Record)?;
         let now = chrono::Utc::now();
@@ -296,12 +326,18 @@ impl HerdrTarget {
                     RuntimeKind,
                 )?;
             }
-            Some(_) => self.cleanup_screen_idle(&provider, &binding, &context, &witness, now)?,
+            Some(_) => {
+                let source = (path, pin.as_ref());
+                self.cleanup_screen_idle(&provider, &binding, source, &context, &witness, now)?
+            }
         }
         require(server().as_ref() == Ok(&witness), RecheckWitness)?;
         require(nonce_matches(), RecheckNonce)?;
         let current = read_binding();
-        require(current.as_ref() == Some(&binding), RecheckBinding)?;
+        require(
+            current.as_ref() == Some(&binding) && read_pin() == pin,
+            RecheckBinding,
+        )?;
         match latest() {
             Some(observed) if observed == last => Ok(()),
             Some(observed) if observed > last => Err(RecheckRecordAdvanced),
@@ -314,16 +350,24 @@ impl HerdrTarget {
         &self,
         provider: &ProviderKind,
         binding: &TuiRuntimeBinding,
+        (path, pin): (&Path, Option<&SourceId>),
         context: &binding_context::BindingContext,
         witness: &ServerWitness,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), IdleCleanupRefusal> {
-        let path = Path::new(binding.relay_output_path());
+        let recorded = pin
+            .filter(|_| path != Path::new(binding.relay_output_path()))
+            .map(|pin| activity::RecordedBinding { context, pin });
         let foreground = self.foreground(witness).ok_or(ForegroundUnknown)?;
         let (claude, resident_before) = match (provider, binding.runtime_kind) {
             (ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui) => {
-                let snapshot = activity::observe(&context.tmux_session);
-                match snapshot.foreground {
+                let snapshot = match &recorded {
+                    Some(recorded) => {
+                        activity::recorded(recorded).ok_or(ClaudeForegroundUnknown)?
+                    }
+                    None => activity::observe(&context.tmux_session),
+                };
+                match snapshot.expiry_foreground() {
                     activity::Foreground::Idle => {}
                     activity::Foreground::Unknown => return Err(ClaudeForegroundUnknown),
                     _ => return Err(ClaudeForegroundBusy),
@@ -378,7 +422,10 @@ impl HerdrTarget {
         let current = self.idle_processes(foreground, resident_before, context)?;
         require(current == processes, ForegroundBusy)?;
         require(
-            claude.is_none_or(|snapshot| snapshot.current()),
+            claude.is_none_or(|snapshot| match &recorded {
+                Some(recorded) => activity::recorded(recorded).as_ref() == Some(&snapshot),
+                None => snapshot.current(),
+            }),
             ClaudeSnapshot,
         )
     }

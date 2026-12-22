@@ -77,7 +77,7 @@ on each scenario.
 A `wait_for_discord_text` step (or an `E-36` request) with `relay_author: provider`
 matches only bodies posted by the cell's provider bot, and `provider_text_present`
 applies the same author check to the final presence assertion. Notify and
-announce bot posts that quote a marker therefore never count as delivery.
+command bot posts that quote a marker therefore never count as delivery.
 `E-4` scopes its direct-input body; `E-1`, `E-2`, `E-36`, `E-50` and `E-51` scope
 every turn marker, on legacy and Herdr cells.
 
@@ -669,7 +669,7 @@ after all archives are confirmed, including threads already archived on a retry.
 
 ## Provisioning (cold start)
 
-Initial setup uses the announce-bot-backed CLI added in PR 2. The order
+Initial setup uses the command-bot-backed CLI added in PR 2. The order
 below matters — every step depends on the previous one being on disk in
 release.
 

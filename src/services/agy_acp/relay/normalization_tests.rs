@@ -451,6 +451,30 @@ fn acp_activity_keeps_thinking_label_inside_utf16_limit() {
 }
 
 #[test]
+fn acp_every_split_thought_piece_keeps_its_label_inside_the_limit() {
+    let label = "-# 💭 생각\n";
+    let lines = "생각 한 줄 💭\n".repeat(600);
+    for text in [
+        "나💭".repeat(2_000),
+        lines.clone(),
+        format!("머리\n```{}\n{lines}```\n꼬리", "a".repeat(600)),
+    ] {
+        let activity = Recording::new()
+            .append(&[prompt(1), chunk("agent_thought_chunk", &text), done(1)])
+            .render_activity(true);
+        assert!(activity.len() > 2);
+        for item in &activity {
+            let rest = item.payload.strip_prefix(label).expect("thinking label");
+            assert!(!rest.trim().is_empty());
+            assert!(item.payload.encode_utf16().count() <= 2_000);
+        }
+        let count = |text: &str| text.matches('💭').count();
+        let shown: usize = activity.iter().map(|item| count(&item.payload) - 1).sum();
+        assert_eq!(shown, count(&text));
+    }
+}
+
+#[test]
 fn acp_partial_tool_update_preserves_identity_and_metadata() {
     let mut log = Recording::new();
     let first = log.append(&[
@@ -665,6 +689,48 @@ fn agy_completed_footer_matches_shared_tui_format() {
         (&empty, (Some(2000), None, None), "-# ⏱️ 2초"),
     ] {
         assert_eq!(snapshot.completed_footer(elapsed_ms, start, end), line);
+    }
+}
+
+#[test]
+fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
+    let options = |current: &str, level: Option<&str>| {
+        let mut options = vec![json!({
+            "id":"model","type":"select","currentValue":current,
+            "options":[
+                {"value":"gemini-4-neon","name":"Gemini Neon"},
+                {"value":"gemini-4-neon-lite","name":"Gemini Neon Lite"}
+            ]
+        })];
+        options.extend(level.map(
+            |level| json!({"id":"thought_level","type":"select","currentValue":level,"options":[]}),
+        ));
+        json!({"configOptions":options})
+    };
+    for (requested, current, level, footer) in [
+        ("-high", "-high", None, " (high)"),
+        ("-high", "", None, " (high)"),
+        ("-high", "", Some("low"), " (low)"),
+        ("-high", "-lite", None, " Lite"),
+        ("", "", None, ""),
+    ] {
+        let [requested, current] = [requested, current].map(|id| format!("gemini-4-neon{id}"));
+        let mut log = Recording::new();
+        let turn = log.append(&[
+            rpc::request(
+                1,
+                "session/set_config_option",
+                json!({"sessionId":"s","configId":"model","value":requested}),
+            ),
+            rpc::response(&json!(1), options(&current, level)),
+            prompt(2),
+            done(2),
+        ]);
+        assert_eq!(
+            turn.completed_footer(None, None, None),
+            format!("-# ✅ · Gemini Neon{footer}"),
+            "{requested} / {current} / {level:?}"
+        );
     }
 }
 

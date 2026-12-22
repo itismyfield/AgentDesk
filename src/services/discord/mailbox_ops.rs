@@ -269,6 +269,13 @@ pub async fn idle_queue_take_next_soft_if_ready(
     {
         Ok(guard) => guard,
         Err(_) => {
+            queue_io::kick_after_transition(
+                shared,
+                provider,
+                channel_id,
+                channel_id,
+                "idle_take_transition_released",
+            );
             return MailboxTakeNextSoftOutcome::default();
         }
     };

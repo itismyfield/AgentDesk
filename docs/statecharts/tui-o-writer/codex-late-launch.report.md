@@ -48,7 +48,7 @@ lock 순서는 기존 activation의 intake fence→candidate를 따른다. lifec
 
 final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 것으로 끝내지 않는다. intake fence·gateway epoch·candidate lock 아래 현재 tmux source authority를 획득하고, 같은 guard를 source/binding/nonce 재확인부터 durable init write·settled 판정·Committed 메모리 표기까지 유지한다. STATE는 source authority 다음으로 읽는다. publisher/삭제 경로는 source authority를 잡은 채 candidate를 기다리지 않는다. lifecycle의 candidate 무효화는 source authority·DB·host I/O 이전에 끝내고 lock을 놓는다. 기존 callback이 역순을 만들지 않는지도 구현 시험으로 확인한다. 이 단락은 구현 요구이며 현재 activation이 이미 이 구간을 제공한다는 주장이 아니다.
 
-삭제도 같은 직렬화에 포함한다. Codex orphan pass `discord/tui_prompt_relay/rehydration.rs`,  → `runtime_binding.rs:946-961`의 runtime/channel/provider-session mapping 제거는 `with_runtime_binding_authority`(`:147-153`) → `with_tmux_source_authority`를 사용한다. `session_resume.rs`의 `clear_resume_runtime_binding`에서 하는 명시적 binding 제거도 별도로 대조한다. adoption이 먼저 이기면 후속 변경은 기존 O 전이로 처리하고, 변경/eviction이 먼저 이기면 old attempt는 init을 발행하지 않는다. `BeforeWrite`에서 rebind/incarnation 변경/eviction을 각각 경쟁시키고 guard 수명을 final 검사까지 줄인 mutant를 검출한다.
+삭제도 같은 직렬화에 포함한다. Codex orphan pass `discord/tui_prompt_relay/rehydration.rs`,  → `runtime_binding.rs`의 `remove_tmux_mirror`의 runtime/channel/provider-session mapping 제거는 `with_runtime_binding_authority` → `with_tmux_source_authority`를 사용한다. `session_resume.rs`의 `clear_resume_runtime_binding`에서 하는 명시적 binding 제거도 별도로 대조한다. adoption이 먼저 이기면 후속 변경은 기존 O 전이로 처리하고, 변경/eviction이 먼저 이기면 old attempt는 init을 발행하지 않는다. `BeforeWrite`에서 rebind/incarnation 변경/eviction을 각각 경쟁시키고 guard 수명을 final 검사까지 줄인 mutant를 검출한다.
 
 ### 입력·출력 출처 분류 (최초 판정 = 최종 재판정)
 
@@ -116,7 +116,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L361) | verified proof는 별도. cold 변경으로 우회 금지 |
 | durable event / wake | `tui_prompt_dedupe/binding_events.rs:564-589`, `tui_o/writer/late_adopt.rs:25-35` | bind와 check가 별도 전이 |
 | rehydrate / manual rebind | `runtime_binding.rs:350-428`, `runtime_binding/pane_registration.rs:88`, `:249`, `discord/recovery_engine/manual_rebind/episode_handoff.rs:135`, `discord/tui_prompt_relay/herdr_source.rs:314` | restarted→restore. init 복원과 새 commit 구분 |
-| Codex dead/orphan eviction / explicit remove | `discord/tui_prompt_relay/rehydration.rs` , , , `runtime_binding.rs:927-961`, `:147-153`, `session_resume.rs` (`clear_resume_runtime_binding`) | `LateInvalidate`의 rebound/evicted; source authority와 init 직렬화 요구 |
+| Codex dead/orphan eviction / explicit remove | `discord/tui_prompt_relay/rehydration.rs` , , , `runtime_binding.rs` (`evict_dead_tmux_mirror`, `remove_tmux_mirror`, `with_runtime_binding_authority`), `session_resume.rs` (`clear_resume_runtime_binding`) | `LateInvalidate`의 rebound/evicted; source authority와 init 직렬화 요구 |
 | output classification / emission | `tui_o/shadow/identity.rs:268-337`, `codex_tui/rollout_tail/parser.rs:163-208`, `:714`, `:856-868`, `following_source.rs:297` | clean/announced/identified/unidentified/turnEnd/secondInput/otherTurn. native record와 send를 분리 |
 | first judge | `tui_o/writer/late_adopt/codex.rs:203-230`, `codex/prefix.rs:110-212` | waiting→checked/skipped |
 | fence / final recheck | `late_adopt/codex.rs:255-286`, `:314-347`, `writer/activation.rs:195-246` | checked 뒤 output 증가; 전송 0/1, unsafe commit 여부 |

@@ -1218,17 +1218,32 @@ fn write_owner_only_profile(path: &std::path::Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-#[test]
-fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_servers() {
-    use std::{io::Write, os::unix::fs::MetadataExt};
+const IDLE_CLAUDE: &str = "AgentDesk-claude-idle8128";
+const IDLE_CLAUDE_SID: &str = "81281100-0000-0000-0000-000000000001";
+
+struct IdleClaude {
+    row: crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    path: std::path::PathBuf,
+    context: std::path::PathBuf,
+    at: chrono::DateTime<chrono::Utc>,
+    _registry: herdr_registry::ForcedRegistry,
+    rig: crate::services::session_host::herdr_socket_rig_tests::HerdrRig,
+    root: TestRuntimeRootGuard,
+}
+
+impl Drop for IdleClaude {
+    fn drop(&mut self) {
+        crate::services::tui_prompt_dedupe::binding_events::set_test_root(None);
+    }
+}
+
+fn idle_claude() -> IdleClaude {
+    use std::os::unix::fs::MetadataExt;
 
     use crate::db::dispatched_sessions::hosted_execution::test_support::{location, owner, record};
     use crate::services::{
         agent_protocol::RuntimeHandoffKind,
-        claude_tui::activity,
-        session_host::herdr_socket_rig_tests::{
-            HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION, SHELL,
-        },
+        session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION},
         tui_prompt_dedupe::{
             TuiRuntimeBinding,
             binding_context::{BindingContext, PreparedIncarnation},
@@ -1238,13 +1253,9 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     };
 
     const CHANNEL: u64 = 812811;
-    const LOGICAL: &str = "AgentDesk-claude-idle8128";
+    const LOGICAL: &str = IDLE_CLAUDE;
     const EXECUTION: &str = "81281100000000000000000000000001";
-    const SID: &str = "81281100-0000-0000-0000-000000000001";
-    const MCP: u32 = 30;
-    const LSP: u32 = 31;
-    const TOOL: u32 = 32;
-    const CONFIGURED: u32 = 33;
+    const SID: &str = IDLE_CLAUDE_SID;
     let root = TestRuntimeRootGuard::new();
     let rig = HerdrRig::start();
     let registry = rig.registry_on_this_thread();
@@ -1286,8 +1297,6 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     let user = json!({"type":"user","uuid":"turn","timestamp":at - chrono::Duration::seconds(1),
         "sessionId":SID,"message":{"content":"hello"}});
     let result = json!({"type":"result","timestamp":at,"sessionId":SID});
-    let background = json!({"type":"assistant","timestamp":at,"sessionId":SID,
-        "message":{"content":[{"type":"tool_use","id":"task","name":"Bash","input":{"run_in_background":true}}]}});
     std::fs::write(&path, format!("{user}\n{result}\n")).unwrap();
 
     let session_temp_path = crate::services::session_host::session_temp_path;
@@ -1335,12 +1344,7 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     )
     .unwrap();
 
-    let configured = resident_stdio_executable(root.path(), "claude-profile-stdio");
-    let catalog =
-        json!({"mcpServers":{"local":{"type":"stdio","command":configured, "args":["--stdio"]}}});
-    write_owner_only_profile(&root.path().join(".claude.json"), &catalog.to_string());
     rig.show_panes(&[PANE]);
-    rig.foreground(&[PROVIDER, MCP, LSP, CONFIGURED]);
     let rule = "─".repeat(44);
     let idle = format!("Claude Code\n\n{rule}\n❯ \n{rule}\n  MCP: 2");
     rig.answer(
@@ -1349,7 +1353,41 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
             "pane_id":PANE,"source":"visible","text":idle,"revision":7,"truncated":false
         }}),
     );
-    let os = IdleCleanupOs::new(&prepared.path, SHELL, PROVIDER)
+    IdleClaude {
+        row,
+        path,
+        context: prepared.path,
+        at,
+        _registry: registry,
+        rig,
+        root,
+    }
+}
+
+#[test]
+fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_servers() {
+    use std::io::Write;
+
+    use crate::services::{
+        claude_tui::activity,
+        session_host::herdr_socket_rig_tests::{PROVIDER, SHELL},
+    };
+
+    const MCP: u32 = 30;
+    const LSP: u32 = 31;
+    const TOOL: u32 = 32;
+    const CONFIGURED: u32 = 33;
+    let claude = idle_claude();
+    let (rig, row, context) = (&claude.rig, &claude.row, &claude.context);
+    let configured = resident_stdio_executable(claude.root.path(), "claude-profile-stdio");
+    let catalog =
+        json!({"mcpServers":{"local":{"type":"stdio","command":configured, "args":["--stdio"]}}});
+    write_owner_only_profile(
+        &claude.root.path().join(".claude.json"),
+        &catalog.to_string(),
+    );
+    rig.foreground(&[PROVIDER, MCP, LSP, CONFIGURED]);
+    let os = IdleCleanupOs::new(context, SHELL, PROVIDER)
         .child(
             MCP,
             PROVIDER,
@@ -1369,8 +1407,8 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
             &[&configured, "--stdio"],
         );
     rig.use_process_os_for_tests(Arc::new(os.clone()));
-    let target = herdr_registry::registry().target(&row).unwrap();
-    target.idle_cleanup_proven(&row, 360).unwrap();
+    let target = herdr_registry::registry().target(row).unwrap();
+    target.idle_cleanup_proven(row, 360).unwrap();
     assert_eq!(target.hold_bound_foreground_idle(), Some(false));
 
     const TOOLS: [(&str, &[&str]); 6] = [
@@ -1383,7 +1421,7 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     ];
     for (exec, args) in TOOLS {
         rig.use_process_os_for_tests(Arc::new(os.clone().child(TOOL, PROVIDER, exec, args)));
-        assert!(target.idle_cleanup_proven(&row, 360).is_err(), "{exec}");
+        assert!(target.idle_cleanup_proven(row, 360).is_err(), "{exec}");
     }
     rig.use_process_os_for_tests(Arc::new(os.clone().child(
         CONFIGURED,
@@ -1391,38 +1429,224 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
         configured.clone(),
         &[&configured, "--different"],
     )));
-    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    assert!(target.idle_cleanup_proven(row, 360).is_err());
     rig.use_process_os_for_tests(Arc::new(os.clone().child(
         TOOL,
         MCP,
         "/bin/sleep",
         &["sleep"],
     )));
-    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    assert!(target.idle_cleanup_proven(row, 360).is_err());
     let mut foreign = os.clone();
     foreign.env = vec!["AGENTDESK_BINDING_CONTEXT=/fixture/foreign.json".into()];
     rig.use_process_os_for_tests(Arc::new(foreign));
-    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    assert!(target.idle_cleanup_proven(row, 360).is_err());
     let mut recent = os.clone();
     recent.new_child = Some(MCP);
     rig.use_process_os_for_tests(Arc::new(recent));
-    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    assert!(target.idle_cleanup_proven(row, 360).is_err());
     let mut unreadable = os.clone();
     unreadable.tree = None;
     rig.use_process_os_for_tests(Arc::new(unreadable));
-    assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    assert!(target.idle_cleanup_proven(row, 360).is_err());
 
     rig.use_process_os_for_tests(Arc::new(os));
-    let mut next = user;
+    let at = claude.at;
+    let mut next = json!({"type":"user","uuid":"turn","timestamp":at - chrono::Duration::seconds(1),
+        "sessionId":IDLE_CLAUDE_SID,"message":{"content":"hello"}});
+    let result = json!({"type":"result","timestamp":at,"sessionId":IDLE_CLAUDE_SID});
+    let background = json!({"type":"assistant","timestamp":at,"sessionId":IDLE_CLAUDE_SID,
+        "message":{"content":[{"type":"tool_use","id":"task","name":"Bash","input":{"run_in_background":true}}]}});
     next["uuid"] = json!("next-turn");
-    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&claude.path)
+        .unwrap();
     writeln!(file, "{next}\n{background}\n{result}").unwrap();
-    let snapshot = activity::observe(LOGICAL);
+    let snapshot = activity::observe(IDLE_CLAUDE);
     assert_eq!(snapshot.foreground, activity::Foreground::Idle);
     assert_eq!(snapshot.background, activity::Background::ChildPending);
-    assert!(target.idle_cleanup_proven(&row, 360).is_err());
-    binding_events::set_test_root(None);
-    drop(registry);
+    assert!(target.idle_cleanup_proven(row, 360).is_err());
+}
+
+#[test]
+fn an_idle_claude_session_expires_on_the_records_claude_really_writes() {
+    use crate::services::{
+        agent_protocol::RuntimeHandoffKind,
+        session_host::herdr_socket_rig_tests::{PROVIDER, SHELL},
+        tui_prompt_dedupe::{TuiRuntimeBinding, register_tmux_runtime_binding},
+    };
+
+    let line = |mut record: serde_json::Value, at: chrono::DateTime<chrono::Utc>| {
+        record["sessionId"] = json!(IDLE_CLAUDE_SID);
+        record["timestamp"] = json!(at);
+        format!("{record}\n")
+    };
+    let decide = |tail: &dyn Fn(chrono::DateTime<chrono::Utc>) -> String, stale: bool| {
+        let claude = idle_claude();
+        let before = std::fs::read_to_string(&claude.path).unwrap();
+        std::fs::write(&claude.path, before + &tail(claude.at)).unwrap();
+        if stale {
+            register_tmux_runtime_binding(
+                IDLE_CLAUDE,
+                TuiRuntimeBinding {
+                    runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                    output_path: claude
+                        .root
+                        .path()
+                        .join("before-clear.jsonl")
+                        .display()
+                        .to_string(),
+                    relay_output_path: None,
+                    input_fifo_path: None,
+                    session_id: Some("81281100-0000-0000-0000-000000000009".into()),
+                    last_offset: 0,
+                    relay_last_offset: None,
+                },
+            );
+        }
+        claude.rig.foreground(&[PROVIDER]);
+        let os = IdleCleanupOs::new(&claude.context, SHELL, PROVIDER);
+        claude.rig.use_process_os_for_tests(Arc::new(os));
+        let target = herdr_registry::registry().target(&claude.row).unwrap();
+        let proven = target.idle_cleanup_proven(&claude.row, 360);
+        proven.err().map(|why| why.as_str())
+    };
+    let user = || json!({"type":"user","uuid":"next","message":{"content":"next"}});
+    let result = || json!({"type":"result"});
+    let stop = |prevented: bool| {
+        json!({"type":"system","subtype":"stop_hook_summary","toolUseID":"stop",
+            "preventedContinuation":prevented,"hookErrors":[],"hookAdditionalContext":[],"stopReason":""})
+    };
+    let launch = || {
+        json!({"type":"assistant","message":{"stop_reason":"tool_use","content":[
+            {"type":"tool_use","id":"bg","name":"Bash","input":{"run_in_background":true}}]}})
+    };
+    let launched = || {
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"bg","content":"running"}]},
+            "toolUseResult":{"backgroundTaskId":"task-1"}})
+    };
+    let notice = "<task-notification>\n<task-id>task-1</task-id>\n<tool-use-id>bg</tool-use-id>\n<status>completed</status>\n</task-notification>";
+    let after_launch = |at, end: serde_json::Value| {
+        [user(), launch(), launched(), end, result()]
+            .map(|record| line(record, at))
+            .concat()
+    };
+    let origin = json!({"kind":"task-notification","producer":"session-task"});
+
+    let large = |at| {
+        let content = "x".repeat(224 * 1024);
+        line(
+            json!({"type":"attachment","attachment":{"type":"file","content":content}}),
+            at,
+        )
+    };
+    let short = |prevented| move |at| line(user(), at) + &line(stop(prevented), at);
+    let earlier = |at: chrono::DateTime<chrono::Utc>| {
+        let before = at - chrono::Duration::hours(2);
+        after_launch(before, json!({"type":"mode"})) + &line(user(), at) + &line(result(), at)
+    };
+    let mut cases = vec![
+        ("ended turn", None, decide(&|_| String::new(), false)),
+        ("oversized trailing attachment", None, decide(&large, false)),
+        (
+            "runtime binding left on another file",
+            None,
+            decide(&|_| String::new(), true),
+        ),
+        (
+            "short turn with only its Stop summary",
+            None,
+            decide(&short(false), false),
+        ),
+        (
+            "Stop summary that prevented the end",
+            Some("claude_foreground_unknown"),
+            decide(&short(true), false),
+        ),
+        (
+            "child of an execution that is gone",
+            None,
+            decide(&earlier, false),
+        ),
+    ];
+    let stopped = |task: &str| {
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"kill","content":"stopped"}]},
+            "toolUseResult":{"message":"stopped","task_id":task,"task_type":"local_bash"}})
+    };
+    let queued = json!({"type":"attachment","attachment":{"type":"queued_command","prompt":notice,
+        "commandMode":"task-notification","origin":origin}});
+    let delivered = json!({"type":"user","origin":origin,"message":{"content":notice}});
+    let typed = json!({"type":"user","message":{"content":notice}});
+    let pending = Some("claude_child_pending");
+    for (name, expected, end) in [
+        ("delivered completion", None, delivered),
+        ("completion queued into a turn", None, queued),
+        ("stopped task", None, stopped("task-1")),
+        ("another task stopped", pending, stopped("task-2")),
+        ("completion text typed by a person", pending, typed),
+    ] {
+        cases.push((
+            name,
+            expected,
+            decide(&|at| after_launch(at, end.clone()), false),
+        ));
+    }
+    cases.retain(|(_, expected, got)| expected != got);
+    assert!(cases.is_empty(), "(case, expected, got): {cases:#?}");
+}
+
+#[test]
+fn an_idle_claude_session_expires_with_a_project_scoped_mcp_server() {
+    use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
+
+    const SERVER: u32 = 34;
+    let claude = idle_claude();
+    let root = claude.root.path();
+    let server = resident_stdio_executable(root, "claude-local-stdio");
+    let catalog = json!({"mcpServers":{},"projects":{"/work":{"mcpServers":{
+        "local":{"type":"stdio","command":server,"args":["--stdio"]}}}}});
+    write_owner_only_profile(&root.join(".claude.json"), &catalog.to_string());
+    claude.rig.foreground(&[PROVIDER, SERVER]);
+    let target = herdr_registry::registry().target(&claude.row).unwrap();
+    let proven = |args: &[&str]| {
+        let os = IdleCleanupOs::new(&claude.context, SHELL, PROVIDER).child(
+            SERVER,
+            PROVIDER,
+            server.clone(),
+            args,
+        );
+        claude.rig.use_process_os_for_tests(Arc::new(os));
+        let proven = target.idle_cleanup_proven(&claude.row, 360);
+        proven.err().map(|why| why.as_str())
+    };
+    assert_eq!(proven(&[&server, "--stdio"]), None);
+    assert_eq!(
+        proven(&[&server, "--other"]),
+        Some("foreground_extra_process")
+    );
+}
+
+#[test]
+fn an_idle_codex_session_is_dated_by_its_rollout_not_its_relay_spool() {
+    use crate::services::{
+        session_host::herdr_socket_rig_tests::{HerdrRig, IDLE_CODEX},
+        tui_prompt_dedupe::{register_tmux_runtime_binding, runtime_binding_for_tmux_session},
+    };
+
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let idle = rig.idle_codex();
+    let logical = &idle.row.owner.logical_key;
+    let spool = crate::services::session_host::session_temp_path(logical, "jsonl");
+    std::fs::write(&spool, "{\"type\":\"system\",\"subtype\":\"init\"}\n").unwrap();
+    let mut binding = runtime_binding_for_tmux_session(logical).unwrap();
+    binding.relay_output_path = Some(spool);
+    register_tmux_runtime_binding(logical, binding);
+    rig.show_text(IDLE_CODEX);
+    let target = herdr_registry::registry().target(&idle.row).unwrap();
+    let proven = target.idle_cleanup_proven(&idle.row, 360);
+    assert_eq!(proven.err().map(|why| why.as_str()), None);
 }
 
 #[test]

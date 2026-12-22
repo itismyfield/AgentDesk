@@ -282,6 +282,7 @@ pub struct ClaimDefinitionRow {
     pub definition: StoredExecutionDefinition,
     pub agent_id: Option<String>,
     pub discord_thread_id: Option<String>,
+    pub post_prompt: bool,
     pub wake_on_check: bool,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -296,6 +297,7 @@ impl ClaimDefinitionRow {
             "runner": projection.runner,
             "agent_id": self.agent_id,
             "discord_thread_id": self.discord_thread_id,
+            "post_prompt": self.post_prompt,
             "wake_on_check": self.wake_on_check,
             "expires_at": self.expires_at,
         })

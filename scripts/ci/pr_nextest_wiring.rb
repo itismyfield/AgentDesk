@@ -26,7 +26,7 @@ module PrNextestWiring
   BUILT_GATE = cache_gate("${{ #{TEST_READY} }}")
   SCOPE_GATE = cache_gate("${{ #{TEST_READY} && needs.rust_build.outputs.scope_workers != '[]' }}", CACHE_MISS)
   SWEEP_GATE = cache_gate("${{ #{TEST_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}", CACHE_MISS)
-  EVIDENCE_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}", CACHE_MISS)
+  EVIDENCE_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}", CACHE_MISS)
   NON_LIB_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}", CACHE_MISS)
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
@@ -131,18 +131,18 @@ module PrNextestWiring
   end
 
   FAKE_WORKFLOW = ".github/workflows/fake-e2e.yml"
-  MAIN_FAKE = {"uses" => "./#{FAKE_WORKFLOW}"}.freeze
+  MAIN_FAKE = {"needs" => "reuse_pr_sweep", "if" => MAIN_SWEEP_GATE, "uses" => "./#{FAKE_WORKFLOW}"}.freeze
   PR_FAKE = MAIN_FAKE.merge(
     "needs" => "changes",
     "if" => "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && needs.changes.outputs.rust_tests == 'true' }}",
   ).freeze
 
   def self.check_fake_e2e(main_jobs, pr_jobs, workflow, errors)
-    errors << "CI Main must require fake E2E" unless main_jobs["fake_e2e"] == MAIN_FAKE
+    errors << "CI Main must require fake E2E unless a PR sweep was reused" unless main_jobs["fake_e2e"] == MAIN_FAKE
     errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "a8117ea46f21735a0d9aab403f9239b6e51f3aa32570c8e4649343df7582b68c",
+      "test" => "0971fa73c25dcf3eb9ac7213d485f6d3242908c5d3ccd118b01d45a4159e3f39",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
@@ -161,7 +161,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "45323f4e47536e686624885720bb56ebaa0878917a5e046592e721fc7e662cc2",
+    "rust_build" => "287c8923b8a574c612ce70b318bcaa835c67efde03ffb247d53769087875c778",
     "rust_tests" => "b21c42052e4f7347f773e72bcdf7c7fca91fac84573acb590196375b3fd46437",
     "test_inventory" => "b66c38c336579175fe749ca2315299cf24bd3bcb8a1bf05d900d1acda2e89aff",
     "test_evidence" => "1468037786d017d3f0fa2812fb9cb306774a25de37b4f8bec1b8a053807a28c0",
@@ -182,7 +182,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "9c5fac2f38c7e96ee4c2211b45dc7f5b530c75a78f951c128c896573c2303618",
+        "job_timeout_minutes" => 100, "job_sha256" => "ca520733a36390e5d06f8d3a0866486466c598f8d3e5ad7cd78d943449e4b50c",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -198,11 +198,6 @@ module PrNextestWiring
               'nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \\',
               '--extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"',
               'mapfile -t archives < "$NEXTEST_DIR/archive-args"',
-              %q{nextest_phase relay "$BASH" -euo pipefail -c '},
-              'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"', "'",
-              %q{nextest_phase source-compare "$BASH" -euo pipefail -c '},
-              'python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \\',
-              '--json-out "$NEXTEST_DIR/compare.json"', "'",
               "nextest_timing_join",
               'nextest_phase plan python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \\',
               '"${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \\',
@@ -226,8 +221,17 @@ module PrNextestWiring
       "base_compare" => {
         "label" => "nextest base comparison job", "name" => "Rust tests base comparison",
         "needs" => %w[changes rust_build], "if" => BUILT_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 60, "job_sha256" => "6b879dbf730b874ebae55bc2d905f104a94f1a0febf8b078160cb3b660a8bf67",
+        "job_timeout_minutes" => 60, "job_sha256" => "2642ebce717d49ba3f63650443218cfb105964d587018f3fcd7d825da80c7526",
         "cargo_steps" => {
+          "Verify compiled Rust test inventory" => {
+            "commands" => [
+              'NEXTEST_DIR="$RUNNER_TEMP/nextest"',
+              'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"',
+              'python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \\',
+              '--json-out "$NEXTEST_DIR/compare.json"',
+            ],
+            "timeout_minutes" => 5, "env" => {"BASH_ENV" => "/dev/null"},
+          },
           # Dropping this step or changing its argv (a report-only diff) is rejected here.
           "Compare tests with the comparison base" => {
             "commands" => ['bash scripts/ci/nextest-base-diff.sh "$RUNNER_TEMP/nextest"'], "timeout_minutes" => 40,
@@ -268,7 +272,7 @@ module PrNextestWiring
       "test_evidence" => {
         "label" => "nextest evidence job", "name" => "Rust tests evidence",
         "needs" => %w[changes rust_build rust_scope rust_tests], "if" => EVIDENCE_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 15, "job_sha256" => "1a97a53e7c56213b087f752a4bc9b0d1f97b7c9e75d237c9649605c0108dc9ea", "require_debug_env" => false,
+        "job_timeout_minutes" => 15, "job_sha256" => "74304488bce2a7c99ed47e623031a2719a1c8f0f010905bc535fc7cda189c825", "require_debug_env" => false,
         "cargo_steps" => {
           "Audit worker results" => {
             "commands" => [
@@ -317,7 +321,7 @@ module PrNextestWiring
       [
         {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
         {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing", "with" => {"enabled" => "${{ runner.environment == 'github-hosted' }}"}},
-        {"name" => "Cache Cargo dependencies", "uses" => rust_cache, "with" => {"cache-targets" => "false", "cache-bin" => "false", "shared-key" => "cargo-dependencies-v2", "save-if" => "${{ github.ref == 'refs/heads/main' }}"}},
+        {"name" => "Cache Cargo dependencies", "if" => "runner.environment == 'github-hosted'", "uses" => rust_cache, "env" => {"CARGO_BUILD_JOBS" => "2", "CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"}, "with" => {"cache-targets" => "true", "cache-bin" => "false", "shared-key" => "cargo-target-debug0-v1", "save-if" => "false"}},
         {"name" => "Ensure swap", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"},
       ]
     else
