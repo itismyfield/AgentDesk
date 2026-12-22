@@ -188,7 +188,7 @@ class WiringDigestTests(unittest.TestCase):
         for old, new in self.fresh_cases((
             ("  CARGO_TERM_COLOR: always", "  CARGO_TERM_COLOR: never"),
             # PyYAML loads the bare `on:` key as True; a trigger edit must still count.
-            ("    types: [opened, synchronize, reopened, ready_for_review]", "    types: [opened]"),
+            ("    types: [opened, synchronize, reopened, ready_for_review, labeled]", "    types: [opened]"),
         )):
             with self.subTest(edit=old.strip()):
                 self.assertEqual(self.judge(REAL_WORKFLOW, edit(REAL_WORKFLOW, old, new)),

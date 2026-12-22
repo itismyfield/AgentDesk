@@ -71,7 +71,7 @@ class LowLevelAccessorWiringTests(unittest.TestCase):
         jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
         for job_name, shard in (("scripts", "cargo"), ("scripts_guards", "guards")):
             job = jobs[job_name]
-            self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
+            self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}")
             step = next(row for row in job["steps"] if row.get("name") == "Run script checks")
             self.assertEqual(step["run"], "./scripts/ci-script-checks.sh")
             self.assertNotIn("if", step)

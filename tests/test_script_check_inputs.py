@@ -254,7 +254,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         for job_id in SCRIPT_JOBS:
             job = jobs[job_id]
             self.assertEqual(job["needs"], "changes")
-            self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
+            self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}")
             run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
             self.assertNotIn("if", run)
             self.assertEqual(run["env"]["SCRIPT_CHECK_CHANGES_RESULT"], "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}")

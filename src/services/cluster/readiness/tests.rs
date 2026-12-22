@@ -97,3 +97,105 @@ fn only_notification_workers_have_the_slow_sweep_readiness_window() {
     node["capabilities"]["intake_poller"]["claude"] = json!(now - NOTIFIED_POLLER_TTL_MS - 1);
     assert!(poller_stale(&node));
 }
+
+#[test]
+fn parallel_collect_isolates_slow_provider_without_misclassifying_healthy_providers() {
+    assert_eq!(
+        [
+            platform::binary_resolver::VERSION_PROBE_TIMEOUT,
+            KEYCHAIN_CAPTURE_TIMEOUT,
+            AUX_PROBE_TIMEOUT,
+            PROVIDER_PROBE_TIMEOUT,
+            COLLECTION_LIMIT,
+            PROBE_INTERVAL,
+            Duration::from_millis(PROBE_TTL_MS as u64),
+        ],
+        [4, 4, 6, 8, 10, 30, 120].map(Duration::from_secs)
+    );
+    let budgets = ProbeBudgets {
+        collection: Duration::from_millis(300),
+        provider: Duration::from_millis(260),
+        auxiliary: Duration::from_millis(100),
+    };
+    let run = |stall_claude: bool| {
+        collect_with(
+            &Config::default(),
+            std::time::Instant::now(),
+            budgets,
+            move |kind| {
+                if !stall_claude {
+                    std::thread::sleep(Duration::from_millis(180));
+                } else if *kind == ProviderKind::Claude {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                Ok(ProviderEvidence {
+                    cli_installed: true,
+                    cli_usable: true,
+                    version: Some("1.0.0".into()),
+                    failure: None,
+                    credential_profiles: BTreeMap::from([("default".into(), true)]),
+                    authentication_verified: false,
+                    quota_verified: false,
+                })
+            },
+        )
+        .expect("slow probes must not discard the snapshot")
+    };
+    let providers = ["claude", "codex", "antigravity"];
+    for stall_claude in [false, true] {
+        let probe = run(stall_claude);
+        let now = probe.observed_at_ms;
+        ProviderObservation::from_probe(&probe)
+            .verify(now, None)
+            .unwrap();
+        let pollers = providers
+            .map(|id| (id, now))
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let node = json!({"status":"online", "capabilities":{
+            "execution_readiness":probe, "intake_poller":pollers
+        }});
+        for id in providers {
+            let report = evaluate(&node, id, "default", now);
+            if stall_claude && id == "claude" {
+                assert_eq!(report.reasons, ["provider_probe_timeout"]);
+                assert!(
+                    !ProviderObservation::from_probe(&probe)
+                        .providers
+                        .contains_key(id)
+                );
+            } else {
+                assert!(report.eligible, "{id}: {:?}", report.reasons);
+            }
+        }
+    }
+    assert!(matches!(
+        collect_with(&Config::default(), Instant::now(), budgets, |_| Err(
+            ProbeError::Timeout
+        )),
+        Err(ProbeError::Timeout)
+    ));
+}
+
+#[test]
+fn gateway_distinguishes_provider_and_keychain_timeouts_and_keeps_file_profiles() {
+    let claude = &ProviderKind::Claude;
+    assert_eq!(
+        gateway_probe_reasons(Err(ProbeError::Timeout), claude, "default"),
+        ["provider_probe_timeout"]
+    );
+    let evidence = provider_evidence(
+        true,
+        Some("Claude 1.2.3".into()),
+        None,
+        Err(()),
+        |present| BTreeMap::from([("default".into(), present), ("file".into(), true)]),
+    );
+    assert!(evidence.cli_installed && evidence.cli_usable);
+    assert_eq!(evidence.version.as_deref(), Some("1.2.3"));
+    assert_eq!(
+        gateway_probe_reasons(Ok(evidence.clone()), claude, "default"),
+        ["provider_credential_probe_timeout"]
+    );
+    assert!(gateway_probe_reasons(Ok(evidence), claude, "file").is_empty());
+}
