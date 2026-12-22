@@ -139,43 +139,106 @@ async fn coalesced_immediate_kick_notifies_existing_slow_task() {
         .expect("immediate coalesce should wake the existing task");
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn event_kick_no_start_with_nonempty_queue_arms_single_backstop() {
-    let _root = scoped_runtime_root();
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn completion_kicks_a_held_queue_only_on_release() {
+    held_until_release(4_048_201, true).await;
+}
+
+async fn held_until_release(id: u64, completion: bool) {
+    let root = scoped_runtime_root();
     let shared = make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_048_201);
+    let channel = ChannelId::new(id);
+    let message = MessageId::new(id + 1);
     shared
-        .mailbox(channel_id)
+        .mailbox(channel)
         .replace_queue(
-            vec![user_intervention(4_048_202, "queued after no-start event")],
-            queue_persistence_context(&shared, &provider, channel_id),
+            vec![user_intervention(message.get(), "still held")],
+            queue_persistence_context(&shared, &provider, channel),
         )
         .await;
-
-    spawn_turn_completion_idle_queue_listener(shared.clone(), provider);
-    super::super::turn_completion_events::publish_turn_completion_event(
-        shared.as_ref(),
-        super::super::turn_completion_events::TurnCompletionEvent::new(channel_id),
-    );
-    tokio::task::yield_now().await;
-    tokio::task::yield_now().await;
-
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, provider, at, reason| {
+        let tx = tx.clone();
+        Box::pin(async move {
+            if at != channel {
+                return None;
+            }
+            let delivered = if reason == "source_released" {
+                let taken = shared
+                    .mailbox(at)
+                    .take_next_soft(queue_persistence_context(&shared, &provider, at))
+                    .await;
+                let msg = taken.intervention.unwrap().message_id;
+                assert!(
+                    shared
+                        .mailbox(at)
+                        .abandon_pending_dispatch_if_lease_matches(
+                            msg,
+                            taken.dispatch_lease.unwrap(),
+                            queue_persistence_context(&shared, &provider, at)
+                        )
+                        .await
+                );
+                Some(msg)
+            } else {
+                None
+            };
+            tx.send(delivered).unwrap();
+            Some(IdleQueueKickoffChannelOutcome {
+                started: delivered.is_some(),
+            })
+        })
+    }));
+    if completion {
+        spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
+        super::super::turn_completion_events::publish_turn_completion_event(
+            shared.as_ref(),
+            super::super::turn_completion_events::TurnCompletionEvent::new(channel),
+        );
+    } else {
+        schedule_deferred_idle_queue_kickoff_immediate(
+            shared.clone(),
+            provider.clone(),
+            channel,
+            "held",
+        );
+    }
+    assert_eq!(rx.recv().await, Some(None));
+    yield_backstop_tasks().await;
+    tokio::time::advance(idle_queue_backstop_delay_for_tests()).await;
+    yield_backstop_tasks().await;
     assert_eq!(
-        shared
-            .restart
-            .deferred_hook_backlog
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "event kick that cannot start and leaves a non-empty queue must arm the single slow backstop"
+        mailbox_snapshot(&shared, channel).await.intervention_queue[0].message_id,
+        message
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    schedule_deferred_idle_queue_kickoff_immediate(
+        shared.clone(),
+        provider,
+        channel,
+        "source_released",
+    );
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), rx.recv())
+            .await
+            .unwrap(),
+        Some(Some(message))
     );
     assert!(
-        shared
-            .restart
-            .deferred_hook_channels
-            .contains_key(&channel_id),
-        "the armed backstop is channel-scoped and coalescible"
+        mailbox_snapshot(&shared, channel)
+            .await
+            .intervention_queue
+            .is_empty()
     );
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    drop((hook, root));
 }
 
 #[allow(clippy::await_holding_lock)]
@@ -275,14 +338,6 @@ async fn hosted_tui_followup_busy_retry_release_then_enqueue_redelivers_active_m
     );
 }
 
-/// #4794 fenced the recheck's kickoff behind the session transition; #5170
-/// keeps that fence but replaces the blocking wait that implemented it. The
-/// two properties #4794 actually protected — no kickoff seam while the
-/// transition is held, and an untouched queue head — are asserted below
-/// verbatim. What changes is the mechanism (`try_lock_owned` + slow
-/// backstop instead of `lock_owned().await`) and therefore the release
-/// behaviour: the recheck no longer parks a waiter that would intercept the
-/// released permit ahead of every `try_lock_owned()` acquirer.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() {
     use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
@@ -365,90 +420,37 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
         reacquired.is_ok(),
         "a released transition must be reacquirable by a non-blocking acquirer; a parked recheck waiter would have intercepted the permit"
     );
-    drop(reacquired);
-
+    shared
+        .http
+        .cached_bot_token
+        .set("worker-queue-test-token".into())
+        .unwrap();
+    for _ in 0..2 {
+        schedule_race_loss_requeue_post_enqueue_idle_recheck(
+            shared.clone(),
+            provider.clone(),
+            channel_id,
+        );
+    }
     yield_backstop_tasks().await;
-    assert_eq!(
-        kick_calls.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "the fenced recheck owns no edge and must not resume a kickoff on release"
-    );
-    // Over-suppression guard: declining the transition must hand the
-    // channel to the slow fail-open net, not drop it.
+    assert_eq!(kick_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    drop(reacquired);
+    yield_backstop_tasks().await;
+    let released = mailbox_snapshot(&shared, channel_id).await;
+    assert_eq!(kick_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(released.intervention_queue.is_empty());
+    assert_eq!(released.pending_user_dispatch, Some(queued_msg));
     assert!(
-        shared
+        !shared
             .restart
             .deferred_hook_channels
-            .contains_key(&channel_id),
-        "a transition-fenced recheck must arm the slow backstop so the backlog still has an owner"
-    );
-
-    // The slow backstop is the only owner left, and it does drain.
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY + std::time::Duration::from_secs(1))
-        .await;
-    yield_backstop_tasks().await;
-    assert_eq!(
-        kick_calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "the slow backstop must drain the backlog the fenced recheck declined"
-    );
-    assert!(
-        mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty(),
-        "the backstop kick must consume the queued head"
+            .contains_key(&channel_id)
     );
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn dropped_completion_event_slow_backstop_rearms_if_no_start_leaves_queue() {
-    let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_024_290);
-    shared
-        .mailbox(channel_id)
-        .replace_queue(
-            vec![user_intervention(4_024_291, "event dropped")],
-            queue_persistence_context(&shared, &provider, channel_id),
-        )
-        .await;
-
-    schedule_deferred_idle_queue_kickoff_immediate(
-        shared.clone(),
-        provider,
-        channel_id,
-        "dropped-event-test",
-    );
-
-    tokio::task::yield_now().await;
-    assert!(
-        shared
-            .restart
-            .deferred_hook_channels
-            .contains_key(&channel_id),
-        "the single slow backstop is armed before the 60s delay"
-    );
-    tokio::time::advance(idle_queue_backstop_delay_for_tests()).await;
-    tokio::task::yield_now().await;
-    tokio::task::yield_now().await;
-
-    assert!(
-        shared
-            .restart
-            .deferred_hook_channels
-            .contains_key(&channel_id),
-        "a fired backstop that still cannot start queued work must arm a successor"
-    );
-    assert_eq!(
-        shared
-            .restart
-            .deferred_hook_backlog
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "the successor backstop replaces the fired guard after release"
-    );
+async fn deferred_kick_leaves_a_held_queue_until_release() {
+    held_until_release(4_024_290, false).await;
 }
 
 // Sync test + explicit block_on: the std-mutex test-env guards live only in

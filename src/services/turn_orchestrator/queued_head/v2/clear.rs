@@ -6,7 +6,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxState, ClearChannelResult, QueuePersistenceContext,
     clear_channel::{ActivePolicy, refused},
-    clear_pending_user_dispatch, pending_queue_item_to_intervention,
+    pending_queue_item_to_intervention,
     pending_queue_persistence::{
         capture_clear_marker, clear_exact_marker, load_channel_pending_dispatch_marker_checked,
         remove_channel_pending_dispatch_marker,
@@ -63,11 +63,10 @@ fn clear_with_owner(
     if slot.as_ref().is_some_and(Owner::needs_native_clear) {
         return Some(refused("native_input"));
     }
-    let protected: Vec<_> = state
-        .active_user_message_id
-        .into_iter()
-        .chain(state.active_absorbed_source_ids.iter().copied())
-        .collect();
+    let protected = crate::services::turn_orchestrator::clear_channel::running_turn_ids(
+        state.active_user_message_id,
+        &state.active_absorbed_source_ids,
+    );
     result.persistence.not_waiting = protected.clone();
     if active == ActivePolicy::Release {
         let pending = state
@@ -119,8 +118,6 @@ fn clear_with_owner(
             }
             discarded.extend(state.pending_user_dispatch);
             discarded.extend(state.pending_user_dispatch_source_ids.iter().copied());
-            clear_pending_user_dispatch(state);
-            state.recently_valve_cleared_dispatch = None;
             discarded.sort_unstable();
             discarded.dedup();
             if active == ActivePolicy::Preserve {
@@ -146,8 +143,7 @@ fn clear_with_owner(
             });
             result.removed_inputs = removed;
             result.discarded_message_ids = discarded;
-            super::super::release_for_clear(state, persistence);
-            state.remint_fence.begin_clear();
+            state.begin_queue_clear(persistence);
             let namespace =
                 crate::services::turn_orchestrator::remint_fence::namespace(persistence);
             state.remint_fence.trust_queue(&namespace);
@@ -255,10 +251,12 @@ impl Owner {
             removed.push(pending.original.clone());
         }
         // An armed, protected input keeps all members and their exact attempt for late settlement.
+        if active == ActivePolicy::Release {
+            next.admission_binds = next.stored_binds();
+        }
         next.items.truncate(kept);
         next.head_injection = head;
         next.retained_inputs.clear();
-        next.prune_readiness_holds();
         next.unfinished_handoff = None;
         effort_continue::close_dropped(&mut next, effort_continue::Dropped::All);
         // A clear starts the next session fresh; an unsubmitted continuation is `close_dropped`'s.
@@ -269,7 +267,7 @@ impl Owner {
         }
         next.admission_binds.retain(|bind| match &bind.at {
             BindAt::Settled { .. } => true,
-            BindAt::Queued { .. } => active == ActivePolicy::Release,
+            BindAt::Slot { index, .. } => active == ActivePolicy::Release && *index >= kept,
             BindAt::Attempt { identity, attempt } => {
                 next.head_injection.as_ref().is_some_and(|head| {
                     head.members()
@@ -465,7 +463,6 @@ impl Owner {
         for index in indices.into_iter().rev() {
             next.owe_queued(index..index + 1, TerminalOutcome::Cancelled, at);
             next.items.remove(index);
-            next.unbind_item(index);
         }
         for (key, members) in &expected.retained {
             let held = settled.contains(&key.attempt.nonce);
@@ -486,15 +483,15 @@ impl Owner {
                 next.retained_inputs.remove(index);
                 for member in members {
                     if !next
-                        .terminal_identities
-                        .iter()
+                        .closed
+                        .terminals()
                         .any(|receipt| &receipt.identity == member)
                     {
-                        next.terminal_identities.push(TerminalIdentity {
+                        next.closed.0.push(ClosedEntry::Terminal(TerminalIdentity {
                             identity: member.clone(),
                             settled_at_ms: at,
                             native_attempt: None,
-                        });
+                        }));
                     }
                 }
             } else {
@@ -525,7 +522,6 @@ impl Owner {
             next.handoff_input_left(&sources::identity(&gone));
         }
         next.handoff_fronts_left();
-        next.prune_readiness_holds();
         next.native_clear = Some((request, digest));
         self.commit(next)?;
         self.revoke_front();

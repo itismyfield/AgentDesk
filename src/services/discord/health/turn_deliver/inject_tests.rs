@@ -67,6 +67,10 @@ if-shell)
   send-keys*) python3 -c 'import json,os,sys; b=open(sys.argv[1]).read(); t=sys.argv[2]
 r=open(t).read().strip() if os.path.exists(t) else json.dumps({"type":"queue-operation","operation":"enqueue","content":"@BODY@","sessionId":"6245","timestamp":"2026-10-06T00:00:00.000Z"})
 e=lambda v: json.dumps(v)[1:-1]
+d=os.path.dirname(t)
+p=os.path.join(d,"pasted")
+if os.path.exists(p) and os.path.exists(os.path.join(d,"auto_clear_composer")):
+    os.unlink(p)
 print(r.replace("@BODY@", e(b)).replace("@HEAD@", e(b.split("\n")[0])))' "$d/buffer" "$d/receipt" >> "$d/@T@" ;;
   esac ;;
 send-keys|paste-buffer)
@@ -87,6 +91,10 @@ send-keys|paste-buffer)
   send-keys*) python3 -c 'import json,os,sys; b=open(sys.argv[1]).read(); t=sys.argv[2]
 r=open(t).read().strip() if os.path.exists(t) else json.dumps({"type":"queue-operation","operation":"enqueue","content":"@BODY@","sessionId":"6245","timestamp":"2026-10-06T00:00:00.000Z"})
 e=lambda v: json.dumps(v)[1:-1]
+d=os.path.dirname(t)
+p=os.path.join(d,"pasted")
+if os.path.exists(p) and os.path.exists(os.path.join(d,"auto_clear_composer")):
+    os.unlink(p)
 print(r.replace("@BODY@", e(b)).replace("@HEAD@", e(b.split("\n")[0])))' "$d/buffer" "$d/receipt" >> "$d/@T@" ;;
   esac ;;
 esac
