@@ -275,6 +275,9 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     .unwrap();
     let tick = tail.tick(&mock.http, ChannelId::new(SOURCE), transcript.path(), since);
     await_within(tick, WAIT_CAP).await.unwrap();
+    await_within(connect_card(&mock.http, main, first), WAIT_CAP)
+        .await
+        .unwrap();
     assert_eq!(relayed().len(), 2);
     writeln!(child).unwrap();
     for _ in 0..2 {
@@ -766,23 +769,44 @@ mod subagent_card_regressions {
         use crate::services::discord::subagent_card::connect_card;
         const CHANNEL: u64 = 871_460;
         const THREAD: u64 = 871_461;
-        let offline = Arc::new(AtomicBool::new(true));
-        let outage = offline.clone();
-        let failed = Arc::new(tokio::sync::Notify::new());
-        let unavailable = failed.clone();
-        let mock = await_within(MockDiscord::start_with(Arc::new(move |method, path| {
-            match (method.as_str(), path) {
-                ("GET", "/api/v10/channels/871460") =>
-                    Some((200, json!({"id":CHANNEL,"type":0,"guild_id":"42","name":"test"}))),
-                ("POST", "/api/v10/channels/871460/messages") =>
-                    Some((200, message_json(THREAD, CHANNEL, 44, "", AT))),
-                ("POST", "/api/v10/channels/871460/messages/871461/threads") =>
-                    Some((200, json!({"id":THREAD,"type":11,"parent_id":CHANNEL,"guild_id":"42","name":"test"}))),
-                ("POST", "/api/v10/channels/871461/messages") if outage.load(Ordering::Relaxed) =>
-                    {unavailable.notify_one(); Some((503, json!({"code":0,"message":"Unavailable"})))},
-                _ => None,
-            }
-        })), WAIT_CAP).await;
+        use crate::services::discord::test_fixtures::discord_http::serve_recording_rest;
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        let blocked = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let started = blocked.clone();
+        let resume = release.clone();
+        let app = Router::new()
+            .route("/api/v10/channels/871460/messages/871461/threads", post(|| async {
+                Json(json!({"id":THREAD,"type":11,"parent_id":CHANNEL,"guild_id":"42","name":"test"}))
+            }))
+            .route("/api/v10/channels/871461/messages", post(move || async move {
+                started.notify_one();
+                resume.notified().await;
+                (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"code":0,"message":"Unavailable"})))
+            }));
+        let (proxy, server) = await_within(serve_recording_rest(app), WAIT_CAP).await;
+        let slow = Arc::new(
+            serenity::HttpBuilder::new("test-token")
+                .proxy(proxy)
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        let mock = await_within(
+            MockDiscord::start_with(Arc::new(move |method, path| {
+                match (method.as_str(), path) {
+                    ("GET", "/api/v10/channels/871460") => Some((
+                        200,
+                        json!({"id":CHANNEL,"type":0,"guild_id":"42","name":"test"}),
+                    )),
+                    ("POST", "/api/v10/channels/871460/messages") => {
+                        Some((200, message_json(THREAD, CHANNEL, 44, "", AT)))
+                    }
+                    _ => None,
+                }
+            })),
+            WAIT_CAP,
+        )
+        .await;
         let dir = tempfile::tempdir().unwrap();
         let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
         let children = parent.path().with_extension("").join("subagents");
@@ -795,13 +819,14 @@ mod subagent_card_regressions {
         assert!(tick(&mut tail, &mock, CHANNEL, parent.path()).await);
         let link = await_within(
             connect_card(
-                &mock.http,
+                &slow,
                 ChannelId::new(CHANNEL),
                 serenity::MessageId::new(THREAD),
             ),
             WAIT_CAP,
         )
         .await;
+        await_within(blocked.notified(), WAIT_CAP).await;
         writeln!(
             child,
             "{}",
@@ -821,7 +846,7 @@ mod subagent_card_regressions {
                 .iter()
                 .any(|call| call.starts_with("PATCH") && call.contains("완료"))
         );
-        await_within(failed.notified(), WAIT_CAP).await;
+        release.notify_one();
         let sync = || {
             connect_card(
                 &mock.http,
@@ -830,7 +855,7 @@ mod subagent_card_regressions {
             )
         };
         await_within(sync(), WAIT_CAP).await.unwrap();
-        offline.store(false, Ordering::Relaxed);
+        server.abort();
         for _ in 0..2 {
             assert!(tick(&mut tail, &mock, CHANNEL, parent.path()).await);
             await_within(sync(), WAIT_CAP).await.unwrap();
