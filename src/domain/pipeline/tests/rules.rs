@@ -389,6 +389,28 @@ fn a_question_from_an_agent_waits_for_people_and_costs_no_round() {
 }
 
 #[test]
+fn stopping_at_a_question_can_be_reopened() {
+    let mut flow = until(Flow::new("code", 0), "implement");
+    let work = flow.only("implement");
+    let options = json!([{"label": "계속", "key": "go"}, {"label": "그만", "key": "stop"}]);
+    let report = json!({"status": "needs_decision", "question": "할까요?", "options": options});
+    flow.settle(work, report).unwrap();
+    flow.plan();
+    let first = flow.only("implement");
+    flow.case.choose(first, "stop", None).unwrap();
+    assert_eq!(flow.plan().status, ItemStatus::Failed);
+    assert!(flow.open().is_empty());
+    flow.case.reopen().unwrap();
+    flow.plan();
+    let again = flow.only("implement");
+    assert_eq!((flow.run(again).kind, again == first), (Kind::Ask, false));
+    let asked = |id| flow.run(id).input.ask.clone();
+    assert_eq!(asked(again), asked(first));
+    flow.choose("implement", "go");
+    assert_eq!(flow.run(flow.only("implement")).kind, Kind::Work);
+}
+
+#[test]
 fn repeated_errors_go_to_triage_and_a_broken_triage_asks_people() {
     let mut flow = until(Flow::new("code", 0), "close");
     let mut kinds = Vec::new();

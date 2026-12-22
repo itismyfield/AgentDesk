@@ -429,7 +429,7 @@ fn an_edited_storyboard_redoes_only_the_changed_scenes() {
     for seed in 0..100 {
         let mut flow = Flow::new("youtube_video", seed);
         let mut edited = false;
-        let status = flow.drive(|flow, id| {
+        let status = flow.drive(|flow, _| {
             let made = flow.works("frame[s01]") + flow.works("voice[s01]");
             if !edited && made > 0 && flow.works("compose") == 0 && flow.rng.gen_bool(0.2) {
                 edited = true;
