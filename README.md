@@ -84,7 +84,7 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Has
 3. Start `agentdesk dcserver` directly, or register the generated service path with `systemd --user` on Linux or `nssm` / `sc.exe` on Windows.
 4. Verify the host runtime with `agentdesk doctor`. Mutating repairs require explicit flags such as `agentdesk doctor --fix --allow-restart` or `agentdesk doctor --fix --repair-sqlite-cache`.
 
-Turn paths that permit a headless fallback can use `ProcessBackend` when tmux is unavailable. That path still posts ADK session heartbeats every 30 seconds, but live child processes cannot be reattached after a `dcserver` restart. After restart, AgentDesk starts a fresh backend process on the next turn and only restores provider-native session IDs when the underlying CLI supports resume. `ProcessBackend` is scheduled for removal once Herdr hosts every session (see [Direction](#direction)).
+Installing the native binary does not configure an interactive session host. For a managed Claude or Codex terminal on Unix, see [Hosted Terminal Sessions](#hosted-terminal-sessions). A turn that requires a managed terminal does not switch to a headless provider CLI when its host is unavailable.
 
 ### Build from Source
 
@@ -234,12 +234,12 @@ Each bot identity has a distinct role so message intent stays unambiguous:
 - **Per-provider bots** (`claude`, `codex`, optionally `antigravity`) are the user-facing identities humans @-mention in agent channels. A user message in a channel mapped to one of these bots starts a turn for that provider.
 
 ### Hosted Terminal Sessions
-Claude Code and Codex run as interactive terminal (TUI) sessions (`providers.<provider>.runtime: tui`) inside a session host, not as child processes of the server.
+Claude Code and Codex can run as interactive terminal sessions (`providers.<provider>.runtime: tui`). A non-interactive turn can instead run the provider CLI directly; it has no hosted pane.
 
-- **Session hosts** — Herdr and tmux both implement the `InteractiveSessionHost` abstraction in `src/services/session_host/`. The `session_hosts:` section chooses the host per channel. Herdr turn execution is opt-in through `runtime.herdr_turn_enabled` (Claude) and `runtime.herdr_codex_turn_enabled` (Codex). `agentdesk herdr status` reports the Herdr side.
-- **Terminal and Discord are one conversation** — Input typed directly into the provider TUI is picked up and shown in the channel as a turn, and its output is relayed like a turn that started in Discord. Bringing Herdr to full parity with tmux here is tracked in [#8128](https://github.com/itismyfield/AgentDesk/issues/8128).
+- **New managed TUI channels** — Configure a Herdr endpoint for the execution node in `session_hosts` and enable `runtime.herdr_turn_enabled` (Claude) or `runtime.herdr_codex_turn_enabled` (Codex). Use `agentdesk herdr status` to inspect Herdr sessions. The legacy tmux adapter still serves existing configurations; it is being retired, not recommended for new channels.
+- **Terminal input in Discord** — Supported TUI paths relay input typed in the terminal and its output to the bound channel. [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) tracks the remaining differences between hosts.
 - **Output relay** — The `tui_o` relay (`src/services/tui_o/`) writes session output to the channel. Its optional `tui_o:` config section covers writer channels, tool cards, turn mode, and an alert channel.
-- **Restart behavior** — Hosted sessions outlive a `dcserver` restart. AgentDesk reattaches only when it verifies the host and session identity; a headless process is not a live pane that can be reattached.
+- **After a `dcserver` restart** — AgentDesk can reattach to a surviving Herdr pane only when the recorded endpoint, pane binding and process identity match. A headless turn has no live pane to reattach to. Where the provider supports resume, a new CLI process can continue the conversation using its saved provider session ID.
 - **Antigravity** — `agy` channels run through the stream-JSON CLI path (`src/services/stream_json_cli/`). An ACP-based path (`agy_acp:`) exists and is off by default.
 
 ### Routines
@@ -286,8 +286,8 @@ AgentDesk is planned in the open: goals and decisions are recorded in this repos
 - **Retired** — The kanban card flow, the old dispatch and auto-queue, review automation, the QuickJS policy engine with its `policies/` files, the Gemini, Grok, OpenCode, and Qwen providers, and the Kakao calendar integration ([#8705](https://github.com/itismyfield/AgentDesk/issues/8705), [#8466](https://github.com/itismyfield/AgentDesk/issues/8466)). Leftovers that are still in the tree, such as the `kanban:` config section, go with the remaining deletion bundles.
 
 ### 2. One Session Host
-- **Herdr everywhere** — Herdr becomes the single managed session host for threads, API turns, routines, Windows, and `agy` ([#8963](https://github.com/itismyfield/AgentDesk/issues/8963)).
-- **tmux, pipe mode, and `ProcessBackend` retire** — tmux goes once Herdr matches what users see with tmux ([#8128](https://github.com/itismyfield/AgentDesk/issues/8128), [#8709](https://github.com/itismyfield/AgentDesk/issues/8709)). Pipe mode and `ProcessBackend` are deleted. The session-host abstraction stays so that another host can be added as one implementation ([#7583](https://github.com/itismyfield/AgentDesk/issues/7583)).
+- **Herdr everywhere** — One managed host for threads, API turns, routines, Windows, and `agy` is the goal, not the current coverage ([#8963](https://github.com/itismyfield/AgentDesk/issues/8963)).
+- **Host retirement** — The old pipe driver and `ProcessBackend` session fallback have been removed. The tmux host still implements `InteractiveSessionHost` for compatibility while Herdr closes the gaps tracked in [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) and [#8709](https://github.com/itismyfield/AgentDesk/issues/8709). Other hosts can implement the same contract ([#7583](https://github.com/itismyfield/AgentDesk/issues/7583)).
 - **State from hooks, not from the screen** — Busy, stopped, and idle are judged from provider hooks and transcripts instead of reading the terminal screen ([#8081](https://github.com/itismyfield/AgentDesk/issues/8081)).
 - **Antigravity over ACP** — `agy` channels move to `agy acp` so they survive restarts ([#8339](https://github.com/itismyfield/AgentDesk/issues/8339)).
 - **Structured streams later** — Driving Claude and Codex over structured streams may be added as another host implementation. It is not rushed, and interactive TUI mode stays ([#8834](https://github.com/itismyfield/AgentDesk/issues/8834)).
@@ -528,8 +528,8 @@ Full API documentation is grouped by category. The public health summary exposes
 │  └────┬────────────────┬──────────────────────────────────────┘  │
 │       │                │                                         │
 │  ┌────┴─────┐   ┌──────┴────────────────────┐                    │
-│  │ Database │   │ Session hosts             │                    │
-│  │(Postgres)│   │ Herdr · tmux (retiring)   │                    │
+│  │ Database │   │ TUI: Herdr · legacy tmux  │                    │
+│  │(Postgres)│   │ Headless: provider CLI    │                    │
 │  └──────────┘   └──────┬────────────────────┘                    │
 └────────────────────────┼─────────────────────────────────────────┘
                          │
@@ -542,7 +542,7 @@ The dashboard is a static React build served by the Full server. Execution-only 
 1. **Single Binary** — One Rust binary; PostgreSQL is the only required external runtime dependency
 2. **Single Process Per Node** — Each node is one `agentdesk dcserver` process; multinode coordination is persisted in PostgreSQL rather than a sidecar coordinator
 3. **Single Database Control Plane** — PostgreSQL holds the shared state (agents, sessions, routines, campaigns, decision requests, kv_meta, worker nodes, resource locks, phase evidence). The old SQLite-only test feature was retired after the #868 / #1239 / #3035 cutovers; SQLite compatibility files are migration inputs, not a live runtime backend.
-4. **Sessions Outside the Server** — Provider CLIs run in a session host, so the server can restart without ending agent sessions
+4. **Sessions Outside the Server** — A managed TUI runs in its host, so restarting `dcserver` need not end the pane. Non-interactive CLI turns do not have this reattachment guarantee.
 5. **Self-Contained** — No Node.js, Python, or other runtimes needed at deploy time
 6. **No Policy VM** — Product behavior is Rust; the only embedded scripting is the routine runtime
 
@@ -551,7 +551,7 @@ The dashboard is a static React build served by the Full server. Execution-only 
 - **Installer is macOS-focused** — The `curl | bash` installer and launchd integration target macOS. Linux systemd and Windows service support exist through `agentdesk init`, but native runtime setup is still a manual path.
 - **Node-local provider execution** — Agents run on registered AgentDesk nodes. Each node still needs its own authenticated provider CLIs and local MCP/tooling for the capabilities it advertises.
 - **Discord-dependent** — Agent communication requires Discord. There is no built-in alternative messaging backend.
-- **Two session hosts during the transition** — tmux and Herdr are both supported today, and they do not yet behave identically in every entry point ([#8128](https://github.com/itismyfield/AgentDesk/issues/8128)). Without either, a backend process mode keeps heartbeats but cannot reattach to live processes after a restart; that mode is scheduled for removal.
+- **Recovery is tied to the original host** — A session name alone cannot identify a live Herdr pane. If the host or its process has been replaced, restarting `dcserver` does not bring that pane back.
 - **Leftovers from retired features** — Some configuration keys, tables, and documents still mention kanban, dispatch, or policies until the remaining deletion bundles land. [`FEATURES.md`](FEATURES.md) describes the supported product surface.
 - **Single PostgreSQL control plane** — Multiple AgentDesk nodes can share one PostgreSQL instance. Multi-PostgreSQL HA, sharding, and split-brain recovery are outside the current design.
 - **Provider CLI required** — AI providers (Claude Code, Codex, Antigravity) must be installed and authenticated on the host machine for agents to function.
@@ -572,7 +572,7 @@ AgentDesk/
 │   │   └── routes/             # HTTP route handlers (list: docs/generated/route-inventory.md)
 │   └── services/               # Provider integrations + platform abstractions
 │       ├── discord/            # Serenity/Poise gateway, router, recovery
-│       ├── session_host/       # Session host abstraction (Herdr, tmux)
+│       ├── session_host/       # Session host abstraction (Herdr, legacy tmux)
 │       ├── tui_o/              # Session output relay
 │       ├── routines/           # Routine loader and runtime
 │       ├── decision_gate/      # Decision requests
