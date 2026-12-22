@@ -283,6 +283,45 @@ mod tests {
     }
 
     #[test]
+    fn claude_353_trust_uses_the_displayed_folder_or_repository() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("operator");
+        let worktree = home.join("worktrees/topic");
+        let repo = home.join("workspaces/main");
+        for dir in [&worktree, &repo] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (kind, path, expected) in [
+            ("folder", &worktree, true),
+            ("repository", &repo, true),
+            ("repository", &home, false),
+            ("repository", &root.path().to_owned(), false),
+        ] {
+            let origin = if kind == "repository" {
+                format!("Opened from {}\n", worktree.display())
+            } else {
+                String::new()
+            };
+            let pane = format!(
+                "Trust this {kind}?\n\n {}\n{origin}\n❯ No, exit\n  Yes, I trust this {kind}\n\nEnter to confirm · Esc to cancel",
+                path.display()
+            );
+            let dialog = detect_claude_startup_dialog(&pane).expect("Claude trust prompt");
+            assert_eq!(
+                plan_startup_dialog_response_with_home(&dialog, Some(&home)),
+                if expected {
+                    StartupDialogPlan::ConfirmWorkspaceTrust
+                } else {
+                    StartupDialogPlan::FailUntrustedWorkspace {
+                        workspace: path.display().to_string(),
+                    }
+                }
+            );
+            assert!(TrustMenu::read(&pane).is_some());
+        }
+    }
+
+    #[test]
     fn startup_dialog_case_variants_detect_all_dialogs() {
         let workspace = "/work/프로젝트";
         let trust_pane = trust_dialog_pane_for(workspace);
