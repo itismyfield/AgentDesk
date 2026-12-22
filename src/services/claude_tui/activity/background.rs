@@ -28,6 +28,11 @@ struct Slot {
     child: Child,
     cursor: Option<child::Cursor>,
 }
+impl Slot {
+    fn open(&self, source: &Source) -> bool {
+        self.child.finished.is_none() && self.child.at >= source.launched
+    }
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Children {
     slots: BTreeMap<(Turn, String), Slot>,
@@ -167,6 +172,16 @@ impl Children {
                 slot.child.finished = Some(true);
             }
         }
+        if let Some(task) = stopped_task(row)
+            && let Some(slot) = self.slots.values_mut().find(|slot| {
+                slot.child.finished.is_none()
+                    && [&slot.child.task_id, &slot.child.agent_id]
+                        .into_iter()
+                        .any(|id| id.as_deref() == Some(task))
+            })
+        {
+            slot.child.finished = Some(false);
+        }
         let duplicate_agent = {
             let mut agents = std::collections::HashSet::new();
             self.slots
@@ -254,21 +269,11 @@ impl Children {
     pub(super) fn refresh(&mut self, source: &Source) {
         self.reconcile_stops();
         self.unread = false;
-        if self
-            .slots
-            .values()
-            .filter(|s| s.child.finished.is_none())
-            .count()
-            > 32
-        {
+        if self.slots.values().filter(|s| s.open(source)).count() > 32 {
             self.unread = true;
             return;
         }
-        for slot in self
-            .slots
-            .values_mut()
-            .filter(|s| s.child.finished.is_none())
-        {
+        for slot in self.slots.values_mut().filter(|s| s.open(source)) {
             if let Some(id) = &slot.child.agent_id {
                 match child::read(source, id, slot.child.at, &mut slot.cursor) {
                     Ok(Some(success)) => slot.child.finished = Some(success),
@@ -293,11 +298,11 @@ impl Children {
         if self
             .slots
             .values()
-            .any(|s| s.child.finished.is_none() && s.child.at < source.visit)
+            .any(|s| s.open(source) && s.child.at < source.visit)
         {
             return Background::Unknown;
         }
-        if self.slots.values().any(|s| s.child.finished.is_none()) {
+        if self.slots.values().any(|s| s.open(source)) {
             Background::ChildPending
         } else {
             Background::Clear
@@ -320,11 +325,22 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
             .trim(),
     )
 }
+fn stopped_task(row: &Value) -> Option<&str> {
+    let result = &row["toolUseResult"];
+    result["task_type"].as_str()?;
+    result["task_id"].as_str().filter(|id| !id.is_empty())
+}
 pub(super) fn notice(row: &Value) -> Option<(&str, Option<&str>, bool)> {
-    if row["type"] != "user" || row["isMeta"] != true {
-        return None;
-    }
-    let content = &row["message"]["content"];
+    let native = |record: &Value| record["origin"]["kind"] == "task-notification";
+    let content = match row["type"].as_str()? {
+        "user" if row["isMeta"] == true || native(row) => &row["message"]["content"],
+        "attachment"
+            if row["attachment"]["type"] == "queued_command" && native(&row["attachment"]) =>
+        {
+            &row["attachment"]["prompt"]
+        }
+        _ => return None,
+    };
     let text = content
         .as_str()
         .or_else(|| {
@@ -381,6 +397,7 @@ mod tests {
             path: Default::default(),
             file: (1, 2),
             visit: Utc::now(),
+            launched: Utc::now(),
         };
         ledger
             .lock()
