@@ -1971,6 +1971,63 @@ fn failed_clear_keeps_membership_and_allows_stale_turn_recovery_pg() {
     }
 }
 
+#[tokio::test]
+async fn codex_clear_accepts_only_the_captured_pending_pane_binding_pg() {
+    use crate::db::dispatched_sessions::{
+        hosted_execution::{HostedState, test_support as host},
+        rotation_selector::{SelectorClear, capture_selector_pg, clear_selector_pg},
+    };
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut owner = host::owner("1018401");
+    owner.provider = "codex".into();
+    let mut execution = host::record(&owner, "launch", HostedState::Bound);
+    execution.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+    execution.state = HostedState::Pending;
+    host::insert_session(&pool, &execution).await;
+    let row = sqlx::query_scalar("SELECT id FROM sessions WHERE channel_id = $1")
+        .bind(&owner.channel_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let selector = capture_selector_pg(
+        &pool,
+        row,
+        &owner.provider,
+        &owner.discord_token_hash,
+        &owner.channel_id,
+        Some((&execution.execution_nonce, None)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    execution.state = HostedState::Bound;
+    let mut changed = execution.clone();
+    changed.location = Some(host::location("other-pane"));
+    let request = uuid::Uuid::new_v4();
+    for (current, expected) in [
+        (&changed, SelectorClear::Changed),
+        (&execution, SelectorClear::Cleared),
+    ] {
+        sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
+            .bind(row)
+            .bind(host::wire(current))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            clear_selector_pg(&pool, &selector, request).await.unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        clear_selector_pg(&pool, &selector, request).await.unwrap(),
+        SelectorClear::Cleared
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn completion_records_only_its_own_run_once() {
     use crate::db::session_transcripts::{
         RecentContextBoundary, RecentContextBoundaryKind, fetch_recent_channel_prompt_context,

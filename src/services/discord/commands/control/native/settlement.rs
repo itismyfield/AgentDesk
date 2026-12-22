@@ -250,14 +250,18 @@ async fn settle(
         &shared.token_hash,
         channel.get(),
     );
+    if boot.overlapped_startup() {
+        let wait =
+            crate::services::discord::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
+        tokio::time::timeout(wait, boot.wait_idle())
+            .await
+            .map_err(|_| "native clear overlaps an unconfirmed launch")?;
+    }
     let transition = shared
         .session_transition_locks
         .acquire(channel)
         .await
         .map_err(|_| "native clear transition busy")?;
-    if boot.overlapped_startup() {
-        return Err("native clear overlaps an unconfirmed launch".into());
-    }
     let pool = shared
         .pg_pool
         .as_ref()
@@ -384,9 +388,26 @@ async fn settle(
                     )
                     .await?
                     .ok_or("native clear selector unconfirmed")?;
-                selector.previous_transcript = for_hosted_execution(pool, provider, channel, row)
-                    .await?
-                    .and_then(|previous| Some((previous.session_id, previous.path?)));
+                let previous = match for_hosted_execution(pool, provider, channel, row).await {
+                    Err(error) if record.is_some_and(|host| host.state == HostedState::Pending) => {
+                        let HostedLookup::Found(bound) =
+                            canonical_host(shared, pool, channel).await
+                        else {
+                            return Err(error);
+                        };
+                        if row.session_id() != bound.session_id()
+                            || row.session_key() != bound.session_key()
+                            || !matches!(&bound.record, HostedRecord::Known(current)
+                                if record.is_some_and(|host| host.bound_as(current)))
+                        {
+                            return Err(error);
+                        }
+                        for_hosted_execution(pool, provider, channel, &bound).await?
+                    }
+                    result => result?,
+                };
+                selector.previous_transcript =
+                    previous.and_then(|previous| Some((previous.session_id, previous.path?)));
                 let host = record
                     .map(|execution| {
                         Ok::<_, String>(ClearHostTarget {
@@ -478,6 +499,11 @@ async fn settle(
             queue: Some(queue),
             host,
         };
+        if boot.overlapped_startup()
+            && !(fence.cancel_after_host() && current.cancel_token.is_some())
+        {
+            return Err("native clear overlaps an unconfirmed launch".into());
+        }
         let target = exact_audit_target(&fence, explicit_row)?;
         if let Some(audit) = audit.take() {
             audit.checkpoint(target).await;

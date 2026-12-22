@@ -136,6 +136,15 @@ fn filled(values: &[&str]) -> bool {
 }
 
 impl HostedExecution {
+    pub fn bound_as(&self, current: &Self) -> bool {
+        if self.state != HostedState::Pending || current.state != HostedState::Bound {
+            return false;
+        }
+        let mut bound = self.clone();
+        bound.state = HostedState::Bound;
+        bound == *current
+    }
+
     /// A new incarnation's first record: no pane or process evidence yet.
     pub fn pending(owner: HostedOwner, execution_nonce: String, source_ref: SourceRef) -> Self {
         Self {
