@@ -32,8 +32,10 @@ CI_RUNNER_HARDENING_SHA256 = re.search(
 ).group(1)
 NESTED_CHECKER_STUB = "import sys\nassert sys.argv[1:] == ['check'], 'nested checker must receive check'\n"
 
-MIRROR_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}"
-JUDGE_IF = "${{ always() }}"
+LABEL_GATE = "github.event.action != 'labeled' || github.event.label.name == 'ci-retest'"
+CHANGES_IF = f"${{{{ !github.event.pull_request.draft && ({LABEL_GATE}) }}}}"
+MIRROR_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}"
+JUDGE_IF = f"${{{{ always() && ({LABEL_GATE}) }}}}"
 JUDGE_IF_LINE = f"    if: {JUDGE_IF}\n"
 RUST_REQUIRED_IF = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}"
 _LINT_FILTER = (
@@ -433,7 +435,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
     def test_draft_pr_defers_every_runner_except_the_required_judge(self) -> None:
         document = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))
         self.assertEqual(document[True]["pull_request"], {
-            "types": ["opened", "synchronize", "reopened", "ready_for_review"],
+            "types": ["opened", "synchronize", "reopened", "ready_for_review", "labeled"],
         })
         for job_id, job in document["jobs"].items():
             if job_id == "required_contexts":
@@ -446,12 +448,38 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     context.update({name: "success" for name in re.findall(r"needs\.\w+\.result", condition)})
                     context.update({"cancelled()": cancelled,
                                     "needs.rust_build.outputs.scope_workers": "[0]",
+                                    "github.event.action": "opened", "github.event.label.name": "",
                                     "github.event.pull_request.draft": True})
                     self.assertFalse(eval_step_if(condition, context), job_id)
                     context["github.event.pull_request.draft"] = False
                     original = condition[3:-2].strip().removeprefix("!github.event.pull_request.draft")
                     original = original.removeprefix(" && ") or "true"
                     self.assertEqual(eval_step_if(condition, context), eval_step_if(original, context), job_id)
+
+    def test_only_the_ci_retest_label_runs_the_workflow(self) -> None:
+        document = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))
+        jobs = document["jobs"]
+
+        def group(context: dict[str, object]) -> str:
+            source = document["concurrency"]["group"].replace("format('-ignore-{0}', github.run_id)", "'-ignore-77'")
+            return re.sub(r"\$\{\{.*?\}\}", lambda match: str(eval_expression(match[0], context)), source)
+
+        for action, label, runs in (("opened", "", True), ("synchronize", "", True), ("reopened", "", True),
+                                    ("ready_for_review", "", True), ("labeled", "ci-retest", True), ("labeled", "bug", False)):
+            with self.subTest(action=action, label=label):
+                context = {"github.repository": "o/r", "github.event.pull_request.number": 7, "github.ref": "refs/pull/7/merge",
+                           "github.event.pull_request.draft": False, "github.event.action": action,
+                           "github.event.label.name": label, "cancelled()": False}
+                self.assertEqual(group(context), "ci-pr-o/r-7" + ("" if runs else "-ignore-77"))
+                self.assertEqual(eval_step_if(jobs["changes"]["if"], context), runs)
+                self.assertEqual(eval_step_if(jobs["required_contexts"]["if"], context), runs)
+                self.assertEqual(eval_expression(jobs["required_contexts"]["name"], context) == "CI required", runs)
+                if runs:
+                    continue
+                for job_id, job in jobs.items():
+                    if re.search(r"\b(?:always|cancelled)\(\)", job["if"]):
+                        skipped = {name: "" if ".outputs." in name else "skipped" for name in re.findall(r"needs\.[\w.]+", job["if"])}
+                        self.assertFalse(eval_step_if(job["if"], {**context, **skipped}), job_id)
 
     def test_draft_judge_fails_before_checkout_and_leaves_ready_judgment_intact(self) -> None:
         judge = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["required_contexts"]
@@ -477,8 +505,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 changed = job.replace(step_block(job, "Reject draft PR"), "", 1)
             else:
                 changed = job.replace("!github.event.pull_request.draft && ", "", 1)
-                if changed == job:
-                    changed = job.replace("    if: ${{ !github.event.pull_request.draft }}\n", "", 1)
             with self.subTest(job=job_id):
                 self.assertNotEqual(job, changed)
                 result = self.run_hardening_fixture(workflow.replace(job, changed, 1))
@@ -1535,10 +1561,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
         rust_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}"
         cross_os = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
         expected_if = {
-            "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF,
+            "changes": CHANGES_IF, "required_contexts": JUDGE_IF,
             **dict.fromkeys(SCRIPT_JOBS, MIRROR_IF),
             "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": uncached_gate,
-            "test_non_lib": uncached_gate.replace(" }}", " && needs.changes.outputs.rust_tests == 'true' }}"),
+            "test_non_lib": uncached_build.replace(" && needs.rust_build.result == 'success'", " }}"),
             "rust_scope": uncached_build + " && needs.rust_build.outputs.scope_workers != '[]' }}",
             "rust_tests": (uncached_build + " && (needs.rust_scope.result == 'success' || "
                            "(needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}"),
@@ -2220,7 +2246,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
         import nextest_required
         self.assertIn("Script checks", nextest_required.CONTEXTS)
-        self.assertEqual(yaml.safe_load(pr_workflow)["jobs"]["required_contexts"]["name"], nextest_required.GATE)
+        self.assertEqual(yaml.safe_load(pr_workflow)["jobs"]["required_contexts"]["name"],
+                         f"${{{{ ({LABEL_GATE}) && '{nextest_required.GATE}' || 'CI required (label ignored)' }}}}")
         self.assertRegex(
             job_block(pr_workflow, "scripts"),
             r"(?m)^          TEST_LANE_BASELINE_REF: HEAD\^1$",
@@ -2518,12 +2545,18 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             (None, None, changes, changes * 2, "ci-pr.yml: duplicate job IDs are forbidden: changes"),
             (None, None, "  cancel-in-progress: true\n", "  cancel-in-progress: false\n", "exact fork-safe cancellation policy"),
             (None, None, "  pull_request:\n", "  workflow_dispatch:\n  pull_request:\n", "required PR contexts must be triggered only by pull_request"),
-            (None, None, ", ready_for_review]", "]", "pull_request must retain the default events plus ready_for_review"),
+            (None, None, ", ready_for_review, labeled]", ", labeled]", "pull_request must retain the default events plus ready_for_review"),
+            (None, None, ", labeled]", "]", "pull_request must retain the default events plus ready_for_review and labeled"),
+            (None, None, " != 'ci-retest' && format(", " == '' && format(", "exact fork-safe cancellation policy"),
+            ("changes", None, f" && ({LABEL_GATE})", "", 'required needs closure job "changes" must exist with its exact if'),
+            ("required_contexts", None, f" && ({LABEL_GATE})", "", 'required needs closure job "required_contexts" must exist with its exact if'),
+            ("required_contexts", None, " || 'CI required (label ignored)'", " || 'CI required'", "required_contexts must retain its exact judge, pins and needs"),
+            ("test_evidence", None, " && needs.changes.result != 'skipped'", "", 'required needs closure job "test_evidence" must exist with its exact if'),
             (scripts, None, None, "", "Script checks runner job (scripts) must be a YAML mapping"),
             (scripts, None, "&& !cancelled()", "&& success()", "Script checks runner job must use !cancelled()"),
             (scripts, None, "    needs: changes\n", "    needs: changes\n    continue-on-error: true\n", "Script checks runner job must not be allowed to continue on error"),
             (scripts, None, "    needs: changes\n", "    needs: [changes]\n", "Script checks runner job must retain exact needs"),
-            ("changes", None, "    if: ${{ !github.event.pull_request.draft }}", "    if: always()", 'required needs closure job "changes" must exist with its exact if'),
+            ("changes", None, f"    if: {CHANGES_IF}", "    if: always()", 'required needs closure job "changes" must exist with its exact if'),
             ("rust_build", None, "    needs: changes\n", "    needs: {job: changes}\n", "required needs closure job rust_build has unsupported needs shape"),
             ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER != 'hosted'", "hosted runner policy"),
             ("required_contexts", None, "      - check_fast_cross_os_targets\n", "", "required needs closure changed"),
@@ -3119,7 +3152,7 @@ jobs:
         self.assertEqual(placed, [])
         self.assertEqual(registry_text(REPO_ROOT).count("rust_test_sources.py check"), 1)
         contracts = jobs["scripts_contracts"]
-        self.assertEqual(contracts["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
+        self.assertEqual(contracts["if"], MIRROR_IF)
         self.assertEqual(next(s for s in contracts["steps"] if s.get("name") == "Run script checks")["env"]["SCRIPT_CHECK_SHARD"], "contracts")
         self.assertIn("scripts_contracts", jobs["required_contexts"]["needs"])
         for source in ("src/**", "tests/**.rs", "Cargo.toml", "crates/**",
