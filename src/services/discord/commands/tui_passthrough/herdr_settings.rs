@@ -148,61 +148,35 @@ fn ready(capture: &str) -> bool {
         ))
 }
 
-/// One Escape closes a dialog left open, which would take the next prompt's Enter as its answer;
-/// it is sent only while `open` sees it, so an idle composer never gets a stray one.
-fn close_after(
-    pane: &HerdrTarget,
-    timeout: Duration,
-    reason: String,
-    open: fn(&str) -> bool,
-    what: &str,
-) -> String {
-    let closed = if screen(pane).map_or(true, |c| open(&c)) {
+fn close_after(pane: &HerdrTarget, timeout: Duration, reason: String) -> String {
+    let modal = tc::tmux_capture_indicates_claude_tui_interactive_modal;
+    let closed = if screen(pane).map_or(true, |c| modal(&c)) {
         host_input::run_herdr(pane, &[input::TuiInputAction::Escape], None).into_legacy()
     } else {
         Ok(())
     };
     match closed.and_then(|()| wait(timeout, || ready_pane(pane))) {
         Ok(()) => reason,
-        Err(why) => format!("{reason} ({what}이 남았을 수 있음: {why})"),
+        Err(why) => format!("{reason} (확인 창이 남았을 수 있음: {why})"),
     }
 }
 
-/// The selector's one option row, the only row led by a lowercase word, lists exactly the five
-/// levels; hint text around it (`Tab to toggle`, `The default effort …`) starts uppercase.
-fn effort_labels_known(overlay: &str) -> bool {
-    let Some((region, _)) = overlay
-        .rsplit_once("Effort")
-        .and_then(|(_, s)| s.split_once('←'))
-    else {
-        return false;
-    };
-    let mut rows = region
-        .lines()
-        .map(|line| {
-            line.split(|c: char| c.is_whitespace() || "[]─▲".contains(c))
-                .filter(|s| !s.is_empty())
-                .take_while(|w| w.starts_with(|c: char| c.is_ascii_lowercase()))
-                .collect::<Vec<_>>()
-        })
-        .filter(|row| !row.is_empty());
-    rows.next() == Some(vec!["low", "medium", "high", "xhigh", "max"]) && rows.next().is_none()
+fn submit(
+    pane: &HerdrTarget,
+    timeout: Duration,
+    command: String,
+    applied: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    use input::TuiInputAction::{Enter, Literal};
+    host_input::run_herdr(pane, &[Literal(command), Enter], None)
+        .into_legacy()
+        .and_then(|()| wait(timeout, applied))
+        .map_err(|reason| close_after(pane, timeout, reason))
 }
 
-/// The open `/fast` overlay's shown state; `Some(None)` when it shows neither ON nor OFF.
-fn fast_overlay(capture: &str) -> Option<Option<bool>> {
-    let (overlay, _) = capture.rsplit_once("Space to toggle")?;
-    let line = overlay
-        .lines()
-        .rev()
-        .take(8)
-        .find(|l| l.contains("Fast mode"))?;
-    Some(
-        match line.split_once("Fast mode")?.1.split_whitespace().next() {
-            Some("ON") => Some(true),
-            Some("OFF") => Some(false),
-            _ => None,
-        },
+fn with_next_step(error: String) -> String {
+    format!(
+        "{error}. 채널의 Claude 화면에 뜬 안내를 확인하고 입력을 받을 수 있게 되면 같은 명령을 다시 실행해 주세요."
     )
 }
 
@@ -275,41 +249,12 @@ pub(super) async fn effort(
     channel: ChannelId,
     level: &'static str,
 ) -> Result<(), String> {
-    // The overlay lists these left to right.
-    let steps = ["low", "medium", "high", "xhigh", "max"]
-        .into_iter()
-        .position(|listed| listed == level)
-        .ok_or("Herdr effort 선택창에 없는 값입니다")?;
     let apply = move |pane: &HerdrTarget, native: &str, after, timeout| {
-        use input::TuiInputAction::{Enter, Left, Literal, Right};
-        let send =
-            |plan: &[input::TuiInputAction]| host_input::run_herdr(pane, plan, None).into_legacy();
-        send(&[Literal("/effort".into()), Enter])?;
-        let overlay = wait(timeout, || {
-            let capture = screen(pane)?;
-            tc::tmux_capture_indicates_claude_tui_selector_open(&capture)
-                .then_some(capture)
-                .ok_or("effort overlay 열림 미확인".into())
-        })?;
-        let choose = || {
-            if !effort_labels_known(&overlay) {
-                return Err("effort 옵션 배치 미확인".to_string());
-            }
-            let mut plan = vec![Left; 4];
-            plan.extend(std::iter::repeat_n(Right, steps));
-            plan.push(Enter);
-            send(&plan)?;
-            wait(timeout, || {
-                let seen = &record(native, after).map_err(str::to_string)?["effort"]["level"];
-                (seen.as_str() == Some(level))
-                    .then_some(())
-                    .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
-            })
-            .map_err(|reason| format!("적용 미확인: {reason}"))
-        };
-        choose().map_err(|reason| {
-            let open = tc::tmux_capture_indicates_claude_tui_selector_open;
-            close_after(pane, timeout, reason, open, "effort 선택창")
+        submit(pane, timeout, format!("/effort {level}"), || {
+            let seen = &record(native, after).map_err(str::to_string)?["effort"]["level"];
+            (seen.as_str() == Some(level))
+                .then_some(())
+                .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
         })
     };
     let key = channel.get().to_string();
@@ -319,6 +264,7 @@ pub(super) async fn effort(
             .insert(key, level.to_string());
     })
     .await
+    .map_err(with_next_step)
 }
 
 /// Applies on `channel`'s pane and saves under `store`, the channel its fast setting is kept in.
@@ -356,45 +302,14 @@ pub(in crate::services::discord::commands) async fn fast(
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_secs_f64();
-        use input::TuiInputAction::{Enter, Literal};
-        let send =
-            |plan: &[input::TuiInputAction]| host_input::run_herdr(pane, plan, None).into_legacy();
-        let applied = || {
+        let command = format!("/fast {}", if next { "on" } else { "off" });
+        submit(pane, timeout, command, || {
             let seen = read(sent_at)?;
             (seen == next)
                 .then_some(())
                 .ok_or_else(|| format!("fast_mode 불일치: `{seen}`"))
-        };
-        // Older Claude toggles at once; 2.1.319 opens an overlay that applies on Space, Enter.
-        let toggle = || {
-            send(&[Literal("/fast".into()), Enter])?;
-            let opened = wait(timeout, || {
-                match screen(pane).ok().and_then(|c| fast_overlay(&c)) {
-                    Some(Some(shown)) => Ok(Some(shown)),
-                    Some(None) => Err("fast 선택창 상태 미확인".into()),
-                    None => applied().map(|()| None),
-                }
-            })
-            .map_err(|e| format!("적용 미확인: {e}"))?;
-            match opened {
-                None => Ok(()),
-                // Toggles only when the overlay agrees with the record; a typed space is Space's byte.
-                Some(shown) if shown == before => {
-                    send(&[Literal(" ".into()), Enter])?;
-                    wait(timeout, applied).map_err(|e| format!("적용 미확인: {e}"))
-                }
-                Some(_) => Err("적용 미확인: fast 선택창 상태가 기록과 다름".into()),
-            }
-        };
-        toggle().map_err(|reason| {
-            close_after(
-                pane,
-                timeout,
-                reason,
-                |c| fast_overlay(c).is_some(),
-                "fast 선택창",
-            )
-        })?;
+        })
+        .map_err(|e| format!("적용 미확인: {e}"))?;
         Ok((next, true))
     };
     let mirror = &shared.overrides.fast_mode_channels;
@@ -409,4 +324,5 @@ pub(in crate::services::discord::commands) async fn fast(
         }
     })
     .await
+    .map_err(with_next_step)
 }
