@@ -1,8 +1,4 @@
-"""Count consecutive deploys whose smoke turn scenario skipped a cell not proven idle.
-
-Keyed by scenario and cell. A skip adds one; an evaluated run (PASS/FAIL) resets to zero.
-Unreadable state counts from zero: this bookkeeping never fails the smoke.
-"""
+"""Track unevaluated deploys by scenario and cell. Exit 3 from the third consecutive skip."""
 
 from __future__ import annotations
 
@@ -51,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"skip streak state unavailable: {error}", file=sys.stderr)
         return 1
     print(count)
-    return 0
+    return 3 if count >= 3 else 0
 
 
 if __name__ == "__main__":
