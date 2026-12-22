@@ -33,6 +33,7 @@ pub(super) struct Frame {
     pub standalone_local: bool,
     pub terminal: u64,
     pub stopped: u64,
+    pub continued: u64,
     pub progress: Option<(u64, DateTime<Utc>)>,
     pub through: u64,
     pub partial: Vec<u8>,
@@ -70,6 +71,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         standalone_local: false,
         terminal: 0,
         stopped: 0,
+        continued: 0,
         progress: None,
         through: 0,
         partial: Vec::new(),
@@ -108,7 +110,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         if row["isSidechain"] == true || row["agentId"].is_string() || row["agent_id"].is_string() {
             continue;
         }
-        let closed = frame.terminal > 0 || frame.stopped > 0;
+        let closed = frame.terminal.max(frame.stopped) > frame.continued;
         let record = ClaudeRecord::new(&row);
         if record.quiet_stop_summary().is_some() {
             frame.stopped = offset;

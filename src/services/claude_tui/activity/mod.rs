@@ -144,7 +144,7 @@ fn installable(entry: &Entry, source: &Source, frame: &Frame) -> bool {
         && entry
             .frame
             .as_ref()
-            .is_none_or(|old| old.through <= frame.through)
+            .is_none_or(|old| old.through <= frame.through && old.continued <= frame.continued)
 }
 fn foreground(
     entry: &Entry,

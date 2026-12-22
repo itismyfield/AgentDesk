@@ -203,6 +203,7 @@ mod tests {
             results: HashSet::new(),
             terminal: 0,
             stopped: 0,
+            continued: 0,
             progress: None,
             through: 200,
             partial: Vec::new(),
