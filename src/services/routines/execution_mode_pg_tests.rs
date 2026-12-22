@@ -1621,14 +1621,15 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
         assert!(post.contains("Inspect the result."));
         assert!(post.contains("new result"));
     }
-    let starts = bot.starts.lock().unwrap();
-    assert_eq!(starts.len(), 2);
-    for (request, attempts) in starts.iter() {
-        assert_eq!(*attempts, 1);
-        assert!(request.prompt.contains("Inspect the result."));
-        assert!(request.prompt.contains("new result"));
+    {
+        let starts = bot.starts.lock().unwrap();
+        assert_eq!(starts.len(), 2);
+        for (request, attempts) in starts.iter() {
+            assert_eq!(*attempts, 1);
+            assert!(request.prompt.contains("Inspect the result."));
+            assert!(request.prompt.contains("new result"));
+        }
     }
-    drop(starts);
     assert_no_outbox(&pool).await;
 
     pool.close().await;
