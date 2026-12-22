@@ -473,22 +473,9 @@ fn closed_source_keeps_absorbed_input_ownership_for_a_lagging_notice_reader() {
         .attribution
         .as_mut()
         .unwrap();
-    attr.live = Some(Box::new(phase::LiveRegistration {
-        ticket: crate::domain::human_input::native_source::Ticket {
-            key: serde_json::to_value(&attr.key).unwrap(),
-            channel_id: CHANNEL,
-            source: None,
-            owning_episode: None,
-            extra: Default::default(),
-        },
-        exact_frame_hash: String::new(),
-        frame_class_hash: String::new(),
-        receipts: Vec::new(),
-        absorbed_membership: Some((20, 21)),
-        queue_refusal: None,
-        source_grant: None,
-        planned_epoch: EPOCH,
-    }));
+    attr.channel = Some(CHANNEL);
+    attr.absorbed_membership = Some((20, 21));
+    attr.planned_epoch = EPOCH;
     durable(&mut settlement, close(3)).unwrap();
     assert_eq!(
         settlement.provenance(&source(3), ReceiptKind::User, 20),
@@ -500,10 +487,7 @@ fn closed_source_keeps_absorbed_input_ownership_for_a_lagging_notice_reader() {
         .attribution
         .as_ref()
         .unwrap();
-    assert_eq!(
-        kept.live.as_ref().unwrap().absorbed_membership,
-        Some((20, 21))
-    );
+    assert_eq!(kept.absorbed_membership, Some((20, 21)));
     plan(&mut settlement, "successor", 2, 4).unwrap();
 }
 
@@ -722,6 +706,77 @@ mod store {
         let result = commit(&mut live, on("b", claim(1, 20)));
         assert_eq!(result, Err(Refused(Contested("a".into()))));
         assert_eq!(live.settlement().committed, before);
+    }
+
+    #[test]
+    fn format_four_preserves_receipt_and_pending_effect_across_two_reopens() {
+        let (dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        for event in [
+            targeted(plan_for("a", 1, 42), "run"),
+            on("a", BindSource(handle(1))),
+            on("a", MarkKeyed),
+            on("a", claim(1, 20)),
+            planned("b", 2),
+            SettlementEvent::Effect(EffectEvent::Outcome {
+                attempt: id("a"),
+                command: executed(20),
+                capture: Box::new(EffectCapture {
+                    row: None,
+                    proof: None,
+                    joined: Vec::new(),
+                    origins: Vec::new(),
+                    confirmed_at: chrono::Utc::now(),
+                    reason: EffectReason::Outcome,
+                }),
+            }),
+        ] {
+            commit(&mut store, event).unwrap();
+        }
+        drop(store);
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(disk["format"], 4);
+        assert_eq!(disk["state"]["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(disk["state"]["effects"].as_array().unwrap().len(), 1);
+        for pass in 0..2 {
+            let mut store = open(&root, Budget::default()).unwrap();
+            assert_eq!(
+                store
+                    .settlement()
+                    .provenance(&source(1), ReceiptKind::User, 20),
+                Provenance::Attempt(id("a"))
+            );
+            assert!(matches!(
+                store.settlement().attempt(&id("b")).unwrap().phase,
+                AttemptPhase::Planned {
+                    frame: Frame {
+                        hash: FrameHash::LegacyBlake3(2),
+                        ..
+                    }
+                }
+            ));
+            commit(
+                &mut store,
+                SettlementEvent::Effect(EffectEvent::Claim(id("a"))),
+            )
+            .unwrap();
+            let claim = store.settlement().effect_claim(&id("a")).unwrap();
+            assert_eq!(claim.step(), EffectStep::ObserveAck);
+            if pass == 1 {
+                commit(
+                    &mut store,
+                    SettlementEvent::Effect(EffectEvent::Ack(
+                        Box::new(claim),
+                        EffectConfirmation::Done,
+                    )),
+                )
+                .unwrap();
+                assert_eq!(store.settlement().pending_effects().count(), 0);
+            }
+        }
+        drop(root);
+        drop(dir);
     }
 
     #[test]
@@ -1296,5 +1351,16 @@ mod store {
         assert!(replay.await.is_err());
         assert_eq!(store.settlement().revision(), 2);
         assert!(!store.settlement().input_not_sent(42));
+    }
+}
+
+mod wire {
+    use super::*;
+    impl<'de> Deserialize<'de> for State {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            Format4::deserialize(deserializer)?
+                .restore()
+                .map_err(|e| serde::de::Error::custom(format!("{e:?}")))
+        }
     }
 }

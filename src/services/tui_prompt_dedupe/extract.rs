@@ -5,28 +5,18 @@ use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeR
 use crate::services::tui_input::human_frame;
 
 pub fn extract_prompt_from_hook_payload(payload: &Value) -> Option<String> {
-    for key in [
-        "prompt",
-        "user_prompt",
-        "userPrompt",
-        "message",
-        "text",
-        "input",
-    ] {
-        if let Some(prompt) = payload
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return Some(prompt.to_string());
-        }
-    }
-    payload
-        .get("payload")
-        .and_then(extract_prompt_from_hook_payload)
+    crate::services::tui_input::payload_text(
+        payload,
+        &[
+            "prompt",
+            "user_prompt",
+            "userPrompt",
+            "message",
+            "text",
+            "input",
+        ],
+    )
 }
-
 pub fn extract_codex_rollout_user_prompt(json: &Value) -> Option<String> {
     extract_codex_rollout_user_prompt_with_entry_id(json).map(|(prompt, _)| prompt)
 }

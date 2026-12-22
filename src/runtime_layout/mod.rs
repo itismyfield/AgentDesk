@@ -5,6 +5,7 @@ pub mod skill_sync;
 mod windows_links;
 
 use crate::config::{FileMemoryConfig, MemoryConfig};
+use crate::domain::bot_role::UtilityBotRole;
 use skill_sync::{ensure_managed_skills_manifest, migrate_legacy_skill_links};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -101,23 +102,59 @@ pub fn ensure_runtime_layout(root: &Path) -> Result<(), String> {
     migrate_legacy_skill_links(root)
 }
 
-pub fn migrate_provider_bots(root: &Path, path: &Path, discord: &mut crate::config::DiscordConfig) {
+pub fn migrate_discord_bots(root: &Path, path: &Path, discord: &mut crate::config::DiscordConfig) {
     for (name, legacy) in crate::config::DiscordConfig::PROVIDER_SLOTS {
-        let rename = discord.bots.contains_key(legacy);
-        if (rename && discord.bots.contains_key(name))
-            || config_merge::promote_provider_bot(root, path, name, legacy, rename).is_err()
-        {
+        let migrated = if discord.has_unmigrated_provider_slot(legacy) {
+            migrate_bot_slot(root, path, discord, name, legacy)
+        } else {
+            config_merge::remove_promoted_credential(root, name, legacy)
+        };
+        if migrated.is_err() {
             tracing::warn!(
                 name,
                 legacy,
                 "provider bot migration deferred; keeping existing slots"
             );
-            continue;
-        }
-        if let Some(bot) = discord.bots.remove(legacy) {
-            discord.bots.insert(name.to_owned(), bot);
         }
     }
+    for role in UtilityBotRole::ALL {
+        let (name, Some(legacy)) = (role.alias(), role.legacy_alias()) else {
+            continue;
+        };
+        let legacy_runs_provider = discord
+            .bots
+            .get(legacy)
+            .is_some_and(crate::config::BotConfig::runs_provider);
+        if legacy_runs_provider
+            || discord.has_unmigrated_provider_slot(name)
+            || migrate_bot_slot(root, path, discord, name, legacy).is_err()
+        {
+            tracing::warn!(
+                name,
+                legacy,
+                "utility bot migration deferred; keeping the legacy slot"
+            );
+        }
+    }
+}
+
+fn migrate_bot_slot(
+    root: &Path,
+    path: &Path,
+    discord: &mut crate::config::DiscordConfig,
+    name: &str,
+    legacy: &str,
+) -> anyhow::Result<()> {
+    let rename = discord.bots.contains_key(legacy);
+    anyhow::ensure!(
+        !rename || !discord.bots.contains_key(name),
+        "slot collision"
+    );
+    config_merge::promote_bot(root, path, name, legacy, rename)?;
+    if let Some(bot) = discord.bots.remove(legacy) {
+        discord.bots.insert(name.to_owned(), bot);
+    }
+    Ok(())
 }
 
 pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
