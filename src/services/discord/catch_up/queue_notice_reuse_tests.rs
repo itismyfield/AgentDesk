@@ -275,7 +275,11 @@ async fn recovered_delivery_ids(
 ) {
     let mut actual = Vec::new();
     while actual.len() < expected.len() {
-        actual.extend(rx.recv().await.expect("owner drove the queue"));
+        actual.extend(
+            crate::test_support::wait::await_within(rx.recv(), Duration::from_secs(10))
+                .await
+                .expect("owner drove the queue"),
+        );
     }
     assert_eq!(actual, expected.map(MessageId::get));
     assert!(matches!(

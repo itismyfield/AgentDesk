@@ -22,7 +22,6 @@ async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<Guild
 async fn discovery_guilds(
     http: &Arc<serenity::Http>,
     cached_guilds: Vec<GuildId>,
-    parents: &HashSet<u64>,
 ) -> BTreeSet<GuildId> {
     if !cached_guilds.is_empty() {
         return cached_guilds.into_iter().collect();
@@ -37,18 +36,7 @@ async fn discovery_guilds(
         {
             Ok(page) => page,
             Err(error) => {
-                if after.is_none() && mock_missing_guilds(http, &error) {
-                    for &parent in parents {
-                        if let Ok(serenity::Channel::Guild(channel)) =
-                            ChannelId::new(parent).to_channel(http).await
-                            && channel.id.get() == parent
-                        {
-                            guilds.insert(channel.guild_id);
-                        }
-                    }
-                } else {
-                    tracing::debug!(%error, "catch-up could not list guilds for O threads");
-                }
+                tracing::debug!(%error, "catch-up could not list guilds for O threads");
                 break;
             }
         };
@@ -61,16 +49,6 @@ async fn discovery_guilds(
         after = next;
     }
     guilds
-}
-
-fn mock_missing_guilds(http: &serenity::Http, error: &serenity::Error) -> bool {
-    cfg!(test)
-        && http.proxy.is_some()
-        && matches!(
-            error,
-            serenity::Error::Http(error)
-                if matches!(error.status_code().map(|code| code.as_u16()), Some(404 | 405 | 501))
-        )
 }
 
 pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
@@ -110,7 +88,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
         .get()
         .map(|ctx| ctx.cache.guilds())
         .unwrap_or_default();
-    for guild in discovery_guilds(http, cached_guilds, &parents).await {
+    for guild in discovery_guilds(http, cached_guilds).await {
         for thread in active_threads(http, guild).await {
             if thread.guild_id == guild
                 && VerifiedSurface::checked_parent(&thread).is_some_and(|id| parents.contains(&id))

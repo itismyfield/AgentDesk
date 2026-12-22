@@ -60,8 +60,7 @@ use classification::{
 use classification::{classify_catch_up_message, is_restart_gap_notice};
 #[cfg(test)]
 use clock::SystemClock;
-use deps::CatchUpDeps;
-pub(super) use deps::RegisterCandidates;
+use deps::{CatchUpDeps, RegisterCandidates};
 use handled_command::{TextCommandEvidence, defer_unrecognized_command};
 #[cfg(test)]
 use phase2::catch_up_enqueue_accepted;
@@ -424,6 +423,17 @@ fn finish_boot_history(shared: &Arc<SharedData>) {
     for channel in shared.remaining_restart_work(RestartWork::History) {
         shared.finish_restart_work(channel, RestartWork::History);
     }
+}
+
+async fn boot_catch_up<R: Future>(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    register_candidates: RegisterCandidates,
+    restore: R,
+) -> R::Output {
+    let api = SerenityCatchUpDiscordApi { http };
+    boot_catch_up_with_api(http, shared, provider, register_candidates, &api, restore).await
 }
 
 async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
