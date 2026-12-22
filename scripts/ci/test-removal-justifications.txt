@@ -80,7 +80,6 @@ agentdesk server::routes::health_api::tests::discord_bot_token_reload_router_rep
 agentdesk server::routes::health_api::tests::health_detail_reports_provider_runtime_bot_token_restart_required | removed | #10111: 봇 토큰 재적재 API 삭제
 agentdesk server::routes::memory_api::request_body_tests::memory_recall_forget_handlers_use_local_when_memento_runtime_unavailable | removed | #10111: 기억 삭제 API 삭제, 조회는 memory_recall_handler_uses_local_when_memento_runtime_unavailable이 본다
 agentdesk server::routes::message_outbox::tests::* | removed | #10111: 실패 알림 재발송 API와 감사 표 삭제
-agentdesk server::routes::onboarding::join_tests::add_device_advertises_the_tailnet_host_with_the_loopback_databases_port_and_name | removed | i9018-join-shared-pg (landing train): test removed by the item, justification row restored at assembly
 agentdesk server::routes::pr_summary::tests::* | removed | #10111: PR 요약 API와 캐시 삭제
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::load_memento_feedback_counts_returns_persisted_writer_values_pg | removed | #10111: memento 통계 API 삭제
 agentdesk server::test_phase_runs::tests::* | removed | #10111: 시험 단계 실행 API 삭제
