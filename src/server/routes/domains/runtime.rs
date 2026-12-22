@@ -2,9 +2,9 @@
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
-    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, health_api, hooks,
-    monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
-    termination_events, transcript_rotation,
+    channel_clear_api, cluster, decision_api, decision_inbox, decisions, dispatched_sessions,
+    health_api, hooks, monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api,
+    queued_inputs_api, termination_events, transcript_rotation, user_session,
 };
 use axum::{
     Router,
@@ -152,6 +152,16 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/decisions/{id}", get(decisions::show))
             .route("/decisions/{id}/reply", post(decisions::reply))
             .route("/decisions/{id}/close", post(decisions::close))
+            .route("/decision-inbox", get(decision_inbox::list))
+            .route("/decision-inbox/{request_id}", get(decision_inbox::detail))
+            .route(
+                "/decision-inbox/{request_id}/selection",
+                post(decision_inbox::select),
+            )
+            .route(
+                "/decision-inbox/{request_id}/opinions",
+                post(decision_inbox::opine),
+            )
             .route("/agents/{id}/prompt-audit", get(prompt_audit::prompt))
             .route("/agents/{id}/anchors", get(prompt_audit::anchors))
             .route(
@@ -170,10 +180,27 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/internal/node-probe/readiness",
                 post(cluster::probe_local_readiness),
             )
+            .merge(user_session_routes())
             .merge(herdr_routes()),
         state,
     )
     .merge(handoff)
+}
+
+fn user_session_routes() -> ApiRouter {
+    Router::new()
+        .route(
+            "/user-session",
+            get(user_session::show)
+                .post(user_session::issue)
+                .delete(user_session::revoke),
+        )
+        .route("/user-session/pairings", post(user_session::open_pairing))
+        .route(
+            "/user-session/pairings/{pairing_id}",
+            get(user_session::pairing),
+        )
+        .layer(axum::middleware::map_response(user_session::no_store))
 }
 
 /// Herdr hosting exists only on unix; elsewhere `/herdr/terminate` answers 404.

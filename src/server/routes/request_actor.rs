@@ -1,0 +1,217 @@
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use sqlx::PgPool;
+
+use super::AppState;
+use super::respond::{dashboard_pool, database_unavailable, refusal};
+use crate::db::user_sessions::{self, UserSession};
+use crate::error::{AppError, AppResult, ErrorCode};
+use crate::server::dashboard_auth::DashboardAccess;
+
+const SESSION_COOKIE: &str = "adk_user_session";
+const SESSION_SECONDS: u32 = 7_776_000;
+
+pub(super) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .find_map(|cookie| cookie.trim().strip_prefix(name)?.strip_prefix('='))
+}
+
+pub(super) fn set_cookie(
+    name: &str,
+    token: &str,
+    max_age: u32,
+    secure: bool,
+) -> AppResult<HeaderValue> {
+    let secure = if secure { "; Secure" } else { "" };
+    let cookie =
+        format!("{name}={token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age={max_age}{secure}");
+    let mut value = HeaderValue::from_str(&cookie)
+        .map_err(|_| AppError::internal("cookie could not be written"))?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+pub(super) fn session_cookie(token: &str, secure: bool) -> AppResult<HeaderValue> {
+    set_cookie(SESSION_COOKIE, token, SESSION_SECONDS, secure)
+}
+
+pub(super) fn cleared_session_cookie(secure: bool) -> AppResult<HeaderValue> {
+    set_cookie(SESSION_COOKIE, "", 0, secure)
+}
+
+pub(super) fn session_token(headers: &HeaderMap) -> Option<&str> {
+    cookie(headers, SESSION_COOKIE)
+}
+
+pub(super) fn same_origin(access: &DashboardAccess, headers: &HeaderMap) -> AppResult<bool> {
+    let origin = access.request_origin(headers).map_err(|_| {
+        refusal(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Policy,
+            "origin_mismatch",
+            "request origin does not match this host",
+        )
+    })?;
+    Ok(origin.starts_with("https://"))
+}
+
+pub(super) struct SignedIn {
+    pub user: UserSession,
+    pub is_owner: bool,
+    reissued: Option<HeaderValue>,
+}
+
+impl SignedIn {
+    async fn admitted(
+        pool: &PgPool,
+        state: &AppState,
+        (token, mut user): (&str, UserSession),
+    ) -> AppResult<Self> {
+        let owner = state.config.discord.owner_id.filter(|id| *id != 0);
+        let is_owner = user.role == "owner"
+            && owner.is_some_and(|owner| owner.to_string() == user.discord_user_id);
+        let mut reissued = None;
+        if is_owner
+            && user.renewal_due
+            && let Some(expires_at) = user_sessions::renew(pool, &user_sessions::hash(token))
+                .await
+                .map_err(database_unavailable)?
+        {
+            user.expires_at = expires_at;
+            reissued = Some(session_cookie(token, user.secure)?);
+        }
+        Ok(Self {
+            user,
+            is_owner,
+            reissued,
+        })
+    }
+
+    pub fn answer(self, response: impl IntoResponse) -> Response {
+        let mut response = response.into_response();
+        if let Some(cookie) = self.reissued {
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+        }
+        response
+    }
+}
+
+async fn presented<'a>(
+    pool: &PgPool,
+    headers: &'a HeaderMap,
+) -> AppResult<Option<(&'a str, UserSession)>> {
+    let Some(token) = session_token(headers) else {
+        return Ok(None);
+    };
+    let session = user_sessions::session(pool, &user_sessions::hash(token)).await;
+    Ok(session
+        .map_err(database_unavailable)?
+        .map(|user| (token, user)))
+}
+
+pub(super) async fn signed_in(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> AppResult<Option<SignedIn>> {
+    let pool = dashboard_pool(state)?;
+    match presented(pool, headers).await? {
+        Some(session) => SignedIn::admitted(pool, state, session).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+pub(super) enum RequestActor {
+    User(Box<SignedIn>),
+    Agent(String),
+}
+
+pub(super) enum Unresolved {
+    Required,
+    Ambiguous,
+    Failed(AppError),
+}
+
+impl From<AppError> for Unresolved {
+    fn from(error: AppError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<Unresolved> for AppError {
+    fn from(unresolved: Unresolved) -> Self {
+        match unresolved {
+            Unresolved::Required => refusal(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Policy,
+                "actor_required",
+                "a user session or a registered X-Agent-Id is required",
+            ),
+            Unresolved::Ambiguous => refusal(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Validation,
+                "actor_ambiguous",
+                "send either a user session or X-Agent-Id, not both",
+            ),
+            Unresolved::Failed(error) => error,
+        }
+    }
+}
+
+pub(super) async fn resolve(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<RequestActor, Unresolved> {
+    let pool = dashboard_pool(state)?;
+    let session = presented(pool, headers).await?;
+    let claimed = headers
+        .get("x-agent-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let agent = match claimed {
+        Some(id) => crate::services::agents::query::agent_exists_pg(pool, id)
+            .await
+            .map_err(database_unavailable)?
+            .then(|| id.to_string()),
+        None => None,
+    };
+    match (session, agent) {
+        (Some(_), Some(_)) => Err(Unresolved::Ambiguous),
+        (Some(session), None) => {
+            let user = SignedIn::admitted(pool, state, session).await?;
+            Ok(RequestActor::User(Box::new(user)))
+        }
+        (None, Some(id)) => Ok(RequestActor::Agent(id)),
+        (None, None) => Err(Unresolved::Required),
+    }
+}
+
+pub(super) async fn require_owner(state: &AppState, headers: &HeaderMap) -> AppResult<SignedIn> {
+    let session_required = || {
+        refusal(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Policy,
+            "user_session_required",
+            "connect this device before making this change",
+        )
+    };
+    match resolve(state, headers).await {
+        Ok(RequestActor::User(user)) if user.is_owner => Ok(*user),
+        Ok(RequestActor::User(_)) => Err(refusal(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Policy,
+            "owner_required",
+            "only the owner may make this change",
+        )),
+        Ok(RequestActor::Agent(agent_id)) => {
+            tracing::warn!(%agent_id, "an agent tried to make an owner's change");
+            Err(session_required())
+        }
+        Err(Unresolved::Required) => Err(session_required()),
+        Err(unresolved) => Err(unresolved.into()),
+    }
+}

@@ -16,6 +16,7 @@ pub mod claude_accounts_api;
 pub mod cluster;
 pub mod cron_api;
 mod decision_api;
+mod decision_inbox;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
@@ -51,6 +52,7 @@ mod queue_api;
 mod queued_inputs_api;
 pub mod receipt;
 mod release_notes;
+mod request_actor;
 mod respond;
 mod route_calls;
 pub mod routines;
@@ -65,6 +67,7 @@ pub mod stats;
 mod telemetry_latency;
 pub mod termination_events;
 mod transcript_rotation;
+mod user_session;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]
 mod herdr_terminate;

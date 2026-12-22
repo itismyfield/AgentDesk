@@ -2,7 +2,7 @@ use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 
 use super::{followup, publication, runtime};
-use crate::db::decisions::discussion as store;
+use crate::db::decisions::discussion::{self as store, Admission, Source};
 use crate::db::decisions::requests::{self, Lifecycle, RequestRow};
 use crate::services::discord::{Data, Error, SharedData};
 
@@ -54,8 +54,10 @@ pub(super) async fn select(
     let index = (request.button_handles.iter()).position(|id| *id == click.data.custom_id);
     match index.filter(|_| starter) {
         Some(index) => {
-            let source = (click.user.id.get(), click.id.get());
-            admit(pool, &request, source, Some(index), "").await
+            let source = Source::Discord(click.id.get());
+            let input = (click.user.id.get(), source);
+            let admission = admit(pool, &request, input, Some(index), "").await?;
+            Ok(matches!(admission, Admission::Recorded(_)))
         }
         None => Ok(false),
     }
@@ -88,9 +90,10 @@ async fn record(
     {
         return Ok(());
     }
-    let source = (message.author.id.get(), message.id.get());
+    let source = Source::Discord(message.id.get());
     let index = classify(request, said);
-    admit(pool, request, source, index, &message.content).await?;
+    let input = (message.author.id.get(), source);
+    admit(pool, request, input, index, &message.content).await?;
     Ok(())
 }
 
@@ -135,13 +138,13 @@ pub(super) fn classify(request: &RequestRow, said: &str) -> Option<usize> {
     })
 }
 
-pub(super) async fn admit(
+pub(crate) async fn admit(
     pool: &PgPool,
     request: &RequestRow,
-    source: (u64, u64),
+    input: (u64, Source),
     index: Option<usize>,
     said: &str,
-) -> Result<bool, Error> {
+) -> Result<Admission, Error> {
     let (request_ref, title) = (&request.request_ref, &request.title);
     let text = match index {
         Some(index) => {
@@ -159,9 +162,9 @@ pub(super) async fn admit(
         None => format!("[사용자 의견 ref={request_ref}] {title} → 선택지 밖 의견: {said}"),
     };
     let ordinal = index.map(|index| index as i16 + 1);
-    let admitted = store::admit(pool, request, source, ordinal, &text).await?;
-    if admitted {
+    let admission = store::admit(pool, request, input, ordinal, &text).await?;
+    if matches!(admission, Admission::Recorded(_)) {
         runtime::wake();
     }
-    Ok(admitted)
+    Ok(admission)
 }

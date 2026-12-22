@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, Request, header};
 use tower::ServiceExt;
 
 use super::*;
-use crate::services::discord::{Data, router};
+use crate::services::discord::{Data, router, user_pairing};
 use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
@@ -94,7 +94,9 @@ impl Rig {
         )
     }
 
-    fn start_bot(&self) {}
+    fn start_bot(&self) {
+        user_pairing::spawn(&self.shared);
+    }
 
     async fn second_bot(&self) -> Arc<SharedData> {
         let shared = discord::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
@@ -103,6 +105,7 @@ impl Rig {
         assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
         let ordering = std::sync::atomic::Ordering::SeqCst;
         shared.bot_connected.store(true, ordering);
+        user_pairing::spawn(&shared);
         shared
     }
 

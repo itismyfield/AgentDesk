@@ -907,6 +907,18 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "not_null_column:decision_requests.uploads",
             ],
         ),
+        (
+            252,
+            &[
+                "table:dashboard_users",
+                "table:user_session_pairings",
+                "table:user_sessions",
+                "not_null_column:decision_input_events.source",
+                "index:idx_decision_requests_newest",
+                "function:adk_notify_dashboard",
+                "function:adk_notify_decision",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {

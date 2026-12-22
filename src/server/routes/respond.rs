@@ -1,6 +1,6 @@
 //! JSON reply shapes shared by route handlers.
 
-use axum::{Json, http::StatusCode};
+use axum::{Json, extract::rejection::JsonRejection, http::StatusCode};
 use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -34,6 +34,42 @@ pub(super) fn fail(status: StatusCode, error: impl AsRef<str>) -> Reply {
 
 pub(super) fn pool_unavailable() -> Reply {
     error(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE)
+}
+
+pub(super) fn refusal(
+    status: StatusCode,
+    code: ErrorCode,
+    reason: &str,
+    message: &str,
+) -> AppError {
+    AppError::new(status, code, message).with_context("reason", reason)
+}
+
+pub(super) fn dashboard_pool(state: &super::AppState) -> AppResult<&PgPool> {
+    state
+        .pg_pool_ref()
+        .ok_or_else(|| database_unavailable(POOL_UNAVAILABLE))
+}
+
+pub(super) fn database_unavailable(error: impl std::fmt::Display) -> AppError {
+    tracing::warn!(%error, "dashboard request could not use postgres");
+    refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::Database,
+        "database_unavailable",
+        "database unavailable",
+    )
+}
+
+pub(super) fn strict_body<T>(body: Result<Json<T>, JsonRejection>) -> AppResult<T> {
+    body.map(|Json(body)| body).map_err(|error| {
+        refusal(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::Validation,
+            "invalid_body",
+            &error.body_text(),
+        )
+    })
 }
 
 fn require_pool(pool: Option<&PgPool>, code: ErrorCode) -> AppResult<&PgPool> {
