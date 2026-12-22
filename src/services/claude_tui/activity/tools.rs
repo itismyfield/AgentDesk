@@ -184,6 +184,8 @@ mod tests {
                 len: 200,
                 modified: SystemTime::UNIX_EPOCH,
             },
+            local_command: Default::default(),
+            standalone_local: false,
             turn: Some(Turn {
                 floor: 10,
                 prompt: Some("root-a".into()),

@@ -1,5 +1,7 @@
 //! Bounded transcript evidence, including the terminal and activity before a completed compact.
-use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::agent_protocol::claude_record::{
+    ClaudeKind as Kind, ClaudeRecord, LocalCommand,
+};
 use crate::services::tui_turn_state::{CompactionStep, IdleCompaction, claude_interrupt_text};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -118,6 +120,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         cleared_by: None,
         continues: false,
     };
+    let mut local_command = LocalCommand::default();
     let mut after_mode = false;
     let (mut compaction, mut before) = (IdleCompaction::default(), None);
     while reader.read_until(b'\n', &mut line).ok()? > 0 {
@@ -133,6 +136,10 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             continue;
         }
         let identified = row.record_session(&mut tail.native)?;
+        let local_end = local_command.observe(&record, record_start == 0);
+        if local_command.pending() && tail.end == End::None && !tail.empty {
+            local_command = LocalCommand::default();
+        }
         let step = compaction.step(row);
         if start > 0
             && bytes == 256 * 1024
@@ -176,7 +183,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             tail.activity_at = timestamp(&record);
         }
         match row.kind {
-            Kind::Result | Kind::TurnDuration => {
+            kind if local_end || matches!(kind, Kind::Result | Kind::TurnDuration) => {
                 tail.end = End::Hard;
                 tail.terminal = offset;
                 tail.empty = false;
@@ -304,4 +311,14 @@ fn timestamp(record: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
         .as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|t| t.to_utc())
+}
+
+#[cfg(test)]
+#[test]
+fn local_command_during_tool_does_not_prove_readiness() {
+    let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl");
+    let command = include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), format!("{tool}{command}")).unwrap();
+    assert_eq!(read(file.path()).unwrap().end, End::None);
 }

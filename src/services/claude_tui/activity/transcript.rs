@@ -1,5 +1,6 @@
 //! Complete root records only; the screen and file age never establish activity.
 use super::source::{Source, Stamp};
+use crate::services::agent_protocol::claude_record::LocalCommand;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -28,6 +29,8 @@ pub(super) struct Frame {
     pub turn: Option<Turn>,
     pub uses: HashMap<String, Invocation>,
     pub results: HashSet<String>,
+    pub local_command: LocalCommand,
+    pub standalone_local: bool,
     pub terminal: u64,
     pub progress: Option<(u64, DateTime<Utc>)>,
     pub through: u64,
@@ -62,6 +65,8 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         turn: None,
         uses: HashMap::new(),
         results: HashSet::new(),
+        local_command: LocalCommand::default(),
+        standalone_local: false,
         terminal: 0,
         progress: None,
         through: 0,
@@ -124,7 +129,17 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
                 "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
             )
         });
-        let terminal = row["type"] == "result"
+        let local_end = frame.local_command.observe(&row, floor == 0);
+        frame.standalone_local = local_end && floor == 0;
+        if frame.local_command.pending()
+            && frame.terminal == 0
+            && (frame.turn.is_some() || !frame.uses.is_empty() || frame.progress.is_some())
+        {
+            frame.local_command = LocalCommand::default();
+            continue;
+        }
+        let terminal = local_end
+            || row["type"] == "result"
             || (row["type"] == "system" && row["subtype"] == "turn_duration")
             || interrupted;
         if terminal {
@@ -218,4 +233,116 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         frame.children.observe_record(frame.turn.as_ref(), &row);
     }
     (source.stamp().as_ref() == Some(&frame.stamp)).then_some(frame)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::super::{Entry, Foreground, foreground};
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    fn fixture_source(file: &tempfile::NamedTempFile) -> Source {
+        let meta = file.as_file().metadata().unwrap();
+        Source {
+            session: "fixture".into(),
+            channel: 0,
+            owner: "fixture".into(),
+            host: None,
+            nonce: "fixture".into(),
+            native: "010fc561-79d3-414b-86db-2c86b8acb843".into(),
+            path: file.path().into(),
+            file: (meta.dev(), meta.ino()),
+            visit: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn local_command_closes_remote_letter_even_across_reads() {
+        use std::io::Write;
+        let transcript =
+            include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
+        let (prompt, output) = transcript.split_once('\n').unwrap();
+        for prefix in [format!("{prompt}\n"), String::new()] {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            let source = fixture_source(&file);
+            file.write_all(prefix.as_bytes()).unwrap();
+            let frame = read(&source, None).unwrap();
+            assert_eq!(frame.turn.is_some(), !prefix.is_empty());
+            file.write_all(output.as_bytes()).unwrap();
+            let frame = read(&source, Some(frame)).unwrap();
+            assert_eq!(frame.terminal, frame.through);
+            assert_eq!(
+                foreground(&Entry::default(), &frame, Utc::now(), false, false),
+                Foreground::Idle
+            );
+            assert_eq!(
+                crate::services::tui_turn_state::observe_claude_jsonl_turn_state(file.path()),
+                crate::services::tui_turn_state::TuiTurnState::Idle
+            );
+            let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl")
+                .lines()
+                .nth(1)
+                .unwrap();
+            writeln!(file, "{tool}").unwrap();
+            file.write_all(transcript.as_bytes()).unwrap();
+            let frame = read(&source, Some(frame)).unwrap();
+            assert_eq!(frame.terminal, 0);
+            assert!(frame.uses.contains_key("running"));
+            assert!(
+                crate::services::tui_turn_state::observe_claude_jsonl_turn_state(file.path())
+                    .is_busy()
+            );
+            assert!(
+                !crate::services::tui_turn_state::jsonl_strict_terminator_idle(
+                    &crate::services::provider::ProviderKind::Claude,
+                    file.path()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn local_command_preserves_open_turn_before_during_and_after_tool() {
+        use crate::services::provider::ProviderKind;
+        use crate::services::tui_turn_state::{
+            jsonl_strict_terminator_idle, observe_claude_jsonl_turn_state,
+        };
+        let command = include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
+        let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl");
+        let user = tool.lines().next().unwrap();
+        let result = serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"running"}]}});
+        for (prefix, running) in [
+            (format!("{user}\n"), false),
+            (tool.to_owned(), true),
+            (format!("{tool}{result}\n"), false),
+        ] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), format!("{prefix}{command}")).unwrap();
+            let source = fixture_source(&file);
+            let frame = read(&source, None).unwrap();
+            let turn = frame.turn.as_ref().unwrap();
+            assert_eq!(turn.prompt.as_deref(), Some("real"));
+            assert_eq!(frame.terminal, 0);
+            if running {
+                assert!(frame.uses.contains_key("running"));
+            } else {
+                let status = |prompted| {
+                    foreground(
+                        &Entry::default(),
+                        &frame,
+                        turn.at + chrono::Duration::seconds(2),
+                        false,
+                        prompted,
+                    )
+                };
+                assert_eq!(status(true), Foreground::Generating);
+                assert_eq!(status(false), Foreground::Submitted);
+            }
+            assert!(observe_claude_jsonl_turn_state(file.path()).is_busy());
+            assert!(!jsonl_strict_terminator_idle(
+                &ProviderKind::Claude,
+                file.path()
+            ));
+        }
+    }
 }

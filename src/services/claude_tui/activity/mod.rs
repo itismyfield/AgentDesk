@@ -156,12 +156,15 @@ fn foreground(
     if entry.tainted || !frame.caught_up() || entry.tools.uncertain() {
         return Foreground::Unknown;
     }
-    let Some(turn) = &frame.turn else {
-        return Foreground::Unknown;
-    };
     if frame.stamp.len <= entry.continuation {
         return Foreground::Unknown;
     }
+    if frame.standalone_local {
+        return Foreground::Idle;
+    }
+    let Some(turn) = &frame.turn else {
+        return Foreground::Unknown;
+    };
     if frame.terminal > turn.floor && frame.terminal > entry.continuation {
         return Foreground::Idle;
     }
@@ -178,7 +181,7 @@ fn foreground(
     {
         return Foreground::Generating;
     }
-    if frame.uses.is_empty()
+    if frame.uses.keys().all(|id| frame.results.contains(id))
         && frame.progress.is_none()
         && now >= turn.at
         && now - turn.at < tools::TOOL_LEASE
