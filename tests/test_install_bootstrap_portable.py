@@ -10,6 +10,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
 import yaml
 
@@ -702,6 +703,7 @@ else:
             "PATH": f"{fakebin}:{env['PATH']}", "HOME": str(home), "TMPDIR": str(tmpdir),
             "AGENTDESK_INSTALL_REPO": "example/AgentDesk", "AGENTDESK_INSTALL_DIR": str(runtime),
             "AGENTDESK_CODESIGN_IDENTITY": "-", "AGENTDESK_BUNDLE_ID": "org.example.agentdesk",
+            "AGENTDESK_INSTALL_DATABASE_URL": "postgres://fixture@127.0.0.1/fixture",
             "FIXTURE_ROOT": str(fixture), "FIXTURE_MODE": mode,
             "FIXTURE_ARCHIVE": str(temp / "release.tar.gz"),
             "FIXTURE_CHECKSUMS": str(temp / "checksums.txt"),
@@ -802,15 +804,41 @@ else:
     @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
     def test_source_build_fallback_installs_into_fresh_sandbox(self):
         temp, runtime, fixture, env = self.installer_sandbox("source")
+        password = """p@s:s/w?o#r'd"\\$HOME é"""
+        encoded = quote(password, safe="")
+        base = f"postgres://desk%40user:{encoded}@db.example:6543"
+        for case, url in (
+            ("missing", ""), ("unsupported_option", f"{base}/desk?sslmode=require"),
+            ("no_database", base), ("unencoded_password", f"postgres://desk:{password}@db.example/desk"),
+            ("no_user", "postgres://db.example/desk"), ("other_scheme", "mysql://desk@db.example/desk"),
+        ):
+            with self.subTest(case=case):
+                rejected = self.install_fixture(fixture, {**env, "AGENTDESK_INSTALL_DATABASE_URL": url})
+                log = rejected.stdout + rejected.stderr
+                self.assertNotEqual(rejected.returncode, 0, log)
+                self.assertIn("AGENTDESK_INSTALL_DATABASE_URL", log)
+                self.assertNotIn(password, log)
+                self.assertNotIn(encoded, log)
+                self.assertEqual(list((temp / "fresh-home").iterdir()), [])
+                self.assertFalse(Path(env["FIXTURE_RELEASE_LOG"]).exists())
+                self.assertFalse(Path(env["FIXTURE_LAUNCH_COUNT"]).exists())
         result = self.install_fixture(fixture, {
             **env, "AGENTDESK_CODESIGN_IDENTITY": "", "AGENTDESK_BUNDLE_ID": "",
+            "AGENTDESK_INSTALL_DATABASE_URL": f"{base}/desk",
         })
         self.assert_installed_fixture(runtime, result)
+        self.assertNotIn(password, result.stdout + result.stderr)
+        self.assertNotIn(encoded, result.stdout + result.stderr)
         self.assertEqual(Path(env["FIXTURE_SIGN_LOG"]).read_text().splitlines(), ["-"])
         self.assertIn('fixture-identifier=org.agentdesk.cli', (runtime / "bin/agentdesk").read_text())
         home = temp / "fresh-home"
         config = runtime / "config/agentdesk.yaml"
         self.assertTrue(config.is_file(), result.stdout)
+        self.assertEqual(yaml.safe_load(config.read_text(encoding="utf-8"))["database"], {
+            "enabled": True, "host": "db.example", "port": 6543, "dbname": "desk",
+            "user": "desk@user", "password": password,
+        })
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         self.assertFalse((runtime / "agentdesk.yaml").exists())
         self.assertFalse((home / "Library/LaunchAgents/com.agentdesk.release.plist").exists())
         plists = list((home / "Library/LaunchAgents").glob("com.agentdesk.release.sandbox-release.*.plist"))
@@ -825,6 +853,14 @@ else:
             "https://api.github.com/repos/example/AgentDesk/releases/latest",
             "fetch refs/heads/main",
         ])
+        _, runtime, fixture, env = self.installer_sandbox("source")
+        existing = runtime / "config/agentdesk.yaml"
+        existing.parent.mkdir(parents=True)
+        existing.write_text("operator config\n", encoding="utf-8")
+        self.assert_installed_fixture(runtime, self.install_fixture(
+            fixture, {**env, "AGENTDESK_INSTALL_DATABASE_URL": ""},
+        ))
+        self.assertEqual(existing.read_text(encoding="utf-8"), "operator config\n")
 
     @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
     def test_release_installs_all_assets_into_fresh_sandbox(self):
