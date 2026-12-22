@@ -2,7 +2,6 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude::herdr_turn::{
     Attached, HerdrTurn, not_held, submit_for_test, submit_owned_for_test,
 };
-use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::discord::health::v2_cold_bootstrap;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
@@ -134,87 +133,47 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
                     hook_endpoint: None,
                     cancel: None,
                 };
-                let _launching =
-                    crate::services::herdr_launch::clear_epoch::Launching::enter_for_test(
-                        &turn.owner,
-                    )
-                    .unwrap();
-                let saved_clear = Arc::new(std::sync::Mutex::new(None));
-                let _check = clear_checked.then(|| {
-                    let saved = saved_clear.clone();
-                    let owner = turn.owner.clone();
-                    crate::services::herdr_launch::clear_epoch::test_support::watch(
-                        &turn.owner,
-                        crate::services::herdr_launch::clear_epoch::test_support::Point::Checked,
-                        move || {
-                            *saved.lock().unwrap() =
-                                Some(crate::services::herdr_launch::clear_epoch::begin_clear(
-                                    &owner.provider,
-                                    &owner.discord_token_hash,
-                                    1,
-                                ));
-                        },
-                    )
-                });
-
-                let _watch = refuse_commit.then(|| {
-                    use crate::services::discord::runtime_store::durable_probe::{
-                        Plan, Step, Watch,
-                    };
-                    Watch::new(
-                        &commit_path,
-                        Plan {
-                            fail: vec![Step::ParentSync],
-                            ..Default::default()
-                        },
-                    )
-                });
-                if worker_clear {
-                    let owner = turn.owner.clone();
-                    let frame = frame.clone();
-                    let runtime = tokio::runtime::Handle::current();
-                    let hook: crate::services::claude_tui::owner_input::LaunchHook =
-                        Box::new(move |_, _, _, _, submit| {
-                            let _clear = crate::services::herdr_launch::clear_epoch::begin_clear(
-                                &owner.provider,
-                                &owner.discord_token_hash,
-                                1,
+                owned_launch::with_attempt(
+                    &turn.owner,
+                    turn.channel_id,
+                    clear_checked,
+                    refuse_commit.then_some(commit_path.as_path()),
+                    || {
+                        if worker_clear {
+                            let hook = owned_launch::worker(
+                                turn.owner.clone(),
+                                turn.channel_id,
+                                frame.clone(),
+                                install_worker,
                             );
-                            adk_test_support::test_support::wait::join_within(
-                                std::thread::spawn(move || {
-                                    install_worker();
-                                    let _runtime = runtime.enter();
-                                    submit(frame).map_err(SubmissionError::into_legacy)
-                                }),
-                                std::time::Duration::from_secs(10),
+                            submit_owned_for_test(
+                                &turn,
+                                hook,
+                                (
+                                    crate::services::claude_tui::owner_input::Lineage::Created,
+                                    None,
+                                ),
+                                attached,
+                                &tx,
                             )
-                        });
-                    submit_owned_for_test(
-                        &turn,
-                        hook,
-                        (
-                            crate::services::claude_tui::owner_input::Lineage::Created,
-                            None,
-                        ),
-                        attached,
-                        &tx,
-                    )
-                    .map(Some)
-                } else {
-                    let result = submit_for_test(&turn, attached, &tx);
-                    if result.is_ok() {
-                        let clear = crate::services::herdr_launch::clear_epoch::begin_clear(
-                            &turn.owner.provider,
-                            &turn.owner.discord_token_hash,
-                            1,
-                        );
-                        assert!(
-                            !clear.overlapped_startup(),
-                            "physical submit ends startup before Source observation"
-                        );
-                    }
-                    result
-                }
+                            .map(Some)
+                        } else {
+                            let result = submit_for_test(&turn, attached, &tx);
+                            if result.is_ok() {
+                                let clear = crate::services::herdr_launch::clear_epoch::begin_clear(
+                                    &turn.owner.provider,
+                                    &turn.owner.discord_token_hash,
+                                    1,
+                                );
+                                assert!(
+                                    !clear.overlapped_startup(),
+                                    "physical submit ends startup before Source observation"
+                                );
+                            }
+                            result
+                        }
+                    },
+                )
             },
         ))
         .unwrap();
@@ -243,23 +202,12 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
         return;
     }
     if refuse_commit {
-        assert_eq!(
+        owned_launch::refused(
+            &owner_snapshot,
+            NONCE,
+            prompt,
             rig.sends().len(),
-            0,
-            "refused owner commit permits no Herdr content or Enter"
-        );
-        assert!(
             result.is_err(),
-            "payload commit refusal must reach the caller"
-        );
-        assert_eq!(
-            owner_snapshot["head_injection"]["payload_window"]["kind"],
-            "bootstrap"
-        );
-        assert_eq!(owner_snapshot["head_injection"]["original"]["text"], prompt);
-        assert!(
-            not_held(NONCE).is_err(),
-            "refused first input preserves its provider hold"
         );
         return;
     }
@@ -578,4 +526,86 @@ fn cold_herdr_thread_first_reservation_pg() {
         db.drop().await;
     });
     drop((entered, admission, hosts, override_guard, root_guard));
+}
+
+pub(super) mod owned_launch {
+    use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+    use crate::services::{
+        claude_tui::{guarded_outcome::SubmissionError, owner_input::LaunchHook},
+        discord::runtime_store::durable_probe::{Plan, Step, Watch},
+        herdr_launch::clear_epoch::{
+            self,
+            test_support::{Point, watch},
+        },
+    };
+    use std::sync::{Arc, Mutex};
+    fn clear(owner: &HostedOwner, channel: u64) -> clear_epoch::ClearGuard {
+        clear_epoch::begin_clear(&owner.provider, &owner.discord_token_hash, channel)
+    }
+    pub(crate) fn with_attempt<R>(
+        owner: &HostedOwner,
+        channel: u64,
+        clear_checked: bool,
+        fail_sync: Option<&std::path::Path>,
+        submit: impl FnOnce() -> R,
+    ) -> R {
+        let launching = clear_epoch::Launching::enter_for_test(owner).unwrap();
+        let saved = Arc::new(Mutex::new(None));
+        let check = clear_checked.then(|| {
+            let saved = saved.clone();
+            let watched = owner.clone();
+            watch(owner, Point::Checked, move || {
+                *saved.lock().unwrap() = Some(clear(&watched, channel))
+            })
+        });
+        let failure = fail_sync.map(|path| {
+            Watch::new(
+                path,
+                Plan {
+                    fail: vec![Step::ParentSync],
+                    ..Default::default()
+                },
+            )
+        });
+        let result = submit();
+        drop((failure, check, saved, launching));
+        result
+    }
+    pub(crate) fn worker(
+        owner: HostedOwner,
+        channel: u64,
+        frame: String,
+        install: impl FnOnce() + Send + 'static,
+    ) -> LaunchHook {
+        let runtime = tokio::runtime::Handle::current();
+        Box::new(move |_, _, _, _, submit| {
+            let clearing = clear(&owner, channel);
+            let result = adk_test_support::test_support::wait::join_within(
+                std::thread::spawn(move || {
+                    install();
+                    let entered = runtime.enter();
+                    let result = submit(frame).map_err(SubmissionError::into_legacy);
+                    drop(entered);
+                    result
+                }),
+                std::time::Duration::from_secs(10),
+            );
+            drop(clearing);
+            result
+        })
+    }
+    pub(crate) fn refused(
+        snapshot: &serde_json::Value,
+        nonce: &str,
+        prompt: &str,
+        keys: usize,
+        failed: bool,
+    ) {
+        assert_eq!(keys, 0);
+        assert!(failed);
+        let head = &snapshot["head_injection"];
+        assert_eq!(head["payload_window"]["kind"], "bootstrap");
+        assert_eq!(head["original"]["text"], prompt);
+        assert!(crate::services::claude::herdr_turn::not_held(nonce).is_err());
+    }
 }

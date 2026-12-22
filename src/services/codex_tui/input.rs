@@ -90,10 +90,9 @@ pub(crate) use super::host_input::submit_codex_followup_prompt;
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HostKey;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
-use crate::services::tui_input::literal_chunks::split_literal_chunks;
+pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Notify;
-const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 
 #[cfg(unix)]
 pub mod compact;
@@ -126,7 +125,7 @@ const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
 const PROMPT_READY_DEBUG_TAIL_BYTES: usize = 4096;
 
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
-pub const FOLLOWUP_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(45);
+pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 const FRESH_PROMPT_READY_EVENT_BUDGET: Duration = Duration::from_millis(1500);
 const FOLLOWUP_PROMPT_READY_EVENT_BUDGET: Duration = Duration::from_millis(1500);
 /// Post-turn handoff probe budget. Sized to fit inside the turn-bridge
@@ -155,20 +154,8 @@ pub enum PromptReadinessKind {
     PostTurnHandoff,
 }
 
-/// Resolve the Follow-up readiness budget from the live config snapshot,
-/// falling back to the compiled-in 45s default. `config_live_reload::current()`
-/// returns `None` before boot install and in unit tests, so the const stays the
-/// safe fallback. A configured `0` is treated as unset to avoid an
-/// immediate-timeout footgun. See `RuntimeSettingsConfig::followup_prompt_ready_timeout_secs`.
 fn followup_prompt_ready_timeout() -> Duration {
-    crate::config_live_reload::current()
-        .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)
-        .filter(|secs| *secs > 0)
-        // Clamp to a generous upper bound (24h) so a bad hot-reload value (e.g.
-        // u64::MAX) cannot overflow `Instant + Duration` at the deadline
-        // computation and panic the readiness wait.
-        .map(|secs| Duration::from_secs(secs.min(86_400)))
-        .unwrap_or(FOLLOWUP_PROMPT_READY_TIMEOUT)
+    crate::config_live_reload::followup_prompt_ready_timeout(FOLLOWUP_PROMPT_READY_TIMEOUT)
 }
 
 impl PromptReadinessKind {
@@ -382,32 +369,6 @@ pub struct PromptReadinessSnapshot {
     pub tmux_pane_alive: bool,
     pub capture_available: bool,
     pub pane_tail: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TuiInputAction {
-    Literal(String),
-    PasteBuffer(String),
-    Enter,
-    Escape,
-}
-
-/// Plan the sequence of tmux input actions required to deliver `prompt`
-/// to a Codex TUI composer. Multiline prompts use a paste buffer so
-/// embedded newlines do not get interpreted as `Enter` submissions.
-pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
-    validate_prompt_text(prompt)?;
-    validate_prompt_not_empty(prompt)?;
-    let mut actions = if prompt.contains(['\n', '\r']) {
-        vec![TuiInputAction::PasteBuffer(prompt.to_string())]
-    } else {
-        split_literal_chunks(prompt, DEFAULT_LITERAL_CHUNK_CHARS)
-            .into_iter()
-            .map(TuiInputAction::Literal)
-            .collect::<Vec<_>>()
-    };
-    actions.push(TuiInputAction::Enter);
-    Ok(actions)
 }
 
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
@@ -1171,41 +1132,14 @@ fn log_prompt_ready_timeout(
 }
 
 fn prompt_ready_debug_tail(pane: &str) -> String {
-    let mut lines = pane
-        .lines()
-        .rev()
-        .take(PROMPT_READY_DEBUG_TAIL_LINES)
-        .map(|line| line.trim_end_matches('\r'))
-        .collect::<Vec<_>>();
-    lines.reverse();
-    let tail = lines.join("\n");
-    crate::utils::format::safe_suffix(tail.trim(), PROMPT_READY_DEBUG_TAIL_BYTES).to_string()
+    let tail =
+        crate::services::tui_input::prompt_plan::debug_tail(pane, PROMPT_READY_DEBUG_TAIL_LINES);
+    crate::utils::format::safe_suffix(&tail, PROMPT_READY_DEBUG_TAIL_BYTES).to_string()
 }
-
-fn validate_prompt_text(input: &str) -> Result<(), String> {
-    // Block terminal control channels such as ESC bracketed-paste markers,
-    // DEL, and C1 controls before either literal send or tmux paste-buffer
-    // delivery can relay them into the hosted Codex TUI. Mirrors
-    // claude_tui::input::validate_prompt_text.
-    if input
-        .chars()
-        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-    {
-        return Err("prompt contains unsupported terminal control characters".to_string());
-    }
-    Ok(())
-}
-
-fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
-    if input.trim().is_empty() {
-        return Err("prompt must contain non-whitespace text".to_string());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_input::prompt_plan::DEFAULT_LITERAL_CHUNK_CHARS;
     mod startup_update_tests;
 
     fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
@@ -1231,25 +1165,6 @@ mod tests {
     // ------------------------------------------------------------------
     // plan_prompt_submit
     // ------------------------------------------------------------------
-
-    // U-3+ Bare ESC / BEL / FF must all be rejected by the validator before
-    // any tmux delivery — mirrors claude_tui::input coverage.
-    #[test]
-    fn bare_control_bytes_are_rejected() {
-        for prompt in [
-            "hello\u{1b}stop", // bare ESC
-            "ring\u{07}bell",  // BEL
-            "form\u{0c}feed",  // FF
-            "hello\u{7f}",     // DEL
-            "hello\u{85}",     // C1 NEXT LINE
-        ] {
-            let error = plan_prompt_submit(prompt).unwrap_err();
-            assert_eq!(
-                error,
-                "prompt contains unsupported terminal control characters"
-            );
-        }
-    }
 
     // U-5 8 KiB single-line prompt → Literal chunks bounded by
     // DEFAULT_LITERAL_CHUNK_CHARS, followed by Enter, reassembling
