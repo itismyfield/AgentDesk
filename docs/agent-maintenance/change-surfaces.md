@@ -1686,6 +1686,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/turn_orchestrator.rs`
 - `src/services/turn_orchestrator/native_settlement.rs`
 - `src/services/turn_orchestrator/native_settlement/state.rs`
+- `src/services/turn_orchestrator/native_settlement/store.rs`
 - `src/services/turn_orchestrator/queued_head.rs`
 - `src/services/turn_orchestrator/queued_head/v2/source_admission.rs`
 <!-- END GENERATED: GIANT PATHS -->

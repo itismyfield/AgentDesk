@@ -1,7 +1,4 @@
-import contextlib
 import hashlib
-import importlib.util
-import io
 import json
 import os
 import shlex
@@ -20,160 +17,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_postgres_migration_checksums.py"
 
 
-def load_guard_module():
-    spec = importlib.util.spec_from_file_location("migration_checksum_guard", SCRIPT_PATH)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-class PostgresMigrationChecksumGuardTest(unittest.TestCase):
-    def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp_dir.name)
-        self.migrations_dir = self.root / "migrations" / "postgres"
-        self.migrations_dir.mkdir(parents=True)
-        self.migration = self.migrations_dir / "0001_initial_schema.sql"
-        self.original = b"CREATE TABLE example (id BIGINT PRIMARY KEY);\n"
-        self.changed = b"CREATE TABLE example (id BIGINT PRIMARY KEY, name TEXT);\n"
-        self.migration.write_bytes(self.original)
-        self.manifest = self.migrations_dir / "immutable-checksums.json"
-        self.allowlist = self.migrations_dir / "checksum-repair-allowlist.json"
-        self.allowlist.write_text('{"version": 1, "repairs": []}\n', encoding="utf-8")
-        self.guard = load_guard_module()
-        payload = self.guard.manifest_payload(self.guard.find_migrations(self.root))
-        self.manifest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-    def tearDown(self):
-        self.temp_dir.cleanup()
-
-    def run_guard(self, *extra_args):
-        return subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPT_PATH),
-                "--root",
-                str(self.root),
-                "--manifest",
-                str(self.manifest),
-                "--allowlist",
-                str(self.allowlist),
-                "--base-ref",
-                "",
-                *extra_args,
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-    def test_main_hashes_each_migration_once_and_detects_drift_on_next_run(self):
-        args = ["--root", str(self.root), "--base-ref", ""]
-        with contextlib.redirect_stdout(io.StringIO()):
-            with patch.object(self.guard, "sha256_file", wraps=self.guard.sha256_file) as hash_file:
-                self.assertEqual(self.guard.main(args), 0)
-                hash_file.assert_called_once_with(self.migration.resolve())
-
-        self.migration.write_bytes(self.changed)
-        with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            self.assertEqual(self.guard.main(args), 1)
-        self.assertIn("checksum drift without repair allowlist", stderr.getvalue())
-
-    def test_version_collision_allows_only_matching_up_down_paths(self):
-        cases = (
-            (("0002_feature.up.sql", "0002_feature.down.sql"), 0),
-            (("0002_feature.up.sql", "0002_other.down.sql"), 1),
-            (("0002_feature.sql", "00002_other.sql"), 1),
-        )
-        for names, expected in cases:
-            with self.subTest(names=names):
-                paths = [self.migrations_dir / name for name in names]
-                for path in paths:
-                    path.write_bytes(self.original)
-                result = self.run_guard("--print-manifest")
-                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-                if expected:
-                    self.assertIn("duplicate migration version 0002", result.stderr)
-                    self.assertEqual(result.stdout, "")
-                else:
-                    self.manifest.write_text(result.stdout, encoding="utf-8")
-                    checked = self.run_guard()
-                    self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
-                for path in paths:
-                    path.unlink()
-
-    def test_base_manifest_rejects_duplicate_versions(self):
-        base_manifest = self.root / "base-immutable-checksums.json"
-        payload = json.loads(self.manifest.read_text(encoding="utf-8"))
-        payload["protected_migrations"].append({
-            "path": "migrations/postgres/0001_alternative_schema.sql",
-            "version": 1,
-            "sha256": sha256(self.original),
-        })
-        base_manifest.write_text(json.dumps(payload), encoding="utf-8")
-
-        result = self.run_guard("--base-manifest", str(base_manifest))
-
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("duplicate migration version 0001", result.stderr)
-
-    def test_fails_when_protected_migration_checksum_drifts_without_allowlist(self):
-        self.migration.write_bytes(self.changed)
-
-        result = self.run_guard()
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("checksum drift without repair allowlist", result.stderr)
-        self.assertIn("0001_initial_schema.sql", result.stderr)
-        self.assertIn(sha256(self.original), result.stderr)
-        self.assertIn(sha256(self.changed), result.stderr)
-
-    def test_allows_drift_only_when_repair_allowlist_matches_old_and_new_checksum(self):
-        self.migration.write_bytes(self.changed)
-        self.allowlist.write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "repairs": [
-                        {
-                            "path": "migrations/postgres/0001_initial_schema.sql",
-                            "old_sha256": sha256(self.original),
-                            "new_sha256": sha256(self.changed),
-                            "issue": "#2919",
-                            "reason": "fresh-install schema was edited after live DBs applied version 1",
-                            "covered_by_migration": "0002_add_example_name.sql",
-                            "repair_doc": "docs/postgres-migration-checksum-repair.md",
-                        }
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        result = self.run_guard()
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("ALLOWLISTED", result.stdout)
-
-    def test_base_manifest_prevents_blessing_existing_file_edit_by_updating_lockfile(self):
-        base_manifest = self.root / "base-immutable-checksums.json"
-        base_manifest.write_text(self.manifest.read_text(encoding="utf-8"), encoding="utf-8")
-        self.migration.write_bytes(self.changed)
-        updated_payload = self.guard.manifest_payload(self.guard.find_migrations(self.root))
-        self.manifest.write_text(json.dumps(updated_payload, indent=2), encoding="utf-8")
-
-        result = self.run_guard("--base-manifest", str(base_manifest))
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("immutable manifest entry changed relative to base", result.stderr)
-        self.assertIn(sha256(self.original), result.stderr)
-        self.assertIn(sha256(self.changed), result.stderr)
 
 
 class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
@@ -190,7 +35,6 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
         seed.migrations_dir.mkdir(parents=True)
         seed.migration.write_bytes(seed.original)
         seed.allowlist.write_text('{"version": 1, "repairs": []}\n', encoding="utf-8")
-        seed.write_manifest()
         seed.git("init", "-b", "main")
         seed.git("config", "user.name", "Migration guard test")
         seed.git("config", "user.email", "migration-guard@example.invalid")
@@ -211,7 +55,6 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
         self.root = root
         self.migrations_dir = self.root / "migrations" / "postgres"
         self.migration = self.migrations_dir / "0001_initial_schema.sql"
-        self.manifest = self.migrations_dir / "immutable-checksums.json"
         self.allowlist = self.migrations_dir / "checksum-repair-allowlist.json"
 
     def git(self, *args, root=None):
@@ -240,26 +83,11 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
         self.git("add", "--all")
         self.git("commit", "-m", message)
 
-    def write_manifest(self):
-        entries = [
-            {
-                "path": path.relative_to(self.root).as_posix(),
-                "version": int(path.name[:4]),
-                "sha256": sha256(path.read_bytes()),
-            }
-            for path in sorted(self.migrations_dir.glob("[0-9][0-9][0-9][0-9]_*.sql"))
-        ]
-        self.manifest.write_text(
-            json.dumps({"version": 1, "protected_migrations": entries}, indent=2) + "\n",
-            encoding="utf-8",
-        )
-
     def advance_main(self):
         self.git("switch", "main")
         (self.migrations_dir / "0002_add_example_name.sql").write_bytes(
             b"ALTER TABLE example ADD COLUMN name TEXT;\n"
         )
-        self.write_manifest()
         self.commit("Main adds a migration after the PR branches")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("switch", "feature")
@@ -311,7 +139,6 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
         self.git("switch", "main")
         for direction in ("up", "down"):
             (self.migrations_dir / f"0002_feature.{direction}.sql").write_bytes(b"SELECT 1;\n")
-        self.write_manifest()
         self.commit("Main adds a reversible migration")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("switch", "feature")
@@ -322,35 +149,32 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
                     path.unlink()
                 for direction in ("up", "down"):
                     (self.migrations_dir / f"{stem}.{direction}.sql").write_bytes(b"SELECT 1;\n")
-                self.write_manifest()
                 self.commit("Branch adds a reversible migration")
                 result = self.run_guard(require_base=True)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 if expected:
                     self.assertIn("duplicate migration version 0002", result.stderr)
 
-    def test_pr_deleting_existing_migration_and_manifest_entry_fails(self):
+    def test_pr_deleting_existing_migration_fails(self):
         self.advance_main()
         self.migration.unlink()
-        self.write_manifest()
         self.commit("PR deletes its existing protected migration")
 
         result = self.run_guard()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("protected migration from base manifest was deleted", result.stderr)
+        self.assertIn("protected migration from the base commit was deleted", result.stderr)
         self.assertIn("0001_initial_schema.sql", result.stderr)
 
-    def test_pr_editing_existing_migration_and_regenerating_manifest_fails(self):
+    def test_pr_editing_existing_migration_after_main_advances_fails(self):
         self.advance_main()
         self.migration.write_bytes(self.changed)
-        self.write_manifest()
-        self.commit("PR tries to bless its migration edit")
+        self.commit("PR edits a protected migration")
 
         result = self.run_guard()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("immutable manifest entry changed relative to base", result.stderr)
+        self.assertIn("checksum drift without repair allowlist", result.stderr)
         self.assertIn(sha256(self.original), result.stderr)
         self.assertIn(sha256(self.changed), result.stderr)
 
@@ -358,13 +182,12 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
         self.advance_main()
         changed = b"ALTER TABLE example ADD COLUMN name VARCHAR(100);\n"
         (self.migrations_dir / "0002_add_example_name.sql").write_bytes(changed)
-        self.write_manifest()
         self.commit("PR independently adds the same migration path with other contents")
 
         result = self.run_guard()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("immutable manifest entry changed relative to base", result.stderr)
+        self.assertIn("checksum drift without repair allowlist", result.stderr)
         self.assertIn("0002_add_example_name.sql", result.stderr)
         self.assertIn(sha256(changed), result.stderr)
 
@@ -420,8 +243,8 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            "WARNING: origin/main:migrations/postgres/immutable-checksums.json "
-            "unavailable; enforcing current checksum manifest only",
+            "WARNING: origin/main does not resolve to a commit; "
+            "comparing migrations with HEAD only",
             result.stderr,
         )
         self.assertIn("1 migrations protected", result.stdout)
@@ -433,7 +256,7 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("origin/main does not resolve to a commit", result.stderr)
-        self.assertNotIn("enforcing current checksum manifest only", result.stderr)
+        self.assertNotIn("comparing migrations with HEAD only", result.stderr)
         self.assertNotIn("guard passed", result.stdout)
 
     def test_single_ref_shallow_release_fallback_still_rejects_checksum_drift(self):
@@ -443,7 +266,7 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
         result = self.run_guard(root=checkout)
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("enforcing current checksum manifest only", result.stderr)
+        self.assertIn("comparing migrations with HEAD only", result.stderr)
         self.assertIn("checksum drift without repair allowlist", result.stderr)
         self.assertNotIn("guard passed", result.stdout)
 
@@ -464,7 +287,6 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("checksum drift without repair allowlist", result.stderr)
-        self.assertIn("existing migration changed relative to base", result.stderr)
 
     def test_env_base_ref_override_uses_its_merge_base(self):
         self.advance_main()
@@ -476,34 +298,131 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 migrations protected", result.stdout)
 
+    def write_repair(self, new):
+        repair = {
+            "path": "migrations/postgres/0001_initial_schema.sql",
+            "old_sha256": sha256(self.original),
+            "new_sha256": sha256(new),
+            "issue": "#2919",
+            "reason": "fresh-install schema was edited after live DBs applied version 1",
+            "covered_by_migration": "0002_add_example_name.sql",
+            "repair_doc": "docs/postgres-migration-checksum-repair.md",
+        }
+        self.allowlist.write_text(
+            json.dumps({"version": 1, "repairs": [repair]}), encoding="utf-8"
+        )
+
     def test_git_baseline_preserves_repair_allowlist(self):
         self.advance_main()
         self.migration.write_bytes(self.changed)
-        self.allowlist.write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "repairs": [
-                        {
-                            "path": "migrations/postgres/0001_initial_schema.sql",
-                            "old_sha256": sha256(self.original),
-                            "new_sha256": sha256(self.changed),
-                            "issue": "#2919",
-                            "reason": "fresh-install schema needs an explicit checksum repair",
-                            "covered_by_migration": "0002_add_example_name.sql",
-                            "repair_doc": "docs/postgres-migration-checksum-repair.md",
-                        }
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
+        self.write_repair(self.changed)
         self.commit("PR allows a documented checksum repair")
 
         result = self.run_guard()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("base drift repair allowlisted by #2919", result.stdout)
+        self.assertIn("repair allowlisted by #2919", result.stdout)
+
+    def test_allowlist_must_match_the_current_checksum(self):
+        self.write_repair(self.changed)
+        for content in (self.original, self.changed + b"-- more\n"):
+            with self.subTest(content=content):
+                self.migration.write_bytes(content)
+                result = self.run_guard()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("stale repair allowlist entry", result.stderr)
+
+    def test_merged_repair_passes_on_main_and_on_older_branches(self):
+        self.git("switch", "main")
+        self.migration.write_bytes(self.changed)
+        self.write_repair(self.changed)
+        self.commit("Main merges a documented checksum repair")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        for branch in ("main", "feature"):
+            with self.subTest(branch=branch):
+                self.git("switch", branch)
+                result = self.run_guard(require_base=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_timestamp_migration_needs_no_shared_file(self):
+        self.advance_main()
+        name = "20261222233000_add_example_note.sql"
+        (self.migrations_dir / name).write_bytes(b"ALTER TABLE example ADD COLUMN note TEXT;\n")
+        self.commit("PR adds a timestamp migration")
+        changed = self.git("diff", "--name-only", "HEAD^", "HEAD").splitlines()
+
+        result = self.run_guard(require_base=True)
+
+        self.assertEqual(changed, [f"migrations/postgres/{name}"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIn("2 migrations protected", result.stdout)
+
+    def test_merged_timestamp_migration_is_protected(self):
+        migration = self.migrations_dir / "20261222233000_add_example_note.sql"
+        migration.write_bytes(b"ALTER TABLE example ADD COLUMN note TEXT;\n")
+        self.commit("Add a timestamp migration")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        migration.write_bytes(b"ALTER TABLE example ADD COLUMN note BIGINT;\n")
+
+        result = self.run_guard()
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("checksum drift without repair allowlist", result.stderr)
+
+    def test_new_sequential_migration_warns(self):
+        (self.migrations_dir / "0002_next.sql").write_bytes(b"SELECT 1;\n")
+
+        result = self.run_guard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("0002_next.sql: sequential versions collide", result.stderr)
+
+    def test_version_collision_allows_only_matching_up_down_paths(self):
+        cases = (
+            ("0002", ("0002_feature.up.sql", "0002_feature.down.sql"), 0),
+            ("0002", ("0002_feature.up.sql", "0002_other.down.sql"), 1),
+            ("0002", ("0002_feature.sql", "00002_other.sql"), 1),
+            ("0001", ("0001_alternative_schema.sql",), 1),
+            ("20261222233000", ("20261222233000_a.sql", "20261222233000_b.sql"), 1),
+            ("20261222233000", ("20261222233000_a.up.sql", "20261222233000_a.down.sql"), 0),
+        )
+        for version, names, expected in cases:
+            with self.subTest(names=names):
+                paths = [self.migrations_dir / name for name in names]
+                for path in paths:
+                    path.write_bytes(self.original)
+                result = self.run_guard()
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected:
+                    self.assertIn(f"duplicate migration version {version}", result.stderr)
+                for path in paths:
+                    path.unlink()
+
+    def test_base_tip_reserves_timestamp_version_across_branches(self):
+        self.git("switch", "main")
+        (self.migrations_dir / "20261222233000_main.sql").write_bytes(b"SELECT 1;\n")
+        self.commit("Main adds a timestamp migration")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "feature")
+        (self.migrations_dir / "20261222233000_feature.sql").write_bytes(b"SELECT 2;\n")
+        self.commit("Branch takes the same second")
+
+        result = self.run_guard(require_base=True)
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("duplicate migration version 20261222233000", result.stderr)
+
+    def test_malformed_version_fails(self):
+        for version in ("256", "202612222330", "20261322233000", "202612222330001"):
+            with self.subTest(version=version):
+                path = self.migrations_dir / f"{version}_bad.sql"
+                path.write_bytes(b"SELECT 1;\n")
+                result = self.run_guard()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("must be a UTC YYYYMMDDHHMMSS timestamp", result.stderr)
+                path.unlink()
 
     def test_missing_base_ref_fails_closed(self):
         result = self.run_guard(base_ref="missing/base", require_base=True)
@@ -512,10 +431,10 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
         self.assertIn("missing/base does not resolve to a commit", result.stderr)
         self.assertNotIn("guard passed", result.stdout)
 
-    def test_missing_base_manifest_fails_closed(self):
+    def test_base_without_migrations_fails_closed(self):
         self.git("switch", "main")
-        self.manifest.unlink()
-        self.commit("Main has no readable checksum baseline")
+        self.migration.unlink()
+        self.commit("Main has no migrations")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("switch", "feature")
 
