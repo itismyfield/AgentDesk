@@ -338,14 +338,6 @@ async fn hosted_tui_followup_busy_retry_release_then_enqueue_redelivers_active_m
     );
 }
 
-/// #4794 fenced the recheck's kickoff behind the session transition; #5170
-/// keeps that fence but replaces the blocking wait that implemented it. The
-/// two properties #4794 actually protected — no kickoff seam while the
-/// transition is held, and an untouched queue head — are asserted below
-/// verbatim. What changes is the mechanism (`try_lock_owned` + slow
-/// backstop instead of `lock_owned().await`) and therefore the release
-/// behaviour: the recheck no longer parks a waiter that would intercept the
-/// released permit ahead of every `try_lock_owned()` acquirer.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() {
     use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
@@ -428,39 +420,31 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
         reacquired.is_ok(),
         "a released transition must be reacquirable by a non-blocking acquirer; a parked recheck waiter would have intercepted the permit"
     );
-    drop(reacquired);
-
+    shared
+        .http
+        .cached_bot_token
+        .set("worker-queue-test-token".into())
+        .unwrap();
+    for _ in 0..2 {
+        schedule_race_loss_requeue_post_enqueue_idle_recheck(
+            shared.clone(),
+            provider.clone(),
+            channel_id,
+        );
+    }
     yield_backstop_tasks().await;
-    assert_eq!(
-        kick_calls.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "the fenced recheck owns no edge and must not resume a kickoff on release"
-    );
-    // Over-suppression guard: declining the transition must hand the
-    // channel to the slow fail-open net, not drop it.
+    assert_eq!(kick_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    drop(reacquired);
+    yield_backstop_tasks().await;
+    let released = mailbox_snapshot(&shared, channel_id).await;
+    assert_eq!(kick_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(released.intervention_queue.is_empty());
+    assert_eq!(released.pending_user_dispatch, Some(queued_msg));
     assert!(
-        shared
+        !shared
             .restart
             .deferred_hook_channels
-            .contains_key(&channel_id),
-        "a transition-fenced recheck must arm the slow backstop so the backlog still has an owner"
-    );
-
-    // The slow backstop is the only owner left, and it does drain.
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY + std::time::Duration::from_secs(1))
-        .await;
-    yield_backstop_tasks().await;
-    assert_eq!(
-        kick_calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "the slow backstop must drain the backlog the fenced recheck declined"
-    );
-    assert!(
-        mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty(),
-        "the backstop kick must consume the queued head"
+            .contains_key(&channel_id)
     );
 }
 
