@@ -308,8 +308,8 @@ describe("Slice 4 — Routines: v3 ScheduledRuns board + one-click POST /api/rou
   });
 });
 
-describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettings, 2-tier catalog & single-line chips", () => {
-  it("suppresses false disconnected warnings, hides demo collapse fields, omits disabledReason on ready connectors, and auto-expands advanced tier on search", async () => {
+describe("Slice 4 — Settings: live runtime health truth and one flat catalog", () => {
+  it("suppresses false disconnected warnings, opens details in place, stays quiet on ready connectors, and searches every category", async () => {
     serve({
       "GET /api/settings/config": () => ({
         body: {
@@ -389,18 +389,26 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
     expect(view.textContent).not.toContain("아직 연결하지 않았어요");
     expect(view.textContent).not.toContain("아직 고르지 않았어요");
 
-    const integrationGrid = view.querySelector("[data-testid='settings-integrations-grid']")!;
-    expect(integrationGrid.querySelector(".aui-integration-settings-collapse")).toBeNull();
-    // Ready connector has no disabled reason banner
-    expect(integrationGrid.querySelector(".aui-integration-settings-reason")).toBeNull();
+    const row = (key: string) => view.querySelector<HTMLElement>(`[data-testid="setting-row-${key}"]`);
+    const toggle = (key: string) => row(key)!.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(row("rateLimitStaleSec")).not.toBeNull();
+    expect(row("context_compact_percent")!.textContent).toContain("기본값과 다름 (70)");
+    expect(row("server_port")!.textContent).toContain("설정 파일에서만 바꿔요");
+    expect(row("server_port")!.querySelector("input")).toBeNull();
 
-    expect(view.querySelector("[data-testid='settings-tier-essential']")).not.toBeNull();
-    const advToggle = view.querySelector<HTMLButtonElement>("[data-testid='settings-advanced-toggle']")!;
-    expect(advToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(view.querySelector("[data-testid='settings-inline-details']")).toBeNull();
+    expect(toggle("obsidian_agent_prompts").getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle("obsidian_agent_prompts").click());
+    expect(toggle("obsidian_agent_prompts").getAttribute("aria-expanded")).toBe("true");
+    const details = view.querySelectorAll("[data-testid='settings-inline-details']");
+    expect(details).toHaveLength(1);
+    expect(details[0].textContent).toContain("/srv/vault");
+    expect(details[0].querySelector("[role='alert']")).toBeNull();
 
-    const chipsWrap = view.querySelector("[data-testid='setting-chips-context_compact_percent']")!;
-    expect(chipsWrap.className).toContain("flex-nowrap");
-    expect(chipsWrap.className).not.toContain("flex-col");
+    const connections = view.querySelector<HTMLButtonElement>("[data-testid='settings-category-connections']")!;
+    await act(async () => connections.click());
+    expect(row("rateLimitStaleSec")).toBeNull();
+    expect(row("obsidian_agent_prompts")).not.toBeNull();
 
     const searchInput = view.querySelector<HTMLInputElement>("[data-testid='settings-search-input']")!;
     await act(async () => typeInto(searchInput, "rateLimitStaleSec"));
