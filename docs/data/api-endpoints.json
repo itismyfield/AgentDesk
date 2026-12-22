@@ -6537,5 +6537,634 @@
       }
     },
     "path": "/api/agents/{id}/anchors"
+  },
+  {
+    "category": "queue",
+    "description": "List the workspaces registered in agentdesk.yaml with their decision agent, nodes and tool names.",
+    "method": "GET",
+    "path": "/api/workspaces",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Registered tools of one workspace: argv, lane providers, resource, measures, failure classes, price and batch size, plus the shared resource limits.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Workspace id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/workspaces/{id}/tools",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "List projects with control state, stage owners, caps and revisions.",
+    "method": "GET",
+    "path": "/api/projects",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Create a project with its first pipeline definition. 422 `pipeline_invalid` lists every `{at, code, detail}` in `context.problems`; 422 `decision_target_missing` when the decision agent has no Discord channel. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "pipeline": {
+        "description": "Pipeline definition; give this or pipeline_from.",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      },
+      "pipeline_from": {
+        "description": "Copy the current definition of this project.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "project": {
+        "description": "id, workspace_id, name and optional repo, umbrella_issue, status, max_active_items, decision_agent.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      }
+    },
+    "path": "/api/projects",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Read one project. `paid_cap_usd` is set only by a decision.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "PATCH",
+    "params": {
+      "expected_revision": {
+        "description": "Project revision the caller read.",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      },
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Read the current pipeline definition and its revision.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/pipeline",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Save a new definition revision after checking it against the workspace tools. Started items keep the revision they pinned. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "PUT",
+    "params": {
+      "definition": {
+        "description": "Whole pipeline definition.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      },
+      "dry_run": {
+        "description": "Check only.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
+      "expected_revision": {
+        "description": "Current pipeline revision.",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      },
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Non-empty reason, kept in the project events.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/pipeline",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "List definition revisions, newest first, without their bodies.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/pipeline/revisions",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Read one definition revision.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "revision": {
+        "description": "Pipeline revision number.",
+        "location": "path",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/projects/{id}/pipeline/revisions/{revision}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "List items with `stages`, `board_stage`, predecessors, spent amount and caps.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Add one item; no revision is needed. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "acceptance": {
+        "description": "`{id, text}` completion criteria.",
+        "location": "body",
+        "required": false,
+        "type": "array"
+      },
+      "depends_on": {
+        "description": "Item ids of the same project.",
+        "location": "body",
+        "required": false,
+        "type": "array"
+      },
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "priority": {
+        "description": "0, 0', 1 or 2.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "title": {
+        "description": "Item title.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Read one item with its stages.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Change item fields under `expected_revision`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "PATCH",
+    "params": {
+      "expected_revision": {
+        "description": "Item revision the caller read.",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      },
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Move an item, with its runs, to another project. 422 `dependency_split` lists `suggested_with`; 409 `target_stopped` for an item that still runs. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "depends_on": {
+        "description": "Predecessors to add in the target project.",
+        "location": "body",
+        "required": false,
+        "type": "array"
+      },
+      "dry_run": {
+        "description": "Run every check, then roll back.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
+      "expected_revision": {
+        "description": "Item revision; optional with dry_run.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Reason; optional with dry_run.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "to_project": {
+        "description": "Target project id.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "with": {
+        "description": "Items to move together.",
+        "location": "body",
+        "required": false,
+        "type": "array"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}/move",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Pin the current definition, body and criteria to a started item; only stages that read the change run again. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Non-empty reason, kept in the project events.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}/repin",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Cancel, redo or reopen an item. `cancel` in the answer lists runs that still have to be stopped. No action skips a judgement or lifts a limit. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "action": {
+        "description": "cancel, redo or reopen.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "key": {
+        "description": "Stage instance to redo.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Non-empty reason, kept in the project events.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "stage": {
+        "description": "Stage to redo.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}/actions",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Stop a project. Reserved runs settle as `not_started`; the project is `stopped` once no run is open. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "mode": {
+        "description": "immediate or finish.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Non-empty reason, kept in the project events.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/stop",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Resume a stopped project under a new control epoch. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Non-empty reason, kept in the project events.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/resume",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Set who starts a stage. Unconsumed reservations of the former owner are released. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "PUT",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "owner": {
+        "description": "server or coord.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Non-empty reason, kept in the project events.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "stage": {
+        "description": "Stage id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/stages/{stage}/owner",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Stages the server would have started while another owner holds them, oldest first, 200 per page.",
+    "method": "GET",
+    "params": {
+      "after": {
+        "description": "Last event seq already read.",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/shadow",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Runs the given owner could reserve now. Nothing is stored.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "owner": {
+        "description": "server or coord.",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/next",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "List up to 200 stage runs of all projects, newest first.",
+    "method": "GET",
+    "params": {
+      "since": {
+        "description": "RFC 3339 reservation time.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "stage": {
+        "description": "Stage id.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-runs",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Read one stage run without its submission token.",
+    "method": "GET",
+    "params": {
+      "run": {
+        "description": "Run UUID.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-runs/{run}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Submit a run result. A late result answers `accepted: false` and changes nothing; 409 `token_mismatch` for anyone but the holder. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "report": {
+        "description": "Stage report with `status` and its outputs, measures or criteria.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      },
+      "run": {
+        "description": "Run UUID.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "token": {
+        "description": "Submission token handed out when the run was consumed.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-runs/{run}/result",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Store the request body as an artifact on this node and answer its sha256 hash. The limit is 1 GiB (413). Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "PUT",
+    "params": {
+      "name": {
+        "description": "File name.",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-artifacts",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Download an artifact as an attachment; 307 to the node that holds it.",
+    "method": "GET",
+    "params": {
+      "hash": {
+        "description": "`sha256:` and 64 hex digits.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-artifacts/{hash}",
+    "subcategory": "projects"
   }
 ]

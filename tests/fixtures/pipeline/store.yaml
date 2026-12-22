@@ -1,0 +1,38 @@
+projects:
+  resources: {land: 1}
+workspaces:
+  lab:
+    name: Lab
+    decision_agent: lab-agent
+    tools_dir: ~/tools/lab
+    tools:
+      write: {argv: [write.sh]}
+      film: {argv: [film.sh]}
+      join: {argv: [join.sh], resource: land}
+      check: {argv: [check.sh], measures: [score]}
+      batch: {argv: [land.sh, --batch], resource: land, batch_max: 4}
+      paint: {argv: [paint.sh], paid: {usd: 2.0}}
+pipelines:
+  video:
+    pipeline: video
+    stages:
+      - {id: story, name: 대본, run: {tool: write}, outputs: {scenes: data}}
+      - {id: clip, name: 영상, each: story.scenes, run: {tool: film}, outputs: {clip: data}}
+      - {id: voice, name: 음성, each: story.scenes, run: {tool: film, with: {sound: true}}, outputs: {voice: data}}
+      - {id: join, name: 합성, needs: [clip, voice], run: {tool: join}, outputs: {video: data}}
+  checked:
+    pipeline: checked
+    release_after: make
+    stages:
+      - {id: make, name: 만들기, run: {tool: write}, outputs: {doc: data}, limit: 1, on_limit: [accept, stop]}
+      - {id: check, name: 검사, judges: make, run: {tool: check}, pass: [{measure: score, op: ">=", value: 5}]}
+      - {id: ship, name: 내보내기, needs: [make], run: {tool: join}, outputs: {done: data}}
+  batched:
+    pipeline: batched
+    stages:
+      - {id: land, name: 착지, run: {tool: batch}, outputs: {pr: data}}
+  paid:
+    pipeline: paid
+    budget_usd: 10
+    stages:
+      - {id: paint, name: 그림, run: {tool: paint}, outputs: {image: data}}

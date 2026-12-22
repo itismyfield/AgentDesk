@@ -1,0 +1,182 @@
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn planners_and_branches_that_race_start_each_stage_once_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "video").await;
+    for round in 0..25 {
+        let uid = lab
+            .add("film", &format!("ep-{round}"), &[])
+            .await
+            .unwrap()
+            .uid;
+        let (one, two) = tokio::join!(lab.plan(uid), lab.plan(uid));
+        assert_eq!(one.0.reserved.len() + two.0.reserved.len(), 1);
+        lab.finish(uid, "story", "", made(scenes())).await;
+        lab.finish(uid, "clip", "s01", made(json!({"clip": 1})))
+            .await;
+        lab.finish(uid, "voice", "s01", made(json!({"voice": 1})))
+            .await;
+        let clip = lab.start(uid, "clip", "s02").await;
+        let voice = lab.start(uid, "voice", "s02").await;
+        assert!(lab.open(uid, "join", "").await.is_empty());
+        tokio::join!(
+            async {
+                lab.report(&clip, made(json!({"clip": 2}))).await;
+                lab.plan(uid).await
+            },
+            async {
+                lab.report(&voice, made(json!({"voice": 2}))).await;
+                lab.plan(uid).await
+            }
+        );
+        let joins = lab.runs(uid).await;
+        let joins = joins.iter().filter(|run| run.stage_id == "join");
+        assert_eq!(joins.count(), 1);
+    }
+    lab.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "checked").await;
+    let mut waiting = Vec::new();
+    for id in ["a", "b"] {
+        let uid = lab.add("film", id, &[]).await.unwrap().uid;
+        lab.finish(uid, "make", "", made(json!({"doc": id}))).await;
+        let pass = json!({"status": "ok", "measures": {"score": 9}});
+        lab.finish(uid, "check", "", pass).await;
+        lab.plan(uid).await;
+        waiting.push(lab.open(uid, "ship", "").await[0].id);
+    }
+    for _ in 0..100 {
+        let (one, two) = tokio::join!(lab.take(waiting[0]), lab.take(waiting[1]));
+        let mut held = [one.unwrap(), two.unwrap()].concat();
+        assert_eq!(held.len(), 1);
+        assert!(held[0].resource_held);
+        let later = json!({"status": "pending", "started": false, "check_after_s": 0});
+        lab.report(&held.remove(0), later).await;
+    }
+    let held = lab.take(waiting[0]).await.unwrap().remove(0);
+    assert!(lab.take(waiting[1]).await.unwrap().is_empty());
+    lab.report(&held, made(json!({"done": 1}))).await;
+    assert_eq!(lab.take(waiting[1]).await.unwrap().len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    let mut runs = Vec::new();
+    for id in ["a", "b", "c", "d", "e"] {
+        let uid = lab.add("code", id, &[]).await.unwrap().uid;
+        runs.extend(lab.plan(uid).await.1);
+    }
+    let batch = lab.take(runs[0].id).await.unwrap();
+    assert_eq!(batch.len(), 4);
+    assert!(batch.iter().all(|run| run.batch_id == batch[0].batch_id));
+    let left = runs
+        .iter()
+        .find(|run| batch.iter().all(|by| by.id != run.id));
+    let left = left.unwrap().id;
+    for run in &batch {
+        assert!(lab.take(left).await.unwrap().is_empty());
+        lab.report(run, made(json!({"pr": 1}))).await;
+    }
+    assert_eq!(lab.take(left).await.unwrap().len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stage_has_one_owner_even_while_it_is_switched_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    let (pool, workspaces) = (&lab.pool, &lab.workspaces);
+    let grab = |uid| claim(pool, workspaces, uid, ("land", ""), ME);
+    let switch = |owner| own(pool, workspaces, "code", ("land", owner), ME, "시험");
+    for round in 0..10 {
+        let uid = lab
+            .add("code", &format!("n{round}"), &[])
+            .await
+            .unwrap()
+            .uid;
+        let refused = grab(uid).await.unwrap_err();
+        assert_eq!(reason(&refused), "stage_owned_by_server");
+        let (switched, planned, claimed) =
+            tokio::join!(switch(Owner::Coord), lab.plan(uid), grab(uid));
+        switched.unwrap();
+        drop((planned, claimed));
+        let open = lab.open(uid, "land", "").await;
+        assert!(open.iter().all(|run| run.owner == Owner::Coord));
+        let run = grab(uid).await.unwrap();
+        assert_eq!(grab(uid).await.unwrap().id, run.id);
+        assert_eq!(lab.open(uid, "land", "").await.len(), 1);
+        assert!(lab.plan(uid).await.0.reserved.is_empty());
+        switch(Owner::Server).await.unwrap();
+        assert_eq!(
+            get(pool, run.id).await.unwrap().outcome,
+            Some(Outcome::NotStarted)
+        );
+    }
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_stop_starts_nothing_and_waits_for_what_runs_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "video").await;
+    let (pool, workspaces) = (&lab.pool, &lab.workspaces);
+    let uid = lab.add("film", "ep", &[]).await.unwrap().uid;
+    lab.finish(uid, "story", "", made(scenes())).await;
+    let running = lab.start(uid, "clip", "s01").await;
+    let reserved = lab.open(uid, "voice", "s01").await.remove(0);
+    let halt = |mode| stop(pool, workspaces, "film", mode, ME, "시험");
+    let (project, cancel) = halt(StopMode::Finish).await.unwrap();
+    assert_eq!((project.control, cancel.len()), (Control::Stopping, 0));
+    assert_eq!(halt(StopMode::Finish).await.map(|_| ()).is_err(), true);
+    assert_eq!(halt(StopMode::Immediate).await.unwrap().1, [running.id]);
+    assert_eq!(
+        get(pool, reserved.id).await.unwrap().outcome,
+        Some(Outcome::NotStarted)
+    );
+    let refused = lab.take(reserved.id).await.unwrap_err();
+    assert_eq!(reason(&refused), "run_not_ready");
+    let refused = lab.add("film", "late", &[]).await.unwrap_err();
+    assert_eq!(reason(&refused), "project_stopping");
+    assert!(lab.plan(uid).await.0.reserved.is_empty());
+    lab.report(&running, made(json!({"clip": 1}))).await;
+    let project = find(&mut pool.acquire().await.unwrap(), "film")
+        .await
+        .unwrap();
+    assert_eq!(project.control, Control::Stopped);
+    resume(pool, "film", ME, "시험").await.unwrap();
+    assert_eq!(lab.plan(uid).await.0.reserved.len(), 3);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn only_the_holder_of_a_run_settles_it_once_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "video").await;
+    let uid = lab.add("film", "ep", &[]).await.unwrap().uid;
+    let run = lab.start(uid, "story", "").await;
+    let send = |token| {
+        let report = made(scenes());
+        let (pool, workspaces) = (&lab.pool, &lab.workspaces);
+        async move { submit(pool, workspaces, run.id, token, &report, ME).await }
+    };
+    for token in [None, Some("other")] {
+        assert_eq!(reason(&send(token).await.unwrap_err()), "token_mismatch");
+    }
+    let token = run.evidence["token"].as_str();
+    assert!(send(token).await.unwrap().0);
+    assert!(!send(token).await.unwrap().0);
+    let shown = get(&lab.pool, run.id).await.unwrap();
+    assert_eq!(
+        (shown.state, shown.evidence.get("token")),
+        (State::Settled, None)
+    );
+    lab.close().await;
+}

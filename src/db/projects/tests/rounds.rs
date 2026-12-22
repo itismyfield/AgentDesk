@@ -1,0 +1,121 @@
+use super::*;
+
+async fn answer(lab: &Lab, run: &Run, key: &str) {
+    let chosen = choose(&lab.pool, &lab.workspaces, run.id, key, None, ME).await;
+    assert!(chosen.unwrap().0);
+}
+
+#[tokio::test]
+async fn an_accepted_result_that_is_sent_back_keeps_its_approval_on_record_pg() {
+    let lab = Lab::new().await;
+    lab.project("doc", "checked").await;
+    let uid = lab.add("doc", "a", &[]).await.unwrap().uid;
+    lab.finish(uid, "make", "", made(json!({"doc": 1}))).await;
+    let low = json!({"status": "ok", "measures": {"score": 1}});
+    lab.finish(uid, "check", "", low).await;
+    let ask = lab.open(uid, "make", "").await.remove(0);
+    let options = &ask.input.ask.as_ref().unwrap().options;
+    let accept = options[0].key.clone().unwrap();
+    answer(&lab, &ask, &accept).await;
+    let made = lab.runs(uid).await.remove(0);
+    assert_eq!((made.accepted_by, made.revoked_at), (Some(ask.id), None));
+    assert!(lab.view("doc", "a").await.item.released_at.is_some());
+    let redo = Action::Redo {
+        stage: "make".to_owned(),
+        key: String::new(),
+        reason: "다시".to_owned(),
+    };
+    act(&lab.pool, &lab.workspaces, ("doc", "a"), &redo, ME)
+        .await
+        .unwrap();
+    let made = lab.runs(uid).await.remove(0);
+    assert_eq!(
+        (made.accepted_by, made.revoked_at.is_some()),
+        (Some(ask.id), true)
+    );
+    lab.plan(uid).await;
+    let open = lab.open(uid, "make", "").await;
+    assert_eq!((open.len(), open[0].attempt), (1, 3));
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_scene_is_the_only_one_made_again_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "video").await;
+    let uid = lab.add("film", "ep", &[]).await.unwrap().uid;
+    lab.finish(uid, "story", "", made(scenes())).await;
+    for key in SCENES {
+        lab.finish(uid, "clip", key, made(json!({"clip": key})))
+            .await;
+    }
+    let failed =
+        json!({"status": "failed", "failures": [{"class": "default", "reasons": ["잡음"]}]});
+    lab.finish(uid, "voice", "s01", failed).await;
+    lab.finish(uid, "voice", "s02", made(json!({"voice": 2})))
+        .await;
+    lab.finish(uid, "voice", "s01", made(json!({"voice": 1})))
+        .await;
+    lab.finish(uid, "join", "", made(json!({"video": 1}))).await;
+    let count = |runs: &[Run], stage| runs.iter().filter(|run| run.stage_id == stage).count();
+    let runs = lab.runs(uid).await;
+    let counts = ["story", "clip", "voice", "join"].map(|stage| count(&runs, stage));
+    assert_eq!(counts, [1, 2, 3, 1]);
+    assert_eq!(lab.view("film", "ep").await.item.status, ItemStatus::Done);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn one_triage_stands_beside_a_stuck_run_and_asks_people_once_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "batched").await;
+    let uid = lab.add("code", "a", &[]).await.unwrap().uid;
+    let stuck = lab.start(uid, "land", "").await;
+    lab.report(&stuck, json!({"status": "exception", "reason": "모름"}))
+        .await;
+    lab.plan(uid).await;
+    lab.plan(uid).await;
+    let open = lab.open(uid, "land", "").await;
+    assert_eq!(open.len(), 2);
+    assert_eq!(open[1].target_run_id, Some(stuck.id));
+    for (kind, target) in [("work", None), ("triage", Some(stuck.id))] {
+        let forced = sqlx::query(
+            "INSERT INTO stage_runs (id, item_uid, pipeline_revision_id, stage_id, attempt, kind,
+                 target_run_id, owner, input_digest, input, executor, control_epoch, state)
+             SELECT $1, item_uid, pipeline_revision_id, stage_id, 99, $2, $3, owner, 'x', input,
+                 executor, control_epoch, 'reserved' FROM stage_runs WHERE id = $4",
+        );
+        let forced = forced
+            .bind(Uuid::new_v4())
+            .bind(kind)
+            .bind(target)
+            .bind(stuck.id);
+        let refused = forced.execute(&lab.pool).await.unwrap_err();
+        assert!(refused.as_database_error().unwrap().is_unique_violation());
+    }
+    answer(&lab, &open[1], "retry").await;
+    assert_eq!(lab.plan(uid).await.0.cancel, [stuck.id]);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_paid_stage_starts_only_under_a_confirmed_cap_pg() {
+    let lab = Lab::new().await;
+    lab.project("art", "paid").await;
+    let first = lab.add("art", "a", &[]).await.unwrap().uid;
+    assert_eq!(lab.plan(first).await.1[0].stage_id, "$budget");
+    assert!(lab.open(first, "paint", "").await.is_empty());
+    let ask = lab.open(first, "$budget", "").await.remove(0);
+    answer(&lab, &ask, "project").await;
+    let project = find(&mut lab.pool.acquire().await.unwrap(), "art").await;
+    assert_eq!(project.unwrap().paid_cap_usd, Some(10.0));
+    let second = lab.add("art", "b", &[]).await.unwrap().uid;
+    for uid in [first, second] {
+        let runs = lab.plan(uid).await.1;
+        assert_eq!((runs.len(), runs[0].estimate_usd), (1, Some(2.0)));
+    }
+    let run = lab.start(first, "paint", "").await;
+    lab.report(&run, made(json!({"image": 1}))).await;
+    assert_eq!(lab.view("art", "a").await.spent_usd, 2.0);
+    lab.close().await;
+}

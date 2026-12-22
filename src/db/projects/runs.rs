@@ -1,0 +1,722 @@
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+use super::events::{Place, record};
+use super::items::{self, Item};
+use super::{
+    Control, Project, ProjectStatus, Workspaces, conflict, control, find, invalid, lock, missing,
+    pipelines, share, write,
+};
+use crate::config::WorkspaceConfig;
+use crate::domain::pipeline::{
+    Candidate, Case, Definition, Desk, Executor, ItemStatus, Outcome, Owner, Plan, Run, Stage,
+    StageView, State, digest,
+};
+use crate::error::AppResult;
+
+const TOKEN: &str = "token";
+const TOOL_HASH: &str = "tool_hash";
+
+pub type Load<'a> = dyn Fn(&Stage, &Candidate) -> Result<usize, &'static str> + Sync + 'a;
+
+#[derive(Clone, Copy)]
+pub struct Seat<'a> {
+    pub owner: Owner,
+    pub only: Option<(&'a str, &'a str)>,
+    pub seat: bool,
+    pub load: &'a Load<'a>,
+}
+
+pub const NO_SEAT: Seat<'static> = Seat {
+    owner: Owner::Server,
+    only: None,
+    seat: false,
+    load: &|_, _| Err("seat"),
+};
+
+pub struct Open {
+    pub project: Project,
+    pub item: Item,
+    pub case: Case,
+    pub needs: Vec<String>,
+    pub notes: Vec<(&'static str, Value)>,
+    equipped: bool,
+    blocked: bool,
+    before: Item,
+    stored: Vec<Run>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ItemView {
+    #[serde(flatten)]
+    pub item: Item,
+    pub depends_on: Vec<String>,
+    pub board_stage: Option<String>,
+    pub stages: Vec<StageView>,
+    pub spent_usd: f64,
+    pub paid_cap_usd: Option<f64>,
+}
+
+macro_rules! runs {
+    ($rest:expr) => {
+        sqlx::query_scalar(concat!(
+            "SELECT to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex'))
+             FROM stage_runs r ",
+            $rest
+        ))
+    };
+}
+
+macro_rules! due {
+    () => {
+        "(r.state = 'reserved' OR r.state <> 'settled' AND r.check_after <= clock_timestamp())
+         AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch)"
+    };
+}
+
+pub(super) async fn load(
+    conn: &mut PgConnection,
+    project: &Project,
+    items: Vec<Item>,
+    workspaces: &Workspaces,
+) -> AppResult<Vec<Open>> {
+    let uids: Vec<_> = items.iter().map(|item| item.uid).collect();
+    let pins: Vec<_> = items
+        .iter()
+        .filter_map(|item| item.pipeline_revision_id)
+        .collect();
+    let revisions: Vec<(Uuid, String, i64, Value, String)> = sqlx::query_as(
+        "SELECT r.id, r.project_id, r.revision, r.definition, p.workspace_id
+         FROM project_pipeline_revisions r JOIN projects p ON p.id = r.project_id
+         WHERE r.id = ANY($1) OR (r.project_id = $2 AND r.revision = $3)",
+    )
+    .bind(pins)
+    .bind(&project.id)
+    .bind(project.pipeline_revision)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut current = Uuid::nil();
+    let mut known: HashMap<Uuid, (Definition, Option<&WorkspaceConfig>)> = HashMap::new();
+    for (id, owner, revision, definition, workspace) in revisions {
+        if (&owner, revision) == (&project.id, project.pipeline_revision) {
+            current = id;
+        }
+        let definition = pipelines::parse(&definition)?;
+        known.insert(id, (definition, workspaces.get(&workspace)));
+    }
+    let needs: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT e.item_uid, d.id, d.released_at IS NULL
+         FROM project_item_deps e JOIN project_items d ON d.uid = e.depends_on_uid
+         WHERE e.item_uid = ANY($1) ORDER BY d.id",
+    )
+    .bind(&uids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let runs: Vec<Json<Run>> = runs!("WHERE item_uid = ANY($1) ORDER BY reserved_at, attempt")
+        .bind(&uids)
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut runs_of: HashMap<Uuid, Vec<Run>> = HashMap::new();
+    for Json(run) in runs {
+        runs_of.entry(run.item_uid).or_default().push(run);
+    }
+    let now = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(conn)
+        .await?;
+    let opened = items.into_iter().map(|item| {
+        let revision_id = item.pipeline_revision_id.unwrap_or(current);
+        let (definition, workspace) = known
+            .get(&revision_id)
+            .ok_or_else(|| missing("revision", revision_id))?;
+        let mine = needs.iter().filter(|(uid, ..)| *uid == item.uid);
+        let runs = runs_of.remove(&item.uid).unwrap_or_default();
+        Ok(Open {
+            case: Case {
+                definition: definition.clone(),
+                tools: workspace.map(|by| by.tools.clone()).unwrap_or_default(),
+                item_uid: item.uid,
+                revision_id,
+                control_epoch: project.control_epoch,
+                level: item.level.clone(),
+                spec: item
+                    .pinned_spec
+                    .clone()
+                    .unwrap_or_else(|| item.spec.clone()),
+                cap_usd: item.cap_usd,
+                paid_cap_usd: project.paid_cap_usd,
+                runs: runs.clone(),
+                now,
+            },
+            project: project.clone(),
+            needs: mine.clone().map(|(_, id, _)| id.clone()).collect(),
+            notes: Vec::new(),
+            equipped: workspace.is_some(),
+            blocked: mine.into_iter().any(|(_, _, unmet)| *unmet),
+            before: item.clone(),
+            item,
+            stored: runs,
+        })
+    });
+    opened.collect()
+}
+
+pub(super) async fn open(
+    conn: &mut PgConnection,
+    uid: Uuid,
+    whole: bool,
+    workspaces: &Workspaces,
+) -> AppResult<Open> {
+    let project = sqlx::query_scalar("SELECT project_id FROM project_items WHERE uid = $1");
+    let project: Option<String> = project.bind(uid).fetch_optional(&mut *conn).await?;
+    let project = project.ok_or_else(|| missing("item", uid))?;
+    let project = match whole {
+        true => lock(conn, &project).await?,
+        false => share(conn, &project).await?,
+    };
+    let items = items::locked(conn, &project.id, &[uid]).await?;
+    Ok(load(conn, &project, items, workspaces).await?.remove(0))
+}
+
+impl Open {
+    pub fn view(self) -> ItemView {
+        let board = self.case.board();
+        ItemView {
+            board_stage: self.case.board_stage(&board).map(|stage| stage.id.clone()),
+            stages: self.case.stages(&board),
+            spent_usd: self.case.spent_usd(),
+            paid_cap_usd: self.project.paid_cap_usd,
+            depends_on: self.needs,
+            item: self.item,
+        }
+    }
+
+    pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
+        use ItemStatus::{Cancelled, Draft, Waiting};
+        let running = self.project.control == Control::Running;
+        let live = running && self.project.status == ProjectStatus::Active;
+        let held = matches!(self.item.status, Cancelled | Draft | Waiting);
+        if !live || held || self.item.eval.is_some() {
+            return Plan::default();
+        }
+        if !self.equipped {
+            let reason = json!([{"reason": "workspace_missing"}]);
+            self.item.status_reason = Some(json!({"waiting": reason}));
+            return Plan::default();
+        }
+        let plan = self.case.plan(&Desk {
+            owner: seat.owner,
+            owners: &self.project.stage_owners,
+            only: seat.only,
+            seat: seat.seat && !self.blocked,
+            load: seat.load,
+        });
+        if self.item.pipeline_revision_id.is_none() && !self.case.runs.is_empty() {
+            self.item.pipeline_revision_id = Some(self.case.revision_id);
+            self.item.pinned_spec = Some(self.case.spec.clone());
+        }
+        if self.item.pipeline_revision_id.is_some() {
+            self.item.status = plan.status;
+        }
+        if plan.released {
+            self.item.released_at.get_or_insert(self.case.now);
+        }
+        let mut reason = Map::new();
+        if !plan.waiting.is_empty() {
+            reason.insert("waiting".to_owned(), json!(plan.waiting));
+        }
+        if !plan.shadow.is_empty() {
+            reason.insert("shadow".to_owned(), json!(plan.shadow));
+        }
+        if self.blocked {
+            reason.insert("blocked_by".to_owned(), json!(self.needs));
+        }
+        self.item.status_reason = (!reason.is_empty()).then_some(Value::Object(reason));
+        plan
+    }
+
+    pub(super) async fn save(&mut self, conn: &mut PgConnection, actor: &str) -> AppResult<()> {
+        self.item.cap_usd = self.case.cap_usd;
+        if self.project.paid_cap_usd != self.case.paid_cap_usd {
+            self.project.paid_cap_usd = self.case.paid_cap_usd;
+            write(conn, &self.project).await?;
+            let cap = json!({"paid_cap_usd": self.project.paid_cap_usd});
+            record(conn, self.item.at(), "cap_confirmed", actor, cap).await?;
+        }
+        let known: HashMap<Uuid, &Run> = self.stored.iter().map(|run| (run.id, run)).collect();
+        for run in &mut self.case.runs {
+            let call = match &run.executor {
+                Executor::Tool(call) => Some(&call.tool),
+                Executor::Agent(by) => by.lane.as_ref(),
+                Executor::Decision => None,
+            };
+            let tool = call.and_then(|tool| self.case.tools.get(tool));
+            if let Some(tool) = tool.filter(|_| !known.contains_key(&run.id)) {
+                run.evidence[TOOL_HASH] = json!(digest(tool));
+            }
+        }
+        let runs = self.case.runs.iter();
+        let (old, new): (Vec<_>, Vec<_>) = runs
+            .filter(|run| known.get(&run.id) != Some(run))
+            .partition(|run| known.contains_key(&run.id));
+        store(conn, &old, &new).await?;
+        for run in old.into_iter().chain(new) {
+            let at = Place {
+                run: Some(run.id),
+                ..self.item.at()
+            };
+            let was = known.get(&run.id).map(|run| (run.state, run.outcome));
+            let changed = json!({
+                "stage": run.stage_id, "key": run.instance_key, "attempt": run.attempt,
+                "kind": run.kind, "was": was, "state": run.state, "outcome": run.outcome,
+            });
+            record(conn, at, "run_changed", actor, changed).await?;
+        }
+        for (kind, note) in self.notes.drain(..) {
+            record(conn, self.item.at(), kind, actor, note).await?;
+        }
+        if self.item == self.before {
+            return Ok(());
+        }
+        items::write(conn, &self.item).await?;
+        if self.item.status != self.before.status {
+            let status = json!({"status": self.item.status, "reason": self.item.status_reason});
+            record(conn, self.item.at(), "item_status", actor, status).await?;
+        }
+        let listed = |item: &Item| {
+            let shadow = item.status_reason.as_ref().map(|reason| &reason["shadow"]);
+            shadow
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let before = listed(&self.before);
+        for place in listed(&self.item)
+            .iter()
+            .filter(|place| !before.contains(place))
+        {
+            let start = json!({"stage": place[0], "key": place[1]});
+            record(conn, self.item.at(), "would_start", actor, start).await?;
+        }
+        if self.item.status == ItemStatus::Draft {
+            items::refresh(conn, &[self.item.uid], actor).await?;
+        }
+        if self.item.released_at != self.before.released_at {
+            let followers = items::followers(conn, self.item.uid).await?;
+            items::refresh(conn, &followers, actor).await?;
+        }
+        Ok(())
+    }
+}
+
+fn row(run: &&Run) -> Value {
+    let mut row = json!(run);
+    row["input_digest"] = json!(format!("\\x{}", run.input_digest));
+    row
+}
+
+async fn store(conn: &mut PgConnection, old: &[&Run], new: &[&Run]) -> AppResult<()> {
+    if !old.is_empty() {
+        sqlx::query(
+            "UPDATE stage_runs r
+             SET (input, executor, control_epoch, state, node_id, evidence, handle, resource_held,
+                  batch_id, cost_usd, outcome, outputs, picked, accepted_by, revoked_at, verdict,
+                  failures, check_after, deadline_at, started_at, settled_at) =
+                 (n.input, n.executor, n.control_epoch, n.state, n.node_id, n.evidence, n.handle,
+                  n.resource_held, n.batch_id, n.cost_usd, n.outcome, n.outputs, n.picked,
+                  n.accepted_by, n.revoked_at, n.verdict, n.failures, n.check_after, n.deadline_at,
+                  n.started_at, n.settled_at)
+             FROM jsonb_populate_recordset(NULL::stage_runs, $1) n WHERE r.id = n.id",
+        )
+        .bind(Json(old.iter().map(row).collect::<Vec<_>>()))
+        .execute(&mut *conn)
+        .await?;
+    }
+    if !new.is_empty() {
+        sqlx::query(
+            "INSERT INTO stage_runs SELECT * FROM jsonb_populate_recordset(NULL::stage_runs, $1)",
+        )
+        .bind(Json(new.iter().map(row).collect::<Vec<_>>()))
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn views(
+    conn: &mut PgConnection,
+    project: &str,
+    item: Option<&str>,
+    workspaces: &Workspaces,
+) -> AppResult<Vec<ItemView>> {
+    let items = items::all(conn, project, item).await?;
+    let project = find(conn, project).await?;
+    let opened = load(conn, &project, items, workspaces).await?;
+    Ok(opened.into_iter().map(Open::view).collect())
+}
+
+pub async fn plan(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    uid: Uuid,
+    seat: Seat<'_>,
+    actor: &str,
+) -> AppResult<(Plan, Vec<Run>)> {
+    let mut tx = pool.begin().await?;
+    let mut open = open(&mut tx, uid, false, workspaces).await?;
+    let plan = open.replan(seat);
+    open.save(&mut tx, actor).await?;
+    tx.commit().await?;
+    let mut runs = open.case.runs;
+    runs.retain(|run| plan.reserved.contains(&run.id));
+    Ok((plan, runs))
+}
+
+pub async fn next(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    project: &str,
+    owner: Owner,
+) -> AppResult<Vec<Run>> {
+    let items = items::all(&mut *pool.acquire().await?, project, None).await?;
+    let mut runs = Vec::new();
+    for item in items {
+        let mut tx = pool.begin().await?;
+        let mut open = open(&mut tx, item.uid, false, workspaces).await?;
+        let seat = Seat {
+            owner,
+            seat: true,
+            load: &|_, _| Ok(0),
+            ..NO_SEAT
+        };
+        let plan = open.replan(seat);
+        let reserved = |run: &Run| plan.reserved.contains(&run.id);
+        runs.extend(open.case.runs.into_iter().filter(reserved));
+        tx.rollback().await?;
+    }
+    Ok(runs)
+}
+
+pub async fn claim(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    uid: Uuid,
+    (stage, key): (&str, &str),
+    actor: &str,
+) -> AppResult<Run> {
+    let mut tx = pool.begin().await?;
+    let mut open = open(&mut tx, uid, false, workspaces).await?;
+    let owners = &open.project.stage_owners;
+    if owners.get(stage).copied().unwrap_or_default() == Owner::Server {
+        let refused = conflict("stage_owned_by_server", "이 단계는 서버가 시작합니다.");
+        return Err(refused.with_context("stage", stage));
+    }
+    let held = |run: &Run| run.at(stage, key) && run.open() && run.owner == Owner::Coord;
+    if let Some(run) = open.case.runs.iter().find(|run| held(run)) {
+        return Ok(run.clone());
+    }
+    let plan = open.replan(Seat {
+        owner: Owner::Coord,
+        only: Some((stage, key)),
+        seat: true,
+        load: &|_, _| Ok(0),
+    });
+    let run = open
+        .case
+        .runs
+        .iter()
+        .find(|run| plan.reserved.contains(&run.id));
+    let Some(run) = run.cloned() else {
+        let refused = conflict("stage_not_ready", "지금 시작할 수 있는 단계가 아닙니다.");
+        return Err(refused.with_context("waiting", plan.waiting));
+    };
+    open.replan(NO_SEAT);
+    open.save(&mut tx, actor).await?;
+    tx.commit().await?;
+    Ok(run)
+}
+
+pub async fn change<T>(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    uid: Uuid,
+    whole: bool,
+    actor: &str,
+    act: impl FnOnce(&mut Open) -> AppResult<T>,
+) -> AppResult<(T, Plan)> {
+    let mut tx = pool.begin().await?;
+    let mut open = open(&mut tx, uid, whole, workspaces).await?;
+    let done = act(&mut open)?;
+    let plan = open.replan(NO_SEAT);
+    open.save(&mut tx, actor).await?;
+    tx.commit().await?;
+    control::close_down(pool, &open.project.id).await?;
+    Ok((done, plan))
+}
+
+async fn item_of(pool: &PgPool, run: Uuid) -> AppResult<Uuid> {
+    let uid = sqlx::query_scalar("SELECT item_uid FROM stage_runs WHERE id = $1");
+    let uid = uid.bind(run).fetch_optional(pool).await?;
+    uid.ok_or_else(|| missing("run", run))
+}
+
+pub async fn submit(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    id: Uuid,
+    token: Option<&str>,
+    report: &Value,
+    actor: &str,
+) -> AppResult<(bool, Plan)> {
+    let uid = item_of(pool, id).await?;
+    change(pool, workspaces, uid, false, actor, |open| {
+        let run = open.case.runs.iter().find(|run| run.id == id);
+        let run = run.ok_or_else(|| missing("run", id))?;
+        let held = run.evidence[TOKEN].as_str();
+        if held != token || held.is_none() && run.owner == Owner::Server {
+            let rule = "이 실행을 맡은 쪽만 결과를 낼 수 있습니다.";
+            return Err(conflict("token_mismatch", rule));
+        }
+        Ok(open.case.settle(id, report)?)
+    })
+    .await
+}
+
+pub async fn end(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    id: Uuid,
+    outcome: Outcome,
+    reason: &str,
+    actor: &str,
+) -> AppResult<(bool, Plan)> {
+    let uid = item_of(pool, id).await?;
+    let end = |open: &mut Open| Ok(open.case.end(id, outcome, reason)?);
+    change(pool, workspaces, uid, false, actor, end).await
+}
+
+pub async fn choose(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    id: Uuid,
+    choice: &str,
+    note: Option<&str>,
+    actor: &str,
+) -> AppResult<(bool, Plan)> {
+    let uid = item_of(pool, id).await?;
+    let choose = |open: &mut Open| Ok(open.case.choose(id, choice, note)?);
+    change(pool, workspaces, uid, true, actor, choose).await
+}
+
+pub struct Mark {
+    pub state: State,
+    pub evidence: Map<String, Value>,
+    pub handle: Option<Value>,
+}
+
+pub async fn mark(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    id: Uuid,
+    mark: Mark,
+    actor: &str,
+) -> AppResult<(bool, Plan)> {
+    let uid = item_of(pool, id).await?;
+    change(pool, workspaces, uid, false, actor, |open| {
+        let now = open.case.now;
+        let run = open.case.runs.iter_mut().find(|run| run.id == id);
+        let run = run.ok_or_else(|| missing("run", id))?;
+        let begun = matches!(run.state, State::Consumed | State::Started | State::Unknown);
+        if !begun || !matches!(mark.state, State::Started | State::Unknown) {
+            return Ok(false);
+        }
+        run.state = mark.state;
+        if mark.state == State::Started {
+            run.started_at.get_or_insert(now);
+        }
+        for (name, value) in mark.evidence {
+            run.evidence[name] = value;
+        }
+        run.handle = mark.handle.or(run.handle.take());
+        Ok(true)
+    })
+    .await
+}
+
+#[derive(sqlx::FromRow)]
+struct Mate {
+    id: Uuid,
+    item_uid: Uuid,
+    project_id: String,
+}
+
+async fn mates(conn: &mut PgConnection, lead: &Run, tool: &str, most: u32) -> AppResult<Vec<Mate>> {
+    let mates = sqlx::query_as(concat!(
+        "SELECT r.id, r.item_uid, i.project_id
+         FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+         JOIN projects p ON p.id = i.project_id
+         JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
+         JOIN projects w ON w.id = v.project_id
+         JOIN stage_runs l ON l.id = $1 JOIN project_items li ON li.uid = l.item_uid
+         JOIN project_pipeline_revisions lv ON lv.id = l.pipeline_revision_id
+         JOIN projects lw ON lw.id = lv.project_id
+         WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
+             ELSE NOT r.resource_held AND r.kind = l.kind AND r.executor->>'tool' = $2
+                  AND w.workspace_id = lw.workspace_id AND i.repo IS NOT DISTINCT FROM li.repo END
+             AND ",
+        due!(),
+        ") ORDER BY r.id <> $1, i.priority NULLS LAST, r.reserved_at LIMIT $3"
+    ));
+    let mates = mates.bind(lead.id).bind(tool).bind(i64::from(most));
+    Ok(mates.fetch_all(conn).await?)
+}
+
+pub async fn consume(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    seats: &BTreeMap<String, u32>,
+    id: Uuid,
+    node: &str,
+) -> AppResult<Vec<Run>> {
+    let mut tx = pool.begin().await?;
+    let lead = one(&mut tx, id).await?;
+    let (name, lane) = match &lead.executor {
+        Executor::Tool(call) => (Some(&call.tool), false),
+        Executor::Agent(by) => (by.lane.as_ref(), true),
+        Executor::Decision => return Err(invalid("decision_needs_choice", lead.stage_id)),
+    };
+    let (definition, workspace): (Value, String) = sqlx::query_as(
+        "SELECT r.definition, p.workspace_id
+         FROM project_pipeline_revisions r JOIN projects p ON p.id = r.project_id WHERE r.id = $1",
+    )
+    .bind(lead.pipeline_revision_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let definition = pipelines::parse(&definition)?;
+    let tool = workspaces.get(&workspace).zip(name);
+    let tool = tool.and_then(|(workspace, name)| workspace.tools.get(name));
+    let tool = tool.filter(|tool| lead.evidence[TOOL_HASH] == json!(digest(tool)));
+    if tool.is_none() && name.is_some() {
+        let refused = conflict("tool_changed", "등록 도구가 예약할 때와 다릅니다.");
+        return Err(refused.with_context("tool", name));
+    }
+    let most = tool
+        .and_then(|tool| tool.batch_max)
+        .filter(|_| !lane)
+        .unwrap_or(1);
+    let mates = mates(&mut tx, &lead, name.map_or("", |name| name), most).await?;
+    let mut projects: Vec<_> = mates.iter().map(|mate| &mate.project_id).collect();
+    projects.sort();
+    projects.dedup();
+    for project in projects {
+        share(&mut tx, project).await?;
+    }
+    let mut items: Vec<_> = mates.iter().map(|mate| mate.item_uid).collect();
+    items.sort();
+    items.dedup();
+    sqlx::query("SELECT 1 FROM project_items WHERE uid = ANY($1) ORDER BY uid FOR UPDATE")
+        .bind(items)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(resource) = &lead.resource {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('project_resource:' || $1))")
+            .bind(resource)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let ids: Vec<_> = mates.iter().map(|mate| mate.id).collect();
+    let due: Vec<Json<Run>> = runs!(concat!(
+        "JOIN project_items i ON i.uid = r.item_uid JOIN projects p ON p.id = i.project_id
+         WHERE r.id = ANY($1) AND (r.node_id IS NULL OR r.node_id = $2) AND ",
+        due!()
+    ))
+    .bind(&ids)
+    .bind(node)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut runs: Vec<Run> = due.into_iter().map(|run| run.0).collect();
+    let Some(lead) = runs.iter().find(|run| run.id == id).cloned() else {
+        return Err(conflict("run_not_ready", "이미 맡았거나 멈춘 실행입니다."));
+    };
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !lead.resource_held {
+        let wait = tool.map_or(0, |tool| tool.batch_wait_s);
+        let first = runs.iter().map(|run| run.reserved_at).min();
+        let early = first.is_some_and(|first| now < first + Duration::seconds(wait.into()));
+        if early && runs.len() < most as usize {
+            return Ok(Vec::new());
+        }
+        if let Some(resource) = &lead.resource {
+            let held: i64 = sqlx::query_scalar(
+                "SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
+                 WHERE resource = $1 AND resource_held",
+            )
+            .bind(resource)
+            .fetch_one(&mut *tx)
+            .await?;
+            let limit = seats.get(resource).copied().unwrap_or_default();
+            if held >= i64::from(limit) {
+                return Ok(Vec::new());
+            }
+        }
+        let batch = (most > 1).then(Uuid::new_v4);
+        for run in &mut runs {
+            run.resource_held = run.resource.is_some();
+            run.batch_id = batch;
+        }
+    }
+    let stage = definition.stage(&lead.stage_id);
+    let minutes = stage.and_then(|stage| stage.timeout_min).map(i64::from);
+    for run in &mut runs {
+        if run.state == State::Reserved {
+            run.state = State::Consumed;
+            run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
+            run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
+        }
+        run.node_id = Some(node.to_owned());
+        run.check_after = None;
+    }
+    store(&mut tx, &runs.iter().collect::<Vec<_>>(), &[]).await?;
+    tx.commit().await?;
+    Ok(runs)
+}
+
+async fn one(conn: &mut PgConnection, id: Uuid) -> AppResult<Run> {
+    let run: Option<Json<Run>> = runs!("WHERE id = $1").bind(id).fetch_optional(conn).await?;
+    run.map(|run| run.0).ok_or_else(|| missing("run", id))
+}
+
+fn redacted(mut run: Run) -> Run {
+    if let Some(evidence) = run.evidence.as_object_mut() {
+        evidence.remove(TOKEN);
+    }
+    run
+}
+
+pub async fn get(pool: &PgPool, id: Uuid) -> AppResult<Run> {
+    one(&mut *pool.acquire().await?, id).await.map(redacted)
+}
+
+pub async fn since(
+    pool: &PgPool,
+    stage: Option<&str>,
+    since: Option<DateTime<Utc>>,
+) -> AppResult<Vec<Run>> {
+    let runs: Vec<Json<Run>> = runs!(
+        "WHERE ($1::TEXT IS NULL OR stage_id = $1)
+           AND ($2::TIMESTAMPTZ IS NULL OR reserved_at >= $2)
+         ORDER BY reserved_at DESC LIMIT 200"
+    )
+    .bind(stage)
+    .bind(since)
+    .fetch_all(pool)
+    .await?;
+    Ok(runs.into_iter().map(|run| redacted(run.0)).collect())
+}

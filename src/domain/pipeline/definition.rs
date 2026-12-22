@@ -178,8 +178,8 @@ pub enum LimitChoice {
     Stop,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Tool {
     pub argv: Vec<String>,
     pub lane: Vec<String>,
@@ -191,7 +191,8 @@ pub struct Tool {
     pub batch_wait_s: u32,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Price {
     pub usd: f64,
     pub per: Option<String>,
@@ -354,6 +355,10 @@ impl Stage {
             Part::Maker(maker) => Some(maker),
             Part::Judge(_) => None,
         }
+    }
+
+    pub fn optional(&self) -> bool {
+        self.maker().is_some_and(|maker| maker.optional)
     }
 
     pub(super) fn judge(&self) -> Option<&Judge> {

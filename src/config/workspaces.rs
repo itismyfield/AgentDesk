@@ -1,0 +1,150 @@
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::ensure;
+use serde::{Deserialize, Serialize};
+
+use super::Config;
+use crate::domain::pipeline::Tool;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectsConfig {
+    pub max_agent_runs: u32,
+    pub paused_providers: Vec<String>,
+    pub resources: BTreeMap<String, u32>,
+    pub judge_eval: JudgeEval,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JudgeEval {
+    pub min_samples: u32,
+    pub min_agreement: f64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceConfig {
+    pub name: String,
+    pub decision_agent: String,
+    pub tools_dir: String,
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    #[serde(default)]
+    pub tools: BTreeMap<String, Tool>,
+}
+
+impl Default for ProjectsConfig {
+    fn default() -> Self {
+        Self {
+            max_agent_runs: 8,
+            paused_providers: Vec::new(),
+            resources: BTreeMap::new(),
+            judge_eval: JudgeEval::default(),
+        }
+    }
+}
+
+impl Default for JudgeEval {
+    fn default() -> Self {
+        Self {
+            min_samples: 15,
+            min_agreement: 0.8,
+        }
+    }
+}
+
+impl WorkspaceConfig {
+    pub fn executable(&self, tool: &Tool) -> Option<PathBuf> {
+        let program = Path::new(tool.argv.first()?);
+        let plain = |part| matches!(part, Component::Normal(_));
+        let inside = program.components().next().is_some() && program.components().all(plain);
+        let dir = crate::utils::format::expand_tilde_string(&self.tools_dir);
+        inside.then(|| Path::new(&dir).join(program))
+    }
+}
+
+pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
+    let agreement = config.projects.judge_eval.min_agreement;
+    ensure!(
+        (0.0..=1.0).contains(&agreement),
+        "projects.judge_eval.min_agreement takes 0 to 1"
+    );
+    for (name, seats) in &config.projects.resources {
+        ensure!(*seats > 0, "projects.resources.{name} takes 1 or more");
+    }
+    for (id, workspace) in &config.workspaces {
+        for (field, value) in [
+            ("name", &workspace.name),
+            ("decision_agent", &workspace.decision_agent),
+            ("tools_dir", &workspace.tools_dir),
+        ] {
+            let empty = value.trim().is_empty();
+            ensure!(!empty, "workspaces.{id}.{field} must not be empty");
+        }
+        for (name, tool) in &workspace.tools {
+            let at = format!("workspaces.{id}.tools.{name}");
+            let inside = workspace.executable(tool).is_some();
+            ensure!(inside, "{at}.argv must start with a file under tools_dir");
+            if let Some(resource) = &tool.resource {
+                let known = config.projects.resources.contains_key(resource);
+                ensure!(
+                    known,
+                    "{at}.resource {resource} is not in projects.resources"
+                );
+            }
+            let price = tool.paid.as_ref().map_or(1.0, |price| price.usd);
+            ensure!(
+                price.is_finite() && price > 0.0,
+                "{at}.paid.usd must be above 0"
+            );
+            ensure!(tool.batch_max != Some(0), "{at}.batch_max takes 1 or more");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn load(edit: impl FnOnce(&mut Value)) -> anyhow::Result<Config> {
+        let text = include_str!("../../tests/fixtures/pipeline/workspaces.yaml");
+        let mut source: Value = serde_yaml::from_str(text)?;
+        source["server"] = json!({});
+        edit(&mut source);
+        let config: Config = serde_json::from_value(source)?;
+        validate(&config)?;
+        Ok(config)
+    }
+
+    #[test]
+    fn registered_workspaces_load_and_a_broken_tool_names_its_place() {
+        let config = load(|_| ()).unwrap();
+        assert_eq!(config.projects.resources["land"], 1);
+        assert_eq!(config.projects.judge_eval, JudgeEval::default());
+        let daily = &config.workspaces["daily"];
+        let price = daily.tools["video_generate"].paid.as_ref().unwrap();
+        assert_eq!((price.usd, price.per.as_deref()), (0.104, Some("seconds")));
+        let program = daily.executable(&daily.tools["video_generate"]).unwrap();
+        assert!(program.ends_with("tools/daily/video_generate.py"));
+        for (field, value) in [
+            ("argv", json!([])),
+            ("argv", json!(["../deploy.sh"])),
+            ("argv", json!(["/bin/sh"])),
+            ("resource", json!("unknown")),
+            ("paid", json!({"usd": 0})),
+            ("batch_max", json!(0)),
+        ] {
+            let broken = load(|by| by["workspaces"]["daily"]["tools"]["av_check"][field] = value);
+            let error = broken.unwrap_err().to_string();
+            assert!(error.contains("workspaces.daily.tools.av_check"), "{error}");
+        }
+        assert!(
+            load(|by| by["workspaces"]["daily"]["tools"]["av_check"]["typo"] = json!(1)).is_err()
+        );
+    }
+}

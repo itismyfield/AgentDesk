@@ -35,6 +35,7 @@ mod imessage_input_notice_tests;
 pub mod memory_api;
 pub mod monitoring;
 pub mod onboarding;
+mod projects;
 mod prompt_audit;
 pub mod prompt_manifest_retention;
 pub mod provider_auth_profiles;
@@ -304,6 +305,7 @@ fn compose_api_router(state: AppState) -> ApiRouter {
         .merge(domains::agents::router(state.clone()))
         .merge(domains::ops::router(state.clone()))
         .merge(domains::integrations::router(state.clone()))
+        .merge(domains::projects::router(state.clone()))
         .merge(domains::admin::router(state))
 }
 

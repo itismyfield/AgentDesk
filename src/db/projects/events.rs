@@ -1,0 +1,70 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+use crate::error::AppResult;
+
+const PAGE: i64 = 200;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Place<'a> {
+    pub project: &'a str,
+    pub item: Option<Uuid>,
+    pub run: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Event {
+    pub seq: i64,
+    pub item_uid: Option<Uuid>,
+    pub run_id: Option<Uuid>,
+    pub kind: String,
+    pub actor: String,
+    pub payload: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn record(
+    conn: &mut PgConnection,
+    at: Place<'_>,
+    kind: &str,
+    actor: &str,
+    payload: Value,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO project_events (project_id, item_uid, run_id, kind, actor, payload)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(at.project)
+    .bind(at.item)
+    .bind(at.run)
+    .bind(kind)
+    .bind(actor)
+    .bind(payload)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn list(
+    pool: &PgPool,
+    project: &str,
+    kind: Option<&str>,
+    after: i64,
+) -> AppResult<Vec<Event>> {
+    let rows: Vec<Json<Event>> = sqlx::query_scalar(
+        "SELECT to_jsonb(e) FROM project_events e
+         WHERE project_id = $1 AND ($2::TEXT IS NULL OR kind = $2) AND seq > $3
+         ORDER BY seq LIMIT $4",
+    )
+    .bind(project)
+    .bind(kind)
+    .bind(after)
+    .bind(PAGE)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
