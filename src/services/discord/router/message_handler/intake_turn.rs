@@ -36,12 +36,14 @@ pub(super) async fn handle_text_message(
     deps: &IntakeDeps<'_>,
     preserve_on_cancel: bool,
     request: IntakeRequest,
-    (_queued_drain, queued, owner): (bool, Option<adk_thread::Route>, Option<super::OwnerTurn>),
+    (queued_at, queued, owner): (Option<std::time::Instant>, Option<adk_thread::Route>, Option<super::OwnerTurn>),
     preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     (durable_reply_context, discord_message): (bool, Option<MessageId>),
 ) -> Result<IntakeExecution, Error> {
     // Keep the intake body on the heap so worker and local caller frames stay small.
     Box::pin(async move {
+        let _queued_drain = queued_at.is_some();
+        let created_at = queued_at.unwrap_or_else(std::time::Instant::now);
         let restore_deadline = crate::utils::bridge_deadline::current();
         let IntakeDeps {
             http,
@@ -1456,6 +1458,7 @@ pub(super) async fn handle_text_message(
                 })
                 .unwrap_or((None, None, None))
         };
+        inflight_state.followup_created_at = Some(created_at);
         inflight_state.set_worktree_context(worktree_path, worktree_branch, base_commit);
         // FIX #6 (Codex P2): persist the originating Intervention's follow-up
         // requeue context so a PRE-submit busy-timeout requeue

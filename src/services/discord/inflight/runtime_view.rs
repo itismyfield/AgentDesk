@@ -104,6 +104,7 @@ impl crate::services::discord::busy_followup_retry_store::FollowupRetryRow for I
     fn user_text(&self) -> &str {
         &self.user_text
     }
+    fn followup_created_at(&self) -> Option<std::time::Instant> { self.followup_created_at }
     fn followup_reply_context(&self) -> &Option<String> {
         &self.followup_reply_context
     }

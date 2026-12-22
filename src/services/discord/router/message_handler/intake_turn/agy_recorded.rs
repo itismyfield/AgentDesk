@@ -19,7 +19,7 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, Placement, ProduceFailure, TranscriptSource, TurnLease, custody_open,
+        ApprovedTurn, Placement, ProduceFailure, TranscriptSource, TurnLease, unfinished,
         finish_recorded, finish_unreserved, idle_scan_complete, prepare_recorded, produce_recorded,
     },
 };
@@ -170,6 +170,20 @@ pub(super) struct Handoff {
     transcript: TranscriptSource,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SetupError {
+    #[error("agy previous output still has custody")]
+    PreviousTurnOpen,
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl<T: Into<String>> From<T> for SetupError {
+    fn from(error: T) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 impl Candidate {
     pub(super) fn stamp_target(&self, state: &mut InflightTurnState) {
         if state.agy_imessage_source_sha256.is_none() && state.channel_id == self.destination.get()
@@ -185,7 +199,7 @@ impl Candidate {
         state: &InflightTurnState,
         input: Input<'_>,
         start: &ReplayStart,
-    ) -> Result<(Handoff, TurnHost), String> {
+    ) -> Result<(Handoff, TurnHost), SetupError> {
         let provider = ProviderKind::Antigravity;
         let channel = self.destination.get();
         if let Some(claim) = crate::services::imsg_reply::agy_input::claimed()
@@ -209,17 +223,24 @@ impl Candidate {
         let root = self.channel.root.clone();
         let gate = self.channel.gate.clone();
         let target = self.channel.target;
-        let handoff = tokio::task::spawn_blocking(move || {
-            let settled = !custody_open(channel);
+        let admitted = tokio::task::spawn_blocking(move || {
+            let settled = unfinished(&root, channel).map_err(|error| {
+                tracing::warn!(channel, ?error, "agy delivery journal read failed");
+                std::io::Error::other("agy delivery journal unavailable")
+            })?.is_empty();
             AgyShadowHost::start(root, target, gate)?
-                .map(|host| host.adopt(&Default::default(), settled))
-                .transpose()
+                .ok_or_else(|| std::io::Error::other("agy shadow reader lost custody"))?
+                .adopt(&Default::default(), settled)
+                .map(|(permit, _)| permit.is_some())
         })
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-        if !handoff.is_some_and(|(permit, _)| permit.is_some()) {
-            return Err(super::intake_turn::replay_start::PREVIOUS_TURN_OPEN.into());
+        if self.channel.gate.current().epoch() != Some(self.channel.epoch.get()) {
+            return Err("agy shadow reader lost custody".into());
+        }
+        if !admitted {
+            return Err(SetupError::PreviousTurnOpen);
         }
         let nonce = input
             .cancel
@@ -389,7 +410,7 @@ impl Start {
             return Err(HeadlessTurnStartError::Conflict(error));
         }
         super::intake_turn::replay_start::defer_unsettled_setup(
-            http, shared, state, cancel, elapsed, error,
+            http, shared, state, cancel, elapsed, error.into(),
         )
         .await
         .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))
@@ -1437,7 +1458,7 @@ mod tests {
             );
             increment_global_active(&shared, "agy setup retry");
             let error = if let Some(failure) = failure {
-                failure.to_owned()
+                SetupError::from(failure)
             } else {
                 let candidate = Candidate {
                     channel: ReadyChannel {
@@ -1503,7 +1524,11 @@ mod tests {
             binding.capped
                 && binding.notice_bound
                 && posted.len() == 1
-                && (failure != Some("session_mismatch") || notice.contains("세션 불일치"))
+                && notice.contains(match failure {
+                    Some("session_mismatch") => "세션 불일치",
+                    Some(_) => "실행 준비 중 내부 오류",
+                    None => "전달 기록 판독 실패",
+                })
                 && !notice.contains("private relay detail")
                 && notice.contains("보존")
         );
@@ -1649,13 +1674,14 @@ mod tests {
                 0,
             );
             state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+            state.followup_created_at = Some(taken.created_at);
             state.set_followup_requeue_context(None, false, false, Vec::new(), true);
             super::super::intake_turn::replay_start::hand_back_setup(
                 &shared,
                 &state,
                 &cancel,
                 Duration::from_secs(60),
-                "agy previous output still has custody".into(),
+                SetupError::PreviousTurnOpen,
                 |_, _, text| {
                     notices.push(text);
                     std::future::ready(Ok(MessageId::new(10196100 + notices.len() as u64)))
