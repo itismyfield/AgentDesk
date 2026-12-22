@@ -52,7 +52,7 @@ _latest_postgres_migration_path() {
     if [ ! -d "$migrations_dir" ]; then
         return 0
     fi
-    find "$migrations_dir" -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]_*.sql' 2>/dev/null \
+    find "$migrations_dir" -maxdepth 1 -type f -name '[0-9]*_*.sql' 2>/dev/null \
         | sort \
         | tail -n 1
 }

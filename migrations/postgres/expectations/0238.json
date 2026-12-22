@@ -1,0 +1,5 @@
+[
+  "function:adk_notify_delegation_result",
+  "trigger:turns:adk_delegation_result_wakeup",
+  "trigger:kv_meta:adk_delegation_route_wakeup"
+]
