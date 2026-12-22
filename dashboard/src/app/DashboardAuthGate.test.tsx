@@ -31,11 +31,11 @@ it("waits for a server that is down without asking for a token, and asks only wh
   expect(container.textContent).toContain("서버에 연결할 수 없어요.");
   expect(container.querySelector("input")).toBeNull();
 
-  session.mockResolvedValue({ ok: true, authenticated: false, auth_enabled: true, csrf_token: null });
+  session.mockResolvedValue({ ok: true, authenticated: false, auth_enabled: true, csrf_token: "" });
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(container.querySelector("input[type=password]")).not.toBeNull();
 
-  session.mockResolvedValue({ ok: true, authenticated: true, auth_enabled: true, csrf_token: null });
+  session.mockResolvedValue({ ok: true, authenticated: true, auth_enabled: true, csrf_token: "" });
   await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(container.textContent).toBe("screen");
 });
