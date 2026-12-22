@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 use crate::services::platform::tmux::pane_dead_is_live;
 
 /// Larger inputs are refused before any tmux call.
-pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+pub use crate::services::tui_input::busy_inject::MAX_INPUT_BYTES;
 const CAPTURE_SCROLLBACK: &str = "-80";
 
 /// Why nothing reached the pane; the caller may queue the input instead.
@@ -125,24 +125,7 @@ impl ReceiptError {
     }
 }
 
-pub struct Timing {
-    pub lock_retries: &'static [Duration],
-    pub settle: Duration,
-    pub confirm_window: Duration,
-    pub confirm_poll: Duration,
-}
-
-pub const TIMING: Timing = Timing {
-    lock_retries: &[
-        Duration::ZERO,
-        Duration::from_millis(80),
-        Duration::from_millis(160),
-    ],
-    settle: Duration::from_millis(200),
-    confirm_window: Duration::from_secs(3),
-    confirm_poll: Duration::from_millis(250),
-};
-
+pub use crate::services::tui_input::busy_inject::{TIMING, Timing};
 pub struct Request<'a> {
     pub session: &'a str,
     pub transcript: &'a Path,
@@ -323,22 +306,6 @@ fn before_paste_by(pane: &BusyTarget, screen_proven: bool) -> Result<(), Veto> {
     Ok(())
 }
 
-/// Runs `attempt` at each offset from the first try until one returns a value.
-pub(crate) fn at_offsets<T>(
-    offsets: &[Duration],
-    elapsed: impl Fn() -> Duration,
-    mut sleep: impl FnMut(Duration),
-    mut attempt: impl FnMut() -> Option<T>,
-) -> Option<T> {
-    for offset in offsets {
-        sleep(offset.saturating_sub(elapsed()));
-        if let Some(value) = attempt() {
-            return Some(value);
-        }
-    }
-    None
-}
-
 fn inject_locked(
     pane: &BusyTarget,
     request: &Request<'_>,
@@ -434,25 +401,28 @@ pub fn await_receipt(
     deadline: Instant,
     poll: Duration,
 ) -> Result<(), ReceiptError> {
-    // Only a scan that ends inside the window confirms; later evidence stays NotObserved.
-    loop {
-        if Instant::now() >= deadline {
-            return Err(ReceiptError::NotObserved);
-        }
-        if let Some(exact) = transcript_submission(transcript, offset, nonce, text)
-            && Instant::now() < deadline
-        {
-            return if exact {
-                Ok(())
+    use std::ops::ControlFlow;
+    let exact = crate::services::tui_input::poll::poll_until_deadline(
+        deadline,
+        poll,
+        || {
+            if let Some(exact) = transcript_submission(transcript, offset, nonce, text)
+                && Instant::now() < deadline
+            {
+                ControlFlow::Break(exact)
             } else {
-                Err(ReceiptError::ContaminatedSubmit)
-            };
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        std::thread::sleep(poll.min(left));
+                ControlFlow::Continue(())
+            }
+        },
+        || None,
+        ReceiptError::NotObserved,
+    )?;
+    if exact {
+        Ok(())
+    } else {
+        Err(ReceiptError::ContaminatedSubmit)
     }
 }
-
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub const FAKE_TUI: &str = r#"#!/bin/sh
 d='@D@'

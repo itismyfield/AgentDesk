@@ -135,23 +135,31 @@ fn cache() -> &'static Mutex<IndexState> {
 /// discovery primitive reused by `session.rs` and `rollout_tail.rs` (REQ-006);
 /// it does **no** caching and reads **no** file contents.
 pub fn rollout_files_under(root: &Path) -> Vec<PathBuf> {
+    rollout_files_matching(root, |_| true)
+}
+pub(super) fn rollout_files_matching(
+    root: &Path,
+    admitted: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     let mut files = Vec::new();
     while let Some(path) = stack.pop() {
+        if !admitted(&path) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&path) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if !admitted(&path) {
+                continue;
+            }
             if path.is_dir() {
                 stack.push(path);
                 continue;
             }
-            if path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
-            {
+            if is_rollout_jsonl(&path) {
                 files.push(path);
             }
         }

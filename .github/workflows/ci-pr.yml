@@ -858,10 +858,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
@@ -1332,7 +1332,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh ddc30a46ab033a20e8fc4d86fae3999ab6a5487d32b25151d52539b89612ee5c
+          pin scripts/check-ci-runner-hardening.sh 40fece85bb26f317b4e47f87b034b138f8ba84e190972528c73da65eb5249947
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1542,11 +1542,14 @@ jobs:
           enabled: "false"
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for non-lib tests
         uses: ./.github/actions/ensure-swap
 
@@ -1640,18 +1643,13 @@ jobs:
       - name: Setup sccache
         uses: ./.github/actions/sccache-or-nothing
 
-      # `target/` is intentionally NOT cached — sccache (GHA-backed) handles
-      # compiled rustc output, and caching multi-GB `target/` directories
-      # starves the 10GB GHA cache quota, evicting sccache shards (observed
-      # Rust hit-rate collapse: 99.80% → 0.00% within hours of merges). See
-      # docs/ci/sccache-setup.md §4.2.
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
 
       - name: just fmt-check
         run: just fmt-check
@@ -1758,12 +1756,17 @@ jobs:
         with:
           enabled: ${{ runner.environment == 'github-hosted' }}
       - name: Cache Cargo dependencies for lib inventory
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
@@ -1841,12 +1844,17 @@ jobs:
         with:
           enabled: ${{ runner.environment == 'github-hosted' }}
       - name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         with:
-          cache-targets: false
+          cache-targets: true
           cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: cargo-target-debug0-v1
+          save-if: false
       - name: Ensure swap
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap

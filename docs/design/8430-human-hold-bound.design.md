@@ -187,7 +187,7 @@ capture 성공 ∧ capture.trim() 비어 있지 않음
 ∧ screen.composer == Composer::Empty  (Text·Unread는 아님. Unread는 Unknown)
 ```
 
-이 조건은 legacy steering이 이미 쓰는 조건(src/services/codex/herdr_turn/busy.rs:57-62, `composer != Empty || attachments`면 거부)과 같다. tmux Codex의 `judge_in`과 두 호스트의 `read_native_end`는 transcript·실행 근거로만 쓴다. 따라서 Codex 한 회는 "공통 화면 gate 양성 ∧ transcript·실행 근거 양성"이다.
+설계 당시 legacy steering과 같이 `composer != Empty || attachments`면 거부한다. 현재 Herdr의 화면 판정 경로는 `src/services/codex/herdr_turn/busy.rs`의 `inject`에서 `codex_tui/busy_inject.rs`의 `admit`으로 이어진다. tmux Codex의 `judge_in`과 두 호스트의 `read_native_end`는 transcript·실행 근거로만 쓴다. 따라서 Codex 한 회는 "공통 화면 gate 양성 ∧ transcript·실행 근거 양성"이다.
 
 - **연속 Idle**: 상한 시각(머리가 처음 보류된 뒤 180초)이 지난 뒤, 2초 간격 판독 3회가 모두 `Idle`이어야 한다(창 4초 이상). 화면 근거와 transcript 근거가 **둘 다** 양성이어야 한 회로 센다. `NotIdle` 또는 `Unknown`이 한 번이라도 나오면 횟수를 0으로 되돌린다.
 - **관측 실패는 상한 미적용**(안전 방향). 상한은 30초 뒤 다시 시도한다(§5). 상한 시각이 지나도 계속 Idle이 아니면 한 번만 "보류 중" 안내를 낸다(§6.6). 정리는 하지 않는다.
