@@ -62,6 +62,16 @@ pub struct ClearFence {
     pub host: Option<ClearHostTarget>,
 }
 
+impl ClearFence {
+    pub fn cancel_after_host(&self) -> bool {
+        self.queue.is_some()
+            && self.host.is_some()
+            && self.episode.as_ref().is_some_and(|owner| {
+                owner.target.host == "herdr" && owner.episode.extra.contains_key("execution")
+            })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClearProgress {
     fence: ClearFence,
@@ -236,6 +246,7 @@ impl ChannelSettlement {
             return false;
         };
         match &input.phase {
+            phase if phase.unresolved() && phase.may_have_sent() => clear.fence.cancel_after_host(),
             AttemptPhase::OutcomeCommitted { outcome, .. }
                 if outcome.disposition == Disposition::Executed =>
             {
