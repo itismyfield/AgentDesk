@@ -338,7 +338,7 @@ mod tests {
                 String::new()
             };
             let pane = format!(
-                "Trust this {kind}?\n\n {}\n{origin}\n❯ No, exit\n  Yes, I trust this {kind}\n\nEnter to confirm · Esc to cancel",
+                "Trust this {kind}?\n {}\n{origin}Files here can run code without asking. Learn more\n❯ No, exit\n  Yes, I trust this {kind}\nenter to confirm · esc to cancel",
                 path.display()
             );
             let dialog = detect_claude_startup_dialog(&pane).expect("Claude trust prompt");
@@ -353,6 +353,24 @@ mod tests {
                 }
             );
             assert!(TrustMenu::read(&pane).is_some());
+            assert!(TrustMenu::read(&pane.replace("❯ No", "1. Another option\n❯ No")).is_none());
+            if path == &worktree {
+                let wrapped = pane.replace("worktrees/topic", "worktre\n es/topic");
+                assert_eq!(detect_claude_startup_dialog(&wrapped), Some(dialog));
+                assert!(TrustMenu::read(&wrapped).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn stale_trust_heading_does_not_override_the_active_picker() {
+        for (picker, expected) in [
+            (RESUME_DIALOG_PANE, Some(ClaudeStartupDialog::ResumeFromSummary)),
+            (RATE_LIMIT_FALLBACK_DIALOG_PANE, Some(ClaudeStartupDialog::RateLimitFallback)),
+            ("Select effort\n❯ High\n  Medium\nEnter to confirm", None),
+        ] {
+            let pane = format!("Trust this folder?\n /Users/operator/work\n\n{picker}");
+            assert_eq!(detect_claude_startup_dialog(&pane), expected);
         }
     }
 
