@@ -580,6 +580,7 @@ async fn collect_turn_stream_body(
                     let (auto_compacted, _chunk_forwarded_to_session_relay) =
                         match stream_chunk::process_stream_chunk(stream_chunk::StreamChunkState {
                             shared: &shared,
+                            #[cfg(any(test, feature = "test-support"))]
                             watcher_provider: &watcher_provider,
                             tmux_session_name: &tmux_session_name,
                             channel_id,

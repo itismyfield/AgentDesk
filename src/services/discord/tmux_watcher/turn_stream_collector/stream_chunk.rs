@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 
 pub(super) struct StreamChunkState<'a> {
     pub(super) shared: &'a Arc<SharedData>,
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) watcher_provider: &'a ProviderKind,
     pub(super) tmux_session_name: &'a str,
     pub(super) channel_id: ChannelId,
@@ -56,6 +57,7 @@ pub(super) fn process_stream_chunk(
 ) -> ControlFlow<(), (bool, SupervisorRelayForward)> {
     let StreamChunkState {
         shared,
+        #[cfg(any(test, feature = "test-support"))]
         watcher_provider,
         tmux_session_name,
         channel_id,

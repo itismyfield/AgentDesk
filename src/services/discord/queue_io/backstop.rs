@@ -373,11 +373,18 @@ pub async fn arm_event_backstop_after_no_start_if_queue_nonempty(
     let Some(guard) = DeferredHookBacklogGuard::claim(shared, channel_id, Schedule::Slow) else {
         return false;
     };
-    let provider = provider.clone();
+    spawn_slow_backstop(guard, provider.clone(), reason);
+    true
+}
+
+fn spawn_slow_backstop(
+    guard: DeferredHookBacklogGuard,
+    provider: ProviderKind,
+    reason: &'static str,
+) {
     super::task_supervisor::spawn_observed("event_idle_queue_backstop", async move {
         run_slow_idle_queue_backstop_loop(guard, &provider, reason).await;
     });
-    true
 }
 
 /// #4270 — busy-defer edge-trigger net: arm ONLY the slow (60s) fail-open
