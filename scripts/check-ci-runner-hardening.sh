@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a2616
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0fd68229621c2fadf5c76740baa41f49ae6375b4968eb5edcc9e5c4652c8b2a1 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 032ccdb3bb7e011e2e6f144fd4563f0e495cbbce3f6c6a3dea946ddaef1dbc60 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 2081b1dbd585d6c0430d01548d2c50836d860b070aea7b1402c088aabbc4c974 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -362,7 +362,7 @@ unless duplicate_job_ids.empty?
 end
 
 expected_concurrency = {
-  "group" => 'ci-pr-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}',
+  "group" => 'ci-pr-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == \'labeled\' && github.event.label.name != \'ci-retest\' && format(\'-ignore-{0}\', github.run_id) || \'\' }}',
   "cancel-in-progress" => true,
 }
 unless document["concurrency"] == expected_concurrency
@@ -385,13 +385,13 @@ unless trigger_events == ["pull_request"]
   warn "#{path}: required PR contexts must be triggered only by pull_request"
   exit 1
 end
-unless trigger["pull_request"] == {"types" => %w[opened synchronize reopened ready_for_review]}
-  warn "#{path}: pull_request must retain the default events plus ready_for_review"
+unless trigger["pull_request"] == {"types" => %w[opened synchronize reopened ready_for_review labeled]}
+  warn "#{path}: pull_request must retain the default events plus ready_for_review and labeled"
   exit 1
 end
 shard_ids = PrNextestWiring::SCRIPT_JOBS.keys
 script_needs = (Array(jobs.dig("required_contexts", "needs")) & shard_ids) | shard_ids
-script_gate = PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")
+script_gate = PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}")
 script_checks_job = jobs["scripts"]
 abort "#{path}: Script checks runner job (scripts) must be a YAML mapping" unless script_checks_job.is_a?(Hash)
 abort "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback" unless script_checks_job["if"] == script_gate
@@ -402,15 +402,16 @@ abort "#{path}: Script checks runner job must retain exact needs: changes" unles
 built_gate = PrNextestWiring::BUILT_GATE
 relay_gate = "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}"
 cross_os_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
+label_gate = "github.event.action != 'labeled' || github.event.label.name == 'ci-retest'"
 expected_closure_if = {
-  "changes" => "${{ !github.event.pull_request.draft }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
+  "changes" => "${{ !github.event.pull_request.draft && (#{label_gate}) }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
   "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_non_lib" => PrNextestWiring::NON_LIB_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
 }.merge(script_needs.to_h { |id| [id, script_gate] }).merge({
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate, "fake_e2e" => PrNextestWiring::PR_FAKE.fetch("if"),
-  "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
+  "required_contexts" => "${{ always() && (#{label_gate}) }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 })
 %w[lint dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
@@ -459,9 +460,9 @@ pin_run = <<~SH
        python3 scripts/check_writer_gate_ci_wiring.py
      SH
 expected_required_job = {
-  "name" => "CI required",
+  "name" => "${{ (#{label_gate}) && 'CI required' || 'CI required (label ignored)' }}",
   "needs" => expected_closure_if.keys - %w[required_contexts rust_scope],
-  "if" => "${{ always() }}",
+  "if" => expected_closure_if.fetch("required_contexts"),
   "runs-on" => "ubuntu-24.04",
   "timeout-minutes" => 15,
   "permissions" => {"contents" => "read"},
@@ -490,7 +491,7 @@ required_source = if required_key_node
 end
 required_source = required_source&.sub(script_needs.map { |id| "      - #{id}\n" }.join, "      - <script-jobs>\n")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "f76c64493c607583cb7d6de4a4621e308ab98ab9af43013c8ea9733352fa6c65"
+unless required_source_sha256 == "f71f671e0df369118a1a49030b215e83798a6013347d4f4bbd48a21b9b16d974"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end

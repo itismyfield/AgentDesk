@@ -16,7 +16,7 @@ def validate(document):
         return False
     run = runs[0]
     env = run.get("env", {})
-    active = job.get("if") == "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}"
+    active = job.get("if") == "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}"
     return (active and "continue-on-error" not in job and "if" not in run and "continue-on-error" not in run
             and run.get("run") == "./scripts/ci-script-checks.sh" and env.get("SCRIPT_CHECK_SHARD") == "census"
             and env.get("PR_CAP_MODE") == "${{ vars.PR_CAP_MODE || 'enforce' }}" and env.get("BASH_ENV") == "/dev/null"
