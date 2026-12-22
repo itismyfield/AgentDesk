@@ -15,7 +15,8 @@ store-failure-output = true
 flaky-fail-status = "failure"
 
 [test-groups]
-shared-fixture = { max-threads = 1 }
+serial-pg = { max-threads = 1 }
+serial-other = { max-threads = 1 }
 
 [profile.ci]
 default-filter = "all()"
@@ -31,20 +32,27 @@ slow-timeout = { period = "180s", terminate-after = 2 }
 leak-timeout = { period = "2s", result = "fail" }
 
 [[profile.ci.overrides]]
-# Keep PG and unclassified tests serial. Exempt audited pure modules and read-only source checks.
+# Two serial lines run side by side: PG tests here, unclassified non-PG tests in the next override (#10158).
 # PG tests (_pg) leave the group only in modules measured safe at --test-threads 4 (#8464: 3 runs,
 # each test its own uuid-named database). Still serial: services::discord::router (fails only in
 # parallel), runtime_bootstrap + dl_turn_finalizer_unix_test_host, commands, tui_prompt_relay,
 # dl_turn_presence/dl_herdr_terminate/dl_recovery_engine_unix test hosts (not measured clean 3 times),
 # discord-named PG tests outside agentdesk (turn_bridge fails only in parallel), slot_reset_host_pg_tests
 filter = '''
-(test(/_pg$/) & not (
+test(/_pg$/) & not (
     (binary_id(=agentdesk) &
         not test(/^services::discord::(router|runtime_bootstrap|dl_turn_finalizer_unix_test_host|commands|tui_prompt_relay|dl_turn_presence_test_host|dl_herdr_terminate_test_host|dl_recovery_engine_unix_test_host)::/) &
         not test(/^ke_assembly_test_host::slot_reset_host_pg_tests::/)) |
     ((binary_id(=adk-engine) | binary_id(=adk-runtime) | binary_id(=adk-store)) &
         not test(/discord|tui_o|herdr|tmux/))
-)) | (not test(/_pg$/) & not (
+)
+'''
+test-group = "serial-pg"
+
+[[profile.ci.overrides]]
+# Exempt audited pure modules and read-only source checks.
+filter = '''
+not test(/_pg$/) & not (
     (binary_id(=adk-base) & (
         test(/^domain::(bot_role|conversation|dispatch_summary|fix_safety|intake_identity|lifecycle|memory|provider_auth_profile|session_identity|tool_text)::/) |
         test(/^utils::(dag|github_links)::/)
@@ -53,9 +61,9 @@ filter = '''
         test(/^services::task_completion_v1::/) |
         test(=config::config_path::tests::config_file_paths_are_built_only_by_the_resolver)
     ))
-))
+)
 '''
-test-group = "shared-fixture"
+test-group = "serial-other"
 
 [[profile.ci.overrides]]
 filter = 'test(=cli::dcserver_pg_bootstrap::tests::startup_initialization_reports_a_database_ahead_of_the_binary_pg)'
