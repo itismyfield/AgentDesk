@@ -102,7 +102,9 @@ impl BindingEvent {
             BindingTarget::Source(source) => {
                 !evidence.hook_event.is_empty()
                     && (evidence.reclaims
-                        || old.as_ref().is_none_or(|old| old.session_id != source.session_id))
+                        || old
+                            .as_ref()
+                            .is_none_or(|old| old.session_id != source.session_id))
             }
         }
     }
