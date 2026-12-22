@@ -161,7 +161,8 @@ describe("dashboard bootstrap", () => {
     };
 
     await mount();
-    expect(requests[0].init).toMatchObject({ cache: "no-store", referrerPolicy: "no-referrer" });
+    const postInit = { method: "POST", cache: "no-store", referrerPolicy: "same-origin" };
+    expect(requests[0].init).toMatchObject({ method: "GET", cache: "no-store", referrerPolicy: "no-referrer" });
     await tick(2500);
     expect(requests).toHaveLength(1);
     await frame(4);
@@ -181,6 +182,7 @@ describe("dashboard bootstrap", () => {
     expect(revoke).toHaveBeenCalledWith(first);
     await tap(140);
     expect(requests[2].url).toBe(api + "input");
+    expect.soft(requests[2].init).toMatchObject(postInit);
     expect(body()).toEqual({ u: 0.25, v: 0.25, frame_seq: 7 });
     const previous = image().src;
     await tick(350);
@@ -246,7 +248,7 @@ describe("dashboard bootstrap", () => {
     expect(requests).toHaveLength(10);
     await reply(png(15));
     expect(requests[10].url).toBe(api + "done");
-    expect(requests[10].init.method).toBe("POST");
+    expect.soft(requests[10].init).toMatchObject(postInit);
     await tick(3000);
     expect(requests).toHaveLength(11);
     await reply(Response.json({ ok: true, resume_status: "delivered" }));
