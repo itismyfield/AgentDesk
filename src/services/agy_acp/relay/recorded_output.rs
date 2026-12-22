@@ -19,8 +19,15 @@ pub fn prompt_intent(key: TurnKey) -> Value {
     json!({"kind": "foreground_prompt", "destination": key.destination, "id": key.id, "nonce": key.nonce})
 }
 
-pub(in crate::services::agy_acp::relay) fn context_loss_intent(key: TurnKey) -> Value {
-    json!({"kind": "resume_context_lost", "destination": key.destination, "id": key.id, "nonce": key.nonce})
+pub(in crate::services::agy_acp::relay) fn context_loss_intent(
+    key: TurnKey,
+    pairs: usize,
+) -> Value {
+    let mut body = json!({"kind": "resume_context_lost", "destination": key.destination, "id": key.id, "nonce": key.nonce});
+    if pairs > 0 {
+        body["recovery_pairs"] = json!(pairs);
+    }
+    body
 }
 
 pub(in crate::services::agy_acp::relay) fn system_intent(
@@ -55,6 +62,7 @@ pub struct RecordedPrompt {
     pub output: TurnOutput,
     pub(crate) steered: BTreeSet<u64>,
     pub(crate) context_lost: bool,
+    pub(crate) recovery_pairs: usize,
     key: TurnKey,
     execution_nonce: Uuid,
 }
@@ -150,7 +158,7 @@ pub(in crate::services::agy_acp::relay) struct PromptReader {
     key: TurnKey,
     header: Header,
     intent: Option<(u64, u64)>,
-    context_loss: Option<(u64, u64)>,
+    context_loss: Option<(u64, u64, usize)>,
     media_intent: Option<(u64, u64)>,
     recovered: bool,
     active: Option<(RecordedPrompt, Fold)>,
@@ -195,7 +203,6 @@ impl PromptReader {
         let end = reader.prefix.durable_end()?;
         reader.swap_output();
         let intent_body = prompt_intent(key);
-        let context_loss_body = context_loss_intent(key);
         let action_key = prompt_action(key);
         let mut media_body = intent_body.clone();
         media_body["kind"] = json!("inline_media_recovery");
@@ -276,6 +283,7 @@ impl PromptReader {
                         output: TurnOutput::default(),
                         steered: BTreeSet::new(),
                         context_lost: previous.context_lost,
+                        recovery_pairs: previous.recovery_pairs,
                         key,
                         execution_nonce: header.execution_nonce,
                     };
@@ -285,11 +293,16 @@ impl PromptReader {
                     reader.recovered = true;
                     reader.active = Some((prompt, fold));
                 }
-                Record::Intent { epoch, body } if *body == context_loss_body => {
-                    if reader
-                        .context_loss
-                        .replace((entry.span.start, *epoch))
-                        .is_some()
+                Record::Intent { epoch, body } if body["kind"] == "resume_context_lost" => {
+                    let pairs = body["recovery_pairs"]
+                        .as_u64()
+                        .and_then(|value| usize::try_from(value).ok())
+                        .unwrap_or_default();
+                    if *body == context_loss_intent(key, pairs)
+                        && reader
+                            .context_loss
+                            .replace((entry.span.start, *epoch, pairs))
+                            .is_some()
                     {
                         return Err(invalid("duplicate agy resume context notice"));
                     }
@@ -332,6 +345,9 @@ impl PromptReader {
                         session: SessionOutput::new(session.clone()),
                         ..Fold::default()
                     };
+                    let recovery = reader.context_loss.zip(reader.intent).filter(
+                        |((marker, written, _), (start, owner))| marker < start && written == owner,
+                    );
                     let mut prompt = RecordedPrompt {
                         eligible: false,
                         rpc_media: None,
@@ -342,11 +358,8 @@ impl PromptReader {
                         terminal: None,
                         output: TurnOutput::default(),
                         steered: BTreeSet::new(),
-                        context_lost: reader.context_loss.zip(reader.intent).is_some_and(
-                            |((marker, written), (start, owner))| {
-                                marker < start && written == owner
-                            },
-                        ),
+                        context_lost: recovery.is_some(),
+                        recovery_pairs: recovery.map_or(0, |((_, _, pairs), _)| pairs),
                         key,
                         execution_nonce: header.execution_nonce,
                     };
@@ -407,6 +420,12 @@ impl PromptReader {
 
     pub(in crate::services::agy_acp::relay) fn admitted(&self) -> Option<&RecordedPrompt> {
         self.active.as_ref().map(|(prompt, _)| prompt)
+    }
+
+    pub(in crate::services::agy_acp::relay) fn write_confirmed(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|(_, fold)| fold.written == Some(true))
     }
 
     pub(in crate::services::agy_acp::relay) fn prompt(&self) -> Option<&RecordedPrompt> {
