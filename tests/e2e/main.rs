@@ -1751,6 +1751,43 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             test
         }
 
+        pub(crate) async fn failed_clear_then_completion() {
+            let t = Self::start("active-clear", json!({
+                "held10184":{"answer":"finished10184","events":["user",{"hook":"UserPromptSubmit"},{"stream":"running10184"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]},
+                "next10184":{"answer":"fresh10184"}
+            })).await;
+            let event = t.send("held10184");
+            t.until("active provider and hourglass", || {
+                t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
+            })
+            .await;
+            assert!(!t.inflight_path().exists());
+            let sessions = t.root.path().join("runtime/sessions");
+            let markers: Vec<_> = fs::read_dir(&sessions)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "host_kind"))
+                .collect();
+            let [marker] = markers.as_slice() else {
+                panic!("{markers:?}")
+            };
+            let hidden = sessions.join("hidden-marker");
+            fs::rename(marker, &hidden).unwrap();
+            let failure = t.slash("clear", "fixture-refused-clear").await;
+            assert!(failure.contains("현재 턴이 계속 실행 중"), "{failure}");
+            t.release();
+            t.visible("finished10184").await;
+            t.upgrade_completed(&event).await;
+            t.expect_idle_queue_hold(false).await;
+            fs::rename(hidden, marker).unwrap();
+            let cleared = t.slash("clear", "fixture-retry-clear").await;
+            assert!(cleared.starts_with("세션을 초기화했어요."), "{cleared}");
+            let next = t.send("next10184");
+            t.visible("fresh10184").await;
+            t.completed(&next).await;
+            t.assert_inputs(&["held10184", "next10184"]);
+        }
+
         pub(crate) async fn clear_active_turn(provider: &'static str, thread: bool) {
             let name = if thread { "new-thread" } else { "active-clear" };
             let t = Self::start_for(

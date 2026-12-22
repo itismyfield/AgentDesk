@@ -759,7 +759,10 @@ async fn terminate_with_scope(
     #[cfg(unix)]
     let native_provider = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
     #[cfg(unix)]
-    let native_claim = if native_provider && proof != ExplicitProof::Clear {
+    let clearing = native_provider
+        && pending_native_clear(&shared, channel, &row, record, turn.as_ref()).await?;
+    #[cfg(unix)]
+    let native_claim = if native_provider && proof != ExplicitProof::Clear && !clearing {
         use super::native_owners::control::{self, Authority};
         match turn.as_ref() {
             Some(turn) => match control::begin_end(
@@ -988,6 +991,48 @@ impl CloseTarget {
         run_probe(&AFTER_FENCE).await;
         Ok((target, fence, unsent))
     }
+}
+
+async fn pending_native_clear(
+    shared: &SharedData,
+    channel: ChannelId,
+    row: &HostedObservation,
+    execution: &HostedExecution,
+    turn: Option<&CapturedTurn>,
+) -> Result<bool, TerminationResult> {
+    use crate::services::turn_orchestrator::native_settlement::SelectorResult;
+    use TerminationResult::Refused;
+
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return Ok(false);
+    };
+    let Some(owner) = owners.existing(channel.get()).await.map_err(Refused)? else {
+        return Ok(false);
+    };
+    let state = owner.lock().await;
+    let Some(clear) = state.settlement().clear_fence().filter(|c| !c.confirmed()) else {
+        return Ok(false);
+    };
+    let fence = clear.fence();
+    if clear.selector_result() != Some(SelectorResult::Reset)
+        || clear.discarded().is_none()
+        || !fence.host.as_ref().is_some_and(|host| {
+            let mut expected = host.execution.clone();
+            expected.state = execution.state;
+            host.row == row.session_id()
+                && Some(host.locator.as_str()) == row.session_key()
+                && expected == *execution
+        })
+        || turn.is_some_and(|turn| {
+            !fence.episode.as_ref().is_some_and(|owner| {
+                owner.episode.user_message_id == turn.key.user_msg_id
+                    && Some(owner.episode.turn_nonce.as_str()) == turn.nonce()
+            })
+        })
+    {
+        return Err(Refused("native clear target changed or not ready".into()));
+    }
+    Ok(true)
 }
 
 async fn settle_owned_termination(

@@ -742,6 +742,11 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_failed_clear_preserves_idle_and_checkmark_pg() {
+        await_within(Scenario::failed_clear_then_completion(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_claude_rowless_clear_within_five_seconds_and_stop_pg() {
         await_within(Scenario::clear_active_turn("claude", false), WAIT_CAP).await;
     }
