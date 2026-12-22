@@ -539,7 +539,7 @@ pub fn submitted(path: &Path, offset: u64, nonce: &str) -> Option<Option<String>
 }
 
 /// The text and turn of a user message record; other records never count.
-pub(crate) fn user_input(record: &Value) -> Option<(String, Option<String>)> {
+fn user_input(record: &Value) -> Option<(String, Option<String>)> {
     let payload = record.get("payload")?;
     let joined = |content: &Value| -> String {
         let blocks = content.as_array().into_iter().flatten();

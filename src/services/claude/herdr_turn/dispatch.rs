@@ -45,11 +45,11 @@ pub fn execute_planned(
         use crate::services::claude_tui::owner_input::Lineage;
         let (attached, lineage) = match turn.row {
             Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
-                legacy_not_held(&turn.owner, record)?;
+                legacy_not_held(&record.execution_nonce)?;
                 (bound_source(&turn, ports, record)?, Lineage::Existing)
             }
             Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
-                legacy_not_held(&turn.owner, record)?;
+                legacy_not_held(&record.execution_nonce)?;
                 first_input::pending_handover(record, |record| {
                     pending_source(&turn, &runtime, ports, record)
                 })?

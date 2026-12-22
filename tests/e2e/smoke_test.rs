@@ -1464,15 +1464,6 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_first_input_after_writer_boot_pg() {
-        first_input_after_writer_boot(false).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_first_input_after_delivered_hold_pg() {
-        first_input_after_writer_boot(true).await;
-    }
-
-    async fn first_input_after_writer_boot(delivered_hold: bool) {
         for provider in ["claude", "codex"] {
             await_within(
                 async {
@@ -1483,9 +1474,6 @@ mod fake_discord {
                     t.visible("ready9879").await;
                     t.completed(&warm).await;
                     t.until("warm completion", || t.summaries() == 1).await;
-                    if delivered_hold {
-                        t.crash_with_delivered_hold();
-                    }
                     t.restart_at_writer_boot().await;
                     let event = t.send("first9879");
                     t.visible("delivered9879").await;

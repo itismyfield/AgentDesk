@@ -340,13 +340,7 @@ fn write(
             // under one lock, so no pass ever reads a hold whose write still runs.
             let pending = match crate::services::claude_tui::owner_input::active() {
                 true => !matches!(
-                    hold_resolve::judge(
-                        logical,
-                        &attached.nonce,
-                        &ports,
-                        &mut seen.borrow_mut(),
-                        hold_resolve::delivered
-                    ),
+                    hold_resolve::judge(logical, &attached.nonce, &ports, &mut seen.borrow_mut()),
                     Ok(hold_resolve::Verdict::Clear(_))
                 ),
                 false => input_held(&attached.nonce).unwrap_or(true),
@@ -459,39 +453,19 @@ fn held_record(
     before: u64,
     started_at: chrono::DateTime<chrono::Utc>,
 ) -> hold_record::HoldRecord {
-    input_record(
-        "claude",
-        logical,
-        &attached.nonce,
-        prompt,
-        Some((&attached.transcript, before)),
-        started_at,
-    )
-}
-
-pub(crate) fn input_record(
-    provider: &str,
-    logical: &str,
-    nonce: &str,
-    prompt: &str,
-    source: Option<(&Path, u64)>,
-    started_at: chrono::DateTime<chrono::Utc>,
-) -> hold_record::HoldRecord {
-    let file = source.and_then(|(path, _)| std::fs::metadata(path).ok());
+    let file = std::fs::metadata(&attached.transcript).ok();
     hold_record::HoldRecord {
         schema: 2,
         recorded_at: chrono::Utc::now().to_rfc3339(),
-        provider: provider.into(),
+        provider: "claude".into(),
         logical_key: logical.into(),
-        execution_nonce: nonce.into(),
+        execution_nonce: attached.nonce.clone(),
         hold_id: uuid::Uuid::new_v4().simple().to_string(),
         frame_sha256: hold_record::sha256_hex(prompt.as_bytes()),
         screen_exact: hold_record::screen_exact(prompt),
-        transcript: source
-            .map(|(path, _)| path.display().to_string())
-            .unwrap_or_default(),
+        transcript: attached.transcript.display().to_string(),
         file: file.as_ref().map(file_identity),
-        offset_before: source.map_or(0, |(_, offset)| offset),
+        offset_before: before,
         started_at: started_at.to_rfc3339(),
         send_outcome: hold_record::SendOutcome::InFlight,
         outcome_at: None,

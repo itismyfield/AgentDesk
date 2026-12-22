@@ -111,11 +111,9 @@ fn receipt_elapsed(record: &HoldRecord) -> bool {
     since(record.outcome_at.as_ref().unwrap_or(&record.recorded_at)) >= RECEIPT
 }
 
-pub(crate) type DeliveryCheck = fn(&HoldRecord) -> bool;
-
 /// One pass over execution `nonce`'s hold; the caller holds the composer lock.
 pub(crate) fn resolve(logical: &str, nonce: &str, ports: &dyn Ports) -> Result<Verdict, String> {
-    judge(logical, nonce, ports, &mut None, delivered)
+    judge(logical, nonce, ports, &mut None)
 }
 
 /// [`resolve`], leaving in `seen` the evidence the pass decided on for the held front's watch.
@@ -124,7 +122,6 @@ pub(crate) fn judge(
     nonce: &str,
     ports: &dyn Ports,
     seen: &mut Option<Basis>,
-    receipt: DeliveryCheck,
 ) -> Result<Verdict, String> {
     if memory().unsynced.contains_key(nonce) {
         hold_record::ensure_absent_durable(nonce).map_err(|error| {
@@ -157,13 +154,10 @@ pub(crate) fn judge(
         Held::V2(_) => return Ok(Verdict::Kept),
     };
     warn_in_flight(&record);
-    if receipt(&record) {
+    if delivered(&record) {
         return release(record, Disposition::Delivered);
     }
-    if record.provider == "codex"
-        || !receipt_elapsed(&record)
-        || !secure_notice(&mut record, ports)?
-    {
+    if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
         return Ok(Verdict::Kept);
     }
     // Clearing is best effort: a frame still shown never keeps the hold. Its evidence outlives
@@ -379,18 +373,8 @@ fn unlink(nonce: &str, disposition: Disposition) -> Result<Verdict, String> {
 }
 
 /// A user record after the hold's offset in the same file whose body is the frame.
-pub(crate) fn delivered(record: &HoldRecord) -> bool {
-    record.provider == "claude"
-        && transcript_matches(record, |line| {
-            super::is_turn_prompt(line)
-                && prompt_bodies(line)
-                    .any(|body| hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256)
-        })
-}
-
-pub(crate) fn transcript_matches(record: &HoldRecord, matches: impl Fn(&str) -> bool) -> bool {
+fn delivered(record: &HoldRecord) -> bool {
     use std::io::{BufRead, Seek};
-    let offset = record.offset_before;
     let Ok(mut file) = std::fs::File::open(&record.transcript) else {
         return false;
     };
@@ -408,14 +392,21 @@ pub(crate) fn transcript_matches(record: &HoldRecord, matches: impl Fn(&str) -> 
                 current,
             )
     });
-    if !file_matches || meta.len() < offset || file.seek(std::io::SeekFrom::Start(offset)).is_err()
+    if !file_matches
+        || meta.len() < record.offset_before
+        || file
+            .seek(std::io::SeekFrom::Start(record.offset_before))
+            .is_err()
     {
         return false;
     }
-    std::io::BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .any(|line| matches(&line))
+    let lines = std::io::BufReader::new(file).lines().map_while(Result::ok);
+    lines
+        .filter(|line| super::is_turn_prompt(line))
+        .any(|line| {
+            prompt_bodies(&line)
+                .any(|body| hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256)
+        })
 }
 
 fn prompt_bodies(line: &str) -> impl Iterator<Item = String> {
