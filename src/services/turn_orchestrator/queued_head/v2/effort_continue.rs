@@ -281,13 +281,7 @@ pub(super) fn close_dropped(next: &mut SnapshotV2, dropped: Dropped<'_>) -> bool
 }
 
 pub(super) fn prepend(next: &mut SnapshotV2) {
-    let last = next.items.len() - 1;
     next.items.rotate_right(1);
-    for bind in &mut next.admission_binds {
-        if let BindAt::Queued { index, .. } = &mut bind.at {
-            *index = if *index == last { 0 } else { *index + 1 };
-        }
-    }
 }
 
 pub(super) fn submitted(snapshot: &mut SnapshotV2, members: &[QueueIdentity]) {

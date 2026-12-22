@@ -237,7 +237,7 @@ Usage: `agentdesk discord-sendmessage [OPTIONS]`
 | `--message <MESSAGE>` (required) | `String` |  | Message text |
 | `--key <KEY>` | `String` |  | Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds) |
 
-> Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: announce), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery.
+> Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: command), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery.
 
 ## `agentdesk send`
 
@@ -269,8 +269,8 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 | `--channel-kind <CHANNEL_KIND>` | `cc`, `cdx` | `cc` | Target channel binding kind |
 | `--no-prefix` | flag |  | Send the body without the automatic handoff prefix |
 | `--expect-reply <EXPECT_REPLY>` (required) | `true`, `false` |  | Required: `true` → 회신 필수, `false` → 회신 불필요. |
-| `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting an announce message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default announce-post behavior. |
-| `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same announce message (not with --start-turn) (conflicts with `start_turn`) |
+| `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting a command-bot message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default message-post behavior. |
+| `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same command-bot message (not with --start-turn) (conflicts with `start_turn`) |
 
 ## `agentdesk docs`
 

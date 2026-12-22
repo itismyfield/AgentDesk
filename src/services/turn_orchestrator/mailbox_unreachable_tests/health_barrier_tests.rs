@@ -15,9 +15,7 @@ use tokio::sync::oneshot;
 #[cfg(unix)]
 use super::ChannelMailboxMsg;
 use super::test_support::{closed_handle, make_intervention};
-use super::{
-    ChannelMailboxHandle, ChannelMailboxRegistry, GLOBAL_CHANNEL_MAILBOXES, RecoveryDoneSignal,
-};
+use super::{ChannelMailboxHandle, ChannelMailboxRegistry, RecoveryDoneSignal};
 
 /// How long a test waits for a barrier signal before it fails instead of hanging.
 #[cfg(unix)]
@@ -77,7 +75,6 @@ impl ChannelMailboxRegistry {
             recovery_done: actor.recovery_done.clone(),
         };
         self.handles.insert(channel, front.clone());
-        GLOBAL_CHANNEL_MAILBOXES.insert(channel, front.clone());
         HealthBarrier {
             handles: self.handles.clone(),
             channel,
@@ -140,13 +137,15 @@ impl Drop for HealthBarrier {
         if let Some(mut slot) = self.handles.get_mut(&self.channel) {
             restore(&mut slot);
         }
-        if let Some(mut slot) = GLOBAL_CHANNEL_MAILBOXES.get_mut(&self.channel) {
-            restore(&mut slot);
-        }
     }
 }
 
 impl ChannelMailboxRegistry {
+    fn insert_fixture(&self, channel: ChannelId, handle: ChannelMailboxHandle) {
+        handle.register(channel);
+        self.handles.insert(channel, handle);
+    }
+
     pub fn queued_for_test(message_id: u64) -> super::Intervention {
         make_intervention(message_id, "queued", std::time::Instant::now())
     }
@@ -156,7 +155,7 @@ impl ChannelMailboxRegistry {
         channel: ChannelId,
         snapshot: super::ChannelMailboxSnapshot,
         refusal: super::registry_purge::MailboxRefusal,
-    ) -> Arc<std::sync::atomic::AtomicUsize> {
+    ) {
         self.insert_snapshot_fixture(channel, snapshot, refusal, false)
     }
 
@@ -165,7 +164,7 @@ impl ChannelMailboxRegistry {
         channel: ChannelId,
         snapshot: super::ChannelMailboxSnapshot,
         refusal: super::registry_purge::MailboxRefusal,
-    ) -> Arc<std::sync::atomic::AtomicUsize> {
+    ) {
         self.insert_snapshot_fixture(channel, snapshot, refusal, true)
     }
 
@@ -175,9 +174,7 @@ impl ChannelMailboxRegistry {
         snapshot: super::ChannelMailboxSnapshot,
         refusal: super::registry_purge::MailboxRefusal,
         observed_idle: bool,
-    ) -> Arc<std::sync::atomic::AtomicUsize> {
-        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = attempts.clone();
+    ) {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Some(msg) = receiver.recv().await {
@@ -189,7 +186,6 @@ impl ChannelMailboxRegistry {
                         let _ = reply.send(snapshot.clone());
                     }
                     super::ChannelMailboxMsg::HydratePendingQueueFromDisk { reply, .. } => {
-                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         if refusal == super::registry_purge::MailboxRefusal::Closed {
                             reply.refuse("hydrate");
                         }
@@ -202,15 +198,12 @@ impl ChannelMailboxRegistry {
             sender,
             recovery_done: Arc::new(RecoveryDoneSignal::new()),
         };
-        self.handles.insert(channel, handle.clone());
-        GLOBAL_CHANNEL_MAILBOXES.insert(channel, handle);
-        attempts
+        self.insert_fixture(channel, handle);
     }
 
     pub fn insert_unreachable_for_test(&self, channel_id: ChannelId) {
         let handle = closed_handle();
-        self.handles.insert(channel_id, handle.clone());
-        GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, handle);
+        self.insert_fixture(channel_id, handle);
     }
 
     pub fn insert_snapshot_until_finish_for_test(
@@ -238,8 +231,7 @@ impl ChannelMailboxRegistry {
             sender,
             recovery_done: Arc::new(RecoveryDoneSignal::new()),
         };
-        self.handles.insert(channel, handle.clone());
-        GLOBAL_CHANNEL_MAILBOXES.insert(channel, handle);
+        self.insert_fixture(channel, handle);
     }
 
     /// An actor that keeps every request and answers none, so each read waits until it is cut.
@@ -256,14 +248,12 @@ impl ChannelMailboxRegistry {
             sender,
             recovery_done: Arc::new(RecoveryDoneSignal::new()),
         };
-        self.handles.insert(channel_id, handle.clone());
-        GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, handle);
+        self.insert_fixture(channel_id, handle);
     }
 
     pub fn insert_reply_dropping_for_test(&self, channel_id: ChannelId) {
         let handle = reply_dropping_handle();
-        self.handles.insert(channel_id, handle.clone());
-        GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, handle);
+        self.insert_fixture(channel_id, handle);
     }
 }
 

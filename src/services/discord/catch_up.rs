@@ -1071,10 +1071,10 @@ mod catch_up_recovery_tests {
     fn announce_bot_message_recovers_without_dispatch_marker() {
         // #3576: a catch-up scan must recover announce-authored trigger
         // traffic even without the DISPATCH:/monitor marker.
-        let announce_id = 7777;
+        let command_id = 7777;
         let view = CatchUpMessageView {
             message_id: 1509118344830000001,
-            author_id: announce_id,
+            author_id: command_id,
             author_is_bot: true,
             deferred_human_rejection: Default::default(),
             age_secs: 60,
@@ -1082,13 +1082,10 @@ mod catch_up_recovery_tests {
         };
         let existing = HashSet::new();
 
-        // Without the announce_bot_id hint the bot message is NotAllowed
-        // (no marker), proving the parameter is load-bearing.
         assert_eq!(
             classify_catch_up_message(&view, &existing, &HashSet::new(), 300, &[], None, None),
             CatchUpClassification::NotAllowed
         );
-        // With the announce_bot_id hint it recovers.
         assert_eq!(
             classify_catch_up_message(
                 &view,
@@ -1096,7 +1093,7 @@ mod catch_up_recovery_tests {
                 &HashSet::new(),
                 300,
                 &[],
-                Some(announce_id),
+                Some(command_id),
                 None,
             ),
             CatchUpClassification::Recover

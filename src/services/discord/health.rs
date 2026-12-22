@@ -362,8 +362,8 @@ impl HealthRegistry {
     /// Snapshot the announce-role HTTP client. This role is where `Manage
     /// Messages` permissions are concentrated, so pin/unpin lifecycle code
     /// prefers it over per-provider HTTP clients.
-    pub(crate) async fn announce_http_clone(&self) -> Option<Arc<serenity::Http>> {
-        self.utility_bot_http_clone(UtilityBotRole::Announce).await
+    pub(crate) async fn command_http_clone(&self) -> Option<Arc<serenity::Http>> {
+        self.utility_bot_http_clone(UtilityBotRole::Command).await
     }
 
     pub(crate) async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
@@ -571,12 +571,11 @@ impl HealthRegistry {
         self.discord_http.lock().await.push((provider, http));
     }
 
-    /// Load announce + notify bot tokens from the canonical runtime credential path.
     /// Call once at startup before the axum server begins accepting requests.
     pub async fn init_bot_tokens(&self) {
         for runtime in &self.utility_bots {
             let bot_name = runtime.role.alias();
-            let Some(token) = crate::credential::read_bot_token(bot_name) else {
+            let Some(token) = crate::credential::read_utility_bot_token(runtime.role) else {
                 continue;
             };
             let http = Arc::new(adk_runtime::services::discord_http::build_serenity_http(

@@ -57,8 +57,7 @@ impl SnapshotV2 {
                 .and_then(|intent| intent.pending())
                 .is_some_and(|pending| item(&pending.original))
             || self.owed_drop_receipts.iter().any(|receipt| receipt.message_id == message)
-            || self.refused_inputs.iter().any(|entry| !entry.notice.enqueued && entry.names(message))
-            || self.refused_fronts.iter().any(|entry| !entry.notice.enqueued && entry.names(message))
+            || self.closed.refusals().any(|entry| !entry.notice.enqueued && entry.names(message))
             || self.admission_binds.iter().any(|bind| {
                 matches!(&bind.at, BindAt::Attempt { identity, attempt }
                     if names(identity) && !self.retained_inputs.iter().any(|entry| entry.closes_bind(identity, attempt)))
@@ -80,7 +79,7 @@ impl SnapshotV2 {
             (self.retained_inputs.iter()).any(|entry| entry.closes_bind(identity, attempt))
         };
         let bound = |bind: &super::v2_types::AdmissionBind| match &bind.at {
-            BindAt::Queued { .. } | BindAt::Settled { .. } => false,
+            BindAt::Queued { .. } | BindAt::Slot { .. } | BindAt::Settled { .. } => false,
             BindAt::Attempt { identity, attempt } => !closed(identity, attempt),
             BindAt::Opaque => !self.closes_opaque_bind(&bind.receipt),
         };
@@ -92,20 +91,69 @@ impl SnapshotV2 {
             || !self.owed_drop_receipts.is_empty()
             || self.head_injection.is_some()
             || (self.retained_inputs.iter()).any(|entry| entry.owed_to_owner())
-            || (self.refused_inputs.iter()).any(|entry| !entry.notice.enqueued)
-            || (self.refused_fronts.iter()).any(|entry| !entry.notice.enqueued)
+            || (self.closed.refusals()).any(|entry| !entry.notice.enqueued)
             || self.admission_binds.iter().any(bound)
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ChannelQueueSnapshotV1 {
+    version: u32,
+    items: Vec<PendingQueueItem>,
+    #[serde(flatten)]
+    meta: SnapshotMeta,
+}
+
+pub fn snapshot_json(
+    items: Vec<PendingQueueItem>,
+    meta: Option<&SnapshotMeta>,
+) -> serde_json::Result<String> {
+    let Some(meta) = meta.cloned() else {
+        return serde_json::to_string_pretty(&items);
+    };
+    serde_json::to_string_pretty(&ChannelQueueSnapshotV1 {
+        version: 1,
+        items,
+        meta,
+    })
+}
+
 pub fn inspect(content: &str) -> Result<SnapshotRead, String> {
     let value: serde_json::Value = serde_json::from_str(content).map_err(|e| e.to_string())?;
-    if value.get("version").and_then(serde_json::Value::as_u64) == Some(2) {
-        let snapshot = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        return Ok(SnapshotRead::ReadOnlyV2(Box::new(snapshot)));
+    if value.is_array() {
+        return serde_json::from_value(value)
+            .map(|items| SnapshotRead::Legacy(items, None))
+            .map_err(|e| e.to_string());
     }
-    let (items, meta) = parse_snapshot(content)?;
-    Ok(SnapshotRead::Legacy(items, meta.map(Box::new)))
+    if value.get("version").and_then(serde_json::Value::as_u64) == Some(2) {
+        return serde_json::from_value(value)
+            .map(SnapshotRead::ReadOnlyV2)
+            .map_err(|e| e.to_string());
+    }
+    let snapshot: ChannelQueueSnapshotV1 =
+        serde_json::from_str(content).map_err(|e| e.to_string())?;
+    if snapshot.version != 1 {
+        return Err(format!(
+            "unsupported queue snapshot version {}",
+            snapshot.version
+        ));
+    }
+    if let Some(head) = &snapshot.meta.head_injection {
+        let first = snapshot
+            .items
+            .first()
+            .ok_or("reserved snapshot has no head")?;
+        head.validate_original(first)?;
+    }
+    Ok(SnapshotRead::Legacy(
+        snapshot.items,
+        Some(Box::new(snapshot.meta)),
+    ))
+}
+pub(in crate::services::turn_orchestrator) fn read(
+    path: &Path,
+) -> Result<Option<SnapshotRead>, String> {
+    super::super::pending_queue_persistence::queue_store::read(path, inspect)
 }
 
 pub(crate) fn ownerless(provider: &ProviderKind) -> bool {
@@ -116,35 +164,11 @@ pub(crate) fn ownerless_v2_writable(provider: &ProviderKind, v2: &SnapshotV2) ->
     ownerless(provider) && v2.head_injection.is_none()
 }
 
-pub(crate) fn ownerless_v2(provider: &ProviderKind, content: &str) -> Option<SnapshotV2> {
-    match inspect(content) {
-        Ok(SnapshotRead::ReadOnlyV2(v2)) if ownerless_v2_writable(provider, &v2) => Some(*v2),
-        _ => None,
-    }
-}
-
-/// The legacy save's guard: a missing file or a legacy one saves, but a file it cannot read is
-/// kept, so the save never replaces a snapshot nobody read.
 pub fn require_legacy_write(path: &Path) -> Result<(), String> {
-    match std::fs::read(path) {
-        Ok(content) => refuse_non_legacy(path, &String::from_utf8_lossy(&content)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "read {}: {error}; legacy save refused and the original file kept",
-            path.display()
-        )),
+    match read(path)? {
+        Some(SnapshotRead::ReadOnlyV2(_)) => {
+            Err(format!("{} is a read-only V2 queue", path.display()))
+        }
+        _ => Ok(()),
     }
-}
-
-fn refuse_non_legacy(path: &Path, content: &str) -> Result<(), String> {
-    if content.trim_start().starts_with('{')
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(content)
-        && value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
-    {
-        return Err(format!(
-            "read-only queue snapshot {}: legacy mutation refused; preserve the original file and use a V2-capable recovery binary for manual inspection",
-            path.display()
-        ));
-    }
-    Ok(())
 }

@@ -171,7 +171,7 @@ async fn restore_and_hold(
         let settings = shared.settings.read().await;
         settings.allowed_bot_ids.clone()
     };
-    let announce_bot_id_for_restore = super::resolve_announce_bot_user_id(shared).await;
+    let command_bot_id_for_restore = super::resolve_command_bot_user_id(shared).await;
     // Channels whose merge could not read or write their queue; that input is not discarded.
     let mut held = std::collections::HashMap::new();
     let mut stale_cards_to_delete: Vec<(ChannelId, MessageId, MessageId)> = Vec::new();
@@ -235,7 +235,7 @@ async fn restore_and_hold(
             for item in items {
                 if super::is_allowed_turn_sender(
                     &allowed_bot_ids_for_restore,
-                    announce_bot_id_for_restore,
+                    command_bot_id_for_restore,
                     item.author_id.get(),
                     item.author_is_bot,
                     &item.text,
@@ -301,7 +301,7 @@ async fn restore_and_hold(
             }
             if !super::is_allowed_turn_sender(
                 &allowed_bot_ids_for_restore,
-                announce_bot_id_for_restore,
+                command_bot_id_for_restore,
                 marker.intervention.author_id.get(),
                 marker.intervention.author_is_bot,
                 &marker.intervention.text,

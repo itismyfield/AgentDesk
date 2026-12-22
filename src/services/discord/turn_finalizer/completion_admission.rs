@@ -87,6 +87,32 @@ impl CompletionAdmission {
     }
 }
 
+pub(super) fn publish_residual_release(
+    shared: &SharedData,
+    channel_id: ChannelId,
+    active_user_msg_id: u64,
+    admission: Option<&mut LedgerEntry>,
+) {
+    use super::super::turn_completion_events::{
+        TurnCompletionEvent, publish_turn_completion_event,
+    };
+    let turn = Some(active_user_msg_id);
+    let Some(entry) = admission else {
+        publish_turn_completion_event(
+            shared,
+            TurnCompletionEvent::queue_eligible(channel_id, turn),
+        );
+        return;
+    };
+    publish_turn_completion_event(
+        shared,
+        TurnCompletionEvent::mailbox_released(channel_id, turn),
+    );
+    entry.completion_admission.note_mailbox_released();
+    entry.finalized_at = Some(Instant::now());
+    publish_claimed_queue_eligible(shared, entry);
+}
+
 pub(super) fn publish_claimed_queue_eligible(shared: &SharedData, entry: &mut LedgerEntry) -> bool {
     if !entry.completion_admission.claim_queue_eligible() {
         return false;

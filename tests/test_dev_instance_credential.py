@@ -109,7 +109,7 @@ class InstanceCredentialFilesTests(unittest.TestCase):
             write_credential(self.root, name, io.StringIO(f"sentinel-fake-token-{index}\n"))
         with self.assertRaisesRegex(InstanceError, "profile credentials"):
             require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
-        for index, name in enumerate(("announce_bot_token", "notify_bot_token"), start=3):
+        for index, name in enumerate(("command_bot_token", "notify_bot_token"), start=3):
             sentinel = f"sentinel-fake-token-{index}"
             write_credential(self.root, name, io.StringIO(sentinel + "\n"))
             path = self.root / "credential" / name
@@ -119,7 +119,7 @@ class InstanceCredentialFilesTests(unittest.TestCase):
         with self.assertRaisesRegex(InstanceError, "profile credentials"):
             require_profile_credentials(self.root, AGY_CREDENTIAL_NAMES)
         (self.root / "credential/notify_bot_token").write_bytes(
-            (self.root / "credential/announce_bot_token").read_bytes())
+            (self.root / "credential/command_bot_token").read_bytes())
         with self.assertRaisesRegex(InstanceError, "distinct"):
             require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
 
