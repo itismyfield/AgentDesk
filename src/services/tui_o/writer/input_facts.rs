@@ -4,7 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::restart_end::VerifiedEnd;
-use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
@@ -95,6 +95,7 @@ pub struct InputFacts {
     capture: Capture,
     boundaries: Vec<Boundary>,
     tracker: TurnTracker,
+    prompts: OpenPrompts,
     state: TurnState,
     halted: Option<String>,
     events: Vec<Ordered>,
@@ -172,6 +173,7 @@ impl InputFacts {
             capture,
             boundaries: Vec::new(),
             tracker: TurnTracker::starting_at(offset),
+            prompts: OpenPrompts::default(),
             state: TurnState::Unknown,
             halted: None,
             events: Vec::new(),
@@ -380,6 +382,7 @@ impl InputFacts {
         }
         if prefix && snapshot.is_some() {
             self.tracker = TurnTracker::starting_at(0);
+            self.prompts = OpenPrompts::default();
             self.state = TurnState::Idle;
             self.carried = TurnState::Unknown;
             self.awaiting_boundary = false;
@@ -623,7 +626,7 @@ impl InputFacts {
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            for fact in scoped_facts(&self.binding, &self.state, &value) {
+            for fact in scoped_facts(&self.binding, &mut self.prompts, &value).0 {
                 if self
                     .assistant_only_from
                     .is_some_and(|start| start <= record.start)
@@ -816,16 +819,28 @@ fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
     }
 }
 
-fn scoped_facts(binding: &SourceBinding, state: &TurnState, value: &Value) -> Vec<RecordFact> {
-    if binding.provider == ShadowProvider::Claude
-        && let TurnState::Open {
-            native_turn_id: Some(open),
-        } = state
-        && ClaudeRecord::new(value).refuses(open, Some(&binding.source.session_id))
-    {
-        return vec![RecordFact::Idle(Some(open.clone()))];
+fn scoped_facts(
+    binding: &SourceBinding,
+    prompts: &mut OpenPrompts,
+    value: &Value,
+) -> (Vec<RecordFact>, Option<String>) {
+    if binding.provider == ShadowProvider::Claude {
+        let row = ClaudeRecord::new(value);
+        if row
+            .session_id()
+            .is_none_or(|id| id == binding.source.session_id)
+            && let Some(target) = prompts.refused(row)
+        {
+            return match prompts.first() {
+                Some(next) => (
+                    vec![RecordFact::TurnStart(Some(next.to_owned()))],
+                    Some(target),
+                ),
+                None => (vec![RecordFact::Idle(Some(target))], None),
+            };
+        }
     }
-    classify(binding.provider, value)
+    (classify(binding.provider, value), None)
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {

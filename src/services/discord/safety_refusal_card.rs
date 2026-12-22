@@ -1,71 +1,96 @@
-use std::sync::LazyLock;
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock};
 
 use dashmap::DashMap;
-use poise::serenity_prelude::{ButtonStyle, ChannelId, CreateActionRow, CreateButton, Http};
+use poise::serenity_prelude::{ButtonStyle, ChannelId, CreateButton, Http, MessageId};
+use serde_json::json;
 use uuid::Uuid;
+
+use super::{a2ui::DiscordMessage, http::dispatch_channel_edit, outbound::raw_output};
 
 const PROMPT: &str = "⚠️ 연속 2회 Claude 안전 검토로 응답이 중단되었습니다. 아래에서 선택하거나 `/model`로 모델을 바꿔 이어갈 수 있어요.";
 
 #[derive(Default)]
 struct Refusals {
-    consecutive: u8,
-    last_key: Option<String>,
+    keys: HashSet<String>,
     card: Option<Uuid>,
+    posted: Option<(Arc<Http>, MessageId)>,
 }
 
 static REFUSALS: LazyLock<DashMap<u64, Refusals>> = LazyLock::new(DashMap::new);
 
-pub fn refused(channel: u64, key: &str) -> Option<Uuid> {
+fn render(choice: Option<Uuid>) -> DiscordMessage {
+    let mut parts = vec![json!({"type":10, "content":PROMPT})];
+    if let Some(choice) = choice {
+        let button = |action, label, style| {
+            CreateButton::new(format!("sr:{choice}:{action}"))
+                .label(label)
+                .style(style)
+        };
+        let buttons = [
+            button("clear", "새 세션으로 시작 (/clear)", ButtonStyle::Primary),
+            button("continue", "현재 세션 계속 사용", ButtonStyle::Secondary),
+        ];
+        parts.push(json!({"type":1, "components":buttons}));
+    }
+    DiscordMessage::container(parts, json!({"parse":[]}))
+}
+
+pub fn refused(
+    channel: u64,
+    key: &str,
+    http: Option<Arc<Http>>,
+) -> Option<tokio::task::JoinHandle<()>> {
     let mut state = REFUSALS.entry(channel).or_default();
-    if state.last_key.as_deref() == Some(key) {
+    if state.keys.len() < 2 {
+        state.keys.insert(key.to_owned());
+    }
+    if state.keys.len() < 2 || state.card.is_some() {
         return None;
     }
-    state.last_key = Some(key.to_owned());
-    state.consecutive = state.consecutive.saturating_add(1);
-    if state.consecutive < 2 || state.card.is_some() {
-        return None;
-    }
-    state.card = Some(Uuid::new_v4());
-    state.card
-}
-
-pub fn reset(channel: u64) {
-    if let Some(mut state) = REFUSALS.get_mut(&channel) {
-        state.consecutive = 0;
-        state.card = None;
-    }
-}
-
-pub fn take(channel: u64, choice: Uuid) -> bool {
-    REFUSALS.get_mut(&channel).is_some_and(|mut state| {
-        let open = state.card.take_if(|card| *card == choice).is_some();
-        if open {
-            state.consecutive = 0;
+    let http = http?;
+    let choice = Uuid::new_v4();
+    state.card = Some(choice);
+    Some(tokio::spawn(async move {
+        let id = ChannelId::new(channel);
+        let body = render(Some(choice));
+        let sent = raw_output::request(id, http.send_message(id, Vec::new(), &body)).await;
+        if let Some(mut state) = REFUSALS.get_mut(&channel)
+            && state.card == Some(choice)
+        {
+            match sent {
+                Ok(message) => state.posted = Some((http, message.id)),
+                Err(error) => {
+                    tracing::warn!(channel, %error, "safety refusal card not posted");
+                    state.card = None;
+                }
+            }
+            return;
         }
-        open
+        if let Ok(message) = sent {
+            retire(&http, channel, message.id).await;
+        }
+    }))
+}
+
+async fn retire(http: &Http, channel: u64, message: MessageId) {
+    if let Err(error) =
+        dispatch_channel_edit(http, ChannelId::new(channel), message, render(None)).await
+    {
+        tracing::warn!(channel, %error, "safety refusal card buttons not removed");
+    }
+}
+
+pub fn reset(
+    channel: u64,
+    choice: Option<Uuid>,
+) -> Option<impl Future<Output = ()> + Send + 'static> {
+    let (_, state) = REFUSALS.remove_if(&channel, |_, state| {
+        choice.is_none() || state.card == choice
+    })?;
+    Some(async move {
+        if let Some((http, message)) = state.posted {
+            retire(&http, channel, message).await;
+        }
     })
-}
-
-pub async fn post(http: &Http, channel: u64, choice: Uuid) {
-    let button = |action, label, style| {
-        CreateButton::new(format!("sr:{choice}:{action}"))
-            .label(label)
-            .style(style)
-    };
-    let row = CreateActionRow::Buttons(vec![
-        button("clear", "새 세션으로 시작 (/clear)", ButtonStyle::Primary),
-        button("continue", "현재 세션 계속 사용", ButtonStyle::Secondary),
-    ]);
-    let sent = super::http::send_channel_message_with_components(
-        http,
-        ChannelId::new(channel),
-        PROMPT,
-        vec![row],
-    );
-    if let Err(error) = sent.await {
-        tracing::warn!(channel, %error, "safety refusal card not posted");
-        if let Some(mut state) = REFUSALS.get_mut(&channel) {
-            state.card.take_if(|card| *card == choice);
-        }
-    }
 }

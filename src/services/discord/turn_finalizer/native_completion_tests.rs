@@ -346,7 +346,19 @@ mod work_dispatch {
             while port.dispatch(&mut store, &id).await.unwrap().is_some() {}
         }
         use crate::services::discord::safety_refusal_card::refused;
-        assert!(refused(channel, "next#safety_classifier").is_some());
+        let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+        let next = if case == "original" {
+            refused(channel, "second#safety_classifier", None);
+            "third#safety_classifier"
+        } else {
+            "next#safety_classifier"
+        };
+        refused(channel, next, Some(api.http.clone()))
+            .unwrap()
+            .await
+            .unwrap();
+        assert!(api.take().iter().any(|call| call.starts_with("POST ")
+            && call.contains(&format!("/channels/{channel}/messages"))));
         if observe {
             let state = shared.mailbox(key.channel_id).snapshot().await;
             assert!(Arc::ptr_eq(&actor, state.cancel_token.as_ref().unwrap()));
@@ -2236,7 +2248,12 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
         .await
     );
     use crate::services::discord::safety_refusal_card::refused;
-    assert!(refused(row.channel_id, "before").is_none());
+    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+    refused(row.channel_id, "before", None);
+    refused(row.channel_id, "second", Some(api.http.clone()))
+        .unwrap()
+        .await
+        .unwrap();
     fixture
         .commit(&owner, &id, &f, &row, Some("restored answer"))
         .await;
@@ -2245,7 +2262,9 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
             .await
             .unwrap()
     );
-    assert!(refused(row.channel_id, "after").is_none());
+    assert!(api.take().iter().any(|call| call.starts_with("PATCH ")
+        && call.contains(&format!("/channels/{}/messages/900001", row.channel_id))));
+    assert!(refused(row.channel_id, "after", Some(api.http.clone())).is_none());
     let cleared = on_disk(row.channel_id).is_none();
     for _ in 0..3 {
         await_within(

@@ -1740,7 +1740,7 @@ async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
 
 mod safety_refusal_choice {
     use super::*;
-    use crate::services::discord::safety_refusal_card::{post, refused, take};
+    use crate::services::discord::safety_refusal_card::refused;
     use std::sync::atomic::AtomicU64;
 
     static WOKEN: AtomicU64 = AtomicU64::new(0);
@@ -1750,12 +1750,15 @@ mod safety_refusal_choice {
     }
 
     async fn card(rig: &Rig, channel: ChannelId) -> [String; 2] {
-        assert!(refused(channel.get(), "first").is_none());
-        assert!(refused(channel.get(), "first").is_none());
-        let choice = refused(channel.get(), "second").expect("second refusal opens the card");
-        assert!(refused(channel.get(), "third").is_none());
         rig.api.take();
-        post(&rig.ctx.http, channel.get(), choice).await;
+        for key in ["first", "first", "second", "third"] {
+            if let Some(post) = refused(channel.get(), key, Some(rig.api.http.clone())) {
+                post.await.unwrap();
+            }
+            if key == "first" {
+                assert!(rig.api.take().is_empty());
+            }
+        }
         let mut calls = rig.api.take();
         calls.retain(|call| call.starts_with("POST "));
         let [call] = calls.as_slice() else {
@@ -1796,10 +1799,26 @@ mod safety_refusal_choice {
         Box::pin(handled).await.unwrap();
         let calls = rig.api.take();
         let reply = calls.iter().find(|call| call.contains("/webhooks/"));
-        body(reply.expect("reply"))["content"]
+        let response = body(reply.expect("reply"))["content"]
             .as_str()
             .unwrap()
-            .to_owned()
+            .to_owned();
+        let edit = calls.iter().find(|call| {
+            call.starts_with("PATCH ")
+                && call.contains(&format!("/channels/{channel}/messages/900001 "))
+        });
+        if user == OWNER && !response.contains("만료") {
+            let message = body(edit.expect("retired card"));
+            assert_eq!(message["flags"], 32768);
+            let container = &message["components"][0];
+            assert_eq!(container["type"], 17);
+            let parts = container["components"].as_array().unwrap();
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0]["type"], 10);
+        } else {
+            assert!(edit.is_none());
+        }
+        response
     }
 
     async fn queued(rig: &Rig, channel: ChannelId) -> usize {
@@ -1824,7 +1843,7 @@ mod safety_refusal_choice {
         assert_eq!(queued(&rig, kept).await, 1);
         assert!(click(&rig, kept, &proceed, OWNER).await.contains("만료"));
         assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
-        assert!(refused(kept.get(), "after").is_none());
+        assert!(refused(kept.get(), "after", Some(rig.api.http.clone())).is_none());
 
         let (cleared, _) = rig.channel(46, Fault::Clean).await;
         let [clear, _] = card(&rig, cleared).await;
@@ -1842,16 +1861,86 @@ mod safety_refusal_choice {
     }
 
     #[tokio::test]
+    async fn two_terminal_refusals_post_one_card_without_native_registration() {
+        use crate::services::discord::outbound::o_writer_io::GatewayPort;
+        use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
+        use crate::services::tui_o::writer::{
+            deliver::{ChannelWriter, Step},
+            pieces::UnitDeriver,
+            test_support::Harness,
+        };
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use serde_json::json;
+
+        let channel = 1_479_671_304_258_051_000_u64;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let next = AtomicU64::new(900_001);
+        let api = Recorder::start_with(Arc::new(move |method, _| {
+            if method != "POST" {
+                return None;
+            }
+            let id = next.fetch_add(1, Ordering::Relaxed);
+            let mut message = discord_mock::history_message_json(id, "", true);
+            message["channel_id"] = json!(channel.to_string());
+            tx.send(()).unwrap();
+            Some(message)
+        }))
+        .await;
+        let harness = Harness::build_channel(channel, |_| Vec::new());
+        harness.gate.acquired();
+        let port = Arc::new(GatewayPort::new(api.http.clone(), discord_mock::BOT_ID));
+        let mut writer = ChannelWriter::new(
+            harness.channel(),
+            harness.gate.clone(),
+            port,
+            harness.lease.clone(),
+            harness.alarms.clone(),
+        );
+        let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
+        let mut start = 0;
+        for id in ["terminal-one", "terminal-two"] {
+            for row in [
+                json!({"type":"user","uuid":id,"message":{"content":"request"}}),
+                json!({"type":"system","subtype":"model_refusal_no_fallback","refusedUserMessageUuid":id}),
+                json!({"type":"assistant","isApiErrorMessage":true,"message":{"stop_reason":"refusal"}}),
+            ] {
+                let line = row.to_string().into_bytes();
+                let end = start + line.len() as u64 + 1;
+                for item in deriver.derive(&CapturedRecord { start, end, line }) {
+                    assert_eq!(writer.deliver(&item).await, Step::Done);
+                }
+                start = end;
+            }
+        }
+        for _ in 0..3 {
+            await_within(rx.recv(), WAIT_CAP).await.unwrap();
+        }
+        let posts: Vec<_> = api
+            .take()
+            .iter()
+            .filter(|call| call.starts_with("POST "))
+            .map(|call| body(call))
+            .collect();
+        assert_eq!(posts.len(), 3);
+        assert!(posts[..2].iter().all(|message| {
+            message["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("안전 검토"))
+        }));
+        assert_eq!(posts[2]["components"][0]["type"], 17);
+    }
+
+    #[tokio::test]
     async fn only_a_confirmed_slash_clear_forgets_refusals_pg() {
         let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
         for (n, fault, forgets) in [(48, Fault::Clean, true), (49, Fault::Publish(2), false)] {
             let (channel, _) = rig.channel(n, fault).await;
-            refused(channel.get(), "first");
-            let choice = refused(channel.get(), "second").unwrap();
+            let [_, proceed] = card(&rig, channel).await;
             let replies = rig.clear(Entry::Slash, channel).await;
             assert_eq!(!replies[0].contains(FAILED), forgets, "{replies:?}");
-            assert_eq!(take(channel.get(), choice), !forgets);
-            assert!(refused(channel.get(), "third").is_none());
+            let reply = click(&rig, channel, &proceed, OWNER).await;
+            assert_eq!(reply.contains("만료"), forgets, "{reply}");
+            assert!(refused(channel.get(), "after", Some(rig.api.http.clone())).is_none());
         }
         rig.finish().await;
     }

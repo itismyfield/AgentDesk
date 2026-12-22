@@ -484,8 +484,12 @@ impl<'a> NativeEffectPorts<'a> {
                 claim.step(),
                 EffectStep::TerminalReceipt | EffectStep::ObserveAck
             );
-            if !ended && can_receive && claim.outcome().disposition == Disposition::Executed {
-                safety_refusal_card::reset(channel_id);
+            if !ended
+                && can_receive
+                && claim.outcome().disposition == Disposition::Executed
+                && let Some(retire) = safety_refusal_card::reset(channel_id, None)
+            {
+                retire.await;
             }
             let drain = {
                 let mut state = channel.lock().await;
@@ -566,8 +570,12 @@ impl<'a> NativeEffectPorts<'a> {
                 return Ok(Confirm::Done);
             }
             Step::CloseRefusal => {
-                self.close_refusal(claim).await?;
-                self.count_refusal(claim);
+                let notice_key = self.close_refusal(claim).await?;
+                safety_refusal_card::refused(
+                    claim.channel(),
+                    notice_key,
+                    self.shared.serenity_http_or_token_fallback(),
+                );
                 return Ok(Confirm::Done);
             }
             Step::TerminalReceipt | Step::Projection | Step::ReleaseLease => {}
@@ -723,17 +731,7 @@ impl<'a> NativeEffectPorts<'a> {
         .map_err(|error| error.to_string())
     }
 
-    fn count_refusal(&self, claim: &EffectClaim) {
-        if let EffectReason::ClassifierRefused { notice_key } = &claim.capture().reason
-            && let Some(choice) = safety_refusal_card::refused(claim.channel(), notice_key)
-            && let Some(http) = self.shared.serenity_http_or_token_fallback()
-        {
-            let channel = claim.channel();
-            tokio::spawn(async move { safety_refusal_card::post(&http, channel, choice).await });
-        }
-    }
-
-    async fn close_refusal(&self, claim: &EffectClaim) -> Result<(), String> {
+    async fn close_refusal<'c>(&self, claim: &'c EffectClaim) -> Result<&'c str, String> {
         let EffectReason::ClassifierRefused { notice_key } = &claim.capture().reason else {
             return Err("native classifier result not verified".into());
         };
@@ -749,7 +747,7 @@ impl<'a> NativeEffectPorts<'a> {
             return Err("native classifier result changed".into());
         }
         let Some(view) = proof.classifier_view else {
-            return Ok(());
+            return Ok(notice_key);
         };
         if proof.evidence.ticket.key["identity"]["primary"].as_u64() != Some(claim.ticket().input) {
             return Err("native classifier original changed".into());
@@ -765,7 +763,8 @@ impl<'a> NativeEffectPorts<'a> {
         self.shared
             .turn_view_reconciler
             .close_classifier_view(self.shared, target, (pending, queued), view)
-            .await
+            .await?;
+        Ok(notice_key)
     }
 }
 

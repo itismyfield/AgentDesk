@@ -151,6 +151,10 @@ impl OpenPrompts {
         self.open.is_empty()
     }
 
+    pub(crate) fn first(&self) -> Option<&str> {
+        self.open.first().map(|(id, _)| id.as_str())
+    }
+
     pub(crate) fn refused(&mut self, row: ClaudeRecord<'_>) -> Option<String> {
         if row.sidechain {
             return None;
@@ -170,7 +174,7 @@ impl OpenPrompts {
                 .open
                 .iter()
                 .rposition(|(prompt, session)| row.refuses(prompt, session.as_deref()))?;
-            return self.open.drain(..=at).next_back().map(|(prompt, _)| prompt);
+            return Some(self.open.remove(at).0);
         }
         None
     }

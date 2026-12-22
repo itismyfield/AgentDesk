@@ -43,15 +43,11 @@ async fn apply(
     choice: uuid::Uuid,
     clear: bool,
 ) -> String {
-    let (channel, message) = (component.channel_id, component.message.id);
-    let open = safety_refusal_card::take(channel.get(), choice);
-    let retire = super::http::edit_channel_message_with_components;
-    if let Err(error) = retire(&ctx.http, channel, message, None, Vec::new()).await {
-        tracing::warn!(%channel, %error, "safety refusal card buttons not removed");
-    }
-    if !open {
+    let channel = component.channel_id;
+    let Some(retire) = safety_refusal_card::reset(channel.get(), Some(choice)) else {
         return "만료된 선택이에요.".to_owned();
-    }
+    };
+    retire.await;
     if !clear {
         #[cfg(unix)]
         (data.shared.router_ports.owner_wake)(&data.shared, channel);
