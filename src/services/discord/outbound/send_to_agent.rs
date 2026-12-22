@@ -14,7 +14,7 @@ use sqlx::PgPool;
 
 use super::send_gate::{ManualOutboundOptions, send_message_with_backends_and_delivery_options};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::discord::announce_audit::AnnounceActor;
+use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::session_notice::ChannelRuntimeHttp;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 
@@ -54,14 +54,14 @@ pub(crate) fn parse_send_to_agent_body(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .and_then(UtilityBotRole::from_alias)
-        .unwrap_or(UtilityBotRole::Announce);
+        .unwrap_or(UtilityBotRole::Command);
     if json
         .get("mode")
         .and_then(|value| value.as_str())
         .map(str::trim)
         .is_some_and(|value| !value.is_empty() && UtilityBotRole::from_alias(value).is_none())
     {
-        return Err("mode must be announce or notify");
+        return Err("mode must be command or notify");
     }
 
     Ok(ParsedSendToAgentRequest {
@@ -75,7 +75,7 @@ pub async fn handle_send_to_agent(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     body: &str,
-    audit_actor: AnnounceActor,
+    audit_actor: CommandActor,
 ) -> (&'static str, String) {
     let request = match parse_send_to_agent_body(body) {
         Ok(request) => request,
@@ -98,7 +98,7 @@ pub async fn handle_send_to_agent(
         None,
         None,
         ManualOutboundOptions {
-            announce_audit_actor: (request.mode == UtilityBotRole::Announce).then_some(audit_actor),
+            command_audit_actor: (request.mode == UtilityBotRole::Command).then_some(audit_actor),
             ..Default::default()
         },
     )
@@ -114,7 +114,7 @@ mod tests {
         for (body, mode) in [
             (
                 r#"{"role_id":"td","message":"hi"}"#,
-                UtilityBotRole::Announce,
+                UtilityBotRole::Command,
             ),
             (
                 r#"{"role_id":"  td  ","message":"hi","mode":"notify"}"#,
@@ -139,7 +139,7 @@ mod tests {
             (r#"{"role_id":"td"}"#, "message is required"),
             (
                 r#"{"role_id":"td","message":"hi","mode":"shout"}"#,
-                "mode must be announce or notify",
+                "mode must be command or notify",
             ),
         ] {
             assert_eq!(parse_send_to_agent_body(body), Err(message), "{body}");

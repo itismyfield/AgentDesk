@@ -42,7 +42,7 @@ mod production_nonce_tests;
 fn manual_delivery_log_emoji(bot: &str) -> &'static str {
     match UtilityBotRole::from_alias(bot) {
         Some(UtilityBotRole::Notify) => "🔔",
-        Some(UtilityBotRole::Announce) | None => "📨",
+        Some(UtilityBotRole::Command) | None => "📨",
     }
 }
 

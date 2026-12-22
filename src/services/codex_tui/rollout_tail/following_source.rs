@@ -47,15 +47,19 @@ pub fn tail_recovery_rollout_for_tmux<L: Into<PaneLiveness>>(
     is_alive: impl FnMut() -> L,
     tmux_session_name: &str,
 ) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    tail_rollout_file_from_offset_with_pane_busy_probe(
+    tail_rollout(
         rollout_path,
         start_offset,
-        session_id,
-        sender,
+        session_id.map(str::to_owned),
+        &sender,
         cancel_token,
         is_alive,
-        Some(pane_busy_probe_for_tmux(tmux_session_name)),
-        Some(tmux_session_name),
+        RolloutTailOptions {
+            pane_busy_probe: Some(pane_busy_probe_for_tmux(tmux_session_name)),
+            tmux_session_name: super::super::verified_tail::is_verified(Some(tmux_session_name))
+                .then(|| tmux_session_name.to_owned()),
+            ..Default::default()
+        },
     )
 }
 
@@ -91,9 +95,7 @@ pub fn tail_fixed_recovery_rollout(
     )
 }
 
-pub(super) fn tail_rollout_file_until_assistant_response_with_pane_busy_probe<
-    L: Into<PaneLiveness>,
->(
+pub(super) fn tail_rollout<L: Into<PaneLiveness>>(
     rollout_path: &Path,
     start_offset: u64,
     initial_session_id: Option<String>,
