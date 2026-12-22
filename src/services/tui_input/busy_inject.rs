@@ -1,5 +1,5 @@
 use super::human_frame::plain_inject as frame;
-pub const MAX_INPUT_BYTES:usize=64*1024;
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 use std::time::{Duration, Instant};
 pub struct Timing {
     pub lock_retries: &'static [Duration],
@@ -40,9 +40,11 @@ pub(crate) fn validate_frame_and_lock<R>(
         return invalid;
     }
     let started = Instant::now();
-for offset in timing.lock_retries{
-std::thread::sleep(offset.saturating_sub(started.elapsed()));
-if let Some(result)=attempt(&text){return result}
-}
-contended
+    for offset in timing.lock_retries {
+        std::thread::sleep(offset.saturating_sub(started.elapsed()));
+        if let Some(result) = attempt(&text) {
+            return result;
+        }
+    }
+    contended
 }

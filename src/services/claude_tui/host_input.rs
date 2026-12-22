@@ -581,7 +581,9 @@ pub(crate) fn capture_legacy(session: &str) -> Option<String> {
 /// Capture, then liveness, of the legacy tmux session: the order input reads them.
 pub(crate) fn observe_legacy(session_name: &str, scroll_back: i32) -> (Option<String>, bool) {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(snapshot) = spy::SpyGuard::with(|spy| (spy.capture(), spy.session_alive(session_name))) {
+    if let Some(snapshot) =
+        spy::SpyGuard::with(|spy| (spy.capture(), spy.session_alive(session_name)))
+    {
         return snapshot;
     }
     let capture = TmuxHost.capture_raw(session_name, scroll_back);

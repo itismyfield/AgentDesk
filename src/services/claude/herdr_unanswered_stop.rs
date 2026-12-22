@@ -836,7 +836,7 @@ mod tests {
         );
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &logical,
-            TuiRuntimeBinding::claude(path.display().to_string(),Some(native.clone()),0),
+            TuiRuntimeBinding::claude(path.display().to_string(), Some(native.clone()), 0),
         );
         let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
         wait.with(|budget| budget.set(Some(Duration::from_millis(500))));

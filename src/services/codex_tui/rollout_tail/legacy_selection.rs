@@ -2,15 +2,40 @@
 
 use super::*;
 
-pub(super) fn wait_for_rollout(sessions_dir:&Path,cancel:Option<&CancelToken>,alive:impl FnMut()->bool,timeout:Duration,find:impl FnMut()->Option<PathBuf>,resumed:bool)->Result<PathBuf,String>{
-use crate::services::tui_input::poll::{WaitStop,wait_for_source};
-let label=if resumed{"resumed rollout"}else{"rollout"};
-wait_for_source(cancel,find,alive,|elapsed|elapsed>timeout,Duration::from_millis(100),std::convert::identity).map_err(|stop|match stop{
-WaitStop::Cancelled=>format!("cancelled waiting for Codex {label} transcript"),
-WaitStop::Exited if resumed=>"Codex TUI exited before updating a resumed rollout transcript".into(),
-WaitStop::Exited=>"Codex TUI exited before creating a rollout transcript".into(),
-WaitStop::TimedOut=>format!("Timeout waiting for Codex {label} transcript under {}",sessions_dir.display())
-})}
+pub(super) fn wait_for_rollout(
+    sessions_dir: &Path,
+    cancel: Option<&CancelToken>,
+    alive: impl FnMut() -> bool,
+    timeout: Duration,
+    find: impl FnMut() -> Option<PathBuf>,
+    resumed: bool,
+) -> Result<PathBuf, String> {
+    use crate::services::tui_input::poll::{WaitStop, wait_for_source};
+    let label = if resumed {
+        "resumed rollout"
+    } else {
+        "rollout"
+    };
+    wait_for_source(
+        cancel,
+        find,
+        alive,
+        |elapsed| elapsed > timeout,
+        Duration::from_millis(100),
+        std::convert::identity,
+    )
+    .map_err(|stop| match stop {
+        WaitStop::Cancelled => format!("cancelled waiting for Codex {label} transcript"),
+        WaitStop::Exited if resumed => {
+            "Codex TUI exited before updating a resumed rollout transcript".into()
+        }
+        WaitStop::Exited => "Codex TUI exited before creating a rollout transcript".into(),
+        WaitStop::TimedOut => format!(
+            "Timeout waiting for Codex {label} transcript under {}",
+            sessions_dir.display()
+        ),
+    })
+}
 pub fn latest_rollout_for_cwd_since(
     cwd: &Path,
     modified_since: SystemTime,

@@ -36,8 +36,8 @@ mod legacy_selection;
 mod parser;
 pub(crate) mod provenance;
 
-pub use legacy_selection::{latest_rollout_for_cwd_since, latest_unclaimed_rollout_for_cwd_since};
 use legacy_selection::wait_for_rollout;
+pub use legacy_selection::{latest_rollout_for_cwd_since, latest_unclaimed_rollout_for_cwd_since};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolloutTailOutcome {
@@ -154,8 +154,10 @@ pub(crate) fn tail_fresh_launch<L: Into<PaneLiveness>>(
                     && candidate.first_mark().is_some()
             })
     });
-let mut options=discord_handoff_tail_options(&context.tmux_session,Some(prompt));
-if context.launch_mode=="fresh"&&admitted{options.launch_context=Some(context.clone());}
+    let mut options = discord_handoff_tail_options(&context.tmux_session, Some(prompt));
+    if context.launch_mode == "fresh" && admitted {
+        options.launch_context = Some(context.clone());
+    }
     tail_latest_rollout_for_cwd_with_handoff_options(
         cwd,
         modified_since,
@@ -261,9 +263,19 @@ pub fn tail_resumed_rollout_for_session_with_handoff_for_tmux<L: Into<PaneLivene
     tmux_session_name: &str,
     discord_origin_prompt: Option<&str>,
 ) -> Result<CodexTuiTailResult, String> {
-let options=discord_handoff_tail_options(tmux_session_name,discord_origin_prompt);
-if super::verified_tail::is_verified(Some(tmux_session_name)){return tail_latest_rollout_for_cwd_with_handoff_options(cwd,modified_since,sender,cancel_token,is_alive,options)}
-let sessions_dir=default_codex_sessions_dir().ok_or_else(||"Codex sessions directory is unavailable".to_string())?;
+    let options = discord_handoff_tail_options(tmux_session_name, discord_origin_prompt);
+    if super::verified_tail::is_verified(Some(tmux_session_name)) {
+        return tail_latest_rollout_for_cwd_with_handoff_options(
+            cwd,
+            modified_since,
+            sender,
+            cancel_token,
+            is_alive,
+            options,
+        );
+    }
+    let sessions_dir = default_codex_sessions_dir()
+        .ok_or_else(|| "Codex sessions directory is unavailable".to_string())?;
     tail_resumed_rollout_for_session_with_handoff_options(
         cwd,
         session_id,
@@ -291,7 +303,21 @@ fn tail_resumed_rollout_for_session_with_handoff_options<L: Into<PaneLiveness>>(
     is_alive: impl FnMut() -> L,
     options: RolloutTailOptions,
 ) -> Result<CodexTuiTailResult, String> {
-handoff::tail_selected(cwd,modified_since,sender,cancel_token,is_alive,options,Some((session_id,previous_rollout_path,previous_start_offset,sessions_dir)))}
+    handoff::tail_selected(
+        cwd,
+        modified_since,
+        sender,
+        cancel_token,
+        is_alive,
+        options,
+        Some((
+            session_id,
+            previous_rollout_path,
+            previous_start_offset,
+            sessions_dir,
+        )),
+    )
+}
 fn persist_codex_tui_rollout_marker(
     tmux_session_name: Option<&str>,
     rollout_path: &Path,
@@ -974,7 +1000,7 @@ mod tests {
             || false,
             RolloutTailOptions {
                 wait_for_rollout: Duration::from_millis(10),
-..RolloutTailOptions::replay(Duration::ZERO,None)
+                ..RolloutTailOptions::replay(Duration::ZERO, None)
             },
         )
         .unwrap();

@@ -1,8 +1,8 @@
+use super::owned_launch;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude::herdr_turn::{
     Attached, HerdrTurn, not_held, submit_for_test, submit_owned_for_test,
 };
-use super::owned_launch;
 use crate::services::discord::health::v2_cold_bootstrap;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
@@ -134,35 +134,47 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
                     hook_endpoint: None,
                     cancel: None,
                 };
-owned_launch::with_attempt(&turn.owner,turn.channel_id,clear_checked,refuse_commit.then_some(commit_path.as_path()),||{
- if worker_clear{
-let hook=owned_launch::worker(turn.owner.clone(),turn.channel_id,frame.clone(),install_worker);
-                    submit_owned_for_test(
-                        &turn,
-                        hook,
-                        (
-                            crate::services::claude_tui::owner_input::Lineage::Created,
-                            None,
-                        ),
-                        attached,
-                        &tx,
-                    )
-                    .map(Some)
-                } else {
-                    let result = submit_for_test(&turn, attached, &tx);
-                    if result.is_ok() {
-                        let clear = crate::services::herdr_launch::clear_epoch::begin_clear(
-                            &turn.owner.provider,
-                            &turn.owner.discord_token_hash,
-                            1,
-                        );
-                        assert!(
-                            !clear.overlapped_startup(),
-                            "physical submit ends startup before Source observation"
-                        );
-                    }
-                    result
-                }})
+                owned_launch::with_attempt(
+                    &turn.owner,
+                    turn.channel_id,
+                    clear_checked,
+                    refuse_commit.then_some(commit_path.as_path()),
+                    || {
+                        if worker_clear {
+                            let hook = owned_launch::worker(
+                                turn.owner.clone(),
+                                turn.channel_id,
+                                frame.clone(),
+                                install_worker,
+                            );
+                            submit_owned_for_test(
+                                &turn,
+                                hook,
+                                (
+                                    crate::services::claude_tui::owner_input::Lineage::Created,
+                                    None,
+                                ),
+                                attached,
+                                &tx,
+                            )
+                            .map(Some)
+                        } else {
+                            let result = submit_for_test(&turn, attached, &tx);
+                            if result.is_ok() {
+                                let clear = crate::services::herdr_launch::clear_epoch::begin_clear(
+                                    &turn.owner.provider,
+                                    &turn.owner.discord_token_hash,
+                                    1,
+                                );
+                                assert!(
+                                    !clear.overlapped_startup(),
+                                    "physical submit ends startup before Source observation"
+                                );
+                            }
+                            result
+                        }
+                    },
+                )
             },
         ))
         .unwrap();
@@ -190,7 +202,16 @@ let hook=owned_launch::worker(turn.owner.clone(),turn.channel_id,frame.clone(),i
         );
         return;
     }
-if refuse_commit {owned_launch::refused(&owner_snapshot,NONCE,prompt,rig.sends().len(),result.is_err());return;}
+    if refuse_commit {
+        owned_launch::refused(
+            &owner_snapshot,
+            NONCE,
+            prompt,
+            rig.sends().len(),
+            result.is_err(),
+        );
+        return;
+    }
     assert_eq!(
         owner_snapshot["head_injection"]["payload_window"]["kind"], "started",
         "actual submit must commit payload in owner scope"

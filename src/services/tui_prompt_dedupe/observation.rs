@@ -7,7 +7,7 @@ pub fn record_discord_originated_prompt(provider: &str, tmux_session_name: &str,
     if tmux_session_name.is_empty() || prompt.trim().is_empty() {
         return;
     }
-    let mut state=live_state();
+    let mut state = live_state();
     state
         .pending_by_tmux
         .entry(PromptKey::new(provider, tmux_session_name))
@@ -19,7 +19,7 @@ pub fn record_discord_originated_prompt(provider: &str, tmux_session_name: &str,
 }
 
 pub fn remove_discord_originated_prompt(provider: &str, tmux_session_name: &str, prompt: &str) {
-    let mut state=live_state();
+    let mut state = live_state();
     let key = PromptKey::new(provider, tmux_session_name);
     let Some(queue) = state.pending_by_tmux.get_mut(&key) else {
         return;
@@ -516,9 +516,12 @@ pub fn record_external_input_turn_lease(
     tmux_session_name: &str,
     mut lease: ExternalInputRelayLease,
 ) -> ExternalInputRelayLease {
-let Some(key)=PromptKey::valid(provider,tmux_session_name) else{return lease};
-lease.generation=next_external_input_relay_lease_generation();
-live_state().store_external_input_lease(&key.provider,&key.key,lease)}
+    let Some(key) = PromptKey::valid(provider, tmux_session_name) else {
+        return lease;
+    };
+    lease.generation = next_external_input_relay_lease_generation();
+    live_state().store_external_input_lease(&key.provider, &key.key, lease)
+}
 pub fn external_input_relay_lease(
     provider: &str,
     tmux_session_name: &str,
@@ -610,9 +613,14 @@ pub fn is_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str
 }
 
 pub(super) fn clear_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) {
-if let Some(key)=PromptKey::valid(provider,tmux_session_name){
-STATE.lock().unwrap_or_else(|e|e.into_inner()).ssh_direct_observation_by_tmux.remove(&key);
-}}
+    if let Some(key) = PromptKey::valid(provider, tmux_session_name) {
+        STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ssh_direct_observation_by_tmux
+            .remove(&key);
+    }
+}
 /// Whether the hook relay announced this scanner row's prompt after the row was published. When
 /// it did, only the lease and marker this row's own observation recorded are released.
 pub fn withdraw_row_announced_by_its_hook(prompt: &ObservedTuiPrompt, channel_id: u64) -> bool {

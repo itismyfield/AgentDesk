@@ -127,7 +127,7 @@ fn write(
     target: impl FnOnce() -> Result<HerdrTarget, String>,
     restore: impl FnOnce() -> Result<(), String>,
 ) -> Result<Option<Submitted>, SubmissionError> {
-let epoch=checked_epoch()?;
+    let epoch = checked_epoch()?;
     let owned = crate::services::claude_tui::owner_input::active();
     let plan = if owned {
         crate::services::codex_tui::input::owned_prompt_plan(prompt)?
@@ -162,14 +162,7 @@ let epoch=checked_epoch()?;
     })?;
     crate::services::tui_prompt_dedupe::register_provider_session("codex", logical, logical);
     crate::services::tui_prompt_dedupe::register_codex_herdr_placeholder(logical, channel);
-    if !write_guarded(
-        (logical, nonce),
-        cancel,
-        epoch,
-        &target,
-        &plan,
-        None,
-    )? {
+    if !write_guarded((logical, nonce), cancel, epoch, &target, &plan, None)? {
         return Ok(None);
     }
     Ok(Some(Submitted { target, logged }))

@@ -64,4 +64,3 @@ pub(crate) fn followup_prompt_ready_timeout() -> Duration {
         .map(|secs| Duration::from_secs(secs.min(86_400)))
         .unwrap_or(FOLLOWUP_PROMPT_READY_TIMEOUT)
 }
-

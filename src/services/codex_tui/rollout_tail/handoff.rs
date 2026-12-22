@@ -39,8 +39,25 @@ pub(super) fn tail_latest_rollout_for_cwd_with_handoff_options<L: Into<PaneLiven
     is_alive: impl FnMut() -> L,
     options: RolloutTailOptions,
 ) -> Result<CodexTuiTailResult, String> {
-tail_selected(cwd,modified_since,sender,cancel_token,is_alive,options,None)}
-pub(super) fn tail_selected<L:Into<PaneLiveness>>(cwd:&Path,modified_since:SystemTime,sender:Sender<StreamMessage>,cancel_token:Option<Arc<CancelToken>>,mut is_alive:impl FnMut()->L,options:RolloutTailOptions,resume:Option<(&str,&Path,u64,&Path)>)->Result<CodexTuiTailResult,String>{
+    tail_selected(
+        cwd,
+        modified_since,
+        sender,
+        cancel_token,
+        is_alive,
+        options,
+        None,
+    )
+}
+pub(super) fn tail_selected<L: Into<PaneLiveness>>(
+    cwd: &Path,
+    modified_since: SystemTime,
+    sender: Sender<StreamMessage>,
+    cancel_token: Option<Arc<CancelToken>>,
+    mut is_alive: impl FnMut() -> L,
+    options: RolloutTailOptions,
+    resume: Option<(&str, &Path, u64, &Path)>,
+) -> Result<CodexTuiTailResult, String> {
     if super::super::verified_tail::is_verified(options.tmux_session_name.as_deref()) {
         let binding = super::super::verified_tail::wait_for_binding(
             options.tmux_session_name.as_deref().unwrap_or_default(),
@@ -59,38 +76,82 @@ pub(super) fn tail_selected<L:Into<PaneLiveness>>(cwd:&Path,modified_since:Syste
         )
         .map(CodexTuiTailResult::from);
     }
-let root;
-let sessions_dir=if let Some((_,_,_,dir))=resume{dir}else{
-root=match options.launch_context.as_ref(){Some(context)=>context.provider_root.clone(),None=>default_codex_sessions_dir()}.ok_or_else(||"Codex sessions directory is unavailable".to_string())?;&root};
+    let root;
+    let sessions_dir = if let Some((_, _, _, dir)) = resume {
+        dir
+    } else {
+        root = match options.launch_context.as_ref() {
+            Some(context) => context.provider_root.clone(),
+            None => default_codex_sessions_dir(),
+        }
+        .ok_or_else(|| "Codex sessions directory is unavailable".to_string())?;
+        &root
+    };
     let mut death = ConfirmedDeadPane::default();
     let mut startup =
         super::super::startup_dialog::StartupCheck::new(cwd, options.tmux_session_name.as_deref());
-let find=||match resume{
-Some((_,path,offset,_)) if rollout_file_len(path).is_some_and(|len|len>offset)=>Some(path.to_path_buf()),
-Some((id,_,_,_))=>latest_rollout_for_cwd_and_session_since(cwd,id,modified_since,sessions_dir),
-None=>latest_rollout_for_cwd_since(cwd,modified_since,sessions_dir)
-};
-let discovered=wait_for_rollout(sessions_dir,cancel_token.as_deref(),||startup.alive(!death.observe(is_alive().into(),None)),options.wait_for_rollout,find,resume.is_some());
-let rollout_path=startup.finish(discovered,find)?;
-let (session,offset)=if let Some((id,path,offset,_))=resume{
-(Some(id.to_owned()),if same_path(&rollout_path,path){offset}else{0})
-}else{
-    let rollout_session_id = super::super::rollout_index::read_rollout_session_meta(&rollout_path)
-        .and_then(|meta| meta.id);
-    let admission = options.launch_context.as_ref().and_then(|context| {
-        let session = rollout_session_id.as_deref()?;
-        let (candidate, proof) = admitted_discovery(context, session, &rollout_path)?;
-        Some((context, candidate, proof))
-    });
-    if let Some((context, candidate, proof)) = admission
-        && let Err(error) = super::super::session::publish_discovered_launch(context, &rollout_path)
-    {
-        candidate.decline_first(proof.mark.order);
-        tracing::warn!(%error, "Codex early discovery refused; retaining the existing Legacy tail");
-    }
-(rollout_session_id,0)};
-persist_codex_tui_rollout_marker(options.tmux_session_name.as_deref(),&rollout_path,session.as_deref(),Some(offset));
-tail_rollout(&rollout_path,offset,session.filter(|_|offset>0),&sender,cancel_token,is_alive,options).map(CodexTuiTailResult::from)}
+    let find = || match resume {
+        Some((_, path, offset, _)) if rollout_file_len(path).is_some_and(|len| len > offset) => {
+            Some(path.to_path_buf())
+        }
+        Some((id, _, _, _)) => {
+            latest_rollout_for_cwd_and_session_since(cwd, id, modified_since, sessions_dir)
+        }
+        None => latest_rollout_for_cwd_since(cwd, modified_since, sessions_dir),
+    };
+    let discovered = wait_for_rollout(
+        sessions_dir,
+        cancel_token.as_deref(),
+        || startup.alive(!death.observe(is_alive().into(), None)),
+        options.wait_for_rollout,
+        find,
+        resume.is_some(),
+    );
+    let rollout_path = startup.finish(discovered, find)?;
+    let (session, offset) = if let Some((id, path, offset, _)) = resume {
+        (
+            Some(id.to_owned()),
+            if same_path(&rollout_path, path) {
+                offset
+            } else {
+                0
+            },
+        )
+    } else {
+        let rollout_session_id =
+            super::super::rollout_index::read_rollout_session_meta(&rollout_path)
+                .and_then(|meta| meta.id);
+        let admission = options.launch_context.as_ref().and_then(|context| {
+            let session = rollout_session_id.as_deref()?;
+            let (candidate, proof) = admitted_discovery(context, session, &rollout_path)?;
+            Some((context, candidate, proof))
+        });
+        if let Some((context, candidate, proof)) = admission
+            && let Err(error) =
+                super::super::session::publish_discovered_launch(context, &rollout_path)
+        {
+            candidate.decline_first(proof.mark.order);
+            tracing::warn!(%error, "Codex early discovery refused; retaining the existing Legacy tail");
+        }
+        (rollout_session_id, 0)
+    };
+    persist_codex_tui_rollout_marker(
+        options.tmux_session_name.as_deref(),
+        &rollout_path,
+        session.as_deref(),
+        Some(offset),
+    );
+    tail_rollout(
+        &rollout_path,
+        offset,
+        session.filter(|_| offset > 0),
+        &sender,
+        cancel_token,
+        is_alive,
+        options,
+    )
+    .map(CodexTuiTailResult::from)
+}
 fn admitted_discovery(
     context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
     session: &str,

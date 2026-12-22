@@ -1177,7 +1177,7 @@ mod tests {
         let source = log.source(&continued);
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             log.logical,
-            TuiRuntimeBinding::claude(previous.path.display().to_string(),Some(cached),0),
+            TuiRuntimeBinding::claude(previous.path.display().to_string(), Some(cached), 0),
         );
         log.push(events::BindingTarget::Pending {
             payload_session_id: continued.clone(),
@@ -1237,7 +1237,11 @@ mod tests {
             crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
             crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
                 log.logical,
-                TuiRuntimeBinding::claude(source.path.display().to_string(),nonce.as_ref().map(|_| original.clone()),0),
+                TuiRuntimeBinding::claude(
+                    source.path.display().to_string(),
+                    nonce.as_ref().map(|_| original.clone()),
+                    0,
+                ),
             );
             let records = events::records_strict(log.channel).unwrap().unwrap();
             assert!(!records.is_empty());
@@ -1310,7 +1314,7 @@ mod tests {
         crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             log.logical,
-            TuiRuntimeBinding::claude(source.path.display().to_string(),Some(original.clone()),0),
+            TuiRuntimeBinding::claude(source.path.display().to_string(), Some(original.clone()), 0),
         );
         // The later tmux resume of the same transcript replaced the marker without a record.
         std::fs::write(&marker, "b".repeat(32)).unwrap();
@@ -1447,7 +1451,7 @@ mod tests {
             crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
             crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
                 log.logical,
-                TuiRuntimeBinding::claude(path.display().to_string(),Some(session.clone()),0),
+                TuiRuntimeBinding::claude(path.display().to_string(), Some(session.clone()), 0),
             );
             renumber_record(&log, dev_shift, ino_shift, true);
             let mut prior = PriorExecution {
@@ -1499,7 +1503,7 @@ mod tests {
             crate::services::tui_prompt_dedupe::register_tmux_channel(log.logical, log.channel);
             crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
                 log.logical,
-                TuiRuntimeBinding::claude(path.display().to_string(),Some(session.clone()),0),
+                TuiRuntimeBinding::claude(path.display().to_string(), Some(session.clone()), 0),
             );
             renumber_record(&log, 1, ino_shift, pin_before_boot);
             let owner = owner();

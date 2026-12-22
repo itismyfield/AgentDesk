@@ -1,4 +1,3 @@
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -240,40 +239,40 @@ thread_local! {
     static CODEX_SLOT: RefCell<Option<Spy>> = const { RefCell::new(None) };
 }
 impl<const CODEX: bool> SpyGuard<CODEX> {
-pub(crate) fn with<R>(op: impl FnOnce(&mut Spy) -> R) -> Option<R> {
-    let mut spy = Self::slot().with(|slot| slot.borrow_mut().take())?;
-    let result = op(&mut spy);
-    Self::slot().with(|slot| *slot.borrow_mut() = Some(spy));
-    Some(result)
-}
+    pub(crate) fn with<R>(op: impl FnOnce(&mut Spy) -> R) -> Option<R> {
+        let mut spy = Self::slot().with(|slot| slot.borrow_mut().take())?;
+        let result = op(&mut spy);
+        Self::slot().with(|slot| *slot.borrow_mut() = Some(spy));
+        Some(result)
+    }
 
-pub(crate) fn submit(payload: SubmitPayload<'_>) -> Result<Output, String> {
-    Self::with(|spy| match payload {
-        SubmitPayload::Literal(text) => spy.send(format!("literal:{text}")),
-        SubmitPayload::LoadText { buffer, text } => {
-            spy.0.borrow_mut().buffers.push(buffer.to_string());
-            spy.send(format!("load:{text}"))
-        }
-        SubmitPayload::Paste { buffer, delete } => {
-            spy.0.borrow_mut().buffers.push(buffer.to_string());
-            spy.send(format!("paste:delete={delete}"))
-        }
-        SubmitPayload::Keys(keys) => {
-            let names: Vec<_> = keys.iter().map(|key| tmux_key_name(*key)).collect();
-            let result = spy.send(format!("keys:{}", names.join("+")));
-            if keys == [HostKey::Enter] {
-                let action = spy.0.borrow_mut().on_enter.take();
-                if let Some(mut action) = action {
-                    action();
-                    spy.0.borrow_mut().on_enter = Some(action);
-                }
+    pub(crate) fn submit(payload: SubmitPayload<'_>) -> Result<Output, String> {
+        Self::with(|spy| match payload {
+            SubmitPayload::Literal(text) => spy.send(format!("literal:{text}")),
+            SubmitPayload::LoadText { buffer, text } => {
+                spy.0.borrow_mut().buffers.push(buffer.to_string());
+                spy.send(format!("load:{text}"))
             }
-            result
-        }
-        _ => panic!("unexpected input"),
-    })
-    .expect("installed spy")
-}
+            SubmitPayload::Paste { buffer, delete } => {
+                spy.0.borrow_mut().buffers.push(buffer.to_string());
+                spy.send(format!("paste:delete={delete}"))
+            }
+            SubmitPayload::Keys(keys) => {
+                let names: Vec<_> = keys.iter().map(|key| tmux_key_name(*key)).collect();
+                let result = spy.send(format!("keys:{}", names.join("+")));
+                if keys == [HostKey::Enter] {
+                    let action = spy.0.borrow_mut().on_enter.take();
+                    if let Some(mut action) = action {
+                        action();
+                        spy.0.borrow_mut().on_enter = Some(action);
+                    }
+                }
+                result
+            }
+            _ => panic!("unexpected input"),
+        })
+        .expect("installed spy")
+    }
 
     pub(crate) fn slot() -> &'static Slot {
         if CODEX { &CODEX_SLOT } else { &CLAUDE_SLOT }

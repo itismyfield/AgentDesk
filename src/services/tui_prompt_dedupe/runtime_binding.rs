@@ -211,7 +211,7 @@ pub fn register_tmux_channel_under_source_authority(
             );
         }
     }
-    let mut state=live_state();
+    let mut state = live_state();
     if state
         .channel_by_tmux
         .get(tmux_session_name)
@@ -394,7 +394,7 @@ fn register_rehydrated_under_source_authority(
     if !persisted.published() {
         return Some(persisted);
     }
-    let mut state=live_state();
+    let mut state = live_state();
     state.channel_by_tmux.insert(
         tmux_session_name.to_string(),
         TimedValue {
@@ -565,9 +565,17 @@ pub fn clear_prompt_anchor_for_response(
     tmux_session_name: &str,
     anchor: TuiPromptAnchor,
 ) -> bool {
-let removed=with_dedupe_key(provider,tmux_session_name,|state,key|{
-if state.prompt_anchor_by_tmux.get(&key).is_none_or(|entry|entry.value!=anchor){return false}state.prompt_anchor_by_tmux.remove(&key);true
-});
+    let removed = with_dedupe_key(provider, tmux_session_name, |state, key| {
+        if state
+            .prompt_anchor_by_tmux
+            .get(&key)
+            .is_none_or(|entry| entry.value != anchor)
+        {
+            return false;
+        }
+        state.prompt_anchor_by_tmux.remove(&key);
+        true
+    });
     if removed {
         clear_ssh_direct_observation_pending(provider, tmux_session_name);
     }
@@ -581,9 +589,13 @@ pub fn touch_prompt_anchor_on_activity(
     tmux_session_name: &str,
     channel_id: u64,
 ) -> bool {
-if channel_id==0{return false}
-let Some(key)=PromptKey::valid(provider,tmux_session_name) else{return false};
-let mut state=STATE.lock().unwrap_or_else(|e|e.into_inner());
+    if channel_id == 0 {
+        return false;
+    }
+    let Some(key) = PromptKey::valid(provider, tmux_session_name) else {
+        return false;
+    };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = state.prompt_anchor_by_tmux.get_mut(&key) else {
         return false;
     };
@@ -730,7 +742,7 @@ fn adopt_continuation(
     // Up to 1 MiB of first line is read before the binding state is locked.
     let opened = crate::services::claude_tui::source_verify::observe_transcript(&payload_path);
 
-    let mut state=live_state();
+    let mut state = live_state();
     let command_key = PromptKey::new("claude", command_session_id);
     let (tmux_session_name, binding) = AdoptSkip::bound_pane(&state, &command_key, skip)?;
     *skip = Some(AdoptSkip::NotClaudeTui);

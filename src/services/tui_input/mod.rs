@@ -15,20 +15,20 @@ mod bounded_tmux_tests;
 #[cfg(test)]
 mod human_frame_tests;
 
+pub(crate) mod locks;
+pub(crate) mod prompt_plan;
 pub mod target_epoch;
 pub(crate) mod writer_lease;
-pub(crate) mod prompt_plan;
-pub(crate) mod locks;
 
+pub(crate) mod busy_inject;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod host_input_spy;
-pub(crate) mod busy_inject;
 
+pub(crate) mod herdr_before_start;
+pub(crate) mod poll;
+pub(crate) mod provider_io;
 #[cfg(unix)]
 pub(crate) mod turn_entry;
-pub(crate) mod herdr_before_start;
-pub(crate) mod provider_io;
-pub(crate) mod poll;
 
 pub(crate) fn first_nonempty_str(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {
@@ -43,4 +43,3 @@ pub(crate) fn first_nonempty_str(payload: &serde_json::Value, keys: &[&str]) -> 
 pub(crate) fn payload_text(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
     first_nonempty_str(payload, keys).or_else(|| payload_text(payload.get("payload")?, keys))
 }
-

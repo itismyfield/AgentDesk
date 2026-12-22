@@ -65,7 +65,8 @@ fn followup_prompt_ready_timeout() -> Duration {
     if let Some(timeout) = FOLLOWUP_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {
         return timeout;
     }
-crate::services::tui_input::prompt_plan::followup_prompt_ready_timeout()}
+    crate::services::tui_input::prompt_plan::followup_prompt_ready_timeout()
+}
 fn fresh_prompt_ready_timeout() -> Duration {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(timeout) = FRESH_TIMEOUT_FOR_TESTS.with(std::cell::Cell::get) {

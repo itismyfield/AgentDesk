@@ -856,7 +856,7 @@ pub(crate) fn run_herdr_hook<T: Send + 'static>(
     fence: String,
     effect: impl FnOnce(String) -> Result<T, guarded_outcome::SubmissionError> + Send + 'static,
 ) -> Result<T, String> {
-    let effect=herdr_effect(effect);
+    let effect = herdr_effect(effect);
     run_owned_hook(
         hook,
         lineage,
@@ -872,8 +872,13 @@ pub(crate) fn run_herdr_hook<T: Send + 'static>(
 }
 
 #[cfg(unix)]
-pub(crate) fn herdr_effect<T>(effect: impl FnOnce(String)->T)->impl FnOnce(String)->T{
-use crate::services::herdr_launch::clear_epoch;
-let scope=clear_epoch::current();
-move |frame|{let guard=clear_epoch::install(scope);let value=effect(frame);drop(guard);value}
+pub(crate) fn herdr_effect<T>(effect: impl FnOnce(String) -> T) -> impl FnOnce(String) -> T {
+    use crate::services::herdr_launch::clear_epoch;
+    let scope = clear_epoch::current();
+    move |frame| {
+        let guard = clear_epoch::install(scope);
+        let value = effect(frame);
+        drop(guard);
+        value
+    }
 }

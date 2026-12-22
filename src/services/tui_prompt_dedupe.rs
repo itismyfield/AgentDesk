@@ -356,7 +356,10 @@ struct PromptKey {
 }
 
 impl PromptKey {
-fn valid(provider:&str,tmux:&str)->Option<Self>{let key=Self::new(provider,tmux);(!key.provider.is_empty()&&!key.key.is_empty()).then_some(key)}
+    fn valid(provider: &str, tmux: &str) -> Option<Self> {
+        let key = Self::new(provider, tmux);
+        (!key.provider.is_empty() && !key.key.is_empty()).then_some(key)
+    }
 
     fn new(provider: &str, key: &str) -> Self {
         Self {
@@ -553,7 +556,10 @@ fn with_dedupe_key<R: Default>(
     tmux: &str,
     op: impl FnOnce(&mut TuiPromptDedupeState, PromptKey) -> R,
 ) -> R {
-let Some(key)=PromptKey::valid(provider,tmux) else{return R::default()};    op(&mut live_state(),key)
+    let Some(key) = PromptKey::valid(provider, tmux) else {
+        return R::default();
+    };
+    op(&mut live_state(), key)
 }
 fn with_scoped_dedupe_key<R: Default>(
     provider: &str,
@@ -566,8 +572,8 @@ fn with_scoped_dedupe_key<R: Default>(
     }
     with_dedupe_key(provider, tmux, op)
 }
-fn live_state()->std::sync::MutexGuard<'static,TuiPromptDedupeState>{
-let mut state=STATE.lock().unwrap_or_else(|e|e.into_inner());
-state.purge_expired();
-state
+fn live_state() -> std::sync::MutexGuard<'static, TuiPromptDedupeState> {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    state.purge_expired();
+    state
 }

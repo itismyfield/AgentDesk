@@ -1,7 +1,7 @@
+use super::owned_launch;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
 use crate::services::claude::herdr_turn::not_held;
-use super::owned_launch;
 use crate::services::codex::herdr_turn::pending_lookup_probe;
 use crate::services::codex::herdr_turn::{
     CodexHerdrTurn, logged_source_for_test as logged_source, submit_for_test as submit,
@@ -14,7 +14,6 @@ use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use serde_json::json;
-
 
 #[path = "pg_tests/pending_lookup_tests.rs"]
 mod pending_lookup;
@@ -194,36 +193,52 @@ fn run_case(case: Case) {
                     cancel: None,
                     bootstrap: false,
                 };
-owned_launch::with_attempt(&turn.owner,turn.channel_id,case==Case::ClearChecked,refuse_commit.then_some(commit_path.as_path()),||{
- if case==Case::WorkerClear{
-let hook=owned_launch::worker(turn.owner.clone(),turn.channel_id,frame.clone(),install_worker);
-                    submit_owned(
-                        &turn,
-                        hook,
-                        crate::services::claude_tui::owner_input::Lineage::Created,
-                        &effect_record,
-                    )
-                    .map(Some)
-                } else {
-                    let submit = || submit(&turn, &tokio::runtime::Handle::current(), nonce);
-                    let result = if case == Case::PendingLookup {
-                        pending_lookup_probe::check_unlocked(&turn.owner.logical_key, submit)
-                    } else {
-                        submit()
-                    };
-                    if case == Case::Submitted && result.is_ok() {
-                        let clear = crate::services::herdr_launch::clear_epoch::begin_clear(
-                            &turn.owner.provider,
-                            &turn.owner.discord_token_hash,
-                            turn.channel_id,
-                        );
-                        assert!(
-                            !clear.overlapped_startup(),
-                            "physical submit ends startup before Source observation"
-                        );
-                    }
-                    result
-                }})
+                owned_launch::with_attempt(
+                    &turn.owner,
+                    turn.channel_id,
+                    case == Case::ClearChecked,
+                    refuse_commit.then_some(commit_path.as_path()),
+                    || {
+                        if case == Case::WorkerClear {
+                            let hook = owned_launch::worker(
+                                turn.owner.clone(),
+                                turn.channel_id,
+                                frame.clone(),
+                                install_worker,
+                            );
+                            submit_owned(
+                                &turn,
+                                hook,
+                                crate::services::claude_tui::owner_input::Lineage::Created,
+                                &effect_record,
+                            )
+                            .map(Some)
+                        } else {
+                            let submit =
+                                || submit(&turn, &tokio::runtime::Handle::current(), nonce);
+                            let result = if case == Case::PendingLookup {
+                                pending_lookup_probe::check_unlocked(
+                                    &turn.owner.logical_key,
+                                    submit,
+                                )
+                            } else {
+                                submit()
+                            };
+                            if case == Case::Submitted && result.is_ok() {
+                                let clear = crate::services::herdr_launch::clear_epoch::begin_clear(
+                                    &turn.owner.provider,
+                                    &turn.owner.discord_token_hash,
+                                    turn.channel_id,
+                                );
+                                assert!(
+                                    !clear.overlapped_startup(),
+                                    "physical submit ends startup before Source observation"
+                                );
+                            }
+                            result
+                        }
+                    },
+                )
             },
         ))
         .unwrap();
@@ -287,7 +302,16 @@ let hook=owned_launch::worker(turn.owner.clone(),turn.channel_id,frame.clone(),i
         );
         return;
     }
-if refuse_commit {owned_launch::refused(&owner_snapshot,nonce,turn.prompt,rig.sends().len(),result.is_err());return;}
+    if refuse_commit {
+        owned_launch::refused(
+            &owner_snapshot,
+            nonce,
+            turn.prompt,
+            rig.sends().len(),
+            result.is_err(),
+        );
+        return;
+    }
     assert_eq!(
         owner_snapshot["head_injection"]["payload_window"]["kind"], "started",
         "actual submit must commit payload in owner scope"

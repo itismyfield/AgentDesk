@@ -96,7 +96,20 @@ fn fresh_launch_consumes_b_source_despite_newer_child() {
         parent(root, cwd, "01a0be01-eb52-7240-a7e2-318369cf6a6c", 10);
         let b = parent(root, cwd, B, 20);
         write(root, &child_header(cwd), 30);
-let selected=wait_for_rollout(root,None,||false,Duration::ZERO,||latest_rollout_for_cwd_since(cwd,SystemTime::UNIX_EPOCH+Duration::from_secs(15),root),false)
+        let selected = wait_for_rollout(
+            root,
+            None,
+            || false,
+            Duration::ZERO,
+            || {
+                latest_rollout_for_cwd_since(
+                    cwd,
+                    SystemTime::UNIX_EPOCH + Duration::from_secs(15),
+                    root,
+                )
+            },
+            false,
+        )
         .unwrap();
         session::install_launched_codex_tui_runtime_binding(SESSION, Some(0), binding(&selected));
         let events = events();

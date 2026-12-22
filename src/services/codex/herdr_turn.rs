@@ -809,29 +809,37 @@ fn followup(
                 before.clone(),
             );
             let cancel = turn.cancel.clone();
-hook(Lineage::Existing,attempt,source,Some(format!("{socket}#{pane}")),Box::new(crate::services::claude_tui::owner_input::herdr_effect(move |frame| {
-                    let written = with_composer_mutation_lock(&logical, || {
-                        owned_composer(&target, cancel.as_deref())?;
-                        if crate::services::tui_input::human_frame::history::v2::scoped_source()
-                            .is_some_and(|source| source.is_err())
-                        {
-                            return Err(owned_hold("source_unavailable"));
+            hook(
+                Lineage::Existing,
+                attempt,
+                source,
+                Some(format!("{socket}#{pane}")),
+                Box::new(crate::services::claude_tui::owner_input::herdr_effect(
+                    move |frame| {
+                        let written = with_composer_mutation_lock(&logical, || {
+                            owned_composer(&target, cancel.as_deref())?;
+                            if crate::services::tui_input::human_frame::history::v2::scoped_source()
+                                .is_some_and(|source| source.is_err())
+                            {
+                                return Err(owned_hold("source_unavailable"));
+                            }
+                            let plan =
+                                crate::services::codex_tui::input::owned_prompt_plan(&frame)?;
+                            let at = std::fs::metadata(&path)
+                                .map_err(|_| owned_hold("source_unavailable"))?
+                                .len();
+                            start.store(at, Ordering::SeqCst);
+                            let at = (path.as_path(), at);
+                            followup_write(&logical, &nonce, cancel.as_deref(), at, &target, &plan)
+                        })?;
+                        match written {
+                            true => Ok(()),
+                            false => Err("herdr turn: the input closed before its first key"
+                                .to_string()
+                                .into()),
                         }
-                        let plan = crate::services::codex_tui::input::owned_prompt_plan(&frame)?;
-                        let at = std::fs::metadata(&path)
-                            .map_err(|_| owned_hold("source_unavailable"))?
-                            .len();
-                        start.store(at, Ordering::SeqCst);
-                        let at = (path.as_path(), at);
-                        followup_write(&logical, &nonce, cancel.as_deref(), at, &target, &plan)
-                    })?;
-                    match written {
-                        true => Ok(()),
-                        false => Err("herdr turn: the input closed before its first key"
-                            .to_string()
-                            .into()),
-                    }
-                })),
+                    },
+                )),
             )?;
         }
         None => {
@@ -855,14 +863,21 @@ hook(Lineage::Existing,attempt,source,Some(format!("{socket}#{pane}")),Box::new(
 
 /// A bound execution's gated prompt under the token's observation; `false` when the input closed
 /// before its first key.
-fn checked_epoch()->Result<(Option<Arc<clear_epoch::Scope>>,Option<clear_epoch::Checked>),SubmissionError>{
+fn checked_epoch() -> Result<
+    (
+        Option<Arc<clear_epoch::Scope>>,
+        Option<clear_epoch::Checked>,
+    ),
+    SubmissionError,
+> {
     let epoch_scope = clear_epoch::current();
     let checked = epoch_scope
         .as_ref()
         .map(|scope| scope.check_epoch())
         .transpose()
         .map_err(|_| owned_hold("clear_epoch_changed"))?;
-Ok((epoch_scope,checked))}
+    Ok((epoch_scope, checked))
+}
 fn followup_write(
     logical: &str,
     nonce: &str,
@@ -871,7 +886,15 @@ fn followup_write(
     target: &HerdrTarget,
     plan: &[crate::services::codex_tui::input::TuiInputAction],
 ) -> Result<bool, SubmissionError> {
-write_guarded((logical,nonce),cancel,checked_epoch()?,target,plan,Some((path,before)))}
+    write_guarded(
+        (logical, nonce),
+        cancel,
+        checked_epoch()?,
+        target,
+        plan,
+        Some((path, before)),
+    )
+}
 fn write_guarded(
     (logical, nonce): (&str, &str),
     cancel: Option<&CancelToken>,
@@ -881,7 +904,7 @@ fn write_guarded(
     ),
     target: &HerdrTarget,
     plan: &[crate::services::codex_tui::input::TuiInputAction],
-    start: Option<(&Path,u64)>,
+    start: Option<(&Path, u64)>,
 ) -> Result<bool, SubmissionError> {
     let followup = start.is_some();
     hold(nonce).inspect_err(|_| {
@@ -895,7 +918,12 @@ fn write_guarded(
     let run = observed_input(
         cancel,
         nonce,
-        ||start.map(|(path,offset)|HerdrTurnStart{offset,..HerdrTurnStart::at_end_of(nonce,path,None)}),
+        || {
+            start.map(|(path, offset)| HerdrTurnStart {
+                offset,
+                ..HerdrTurnStart::at_end_of(nonce, path, None)
+            })
+        },
         || {
             let permit = match checked
                 .as_ref()
