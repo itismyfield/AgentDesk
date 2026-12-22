@@ -702,9 +702,11 @@ async fn every_ended_delegation_posts_one_card_and_one_detail_owner_pg() {
     seed_agent(&pool, "requester", Some("7000001"), None).await;
     seed_agent(&pool, "worker-a", Some("7340901"), None).await;
     const DETAIL: &str = "detail-body-8540";
+    let secret = ["ghp", "0123456789abcdefABCDEF0123456789abcd"].join("_");
     let declared = |status: &str| {
         json!({"status": status, "summary": DETAIL, "blocked": true,
-            "next_human_action": "Sign in once", "attempted_methods": ["saved login"]})
+            "next_human_action": "Sign in once",
+            "attempted_methods": ["saved login", secret, "vault", "fourth-method"]})
         .to_string()
     };
     let done = |text: String| json!([{"kind": "result", "status": "success", "content": text}]);
@@ -766,11 +768,13 @@ async fn every_ended_delegation_posts_one_card_and_one_detail_owner_pg() {
             };
             assert_eq!(bot, "notify", "{case}");
             assert!(card.contains(label), "{case}: {card}");
-            let answered = *outcome == TerminalOutcome::Completed;
+            for hidden in [secret.as_str(), "fourth-method"] {
+                assert!(!card.contains(hidden), "{case}: {card}");
+            }
             let card_owns = match report_by {
                 ReportBy::ServerCard => true,
                 ReportBy::Secretary => false,
-                ReportBy::WorkerDirect => !answered,
+                ReportBy::WorkerDirect => *label != "✅ 완료",
             };
             assert_eq!(
                 card.contains(DETAIL),
@@ -829,4 +833,29 @@ async fn an_unfinished_delegation_wakes_its_requester_once_when_its_check_is_due
     }
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_delegation_stored_without_its_requester_belongs_to_the_channels_only_agent_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_agent(&pool, "requester", Some("7000001"), None).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    let origin = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
+    sqlx::query(
+        "INSERT INTO audit_logs (entity_type, entity_id, action, actor)
+         VALUES ('delegation_target', $1, 'channel=7340901', 'agent-handoff')",
+    )
+    .bind(&origin)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let named = requester_agent(&pool, &origin).await;
+    seed_agent(&pool, "sharing", Some("7000001"), None).await;
+    let shared = requester_agent(&pool, &origin).await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(named, Ok("requester".to_string()));
+    assert_eq!(shared, Err("delegation_requester_unrecorded".to_string()));
 }

@@ -456,7 +456,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("empty", "antigravity", Empty, json!([result(answer)]), None, "partial"),
         ("no-reply-body", "claude", Completed, json!([result("NO_REPLY")]), None, "partial"),
         ("no-reply-status", "codex", Completed, json!([assistant(answer), no_reply]), None, "partial"),
-        ("failed-event", "claude", Completed, json!([error]), None, "partial"),
+        ("failed-event", "claude", Completed, json!([error]), None, "failed"),
         ("empty-body", "claude", Completed, json!([result("  ")]), None, "partial"),
         ("two-results", "codex", Completed, json!([assistant(answer), result(answer), result(answer)]), None, "partial"),
         ("post-terminal-assistant", "codex", Completed, json!([result(answer), assistant(answer)]), None, "partial"),
@@ -614,6 +614,9 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
             expected.is_some(),
             "{origin}: {body}"
         );
+        if origin == "failed-event" {
+            assert_eq!(terminal["answer_absence_reason"], "error_result_event");
+        }
         let methods = terminal["attempted_methods"].as_array().unwrap();
         assert_eq!(methods.len(), usize::from(summary == Some("Draft ready")));
     }
@@ -1064,6 +1067,16 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     assert_eq!(gate, Err((409, "superseded_delegation_not_stopped")));
     let gate = require_superseded_stopped(&pool, "threaded", Some(&origin)).await;
     assert_eq!(gate, Err((403, "superseded_requester_mismatch")));
+    let told: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, bot FROM message_outbox WHERE reason_code = 'delegation.supersede_refused'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        told,
+        [("channel:7340920".to_string(), "notify".to_string())]
+    );
 
     let stop = |channel: u64, fence: Value| {
         let app = app.clone();
