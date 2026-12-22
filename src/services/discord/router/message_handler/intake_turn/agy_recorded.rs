@@ -840,6 +840,16 @@ mod tests {
         assert!(custody_open(channel));
         let seat = active(channel).expect("the recovery timeout must not release an active prompt");
         let key = unfinished(root, channel).unwrap()[0].lease.key;
+        assert_eq!(
+            seat.offer(
+                shared.pg_pool.as_ref().unwrap(),
+                &shared.token_hash,
+                key.id.get(),
+                "original".into(),
+            )
+            .await,
+            crate::services::agy_acp::recorded_steering::SteeringOffer::Joined
+        );
         let open = recorded_prompt(dir, header, key).unwrap().unwrap();
         let authority = (gate, gate.current().epoch().unwrap());
         let next_pass =
@@ -848,6 +858,69 @@ mod tests {
         assert!(Arc::ptr_eq(&seat, &active(channel).unwrap()));
         if logical != channel {
             assert!(active(logical).is_none());
+        }
+    }
+
+    struct AbsentHost(Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::services::herdr_launch::HerdrLaunchHost for AbsentHost {
+        fn mode(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+        ) -> crate::config::session_hosts::EndpointMode {
+            crate::config::session_hosts::EndpointMode::UserDefault
+        }
+
+        fn restore_resume(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+        ) -> crate::services::session_host::RestoreResume {
+            panic!("boot never changes the endpoint")
+        }
+
+        fn create(
+            &self,
+            _: &crate::services::herdr_launch::HerdrCreateRequest,
+        ) -> crate::services::herdr_launch::HerdrCreateOutcome {
+            panic!("boot never creates a pane")
+        }
+
+        fn launch_evidence(
+            &self,
+            _: &crate::services::herdr_launch::EvidenceProbe,
+        ) -> Result<
+            crate::db::dispatched_sessions::hosted_execution::ExpectedExecution,
+            crate::services::session_host::EvidenceGap,
+        > {
+            panic!("boot never adopts an absent pane")
+        }
+
+        fn unplaced_witness(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+            nonce: &str,
+        ) -> Result<crate::services::session_host::ServerWitness, String> {
+            crate::services::tui_prompt_dedupe::binding_context::execution_context(
+                "antigravity",
+                nonce,
+            )?;
+            self.0
+                .load(Ordering::Relaxed)
+                .then(|| crate::services::session_host::ServerWitness::for_test(1))
+                .ok_or_else(|| "fixture witness unavailable".into())
+        }
+
+        fn channel_panes(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+            _: &str,
+            witness: &crate::services::session_host::ServerWitness,
+        ) -> Result<Vec<crate::services::herdr_launch::unplaced::ChannelPane>, String> {
+            assert_eq!(
+                *witness,
+                crate::services::session_host::ServerWitness::for_test(1)
+            );
+            Ok(Vec::new())
         }
     }
 
@@ -886,70 +959,6 @@ mod tests {
         use serde_json::json;
         use std::sync::atomic::Ordering;
         use uuid::Uuid;
-
-        struct AbsentHost(Arc<std::sync::atomic::AtomicBool>);
-
-        impl crate::services::herdr_launch::HerdrLaunchHost for AbsentHost {
-            fn mode(
-                &self,
-                _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
-            ) -> crate::config::session_hosts::EndpointMode {
-                crate::config::session_hosts::EndpointMode::UserDefault
-            }
-
-            fn restore_resume(
-                &self,
-                _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
-            ) -> crate::services::session_host::RestoreResume {
-                panic!("boot never changes the endpoint")
-            }
-
-            fn create(
-                &self,
-                _: &crate::services::herdr_launch::HerdrCreateRequest,
-            ) -> crate::services::herdr_launch::HerdrCreateOutcome {
-                panic!("boot never creates a pane")
-            }
-
-            fn launch_evidence(
-                &self,
-                _: &crate::services::herdr_launch::EvidenceProbe,
-            ) -> Result<
-                crate::db::dispatched_sessions::hosted_execution::ExpectedExecution,
-                crate::services::session_host::EvidenceGap,
-            > {
-                panic!("boot never adopts an absent pane")
-            }
-
-            fn unplaced_witness(
-                &self,
-                _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
-                nonce: &str,
-            ) -> Result<crate::services::session_host::ServerWitness, String> {
-                crate::services::tui_prompt_dedupe::binding_context::execution_context(
-                    "antigravity",
-                    nonce,
-                )?;
-                self.0
-                    .load(Ordering::Relaxed)
-                    .then(|| crate::services::session_host::ServerWitness::for_test(1))
-                    .ok_or_else(|| "fixture witness unavailable".into())
-            }
-
-            fn channel_panes(
-                &self,
-                _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
-                _: &str,
-                witness: &crate::services::session_host::ServerWitness,
-            ) -> Result<Vec<crate::services::herdr_launch::unplaced::ChannelPane>, String>
-            {
-                assert_eq!(
-                    *witness,
-                    crate::services::session_host::ServerWitness::for_test(1)
-                );
-                Ok(Vec::new())
-            }
-        }
 
         let witnessed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -1376,6 +1385,13 @@ mod tests {
         if answered {
             assert!(!custody_open(channel.get()));
             assert!(crate::services::agy_acp::recorded_steering::active(channel.get()).is_none());
+            if restart {
+                let (outcome, notices) =
+                    reenter(&shared, root.path(), &gate, (channel, original), logical).await;
+                assert_eq!(outcome, IntakeExecution::ConsumedProtected);
+                assert!(notices.is_empty(), "{notices:?}");
+                assert_eq!(sink.0.lock().unwrap().len(), 2);
+            }
             let next = MessageId::new(original.get() + 1);
             if restart_live.is_some() {
                 assert!(candidate(&shared, &provider, (channel, next), false).is_some());
@@ -1617,21 +1633,8 @@ mod tests {
         let gate = Arc::new(OwnershipGate::default());
         let epoch = NonZeroU64::new(gate.acquired()).unwrap();
         let target = failure.is_none().then(|| {
-            use crate::services::tui_o::{
-                channel_policy::BootChannels, writer::agy_delivery::record_custody_scan,
-            };
-            let config = serde_json::from_value(serde_json::json!({
-                "server": {},
-                "agents": [{"id":"fixture","name":"Fixture","channels":{
-                    "antigravity":{"id":channel.to_string(),"runtime":"tui"}
-                }}],
-                "tui_o":{"writer":{"channels":[channel.get()],"all_tui":false}}
-            }))
-            .unwrap();
-            let target = BootChannels::validate(&config)
-                .unwrap()
-                .agy_target(channel.get())
-                .unwrap();
+            use crate::services::tui_o::writer::agy_delivery::record_custody_scan;
+            let target = agy_target(channel);
             record_custody_scan(root.path(), [channel.get()]);
             assert!(idle_scan_complete(root.path()));
             let dir = root
@@ -1816,7 +1819,7 @@ mod tests {
             increment_global_active, mailbox_enqueue_intervention, mailbox_finish,
             mailbox_snapshot, mailbox_try_start_turn, make_shared_data_for_tests,
         };
-        use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+        use crate::services::turn_orchestrator::Intervention;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let mut shared = make_shared_data_for_tests();
         let provider = ProviderKind::Antigravity;
@@ -1829,29 +1832,21 @@ mod tests {
                 &provider,
                 channel,
                 Intervention {
-                    author_id: serenity::UserId::new(7),
-                    author_is_bot: false,
-                    message_id: message,
-                    queued_generation: shared.restart.current_generation,
-                    source_message_ids: vec![message],
-                    source_message_queued_generations: Vec::new(),
-                    source_text_segments: Vec::new(),
-                    text: if resend {
-                        "same input".into()
-                    } else {
-                        format!("waiting {message}")
-                    },
-                    mode: InterventionMode::Soft,
                     created_at: std::time::Instant::now()
                         - Duration::from_secs(if resend && message == waiting[0] {
                             30
                         } else {
                             0
                         }),
-                    reply_context: None,
-                    has_reply_boundary: false,
-                    merge_consecutive: false,
-                    pending_uploads: Vec::new(),
+                    ..waiting_input(
+                        &shared,
+                        message,
+                        if resend {
+                            "same input".into()
+                        } else {
+                            format!("waiting {message}")
+                        },
+                    )
                 },
             )
             .await;
@@ -2097,5 +2092,402 @@ mod tests {
         pool.close().await;
         db.drop().await;
         assert_eq!((result, status.as_str()), (TickOutcome::Processed, "done"));
+    }
+
+    fn agy_target(channel: ChannelId) -> AgyTarget {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "agents": [{"id":"fixture","name":"Fixture","channels":{
+                "antigravity":{"id":channel.to_string(),"runtime":"tui"}
+            }}],
+            "tui_o":{"writer":{"channels":[channel.get()],"all_tui":false}}
+        }))
+        .unwrap();
+        crate::services::tui_o::channel_policy::BootChannels::validate(&config)
+            .unwrap()
+            .agy_target(channel.get())
+            .unwrap()
+    }
+
+    fn waiting_input(
+        shared: &SharedData,
+        message: MessageId,
+        text: String,
+    ) -> crate::services::turn_orchestrator::Intervention {
+        crate::services::turn_orchestrator::Intervention {
+            author_id: serenity::UserId::new(7),
+            author_is_bot: false,
+            message_id: message,
+            queued_generation: shared.restart.current_generation,
+            source_message_ids: vec![message],
+            source_message_queued_generations: Vec::new(),
+            source_text_segments: Vec::new(),
+            text,
+            mode: crate::services::turn_orchestrator::InterventionMode::Soft,
+            created_at: std::time::Instant::now(),
+            reply_context: None,
+            has_reply_boundary: false,
+            merge_consecutive: false,
+            pending_uploads: Vec::new(),
+        }
+    }
+
+    fn offline_http() -> Arc<serenity::Http> {
+        Arc::new(
+            serenity::HttpBuilder::new("fixture")
+                .proxy("http://127.0.0.1:9")
+                .ratelimiter_disabled(true)
+                .build(),
+        )
+    }
+
+    async fn start_queued(
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        messages: &[MessageId],
+    ) -> (InflightTurnState, Arc<CancelToken>) {
+        use crate::services::discord::{
+            idle_queue_take_next_soft_if_ready, increment_global_active,
+            mailbox_enqueue_intervention, mailbox_try_start_turn,
+        };
+        let provider = ProviderKind::Antigravity;
+        for message in messages {
+            let input = waiting_input(shared, *message, format!("input {message}"));
+            let queued = mailbox_enqueue_intervention(shared, &provider, channel, input).await;
+            assert!(queued.enqueued && !queued.merged);
+        }
+        let (taken, _, _lease) = idle_queue_take_next_soft_if_ready(shared, &provider, channel)
+            .await
+            .into_intervention()
+            .expect("restored input");
+        assert_eq!(taken.message_id, messages[0]);
+        let cancel = Arc::new(CancelToken::for_input(taken.created_at));
+        let user = serenity::UserId::new(7);
+        assert!(
+            mailbox_try_start_turn(shared, channel, cancel.clone(), user, taken.message_id).await
+        );
+        increment_global_active(shared, "agy queued input");
+        let mut state = InflightTurnState::new(
+            provider,
+            channel.get(),
+            None,
+            7,
+            taken.message_id.get(),
+            0,
+            taken.text,
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+        state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+        (state, cancel)
+    }
+
+    async fn assert_channel_free(shared: &SharedData, channel: ChannelId, waiting: &[MessageId]) {
+        let snapshot = crate::services::discord::mailbox_snapshot(shared, channel).await;
+        assert!(
+            snapshot.cancel_token.is_none() && snapshot.active_user_message_id.is_none(),
+            "the channel is still marked busy"
+        );
+        assert!(snapshot.pending_user_dispatch.is_none());
+        assert_eq!(
+            shared
+                .restart
+                .global_active
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        let queued: Vec<_> = (snapshot.intervention_queue.iter())
+            .map(|item| item.message_id)
+            .collect();
+        assert_eq!(queued, waiting);
+    }
+
+    async fn reenter(
+        shared: &Arc<SharedData>,
+        root: &std::path::Path,
+        gate: &Arc<OwnershipGate>,
+        (channel, message): (ChannelId, MessageId),
+        logical: u64,
+    ) -> (IntakeExecution, Vec<String>) {
+        let (mut state, cancel) = start_queued(shared, channel, &[message]).await;
+        let target = cutover::with_boot_channels(|boot| boot?.agy_target(channel.get()))
+            .unwrap_or_else(|| agy_target(channel));
+        assert_eq!(target.logical_channel(), logical);
+        let candidate = Candidate {
+            planned_resume: None,
+            channel: ReadyChannel {
+                root: root.to_owned(),
+                gate: gate.clone(),
+                epoch: NonZeroU64::new(gate.current().epoch().unwrap()).unwrap(),
+                target,
+            },
+            destination: channel,
+            message,
+        };
+        candidate.stamp_target(&mut state);
+        let input = Input {
+            prompt: "same input",
+            system: "",
+            model: None,
+            cwd: ".",
+            allowed_tools: &[],
+            cancel: &cancel,
+            context: &ProviderExecutionContext::default(),
+        };
+        let start = ReplayStart::legacy();
+        let error = candidate
+            .prepare(&offline_http(), shared, &state, input, &start)
+            .await
+            .err()
+            .expect("a settled input must not start again");
+        let mut notices = Vec::new();
+        let outcome = super::super::intake_turn::replay_start::hand_back_setup(
+            shared,
+            &state,
+            &cancel,
+            Duration::ZERO,
+            error,
+            |_, _, text| {
+                notices.push(text);
+                std::future::ready(Ok(MessageId::new(833_900_500)))
+            },
+        )
+        .await
+        .unwrap();
+        assert_channel_free(shared, channel, &[]).await;
+        (outcome, notices)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_channel() {
+        use crate::services::tui_o::writer::agy_delivery::{
+            LiveReplay, close_for_clear, record_custody_scan,
+        };
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        let (channel, message) = (ChannelId::new(833_900_601), MessageId::new(833_900_611));
+        let gate = Arc::new(OwnershipGate::default());
+        let epoch = gate.acquired();
+        let execution = uuid::Uuid::new_v4();
+        let lease = TurnLease {
+            key: TurnKey {
+                destination: channel.into(),
+                id: message.into(),
+                nonce: uuid::Uuid::new_v4(),
+            },
+            revision: NonZeroU64::MIN,
+        };
+        LiveReplay::reserve_for_test(root.path(), &gate, epoch, lease, execution, None);
+        close_for_clear(root.path(), &gate, epoch, channel.get(), execution)
+            .await
+            .unwrap();
+        record_custody_scan(root.path(), [channel.get()]);
+        let (outcome, notices) = reenter(
+            &shared,
+            root.path(),
+            &gate,
+            (channel, message),
+            channel.get(),
+        )
+        .await;
+        assert_eq!(outcome, IntakeExecution::ConsumedProtected);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("다시 보내 주세요"));
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum FailedStage {
+        SameInputCustody,
+        PoolMissing,
+        GatewayLost,
+        PlacementRefused,
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn agy_start_failure_at_any_stage_frees_the_channel_and_queue_pg() {
+        use FailedStage::{GatewayLost, PlacementRefused, PoolMissing, SameInputCustody};
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for (index, stage) in [SameInputCustody, PoolMissing, GatewayLost, PlacementRefused]
+            .into_iter()
+            .enumerate()
+        {
+            for headless in [false, true] {
+                let channel = ChannelId::new(833_900_700 + 2 * index as u64 + u64::from(headless));
+                failed_start(root.path(), &pool, channel, stage, headless).await;
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    async fn failed_start(
+        root: &std::path::Path,
+        pool: &sqlx::PgPool,
+        channel: ChannelId,
+        stage: FailedStage,
+        headless: bool,
+    ) {
+        use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+        use crate::db::dispatched_sessions::hosted_execution::test_support;
+        use crate::services::agy_acp::{plan::RecordedStdio, relay::launch::RelayLaunch};
+        use crate::services::tui_o::writer::agy_delivery::LiveReplay;
+        let storage = (!matches!(stage, FailedStage::PoolMissing)).then(|| pool.clone());
+        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(storage);
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        let http = offline_http();
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        let gate = Arc::new(OwnershipGate::default());
+        let epoch = gate.acquired();
+        let inputs = [833_900_801, 833_900_802].map(MessageId::new);
+        let (state, cancel) = start_queued(&shared, channel, &inputs).await;
+        let lease = TurnLease {
+            key: TurnKey {
+                destination: channel.into(),
+                id: inputs[0].into(),
+                nonce: cancel.turn_nonce().unwrap().parse().unwrap(),
+            },
+            revision: NonZeroU64::MIN,
+        };
+        if matches!(stage, FailedStage::SameInputCustody) {
+            let mut interrupted = lease;
+            interrupted.key.nonce = uuid::Uuid::new_v4();
+            let execution = uuid::Uuid::new_v4();
+            LiveReplay::reserve_for_test(root, &gate, epoch, interrupted, execution, None);
+        }
+        let placed = match stage {
+            FailedStage::PlacementRefused => channel.get() + 100,
+            _ => channel.get(),
+        };
+        let mut owner = test_support::owner(&placed.to_string());
+        owner.provider = "antigravity".into();
+        owner.runtime_root = root.display().to_string();
+        let launch = RelayLaunch::prepare(
+            &root.join("ar"),
+            RecordedStdio {
+                logical_channel: placed,
+                endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+                    execution_node: owner.owner_node.clone(),
+                    config_key: "herdr.default".into(),
+                    socket_addr: root.join("absent-herdr.sock").display().to_string(),
+                    herdr_session: "agentdesk".into(),
+                },
+                owner,
+                identity: SessionIdentityKind::DiscordChannel,
+                execution_nonce: uuid::Uuid::new_v4(),
+                witness: crate::services::session_host::ServerWitness::for_test(1),
+            },
+            &crate::services::agy_acp::lifecycle_tests::fake_launch(root, "pending"),
+            "fixture".into(),
+            std::path::Path::new("/bin/false"),
+        )
+        .unwrap();
+        let request = ProviderTurnRequest::for_discord_turn(
+            ProviderKind::Antigravity,
+            state.user_text.clone(),
+            None,
+            ConfiguredToolPolicy::from_legacy_allowed_tools(&[]),
+            None,
+            root.into(),
+            None,
+            false,
+            Duration::from_secs(1),
+            Some(cancel.clone()),
+            Some(channel.get()),
+        )
+        .unwrap();
+        let handoff = Handoff {
+            candidate: Candidate {
+                planned_resume: None,
+                channel: ReadyChannel {
+                    root: root.to_owned(),
+                    gate: gate.clone(),
+                    epoch: NonZeroU64::new(epoch).unwrap(),
+                    target: agy_target(channel),
+                },
+                destination: channel,
+                message: inputs[0],
+            },
+            transcript: TranscriptSource {
+                session_key: "agy-failed-start".into(),
+                logical_channel: channel.get(),
+                channel_name: None,
+                dispatch_id: None,
+                user_text: state.user_text.clone(),
+                started_at: state.started_at.clone(),
+                channel_context: true,
+            },
+            state: Box::new(state),
+            port: GatewayPort::new(http.clone(), 9),
+            http,
+            placement: Placement::for_test(
+                Arc::new(launch),
+                Arc::new(AbsentHost(Default::default())),
+            ),
+            request,
+            lease,
+            origin: None,
+            inputs: Vec::new(),
+        };
+        if matches!(stage, FailedStage::GatewayLost) {
+            gate.lost();
+        }
+        let mut typing = shared.inflight_signals.subscribe();
+        let actor = shared.clone();
+        if headless {
+            let result = Start::headless(move |entry| async move {
+                Box::pin(handoff.run(actor, ReplayStart::legacy(), entry)).await
+            })
+            .await;
+            assert!(result.is_err(), "{stage:?}");
+        } else {
+            let _ = Start::intake(true, move |entry| async move {
+                Box::pin(handoff.run(actor, ReplayStart::legacy(), entry)).await
+            })
+            .await;
+        }
+        let waiting = if headless { &inputs[1..] } else { &inputs[..] };
+        assert_channel_free(&shared, channel, waiting).await;
+        assert!(
+            std::iter::from_fn(|| typing.try_recv().ok()).any(|event| matches!(
+                event,
+                crate::services::discord::inflight::InflightSignal::RecordedPromptEnded(ended)
+                    if ended == lease.key
+            )),
+            "typing continues after {stage:?}"
+        );
+        for expected in waiting {
+            let (taken, _, _lease) = crate::services::discord::idle_queue_take_next_soft_if_ready(
+                &shared,
+                &ProviderKind::Antigravity,
+                channel,
+            )
+            .await
+            .into_intervention()
+            .expect("the queue continues");
+            assert_eq!(taken.message_id, *expected);
+            let next = Arc::new(CancelToken::new());
+            let user = serenity::UserId::new(7);
+            let started = crate::services::discord::mailbox_try_start_turn(
+                &shared, channel, next, user, *expected,
+            )
+            .await;
+            assert!(started, "{stage:?}");
+            let finished = crate::services::discord::mailbox_finish::mailbox_finish_turn(
+                &shared,
+                &ProviderKind::Antigravity,
+                channel,
+            )
+            .await;
+            assert!(finished.removed_token.is_some());
+        }
     }
 }

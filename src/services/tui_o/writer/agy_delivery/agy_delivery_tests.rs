@@ -2897,6 +2897,11 @@ mod pending {
     }
 
     #[test]
+    fn input_interrupted_by_restart_runs_once_and_the_next_input_follows_pg() {
+        pending_recovery_cases(&[10], None);
+    }
+
+    #[test]
     fn session_mismatch_retires_quiet_stale_relay_and_delivers_preserved_input_pg() {
         pending_recovery_cases(&[6], None);
     }
@@ -3105,6 +3110,25 @@ IFS= read -r stop
         };
         let first = key(channel + 10);
         let next = key(channel + 11);
+        if case == 10 {
+            let plan = LiveReplay::reserve_recorded(
+                root,
+                &gate,
+                epoch,
+                key(channel + 10),
+                (Uuid::new_v4(), &[], None),
+                None,
+            )
+            .unwrap()
+            .seal_unsent()
+            .unwrap();
+            let effects = Effects::default();
+            assert!(
+                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+        }
         if let Some((server, _)) = sequence {
             let (launch, running) = start(prepare());
             let budget = Duration::from_secs(2);
@@ -3185,7 +3209,7 @@ IFS= read -r stop
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
             return;
         }
-        if case >= 7 {
+        if matches!(case, 7 | 8) {
             let old = prepare();
             let nonce = old.header().execution_nonce;
             record_custody_scan(root, [channel]);
@@ -3356,6 +3380,26 @@ IFS= read -r stop
         assert_eq!(bound.state, HostedState::Bound);
         assert_eq!(bound.execution_nonce, new.plan().nonce());
         assert_ne!(new.header().execution_nonce, nonce);
+        if case == 10 {
+            assert!(
+                LiveReplay::reserve_recorded(
+                    root,
+                    &gate,
+                    epoch,
+                    key(channel + 10),
+                    (Uuid::new_v4(), &[], None),
+                    None,
+                )
+                .is_err()
+            );
+            let messages = wire.messages.lock().unwrap();
+            let answers: Vec<_> = messages
+                .iter()
+                .map(|message| message.content.as_str())
+                .filter(|content| !content.starts_with("-#"))
+                .collect();
+            assert_eq!(answers, ["initial", "delivered"]);
+        }
         end(&new).await;
         await_within(running, WAIT_CAP).await.unwrap().unwrap();
     }
@@ -3422,6 +3466,7 @@ IFS= read -r stop
                 (6, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (7, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (8, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+                (10, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
 
                 (0_u64, HerdrCreateOutcome::CreatedUnconfirmed {
                     pane_id: "w1:p1".into(), detail: "send reply lost".into(),

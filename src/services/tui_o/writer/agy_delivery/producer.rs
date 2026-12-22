@@ -54,6 +54,17 @@ pub struct Placement {
 }
 
 impl Placement {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(launch: Arc<RelayLaunch>, host: Arc<dyn HerdrLaunchHost>) -> Self {
+        Self {
+            execution: ExecutionPlan::select(true, true, Some(launch.plan().clone())),
+            launch,
+            host,
+            selector: None,
+            reattach: false,
+        }
+    }
+
     pub fn resumes(&self) -> bool {
         self.selector.is_some()
     }
