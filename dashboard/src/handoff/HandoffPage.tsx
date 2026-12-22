@@ -65,8 +65,9 @@ function useHandoff(id: string, finish: (end: End) => void) {
     let current: Action | "frame" | undefined;
     let queue: Action[] = [];
 
-    function cancelInputs() {
-      queue = queue.filter((action) => action === "done");
+    function cancelInputs(keepSeq?: number) {
+      queue = queue.filter((action) => action === "done" ||
+        ("frame_seq" in action.input && action.input.frame_seq === keepSeq));
     }
 
     function releaseImage() {
@@ -129,7 +130,7 @@ function useHandoff(id: string, finish: (end: End) => void) {
             setLatency(Math.round(performance.now() - action.tappedAt));
           }
           if ("text" in action.input && !stale) setText("");
-          if (stale) cancelInputs();
+          if (stale) cancelInputs(seq);
           setNotice(stale ? "화면이 바뀌었어요. 확인 후 다시 탭해 주세요." : "");
         }
       } catch {
