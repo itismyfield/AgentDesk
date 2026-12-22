@@ -727,7 +727,7 @@ async fn settled_notice_hole_does_not_reopen_a_closed_retired_turn() {
             harness.writer(),
             UnitDeriver::new(CHANNEL, provider)
                 .with_input_notices_for_test(Projection::for_tests()),
-            Sources::new(CHANNEL, provider, bindings.clone()),
+            super::super::super::rotation::Sources::new(CHANNEL, provider, bindings.clone()),
             bindings.clone(),
         );
         actor.resume_sources_for_test().unwrap();
