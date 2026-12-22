@@ -614,6 +614,7 @@ export default function TurnTranscriptPanel({
               {prompt && <CopyWell title={tr("사용자 요청", "Prompt")} value={prompt} tr={tr} testId="turn-transcript-prompt" />}
 
               <TurnTraceViewsSection
+                key={selectedTranscript.turn_id}
                 events={events}
                 timing={timing}
                 toolCalls={toolCalls}

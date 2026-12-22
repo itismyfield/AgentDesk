@@ -389,7 +389,7 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
       "GET /api/skills/catalog": () => ({
         body: { catalog: [{ name: "agent-browser", description: "Browser CLI", desc_ko: "브라우저 자동화" }] },
       }),
-      "GET /api/skills/ranking?window=7d&limit=16": () =>
+      "GET /api/skills/ranking?window=7d&limit=500": () =>
         failSkillRanking
           ? { status: 400, body: { error: "skill query rejected" } }
           : { body: { window: "7d", overall: [{ skill_name: "agent-browser", skill_desc_ko: "브라우저 자동화", calls: 9, last_used_at: 0 }], byAgent: [] } },

@@ -35,7 +35,7 @@ function MarkDot({ state, className, style }: { state: "running" | "failed"; cla
 function DayTrack({ bars }: { bars: RoutineBar[] }) {
   return bars.map((bar) => {
     const span = Math.max(30, bar.endMin - bar.startMin + 30);
-    const start = Math.min(bar.startMin, DAY_MINUTES - 30);
+    const start = bar.startMin;
     const end = Math.min(DAY_MINUTES, start + span);
     const inside = span >= LABEL_INSIDE_MIN;
     const flipped = !inside && end > LABEL_FLIP_MIN;

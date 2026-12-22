@@ -3,7 +3,7 @@ import { localeName } from "../../i18n";
 import type { Agent } from "../../types";
 import { avatarRoster, botAvatarFor, botAvatarStill, type BotAvatar } from "../agent-avatar/botAvatar";
 import type { TFunction } from "./model";
-import { describeRoutinePurpose, describeRoutineSchedule, isRoutineRunning, parseTime, runStatusTone } from "./routineModel";
+import { KST_OFFSET_MS, describeRoutinePurpose, describeRoutineSchedule, isRoutineRunning, parseTime, runStatusTone } from "./routineModel";
 
 export type RoutineLanguage = "ko" | "en" | "ja" | "zh";
 export type RoutineBarState = "past" | "upcoming" | "running" | "failed";
@@ -48,7 +48,6 @@ export const DAY_LABELS: Record<RoutineLanguage, readonly string[]> = {
   zh: ["日", "一", "二", "三", "四", "五", "六"],
 };
 
-const KST_OFFSET_MS = 9 * 3_600_000;
 const DAY_MS = 86_400_000;
 const MERGE_GAP_MIN = 120;
 
@@ -103,10 +102,10 @@ function cronSlots(schedule: string | null | undefined, dayStarts: number[]): nu
 }
 
 function everySlots(schedule: string | null | undefined, due: number | null, dayStarts: number[]): number[][] | null {
-  const match = (schedule ?? "").trim().match(/^@every\s+(\d+)(m|h|d)$/i);
+  const match = (schedule ?? "").trim().match(/^@?every\s+(\d+)\s*(ms|s|m|h|d)$/i);
   if (!match || due == null) return null;
-  const step = Number(match[1]) * { m: 1, h: 60, d: DAY_MINUTES }[match[2].toLowerCase() as "m" | "h" | "d"];
-  if (step < 1) return null;
+  const unit = { ms: 1 / 60_000, s: 1 / 60, m: 1, h: 60, d: DAY_MINUTES }[match[2].toLowerCase() as "ms" | "s" | "m" | "h" | "d"];
+  const step = Math.max(1, Math.round(Number(match[1]) * unit));
   const first = Math.floor((due - dayStarts[0]) / 60_000);
   const slots = dayStarts.map((): number[] => []);
   for (let at = first < 0 ? first + Math.ceil(-first / step) * step : first; at < dayStarts.length * DAY_MINUTES; at += step) {

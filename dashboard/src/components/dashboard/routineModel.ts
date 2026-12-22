@@ -303,6 +303,7 @@ export function formatDateTime(value: string | null, localeTag: string): string 
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "Asia/Seoul",
   });
 }
 
@@ -618,16 +619,14 @@ export function isRoutineRunning(routine: RoutineRecord): boolean {
 
 const DAY = 86_400_000;
 
-function startOfDay(time: number): number {
-  const date = new Date(time);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
+export const KST_OFFSET_MS = 9 * 3_600_000;
+const kstDay = (time: number) => Math.floor((time + KST_OFFSET_MS) / DAY);
+const kstClock = (time: number) => new Date(time + KST_OFFSET_MS).toISOString().slice(11, 16);
 
 /** Today/tomorrow/yesterday, a short weekday within a week, otherwise month and day; then 24h HH:MM. */
 export function formatScheduleAbsolute(time: number, now: number, localeTag: string, t: TFunction): string {
   const date = new Date(time);
-  const days = Math.round((startOfDay(time) - startOfDay(now)) / DAY);
+  const days = kstDay(time) - kstDay(now);
   const day =
     days === 0
       ? t({ ko: "오늘", en: "Today", ja: "今日", zh: "今天" })
@@ -636,13 +635,10 @@ export function formatScheduleAbsolute(time: number, now: number, localeTag: str
         : days === -1
           ? t({ ko: "어제", en: "Yesterday", ja: "昨日", zh: "昨天" })
           : Math.abs(days) < 7
-            ? new Intl.DateTimeFormat(localeTag, { weekday: "short" }).format(date)
-            : new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric" }).format(date);
-  return `${day} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+            ? new Intl.DateTimeFormat(localeTag, { weekday: "short", timeZone: "Asia/Seoul" }).format(date)
+            : new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric", timeZone: "Asia/Seoul" }).format(date);
+  return `${day} ${kstClock(time)}`;
 }
 
-export function formatClock(time: number): string {
-  const date = new Date(time);
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
+export const formatClock = kstClock;
 
