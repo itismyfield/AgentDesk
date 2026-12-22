@@ -1,0 +1,7 @@
+[
+  "!table:voice_turn_link",
+  "!table:voice_background_handoff_meta",
+  "!table:voice_transcript_announcement_meta",
+  "!function:voice_background_handoff_meta_touch_updated_at",
+  "!function:voice_transcript_announcement_meta_touch_updated_at"
+]
