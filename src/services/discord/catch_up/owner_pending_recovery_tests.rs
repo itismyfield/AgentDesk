@@ -728,9 +728,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
         let channel = ChannelId::new(if reset { 7_676_521 } else { 7_676_520 });
         let path = write_v2_queue(&fx, channel, id(1, 700));
         let a = fx.shared.mailbox(channel);
-        a.v2_adopt(path.clone(), namespace.clone())
-            .await
-            .unwrap();
+        a.v2_adopt(path.clone(), namespace.clone()).await.unwrap();
         let expected = std::fs::read(&path).unwrap();
         if reset {
             std::fs::write(&path, "[]").unwrap();
@@ -738,9 +736,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             let b = ChannelMailboxRegistry::default();
             let b = b.handle(channel);
             assert!(!a.same_actor(&b));
-            b.v2_adopt(path.clone(), namespace.clone())
-                .await
-                .unwrap();
+            b.v2_adopt(path.clone(), namespace.clone()).await.unwrap();
             let original = ingress::original(
                 &fx.provider,
                 channel,
