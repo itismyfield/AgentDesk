@@ -107,11 +107,7 @@ fn registration_path(registration: &Registration) -> Option<&Path> {
     if let Some(source) = registration.source.as_ref() {
         return Some(source.transcript.as_path());
     }
-    registration
-        .key
-        .pointer("/attempt/source/expected_transcript")?
-        .as_str()
-        .map(Path::new)
+    registration.key.expected_transcript().map(Path::new)
 }
 
 fn protection(paths: &HashSet<PathBuf>) -> Option<(HashSet<PathBuf>, HashSet<[u64; 2]>)> {

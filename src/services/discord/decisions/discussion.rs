@@ -1,10 +1,12 @@
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 
+use super::publication::Audience;
 use super::{followup, publication, runtime};
 use crate::db::decisions::discussion::{self as store, Admission, Source};
 use crate::db::decisions::requests::{self, Lifecycle, RequestRow};
 use crate::services::discord::{Data, Error, SharedData};
+use crate::services::tui_input::human_frame::author_name;
 
 const PAGE: u8 = 100;
 
@@ -45,16 +47,16 @@ pub(super) async fn select(
     click: &discord::ComponentInteraction,
     shared: &SharedData,
 ) -> Result<Selection, Error> {
-    let owner = publication::owner(shared).await;
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(Selection::Refused);
     };
-    if click.user.bot || owner != Some(click.user.id) {
-        return Ok(Selection::Refused);
-    }
     let Some(request) = requests::of_thread(pool, click.channel_id.get()).await? else {
         return Ok(Selection::Refused);
     };
+    let audience = Audience::of(shared, &request).await;
+    if !audience.is_some_and(|audience| audience.admits(&click.user)) {
+        return Ok(Selection::Refused);
+    }
     let known = |id: &Option<String>, seen: u64| id.as_deref() == Some(seen.to_string().as_str());
     let starter = known(
         &request.publication.forum_message_id,
@@ -65,7 +67,7 @@ pub(super) async fn select(
     let Some(index) = index.filter(|_| starter) else {
         return Ok(Selection::Refused);
     };
-    let input = (click.user.id.get(), Source::Discord(click.id.get()));
+    let input = (by(&click.user), Source::Discord(click.id.get()));
     Ok(match admit(pool, &request, input, Some(index), "").await? {
         Admission::Recorded(_) => Selection::Recorded,
         Admission::AlreadySelected(ordinal) => {
@@ -83,11 +85,11 @@ pub(in crate::services::discord) async fn reply(
     message: &discord::Message,
     data: &Data,
 ) -> Result<(), Error> {
-    let owner = publication::owner(&data.shared).await;
-    if let (Some(pool), Some(owner)) = (data.shared.pg_pool.as_ref(), owner)
+    if let Some(pool) = data.shared.pg_pool.as_ref()
         && let Some(request) = requests::of_thread(pool, message.channel_id.get()).await?
+        && let Some(audience) = Audience::of(&data.shared, &request).await
     {
-        record(pool, &request, message, owner).await?;
+        record(pool, &request, message, audience).await?;
     }
     Ok(())
 }
@@ -96,19 +98,15 @@ async fn record(
     pool: &PgPool,
     request: &RequestRow,
     message: &discord::Message,
-    owner: discord::UserId,
+    audience: Audience,
 ) -> Result<(), Error> {
     let said = message.content.trim();
-    if message.author.id != owner
-        || message.author.bot
-        || message.webhook_id.is_some()
-        || said.is_empty()
-    {
+    if !audience.admits(&message.author) || message.webhook_id.is_some() || said.is_empty() {
         return Ok(());
     }
     let source = Source::Discord(message.id.get());
     let index = classify(request, said);
-    let input = (message.author.id.get(), source);
+    let input = (by(&message.author), source);
     admit(pool, request, input, index, &message.content).await?;
     Ok(())
 }
@@ -117,7 +115,7 @@ pub(super) async fn catch_up(
     pool: &PgPool,
     http: &discord::Http,
     request: &RequestRow,
-    owner: discord::UserId,
+    audience: Audience,
 ) -> Result<(), Error> {
     let posted = followup::unconfirmed(pool, request.request_id).await?;
     if request.lifecycle != Lifecycle::Open && posted.is_empty() {
@@ -132,7 +130,7 @@ pub(super) async fn catch_up(
         page.sort_unstable_by_key(|message| message.id);
         for message in &page {
             followup::confirm(pool, &posted, message).await?;
-            record(pool, request, message, owner).await?;
+            record(pool, request, message, audience).await?;
         }
         let Some(last) = page.last() else { break };
         cursor = last.id;
@@ -154,14 +152,23 @@ pub(super) fn classify(request: &RequestRow, said: &str) -> Option<usize> {
     })
 }
 
+fn by(user: &discord::User) -> (u64, &str) {
+    (user.id.get(), user.display_name())
+}
+
 pub(crate) async fn admit(
     pool: &PgPool,
     request: &RequestRow,
-    input: (u64, Source),
+    ((actor, name), source): ((u64, &str), Source),
     index: Option<usize>,
     said: &str,
 ) -> Result<Admission, Error> {
-    let (request_ref, title) = (&request.request_ref, &request.title);
+    let title = &request.title;
+    let asked = format!(
+        "ref={} · {} (ID: {actor})",
+        request.request_ref,
+        author_name(name, actor)
+    );
     let text = match index {
         Some(index) => {
             let option = request
@@ -170,15 +177,15 @@ pub(crate) async fn admit(
                 .ok_or("decision option unavailable")?;
             let chance = publication::recommendation(option.recommendation_percent);
             format!(
-                "[사용자 결정 ref={request_ref}] {title} → 선택: {} ({chance})",
+                "[사용자 결정 {asked}] {title} → 선택: {} ({chance})",
                 option.label
             )
         }
         None if request.record_only => said.to_string(),
-        None => format!("[사용자 의견 ref={request_ref}] {title} → 선택지 밖 의견: {said}"),
+        None => format!("[사용자 의견 {asked}] {title} → 선택지 밖 의견: {said}"),
     };
     let ordinal = index.map(|index| index as i16 + 1);
-    let admission = store::admit(pool, request, input, ordinal, &text).await?;
+    let admission = store::admit(pool, request, (actor, source), ordinal, &text).await?;
     if matches!(admission, Admission::Recorded(_)) {
         runtime::wake();
     }

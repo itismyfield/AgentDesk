@@ -68,9 +68,7 @@ fn verified_attempts(
         if reg.ticket.source.is_none() || !reg.receipts.is_empty() {
             continue;
         }
-        if settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
-            || settlement.extra.get("not_sent") == Some(&serde_json::Value::Bool(true))
-        {
+        if !settlement.extra.is_true("any_key") || settlement.not_sent() {
             continue;
         }
         let owner = serde_json::json!([reg.namespace, reg.ticket.key]).to_string();

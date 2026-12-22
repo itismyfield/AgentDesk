@@ -108,6 +108,7 @@ pub(super) struct Wire {
     calls: AtomicUsize,
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
+    unavailable: Mutex<Option<(NonZeroU64, bool)>>,
     next: Mutex<Option<Post>>,
     minted: Mutex<Option<NonZeroU64>>,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -200,6 +201,12 @@ impl Transport for Wire {
 
 impl LiveTransport for Wire {
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
+        let unavailable = *self.unavailable.lock().unwrap();
+        match unavailable {
+            Some((message, true)) if message == id => return std::future::pending().await,
+            Some((message, false)) if message == id => return Err("read failed".into()),
+            _ => {}
+        }
         Ok(self
             .messages
             .lock()
@@ -222,6 +229,10 @@ impl LiveTransport for Wire {
         next: &Piece,
     ) -> Post {
         self.edits.fetch_add(1, Ordering::Relaxed);
+        let block = self.blocked.lock().unwrap().take();
+        if let Some(block) = block {
+            let _ = block.await;
+        }
         let mut messages = self.messages.lock().unwrap();
         let Some(message) = messages.iter_mut().find(|item| {
             item.channel == channel
@@ -231,12 +242,16 @@ impl LiveTransport for Wire {
         }) else {
             return Post::NotSent("mismatch".into());
         };
-        message.content = next.payload.clone();
-        self.next
+        let outcome = self
+            .next
             .lock()
             .unwrap()
             .take()
-            .unwrap_or(Post::Created(id))
+            .unwrap_or(Post::Created(id));
+        if !matches!(outcome, Post::NotSent(_)) {
+            message.content = next.payload.clone();
+        }
+        outcome
     }
 }
 
@@ -504,6 +519,81 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
     assert!(effects.calls.borrow().is_empty());
     assert_eq!(effects.wake_requests.get(), 0);
+}
+
+#[tokio::test]
+async fn deferred_tool_precedes_later_cards_across_a_hidden_thought() {
+    use crate::services::agy_acp::relay::output::{
+        Activity, RecordedTerminal, StopReason, Tool, TurnOutput,
+    };
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lease = TurnLease {
+        key: TurnKey {
+            destination: id(7),
+            id: id(101),
+            nonce: Uuid::new_v4(),
+        },
+        revision: id(1),
+    };
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let wire = Wire::default();
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (Uuid::new_v4(), &[], None), None)
+            .unwrap();
+    ToolCardSwitch::Thinking.set(root, 7, false, 456).unwrap();
+    ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
+
+    let mut output = TurnOutput::default();
+    output.tools.insert(
+        "late".into(),
+        Tool {
+            kind: Some("other".into()),
+            status: Some("pending".into()),
+            ..Default::default()
+        },
+    );
+    output.tools.insert(
+        "edit".into(),
+        Tool {
+            name: Some("edit_file".into()),
+            path: Some("next.rs".into()),
+            ..Default::default()
+        },
+    );
+    output.activity.extend([
+        (0, Activity::Tool("late".into())),
+        (0, Activity::Thought("step".into())),
+        (0, Activity::Tool("edit".into())),
+    ]);
+    output.body.push_str("ok");
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+
+    let late = output.tools.get_mut("late").unwrap();
+    late.name = Some("call_mcp_tool".into());
+    late.mcp_server = Some("docs".into());
+    late.mcp_tool = Some("list_files".into());
+    late.status = Some("completed".into());
+    let end = (10, RecordedTerminal::Stop(StopReason::EndTurn));
+    live.capture(root, &output, Some(&end)).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+
+    let posted = wire.messages.lock().unwrap();
+    assert_eq!(
+        posted
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>(),
+        [r"-# ▸ MCP  docs · list\_files  ✓", "-# ▸ Edit  next.rs  ?"]
+    );
 }
 
 #[tokio::test]

@@ -248,7 +248,7 @@ fn deleted_settled_barrier_does_not_block_native_classification_after_restart() 
     old.history
         .project(
             &json!({"namespace":NS,"head_injection":null,"retained_inputs":[],
-            "terminal_identities":[{"identity":old.ticket.key["identity"]}]}),
+            "terminal_identities":[{"identity":old.ticket.key.identity()}]}),
         )
         .unwrap();
     assert_eq!(
@@ -366,7 +366,7 @@ fn native_registration_survives_a_7000_entry_passive_history() {
 
 type Found<'a> = Option<(&'a Registration, Option<&'a Entry>)>;
 
-fn linear<'a>(state: &'a Snapshot, namespace: &str, key: &Value) -> (Found<'a>, bool) {
+fn linear<'a>(state: &'a Snapshot, namespace: &str, key: &Key) -> (Found<'a>, bool) {
     let same = |r: &Registration| r.namespace == namespace && r.key == *key;
     let found = (state.live.iter().map(|b| (&b.registration, Some(&b.entry))))
         .chain(state.planned.iter().map(|r| (r, None)))
@@ -382,13 +382,13 @@ fn linear<'a>(state: &'a Snapshot, namespace: &str, key: &Value) -> (Found<'a>, 
     (found, abandoned)
 }
 
-fn assert_indexed_is_linear(state: &Snapshot, probes: &[(String, Value)]) {
+fn assert_indexed_is_linear(state: &Snapshot, probes: &[(String, Key)]) {
     let address = |found: Found<'_>| {
         found.map(|(r, e)| (r as *const Registration, e.map(|e| e as *const Entry)))
     };
     for (namespace, key) in probes {
         let (expected, abandoned) = linear(state, namespace, key);
-        let at = format!("{namespace} {key}");
+        let at = format!("{namespace} {key:?}");
         assert_eq!(
             address(state.locate(namespace, key)),
             address(expected),
@@ -409,16 +409,19 @@ fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
     let state = cache.state_mut().unwrap();
     let template = state.passive[0].clone();
     let key_of = |p: &Digested<Passive>| p.registration.as_ref().unwrap().key.clone();
-    let with_key = |key: &Value, state: &str| {
+    let with_key = |key: &Key, state: &str| {
         let mut passive = template.clone();
         passive.registration.as_mut().unwrap().key = key.clone();
         passive.state = state.into();
         passive
     };
-    let (mut renamed, mut added) = (key_of(&template), key_of(&template));
-    renamed["attempt"]["nonce"] = json!("renamed");
-    added["attempt"]["nonce"] = json!("added");
-    let mut probes: Vec<(String, Value)> = (state.passive.iter())
+    let nonce = |nonce: &str| {
+        let mut key = key_of(&template).to_value();
+        key["attempt"]["nonce"] = json!(nonce);
+        Key::from(key)
+    };
+    let (renamed, added) = (nonce("renamed"), nonce("added"));
+    let mut probes: Vec<(String, Key)> = (state.passive.iter())
         .map(|p| (NS.to_string(), key_of(p)))
         .collect();
     let duplicate = probes[5].1.clone();
@@ -474,7 +477,7 @@ fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
     assert_eq!(view(channel)[0].ticket, next.ticket);
     history
         .project(&json!({"namespace": NS,
-        "terminal_identities":[{"identity":first.ticket.key["identity"]}]}))
+        "terminal_identities":[{"identity":first.ticket.key.identity()}]}))
         .unwrap();
     assert_eq!(view(channel)[0].ticket, next.ticket);
     assert_eq!(view(first.ticket.channel_id)[0].ticket, first.ticket);

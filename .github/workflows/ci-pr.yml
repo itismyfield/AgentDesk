@@ -20,7 +20,6 @@ env:
   CARGO_TERM_COLOR: always
   RUSTC_WRAPPER: sccache
   SCCACHE_CACHE_SIZE: 10G
-  SCCACHE_GHA_ENABLED: "true"
   SCCACHE_IDLE_TIMEOUT: "0"
   # Pull requests may restore default-branch sccache entries but never write
   # branch-local shards into the repository-wide 10GB cache budget.
@@ -193,6 +192,7 @@ jobs:
               - 'src/**'
               - 'crates/**'
               - 'tests/**'
+              - 'native/**'
               - 'migrations/**'
               - 'justfile'
               - 'scripts/**'
@@ -249,6 +249,7 @@ jobs:
               - 'src/**'
               - 'crates/**'
               - 'tests/**'
+              - 'native/**'
               - 'migrations/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -639,6 +640,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     env:
+      SCCACHE_GHA_ENABLED: "true"
       # Cross-OS failures need compiler/test diagnostics, not native debug
       # symbols. Windows spends most of this lane compiling and linking test
       # harnesses; stripping debuginfo preserves every target and test while
@@ -716,6 +718,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     env:
+      SCCACHE_GHA_ENABLED: "true"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     strategy:
@@ -1340,7 +1343,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh c6a61609ef52635d0d7a6dbb1c564dff6c34409ad1f552299a62afc53562057e
+          pin scripts/check-ci-runner-hardening.sh eb355e5fd613fc7efbcbc5fb6201c5f30d9056b5891c58fd652b3d7368751afa
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
