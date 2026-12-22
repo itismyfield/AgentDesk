@@ -66,7 +66,6 @@ pub enum PromptSection {
     SharedAgentRules,
     RoleBinding,
     LongtermMemory,
-    QueuedTurnRules,
     SecretaryDelegation,
 }
 
@@ -85,7 +84,6 @@ impl PromptSection {
             Self::SharedAgentRules => ("<adk:shared-agent-rules>", "</adk:shared-agent-rules>"),
             Self::RoleBinding => ("<adk:channel-role-binding>", "</adk:channel-role-binding>"),
             Self::LongtermMemory => ("<adk:longterm-memory>", "</adk:longterm-memory>"),
-            Self::QueuedTurnRules => ("<adk:queued-turn-rules>", "</adk:queued-turn-rules>"),
             Self::SecretaryDelegation => {
                 ("<adk:secretary-delegation>", "</adk:secretary-delegation>")
             }
@@ -97,7 +95,7 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::Base,
         Self::Compression,
         Self::Rules,
@@ -110,7 +108,6 @@ impl PromptSection {
         Self::SharedAgentRules,
         Self::RoleBinding,
         Self::LongtermMemory,
-        Self::QueuedTurnRules,
         Self::SecretaryDelegation,
     ];
 
@@ -347,7 +344,6 @@ mod tests {
             PromptSection::SharedAgentRules,
             PromptSection::RoleBinding,
             PromptSection::LongtermMemory,
-            PromptSection::QueuedTurnRules,
         ] {
             let framed = section.frame(body);
             assert_eq!(

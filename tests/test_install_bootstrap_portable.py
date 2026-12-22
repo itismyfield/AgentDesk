@@ -1190,7 +1190,6 @@ else:
             "prompts/shared-agent-rules.md",
             "prompts/channel-role-binding.md",
             "prompts/longterm-memory.md",
-            "prompts/queued-turn-rules.md",
             "prompts/secretary-delegation.md",
         ):
             self.assertEqual((runtime / template).read_bytes(), (fixture / template).read_bytes())

@@ -239,7 +239,6 @@ mod tests {
                 channel,
                 "fixture-token",
                 None,
-                false,
                 PromptProfiles::headless(DispatchProfile::Full),
                 None,
                 None,
