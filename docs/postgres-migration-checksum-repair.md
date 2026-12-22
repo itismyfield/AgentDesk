@@ -33,7 +33,7 @@ Then add its schema expectations as
 in `assert_schema_objects` in `src/db/status_check_migration_tests.rs`). No
 shared file changes, so migrations on separate branches do not conflict.
 
-- Files `0001` to `0255` keep their names, because `_sqlx_migrations` records
+- Files `0001` to `0256` keep their names, because `_sqlx_migrations` records
   those versions. The guard still accepts a new four-digit number but warns
   about it.
 - Migrations may land out of time order. SQLx applies every version missing

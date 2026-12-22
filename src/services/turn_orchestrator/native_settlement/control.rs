@@ -239,12 +239,9 @@ impl ChannelSettlement {
             AttemptPhase::OutcomeCommitted { outcome, .. }
                 if outcome.disposition == Disposition::Executed =>
             {
-                self.committed
-                    .effects
-                    .get(&owner.attempt)
-                    .is_some_and(|debt| {
-                        matches!(debt.next(), None | Some(EffectStep::QueueEligible))
-                    })
+                input.phase.effect().is_some_and(|debt| {
+                    matches!(debt.next(), None | Some(EffectStep::QueueEligible))
+                })
             }
             AttemptPhase::OutcomeCommitted { outcome, .. }
                 if outcome.disposition == Disposition::Cancelled =>

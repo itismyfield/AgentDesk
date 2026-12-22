@@ -76,7 +76,7 @@ credential은 stdin만 받는다. 운영 credential을 복사하지 않는다. �
 |---|---|
 | `claude_bot_token` | `Test-ClaudeCode` |
 | `codex_bot_token` | `Test-Codex` |
-| `announce_bot_token` | `Test-Announce` |
+| `command_bot_token` | `Test-Announce` |
 | `notify_bot_token` | `Test-Notify` |
 | `antigravity_bot_token`(agy 프로필) | `Test-Antigravity` |
 
@@ -89,8 +89,8 @@ scripts/dev-instance.sh validate --instance <uuid> --require-credentials
 ```
 
 허용 파일명은 `claude_bot_token`, `codex_bot_token`,
-`announce_bot_token`, `notify_bot_token`이다. live admission과 `validate --require-credentials`는
-claude·codex·announce·notify 네 credential(agy 프로필은 antigravity·announce·notify 세 개)을
+`command_bot_token`, `notify_bot_token`이다. live admission과 `validate --require-credentials`는
+claude·codex·command·notify 네 credential(agy 프로필은 antigravity·command·notify 세 개)을
 서로 다른 값으로 요구한다.
 PATH 첫 디렉터리의 레인 바이너리 `agentdesk dev-instance credential-write`가 stdin을
 받아 기존 Rust `write_secret_file`의 공유 정책·저장 코어로 쓴다. 디렉터리0700/
@@ -204,7 +204,7 @@ tmux 부모에서는 이 필드가 `null`이다. 응답이 없으면 어느 쪽�
 
 `agy-acp` 프로필은 `agy-headless`와 같은 Test-Antigravity 앱과 `driver` 역할,
 `--agy-login` 전용 로그인 홈을 사용한다. live admission은 `antigravity_bot_token`,
-`announce_bot_token`, `notify_bot_token`을 인증하고, `gemini_api_key`는 선택 사항이다.
+`command_bot_token`, `notify_bot_token`을 인증하고, `gemini_api_key`는 선택 사항이다.
 
 `agy-acp`에는 별도의 Discord 시험 채널 ID 하나를 선언하고 `features.tui_writer`를
 `true`로 지정한다. `features.env`의 채널 목록은 이 시험 채널의 부분집합으로 둔다.
@@ -270,7 +270,7 @@ stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 
 네 application ID는 서로 달라야 하고 준비한 시험 앱과 일치해야 한다.
 
 ```json
-{"kind":"admission","schema":1,"identities":{"claude_bot_token":"900001","codex_bot_token":"900002","announce_bot_token":"900006","notify_bot_token":"900003"}}
+{"kind":"admission","schema":1,"identities":{"claude_bot_token":"900001","codex_bot_token":"900002","command_bot_token":"900006","notify_bot_token":"900003"}}
 ```
 
 ```sh

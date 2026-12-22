@@ -55,6 +55,8 @@ type AttachRestartedHerdrSource = for<'a> fn(
     &'a (dyn HerdrExecutionReader + Sync),
 ) -> PortFuture<'a, HerdrSourceAttach>;
 
+type QueuedParentWatch =
+    fn(&Arc<SharedData>, &Arc<serenity::Http>, ProviderKind, (ChannelId, serenity::MessageId));
 type QueuedHeadGate = fn(ChannelId, Option<ChannelId>) -> bool;
 
 type InjectQueuedHead = for<'a> fn(
@@ -108,16 +110,9 @@ pub struct RouterPorts {
         ChannelId,
         ExactRetry,
     ) -> PortFuture<'a, ExactHandoff>,
-    /// Defers a promoted queued dispatch while the hosted TUI is busy.
-    pub defer_promoted_dispatch: for<'a> fn(
-        &'a Arc<SharedData>,
-        &'a ProviderKind,
-        ChannelId,
-        &'a Intervention,
-        Arc<DispatchLease>,
-    ) -> PortFuture<'a, bool>,
     /// Whether the queued head may be offered to the running pane.
     pub queued_head_inject_covers: QueuedHeadGate,
+    pub watch_queued_parent: QueuedParentWatch,
     pub queued_head_ready: fn(&ProviderKind, ChannelId) -> bool,
     pub inject_queued_head: InjectQueuedHead,
     /// The intervention an intake request becomes when the input owner admits it.

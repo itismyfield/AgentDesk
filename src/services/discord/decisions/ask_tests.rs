@@ -402,7 +402,7 @@ mod forum {
             let registry = Arc::new(HealthRegistry::new());
             registry.register("claude".into(), shared.clone()).await;
             registry
-                .set_utility_bot_http_for_tests(UtilityBotRole::Announce, http.clone())
+                .set_utility_bot_http_for_tests(UtilityBotRole::Command, http.clone())
                 .await;
             let (_, gateway, gateway_server) =
                 discord_mock::start(discord_mock::DiscordMockState::new()).await;
@@ -704,7 +704,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let rig = Rig::new().await;
         let name = "게임-결정";
         rig.mock.lock().unwrap().name = Some(name);
-        let http = rig.registry.announce().await.unwrap();
+        let http = rig.registry.command().await.unwrap();
         discord::decision_forums::resolve_or_create(
             &rig.pool,
             &http,

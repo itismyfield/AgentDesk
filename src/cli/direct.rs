@@ -375,7 +375,7 @@ pub(crate) async fn cmd_intake_outbox_force_fail(id: i64, reason: &str) -> Resul
     Ok(())
 }
 
-async fn announce_http_for_cli(
+async fn command_http_for_cli(
     state: &AppState,
 ) -> Result<Arc<poise::serenity_prelude::Http>, String> {
     let registry = state
@@ -383,9 +383,9 @@ async fn announce_http_for_cli(
         .as_ref()
         .ok_or_else(|| "Discord health registry not available".to_string())?;
     registry
-        .announce_http_clone()
+        .command_http_clone()
         .await
-        .ok_or_else(|| "announce bot HTTP not initialized (missing announce token?)".to_string())
+        .ok_or_else(|| "command bot HTTP not initialized (missing command token?)".to_string())
 }
 
 fn resolve_guild_id(
@@ -443,7 +443,7 @@ pub(crate) async fn cmd_discord_category_create(
 ) -> Result<(), String> {
     use poise::serenity_prelude as serenity;
     let state = build_app_state(true).await?;
-    let http = announce_http_for_cli(&state).await?;
+    let http = command_http_for_cli(&state).await?;
     let guild_id = resolve_guild_id(&state, guild_id_override)?;
 
     let existing = guild_id
@@ -485,7 +485,7 @@ pub(crate) async fn cmd_discord_channel_create(
 ) -> Result<(), String> {
     use poise::serenity_prelude as serenity;
     let state = build_app_state(true).await?;
-    let http = announce_http_for_cli(&state).await?;
+    let http = command_http_for_cli(&state).await?;
     let guild_id = resolve_guild_id(&state, guild_id_override)?;
     if kind == super::discord_channel_create::ChannelKind::Forum {
         let forum = super::discord_channel_create::create_forum(
@@ -557,7 +557,7 @@ pub(crate) async fn cmd_discord_thread_create(
     auto_archive_minutes: u16,
 ) -> Result<(), String> {
     let state = build_app_state(true).await?;
-    let http = announce_http_for_cli(&state).await?;
+    let http = command_http_for_cli(&state).await?;
     let result = super::discord_thread_create::create(
         &http,
         parent_channel_id,
@@ -576,7 +576,7 @@ pub(crate) async fn cmd_discord_thread_archive(
     expect_parent: &str,
 ) -> Result<(), String> {
     let state = build_app_state(true).await?;
-    let http = announce_http_for_cli(&state).await?;
+    let http = command_http_for_cli(&state).await?;
     let result = super::discord_thread_archive::archive(&http, thread, expect_parent).await?;
     print_json(&result);
     Ok(())
