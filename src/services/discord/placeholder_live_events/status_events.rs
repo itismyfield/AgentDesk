@@ -138,14 +138,6 @@ fn background_bash_task_slots_enabled() -> bool {
 
 use crate::domain::tool_summary::tool_input_value;
 
-#[cfg(test)]
-pub(in crate::services::discord) fn status_events_from_tool_result(
-    tool_name: Option<&str>,
-    is_error: bool,
-) -> Vec<StatusEvent> {
-    status_events_from_tool_result_with_id(tool_name, is_error, None)
-}
-
 pub fn status_events_from_tool_result_with_id(
     tool_name: Option<&str>,
     is_error: bool,

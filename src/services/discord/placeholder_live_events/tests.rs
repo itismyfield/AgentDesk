@@ -2048,7 +2048,7 @@ fn status_panel_pairs_subagent_by_tool_use_id_despite_interleaving() {
     );
     events.push_status_events(
         channel_id,
-        status_events_from_tool_result(Some("Read"), false),
+        status_events_from_tool_result_with_id(Some("Read"), false, None),
     );
     // Finally Task A's own delayed result arrives, paired by id "task-a".
     events.push_status_events(

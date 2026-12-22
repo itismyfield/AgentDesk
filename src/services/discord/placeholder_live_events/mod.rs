@@ -138,8 +138,8 @@ pub use status_events::{
 #[cfg(test)]
 pub(in crate::services::discord) use status_events::{
     status_events_from_json_for_footer_mode, status_events_from_task_notification,
-    status_events_from_task_notification_xml_for_footer_mode, status_events_from_tool_result,
-    status_events_from_tool_use, status_events_from_tool_use_with_id_for_footer_mode,
+    status_events_from_task_notification_xml_for_footer_mode, status_events_from_tool_use,
+    status_events_from_tool_use_with_id_for_footer_mode,
 };
 
 pub(in crate::services::discord) use recent_events::events_from_json;
