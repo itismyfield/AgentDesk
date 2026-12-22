@@ -8,8 +8,7 @@ import type { ProviderBotEntry, ProviderStatus } from "../onboardingDraft";
 import { ONBOARDING_WIZARD_STYLES } from "./OnboardingWizardLayout";
 import {
   Step2ProviderVerification,
-  buildStep2OrbitModels,
-  buildStep2ProviderStatusItems,
+  buildCliReadiness,
 } from "./Step2ProviderVerification";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -35,18 +34,12 @@ describe("Step2ProviderVerification", () => {
       codex: { installed: true, logged_in: false, version: "0.9.1" },
     };
 
-    const statusItems = buildStep2ProviderStatusItems(
-      ["claude", "codex"],
-      providerStatuses,
-      true,
-      ko,
-    );
-    expect(statusItems.map((i) => ({ id: i.id, status: i.status, latencyMs: i.latencyMs, days: i.days }))).toEqual([
-      { id: "claude", status: "operational", latencyMs: undefined, days: [] },
-      { id: "codex", status: "degraded", latencyMs: undefined, days: [] },
+    const readiness = buildCliReadiness(["claude", "codex"], providerStatuses, true, ko);
+    expect(readiness.map((row) => [row.id, row.state, row.tone, row.label])).toEqual([
+      ["claude", "ready", "ok", "준비됨"],
+      ["codex", "sign-in", "warn", "로그인 필요"],
     ]);
-
-    expect(buildStep2ProviderStatusItems(["claude"], {}, true, ko)[0]?.status).toBe("unknown");
+    expect(buildCliReadiness(["claude"], {}, true, ko)[0]).toMatchObject({ state: "unchecked", tone: "neutral", label: "확인 전" });
 
     const goToStep = vi.fn();
     const onCheckProviders = vi.fn(async () => undefined);
@@ -57,7 +50,6 @@ describe("Step2ProviderVerification", () => {
     const verification = (
       <Step2ProviderVerification
         actionRow={ONBOARDING_WIZARD_STYLES.actionRow}
-        borderLight={ONBOARDING_WIZARD_STYLES.borderLight}
         btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
         btnSecondary={ONBOARDING_WIZARD_STYLES.btnSecondary}
         checkingProviders={false}
@@ -67,10 +59,6 @@ describe("Step2ProviderVerification", () => {
         onCheckProviders={onCheckProviders}
         providerStatuses={providerStatuses}
         providersReady={false}
-        step2Checklist={[
-          { key: "c1", label: "Claude 준비", ok: true, detail: "설치·인증 완료" },
-          { key: "c2", label: "Codex 로그인", ok: false, detail: "로그인 필요" },
-        ]}
         stepBox={ONBOARDING_WIZARD_STYLES.stepBox}
         stepHeadingRef={createRef<HTMLHeadingElement>()}
         tr={ko}
@@ -78,24 +66,12 @@ describe("Step2ProviderVerification", () => {
     );
     await act(async () => root.render(verification));
 
-    const orbit = container.querySelector<HTMLElement>('[data-testid="step2-model-orbit"]');
-    expect(orbit).not.toBeNull();
-    expect(orbit?.querySelector(".aui-model-orbit")).not.toBeNull();
-    const autoBtn = orbit?.querySelector<HTMLButtonElement>('button[aria-label="자동 회전 켜기"]');
-    expect(autoBtn?.getAttribute("aria-pressed")).toBe("false");
-    expect(orbit?.querySelector("output")?.textContent).toContain("Claude Code · 준비됨");
-
-    const statusBoard = container.querySelector<HTMLElement>('[data-testid="step2-provider-status"]');
-    expect(statusBoard).not.toBeNull();
-    expect(statusBoard?.textContent).toContain("CLI 프로바이더 준비 현황");
-    expect(statusBoard?.textContent).toContain("Claude Code");
-    expect(statusBoard?.textContent).toContain("Codex CLI");
-    expect(statusBoard?.textContent).not.toContain("Mistral");
-    expect(statusBoard?.textContent).not.toContain("Bedrock");
-    expect(statusBoard?.textContent).not.toMatch(/gemini/i);
-    expect(statusBoard?.querySelector(".aui-provider-status-bar")).toBeNull();
-    expect(statusBoard?.textContent).toContain("확인 필요 1 · 준비됨 1");
-    expect(statusBoard?.textContent).not.toContain("Refresh in");
+    const list = container.querySelector<HTMLElement>('[data-testid="step2-provider-status"]')!;
+    const rows = () => [...list.querySelectorAll("li")].map((row) => [row.dataset.state, row.textContent]);
+    expect(rows()).toEqual([
+      ["ready", "Claude Code1.0.24준비됨"],
+      ["sign-in", "Codex CLI0.9.1터미널에서 실행: codex login로그인 필요"],
+    ]);
 
     await act(async () => {
       vi.advanceTimersByTime(60_000);
@@ -116,17 +92,20 @@ describe("Step2ProviderVerification", () => {
     expect(goToStep).toHaveBeenCalledWith(3);
 
     const missingCodex = { ...providerStatuses, codex: { installed: false, logged_in: false } };
-    expect(buildStep2ProviderStatusItems(["codex"], missingCodex, true, ko)[0]?.status).toBe("outage");
+    expect(buildCliReadiness(["codex"], missingCodex, true, ko)[0]).toMatchObject({ state: "missing", tone: "err" });
     await act(async () => root.render(cloneElement(verification, { providerStatuses: missingCodex })));
-    expect(statusBoard?.textContent).toContain("미설치 1 · 준비됨 1");
+    expect(rows()[1][0]).toBe("missing");
+    expect(rows()[1][1]).toContain("설치되지 않음");
+
+    await act(async () => root.render(cloneElement(verification, { checkingProviders: true })));
+    expect(list.textContent).toContain("확인 중…");
+    expect(list.textContent).not.toContain("준비됨");
+    expect(recheckBtn!.disabled).toBe(true);
 
     await act(async () => root.unmount());
   });
 
-  it("localizes ModelOrbit and ProviderStatus copy in English and supports configured gemini CLI", async () => {
-    const orbitModels = buildStep2OrbitModels(["gemini"], {}, false, en);
-    expect(orbitModels[0]?.name).toBe("Gemini CLI · Pending check");
-
+  it("localizes the CLI list in English and supports a configured gemini CLI", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -135,7 +114,6 @@ describe("Step2ProviderVerification", () => {
       root.render(
         <Step2ProviderVerification
           actionRow={ONBOARDING_WIZARD_STYLES.actionRow}
-          borderLight={ONBOARDING_WIZARD_STYLES.borderLight}
           btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
           btnSecondary={ONBOARDING_WIZARD_STYLES.btnSecondary}
           checkingProviders={false}
@@ -145,7 +123,6 @@ describe("Step2ProviderVerification", () => {
           onCheckProviders={async () => undefined}
           providerStatuses={{ gemini: { installed: true, logged_in: true, version: "2.1.0" } }}
           providersReady={true}
-          step2Checklist={[]}
           stepBox={ONBOARDING_WIZARD_STYLES.stepBox}
           stepHeadingRef={createRef<HTMLHeadingElement>()}
           tr={en}
@@ -154,10 +131,8 @@ describe("Step2ProviderVerification", () => {
     });
 
     expect(container.textContent).toContain("AI Provider Verification");
-    expect(container.textContent).toContain("CLI provider readiness");
-    expect(container.textContent).toContain("Gemini CLI · Ready");
-    expect(container.querySelector('button[aria-label="Previous item"]')).not.toBeNull();
-    expect(container.querySelector('button[aria-label="Next item"]')).not.toBeNull();
+    const list = container.querySelector('[aria-label="CLI provider readiness"]')!;
+    expect(list.textContent).toBe("Gemini CLI2.1.0Ready");
 
     await act(async () => root.unmount());
   });
