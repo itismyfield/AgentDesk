@@ -1,8 +1,8 @@
 stateDiagram-v2
     [*] --> Active
     Active --> Pending: authorized live revision wins CAS
-    Pending --> Pending: refusal, lost receipt or restart / retry same origin
-    Pending --> Unknown: unconfirmed, admission_unknown or admission_pending
+    Pending --> Pending: refusal, admission_pending, lost receipt or restart / retry same origin
+    Pending --> Unknown: unconfirmed or admission_unknown
     Pending --> Confirmed: started, queued or injected
     Confirmed --> Confirmed: transient edit failure / retry edit
     Confirmed --> Active: edit displays new revision

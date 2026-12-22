@@ -34,7 +34,7 @@ async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> 
     if let Some(parent) = session_runtime::known_thread_parent(id) {
         return Some(parent.into());
     }
-    if binding(id).is_some() {
+    if find_channel_binding(&crate::config::runtime_config_optional()?, id, None).is_some() {
         return Some(id);
     }
     for shared in registry.provider_runtimes().await {
@@ -125,7 +125,9 @@ async fn accept<'a>(
         Kind::StringSelect { values } => Some(values.as_slice()),
         _ => return Ok(None),
     };
-    let revision: i64 = rev.parse()?;
+    let (Ok(revision), Ok(index)) = (rev.parse::<i64>(), index.parse()) else {
+        return Ok(None);
+    };
     let user = i64::try_from(i.user.id.get())?;
     let channel = i64::try_from(i.channel_id.get())?;
     let row = sqlx::query_as::<_, (String, i64, Value)>(
@@ -142,7 +144,9 @@ async fn accept<'a>(
         return Ok(None);
     };
     let mut surface = Surface::publication(&snapshot)?;
-    let (action, close) = surface.activate(index.parse()?, values)?;
+    let Ok((action, close)) = surface.activate(index, values) else {
+        return Ok(None);
+    };
     let payload = action.map(|action| {
         json!({
             "origin_id":format!("a2ui:{token}:r{}:{index}",revision+1),
@@ -195,7 +199,7 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<(), Error> {
         let result = super::internal_api::post_card_input(&path, body).await?;
         let state = match result["delivery"].as_str().or(result["error"].as_str()) {
             Some("started" | "queued" | "injected") => "confirmed",
-            Some("unconfirmed" | "admission_pending" | "admission_unknown") => "unknown",
+            Some("unconfirmed" | "admission_unknown") => "unknown",
             _ => return Err("card delivery pending".into()),
         };
         card.closed = state == "confirmed" && body["oneShot"] == true;
@@ -210,8 +214,11 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<(), Error> {
         .bind(card.closed)
         .execute(pool)
         .await?;
-        if state == "unknown" || updated.rows_affected() == 0 {
+        if state == "unknown" {
             return Err("card delivery unconfirmed".into());
+        }
+        if updated.rows_affected() == 0 {
+            return Ok(());
         }
     }
     if let Err(error) = project(pool, http, token, card).await {
