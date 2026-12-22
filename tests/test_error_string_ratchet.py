@@ -45,10 +45,10 @@ class ErrorStringRatchet(unittest.TestCase):
                      ("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "base")):
             subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
 
-    def check(self, expected):
+    def check(self, expected, *options):
         env = clean_env()
         env.pop("TEST_LANE_BASELINE_REF", None)
-        result = subprocess.run([sys.executable, CHECK], cwd=self.root, text=True, capture_output=True,
+        result = subprocess.run([sys.executable, CHECK, *options], cwd=self.root, text=True, capture_output=True,
                                 env=env | self.env)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stdout
@@ -256,7 +256,7 @@ fn fixture(err: String) -> bool { err == "lost" }
         self.write(fixture + DIRECT.replace("check", "next") + "\n", {"contains": 2})
         self.assertIn("contains baseline increase over HEAD: 1 -> 2", self.check(1))
 
-    def test_initial_and_existing_baselines_cannot_grow_and_stale_counts_must_drop(self):
+    def test_initial_and_existing_baselines_cannot_grow_and_prune_drops_stale_counts(self):
         self.write(DIRECT)
         self.commit()
         self.write(DIRECT, {"contains": 1})
@@ -267,7 +267,21 @@ fn fixture(err: String) -> bool { err == "lost" }
         self.commit()
         self.write(DIRECT + '\n' + DIRECT.replace("check", "again"), {"contains": 2})
         self.assertIn("baseline increase", self.check(1))
-        self.write("fn clean() {}", {"contains": 1})
-        self.assertIn("stale baseline", self.check(1))
-        self.write("fn clean() {}", {})
+        self.write(DIRECT, {"contains": 2})
+        self.assertIn("baseline increase over HEAD: 1 -> 2", self.check(1, "--prune"))
+        self.assertEqual(json.loads((self.root / BASELINE).read_text()), {SOURCE: {"contains": 1}})
         self.check(0)
+        self.write("fn clean() {}", {"contains": 1})
+        self.assertIn("NOTE:", self.check(0))
+        self.assertEqual(json.loads((self.root / BASELINE).read_text()), {SOURCE: {"contains": 1}})
+        self.check(0, "--prune")
+        self.assertEqual(json.loads((self.root / BASELINE).read_text()), {})
+        self.check(0)
+
+    def test_prune_lowers_only_the_decreased_kinds_on_failure(self):
+        self.write(DIRECT, {"contains": 2, "starts_with": 1})
+        self.commit()
+        self.write(DIRECT + '\n' + CHAIN.replace("starts_with", "ends_with"))
+        self.assertIn("ends_with exceeds baseline 0", self.check(1, "--prune"))
+        self.assertEqual(json.loads((self.root / BASELINE).read_text()), {SOURCE: {"contains": 1}})
+        self.assertIn("ends_with exceeds baseline 0", self.check(1, "--prune"))
