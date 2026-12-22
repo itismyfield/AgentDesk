@@ -1,11 +1,11 @@
 use axum::{
     Router,
-    routing::{delete, get, patch, post, put},
+    routing::{delete, get, post, put},
 };
 
 use super::super::{
-    ApiRouter, AppState, claude_accounts_api, discord, github, github_dashboard, pr_summary,
-    protected_api_domain, provider_auth_profiles,
+    ApiRouter, AppState, claude_accounts_api, discord, github, protected_api_domain,
+    provider_auth_profiles,
 };
 
 // Category: integrations
@@ -41,27 +41,8 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/provider-auth-profiles/{provider}/{profile_id}",
                 delete(provider_auth_profiles::remove_profile),
             )
-            .route(
-                "/channels/{id}",
-                patch(provider_auth_profiles::patch_channel_auth_profile),
-            )
             .route("/github/issues/create", post(github::create_issue))
-            .route(
-                "/github/repos",
-                get(github::list_repos).post(github::register_repo),
-            )
             .route("/github/repos/{owner}/{repo}/sync", post(github::sync_repo))
-            .route("/github/pr-summary", get(pr_summary::get_pr_summary))
-            .route(
-                "/github/pr-summary/invalidate",
-                post(pr_summary::invalidate_pr_summary),
-            )
-            .route("/github-repos", get(github_dashboard::list_repos))
-            .route("/github-issues", get(github_dashboard::list_issues))
-            .route(
-                "/github-issues/{owner}/{repo}/{number}/close",
-                patch(github_dashboard::close_issue),
-            )
             .route("/discord/bindings", get(discord::list_bindings))
             .route(
                 "/discord/channels/{id}/messages",

@@ -22,12 +22,6 @@ pub(super) enum LivenessProbeOutcome {
     /// No dead marker observed; the tmux pane liveness check answered.
     PaneCheckOnly { alive: bool },
     /// Both the dead marker and the live pane exist — the marker is stale
-    /// (e.g. a prior wrapper recorded its own death but the session has
-    /// been respawned, or `POST /api/inflight/rebind` adopted an
-    /// externally-owned tmux session whose previous watcher marked the
-    /// pane dead). Callers should remove the marker and treat the session
-    /// as live; otherwise the watcher short-circuits to dead in its first
-    /// poll and defeats the rebind forward-only relay contract.
     StaleMarkerClearAndAlive,
     /// Dead marker present and the pane really is gone — honour the marker.
     MarkerHonoredDead,

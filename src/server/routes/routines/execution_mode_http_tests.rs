@@ -3,7 +3,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{attach_routine, get_routine, patch_routine};
+use super::{attach_routine, patch_routine};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
@@ -104,23 +104,24 @@ async fn routine_post_prompt_defaults_preserves_and_updates_over_http_pg() {
         let (status, _, refused) =
             conditional_request(&app, "PATCH", &detail, peer, r#"{"post_prompt":null}"#).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
-        let (status, _, fetched) = conditional_request(&app, "GET", &detail, peer, "").await;
-        assert_eq!(status, StatusCode::OK, "{fetched}");
-        assert_eq!(fetched["routine"]["post_prompt"], expected);
+        let assert_listed = async |expected: bool| {
+            let (status, _, listed) = conditional_request(&app, "GET", path, peer, "").await;
+            assert_eq!(status, StatusCode::OK, "{listed}");
+            let row = listed["routines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap();
+            assert_eq!(row["post_prompt"], expected);
+        };
+        assert_listed(expected).await;
 
         let update = json!({"post_prompt": !expected}).to_string();
         let (status, _, patched) = conditional_request(&app, "PATCH", &detail, peer, &update).await;
         assert_eq!(status, StatusCode::OK, "{patched}");
         assert_eq!(patched["routine"]["post_prompt"], !expected);
-        let (status, _, listed) = conditional_request(&app, "GET", path, peer, "").await;
-        assert_eq!(status, StatusCode::OK, "{listed}");
-        let row = listed["routines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == id)
-            .unwrap();
-        assert_eq!(row["post_prompt"], !expected);
+        assert_listed(!expected).await;
     }
     pool.close().await;
     db.drop().await;
@@ -414,10 +415,11 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     );
 
     let routine_path = format!("/api/routines/{id}");
-    let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
-    let (_, _, routine) = conditional_request(&app, "GET", &routine_path, "100.64.0.1:1", "").await;
-    assert_eq!(&routine["routine"]["next_due_at"], due_at);
-    assert_eq!(routine["routine"]["checkpoint"], json!({"accepted":true}));
+    let state = pg_route_state(pool.clone(), None);
+    let store = super::helpers::routine_store(&state).unwrap();
+    let routine = get_view(&state, id).await;
+    assert_eq!(&routine["next_due_at"], due_at);
+    assert_eq!(routine["checkpoint"], json!({"accepted":true}));
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
     let (_, runs) = run_due_tick(&store, &loader, None, None, 1, false)
@@ -515,7 +517,7 @@ async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not
 }
 
 async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) {
-    use super::{delete_routine, detach_routine, pause_routine, resume_routine};
+    use super::{detach_routine, pause_routine, resume_routine};
     let (s, p) = (State(state.clone()), Path(id.to_string()));
     fn ok<T: serde::Serialize>(Json(body): Json<T>) -> (StatusCode, Json<Value>) {
         (StatusCode::OK, Json(json!(body)))
@@ -529,7 +531,6 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
             resume_routine(s, p, body).await.map(ok)
         }
         "detach" => detach_routine(s, p).await.map(ok),
-        "delete" => delete_routine(s, p, axum::http::HeaderMap::new(), None).await,
         _ => unreachable!("{name}"),
     };
     let (status, Json(body)) = result.unwrap_or_else(|error| error.into_json_response());
@@ -607,7 +608,6 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
     }
 
     let missing = "missing-routine";
-    let detached = "routine {t} must be detached before delete; current status is enabled";
     for (name, target, status, error) in [
         ("pause", missing, 404, "enabled routine {t} not found"),
         ("resume", missing, 404, "paused routine {t} not found"),
@@ -617,8 +617,6 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
             409,
             "routine {t} is missing, already detached, or currently running",
         ),
-        ("delete", missing, 404, "routine {t} not found"),
-        ("delete", rid, 409, detached),
         ("pause", rid, 200, ""),
         ("pause", rid, 200, ""),
         (
@@ -629,7 +627,6 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         ),
         ("resume_at", rid, 200, ""),
         ("detach", rid, 200, ""),
-        ("delete", rid, 200, ""),
     ] {
         let (actual, body) = control(&state, name, target).await;
         assert_eq!(actual.as_u16(), status, "{name} {target}: {body}");
@@ -654,7 +651,7 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
 
     let mut no_pool = state.clone();
     no_pool.pg_pool = None;
-    for name in ["pause", "resume", "detach", "delete"] {
+    for name in ["pause", "resume", "detach"] {
         let (status, body) = control(&no_pool, name, &id).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
         assert_eq!(body["code"], "database", "{name}: {body}");
@@ -683,10 +680,11 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
 }
 
 async fn get_view(state: &AppState, id: &str) -> Value {
-    let Json(body) = get_routine(State(state.clone()), Path(id.to_string()))
+    let store = super::helpers::routine_store(state).unwrap();
+    let routine = store.get_routine(id).await.unwrap().expect("routine row");
+    super::responses::routine_view(&store, routine)
         .await
-        .expect("GET routine");
-    body["routine"].clone()
+        .expect("routine view")
 }
 
 #[tokio::test(flavor = "current_thread")]

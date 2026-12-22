@@ -175,14 +175,8 @@ pub struct ClusterConfig {
     pub capabilities: serde_json::Map<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nodes: BTreeMap<String, ClusterNodeConfig>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub blackout_windows: BTreeMap<String, Vec<ClusterBlackoutWindowConfig>>,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub dispatch_routing: ClusterDispatchRoutingConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub intake_routing: ClusterIntakeRoutingConfig,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub semaphores: BTreeMap<String, ClusterSemaphoreConfig>,
 }
 
 fn default_gateway_lease_idle_expiry_secs() -> u64 {
@@ -207,10 +201,7 @@ impl Default for ClusterConfig {
             labels: Vec::new(),
             capabilities: serde_json::Map::new(),
             nodes: BTreeMap::new(),
-            blackout_windows: BTreeMap::new(),
-            dispatch_routing: ClusterDispatchRoutingConfig::default(),
             intake_routing: ClusterIntakeRoutingConfig::default(),
-            semaphores: BTreeMap::new(),
         }
     }
 }

@@ -1039,7 +1039,7 @@ host_parity:
     evidence: '`src/services/discord/commands/diagnostics/reports.rs:523,752`, `src/services/discord/commands/inspect/mod.rs:61,67`,
       `src/server/routes/domains/runtime.rs:106,108,145`. clear/stop/boot 후 목록은 같은 store/state 사용'
   - feature_id: null
-    scope: API `/agents/{id}/turn`·diag·세션 `/output`·`/tmux-output`·`agentdesk diag`
+    scope: API `/agents/{id}/turn`·diag·세션 `/output`·`agentdesk diag`
     tmux: 최근 화면과 상태·메타데이터 제공
     herdr: tmux probe/화면이 guard로 생략되고 `host_unsupported`·`session_host_not_tmux` 노출
     verdict: 다름

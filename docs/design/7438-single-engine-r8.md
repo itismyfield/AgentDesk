@@ -1,4 +1,5 @@
 # #7438 r8: 원장과 발사 허가, 실행 엔진 하나
+<!-- doc-path-refs: removed src/server/routes/search.rs -->
 
 Decision `fable-m2-campaign-1214 = unify_single`(12-14) 및 메인 fill-2000 ④(12-17)가 정본이다. F0~F2 및 M10~M16은 무효다. 휴면 서버 엔진, 서버 캠페인 라우트, 대시보드 서버 파이프라인 편집기는 철거한다. 이 문서는 설계이며 실행·착지 증거가 아니다.
 

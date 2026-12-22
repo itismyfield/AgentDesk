@@ -198,11 +198,6 @@ pub async fn validate_token(
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ChannelsQuery {
-    pub token: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct ChannelsBody {
     pub token: Option<String>,
 }
@@ -315,14 +310,6 @@ pub(super) fn saved_onboarding_bot_token() -> Option<String> {
         .map(|(name, bot)| (name, bot.token.as_deref()))
         .unwrap_or(("provider", None));
     crate::credential::resolve_bot_token(name, token)
-}
-
-/// GET /api/onboarding/channels
-/// Fetches Discord guilds + text channels for the given bot token.
-pub async fn channels(
-    query: ChannelsQuery,
-) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
-    load_channels(query.token).await
 }
 
 /// POST /api/onboarding/channels

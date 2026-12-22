@@ -80,9 +80,6 @@ pub enum GuardedClearOutcome {
     /// caller is an explicit cleanup signal that fired for the previous
     /// generation, so the marker must be preserved for recovery.
     PlannedRestartSkipped,
-    /// File on disk is a rebind origin (`rebind_origin = true`). Its
-    /// lifetime is owned by `/api/inflight/rebind`, not the watcher /
-    /// turn-bridge, so the cleanup signal does not apply.
     RebindOriginSkipped,
     /// No inflight file existed (already cleared by a peer / never written).
     Missing,
