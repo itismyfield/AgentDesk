@@ -142,7 +142,7 @@ module PrNextestWiring
     errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "a8117ea46f21735a0d9aab403f9239b6e51f3aa32570c8e4649343df7582b68c",
+      "test" => "0971fa73c25dcf3eb9ac7213d485f6d3242908c5d3ccd118b01d45a4159e3f39",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
@@ -161,7 +161,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "45323f4e47536e686624885720bb56ebaa0878917a5e046592e721fc7e662cc2",
+    "rust_build" => "d66e3ff89e248ad7a83a41f378f90dddc62daa27f4892623bb31af56d44ebd66",
     "rust_tests" => "b21c42052e4f7347f773e72bcdf7c7fca91fac84573acb590196375b3fd46437",
     "test_inventory" => "b66c38c336579175fe749ca2315299cf24bd3bcb8a1bf05d900d1acda2e89aff",
     "test_evidence" => "1468037786d017d3f0fa2812fb9cb306774a25de37b4f8bec1b8a053807a28c0",
@@ -182,7 +182,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "9c5fac2f38c7e96ee4c2211b45dc7f5b530c75a78f951c128c896573c2303618",
+        "job_timeout_minutes" => 100, "job_sha256" => "7fd0a389aaab0219abb2f96587604d1346b89d18683a7f0c12687481c1fedf24",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -317,7 +317,7 @@ module PrNextestWiring
       [
         {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
         {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing", "with" => {"enabled" => "${{ runner.environment == 'github-hosted' }}"}},
-        {"name" => "Cache Cargo dependencies", "uses" => rust_cache, "with" => {"cache-targets" => "false", "cache-bin" => "false", "shared-key" => "cargo-dependencies-v2", "save-if" => "${{ github.ref == 'refs/heads/main' }}"}},
+        {"name" => "Cache Cargo dependencies", "uses" => rust_cache, "env" => {"CARGO_BUILD_JOBS" => "2", "CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"}, "with" => {"cache-targets" => "true", "cache-bin" => "false", "shared-key" => "cargo-target-debug0-v1", "save-if" => "false"}},
         {"name" => "Ensure swap", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"},
       ]
     else
