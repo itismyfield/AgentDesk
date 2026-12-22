@@ -987,6 +987,12 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
     let local =
         read("/api/audit-logs?entity=task_dispatch&entityId=intake%3Aaudit-local%3A9999").await;
     assert_eq!(local["logs"].as_array().unwrap().len(), 1);
+    let routing =
+        crate::services::cluster::intake_routing_config::effective_intake_routing_config();
+    assert_eq!(
+        read("/api/agents/audit-agent/execution-node").await,
+        json!({"default_node_id": null, "routing_enforced": routing.mode_is_enforce()})
+    );
     let timeline = read("/api/agents/audit-agent/timeline").await;
     let events = timeline["events"].as_array().unwrap();
     assert_eq!(events.len(), expected.len());
