@@ -1215,6 +1215,16 @@
       "path": "migrations/postgres/0252_decision_campaign_wait.sql",
       "sha256": "60091e5b6d9024f7e9cc4538a7b291ecdddbc1b8df6c4f1586d0778319953c13",
       "version": 252
+    },
+    {
+      "path": "migrations/postgres/0253_routine_post_prompt.sql",
+      "sha256": "15d43aaea16d94e471675ef18d266b1e007ac9e36d4130cb3035b49787d7aced",
+      "version": 253
+    },
+    {
+      "path": "migrations/postgres/0254_decision_waits.sql",
+      "sha256": "aeda1119ed2e6c11cdaf26231435d52d4e6b65e13d6991d9e71a649e26c06412",
+      "version": 254
     }
   ],
   "version": 1

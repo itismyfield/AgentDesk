@@ -187,6 +187,20 @@ pub async fn dispatch_channel_message(
     dispatch_channel_message_with_policy(http, channel_id, message, false).await
 }
 
+pub async fn dispatch_untrusted_channel_text(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    content: String,
+) -> serenity::Result<Message> {
+    dispatch_channel_message_with_policy(
+        http,
+        channel_id,
+        CreateMessage::new().content(content),
+        true,
+    )
+    .await
+}
+
 pub(super) async fn dispatch_channel_message_with_policy(
     http: &serenity::Http,
     channel_id: ChannelId,

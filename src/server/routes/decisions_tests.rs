@@ -364,11 +364,11 @@ async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg(
     db.drop().await;
 }
 
-async fn wait_satisfied_nodes(app: &Router) -> Vec<String> {
+async fn nodes_with(app: &Router, reason: &str) -> Vec<String> {
     let ids = |stale: &Value| -> Vec<String> {
         let entries = stale.as_array().into_iter().flatten();
         entries
-            .filter(|entry| entry["reasons"] == json!(["wait_satisfied"]))
+            .filter(|entry| entry["reasons"] == json!([reason]))
             .map(|entry| entry["node_id"].as_str().unwrap().to_string())
             .collect()
     };
@@ -429,6 +429,7 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
             ask("rejected", json!({})),
             Some((APPROVER, Some(2))),
         ),
+        ("withdrawn", ask("withdrawn", json!({})), None),
         ("opinion", ask("opinion", json!({})), Some((APPROVER, None))),
         (
             "stranger",
@@ -498,17 +499,38 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
     let (status, created) = call(&app, ("POST", "/api/campaigns"), None, &campaign).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
 
-    assert_eq!(wait_satisfied_nodes(&app).await, ["approved"]);
+    assert_eq!(nodes_with(&app, "wait_satisfied").await, ["approved"]);
+    assert_eq!(nodes_with(&app, "wait_rejected").await, ["rejected"]);
+    let withdrawn = nodes.iter().find(|node| node["id"] == "withdrawn").unwrap();
+    let close = format!(
+        "/api/decisions/{}/close",
+        withdrawn["wait"]["ref"].as_str().unwrap()
+    );
+    let (status, closed) = call(
+        &app,
+        ("POST", &close),
+        Some(&mine),
+        &json!({"body": "철회"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{closed}");
+    assert_eq!(
+        nodes_with(&app, "wait_rejected").await,
+        ["rejected", "withdrawn"]
+    );
 
     for owner in [None, Some(0), Some(APPROVER + 2)] {
         let app = app_owned_by(root.path(), pool.clone(), owner);
-        assert!(wait_satisfied_nodes(&app).await.is_empty(), "{owner:?}");
+        assert!(
+            nodes_with(&app, "wait_satisfied").await.is_empty(),
+            "{owner:?}"
+        );
     }
     let node = ("PATCH", "/api/campaigns/gate/nodes/approved");
     let moved = json!({"expected_revision": 1, "head_sha": "cd".repeat(20)});
     let (status, patched) = call(&app, node, None, &moved).await;
     assert_eq!(status, StatusCode::OK, "{patched}");
-    assert!(wait_satisfied_nodes(&app).await.is_empty());
+    assert!(nodes_with(&app, "wait_satisfied").await.is_empty());
 
     let asked = count(&pool, REQUESTS).await;
     let mut invalid = vec![

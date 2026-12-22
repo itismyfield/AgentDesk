@@ -32,6 +32,8 @@ mod headless_turn;
 pub(in crate::services::discord) mod mailbox;
 pub(crate) mod o_transition;
 mod provider_probe;
+mod provider_reasons;
+pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 pub(crate) mod runtime_registry;
 // #5071 T4-B2c (4987 S1): the relay-reachability observation library and
 // task. Unix-gated because its transcript coordinate is the `(dev, ino)`
@@ -138,6 +140,7 @@ pub(crate) use recovery::{
 pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(test)]
 pub(crate) use runtime_resolve::owner_runtime_for_tests;
+mod routine_delivery;
 pub(crate) mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
 use runtime_resolve::resolve_direct_channel_shared;
