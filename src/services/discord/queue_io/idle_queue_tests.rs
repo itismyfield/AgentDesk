@@ -204,7 +204,12 @@ async fn held_until_release(id: u64, completion: bool) {
             "held",
         );
     }
-    assert_eq!(rx.recv().await, Some(None));
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), rx.recv())
+            .await
+            .expect("initial idle queue kick"),
+        Some(None)
+    );
     yield_backstop_tasks().await;
     tokio::time::advance(idle_queue_backstop_delay_for_tests()).await;
     yield_backstop_tasks().await;
