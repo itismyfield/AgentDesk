@@ -705,7 +705,7 @@ fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
             done(2),
         ]);
         assert_eq!(
-            turn.completed_footer(None, None, None),
+            turn.completed_footer_with_quota(None, None, None, None),
             format!("-# ✅ · Gemini Neon{footer}"),
             "{requested} / {current} / {level:?}"
         );
