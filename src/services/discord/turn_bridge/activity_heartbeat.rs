@@ -286,6 +286,7 @@ mod tests {
     pub(in crate::services::discord) const ACTIVITY_HEARTBEAT_INTERVAL: std::time::Duration =
         std::time::Duration::from_secs(30);
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
     use std::time::Duration;
 
     #[tokio::test(flavor = "current_thread")]
@@ -343,7 +344,7 @@ mod tests {
                     main_thread_ran
                 })
         });
-        let lock_holder_pid = locked_rx.recv().expect("wait for row lock");
+        let lock_holder_pid = recv_within(&locked_rx, WAIT_CAP);
 
         let heartbeat_pool = pool.clone();
         let heartbeat = tokio::spawn(async move {
@@ -377,7 +378,7 @@ mod tests {
         })
         .await;
         release_tx.send(()).expect("release row lock");
-        let holder_observed_runtime_progress = holder.join().expect("row lock holder");
+        let holder_observed_runtime_progress = join_within(holder, WAIT_CAP);
         let heartbeat_succeeded = heartbeat.await.expect("heartbeat task");
         let touched = sqlx::query_scalar::<_, bool>(
             "SELECT last_heartbeat > TIMESTAMPTZ 'epoch' AND status = 'idle'

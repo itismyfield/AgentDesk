@@ -553,7 +553,7 @@ mod tests {
         let holder = std::thread::spawn(move || {
             crate::services::session_host::with_tmux_source_authority(&owner, |_| {
                 locked.send(()).unwrap();
-                let _ = release.recv();
+                let _ = release.recv_timeout(crate::test_support::wait::WAIT_CAP);
             })
         });
         crate::test_support::wait::recv_within(&held, crate::test_support::wait::WAIT_CAP);
