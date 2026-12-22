@@ -81,12 +81,12 @@ describe("Dashboard Round 1 — Multi-Viewport & Overlay Regressions", () => {
     expect(modalContent).not.toBeNull();
     expect(drawerContent.className).toContain("z-[80]");
     expect(modalContent.className).toContain("z-[100]");
-    expect(modalContent.className).toContain("bg-[var(--th-card-bg,_var(--bg-2))]");
-    expect(modalContent.className).toContain("text-[var(--th-text,_var(--fg))]");
+    expect(modalContent.className).toContain("bg-[var(--bg-2)]");
+    expect(modalContent.className).toContain("text-[var(--fg)]");
 
     const modalCloseButton = modalContent.querySelector<HTMLButtonElement>('button[aria-label="닫기"]')!;
     expect(modalCloseButton).not.toBeNull();
-    expect(modalCloseButton.className).toContain("hover:bg-[var(--th-overlay-light)]");
+    expect(modalCloseButton.className).toContain("hover:bg-[var(--bg-1)]");
 
     const overlays = Array.from(document.body.querySelectorAll<HTMLElement>("div.fixed.inset-0"));
     expect(overlays.some((el) => el.className.includes("z-[70]"))).toBe(true);
