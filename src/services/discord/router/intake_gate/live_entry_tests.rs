@@ -1163,6 +1163,8 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                         thread.get(),parent.get(),transport.ctx.cache.current_user().id.get(),"완료","2026-12-05T14:08:00Z");
                     card["author"]["bot"] = json!(true);
                     card["components"] = json!([{"type":1,"components":[{"type":2,"style":1,"custom_id":"adk:bg:connect","label":"스레드 연결"}]}]);
+                    transport.channels.lock().unwrap().get_mut(&thread.get()).unwrap().1["owner_id"] =
+                        json!(transport.ctx.cache.current_user().id);
                     *transport.starter.lock().unwrap() = Some(card);
                     let mut output_reply = reply.clone();
                     output_reply.id = serenity::MessageId::new(first.id.get()+7);
