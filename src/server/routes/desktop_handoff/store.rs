@@ -15,8 +15,7 @@ pub(super) struct Session {
     pub pid: i32,
     pub window_id: u64,
     pub viewer: Option<String>,
-    pub frame: Option<(u64, u32, u32)>,
-    pub seq: u64,
+    pub dimensions: Option<(u32, u32)>,
     pub resume: Option<(HumanInputRequest, Option<ThreadTurnRuntime>)>,
 }
 
