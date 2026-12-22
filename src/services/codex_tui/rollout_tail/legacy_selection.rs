@@ -10,25 +10,23 @@ pub(super) fn wait_for_latest_rollout_for_cwd(
     is_alive: &mut impl FnMut() -> bool,
     timeout: Duration,
 ) -> Result<PathBuf, String> {
-    let started = Instant::now();
-    loop {
-        if cancel_requested(cancel_token) {
-            return Err("cancelled waiting for Codex rollout transcript".to_string());
-        }
-        if let Some(path) = latest_rollout_for_cwd_since(cwd, modified_since, sessions_dir) {
-            return Ok(path);
-        }
-        if !is_alive() {
-            return Err("Codex TUI exited before creating a rollout transcript".to_string());
-        }
-        if started.elapsed() > timeout {
-            return Err(format!(
-                "Timeout waiting for Codex rollout transcript under {}",
-                sessions_dir.display()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    use crate::services::tui_input::poll::{WaitStop, wait_for_source};
+    wait_for_source(
+        cancel_token,
+        || latest_rollout_for_cwd_since(cwd, modified_since, sessions_dir),
+        is_alive,
+        |elapsed| elapsed > timeout,
+        Duration::from_millis(100),
+        std::convert::identity,
+    )
+    .map_err(|stop| match stop {
+        WaitStop::Cancelled => "cancelled waiting for Codex rollout transcript".to_string(),
+        WaitStop::Exited => "Codex TUI exited before creating a rollout transcript".to_string(),
+        WaitStop::TimedOut => format!(
+            "Timeout waiting for Codex rollout transcript under {}",
+            sessions_dir.display()
+        ),
+    })
 }
 
 pub(super) fn wait_for_resumed_rollout_for_session(
@@ -42,32 +40,38 @@ pub(super) fn wait_for_resumed_rollout_for_session(
     is_alive: &mut impl FnMut() -> bool,
     timeout: Duration,
 ) -> Result<PathBuf, String> {
-    let started = Instant::now();
-    loop {
-        if cancel_requested(cancel_token) {
-            return Err("cancelled waiting for Codex resumed rollout transcript".to_string());
+    use crate::services::tui_input::poll::{WaitStop, wait_for_source};
+    wait_for_source(
+        cancel_token,
+        || {
+            if rollout_file_len(previous_rollout_path)
+                .is_some_and(|len| len > previous_start_offset)
+            {
+                Some(previous_rollout_path.to_path_buf())
+            } else {
+                latest_rollout_for_cwd_and_session_since(
+                    cwd,
+                    session_id,
+                    modified_since,
+                    sessions_dir,
+                )
+            }
+        },
+        is_alive,
+        |elapsed| elapsed > timeout,
+        Duration::from_millis(100),
+        std::convert::identity,
+    )
+    .map_err(|stop| match stop {
+        WaitStop::Cancelled => "cancelled waiting for Codex resumed rollout transcript".to_string(),
+        WaitStop::Exited => {
+            "Codex TUI exited before updating a resumed rollout transcript".to_string()
         }
-        if rollout_file_len(previous_rollout_path).is_some_and(|len| len > previous_start_offset) {
-            return Ok(previous_rollout_path.to_path_buf());
-        }
-        if let Some(path) =
-            latest_rollout_for_cwd_and_session_since(cwd, session_id, modified_since, sessions_dir)
-        {
-            return Ok(path);
-        }
-        if !is_alive() {
-            return Err(
-                "Codex TUI exited before updating a resumed rollout transcript".to_string(),
-            );
-        }
-        if started.elapsed() > timeout {
-            return Err(format!(
-                "Timeout waiting for Codex resumed rollout transcript under {}",
-                sessions_dir.display()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        WaitStop::TimedOut => format!(
+            "Timeout waiting for Codex resumed rollout transcript under {}",
+            sessions_dir.display()
+        ),
+    })
 }
 
 pub fn latest_rollout_for_cwd_since(

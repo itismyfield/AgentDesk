@@ -34,7 +34,6 @@ pub use parser::{RolloutRecordDecoder, recover_captured_rollout_response};
 // `rollout_tail.rs` do not maintain two divergent directory walkers. Tailing
 // semantics are unchanged — callers here still apply their own cwd/session/mtime
 // filters after discovery.
-use super::rollout_index::rollout_files_under;
 
 mod legacy_selection;
 mod parser;
@@ -187,21 +186,14 @@ pub fn replay_rollout_file(
     start_offset: u64,
     sender: &Sender<StreamMessage>,
 ) -> Result<RolloutTailOutcome, String> {
-    let (result, outcome) = tail_rollout_file_until_assistant_response(
+    let (result, outcome) = tail_rollout(
         rollout_path,
         start_offset,
         None,
         sender,
         None,
         || false,
-        Duration::ZERO,
-        None,
-        None,
-        true,
-        None,
-        true,
-        None,
-        None,
+        RolloutTailOptions::replay(Duration::ZERO, None),
     )?;
     match result {
         ReadOutputResult::Completed { .. } | ReadOutputResult::SessionDied { .. } => Ok(outcome),
@@ -217,15 +209,14 @@ pub fn tail_rollout_file_from_offset<L: Into<PaneLiveness>>(
     cancel_token: Option<Arc<CancelToken>>,
     is_alive: impl FnMut() -> L,
 ) -> Result<ReadOutputResult, String> {
-    tail_rollout_file_from_offset_with_pane_busy_probe(
+    tail_rollout(
         rollout_path,
         start_offset,
-        session_id,
-        sender,
+        session_id.map(str::to_owned),
+        &sender,
         cancel_token,
         is_alive,
-        None,
-        None,
+        RolloutTailOptions::default(),
     )
     .map(|result| result.0)
 }
@@ -256,33 +247,6 @@ pub use following_source::{
     FixedRecoverySource, tail_fixed_recovery_rollout, tail_recovery_rollout_for_tmux,
 };
 
-#[allow(clippy::too_many_arguments)]
-fn tail_rollout_file_from_offset_with_pane_busy_probe<L: Into<PaneLiveness>>(
-    rollout_path: &Path,
-    start_offset: u64,
-    session_id: Option<&str>,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    pane_busy_probe: Option<Box<dyn FnMut() -> super::input::CodexPaneBusySignal + Send>>,
-    tmux_session_name: Option<&str>,
-) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    let mut defaults = RolloutTailOptions::default();
-    defaults.pane_busy_probe = pane_busy_probe;
-    defaults.tmux_session_name = tmux_session_name
-        .filter(|_| super::verified_tail::is_verified(tmux_session_name))
-        .map(str::to_owned);
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe(
-        rollout_path,
-        start_offset,
-        session_id.map(ToString::to_string),
-        &sender,
-        cancel_token,
-        is_alive,
-        defaults,
-    )
-}
-
 /// Tail exactly the rollout already bound to a live Codex TUI pane.
 ///
 /// Unlike the cold resume path, warm follow-up never discovers or switches to
@@ -308,7 +272,7 @@ pub fn tail_warm_followup_rollout_for_tmux<L: Into<PaneLiveness>>(
         Some(start_offset),
     );
     let options = discord_handoff_tail_options(tmux_session_name, Some(discord_origin_prompt));
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe(
+    tail_rollout(
         rollout_path,
         start_offset,
         Some(session_id.to_string()),
@@ -317,12 +281,7 @@ pub fn tail_warm_followup_rollout_for_tmux<L: Into<PaneLiveness>>(
         is_alive,
         options,
     )
-    .map(|(read_result, outcome)| CodexTuiTailResult {
-        read_result,
-        rollout_path: outcome.rollout_path,
-        final_offset: outcome.final_offset,
-        session_id: outcome.session_id,
-    })
+    .map(CodexTuiTailResult::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -425,7 +384,7 @@ fn tail_resumed_rollout_for_session_with_handoff_options<L: Into<PaneLiveness>>(
         Some(start_offset),
     );
     let known_session_id = (start_offset > 0).then(|| session_id.to_string());
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe(
+    tail_rollout(
         &rollout_path,
         start_offset,
         known_session_id,
@@ -434,12 +393,7 @@ fn tail_resumed_rollout_for_session_with_handoff_options<L: Into<PaneLiveness>>(
         is_alive,
         options,
     )
-    .map(|(read_result, outcome)| CodexTuiTailResult {
-        read_result,
-        rollout_path: outcome.rollout_path,
-        final_offset: outcome.final_offset,
-        session_id: outcome.session_id,
-    })
+    .map(CodexTuiTailResult::from)
 }
 
 fn persist_codex_tui_rollout_marker(
@@ -471,46 +425,34 @@ fn persist_codex_tui_rollout_marker(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn tail_rollout_file_until_assistant_response<L: Into<PaneLiveness>>(
-    rollout_path: &Path,
-    start_offset: u64,
-    initial_session_id: Option<String>,
-    sender: &Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    terminal_drain: Duration,
-    assistant_response_deadline: Option<Duration>,
-    pending_tool_call_deadline: Option<Duration>,
-    enable_task_complete_fast_path: bool,
-    legacy_terminal_drain: Option<Duration>,
-    apply_pending_tool_deadline_without_assistant_text: bool,
-    tmux_session_name: Option<String>,
-    discord_origin_prompt: Option<String>,
-) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe(
-        rollout_path,
-        start_offset,
-        initial_session_id,
-        sender,
-        cancel_token,
-        is_alive,
-        RolloutTailOptions {
+impl From<(ReadOutputResult, RolloutTailOutcome)> for CodexTuiTailResult {
+    fn from((read_result, outcome): (ReadOutputResult, RolloutTailOutcome)) -> Self {
+        Self {
+            read_result,
+            rollout_path: outcome.rollout_path,
+            final_offset: outcome.final_offset,
+            session_id: outcome.session_id,
+        }
+    }
+}
+#[cfg(any(test, feature = "test-support"))]
+impl RolloutTailOptions {
+    fn replay(terminal_drain: Duration, assistant_response_deadline: Option<Duration>) -> Self {
+        Self {
             terminal_drain,
             assistant_response_deadline,
-            pending_tool_call_deadline,
-            enable_task_complete_fast_path,
-            legacy_terminal_drain,
-            apply_pending_tool_deadline_without_assistant_text,
-            tmux_session_name,
-            discord_origin_prompt,
-            ..RolloutTailOptions::default()
-        },
-    )
+            pending_tool_call_deadline: None,
+            enable_task_complete_fast_path: true,
+            legacy_terminal_drain: None,
+            apply_pending_tool_deadline_without_assistant_text: true,
+            tmux_session_name: None,
+            discord_origin_prompt: None,
+            ..Self::default()
+        }
+    }
 }
-
 mod following_source;
-use following_source::tail_rollout_file_until_assistant_response_with_pane_busy_probe;
+use following_source::tail_rollout;
 
 /// Relay suppression wrapper for `Sender<StreamMessage>` used by the Codex
 /// TUI rollout tail.
@@ -612,31 +554,28 @@ fn observe_codex_completion_hooks(
     >,
     state: &mut RolloutParseState,
 ) {
-    loop {
-        match hook_events.try_recv() {
-            Ok(event) => {
-                if codex_completion_hook_matches(&event, state) {
-                    state.hook_completion_seen = true;
-                    state.lifecycle_activity = true;
-                    tracing::debug!(
-                        session_id = %event.session_id,
-                        event = event.kind.as_str(),
-                        "codex rollout tail observed completion hook"
-                    );
-                }
-            }
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(skipped)) => {
-                tracing::warn!(
-                    skipped,
-                    "codex rollout tail lagged while reading hook completion events"
+    crate::services::claude_tui::hook_server::drain_matching_hooks(
+        hook_events,
+        |event| {
+            if codex_completion_hook_matches(event, state) {
+                state.hook_completion_seen = true;
+                state.lifecycle_activity = true;
+                tracing::debug!(
+                    session_id = %event.session_id,
+                    event = event.kind.as_str(),
+                    "codex rollout tail observed completion hook"
                 );
             }
-            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
-        }
-    }
+            false
+        },
+        |skipped| {
+            tracing::warn!(
+                skipped,
+                "codex rollout tail lagged while reading hook completion events"
+            );
+        },
+    );
 }
-
 fn codex_completion_hook_matches(
     event: &crate::services::claude_tui::hook_server::HookEvent,
     state: &RolloutParseState,
@@ -878,21 +817,14 @@ mod tests {
             let file = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(file.path(), body).unwrap();
             let (tx, _rx) = mpsc::channel();
-            let (result, outcome) = tail_rollout_file_until_assistant_response(
+            let (result, outcome) = tail_rollout(
                 file.path(),
                 start_offset,
                 None,
                 &tx,
                 None,
                 || false,
-                Duration::ZERO,
-                None,
-                None,
-                true,
-                None,
-                true,
-                None,
-                None,
+                RolloutTailOptions::replay(Duration::ZERO, None),
             )
             .unwrap();
             let ReadOutputResult::Completed { offset } = result else {
@@ -1206,21 +1138,14 @@ mod tests {
             "",
         );
         let (tx, rx) = mpsc::channel();
-        let (result, _outcome) = tail_rollout_file_until_assistant_response(
+        let (result, _) = tail_rollout(
             &rollout,
             0,
             None,
             &tx,
             None,
-            || true, // pane stays alive — only the deadline rescues us
-            Duration::ZERO,
-            Some(Duration::from_millis(150)),
-            None,
-            true,
-            None,
-            true,
-            None,
-            None,
+            || true,
+            RolloutTailOptions::replay(Duration::ZERO, Some(Duration::from_millis(150))),
         )
         .unwrap();
         drop(tx);
@@ -1339,21 +1264,14 @@ mod tests {
         let tail_token = token.clone();
         let tail_path = rollout.clone();
         let handle = std::thread::spawn(move || {
-            tail_rollout_file_until_assistant_response(
+            tail_rollout(
                 &tail_path,
                 0,
                 None,
                 &tx,
                 Some(tail_token),
                 || true,
-                Duration::ZERO,
-                Some(Duration::from_secs(5)),
-                None,
-                true,
-                None,
-                true,
-                None,
-                None,
+                RolloutTailOptions::replay(Duration::ZERO, Some(Duration::from_secs(5))),
             )
         });
 
@@ -1434,21 +1352,14 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tail_path = rollout.clone();
         let handle = std::thread::spawn(move || {
-            tail_rollout_file_until_assistant_response(
+            tail_rollout(
                 &tail_path,
                 0,
                 None,
                 &tx,
                 None,
                 || true,
-                Duration::from_secs(2),
-                Some(Duration::from_secs(10)),
-                None,
-                true,
-                None,
-                true,
-                None,
-                None,
+                RolloutTailOptions::replay(Duration::from_secs(2), Some(Duration::from_secs(10))),
             )
         });
 
@@ -1514,21 +1425,17 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tail_path = rollout.clone();
         let handle = std::thread::spawn(move || {
-            tail_rollout_file_until_assistant_response(
+            tail_rollout(
                 &tail_path,
                 0,
                 None,
                 &tx,
                 None,
                 || true,
-                Duration::from_millis(150),
-                Some(Duration::from_secs(10)),
-                None,
-                true,
-                None,
-                true,
-                None,
-                None,
+                RolloutTailOptions::replay(
+                    Duration::from_millis(150),
+                    Some(Duration::from_secs(10)),
+                ),
             )
         });
 
@@ -1587,21 +1494,17 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tail_path = rollout.clone();
         let handle = std::thread::spawn(move || {
-            tail_rollout_file_until_assistant_response(
+            tail_rollout(
                 &tail_path,
                 0,
                 None,
                 &tx,
                 None,
                 || true,
-                Duration::from_millis(300),
-                Some(Duration::from_secs(10)),
-                None,
-                true,
-                None,
-                true,
-                None,
-                None,
+                RolloutTailOptions::replay(
+                    Duration::from_millis(300),
+                    Some(Duration::from_secs(10)),
+                ),
             )
         });
 
@@ -1704,7 +1607,7 @@ mod tests {
         let (cancel_tx, cancel_rx) = mpsc::channel();
         let path = rollout.clone();
         let handle = std::thread::spawn(move || {
-            tail_rollout_file_until_assistant_response_with_pane_busy_probe(
+            tail_rollout(
                 &path,
                 0,
                 None,
@@ -1772,21 +1675,17 @@ mod tests {
         // should be able to terminate the tail. Once the read returns we
         // capture the elapsed wall time so the assertion can verify the
         // fast-path beat the drain.
-        let (result, _outcome) = tail_rollout_file_until_assistant_response(
+        let (result, _) = tail_rollout(
             file.path(),
             0,
             None,
             &tx,
             None,
             || alive.load(std::sync::atomic::Ordering::Relaxed),
-            drain,
-            deadline,
-            None,
-            enable_task_complete_fast_path,
-            None,
-            true,
-            None,
-            None,
+            RolloutTailOptions {
+                enable_task_complete_fast_path,
+                ..RolloutTailOptions::replay(drain, deadline)
+            },
         )
         .unwrap();
         let elapsed = started.elapsed();
@@ -1814,21 +1713,17 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let path = file.path().to_path_buf();
         let handle = std::thread::spawn(move || {
-            tail_rollout_file_until_assistant_response(
+            tail_rollout(
                 &path,
                 0,
                 None,
                 &tx,
                 None,
                 || true,
-                Duration::from_millis(100),
-                Some(Duration::from_secs(5)),
-                None,
-                true,
-                None,
-                true,
-                None,
-                None,
+                RolloutTailOptions::replay(
+                    Duration::from_millis(100),
+                    Some(Duration::from_secs(5)),
+                ),
             )
         });
 
@@ -1960,21 +1855,20 @@ mod tests {
         let started = Instant::now();
         let tail_session = session.clone();
         let handle = std::thread::spawn(move || {
-            tail_rollout_file_until_assistant_response(
+            tail_rollout(
                 &path,
                 0,
                 None,
                 &tx,
                 None,
                 || true,
-                Duration::from_secs(30),
-                Some(Duration::from_secs(60)),
-                None,
-                true,
-                None,
-                true,
-                Some(tail_session),
-                None,
+                RolloutTailOptions {
+                    tmux_session_name: Some(tail_session),
+                    ..RolloutTailOptions::replay(
+                        Duration::from_secs(30),
+                        Some(Duration::from_secs(60)),
+                    )
+                },
             )
         });
 
@@ -2092,25 +1986,20 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tail_path = rollout.clone();
         let handle = std::thread::spawn(move || {
-            tail_rollout_file_until_assistant_response(
+            tail_rollout(
                 &tail_path,
                 0,
                 None,
                 &tx,
                 None,
                 || true,
-                // Base drain stays 1s (legacy CLIs still need a *short* base
-                // so the test runs fast). The legacy override (3s) is what
-                // matters here — without #2453 the inter-burst silence of
-                // 1.5s would fire the drain prematurely.
-                Duration::from_secs(1),
-                Some(Duration::from_secs(30)),
-                None,
-                true,
-                Some(Duration::from_secs(3)),
-                true,
-                None,
-                None,
+                RolloutTailOptions {
+                    legacy_terminal_drain: Some(Duration::from_secs(3)),
+                    ..RolloutTailOptions::replay(
+                        Duration::from_secs(1),
+                        Some(Duration::from_secs(30)),
+                    )
+                },
             )
         });
 
@@ -2179,25 +2068,17 @@ mod tests {
         drop(writer);
 
         let (tx, rx) = mpsc::channel();
-        let (result, _outcome) = tail_rollout_file_until_assistant_response(
+        let (result, _) = tail_rollout(
             &rollout,
             0,
             None,
             &tx,
             None,
-            || true, // pane stays alive — only the deadline rescues us
-            Duration::from_secs(60),
-            // Long global deadline so we KNOW the tool-call deadline is
-            // what fires, not the assistant-response deadline.
-            Some(Duration::from_secs(60)),
-            // Short bounded recovery deadline.
-            Some(Duration::from_millis(200)),
-            true,
-            None,
-            // The behaviour under test.
-            true,
-            None,
-            None,
+            || true,
+            RolloutTailOptions {
+                pending_tool_call_deadline: Some(Duration::from_millis(200)),
+                ..RolloutTailOptions::replay(Duration::from_secs(60), Some(Duration::from_secs(60)))
+            },
         )
         .unwrap();
         drop(tx);

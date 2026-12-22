@@ -1,8 +1,7 @@
-use crate::services::process::reaping::CommandReapExt;
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -483,28 +482,15 @@ pub(super) fn start_ordered_hook_relay_worker(queue_dir: &Path) -> Result<(), St
     };
     let encoded = serde_json::to_string(&request)
         .map_err(|err| format!("serialize non-wait hook relay worker handoff: {err}"))?;
-    let executable = std::env::current_exe()
-        .map_err(|err| format!("resolve non-wait hook relay worker: {err}"))?;
-    let mut command = Command::new(executable);
-    #[cfg(test)]
-    command.args([
-        "--ignored",
-        "--exact",
+    super::spawn_reentry_worker(
+        encoded,
+        NON_WAIT_RELAY_WORKER_ENV,
+        FAILURE_MARKER_WORKER_ENV,
+        "non-wait hook relay worker",
+        #[cfg(test)]
         "services::claude_tui::hook_relay::tests::non_wait_relay_worker_subprocess_entry",
-    ]);
-    crate::config::test_instance::configure_reentry_command(&mut command)?;
-    let child = command
-        .env(NON_WAIT_RELAY_WORKER_ENV, encoded)
-        .env_remove(FAILURE_MARKER_WORKER_ENV)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn_reaping()
-        .map_err(|err| format!("start non-wait hook relay worker: {err}"))?;
-    drop(child);
-    Ok(())
+    )
 }
-
 pub(super) fn handoff_non_wait_hook_event(
     endpoint: &str,
     provider: &str,

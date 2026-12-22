@@ -2,7 +2,7 @@
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use crate::services::{agent_protocol::RuntimeHandoffKind, session_host};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
@@ -603,20 +603,8 @@ pub fn revalidate_native_pin(pin: &crate::services::provider::native_stop::Nativ
 }
 
 fn open(path: &str) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("transcript is not a regular file"));
-    }
-    Ok(file)
+    crate::services::tui_input::provider_io::ReadMode::Transcript.open_regular_readonly(path)
 }
-
 fn same_file(file: &File, path: &str) -> bool {
     #[cfg(unix)]
     {
@@ -747,7 +735,10 @@ mod tests {
         tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding.clone());
         let mut receipt = UserReceipt::before(&session, "my input", None).unwrap();
         writeln!(
-            OpenOptions::new().append(true).open(&path).unwrap(),
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap(),
             "{}",
             json!({"type":"user", "sessionId":"receipt-sid", "message":{"content":"my input"}})
         )

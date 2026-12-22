@@ -5,23 +5,13 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::rollout_files_under;
-
 /// The Codex home this host reads rollouts under, honouring the `CODEX_HOME`
 /// override. Split out of `default_codex_sessions_dir` for #5452 PR-A so
 /// `tmux_common::classify_watcher_jsonl_owner` recognises a provider-owned file
 /// anywhere under the home rather than only under `sessions/` — Codex keeps
 /// other state there too, and none of it is AgentDesk's to rewrite.
 pub fn default_codex_home() -> Option<PathBuf> {
-    if crate::config::test_instance::requested() {
-        return crate::config::test_instance::environment::provider_home("codex")
-            .ok()
-            .flatten();
-    }
-    std::env::var_os("CODEX_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+    crate::services::tui_input::provider_io::default_provider_home("codex", "CODEX_HOME")
 }
 
 pub fn default_codex_sessions_dir() -> Option<PathBuf> {
@@ -117,37 +107,11 @@ pub(super) fn latest_rollout_for_cwd_and_session_since(
 }
 
 fn scoped_rollout_files(root: &Path) -> Vec<PathBuf> {
-    if !crate::config::test_instance::requested() {
-        return rollout_files_under(root);
-    }
-    let mut files = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        if crate::config::test_instance::environment::validate_path(&directory).is_err() {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if crate::config::test_instance::environment::validate_path(&path).is_err() {
-                continue;
-            }
-            if path.is_dir() {
-                pending.push(path);
-            } else if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
-            {
-                files.push(path);
-            }
-        }
-    }
-    files
+    let scoped = crate::config::test_instance::requested();
+    crate::services::codex_tui::rollout_index::rollout_files_matching(root, |path| {
+        !scoped || crate::config::test_instance::environment::validate_path(path).is_ok()
+    })
 }
-
 fn test_sessions_directory_admitted(sessions_dir: &Path) -> bool {
     !crate::config::test_instance::requested()
         || crate::config::test_instance::environment::provider_home("codex")

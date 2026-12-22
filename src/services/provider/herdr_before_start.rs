@@ -288,63 +288,9 @@ pub fn seal_untouched_exit(token: &CancelToken) -> bool {
     untouched
 }
 
-pub fn claude_observed_input(
-    cancel: Option<&super::CancelToken>,
-    start: impl FnOnce() -> crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart,
-    write: impl FnOnce() -> crate::services::claude_tui::host_input::InputRun,
-) -> Result<
-    crate::services::provider::herdr_before_start::InputRun<
-        crate::services::claude_tui::host_input::InputRun,
-    >,
-    String,
-> {
-    use crate::services::claude_tui::host_input::InputRun;
-    use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
-    use crate::services::provider::herdr_before_start::InputRun as HerdrInputRun;
-    let state = cancel
-        .filter(|_| {
-            super::cancel_token_claude_interrupt::herdr_stop_settlement_available()
-                || crate::services::tui_o::exact_submission::logical_key().is_some()
-        })
-        .and_then(CancelToken::herdr_interrupt_state);
-    let run = if let Some(state) = state {
-        let mut input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.prepare_input(&mut input) {
-            // Only a Herdr user stop closes input before it begins.
-            crate::services::claude_tui::owner_input::herdr_input_closed();
-            return Ok(HerdrInputRun::Closed);
-        }
-        crate::services::tui_o::exact_submission::begin_input()?;
-        let start = start();
-        input.execution = Some(start.execution_nonce.clone());
-        if !state.record_turn_start(start) {
-            return Err("herdr turn: the token already began another turn".into());
-        }
-        let run = write();
-        let observation = match &run {
-            InputRun::Applied => HerdrSubmission::Submitted,
-            InputRun::Indeterminate {
-                confirmed: 1,
-                cause: crate::services::claude_tui::host_input::StopCause::Send(_),
-            } => HerdrSubmission::Unknown,
-            _ => HerdrSubmission::Unsubmitted,
-        };
-        state.finish_input(
-            &mut input,
-            observation,
-            matches!(
-                run,
-                InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 }
-            ),
-        );
-        run
-    } else {
-        crate::services::tui_o::exact_submission::begin_input()?;
-        write()
-    };
-    Ok(HerdrInputRun::Ran(run))
-}
-
+pub use crate::services::tui_input::herdr_before_start::claude_observed_input;
+#[cfg(unix)]
+pub(crate) use crate::services::tui_input::herdr_before_start::codex_observed_input;
 #[cfg(any(test, feature = "test-support"))]
 static BOUNDARY_STOPS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::LazyLock::new(Default::default);

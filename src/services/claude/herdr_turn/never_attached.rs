@@ -3,11 +3,8 @@
 
 use tokio::runtime::Handle;
 
-use super::{HerdrTurn, HerdrTurnPorts, launch, launched};
+use super::{HerdrTurn, HerdrTurnPorts, launch, turn_entry};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-use crate::services::herdr_launch::{HerdrLaunchCommand, launch_herdr_session};
-use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-
 /// Probes the recorded pane of a Pending without evidence again; it never creates a pane.
 pub(super) fn probe_again(
     turn: &HerdrTurn<'_>,
@@ -15,17 +12,13 @@ pub(super) fn probe_again(
     ports: &dyn HerdrTurnPorts,
 ) -> Result<String, String> {
     let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
-    let never = |_: &PreparedIncarnation| -> Result<HerdrLaunchCommand, String> {
-        Err("a pending pane is never created again".into())
-    };
-    launched(runtime.block_on(launch_herdr_session(
+    turn_entry::reprobe_pending_pane(
+        runtime,
         turn.pool,
         launch(turn, None, false, ports.owner_port()),
-        never,
         host,
-    )))
+    )
 }
-
 /// Why the turn of execution `record`, whose session `session_id` logged no start or whose pane
 /// is not `proven` its provider's, is refused.
 pub(super) fn refusal(

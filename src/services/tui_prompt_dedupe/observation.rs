@@ -536,20 +536,15 @@ pub fn external_input_relay_lease(
     tmux_session_name: &str,
     channel_id: u64,
 ) -> Option<ExternalInputRelayLease> {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return None;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state
-        .external_input_relay_lease_by_tmux
-        .get(&PromptKey::new(&provider, tmux_session_name))
-        .and_then(|entry| match entry.value.channel_id {
-            Some(leased) if leased != channel_id => None,
-            _ => Some(entry.value.clone()),
-        })
+    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
+        state
+            .external_input_relay_lease_by_tmux
+            .get(&key)
+            .and_then(|entry| match entry.value.channel_id {
+                Some(leased) if leased != channel_id => None,
+                _ => Some(entry.value.clone()),
+            })
+    })
 }
 
 pub fn external_input_relay_lease_present(
@@ -566,23 +561,17 @@ fn clear_scoped_external_input_relay_lease(
     channel_id: u64,
     matches: impl FnOnce(&ExternalInputRelayLease) -> bool,
 ) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
-        return false;
-    };
-    let lease = &entry.value;
-    if lease.channel_id.is_some_and(|leased| leased != channel_id) || !matches(lease) {
-        return false;
-    }
-    state.external_input_relay_lease_by_tmux.remove(&key);
-    true
+    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
+        let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
+            return false;
+        };
+        let lease = &entry.value;
+        if lease.channel_id.is_some_and(|leased| leased != channel_id) || !matches(lease) {
+            return false;
+        }
+        state.external_input_relay_lease_by_tmux.remove(&key);
+        true
+    })
 }
 
 pub fn clear_external_input_relay_lease_if_matches(
@@ -627,16 +616,9 @@ pub fn clear_external_input_relay_lease_if_generation_matches(
 /// the post-terminal suppress guard from killing legitimate direct-input
 /// responses during the brief window before `record_prompt_anchor` lands.
 pub fn is_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state
-        .ssh_direct_observation_by_tmux
-        .contains_key(&PromptKey::new(&provider, tmux_session_name))
+    with_dedupe_key(provider, tmux_session_name, |state, key| {
+        state.ssh_direct_observation_by_tmux.contains_key(&key)
+    })
 }
 
 pub(super) fn clear_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) {
@@ -676,23 +658,17 @@ fn clear_ssh_direct_observation_pending_if_generation_matches(
     if expected_generation == SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED {
         return false;
     }
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    if state
-        .ssh_direct_observation_by_tmux
-        .get(&key)
-        .is_none_or(|entry| entry.value != expected_generation)
-    {
-        return false;
-    }
-    state.ssh_direct_observation_by_tmux.remove(&key);
-    true
+    with_dedupe_key(provider, tmux_session_name, |state, key| {
+        if state
+            .ssh_direct_observation_by_tmux
+            .get(&key)
+            .is_none_or(|entry| entry.value != expected_generation)
+        {
+            return false;
+        }
+        state.ssh_direct_observation_by_tmux.remove(&key);
+        true
+    })
 }
 
 pub fn record_suppressed_discord_origin_prompt(
@@ -700,14 +676,12 @@ pub fn record_suppressed_discord_origin_prompt(
     tmux_session_name: &str,
     prompt: &str,
 ) {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || prompt.trim().is_empty() {
+    if prompt.trim().is_empty() {
         return;
     }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.record_recent_observed_prompt(&provider, tmux_session_name, prompt);
+    with_dedupe_key(provider, tmux_session_name, |state, key| {
+        state.record_recent_observed_prompt(&key.provider, &key.key, prompt);
+    })
 }
 
 #[cfg(any(test, feature = "test-support"))]

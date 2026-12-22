@@ -48,12 +48,10 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch,
-    unplaced::{self, Resolution, Unplaced},
+    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch, turn_entry,
+    unplaced::{self, Resolution},
 };
-use crate::services::provider::cancel_token_claude_interrupt::{
-    HerdrTurnStart, herdr_stop_settlement_available,
-};
+use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
 use crate::services::provider::herdr_before_start::{
     self as before_start, InputRun as HerdrInputRun, claude_observed_input as observed_input,
 };
@@ -697,13 +695,8 @@ fn attach(
     nonce: &str,
     (session_id, resumed): (&str, bool),
 ) -> Result<Attached, String> {
-    let record = match runtime.block_on(load(turn.pool, &turn.owner)) {
-        HostedLookup::Found(found) => match found.record {
-            HostedRecord::Known(record) if record.execution_nonce == nonce => record,
-            other => return Err(format!("herdr turn: row moved on: {other:?}")),
-        },
-        other => return Err(format!("herdr turn: row unreadable: {other:?}")),
-    };
+    let record =
+        turn_entry::load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |_| true)?;
     if record.owner != turn.owner || record.state != HostedState::Pending {
         return Err("herdr turn: pending owner moved on".into());
     }
@@ -752,14 +745,14 @@ fn prompt_and_read(
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     let submitted = with_input_admission(|| {
-        match crate::services::claude_tui::owner_input::launch_hook() {
-            // The owner waiting on this thread writes the prompt as its own effect.
-            Some(hook) => {
+        crate::services::claude_tui::owner_input::dispatch_owned_or_direct(
+            attached,
+            |hook, attached| {
                 first_input::submit_owned(turn, hook, (lineage, notice), attached, &sender)
                     .map(Some)
-            }
-            None => first_input::submit(turn, attached, &sender),
-        }
+            },
+            |attached| first_input::submit(turn, attached, &sender),
+        )
     })?;
     let Some(submitted) = submitted else {
         return Ok(());

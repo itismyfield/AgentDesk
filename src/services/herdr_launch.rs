@@ -1464,3 +1464,6 @@ impl ChildLaunchPlan {
             .ok_or_else(|| "child writer admission changed".into())
     }
 }
+
+#[cfg(unix)]
+pub(crate) use crate::services::tui_input::turn_entry;

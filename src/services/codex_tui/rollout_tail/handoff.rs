@@ -46,7 +46,7 @@ pub(super) fn tail_latest_rollout_for_cwd_with_handoff_options<L: Into<PaneLiven
             cwd,
         )?;
         let rollout_path = PathBuf::from(&binding.output_path);
-        return tail_rollout_file_until_assistant_response_with_pane_busy_probe(
+        return tail_rollout(
             &rollout_path,
             binding.last_offset,
             binding.session_id,
@@ -55,12 +55,7 @@ pub(super) fn tail_latest_rollout_for_cwd_with_handoff_options<L: Into<PaneLiven
             is_alive,
             options,
         )
-        .map(|(read_result, outcome)| CodexTuiTailResult {
-            read_result,
-            rollout_path: outcome.rollout_path,
-            final_offset: outcome.final_offset,
-            session_id: outcome.session_id,
-        });
+        .map(CodexTuiTailResult::from);
     }
     let sessions_dir = options
         .launch_context
@@ -107,7 +102,7 @@ pub(super) fn tail_latest_rollout_for_cwd_with_handoff_options<L: Into<PaneLiven
         rollout_session_id.as_deref(),
         Some(0),
     );
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe(
+    tail_rollout(
         &rollout_path,
         0,
         None,
@@ -116,12 +111,7 @@ pub(super) fn tail_latest_rollout_for_cwd_with_handoff_options<L: Into<PaneLiven
         is_alive,
         options,
     )
-    .map(|(read_result, outcome)| CodexTuiTailResult {
-        read_result,
-        rollout_path: outcome.rollout_path,
-        final_offset: outcome.final_offset,
-        session_id: outcome.session_id,
-    })
+    .map(CodexTuiTailResult::from)
 }
 
 fn admitted_discovery(

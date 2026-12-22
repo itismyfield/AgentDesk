@@ -90,11 +90,7 @@ impl Registry {
         ticket: &Ticket,
         edit: impl FnOnce(&mut super::native::Settlement) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.fixture_registration(namespace, &ticket.key, |registration| {
-            let saved = registration
-                .native_settlement
-                .as_mut()
-                .ok_or("native fixture missing")?;
+        self.fixture_settlement_mut(namespace, ticket, "native fixture missing", |saved| {
             if !saved.matches_key_witness(ticket) {
                 return Err("native fixture ticket changed".into());
             }
@@ -353,22 +349,23 @@ impl Registry {
         proof: &super::native::barrier::Barrier,
     ) -> Result<bool, String> {
         proof.validate(&proof.namespace, &proof.ticket)?;
-        self.fixture_registration(&proof.namespace, &proof.ticket.key, |registration| {
-            let saved = registration
-                .native_settlement
-                .as_mut()
-                .ok_or("native fixture missing")?;
-            if saved.ticket != proof.ticket
-                || saved.extra.get("any_key") != Some(&Value::Bool(true))
-                || saved.outcome.is_some()
-            {
-                return Err("native fixture barrier mismatch".into());
-            }
-            let value = serde_json::to_value(proof).map_err(|error| error.to_string())?;
-            Ok(saved
-                .extra
-                .insert("foreign_prompt_barrier".into(), value.clone())
-                != Some(value))
-        })
+        self.fixture_settlement_mut(
+            &proof.namespace,
+            &proof.ticket,
+            "native fixture missing",
+            |saved| {
+                if saved.ticket != proof.ticket
+                    || saved.extra.get("any_key") != Some(&Value::Bool(true))
+                    || saved.outcome.is_some()
+                {
+                    return Err("native fixture barrier mismatch".into());
+                }
+                let value = serde_json::to_value(proof).map_err(|error| error.to_string())?;
+                Ok(saved
+                    .extra
+                    .insert("foreign_prompt_barrier".into(), value.clone())
+                    != Some(value))
+            },
+        )
     }
 }
