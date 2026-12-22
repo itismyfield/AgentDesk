@@ -72,16 +72,11 @@ fn commit(
     validate_current: impl FnOnce() -> io::Result<()>,
     executed: Option<PendingCheck<'_>>,
 ) -> io::Result<Fold> {
-    let channel = ownership_context(context)?;
-    let mut failure = None;
-    commit_with(channel, |writer| {
-        let plan = (|| -> io::Result<Planned> {
-            validate_current()?;
-            let records = ownership_records(channel)?;
-            if records.len() as u64 != writer.last_seq {
-                return Err(invalid("Codex writer/history revision mismatch"));
-            }
-            let fold = fold_records(context, &records)?;
+    commit_folded(
+        ownership_context(context)?,
+        context,
+        validate_current,
+        |seq, records, fold| {
             plan(
                 Request {
                     context,
@@ -90,10 +85,30 @@ fn commit(
                     published_at,
                     executed,
                 },
-                writer.last_seq,
+                seq,
                 &records,
                 fold,
             )
+        },
+    )?;
+    read_ownership(context)
+}
+fn commit_folded(
+    channel: u64,
+    context: &BindingContext,
+    validate_current: impl FnOnce() -> io::Result<()>,
+    build: impl FnOnce(u64, Vec<Logged>, Fold) -> io::Result<Planned>,
+) -> io::Result<Committed> {
+    let mut failure = None;
+    let committed = commit_with(channel, |writer| {
+        let plan = (|| -> io::Result<Planned> {
+            validate_current()?;
+            let records = ownership_records(channel)?;
+            if records.len() as u64 != writer.last_seq {
+                return Err(invalid("Codex writer/history revision mismatch"));
+            }
+            let fold = fold_records(context, &records)?;
+            build(writer.last_seq, records, fold)
         })();
         match plan {
             Ok(plan) => plan,
@@ -106,9 +121,8 @@ fn commit(
     if let Some(error) = failure {
         return Err(error);
     }
-    read_ownership(context)
+    Ok(committed)
 }
-
 struct Request<'a> {
     context: &'a BindingContext,
     claim: &'a Claim,
