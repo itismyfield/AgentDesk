@@ -109,9 +109,7 @@ impl Composer<'_> {
             Some(start) => start,
             None if self.ready_header() => return true,
             None => match composer_footer(lines.iter().copied().enumerate().rev()) {
-                Some((_, line)) if line.to_ascii_lowercase().ends_with(CONTINUE_HINT) => {
-                    return true;
-                }
+                Some((_, line)) if modal_legend(&line.to_ascii_lowercase()) => return true,
                 Some((at, status)) if Footer::read(status).is_some() => at,
                 _ => return false,
             },
@@ -227,7 +225,7 @@ fn startup_menu(lines: &[&str]) -> Option<(&'static str, &'static str)> {
     let choice = |prefix: &str| choices.iter().any(|line| line.starts_with(prefix));
     if (title("do you trust") || title("trust this folder?"))
         && (choice("yes, proceed") || choice("trust and continue"))
-        && (choice("no, exit") || choice("quit"))
+        && (choice("no, exit") || choice("quit") || choice("back to "))
     {
         Some((
             "folder trust",
@@ -266,13 +264,11 @@ fn option(line: &str) -> Option<&str> {
     numbered_choice(line, false)
 }
 
-const CONTINUE_HINT: &str = "press enter to continue";
-
 fn modal_legend(lower: &str) -> bool {
     [
         "enter to confirm",
         "esc to cancel",
-        CONTINUE_HINT,
+        "press enter to continue",
         "enter continue",
     ]
     .iter()

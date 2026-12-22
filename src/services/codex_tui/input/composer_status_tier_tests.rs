@@ -257,3 +257,34 @@ fn launch_and_submission_use_their_own_evidence_on_the_same_capture() {
         );
     }
 }
+
+#[test]
+fn codex_windows_without_a_composer_are_modal_and_live_composers_are_not() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+
+    let windows = include_str!("../../../../tests/fixtures/tui_input/codex-0.179.0-windows.txt");
+    let observed: Vec<_> = windows
+        .split("=== ")
+        .skip(1)
+        .map(|window| {
+            let (name, pane) = window.split_once('\n').unwrap();
+            (
+                name,
+                judge_pane(ShadowProvider::Codex, pane) == PaneVerdict::Modal,
+                screen::delivery_veto(pane),
+                modal::startup_modal(pane).map(|(reason, _)| reason),
+            )
+        })
+        .collect();
+    assert_eq!(
+        observed,
+        [
+            ("approval", true, Some(Veto::Modal), None),
+            ("trust", true, Some(Veto::Modal), Some("folder trust")),
+            ("idle", false, None, None),
+            ("busy", false, None, None),
+        ]
+    );
+}
