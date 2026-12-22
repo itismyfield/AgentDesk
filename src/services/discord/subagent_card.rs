@@ -21,7 +21,7 @@ use super::placeholder_live_events::{
 };
 use super::task_notification_delivery::background_child_completion::read_complete_lines;
 use crate::services::agent_protocol::{StatusEvent, SubagentSummary};
-use crate::services::claude_tui::activity::ChildCompletion;
+use crate::services::claude_tui::activity::{ChildCompletion, child_description};
 
 pub(super) const CONNECT: &str = "adk:bg:connect";
 
@@ -379,6 +379,15 @@ impl Tail {
                     child.finish(http, "알 수 없음", None).await?;
                 }
                 if child.running.is_none() {
+                    let description = if description.is_none() && child.description.is_empty() {
+                        let (path, agent) = (path.to_owned(), agent.clone());
+                        tokio::task::spawn_blocking(move || child_description(&path, &agent))
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        description
+                    };
                     if let Some(description) = description {
                         child.description = super::session_notice::preview(&description);
                     }

@@ -20,10 +20,10 @@ pub(super) struct Cursor {
     terminal: Option<bool>,
 }
 pub(super) fn path(source: &Source, id: &str) -> Option<PathBuf> {
-    rollout_path(&source.path, id)
+    child_path(&source.path, id, "jsonl")
 }
 
-fn rollout_path(parent: &Path, id: &str) -> Option<PathBuf> {
+fn child_path(parent: &Path, id: &str, extension: &str) -> Option<PathBuf> {
     (!id.is_empty()
         && id.len() <= 128
         && id
@@ -33,7 +33,7 @@ fn rollout_path(parent: &Path, id: &str) -> Option<PathBuf> {
         parent
             .with_extension("")
             .join("subagents")
-            .join(format!("agent-{id}.jsonl"))
+            .join(format!("agent-{id}.{extension}"))
     })
 }
 pub(super) fn read(
@@ -45,14 +45,8 @@ pub(super) fn read(
     read_rollout(&source.path, &source.native, id, at, previous)
 }
 
-fn read_rollout(
-    parent_path: &Path,
-    native: &str,
-    id: &str,
-    at: DateTime<Utc>,
-    previous: &mut Option<Cursor>,
-) -> Result<Option<bool>, ()> {
-    let path = rollout_path(parent_path, id).ok_or(())?;
+fn open_child(parent_path: &Path, id: &str, extension: &str) -> Result<(PathBuf, File), ()> {
+    let path = child_path(parent_path, id, extension).ok_or(())?;
     // Resolve accepted source-parent aliases without allowing links to redirect
     // the exact child subtree or transcript.
     let parent = parent_path.parent().ok_or(())?;
@@ -62,7 +56,27 @@ fn read_rollout(
     if fs::canonicalize(&path).map_err(|_| ())? != expected {
         return Err(());
     }
-    let mut file = File::open(&path).map_err(|_| ())?;
+    let file = File::open(&path).map_err(|_| ())?;
+    Ok((path, file))
+}
+
+pub fn child_description(parent: &Path, agent: &str) -> Option<String> {
+    let (_, file) = open_child(parent, agent, "meta.json").ok()?;
+    let meta: Value = serde_json::from_reader(BufReader::new(file.take(64 * 1024))).ok()?;
+    meta["description"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn read_rollout(
+    parent_path: &Path,
+    native: &str,
+    id: &str,
+    at: DateTime<Utc>,
+    previous: &mut Option<Cursor>,
+) -> Result<Option<bool>, ()> {
+    let (path, mut file) = open_child(parent_path, id, "jsonl")?;
     let meta = file.metadata().map_err(|_| ())?;
     #[cfg(unix)]
     let identity = {
