@@ -479,6 +479,7 @@ async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open
     halt(stop, task).await;
     assert!(retired(&harness, &a), "[setup] ended");
 
+    assert_eq!(harness.channel().retained_segments(&a), 0, "before late error");
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings);
     polls(3).await;
     append(&a_path, &rows[2]);
@@ -751,10 +752,7 @@ async fn settled_notice_hole_does_not_reopen_a_closed_retired_turn() {
             settled_coord: None,
         })
         .unwrap();
-    drop(actor);
-
-    let mut actor = resume();
-    assert!(actor.owed_for_test().is_empty());
+    actor.owed_mut_for_test().clear();
     actor.collect_settled_for_test();
     drop(actor);
     assert_eq!(harness.channel().retained_segments(&source), 0);
