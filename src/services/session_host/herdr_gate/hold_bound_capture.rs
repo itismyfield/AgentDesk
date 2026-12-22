@@ -326,7 +326,7 @@ mod tests {
     #[test]
     #[ignore = "reads this machine's live ~/.adk/release and Herdr server; run by hand with --nocapture"]
     fn live_idle_audit_table() {
-        use std::{path::Path, sync::Arc, time::Instant};
+        use std::{path::Path, sync::Arc};
 
         use super::super::HerdrTarget;
         use crate::config::session_hosts::approval_store::{
@@ -340,13 +340,14 @@ mod tests {
         use crate::services::claude_tui::activity;
         use crate::services::provider::ProviderKind;
         use crate::services::session_host::herdr::{
-            contract::HerdrTransport,
-            model::{HerdrCall, HerdrEndpoint, HerdrRequest, HerdrResult},
+            contract::{HerdrTransport, labeled_snapshot},
+            model::{HerdrCall, HerdrEndpoint, HerdrRequest},
             transport::{HerdrSocketConfig, HerdrSocketTransport},
             wire::LineJsonFraming,
         };
         use crate::services::tui_prompt_dedupe::{
-            TuiRuntimeBinding, binding_context, binding_events, with_tmux_entries_for_tests,
+            Instant, TuiRuntimeBinding, binding_context, binding_events,
+            with_tmux_entries_for_tests,
         };
         use crate::services::tui_turn_state::latest_provider_record_unix_nanos;
 
@@ -391,11 +392,14 @@ mod tests {
                 id: "idle-audit".into(),
                 request: HerdrRequest::SessionSnapshot {},
             };
-            let reply = transport.call(&call).0.unwrap();
-            let HerdrResult::SessionSnapshot { snapshot } = reply.body.unwrap() else {
-                panic!("{key} sent no snapshot");
+            let snapshot = match labeled_snapshot(&call, transport.call(&call).0) {
+                Ok(snapshot) => snapshot,
+                Err(why) => {
+                    println!("{key} | - | - | - | no snapshot: {why}");
+                    continue;
+                }
             };
-            for workspace in snapshot.workspaces.unwrap() {
+            for workspace in snapshot.workspaces.unwrap_or_default() {
                 let labelled = workspace.label.rsplit_once('#').map(|(_, nonce)| nonce);
                 let Some((nonce, context)) =
                     workspace.launch_token().or(labelled).and_then(|nonce| {
