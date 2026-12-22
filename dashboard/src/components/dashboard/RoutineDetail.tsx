@@ -1,12 +1,11 @@
 import { lazy, Suspense, useState, type ReactNode } from "react";
-import { ExternalLink, MessageSquare, Repeat2, X } from "lucide-react";
+import { ChevronRight, MessageSquare } from "lucide-react";
 import type { RoutineRecord, RoutineRunRecord } from "../../api";
-import { Badge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
 import { Loading, Skeleton } from "../../kit/free/skeleton-clean";
+import { StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
 import {
-  badgeTone,
   compactResultText,
   describeRoutinePurpose,
   describeRoutineSchedule,
@@ -23,14 +22,13 @@ import {
   statusLabel,
   statusTone,
   summarizeRoutineRunResult,
+  type RoutineTone,
 } from "./routineModel";
-import { RoutineSwatch } from "./RoutineScheduleRows";
 import { cx } from "./ui";
 
 const MarkdownContent = lazy(() => import("../common/MarkdownContent"));
 
-const sectionHeading = "m-0 text-xs font-medium leading-4 text-[var(--fg-muted)]";
-const card = "rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-1)]";
+const DOT_TONE: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]";
 
 function RoutineRunResultPayload({ error, result, t }: { error: string | null; result: unknown | null; t: TFunction }) {
@@ -41,63 +39,39 @@ function RoutineRunResultPayload({ error, result, t }: { error: string | null; r
   if (!hasError && !summary) return null;
 
   return (
-    <div className="mt-2 space-y-2">
+    <div className="mt-1 flex min-w-0 flex-col gap-1 text-xs leading-5 text-[var(--fg-dim)] [overflow-wrap:anywhere]">
       {hasError ? (
-        <div className="rounded-[var(--r-sm)] bg-[color-mix(in_oklch,var(--err)_12%,var(--bg-2))] px-2.5 py-2 text-xs leading-5 text-[var(--fg)]">
-          <div className="mb-1 text-[11px] font-semibold text-[var(--err)]">{t({ ko: "오류", en: "Error", ja: "エラー", zh: "错误" })}</div>
-          <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{errorText}</div>
-        </div>
+        <p className="m-0 whitespace-pre-wrap text-[var(--err)]">
+          <span className="sr-only">{t({ ko: "오류: ", en: "Error: ", ja: "エラー: ", zh: "错误：" })}</span>{errorText}
+        </p>
       ) : null}
-
-      {summary && summary.structured ? (
-        <div className="space-y-2 rounded-[var(--r-sm)] bg-[var(--bg-2)] px-2.5 py-2 text-[var(--fg)]">
-          {visibleSummary ? <p className="text-xs leading-5 [overflow-wrap:anywhere]">{visibleSummary}</p> : null}
-          {summary.assistantPreview ? (
-            <div className="space-y-1">
-              <div className="text-[11px] font-semibold text-[var(--fg-muted)]">
-                {t({ ko: "에이전트 응답", en: "Agent response", ja: "エージェント応答", zh: "智能体回复" })}
-              </div>
-              <p className="whitespace-pre-wrap text-xs leading-5 [overflow-wrap:anywhere]">{summary.assistantPreview}</p>
-            </div>
-          ) : null}
-          {summary.notes.length ? (
-            <div className="space-y-1">
-              {summary.notes.map((note) => (
-                <div key={note.key} className="text-xs leading-5 [overflow-wrap:anywhere]">
-                  <span className="font-medium text-[var(--fg-muted)]">{runResultNoteLabel(note.key, t)}:</span> <span>{note.value}</span>
-                </div>
-              ))}
-            </div>
-          ) : null}
+      {summary?.structured ? (
+        <>
+          {visibleSummary ? <p className="m-0">{visibleSummary}</p> : null}
+          {summary.assistantPreview ? <p className="m-0 whitespace-pre-wrap">{summary.assistantPreview}</p> : null}
+          {summary.notes.map((note) => (
+            <p key={note.key} className="m-0"><span className="text-[var(--fg-muted)]">{runResultNoteLabel(note.key, t)}</span> {note.value}</p>
+          ))}
           {summary.facts.length ? (
-            <div className="flex flex-wrap gap-1.5">
+            <p className="m-0 flex flex-wrap gap-x-3 text-[11px] leading-5">
               {summary.facts.map((fact) => (
-                <span
-                  key={`${fact.key}:${fact.value}`}
-                  className={cx(
-                    "inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-[var(--bg-1)] px-2 py-1 text-[11px] leading-4 text-[var(--fg)]",
-                    fact.mono ? "font-mono" : "",
-                  )}
-                >
-                  <span className="shrink-0 font-medium text-[var(--fg-muted)]">{runResultFactLabel(fact.key, t)}</span>
-                  <span className="min-w-0 break-all">{fact.value}</span>
+                <span key={`${fact.key}:${fact.value}`} className="min-w-0">
+                  <span className="text-[var(--fg-muted)]">{runResultFactLabel(fact.key, t)}</span>{" "}
+                  <span className={cx("break-all", fact.mono ? "font-mono" : "tabular-nums")}>{fact.value}</span>
                 </span>
               ))}
-            </div>
+            </p>
           ) : null}
-          {summary.rawPreview ? (
-            <details className="text-[11px] leading-5 text-[var(--fg-muted)]">
-              <summary className={cx("flex min-h-11 min-w-11 cursor-pointer select-none items-center rounded-md text-xs", focusRing)}>
-                {t({ ko: "원본 JSON", en: "Raw JSON", ja: "元JSON", zh: "原始 JSON" })}
-              </summary>
-              <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words font-mono text-[var(--fg)]">{summary.rawPreview}</pre>
-            </details>
-          ) : null}
-        </div>
-      ) : summary?.rawPreview ? (
-        <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-[var(--r-sm)] bg-[var(--bg-2)] px-2.5 py-2 font-mono text-[11px] leading-5 text-[var(--fg)]">
-          {summary.rawPreview}
-        </pre>
+        </>
+      ) : null}
+      {summary?.rawPreview ? (
+        <details className="group">
+          <summary className={cx("flex min-h-11 w-fit cursor-pointer items-center text-[var(--fg-muted)] select-none min-[900px]:min-h-7", focusRing)}>
+            <ChevronRight size={14} aria-hidden className="mr-1 transition-transform group-open:rotate-90" />
+            {t({ ko: "원본 보기", en: "Raw JSON", ja: "元JSON", zh: "原始 JSON" })}
+          </summary>
+          <pre className="m-0 max-h-36 overflow-auto font-mono text-[11px] leading-5 break-words whitespace-pre-wrap">{summary.rawPreview}</pre>
+        </details>
       ) : null}
     </div>
   );
@@ -105,9 +79,9 @@ function RoutineRunResultPayload({ error, result, t }: { error: string | null; r
 
 function DetailField({ label, value, mono = false }: { label: string; value: string | number | null | undefined; mono?: boolean }) {
   return (
-    <div className="min-w-0 px-3 py-2">
+    <div className="min-w-0 py-1.5">
       <dt className="text-xs leading-4 text-[var(--fg-muted)]">{label}</dt>
-      <dd className={cx("m-0 mt-1 min-w-0 text-[var(--fg)] [overflow-wrap:anywhere]", mono ? "font-mono text-xs leading-5" : "text-sm font-medium")}>
+      <dd className={cx("m-0 mt-0.5 min-w-0 text-[var(--fg)] [overflow-wrap:anywhere]", mono ? "font-mono text-xs leading-5" : "text-[13px] leading-5")}>
         {value ?? "-"}
       </dd>
     </div>
@@ -123,7 +97,7 @@ function ExpandableResult({ text, t }: { text: string; t: TFunction }) {
     <div data-testid="routine-last-result" className="min-w-0">
       <div
         className={cx(
-          "min-w-0 border-l-2 border-[var(--line)] pl-3 text-sm leading-6 text-[var(--fg)] [overflow-wrap:anywhere]",
+          "min-w-0 text-[13.5px] leading-6 text-[var(--fg)] [overflow-wrap:anywhere]",
           long && !expanded ? "max-h-12 overflow-hidden [mask-image:linear-gradient(to_bottom,black_55%,transparent)]" : "",
         )}
       >
@@ -142,8 +116,8 @@ function ExpandableResult({ text, t }: { text: string; t: TFunction }) {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="flex min-w-0 flex-col gap-2">
-      <h3 className={sectionHeading}>{title}</h3>
+    <section className="flex min-w-0 flex-col gap-1.5 border-t border-[var(--line-soft)] pt-4">
+      <h3 className="m-0 text-xs leading-4 font-semibold text-[var(--fg-muted)]">{title}</h3>
       {children}
     </section>
   );
@@ -159,55 +133,43 @@ export interface RoutineDetailBodyProps {
   localeTag: string;
   language: "ko" | "en" | "ja" | "zh";
   now: number;
+  agentName?: string;
+  action?: ReactNode;
 }
 
-/** Detail in the kit order: identity and actions, latest result, next run, settings, then run history. */
-export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsError, t, localeTag, language, now }: RoutineDetailBodyProps) {
+export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsError, t, localeTag, language, now, agentName, action }: RoutineDetailBodyProps) {
   const lastResult = runInputQueued(routine.last_run) ? runSummaryLabel(routine.last_run, t) : routine.last_result?.trim();
   const due = parseTime(routine.next_due_at);
   const paused = routine.status !== "enabled";
   const tone = statusTone(routine);
-  const note = "m-0 text-sm text-[var(--fg-faint)] [word-break:keep-all]";
+  const note = "m-0 text-[13px] leading-5 text-[var(--fg-muted)] [word-break:keep-all]";
+  const runLabel = (run: Parameters<typeof runSummaryLabel>[0]) => runSummaryLabel(run, t)?.replace(/^(최근|Last|前回|最近)\s?/, "") ?? run?.status;
 
   return (
-    <div className="flex min-w-0 flex-col gap-6" data-testid="routine-detail">
-      <section className="flex min-w-0 flex-col gap-3">
-        <div className="flex min-w-0 items-start gap-2.5">
-          <span className="inline-flex shrink-0 pt-1.5">
-            <RoutineSwatch tone={tone} outline={paused} />
-          </span>
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="font-mono text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">{routine.name}</span>
-            <span className="inline-flex flex-wrap items-center gap-x-1.5 text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">
-              <Repeat2 size={12} aria-hidden className="shrink-0" />
-              {describeRoutineSchedule(routine.schedule, language)}
-              {routine.agent_id ? ` · ${routine.agent_id}` : ""}
-            </span>
+    <div className="flex min-w-0 flex-col gap-4" data-testid="routine-detail">
+      <section className="flex min-w-0 flex-col gap-2">
+        <p className="m-0 flex flex-wrap items-center gap-x-1.5 text-[13px] leading-5 text-[var(--fg)]">
+          <StatusDot tone={DOT_TONE[tone]} />
+          <span>{statusLabel(routine, t)}</span>
+          <span className="text-[var(--fg-muted)]">· {describeRoutineSchedule(routine.schedule, language)}</span>
+        </p>
+        <p className="m-0 font-mono text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">{routine.name}</p>
+        {action || threadUrl ? (
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
+            {action}
+            {threadUrl ? (
+              <a
+                href={threadUrl}
+                target="_blank"
+                rel="noreferrer"
+                data-testid="routine-thread-link"
+                className={cx("inline-flex min-h-11 w-fit max-w-full items-center gap-1.5 rounded-[var(--r-sm)] text-[13px] font-medium text-[var(--accent-fg)] hover:underline min-[900px]:min-h-7", focusRing)}
+              >
+                <MessageSquare size={14} aria-hidden />
+                {t({ ko: "디스코드 스레드 열기", en: "Open Discord thread", ja: "Discord スレッドを開く", zh: "打开 Discord 帖子" })}
+              </a>
+            ) : null}
           </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={badgeTone(tone)} dot live={tone === "info"}>
-            {statusLabel(routine, t)}
-          </Badge>
-          {routine.last_run?.status ? (
-            <Badge tone={badgeTone(runStatusTone(routine.last_run.status))}>{runSummaryLabel(routine.last_run, t)}</Badge>
-          ) : null}
-        </div>
-        {threadUrl ? (
-          <a
-            href={threadUrl}
-            target="_blank"
-            rel="noreferrer"
-            data-testid="routine-thread-link"
-            className={cx(
-              "inline-flex min-h-11 w-fit max-w-full items-center gap-2 rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--bg-1)] px-4 text-sm font-medium text-[var(--fg)] transition-colors hover:bg-[var(--bg-3)]",
-              focusRing,
-            )}
-          >
-            <MessageSquare size={16} aria-hidden />
-            {t({ ko: "디스코드 스레드 열기", en: "Open Discord thread", ja: "Discord スレッドを開く", zh: "打开 Discord 帖子" })}
-            <ExternalLink size={14} aria-hidden />
-          </a>
         ) : null}
       </section>
 
@@ -225,10 +187,10 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
               : t({ ko: "일시정지되어 앞으로의 자동 실행이 멈췄어요.", en: "Paused, so upcoming automatic runs are on hold.", ja: "一時停止中のため自動実行は止まっています。", zh: "已暂停，后续自动运行已停止。" })}
           </p>
         ) : due != null ? (
-          <div className={cx(card, "flex min-h-11 items-center gap-3 px-3 py-2 text-sm")}>
-            <span className="whitespace-nowrap font-medium tabular-nums text-[var(--fg)]">{formatScheduleAbsolute(due, now, localeTag, t)}</span>
-            <span className="min-w-0 flex-1 text-xs text-[var(--fg-faint)]">{formatRelative(due, localeTag, now)}</span>
-          </div>
+          <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-[13.5px] leading-5">
+            <span className="font-medium whitespace-nowrap text-[var(--fg)] tabular-nums">{formatScheduleAbsolute(due, now, localeTag, t)}</span>
+            <span className="text-xs text-[var(--fg-muted)]">{formatRelative(due, localeTag, now)}</span>
+          </p>
         ) : (
           <p className={note}>
             {t({ ko: "예정된 실행이 없어요. 수동으로만 실행해요.", en: "No run is scheduled. It only runs manually.", ja: "予定された実行はありません。手動でのみ実行します。", zh: "没有计划运行，仅手动运行。" })}
@@ -237,19 +199,20 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
       </Section>
 
       <Section title={t({ ko: "설정", en: "Settings", ja: "設定", zh: "设置" })}>
-        <dl className={cx(card, "m-0 grid grid-cols-1 max-[359px]:[&>div:nth-child(n+2)]:border-t max-[359px]:[&>div:nth-child(n+2)]:border-[var(--line-soft)] min-[360px]:grid-cols-2 min-[360px]:[&>div:nth-child(n+3)]:border-t min-[360px]:[&>div:nth-child(n+3)]:border-[var(--line-soft)]")}>
+        <dl className="m-0 grid grid-cols-1 gap-x-4 min-[360px]:grid-cols-2">
           <DetailField label={t({ ko: "최근 실행", en: "Last run", ja: "前回実行", zh: "上次运行" })} value={formatDateTime(routine.last_run_at, localeTag)} />
-          <DetailField label={t({ ko: "담당", en: "Agent", ja: "担当", zh: "负责" })} value={routine.agent_id ?? "-"} />
+          <DetailField label={t({ ko: "담당", en: "Agent", ja: "担当", zh: "负责" })} value={agentName ?? routine.agent_id} />
           <DetailField label={t({ ko: "실행 방식", en: "Input target", ja: "入力先", zh: "输入目标" })} value={routine.effective_execution_mode ?? "-"} />
           {routine.pause_reason ? (
             <DetailField label={t({ ko: "멈춘 이유", en: "Why paused", ja: "停止理由", zh: "暂停原因" })} value={routine.pause_reason} />
           ) : null}
         </dl>
-        <details className={cx(card, "px-3")}>
-          <summary className={cx("flex min-h-11 cursor-pointer select-none items-center rounded-md text-sm font-medium text-[var(--fg-dim)]", focusRing)}>
+        <details className="group">
+          <summary className={cx("flex min-h-11 w-fit cursor-pointer select-none items-center rounded-[var(--r-sm)] text-[13px] font-medium text-[var(--fg-dim)] min-[900px]:min-h-8", focusRing)}>
+            <ChevronRight size={14} aria-hidden className="mr-1 transition-transform group-open:rotate-90" />
             {t({ ko: "고급 정보", en: "Advanced", ja: "詳細情報", zh: "高级信息" })}
           </summary>
-          <dl className="m-0 -mx-3 border-t border-[var(--line-soft)] pb-2">
+          <dl className="m-0">
             <DetailField label={t({ ko: "스크립트", en: "Script", ja: "スクリプト", zh: "脚本" })} value={routine.script_ref ?? "-"} mono />
             <DetailField label={t({ ko: "루틴 ID", en: "Routine ID", ja: "ルーチン ID", zh: "例程 ID" })} value={routine.id} mono />
             <DetailField label={t({ ko: "스레드 ID", en: "Thread ID", ja: "スレッド ID", zh: "帖子 ID" })} value={routine.discord_thread_id ?? "-"} mono />
@@ -260,7 +223,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
 
       <Section title={t({ ko: "실행 기록", en: "Run history", ja: "実行履歴", zh: "运行记录" })}>
         {runsLoading ? (
-          <Loading label={t({ ko: "실행 기록을 불러오는 중", en: "Loading runs", ja: "実行履歴を読み込み中", zh: "正在加载运行记录" })} className={cx(card, "flex flex-col gap-3 px-3 py-3")}>
+          <Loading label={t({ ko: "실행 기록을 불러오는 중", en: "Loading runs", ja: "実行履歴を読み込み中", zh: "正在加载运行记录" })} className="flex flex-col gap-3 py-2">
             {[72, 56, 64].map((width) => (
               <span key={width} className="flex items-center justify-between gap-3">
                 <Skeleton width={`${width}%`} height={10} line={20} />
@@ -273,7 +236,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
         ) : runs.length === 0 ? (
           <p className={note}>{t({ ko: "아직 실행 기록이 없어요.", en: "No runs yet.", ja: "実行履歴はまだありません。", zh: "还没有运行记录。" })}</p>
         ) : (
-          <ul className={cx(card, "m-0 list-none divide-y divide-[var(--line-soft)] px-3 py-0")} data-testid="routine-run-history">
+          <ul className="m-0 list-none divide-y divide-[var(--line-soft)] p-0" data-testid="routine-run-history">
             {runs.slice(0, 8).map((run) => (
               <li key={run.id} className="py-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -281,9 +244,9 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
                     {formatDateTime(run.started_at, localeTag)}
                     {run.finished_at ? ` → ${formatDateTime(run.finished_at, localeTag)}` : ""}
                   </span>
-                  <Badge tone={badgeTone(runStatusTone(run.status))}>
-                    {runSummaryLabel(run, t)?.replace(/^(최근|Last|前回|最近)\s?/, "") ?? run.status}
-                  </Badge>
+                  <span className="inline-flex shrink-0 items-center gap-1.5 text-xs leading-5" style={{ color: toneText(DOT_TONE[runStatusTone(run.status)]) }}>
+                    <StatusDot tone={DOT_TONE[runStatusTone(run.status)]} />{runLabel(run)}
+                  </span>
                 </div>
                 <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />
               </li>
@@ -295,66 +258,8 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
   );
 }
 
-/** Title shown above the detail: the plain-language purpose. */
 export function routineDetailTitle(routine: RoutineRecord | null, t: TFunction): string {
   return routine
     ? describeRoutinePurpose(routine, t)
     : t({ ko: "루틴 상세", en: "Routine detail", ja: "ルーチン詳細", zh: "例程详情" });
-}
-
-/** Wide-screen split pane: the same detail beside the list, with a close button that hands focus back. */
-export function RoutineDetailPane({
-  routine,
-  t,
-  onClose,
-  children,
-}: {
-  routine: RoutineRecord | null;
-  t: TFunction;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <aside
-      aria-label={t({ ko: "루틴 상세", en: "Routine detail", ja: "ルーチン詳細", zh: "例程详情" })}
-      data-testid="routine-detail-pane"
-      className="flex min-h-0 min-w-0 flex-col rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-2)]"
-    >
-      {routine ? (
-        <>
-          <header className="flex items-start justify-between gap-2 border-b border-[var(--line-soft)] py-2 pl-4 pr-2">
-            <h2 className="m-0 min-w-0 py-2.5 text-[15px] font-medium leading-[22px] text-[var(--fg)] [overflow-wrap:anywhere]">
-              {routineDetailTitle(routine, t)}
-            </h2>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<X size={16} aria-hidden />}
-              aria-label={t({ ko: "상세 닫기", en: "Close detail", ja: "詳細を閉じる", zh: "关闭详情" })}
-              className="shrink-0"
-              onClick={onClose}
-            />
-          </header>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
-        </>
-      ) : (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-12 text-center">
-          <span className="grid h-9 w-9 place-items-center rounded-[var(--r-sm)] bg-[var(--bg-2)] text-[var(--fg-muted)]" aria-hidden>
-            <Repeat2 size={18} />
-          </span>
-          <p className="m-0 text-sm font-medium text-[var(--fg)]">
-            {t({ ko: "선택한 루틴이 없어요", en: "No routine selected", ja: "ルーチンが選択されていません", zh: "未选择例程" })}
-          </p>
-          <p className="m-0 max-w-[16rem] text-xs leading-5 text-[var(--fg-muted)] [word-break:keep-all]">
-            {t({
-              ko: "루틴을 고르면 다음 실행과 최근 결과가 보여요",
-              en: "Pick a routine to see its next run and latest results",
-              ja: "ルーチンを選ぶと次回実行と前回結果が表示されます",
-              zh: "选择例程即可查看下次运行和最近结果",
-            })}
-          </p>
-        </div>
-      )}
-    </aside>
-  );
 }
