@@ -338,27 +338,42 @@ mod tests {
             );
         }
 
-        // A fresh upload can already be expired if its period ended eight days ago.
-        let (status, expired) = put_note(&app, note(&date(9), &date(8), "expired")).await;
-        assert_eq!(status, StatusCode::OK, "{expired}");
-        assert_eq!(listed_titles(&app).await, ["newest", "second"]);
-        let expired_path = format!("/release-notes/{}", expired["id"]);
-        assert_eq!(
-            send(&app, Method::GET, &expired_path, None).await.0,
-            StatusCode::NOT_FOUND
-        );
-
+        let (status, old) = put_note(&app, note(&date(31), &date(30), "month-old")).await;
+        assert_eq!(status, StatusCode::OK, "{old}");
         let today = date(0);
         let (status, body) = put_note(&app, note(&today, &today, "today")).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["expired_deleted"], json!(1));
-        let (left,): (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM release_notes WHERE title = 'expired'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(left, 0);
-        assert_eq!(listed_titles(&app).await, ["today", "newest", "second"]);
+        assert_eq!(body["expired_deleted"], json!(0));
+        let old_path = format!("/release-notes/{}", old["id"]);
+        let (status, full) = send(&app, Method::GET, &old_path, None).await;
+        assert_eq!(status, StatusCode::OK, "{full}");
+        assert_eq!(full["title"], json!("month-old"));
+        let all = ["today", "newest", "second", "month-old"];
+        assert_eq!(listed_titles(&app).await, all);
+
+        put_note(&app, note(&date(32), &date(30), "same-end")).await;
+        let mut pages = Vec::new();
+        let mut path = "/release-notes?limit=2".to_owned();
+        loop {
+            let (status, page) = send(&app, Method::GET, &path, None).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            let notes = page["notes"].as_array().unwrap();
+            pages.push(notes.iter().map(|n| n["title"].clone()).collect::<Vec<_>>());
+            let Some(cursor) = page["next_cursor"].as_str() else {
+                assert_eq!(page.get("next_cursor"), Some(&Value::Null));
+                break;
+            };
+            path = format!("/release-notes?limit=2&cursor={cursor}");
+        }
+        let expected = [
+            vec!["today", "newest"],
+            vec!["second", "month-old"],
+            vec!["same-end"],
+        ];
+        assert_eq!(json!(pages), json!(expected));
+        let (status, body) = send(&app, Method::GET, "/release-notes?cursor=bad", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["context"]["reason"], json!("invalid_cursor"));
         drop(pool);
         fixture.drop().await;
     }
@@ -457,26 +472,13 @@ mod tests {
         big.push(0);
         upload(&name, "image/png", &big, StatusCode::PAYLOAD_TOO_LARGE).await;
 
-        let expired = format!("{}-8679-old.png", today - Days::new(8));
-        upload(&expired, "image/png", &png, StatusCode::NO_CONTENT).await;
-        let hidden = asset(&app, &expired, None).await;
-        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
-        assert_eq!(hidden.headers()[header::CACHE_CONTROL], "no-store");
-        let expired_exists = async || {
-            sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM release_note_assets WHERE name = $1)",
-            )
-            .bind(&expired)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        };
-        assert!(expired_exists().await);
+        let old = format!("{}-8679-old.png", today - Days::new(30));
+        upload(&old, "image/png", &png, StatusCode::NO_CONTENT).await;
         let date = today.to_string();
         let (status, body) = put_note(&app, note(&date, &date, "published")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["expired_deleted"], 0);
-        assert!(!expired_exists().await);
+        verify(&old, "image/png", &png).await;
         verify(&name, "image/png", &black).await;
         drop(app);
         drop(pool);
