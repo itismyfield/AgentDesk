@@ -937,15 +937,15 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     .await
     .unwrap();
     assert_schema_objects(&pool, dm_drop.0, dm_drop.1).await;
-    let legacy: (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
-        "SELECT routines.execution_node, routine_runs.run_spec
+    let legacy: (Option<String>, Option<serde_json::Value>, bool) = sqlx::query_as(
+        "SELECT routines.execution_node, routine_runs.run_spec, routines.post_prompt
          FROM routines JOIN routine_runs ON routines.id = routine_runs.routine_id
          WHERE routine_runs.id = 'legacy-run'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(legacy, (None, None));
+    assert_eq!(legacy, (None, None, true));
     let bytes: i64 =
         sqlx::query_scalar("SELECT original_bytes FROM prompt_manifest_layers WHERE id=$1")
             .bind(legacy_layer)

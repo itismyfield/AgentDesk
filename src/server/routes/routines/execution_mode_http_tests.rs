@@ -827,10 +827,7 @@ async fn quickjs_routine_view_hides_retired_engine_options_pg() {
         "script_ref": "daily.js", "status": "enabled",
         "updated_at": "2026-01-01T00:00:00Z", "wake_on_check": false,
     });
-    assert_eq!(
-        serde_json::to_string(&get_view(&state, "golden").await).unwrap(),
-        serde_json::to_string(&expected).unwrap()
-    );
+    assert_eq!(get_view(&state, "golden").await, expected);
 
     pool.close().await;
     db.drop().await;
