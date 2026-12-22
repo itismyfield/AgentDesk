@@ -66,8 +66,8 @@ export default function ReleaseNotesPage() {
       <EmptyState
         title={tr("아직 릴리스 노트가 없어요", "No release notes yet")}
         text={tr(
-          "매일 09:00에 바뀐 것을 정리해 올려요. 7일이 지난 노트는 지워져요.",
-          "A note about what changed arrives daily at 09:00. Notes older than 7 days are removed.",
+          "매일 09:00에 바뀐 것을 정리해 올려요.",
+          "A note about what changed arrives daily at 09:00.",
         )}
       />
     );
