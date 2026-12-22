@@ -81,7 +81,7 @@ fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() 
             None
         )
         .as_deref(),
-        Some("Bash")
+        Some("Bash · 목록")
     );
 
     let bash = |command: &str| {
