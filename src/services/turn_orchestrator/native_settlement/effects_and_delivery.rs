@@ -60,14 +60,10 @@ impl EffectCapture {
                     || row["born_generation"].as_u64() != Some(episode.generation)
                     || row["turn_nonce"].as_str() != Some(episode.turn_nonce.as_str())
                     || (target.host == "tmux"
-                        && attribution
-                            .live
-                            .as_ref()
-                            .and_then(|live| live.ticket.source.as_ref())
-                            .is_some_and(|source| {
-                                row["session_id"] != source.session_id
-                                    || row["output_path"].as_str() != source.transcript.to_str()
-                            }))
+                        && attribution.source.as_ref().is_some_and(|source| {
+                            row["session_id"] != source.session_id
+                                || row["output_path"].as_str() != source.transcript.to_str()
+                        }))
                     || row["save_generation"].as_u64().is_none()
                     || row["updated_at"].as_str().is_none_or(str::is_empty)
                 {
@@ -248,11 +244,56 @@ impl EffectEvent {
     }
 }
 
+impl AttemptPhase {
+    pub(super) fn effect(&self) -> Option<&EffectDebt> {
+        match self {
+            Self::OutcomeCommitted { effect, .. } | Self::CleanupDone { effect, .. } => {
+                effect.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_effect(&mut self, debt: EffectDebt) -> Result<(), Refusal> {
+        match self {
+            Self::OutcomeCommitted {
+                effect, outcome, ..
+            }
+            | Self::CleanupDone {
+                effect, outcome, ..
+            } if effect.is_none() && *outcome == debt.outcome => {
+                *effect = Some(Box::new(debt));
+                Ok(())
+            }
+            _ => Err(Refusal::EffectMismatch),
+        }
+    }
+}
+
+impl Attempt {
+    fn effect_mut(&mut self) -> Result<&mut EffectDebt, Refusal> {
+        match &mut self.phase {
+            AttemptPhase::OutcomeCommitted {
+                effect: Some(effect),
+                ..
+            } => Ok(effect),
+            _ => Err(Refusal::EffectMismatch),
+        }
+    }
+}
+
+impl State {
+    pub(super) fn effects(&self) -> impl Iterator<Item = (&AttemptId, &EffectDebt)> {
+        self.attempts
+            .iter()
+            .filter_map(|(id, input)| Some((id, input.phase.effect()?)))
+    }
+}
+
 impl ChannelSettlement {
     pub fn pending_effects(&self) -> impl Iterator<Item = (&AttemptId, &EffectDebt)> {
         self.committed
-            .effects
-            .iter()
+            .effects()
             .filter(|(_, debt)| debt.next.is_some())
     }
 
@@ -289,10 +330,11 @@ impl ChannelSettlement {
                 if !self.effect_ready(&attempt) {
                     return Ok(false);
                 }
-                let debt = next
-                    .effects
+                let input = next
+                    .attempts
                     .get_mut(&attempt)
-                    .ok_or(Refusal::EffectMismatch)?;
+                    .ok_or(Refusal::UnknownAttempt)?;
+                let debt = input.phase.effect().ok_or(Refusal::EffectMismatch)?;
                 if debt.next.is_none()
                     || debt
                         .claim
@@ -301,12 +343,12 @@ impl ChannelSettlement {
                 {
                     return Ok(false);
                 }
-                let input = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
-                debt.claim = Some(Stamp {
+                let stamp = Stamp {
                     epoch: self.epoch,
                     revision,
                     digest: debt.digest(&attempt, self.channel, input)?,
-                });
+                };
+                input.effect_mut()?.claim = Some(stamp);
                 Ok(true)
             }
             EffectEvent::Ack(claim, confirmation) => {
@@ -314,7 +356,11 @@ impl ChannelSettlement {
                 if self.effect_claim(id).as_ref() != Some(claim.as_ref()) {
                     return Err(Refusal::EffectMismatch);
                 }
-                let debt = next.effects.get_mut(id).ok_or(Refusal::EffectMismatch)?;
+                let debt = next
+                    .attempts
+                    .get_mut(id)
+                    .ok_or(Refusal::UnknownAttempt)?
+                    .effect_mut()?;
                 use EffectConfirmation::*;
                 use EffectStep::*;
                 debt.next = match (claim.step, confirmation) {
@@ -406,7 +452,7 @@ impl ChannelSettlement {
         covered_by_owner: bool,
     ) -> Result<bool, Refusal> {
         let outcome = command.outcome().ok_or(Refusal::InvalidOutcome)?;
-        if let Some(existing) = next.effects.get(&attempt) {
+        if let Some(existing) = next.attempts.get(&attempt).and_then(|a| a.phase.effect()) {
             if existing.capture_digest != capture_digest(&capture)? || existing.outcome != outcome {
                 return Err(Refusal::EffectMismatch);
             }
@@ -437,11 +483,11 @@ impl ChannelSettlement {
             let evidence = &proof["evidence"];
             let (start, end) =
                 serde_json::from_value::<(u64, u64)>(evidence["absorbed_range"].clone()).ok()?;
-            let live = input.attribution.as_ref()?.live.as_ref()?;
-            let source = live.ticket.source.as_ref()?;
+            let live = input.attribution.as_ref()?;
+            let source = live.source.as_ref()?;
             let closer = evidence["closer_range"].get(0)?.as_u64()?;
             (evidence["namespace"] == attempt.namespace
-                && evidence["ticket"]["key"] == live.ticket.key
+                && evidence["ticket"]["key"] == serde_json::to_value(&live.key).ok()?
                 && matches!(
                     outcome.disposition,
                     Disposition::Executed | Disposition::Cancelled
@@ -502,13 +548,15 @@ impl ChannelSettlement {
             && let Some(live) = next
                 .attempts
                 .get_mut(&attempt)
-                .and_then(|input| input.attribution.as_mut()?.live.as_mut())
+                .and_then(|input| input.attribution.as_mut())
         {
             live.absorbed_membership = Some(range);
         }
-        next.effects.insert(
-            attempt,
-            EffectDebt {
+        next.attempts
+            .get_mut(&attempt)
+            .ok_or(Refusal::UnknownAttempt)?
+            .phase
+            .set_effect(EffectDebt {
                 capture_digest: capture_digest(&capture)?,
                 reason: capture.reason.clone(),
                 primary,
@@ -518,8 +566,7 @@ impl ChannelSettlement {
                 next: Some(first),
                 claim: None,
                 superseded: false,
-            },
-        );
+            })?;
         Ok(true)
     }
 
@@ -533,7 +580,7 @@ impl ChannelSettlement {
     }
 
     pub fn effect_claim(&self, id: &AttemptId) -> Option<EffectClaim> {
-        let debt = self.committed.effects.get(id)?;
+        let debt = self.attempt(id)?.phase.effect()?;
         let stamp = debt.claim.as_ref()?;
         let step = debt.next?;
         let input = self.committed.attempts.get(id)?;
@@ -558,16 +605,18 @@ impl ChannelSettlement {
     }
 
     pub fn queue_eligible(&self, attempt: &AttemptId) -> bool {
-        self.committed.effects.get(attempt).is_some_and(|debt| {
-            debt.next.is_none()
-                && debt.primary
-                && !debt.superseded
-                && self
-                    .committed
-                    .clear
-                    .as_ref()
-                    .is_none_or(|clear| !clear.withholds_wake(attempt))
-        })
+        self.attempt(attempt)
+            .and_then(|a| a.phase.effect())
+            .is_some_and(|debt| {
+                debt.next.is_none()
+                    && debt.primary
+                    && !debt.superseded
+                    && self
+                        .committed
+                        .clear
+                        .as_ref()
+                        .is_none_or(|clear| !clear.withholds_wake(attempt))
+            })
     }
 }
 
@@ -633,5 +682,108 @@ impl ChannelStore {
         )))
         .await?;
         Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delivery {
+    pub channel: u64,
+    pub primary: u64,
+    pub execution: String,
+    pub evidence: String,
+    pub messages: BTreeSet<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PendingDelivery {
+    pub(super) delivery: Delivery,
+    received: bool,
+    pending: BTreeSet<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeliveryEvent {
+    Import(Delivery),
+    Receipt(Delivery),
+    Ack(Delivery, u64),
+}
+
+impl State {
+    pub(super) fn delivery_event(
+        &mut self,
+        channel: u64,
+        event: DeliveryEvent,
+    ) -> Result<bool, Refusal> {
+        let delivery = match &event {
+            DeliveryEvent::Import(d) | DeliveryEvent::Receipt(d) | DeliveryEvent::Ack(d, _) => d,
+        };
+        if delivery.channel != channel
+            || delivery.primary == 0
+            || delivery.execution.is_empty()
+            || delivery.evidence.is_empty()
+            || delivery.messages.contains(&0)
+        {
+            return Err(Refusal::EffectMismatch);
+        }
+        let key = delivery.primary;
+        if let Some(old) = self.deliveries.get(&key) {
+            if old.delivery != *delivery {
+                return Err(Refusal::EffectMismatch);
+            }
+        } else if matches!(event, DeliveryEvent::Import(_)) {
+            self.deliveries.insert(
+                key,
+                PendingDelivery {
+                    delivery: delivery.clone(),
+                    received: false,
+                    pending: delivery.messages.clone(),
+                },
+            );
+            return Ok(true);
+        } else {
+            return Err(Refusal::EffectMismatch);
+        }
+        let debt = self
+            .deliveries
+            .get_mut(&key)
+            .ok_or(Refusal::EffectMismatch)?;
+        let changed = match event {
+            DeliveryEvent::Import(_) => false,
+            DeliveryEvent::Receipt(_) => !std::mem::replace(&mut debt.received, true),
+            DeliveryEvent::Ack(_, id) if debt.received && debt.delivery.messages.contains(&id) => {
+                debt.pending.remove(&id)
+            }
+            _ => return Err(Refusal::EffectMismatch),
+        };
+        if debt.received && debt.pending.is_empty() {
+            self.deliveries.remove(&key);
+        }
+        Ok(changed)
+    }
+}
+
+impl ChannelStore {
+    pub async fn delivery_event(&mut self, event: DeliveryEvent) -> Result<(), StoreError> {
+        self.commit_event(SettlementEvent::Delivery(event))
+            .await
+            .map(|_| ())
+    }
+
+    pub fn has_pending_reactions(&self) -> bool {
+        self.settlement()
+            .committed
+            .deliveries
+            .values()
+            .any(|d| d.received && !d.pending.is_empty())
+    }
+
+    pub fn pending_reactions(&self) -> Vec<(Delivery, u64)> {
+        self.settlement()
+            .committed
+            .deliveries
+            .values()
+            .filter(|d| d.received)
+            .flat_map(|d| d.pending.iter().map(move |id| (d.delivery.clone(), *id)))
+            .collect()
     }
 }

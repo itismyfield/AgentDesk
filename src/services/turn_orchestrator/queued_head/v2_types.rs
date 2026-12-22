@@ -20,6 +20,8 @@ use super::{HeadPhase, PendingQueueItem, QueueIdentity};
 use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
 
+mod closed;
+pub(crate) use closed::{Closed, ClosedEntry};
 pub(crate) mod cold_source;
 pub(crate) mod effort_restart;
 #[cfg(any(test, feature = "test-support"))]
@@ -28,27 +30,18 @@ pub mod previous_v2;
 pub(crate) mod retry_wait;
 pub mod rotation;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(remote = "SnapshotV2")]
 pub struct SnapshotV2 {
     pub(crate) version: u32,
+    #[serde(flatten, with = "queued_items")]
     pub items: Vec<PendingQueueItem>,
     pub head_injection: Option<InputAttempt>,
     pub retained_inputs: Vec<RetainedInput>,
-    /// Inputs refused for good: no body, only what blocks a second admission and owes a notice.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) refused_inputs: Vec<RefusedInput>,
-    /// The fixed deadline of each front readiness held before any attempt.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) readiness_holds: Vec<ReadinessHold>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) unkeyed_attempts: Vec<UnkeyedAttempt>,
-    /// The delay notices of each original held before any key: stage, open request and message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) hold_notices: Vec<HoldNotice>,
-    /// Fronts refused for good before any attempt, kept like `refused_inputs`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) refused_fronts: Vec<RefusedFront>,
-    pub terminal_identities: Vec<TerminalIdentity>,
+    #[serde(flatten)]
+    pub(crate) closed: Closed,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) native_clear: Option<(uuid::Uuid, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -64,6 +57,7 @@ pub struct SnapshotV2 {
     pub(crate) admission_sequence: u64,
     /// Which admission ticket each queued, attempted or settled input came in under.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(getter = "SnapshotV2::stored_binds")]
     pub(crate) admission_binds: Vec<AdmissionBind>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) routine_withdrawals: std::collections::BTreeMap<String, RoutineWithdrawal>,
@@ -76,7 +70,8 @@ pub struct SnapshotV2 {
     pub(crate) effort_restart: Option<effort_restart::EffortRestart<PendingQueueItem>>,
     /// The front's retry wait and the last wait number issued.
     #[serde(default, skip_serializing_if = "retry_wait::Waits::is_unused")]
-    pub retry: retry_wait::Waits,
+    #[serde(getter = "SnapshotV2::stored_retry")]
+    pub(super) retry: retry_wait::Waits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<rotation::RotationIntent>,
 }
@@ -111,8 +106,10 @@ pub(crate) struct AdmissionBind {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum BindAt {
-    /// The queued item at `index`, whose canonical digest is `item`.
-    Queued { index: usize, item: String },
+    #[serde(rename = "queued")]
+    Slot { index: usize, item: String },
+    #[serde(skip)]
+    Queued { item: String },
     /// A retained input that was never attempted.
     Opaque,
     Attempt {
@@ -251,8 +248,7 @@ pub(crate) struct UnkeyedAttempt {
 /// What stays of an input the owner refused for good; nothing here can run again.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct RefusedInput {
-    /// The refused unit and its one attempt, as its notice and the history name it.
-    pub(crate) input: AttemptRef,
+    pub(crate) input: RefusalKey,
     pub(crate) members: Vec<RefusedMember>,
     pub(crate) reason: String,
     pub(crate) notice: NoticeIntent,
@@ -390,28 +386,144 @@ pub(crate) struct HoldNotice {
     pub(crate) delivered: bool,
 }
 
-/// The front original a refusal before any attempt names; it carries no attempt by construction.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct FrontRef {
-    pub(crate) identity: QueueIdentity,
-}
-
-/// A front refused for good before any attempt: what blocks its sources and the notice it owes.
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct RefusedFront {
-    pub(crate) input: FrontRef,
-    pub(crate) members: Vec<RefusedMember>,
-    pub(crate) reason: String,
-    pub(crate) notice: NoticeIntent,
-    pub(crate) refused_at_ms: u64,
+pub(crate) struct RefusalKey {
+    pub(crate) identity: QueueIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) attempt: Option<AttemptIdentity>,
 }
 
-impl RefusedFront {
-    /// Whether any source of this refusal is `message`.
-    pub(crate) fn names(&self, message: u64) -> bool {
-        self.members.iter().any(|member| {
-            let id = &member.identity;
-            id.primary == message || id.sources.iter().any(|s| s.message_id == message)
-        })
+impl RefusalKey {
+    pub(crate) fn matches(&self, key: &AttemptRef) -> bool {
+        self.identity == key.identity && self.attempt.as_ref() == Some(&key.attempt)
+    }
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FrontRetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<retry_wait::RetryWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host_retries: Option<retry_wait::HostRetryBudget>,
+}
+
+impl SnapshotV2 {
+    fn stored_retry(&self) -> retry_wait::Waits {
+        retry_wait::Waits {
+            seq: self.retry.seq,
+            front: self.front_retry().cloned().unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn front_retry(&self) -> Option<&retry_wait::FrontRetry> {
+        self.items.first()?.entry.retry.as_deref()
+    }
+
+    pub fn retry_wait(&self) -> Option<&retry_wait::RetryWait> {
+        self.front_retry()?.wait.as_ref()
+    }
+
+    pub(super) fn push_item(&mut self, item: PendingQueueItem) {
+        self.admission_binds
+            .retain(|bind| !matches!(bind.at, BindAt::Slot { .. }));
+        self.items.push(item);
+    }
+
+    pub(crate) fn binds(&self) -> impl Iterator<Item = &AdmissionBind> {
+        self.items
+            .iter()
+            .flat_map(|item| &item.entry.binds)
+            .chain(&self.admission_binds)
+    }
+
+    pub(crate) fn queued_binds(&self, at: usize) -> impl Iterator<Item = &AdmissionBind> {
+        self.items
+            .get(at)
+            .into_iter()
+            .flat_map(|item| &item.entry.binds)
+    }
+
+    pub(crate) fn stored_binds(&self) -> Vec<AdmissionBind> {
+        let mut binds = Vec::new();
+        for (index, entry) in self.items.iter().enumerate() {
+            for mut bind in entry.entry.binds.iter().cloned() {
+                if let BindAt::Queued { item } = bind.at {
+                    bind.at = BindAt::Slot { index, item };
+                }
+                binds.push(bind);
+            }
+        }
+        binds.extend(self.admission_binds.iter().cloned());
+        binds
+    }
+}
+
+impl Serialize for SnapshotV2 {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SnapshotV2 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut snapshot = Self::deserialize(deserializer)?;
+        for mut bind in std::mem::take(&mut snapshot.admission_binds) {
+            if let BindAt::Slot { index, ref item } = bind.at
+                && let Some(entry) = snapshot.items.get_mut(index)
+            {
+                bind.at = BindAt::Queued { item: item.clone() };
+                entry.entry.binds.push(bind);
+            } else {
+                snapshot.admission_binds.push(bind);
+            }
+        }
+        let retry = std::mem::take(&mut snapshot.retry.front);
+        if (retry.wait.is_some() || retry.host_retries.is_some())
+            && let Some(item) = snapshot.items.first_mut()
+        {
+            item.entry.retry = Some(Box::new(retry));
+        }
+        Ok(snapshot)
+    }
+}
+
+mod queued_items {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(bound(deserialize = "I: Deserialize<'de>, H: Deserialize<'de>"))]
+    struct Records<I, H> {
+        items: I,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        readiness_holds: Vec<H>,
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        items: &[PendingQueueItem],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Records {
+            items,
+            readiness_holds: items
+                .iter()
+                .filter_map(|item| item.entry.readiness.as_deref())
+                .collect(),
+        }
+        .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<PendingQueueItem>, D::Error> {
+        let Records {
+            mut items,
+            readiness_holds,
+        } = Records::<Vec<PendingQueueItem>, ReadinessHold>::deserialize(deserializer)?;
+        for hold in readiness_holds {
+            if let Some(item) = items.iter_mut().find(|item| hold.matches_item(item)) {
+                item.entry.readiness = Some(Box::new(hold));
+            }
+        }
+        Ok(items)
     }
 }
