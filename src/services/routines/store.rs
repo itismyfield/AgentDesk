@@ -1,3 +1,4 @@
+mod decision_wait;
 mod definition_reads;
 mod scheduled_claim;
 mod terminal_outcomes;
@@ -35,6 +36,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::db::decisions::requests::NewRequest;
 use crate::services::scheduling::{next_due_after, next_due_after_anchor, validate_schedule};
 
 use super::execution_mode::{ExecutionDefinition, ProviderChoice};
@@ -51,6 +53,7 @@ pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
 /// and are conservatively excluded from auto-resume.
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
+pub const PAUSE_REASON_DECISION: &str = "decision";
 
 pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
     terminal_failure_pause_reason(pause_on_terminal_failure).is_some()
@@ -216,7 +219,7 @@ impl RoutineStore {
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
-              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
               AND updated_at < $1
             ORDER BY updated_at ASC
             LIMIT 500
@@ -564,6 +567,7 @@ struct CloseRun<'a> {
     next_due_at: NextDueAtUpdate,
     pause_routine: bool,
     pause_reason: Option<&'a str>,
+    decision: Option<&'a NewRequest<'a>>,
 }
 
 impl RoutineStore {

@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 import yaml
+from scripts.check_relay_authority_contract import JUDGE_IF, JUDGE_NAME
 from scripts.ci.script_check_registry import registry_text
 
 
@@ -82,19 +83,19 @@ class E2eScenarioLaneWiring(unittest.TestCase):
 
     def assert_required(self, path: Path) -> None:
         judge = workflow_jobs(path)["required_contexts"]
-        self.assertEqual(judge["if"], "${{ always() }}")
+        self.assertEqual(judge["if"], JUDGE_IF)
         self.assertLessEqual({"rust_build", "rust_tests", "test_evidence"}, set(judge["needs"]))
         sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
         import nextest_required
         sys.path.pop(0)
-        self.assertEqual(judge["name"], nextest_required.GATE)
+        self.assertEqual(judge["name"], JUDGE_NAME)
         self.assertIn("relay-authority-contract", nextest_required.CONTEXTS)
 
     def test_shared_workflow_rejects_a_missing_census_dependency(self) -> None:
         jobs = {
             "rust_build": {"steps": [{"run": FLOOR_COMMAND}]},
             "required_contexts": {
-                "name": "CI required", "if": "${{ always() }}", "needs": ["rust_tests", "test_evidence"],
+                "name": JUDGE_NAME, "if": JUDGE_IF, "needs": ["rust_tests", "test_evidence"],
             },
         }
         with tempfile.TemporaryDirectory() as tmp:

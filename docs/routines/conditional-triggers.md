@@ -58,6 +58,43 @@ Exit 0 sends the registered prompt and bounded stdout as one input. Exit nonzero
 
 Set `one_shot: true` to finish on the first committed input and `expires_at` to an RFC 3339 time with an offset to stop without sending at or after that time. The routine shows `pause_reason: "completed"` or `"expired"` and cannot be resumed. An input accepted before the cutoff can still reach its channel afterward. Register a new routine to watch again.
 
+## Wait for a decision
+
+Return `pause` with `decision` to ask the operator in the Decision forum and stop until they answer:
+
+```js
+tick(ctx) {
+  if (ctx.trigger?.source === "decision") {
+    if (ctx.trigger.outcome !== "selected") return { action: "skip", reason: "not_approved" };
+    return { action: "agent", prompt: `Continue with ${ctx.trigger.option_key}` };
+  }
+  return {
+    action: "pause",
+    decision: {
+      title: "Ship build 42?",
+      context: "Tests pass. Shipping restarts the service once.",
+      options: [{ label: "Ship", key: "ship" }, { label: "Do not ship", key: "reject" }],
+      expiresAt: new Date(Date.parse(ctx.now) + 6 * 3600 * 1000).toISOString(),
+    },
+  };
+}
+```
+
+`title`, `context`, `options` and `expiresAt` are required, and `expiresAt` must be in the future. Options follow the `POST /api/decisions` rules: two to five, distinct names, optional `key`, `detail` and `recommendation_percent`, and the same 1,400-unit limit on the whole question. The option key `reject` means rejection. The routine needs an agent, whose primary channel selects the forum. An invalid question fails the run and stores no request.
+
+The request and the pause commit together. While waiting, the routine has `pause_reason: "decision"` and raises no long-pause alert. The wait ends as follows:
+
+| Outcome | Waiting run | Routine |
+|---|---|---|
+| `selected` | `succeeded` | enabled and due immediately |
+| `rejected` (key `reject`, or closed without a choice) | `skipped`, `result_json.reason` `decision_rejected` | enabled on its normal schedule |
+| `expired` | `skipped`, `decision_expired` | enabled on its normal schedule |
+| `post_failed` (Discord refused the post) | `skipped`, `decision_post_failed` | enabled on its normal schedule |
+
+A choice committed before the expiry is processed wins, even past `expiresAt`. A routine without a schedule waits for a manual run after any outcome except `selected`.
+
+The next scheduled or manual tick receives `ctx.trigger` with `source: "decision"`, `outcome`, `option_key`, `label` and `request_id`. `option_key` and `label` are null when nothing was chosen. That tick does not run the declared check. The answer is given again until a tick that received it ends as `succeeded`, `skipped` or `paused`, so an interrupted or failed tick does not lose it. Webhook runs neither receive nor consume it. If an operator pauses or resumes the routine during the wait, the answer ends only the waiting run and leaves the routine as the operator set it; an answer that arrives after a later tick has finished is recorded but not delivered.
+
 ## Token webhooks
 
 Declare `metadata: {hook: true}` and attach with `"hook": true`. Save `hook.path` from the 201 response to use as the POST URL. The response uses `Cache-Control: no-store`. Reattach to obtain a new token if the original is lost. Use a browser-guard-approved Host and a direct loopback or tailnet connection. The sender uses the issued URL as delivered. Dashboard and CLI users on the tokenless tailnet installation do not enter a server bearer token.

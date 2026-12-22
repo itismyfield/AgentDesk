@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import yaml
 
+from scripts.check_relay_authority_contract import JUDGE_NAME
 from scripts.ci.script_check_registry import registry_text
 
 
@@ -429,7 +430,7 @@ class Parser(unittest.TestCase):
     def test_mirror_contracts_match_the_trusted_workflow(self):
         jobs = workflow_copy("ci-pr.yml")["jobs"]
         judge = jobs["required_contexts"]
-        self.assertEqual(judge["name"], nextest_required.GATE)
+        self.assertEqual(judge["name"], JUDGE_NAME)
         self.assertEqual([s["run"] for s in judge["steps"] if s.get("name") == retry.JUDGE_STEP],
                          ["python3 scripts/ci/nextest_ci.py required-gate"])
         judged = {job for groups in nextest_required.CONTEXTS.values() for group, _ in groups for job in group}
