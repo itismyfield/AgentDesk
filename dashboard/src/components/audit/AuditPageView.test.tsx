@@ -66,7 +66,7 @@ describe("AuditPageView", () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <MemoryRouter initialEntries={["/audit"]}>
+          <MemoryRouter initialEntries={["/agents/prompts"]}>
             <AuditPageView isKo agents={AGENTS} isMobileViewport={false} />
           </MemoryRouter>
         </QueryClientProvider>,
@@ -99,7 +99,7 @@ describe("AuditPageView", () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <MemoryRouter initialEntries={["/audit?tab=anchors"]}>
+          <MemoryRouter initialEntries={["/agents/prompts?tab=anchors"]}>
             <AuditPageView isKo agents={AGENTS} isMobileViewport={false} />
           </MemoryRouter>
         </QueryClientProvider>,
@@ -128,7 +128,7 @@ describe("AuditPageView", () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <MemoryRouter initialEntries={["/audit?tab=anchors&agent=adk-main"]}>
+          <MemoryRouter initialEntries={["/agents/prompts?tab=anchors&agent=adk-main"]}>
             <AuditPageView isKo={false} agents={AGENTS} isMobileViewport={true} />
           </MemoryRouter>
         </QueryClientProvider>,

@@ -129,7 +129,7 @@ export function buildHomeActiveWorkModel({
           runningNode.assignee && assigneeLabel
             ? { id: runningNode.assignee, name: assigneeLabel }
             : undefined,
-        href: "/campaigns",
+        href: "/projects",
       };
       break;
     }
@@ -209,7 +209,7 @@ export function HomeActiveWorkCard({
     <SectionCard
       title={tr("진행 중 작업 흐름", "Active work flow")}
       count={hasIssues ? activeWork.issues.length : null}
-      aside={<HeaderLink to="/campaigns">{tr("캠페인 보기", "See campaigns")}</HeaderLink>}
+      aside={<HeaderLink to="/projects">{tr("캠페인 보기", "See campaigns")}</HeaderLink>}
       testId="home-active-work"
       className={className}
     >
@@ -272,7 +272,7 @@ export function HomeCampaignsCard({
       <SectionCard
         title={tr("캠페인", "Campaigns")}
         count={campaigns.data && !(unreadable && rows.length === 0) ? rows.length : null}
-        aside={<HeaderLink to="/campaigns">{tr("모두 보기", "See all")}</HeaderLink>}
+        aside={<HeaderLink to="/projects">{tr("모두 보기", "See all")}</HeaderLink>}
         testId="home-campaigns"
         className={className}
       >

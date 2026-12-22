@@ -13,8 +13,7 @@ import { Modal } from "../common/overlay/Modal";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { WidgetState } from "../common/WidgetState";
 import { CampaignBatchTracker } from "./CampaignBatchTracker";
-import CampaignBoard from "./CampaignBoard";
-import { legacyBoard } from "./campaignBoardModel";
+import ProjectBoard from "../projects/ProjectBoard";
 import CampaignDetail from "./CampaignDetail";
 import CampaignList, { EntrySplit } from "./CampaignList";
 import { campaignIssueLabel } from "./campaignModel";
@@ -210,7 +209,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
       recent={{ title: tr("최근 바뀐 작업", "Recently changed tasks"), entries: recentTaskChanges(legacyTasks, tr) }}
       selectedId={node} controls={controls} onOpen={setNode} language={language} tr={tr} />}
     relations={campaign.nodes.length > 0 && <CampaignRelations campaign={campaign} live={live[campaign.id]} selectedId={node} onOpen={setNode} onEdit={phone ? undefined : startEdit} tr={tr} />}
-    board={(controls) => <CampaignBoard columns={legacyBoard(campaign.nodes, live[campaign.id])} tasks={legacyTasks} selectedId={node} controls={controls} onOpen={setNode} language={language} tr={tr} />}
+    board={(controls) => <ProjectBoard tasks={legacyTasks} selectedId={node} controls={controls} onOpen={setNode} language={language} tr={tr} />}
     pipeline={<CampaignPipeline campaign={campaign} tasks={legacyTasks} tr={tr} />}
     task={openNode ? { id: openNode.id, label: campaignIssueLabel(openNode), body: <CampaignNodeDetails key={openNode.id} campaign={campaign} node={openNode} live={live[campaign.id]?.[openNode.id]} tr={tr} onSaved={onSaved}
       editing={drafts[`${campaign.id}:${openNode.id}`] ?? null} onDraftChange={(draft, expected) => onDraftChange(`${campaign.id}:${openNode.id}`, draft, expected)} /> } : null}

@@ -69,7 +69,7 @@ export default function AgentFormModal({
     setConfirmAuditOpen(false);
     onClose();
     if (!agentId) return;
-    const target = `/audit?agent=${encodeURIComponent(agentId)}`;
+    const target = `/agents/prompts?agent=${encodeURIComponent(agentId)}`;
     if (inRouter) navigate(target);
     else window.location.assign(target);
   };

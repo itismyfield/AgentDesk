@@ -27,7 +27,7 @@ export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
 
 export type HomeLegacySummary = HomeLegacyCampaignSummary;
 
-export const CAMPAIGNS_PATH = "/campaigns";
+export const CAMPAIGNS_PATH = "/projects";
 
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
 const DISPLAY_PROVIDERS = ["claude", "codex", "gemini", "copilot", "antigravity", "api"] as const;
@@ -501,7 +501,7 @@ export function buildTodoItems({ legacy, tr, isKo }: {
         chip: tr("승인 대기", "Approval"),
         title: formatTodoIssueTitle(cardTitle(node.title ?? node.id), issue),
         detail: join(campaign.title, ago(node.updated_at)),
-        to: `/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`,
+        to: `/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`,
         agentId: node.assignee ?? null,
       });
     }
@@ -801,7 +801,7 @@ function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
     title: campaign.title,
     status: join(label, tr(`작업 ${total}개`, `${total} tasks`)),
     tone,
-    to: `/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`,
+    to: `/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`,
     ratio: total ? counts.completed / total : null,
     line: join(
       tr(`${total}개 중 ${counts.completed}개 끝남`, `${counts.completed} of ${total} done`),

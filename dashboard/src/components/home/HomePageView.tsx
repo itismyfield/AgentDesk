@@ -29,6 +29,7 @@ import {
   useAgentTurns,
   usePolled,
 } from "./useHomeData";
+import { useProjectScope } from "../projects/workspaces";
 
 /** v3 home: 3-second unified triage + collapsed empty banner, agents & unlinked lanes, campaigns, routines, usage. */
 export default function HomePageView({
@@ -46,7 +47,9 @@ export default function HomePageView({
 }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const { sessions, setSessions, sessionsFailed, refreshAgents } = useWorkspace();
-  const campaigns = usePolled(loadHomeCampaigns, 60_000);
+  const shared = useProjectScope()?.digest;
+  const ownCampaigns = usePolled(loadHomeCampaigns, 60_000, !shared);
+  const campaigns = shared ?? ownCampaigns;
   const health = usePolled(loadHomeHealth, 30_000);
   const usage = usePolled(loadHomeUsage, 60_000);
   const runtime = usePolled(loadRuntimeConfig, 300_000);

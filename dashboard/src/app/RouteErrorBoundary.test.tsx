@@ -217,7 +217,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
 
     const breadcrumb = container.querySelector('[data-testid="topbar-breadcrumb"]')!;
     expect(breadcrumb.querySelector(".sr-only")?.textContent).toBe("에이전트");
-    expect(breadcrumb.textContent).toContain("에이전트와 스킬, 연결 세션을 관리해요.");
+    expect(breadcrumb.textContent).toContain("AgentDesk/에이전트");
 
     const trigger = container.querySelector<HTMLButtonElement>('[data-testid="topbar-running-now"] .aui-running-now-trigger')!;
     await act(async () => {
@@ -426,7 +426,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       await act(async () => {
         root.render(
           <QueryClientProvider client={client}>
-            <MemoryRouter initialEntries={["/audit"]}>
+            <MemoryRouter initialEntries={["/routines"]}>
               <OverlayProvider>
                 <WorkspaceProvider
                   initialAgents={[]}
@@ -456,9 +456,9 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
 
       const sheet = container.querySelector<HTMLElement>("#app-mobile-more-menu")!;
       const closeBtn = sheet.querySelector<HTMLButtonElement>('[aria-label="더 보기 닫기"]')!;
-      const auditItem = sheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-audit"]')!;
-      expect(auditItem.hasAttribute("data-autofocus")).toBe(true);
-      expect(document.activeElement).toBe(auditItem);
+      const currentItem = sheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-routines"]')!;
+      expect(currentItem.hasAttribute("data-autofocus")).toBe(true);
+      expect(document.activeElement).toBe(currentItem);
       expect(document.activeElement).not.toBe(closeBtn);
 
       const homeTab = container.querySelector<HTMLButtonElement>('[data-testid="app-mobile-tab-home"]')!;
@@ -470,9 +470,9 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       });
 
       const reopenedSheet = container.querySelector<HTMLElement>("#app-mobile-more-menu")!;
-      const routinesItem = reopenedSheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-routines"]')!;
-      expect(routinesItem.hasAttribute("data-autofocus")).toBe(true);
-      expect(document.activeElement).toBe(routinesItem);
+      const firstItem = reopenedSheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-my-tasks"]')!;
+      expect(firstItem.hasAttribute("data-autofocus")).toBe(true);
+      expect(document.activeElement).toBe(firstItem);
       expect(document.activeElement).not.toBe(reopenedSheet.querySelector('[aria-label="더 보기 닫기"]'));
     } finally {
       window.matchMedia = originalMatchMedia;

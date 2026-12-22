@@ -68,7 +68,7 @@ let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  window.history.replaceState(null, "", "/campaigns"); // a selection written to the URL must not leak into the next test
+  window.history.replaceState(null, "", "/projects"); // a selection written to the URL must not leak into the next test
   const storage = new Map<string, string>();
   Object.defineProperty(window, "localStorage", {
     configurable: true,
@@ -538,7 +538,7 @@ it("filters campaigns by title or ID from the list search box", async () => {
 });
 
 it("syncs the active campaign detail sub-tab with view= in the URL while omitting the default overview tab", async () => {
-  window.history.replaceState(null, "", "/campaigns?mode=legacy&campaign=ongoing&view=relations");
+  window.history.replaceState(null, "", "/projects?mode=legacy&campaign=ongoing&view=relations");
   await render();
   expect(container.querySelector(".campaign-relations")).not.toBeNull();
   expect(window.location.search).toBe("?mode=legacy&campaign=ongoing&view=relations");
@@ -667,16 +667,13 @@ it("falls back to a right-side slide-over Drawer when docking would leave < 520p
     expect(dockedAside?.querySelector("[data-docked] .campaign-node-detail h3")?.textContent).toBe("Review current head");
     expect(container.querySelector<HTMLElement>(".campaign-detail")?.style.paddingRight).not.toBe("");
 
-    // Also verify toolbar size="sm" alignment in Connections and folded done column polish in Stage board
+    // Also verify toolbar size="sm" alignment in Connections and the folded done column in the board
     await act(async () => button("Connections").click());
     expect(container.querySelector('.campaign-node-picker [data-size="sm"]')).not.toBeNull();
     expect(container.querySelector('.campaign-relations header button[data-size="sm"][data-variant="secondary"]')).not.toBeNull();
 
     await act(async () => button("Stage board").click());
-    const foldedCol = container.querySelector<HTMLElement>("[data-folded-column]");
-    expect(foldedCol?.className).toContain("max-w-[10.5rem]");
-    const showLatestBtn = foldedCol?.querySelector<HTMLButtonElement>("button");
-    expect(showLatestBtn?.className).toContain("whitespace-nowrap");
+    expect(container.querySelector('[data-board-column="done"]')?.textContent).toContain("Show latest 1");
   } finally {
     rectSpy.mockRestore();
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });

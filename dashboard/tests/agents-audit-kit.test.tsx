@@ -545,7 +545,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     });
     await flush();
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('[data-testid="router-loc"]')?.textContent).toBe("/audit?agent=agent-ada");
+    expect(container.querySelector('[data-testid="router-loc"]')?.textContent).toBe("/agents/prompts?agent=agent-ada");
   });
 
   it("aligns PromptAuditDetail TreeView line numbers with trimmed CodeBlock lines and suppresses false session-copy notice on 0-anchor sessions", async () => {

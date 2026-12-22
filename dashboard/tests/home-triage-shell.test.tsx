@@ -346,19 +346,19 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
 });
 
 describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats tab, and CommandPalette", () => {
-  it("promotes stats to mobile primary tabs and defines the 900px-1120px tablet rail query (including 1032px)", () => {
-    expect(MOBILE_PRIMARY_ROUTE_IDS).toEqual(["home", "campaigns", "agents", "stats"]);
+  it("keeps home, decisions, projects and agents on the phone tab bar and defines the 900px-1120px tablet rail query (including 1032px)", () => {
+    expect(MOBILE_PRIMARY_ROUTE_IDS).toEqual(["home", "decisions", "projects", "agents"]);
     expect(TABLET_RAIL_MEDIA_QUERY).toBe("(min-width: 900px) and (max-width: 1279px)");
   });
 
-  it("renders AppSidebar as a 64px icon-only rail when collapsed and marks PageFrame header inert during full-window focus", async () => {
+  it("renders AppSidebar as a narrow icon-only rail when collapsed and marks PageFrame header inert during full-window focus", async () => {
     const onToggle = vi.fn();
     await renderWithProviders(
       <ShellWindowFocusContext.Provider value={true}>
         <AppSidebar
           collapsed={true}
           onToggleCollapsed={onToggle}
-          currentRouteId="campaigns"
+          currentRouteId="projects"
           iconForRoute={iconForRoute}
           isKo={true}
           routes={PRIMARY_ROUTES}
@@ -374,7 +374,7 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     );
     const nav = container.querySelector('[data-testid="app-sidebar-nav"]')!;
     expect(nav.getAttribute("data-collapsed")).toBe("true");
-    expect(nav.className).toContain("w-16");
+    expect(nav.className).toContain("w-[52px]");
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="app-sidebar-toggle"]')!.click();
     });

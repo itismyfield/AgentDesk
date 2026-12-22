@@ -159,7 +159,7 @@ export default function CommandPalette({
         hint: tr(`원장 캠페인 · 작업 ${campaign.nodes?.length ?? 0}개`, `Ledger campaign · ${campaign.nodes?.length ?? 0} tasks`),
         icon: <Layers />,
         keywords: searchTerms(campaign.id, campaign.title, campaign.status),
-        onSelect: pick(() => onNavigate(`/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`)),
+        onSelect: pick(() => onNavigate(`/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`)),
       }));
 
     const taskCommands: CommandMenuCommand[] = [];
@@ -175,7 +175,7 @@ export default function CommandPalette({
           hint: searchTerms(campaign.title, node.status).join(" · ") || undefined,
           icon: <Hash />,
           keywords: searchTerms(node.id, issueTag, issueNum, node.title, campaign.title, node.status),
-          onSelect: pick(() => onNavigate(`/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`)),
+          onSelect: pick(() => onNavigate(`/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`)),
         });
       }
     }

@@ -68,7 +68,7 @@ function AuditJumpButton({ agentId, onNavigateAudit, tr }: {
   agentId: string; onNavigateAudit?: () => boolean | void; tr: (ko: string, en: string) => string;
 }) {
   const inRouter = useInRouterContext(), navigate = useNavigate();
-  const target = `/audit?agent=${encodeURIComponent(agentId)}`;
+  const target = `/agents/prompts?agent=${encodeURIComponent(agentId)}`;
   const go = () => {
     if (onNavigateAudit?.() === false) return;
     if (inRouter) navigate(target);
