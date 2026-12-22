@@ -184,7 +184,7 @@ impl Fixture {
             tokio::spawn(async move { axum::serve(listener, api).await.unwrap() }).abort_handle();
         registry
             .set_utility_bot_http_for_tests(
-                crate::domain::bot_role::UtilityBotRole::Announce,
+                crate::domain::bot_role::UtilityBotRole::Command,
                 http.clone(),
             )
             .await;
@@ -325,7 +325,7 @@ fn input(text: &str, origin: Option<&str>) -> Value {
 async fn announce_audit_records_verified_actor_once_pg() {
     use crate::api_caller_observability::AuthStrength;
     use crate::domain::outbound::key::ManualOutboundDeliveryId;
-    use crate::services::discord::announce_audit::AnnounceActor;
+    use crate::services::discord::command_audit::CommandActor;
     use crate::services::discord::outbound::send_gate::{
         ManualOutboundOptions, send_message_with_backends_and_delivery_options,
     };
@@ -446,15 +446,15 @@ async fn announce_audit_records_verified_actor_once_pg() {
             None,
             Some(delivery_id),
             ManualOutboundOptions {
-                announce_audit_actor: Some(actor),
+                command_audit_actor: Some(actor),
                 ..Default::default()
             },
         )
     };
-    let (status, posted) = send(AnnounceActor::from(AuthStrength::Loopback)).await;
+    let (status, posted) = send(CommandActor::from(AuthStrength::Loopback)).await;
     assert_eq!(status, "200 OK", "{posted}");
     let posted: Value = serde_json::from_str(&posted).unwrap();
-    let (status, duplicate) = send(AnnounceActor::from(AuthStrength::ServerAdmin)).await;
+    let (status, duplicate) = send(CommandActor::from(AuthStrength::ServerAdmin)).await;
     assert_eq!(status, "200 OK", "{duplicate}");
     let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
     assert_eq!(duplicate["delivery"], "duplicate");
@@ -522,7 +522,7 @@ async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(body["error"], "could not persist announce audit intent");
+    assert_eq!(body["error"], "could not persist command audit intent");
     assert_eq!(f.discord_posts.load(Ordering::SeqCst), 0);
     f.close().await;
 }
@@ -530,7 +530,7 @@ async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_pg() {
     use crate::api_caller_observability::AuthStrength;
-    use crate::services::discord::announce_audit::{self, AnnounceActor};
+    use crate::services::discord::command_audit::{self, CommandActor};
 
     const CHANNEL: u64 = 7_811_347;
     const TOKEN: &str = "announce-intent-fixture-bearer";
@@ -592,9 +592,9 @@ async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_
     assert_eq!(audit_count().await.unwrap(), 0);
 
     let intent = await_within(
-        announce_audit::begin_post(
+        command_audit::begin_post(
             &f.pool,
-            AnnounceActor::from(AuthStrength::ServerAdmin),
+            CommandActor::from(AuthStrength::ServerAdmin),
             CHANNEL,
         ),
         WAIT_CAP,

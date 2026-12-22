@@ -987,7 +987,7 @@ fn installed_runtime_guide_fits_after_binding_and_is_absent_from_headless() {
                 .unwrap()
                 .trim_end()
                 .replace("{{bot.name}}", &bot)
-                .replace("{{bot.announce}}", "announce")
+                .replace("{{bot.command}}", "command")
                 .replace("{{bot.notify}}", "notify")
                 .replace("{{channel_id}}", &id_text)
                 .replace("{{sendfile_key}}", &key)
@@ -995,7 +995,7 @@ fn installed_runtime_guide_fits_after_binding_and_is_absent_from_headless() {
         assert!(expected.chars().count() <= 2_000);
         for required in [
             bot.as_str(),
-            "announce",
+            "command",
             "notify",
             &id_text,
             &key,

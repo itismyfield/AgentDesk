@@ -142,7 +142,6 @@ fn parse_channel_id(raw: &str) -> AppResult<ChannelId> {
         .map_err(|_| AppError::bad_request("invalid channel id"))
 }
 
-/// Limit the announce bot proxy to operator-authorized channels.
 /// Threads inherit role bindings, and message reads can also allow exact IDs.
 async fn ensure_channel_read_allowed(
     read: &DiscordRead<'_>,
@@ -296,18 +295,18 @@ impl<'a> DiscordRead<'a> {
         Self {
             api_base,
             deadline: Duration::from_secs(10),
-            token: live_announce_token,
+            token: live_command_token,
             mapped: live_role_mapped,
         }
     }
 }
 
 fn token_missing() -> AppError {
-    AppError::internal("announce bot token not found").with_code(ErrorCode::Discord)
+    AppError::internal("command bot token not found").with_code(ErrorCode::Discord)
 }
 
-fn live_announce_token() -> Option<String> {
-    crate::credential::read_bot_token(crate::domain::bot_role::UtilityBotRole::Announce.alias())
+fn live_command_token() -> Option<String> {
+    crate::credential::read_utility_bot_token(crate::domain::bot_role::UtilityBotRole::Command)
 }
 
 fn live_role_mapped(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
@@ -548,7 +547,7 @@ pub async fn channel_info(
     let base = discord_api_base_url();
     ensure_channel_read_allowed(&DiscordRead::live(&base), channel_id, &[]).await?;
 
-    let token = live_announce_token().ok_or_else(token_missing)?;
+    let token = live_command_token().ok_or_else(token_missing)?;
     let url = format!("{base}/channels/{}", channel_id.get());
     match adk_runtime::services::discord_http::build_discord_reqwest_client()
         .get(&url)
