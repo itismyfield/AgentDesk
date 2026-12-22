@@ -1886,3 +1886,228 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+async fn restarted_hold(
+    shared: &Arc<SharedData>,
+    channel: u64,
+    (nonce, message): (&str, u64),
+    source: &crate::domain::human_input::native_source::Source,
+) -> settlement::AttemptId {
+    use super::native_redesign_red::{r3_keyed, r3_reserve_at};
+    use crate::services::discord::turn_finalizer::native_effects::execution_context;
+
+    let mut input = crate::services::discord::inflight::InflightTurnState::new(
+        ProviderKind::Claude,
+        channel,
+        None,
+        7,
+        message,
+        0,
+        nonce.into(),
+        None,
+        source.target["owner"].as_str().map(str::to_owned),
+        None,
+        None,
+        0,
+    );
+    input.session_key = Some("fixture-host:held".into());
+    input.input_origin_ids = vec![format!("origin-{nonce}")];
+    let context = execution_context(&input);
+    let (id, key) = r3_reserve_at(
+        shared,
+        channel,
+        (message, nonce, Some(context)),
+        nonce,
+        source,
+        true,
+        true,
+    )
+    .await;
+    r3_keyed(shared, channel, &id, &key).await;
+    id
+}
+
+async fn commit_cancel(shared: &Arc<SharedData>, channel: u64, id: &settlement::AttemptId) {
+    let owner = super::native_redesign_red::r3_channel(shared, channel).await;
+    crate::services::discord::turn_finalizer::active_supply::cancel_captured(
+        &owner,
+        &ProviderKind::Claude,
+        channel,
+        id,
+        false,
+    )
+    .await
+    .unwrap();
+}
+
+fn held_source(
+    root: &Path,
+    target: serde_json::Value,
+) -> crate::domain::human_input::native_source::Source {
+    let transcript = root.join("runtime/held-source.jsonl");
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(&transcript, "").unwrap();
+    let (dev, ino) =
+        crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
+    crate::domain::human_input::native_source::Source {
+        target,
+        provider: "claude".into(),
+        session_id: "native".into(),
+        transcript,
+        file: [dev, ino],
+        offset: 0,
+        binding_watermark: None,
+    }
+}
+
+fn holds_input(shared: &SharedData, channel: u64) -> bool {
+    crate::services::turn_orchestrator::persisted_holds_input(
+        &ProviderKind::Claude,
+        &shared.token_hash,
+    )
+    .unwrap()
+    .get(&channel)
+        == Some(&Some(true))
+}
+
+#[tokio::test]
+async fn native_9054_answered_holds_settle_after_restart_past_a_foreign_receipt_pg() {
+    use super::native_redesign_red::{r3_boot, r3_channel};
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let channel = 9_054_501;
+    let current = held_source(&root, effect_target(&root));
+    let mut previous = current.clone();
+    previous.target["execution_nonce"] = "previous-execution".into();
+    bound_herdr_session(&shared, channel, &current.target).await;
+    let first = (chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22;
+    let foreign = restarted_hold(&shared, channel, ("a-foreign", first), &previous).await;
+    let keyed = restarted_hold(&shared, channel, ("b-keyed", first + 1), &previous).await;
+    let committed = restarted_hold(&shared, channel, ("c-committed", first + 2), &current).await;
+    commit_cancel(&shared, channel, &committed).await;
+    let turns = [0, 1, 2].map(|n| discord_turn_id(channel, first + n));
+    for (turn_id, provider) in turns.iter().zip(["codex", "claude", "claude"]) {
+        record_turn_receipt(
+            &pool,
+            &TurnReceipt {
+                turn_id,
+                channel_id: &channel.to_string(),
+                agent_id: None,
+                provider,
+                session_key: Some("fixture-host:answered"),
+                started_at: Some("2026-12-20T03:48:00Z"),
+                consumed_origin_ids: &["answered".to_owned()],
+                outcome: TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let receipts = async || {
+        sqlx::query_as::<_, (String, Vec<String>, String)>(
+            "SELECT turn_id, consumed_origin_ids, terminal_outcome FROM turns ORDER BY turn_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let answered = receipts().await;
+    drop(shared);
+    let shared = r3_boot(&root, &authority, &pool, 2);
+    let retry = async || {
+        let bindings = Arc::new(
+            crate::services::tui_o::writer::binding::ChannelBindingLog::new(
+                channel,
+                crate::services::tui_o::shadow::ShadowProvider::Claude,
+            ),
+        );
+        crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+            channel,
+            shared.clone(),
+            bindings,
+        )
+        .inner
+        .retry()
+        .await;
+    };
+    retry().await;
+    let owner = r3_channel(&shared, channel).await;
+    {
+        let state = owner.lock().await;
+        let phase = |id| &state.settlement().attempt(id).unwrap().phase;
+        for id in [&keyed, &committed] {
+            assert!(
+                matches!(
+                    phase(id),
+                    settlement::AttemptPhase::Retired {
+                        disposition: settlement::Disposition::Cancelled,
+                        ..
+                    }
+                ),
+                "{}: {:?}",
+                id.key,
+                phase(id)
+            );
+        }
+        assert!(!matches!(
+            phase(&foreign),
+            settlement::AttemptPhase::Retired { .. }
+        ));
+    }
+    assert_eq!(receipts().await, answered);
+    assert!(holds_input(&shared, channel));
+    sqlx::query("DELETE FROM turns WHERE provider = 'codex'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    retry().await;
+    assert_retired(&owner, &foreign, settlement::Disposition::Cancelled).await;
+    assert!(!holds_input(&shared, channel));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn native_9054_ended_tmux_hold_settles_without_a_channel_writer_pg() {
+    use super::native_redesign_red::{r3_boot, r3_channel};
+    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let channel = 9_054_502;
+    let logical = "AgentDesk-claude-ended-thread";
+    let tmux = crate::services::provider_teardown::test_support::FakeTmux::install(logical);
+    let marker = crate::services::session_host::session_temp_path(logical, "spawn_nonce");
+    fs::write(marker, "ended-tmux").unwrap();
+    let source = held_source(
+        &root,
+        serde_json::json!({
+            "host":"tmux", "owner":logical, "root":root, "execution_nonce":"ended-tmux"
+        }),
+    );
+    let message = (chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22;
+    let id = restarted_hold(&shared, channel, ("tmux-held", message), &source).await;
+    commit_cancel(&shared, channel, &id).await;
+    drop(shared);
+    let shared = r3_boot(&root, &authority, &pool, 2);
+    retry_channels(&shared).await;
+    assert!(holds_input(&shared, channel));
+    tmux.mark_dead_pane();
+    retry_channels(&shared).await;
+    let owner = r3_channel(&shared, channel).await;
+    assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
+    assert!(!holds_input(&shared, channel));
+    pool.close().await;
+    db.drop().await;
+}
