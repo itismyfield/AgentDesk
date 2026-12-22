@@ -223,11 +223,75 @@ fn replacement_health_reuses_the_committed_checkpoint_without_history_reads() {
     let alarmed = active(&health).contains(&format!("tui_o:too_many_readers:{CHANNEL}"));
     assert_eq!(
         (counts.lock().unwrap().last().copied(), alarmed),
-        (Some(ids.len()), true),
-        "reader health must include every open reader until the checkpoint catches up"
+        (Some(1), false),
+        "a binding notice alone is not evidence that replaced writers returned"
     );
     replacement_projection_preserves_full_checkpoint_proof(&ids[0], &ids[1]);
     replacement_projection_at_reported_history_size();
+}
+
+#[test]
+fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
+    let (harness, ids, bindings) = fixture(MAX_READERS + 2);
+    executions(&harness, &bindings, &ids, |seq| {
+        ("tmux", format!("execution-{seq}"))
+    });
+    let pending = bound(
+        LAST_HOP + 1,
+        None,
+        BindingTarget::Pending {
+            payload_session_id: "waiting".into(),
+            payload_transcript_path: ids[0].path.with_file_name("waiting.jsonl"),
+        },
+        BindingCause::Startup,
+        None,
+    );
+    let reason = format!("tui_o:too_many_readers:{CHANNEL}");
+    let (mut sources, (mut writer, health, counts), mut deriver) =
+        restarted(&harness, bindings.clone());
+    assert_eq!(counts.lock().unwrap().last(), Some(&1));
+    bindings.commit(pending);
+    sources.follow(&mut writer).unwrap();
+    sources.tend(&mut writer).unwrap();
+    assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(LAST_HOP));
+    assert_eq!(sources.reading_count(), ids.len());
+    assert!(!active(&health).contains(&reason));
+    for (i, source) in ids.iter().take(MAX_READERS).enumerate() {
+        append(&source.path, &row(&format!("late-{i}"), "still writing"));
+    }
+    sources.tend(&mut writer).unwrap();
+    assert_eq!(counts.lock().unwrap().last(), Some(&(MAX_READERS + 1)));
+    assert!(active(&health).contains(&reason));
+    let mut owed = VecDeque::new();
+    sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+    sources.tend(&mut writer).unwrap();
+    assert!(active(&health).contains(&reason));
+    let last = ids.last().unwrap();
+    bindings.commit(bound(
+        LAST_HOP + 2,
+        None,
+        BindingTarget::Source(last.clone()),
+        BindingCause::Startup,
+        None,
+    ));
+    sources.follow(&mut writer).unwrap();
+    sources.tend(&mut writer).unwrap();
+    assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(LAST_HOP + 2));
+    assert_eq!(counts.lock().unwrap().last(), Some(&1));
+    assert!(!active(&health).contains(&reason));
+    let mut historical = writer.store().rotation().unwrap();
+    assert!(historical.successors.values().all(|next| next.replaced_by.is_some()));
+    for next in historical.successors.values_mut() {
+        next.replaced_by = None;
+    }
+    writer.store().write_rotation(&historical).unwrap();
+    drop((sources, writer));
+    for _ in 0..2 {
+        let (sources, (_, health, counts), _) = restarted(&harness, bindings.clone());
+        assert_eq!(sources.reading_count(), ids.len());
+        assert_eq!(counts.lock().unwrap().last(), Some(&1));
+        assert!(!active(&health).contains(&reason));
+    }
 }
 
 /// A verified Codex pane where execution `n` bound only its own rollout, each under its own nonce,
