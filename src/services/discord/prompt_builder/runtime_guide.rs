@@ -11,6 +11,7 @@ use super::SharedPromptProfile;
 use super::manifest::prompt_manifest_layer;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifestLayer};
 use crate::domain::bot_role::UtilityBotRole;
+use crate::services::discord::response_sanitizer::PromptSection;
 use crate::utils::discord::discord_token_hash;
 use adk_runtime::credential::{is_valid_bot_name, resolved_config_bot_name};
 pub(in crate::services::discord) use binding::Bindings;
@@ -158,8 +159,10 @@ pub(super) fn append_tool_output_efficiency(
     manifest_layers: &mut Vec<PromptManifestLayer>,
 ) {
     if let Some(root) = crate::config::runtime_root()
-        && let Some(body) = profile_template(&root, TOOL_OUTPUT_FILE, "all", &Bindings::default())
+        && let Some(mut body) =
+            profile_template(&root, TOOL_OUTPUT_FILE, "all", &Bindings::default())
     {
+        body.text = PromptSection::ToolOutputEfficiency.frame(&body.text);
         body.append_to(
             system_prompt,
             manifest_layers,
@@ -171,25 +174,20 @@ pub(super) fn append_tool_output_efficiency(
 
 #[cfg(test)]
 pub(in crate::services::discord) mod template_fixtures {
-    use super::{Bindings, TOOL_OUTPUT_FILE, render_section};
+    use super::{Bindings, PromptSection, render_section};
     use crate::config::TestRuntimeRootGuard;
     use crate::db::prompt_manifests::PromptContentVisibility;
-    use crate::services::discord::response_sanitizer::PromptSection;
     use std::fs;
     use std::path::Path;
 
-    fn install(root: &Path, files: &[&str]) {
+    pub(in crate::services::discord) fn install_prompt_templates(root: &Path) {
         let source = Path::new(crate::runtime_layout::REPO_ROOT).join("prompts");
         let target = root.join("prompts");
         fs::create_dir_all(&target).unwrap();
-        for &file in files {
+        for section in PromptSection::ALL {
+            let (file, _) = super::templates::section_template(section);
             fs::copy(source.join(file), target.join(file)).unwrap();
         }
-    }
-
-    pub(in crate::services::discord) fn install_prompt_templates(root: &Path) {
-        let files = PromptSection::ALL.map(|section| super::templates::section_template(section).0);
-        install(root, &files);
     }
 
     pub(in crate::services::discord) fn runtime_with_prompt_templates() -> TestRuntimeRootGuard {
@@ -202,7 +200,6 @@ pub(in crate::services::discord) mod template_fixtures {
     {
         let root = TestRuntimeRootGuard::with_isolated_config();
         install_prompt_templates(root.path());
-        install(root.path(), &[TOOL_OUTPUT_FILE]);
         root
     }
 
