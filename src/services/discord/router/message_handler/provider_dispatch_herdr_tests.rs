@@ -548,7 +548,8 @@ impl Fixture {
                 );
                 let _registry = rig.registry_on_this_thread();
                 let _admission = open_admission();
-                crate::services::herdr_launch::unplaced::QUIET.with(|quiet| quiet.set(Some(Duration::ZERO)));
+                crate::services::herdr_launch::unplaced::QUIET
+                    .with(|quiet| quiet.set(Some(Duration::ZERO)));
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let turn = HerdrTurn {
                     pool,
@@ -568,7 +569,9 @@ impl Fixture {
                 };
                 let run = || herdr_turn::dispatch::execute(turn, ports, sender);
                 let result = match dispatched {
-                    Some(context) => crate::services::platform::with_provider_execution_context(context, run),
+                    Some(context) => {
+                        crate::services::platform::with_provider_execution_context(context, run)
+                    }
                     None => run(),
                 };
                 finished.store(true, Ordering::SeqCst);

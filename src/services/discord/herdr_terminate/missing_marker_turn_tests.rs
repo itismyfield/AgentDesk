@@ -308,25 +308,25 @@ fn mm_retire_wakes_held_writer_and_normal_input_delivers_without_deadlock_pg() {
     let (sender, receiver) = std::sync::mpsc::channel();
     let _enter = case.rt.enter();
     let result = herdr_turn::dispatch::execute(
-            HerdrTurn {
-                pool: &case.pool,
-                owner: record.owner.clone(),
-                channel_id: CHANNEL,
-                endpoint: plan.endpoint,
-                row: plan.row.as_ref().map(|row| &row.record),
-                prompt: "one new normal input",
-                working_dir: cwd.to_str().unwrap(),
-                session_id: None,
-                force_fresh: true,
-                system_prompt: None,
-                model: None,
-                effort: None,
-                hook_endpoint: Some(url),
-                cancel: Some(cancel.clone()),
-            },
-            &ports,
-            sender,
-        );
+        HerdrTurn {
+            pool: &case.pool,
+            owner: record.owner.clone(),
+            channel_id: CHANNEL,
+            endpoint: plan.endpoint,
+            row: plan.row.as_ref().map(|row| &row.record),
+            prompt: "one new normal input",
+            working_dir: cwd.to_str().unwrap(),
+            session_id: None,
+            force_fresh: true,
+            system_prompt: None,
+            model: None,
+            effort: None,
+            hook_endpoint: Some(url),
+            cancel: Some(cancel.clone()),
+        },
+        &ports,
+        sender,
+    );
     timeout.abort();
     server.abort();
     assert!(result.is_ok(), "normal input: {result:?}");

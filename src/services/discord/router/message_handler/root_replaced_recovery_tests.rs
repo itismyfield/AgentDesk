@@ -288,25 +288,25 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
             let _admission = open_admission();
             let (sender, receiver) = std::sync::mpsc::channel();
             let result = herdr_turn::dispatch::execute(
-                    HerdrTurn {
-                        pool,
-                        owner: owner.clone(),
-                        channel_id: CHANNEL,
-                        endpoint: endpoint.clone(),
-                        row: Some(&row),
-                        prompt,
-                        working_dir: working_dir.to_str().unwrap(),
-                        session_id: None,
-                        force_fresh: false,
-                        system_prompt: None,
-                        model: None,
-                        effort: None,
-                        hook_endpoint: Some("http://127.0.0.1:1".into()),
-                        cancel: Some(running_cancel),
-                    },
-                    ports,
-                    sender,
-                );
+                HerdrTurn {
+                    pool,
+                    owner: owner.clone(),
+                    channel_id: CHANNEL,
+                    endpoint: endpoint.clone(),
+                    row: Some(&row),
+                    prompt,
+                    working_dir: working_dir.to_str().unwrap(),
+                    session_id: None,
+                    force_fresh: false,
+                    system_prompt: None,
+                    model: None,
+                    effort: None,
+                    hook_endpoint: Some("http://127.0.0.1:1".into()),
+                    cancel: Some(running_cancel),
+                },
+                ports,
+                sender,
+            );
             let _: Vec<_> = receiver.try_iter().collect();
             finished.store(true, Ordering::SeqCst);
             let _ = completed.send(result);
