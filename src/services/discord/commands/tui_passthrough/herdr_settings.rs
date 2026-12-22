@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 
-use super::super::config::{herdr_claude_tui, provider_settings::ProviderSettingsExt};
+use super::super::config::provider_settings::{ProviderSettingsExt, herdr_claude_tui};
 use super::SharedData;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -61,21 +61,6 @@ pub(in crate::services::discord::commands) async fn dormant(
             }
             _ => false,
         }
-}
-
-pub(super) async fn save_dormant_effort(
-    shared: &Arc<SharedData>,
-    token: &str,
-    channel: ChannelId,
-    level: &str,
-) -> Option<std::io::Result<bool>> {
-    let transition = shared.session_transition_locks.lock(channel);
-    let _transition = transition.lock().await;
-    if !dormant(shared, channel).await {
-        return None;
-    }
-    let save = super::super::config::update_channel_effort;
-    Some(save(shared, token, channel, &ProviderKind::Claude, level).await)
 }
 
 async fn identity(

@@ -338,7 +338,6 @@ fn runtime_model_for_turn(
 
 mod effort;
 pub(super) mod provider_settings;
-pub(in crate::services::discord::commands) use effort::herdr_claude_tui;
 pub(in crate::services::discord) use effort::{
     channel_effort_level, channel_model_and_effort, effort_entry_choices, herdr_now,
     update_channel_effort, validate_effort_entry,

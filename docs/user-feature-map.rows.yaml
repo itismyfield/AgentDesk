@@ -986,8 +986,8 @@ host_parity:
     herdr: live pane 직접 적용. 실행이 끝난 채널은 저장하고 다음 글의 기동부터 적용
     verdict: 다름
     owner: '#8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b'
-    evidence: '`src/services/discord/commands/tui_passthrough.rs:84,376`, `src/services/discord/commands/fast_mode.rs:54,97`,
-      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:51,339,364`'
+    evidence: '`src/services/discord/commands/tui_passthrough.rs:84,389`, `src/services/discord/commands/fast_mode.rs:54,97`,
+      `src/services/discord/commands/tui_passthrough/herdr_settings.rs:51,324,349`'
   - feature_id: effort-model
     scope: Codex 메시지 본문 `/model`
     tmux: Codex local 컴포저 안내

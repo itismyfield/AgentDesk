@@ -117,9 +117,7 @@ pub(super) async fn effort_save_notice(
         };
     }
     if herdr {
-        if let Some(saved) =
-            herdr_settings::save_dormant_effort(shared, token, channel_id, level).await
-        {
+        if let Some(saved) = save_dormant_effort(shared, token, channel_id, level).await {
             return match saved {
                 Ok(_) => format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다."),
                 Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
@@ -135,6 +133,21 @@ pub(super) async fn effort_save_notice(
         Ok(false) => format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다."),
         Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
     }
+}
+
+async fn save_dormant_effort(
+    shared: &std::sync::Arc<SharedData>,
+    token: &str,
+    channel: poise::serenity_prelude::ChannelId,
+    level: &str,
+) -> Option<std::io::Result<bool>> {
+    let transition = shared.session_transition_locks.lock(channel);
+    let _transition = transition.lock().await;
+    if !herdr_settings::dormant(shared, channel).await {
+        return None;
+    }
+    let save = super::config::update_channel_effort;
+    Some(save(shared, token, channel, &ProviderKind::Claude, level).await)
 }
 
 /// What the saved level does next where no immediate restart runs.
