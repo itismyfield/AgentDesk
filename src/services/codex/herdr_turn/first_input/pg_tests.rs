@@ -2,7 +2,6 @@ use super::claude_herdr_first_input::owned_launch;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
 use crate::services::claude::herdr_turn::not_held;
-use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::codex::herdr_turn::pending_lookup_probe;
 use crate::services::codex::herdr_turn::{
     CodexHerdrTurn, logged_source_for_test as logged_source, submit_for_test as submit,
@@ -45,7 +44,7 @@ fn clear_between_codex_submit_check_and_effect_sends_no_keys_pg() {
 }
 
 #[test]
-fn cold_codex_herdr_submit_sends_no_key_before_the_composer_shows_pg() {
+fn cold_codex_herdr_submit_delivers_once_after_the_composer_shows_pg() {
     run_case(Case::Starting);
 }
 
@@ -55,7 +54,7 @@ fn cold_codex_herdr_submit_sends_no_key_when_the_composer_never_shows_pg() {
 }
 
 #[test]
-fn cold_codex_herdr_startup_modal_holds_the_input_until_the_composer_shows_pg() {
+fn cold_codex_herdr_startup_modal_keeps_the_input_without_a_screen_watch_pg() {
     run_case(Case::StartupModal);
 }
 
@@ -136,12 +135,12 @@ fn run_case(case: Case) {
     };
     let ready = screen("earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/workspace");
     let screens = match case {
-        Case::Starting => vec![screen("$ exec codex"), ready.clone()],
+        Case::Starting => vec![screen("$ exec codex"), ready],
         Case::NeverReady => vec![screen("$ exec codex")],
         Case::StartupModal => vec![screen(
             "Do you trust this folder?\n1. Yes, proceed\n2. No, exit",
         )],
-        _ => vec![ready.clone()],
+        _ => vec![ready],
     };
     rig.answer_sequence("pane.read", screens);
     let turn = CodexHerdrTurn {
@@ -342,19 +341,10 @@ fn run_case(case: Case) {
             turn.prompt
         );
         let mut proof = outcome.not_sent.expect("no key reached the pane");
-        let watch = proof.take_preparation_watch();
-        let reason = proof.into_reason(&attempt).unwrap();
-        if case == Case::NeverReady {
-            assert_eq!(reason, "vetoed: composer_not_ready");
-            return;
-        }
-        assert_eq!(reason, "vetoed: Modal");
-        let (_, mut look) = watch.expect("a modal leaves its look");
-        assert_ne!(look(), Screen::Ready);
-        rig.answer("pane.read", screen("$ exec codex"));
-        assert_ne!(look(), Screen::Ready);
-        rig.answer("pane.read", ready);
-        assert_eq!(look(), Screen::Ready);
+        assert!(
+            proof.take_preparation_watch().is_none(),
+            "the owner, not the screen, decides when the input resumes"
+        );
         return;
     }
     if refuse_commit {
@@ -382,13 +372,6 @@ fn run_case(case: Case) {
         not_held(nonce).is_err(),
         "Codex hold stays until observer binds its Source"
     );
-    let requests = rig.requests();
-    let methods = requests.iter().filter_map(|r| r["method"].as_str());
-    let looks = methods
-        .take_while(|method| !method.starts_with("pane.send"))
-        .filter(|method| *method == "pane.read")
-        .count();
-    assert!(looks > usize::from(case == Case::Starting), "{looks}");
     let sends = rig.sends();
     assert_eq!(
         sends.len(),
