@@ -846,7 +846,12 @@ mod tests {
                 .restart
                 .deferred_hook_channels
                 .contains_key(&channel_id);
-            let dispatches = dispatched.lock().unwrap().len();
+            let delivered = dispatched.lock().unwrap().clone();
+            let dispatches = delivered.len();
+            eprintln!("D6_TRACE {}:{} reason={reason} dispatches={dispatches} queue={queue} armed={armed}", file!(), line!());
+            if *reason == "closed" {
+                assert_eq!(delivered, [MessageId::new(channel + 100)]);
+            }
             if dispatches == 0 {
                 assert_eq!(held(channel_id).await, before, "{reason}");
             }
