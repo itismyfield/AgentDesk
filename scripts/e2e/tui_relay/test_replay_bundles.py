@@ -24,7 +24,7 @@ PLANTED_TEXT = "please check whether the relay still holds my 05:58 audit input"
 
 def snowflake(moment: str) -> int:
     created = dt.datetime.fromisoformat(moment.replace("Z", "+00:00"))
-    return (round(created.timestamp() * 1000) - extractor.DISCORD_EPOCH_MS) << 22
+    return (round(created.timestamp() * 1000) - 1_420_070_400_000) << 22
 
 
 def incident_sources(directory: Path, early_prompt_hook: bool = False) -> list[str]:
@@ -78,14 +78,19 @@ def incident_sources(directory: Path, early_prompt_hook: bool = False) -> list[s
         system("2026-12-20T14:52:15.200000Z", "stop_hook_summary"),
         system("2026-12-20T14:52:15.210000Z", "turn_duration"),
     ]
-    first, second = snowflake("2026-12-20T14:46:53.000Z"), snowflake("2026-12-20T14:52:10.000Z")
+    def reaction(at, created, elapsed, channel=CHANNEL, stage="hourglass"):
+        return (f"2026-12-20T{at}Z  INFO intake_stage msg_id={snowflake('2026-12-20T' + created + 'Z')} "
+                f"stage={stage} since_created_ms={elapsed} channel_id={channel} target_channel_id={channel} "
+                "emoji=⏳ result=success")
+
     log = [
-        f"2026-12-20T14:46:53.010Z  INFO intake_stage msg_id={first} stage=received since_created_ms=10 "
-        f"channel_id={CHANNEL}",
-        f"2026-12-20T14:47:00.000Z  INFO intake_stage msg_id={snowflake('2026-12-20T14:46:59.000Z')} "
-        f"stage=received since_created_ms=1000 channel_id={CHANNEL + 1}",
-        f"2026-12-20T14:52:10.020Z  INFO intake_stage msg_id={second} stage=received since_created_ms=20 "
-        f"channel_id={CHANNEL}",
+        reaction("14:46:53.010", "14:35:53.000", 660010),
+        reaction("14:47:00.000", "14:46:59.000", 1000, CHANNEL + 1),
+        f"2026-12-20T14:48:00.000Z  INFO [tui_o] tool card edited channel={CHANNEL} "
+        f"msg_id={snowflake('2026-12-20T14:47:58.000Z')}",
+        reaction("14:49:00.000", "14:48:59.000", 1000, stage="reaction_ack"),
+        reaction("14:52:10.020", "14:52:10.000", 20),
+        reaction("14:55:01.000", "14:54:59.000", 2000),
     ]
     paths = [directory / name for name in ("binding.log", "transcript.jsonl", "dcserver.log")]
     paths[0].write_text("".join(json.dumps(line) + "\n" for line in binding))
@@ -144,6 +149,24 @@ class ReplayBundleLeakContract(unittest.TestCase):
 
 
 class ReplayBundleExtractorContract(unittest.TestCase):
+    def test_only_hourglass_inputs_recorded_in_window_are_replayed(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            incident_sources(Path(scratch))
+            inputs = extractor.discord_inputs(Path(scratch) / "dcserver.log", CHANNEL,
+                                              extractor.instant("2026-12-20T14:43:00Z"),
+                                              extractor.instant("2026-12-20T14:55:00Z"))
+        self.assertEqual(inputs, [extractor.instant("2026-12-20T14:46:53.010Z"),
+                                  extractor.instant("2026-12-20T14:52:10.020Z")])
+
+    def test_five_digit_issue_tag_is_preserved_in_replay(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch) / "bundle.json"
+            argv = incident_sources(Path(scratch))
+            argv[argv.index("--tag") + 1] = "10060"
+            self.assertEqual(extractor.main(argv + ["--out", str(out)]), 0)
+            bundle = json.loads(out.read_text())
+        self.assertEqual(bundle["steps"]["in1-10060"]["answer"], "out1-10060")
+
     def test_prompt_hook_published_before_its_user_row_stays_in_its_turn(self):
         with tempfile.TemporaryDirectory() as scratch:
             out = Path(scratch) / "bundle.json"

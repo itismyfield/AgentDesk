@@ -1604,6 +1604,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             } else {
                 "HERDR_PANE_ID"
             };
+            if control["observed_binding"].is_array() {
+                control["binding_channel"] = json!(test.channel);
+            }
             control["pane_env"] = json!(pane_env);
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());
             control["agentdesk"] = json!(binary.canonicalize().unwrap());
