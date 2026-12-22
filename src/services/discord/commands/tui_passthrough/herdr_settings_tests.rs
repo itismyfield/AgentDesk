@@ -103,7 +103,7 @@ impl Fixture {
             channel_id: CHANNEL.to_string(),
             logical_key: logical.clone(),
             owner_node: NODE.into(),
-            runtime_root: "/adk/runtime".into(),
+            runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
         };
         let bound = HostedExecution {
             schema: 1,
@@ -827,6 +827,30 @@ fn herdr_fast_on_a_dormant_channel_runs_from_the_next_message_pg() {
                     .channel_fast_mode_reset_pending
                     .is_empty()
             );
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
+fn herdr_settings_on_a_bound_channel_whose_pane_is_gone_run_from_the_next_message_pg() {
+    with_fast_rig(|rig, _, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            fx.restart_dcserver().await;
+            rig.show_panes(&[]);
+            let notice = short_wait(fx.command_level("high")).await;
+            assert_eq!(
+                notice,
+                "effort를 `high`로 저장했습니다. 다음 글부터 적용됩니다."
+            );
+            let notice = fx.fast(rig, CHANNEL, CHANNEL, None, None).await;
+            assert_eq!(
+                notice,
+                "fast mode를 `true`로 저장했습니다. 다음 글부터 적용됩니다."
+            );
+            assert_eq!(fx.next_launch().await, (Some("high".into()), Some(true)));
+            assert!(rig.sends().is_empty());
             fx.finish().await;
         })
     });
