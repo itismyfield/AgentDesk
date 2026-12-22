@@ -37,15 +37,8 @@ impl VerifiedSourceSnapshot {
         let proof = binding_events::codex::read_ownership(&context)?
             .verified
             .ok_or_else(|| invalid("Codex current proof unavailable"))?;
-        let binding = TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::CodexTui,
-            output_path: proof.source.path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some(proof.source.session_id.clone()),
-            last_offset: 0,
-            relay_last_offset: Some(0),
-        };
+        let binding =
+            TuiRuntimeBinding::codex_claim(&proof.source.path, Some(&proof.source.session_id));
         let proof = proof_for_binding(authority, &context, &binding)?;
         let execution = provenance::ExecutionProofRef {
             owner_runtime_root: context.owner_runtime_root.clone(),
@@ -404,15 +397,7 @@ pub(super) fn marker_metadata(
             return Err("Codex verified launch evidence unavailable".into());
         }
     };
-    let binding = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::CodexTui,
-        output_path: path.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: id.map(str::to_owned),
-        last_offset: 0,
-        relay_last_offset: Some(0),
-    };
+    let binding = TuiRuntimeBinding::codex_claim(path, id);
     let proof = proof_for_binding(authority, &context, &binding).map_err(|e| e.to_string())?;
     Ok(Some(marker_proof(&context, &proof)))
 }
@@ -472,15 +457,8 @@ pub(super) fn publish_proof(
     else {
         return Ok(false);
     };
-    let binding = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::CodexTui,
-        output_path: proof.source.path.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some(proof.source.session_id.clone()),
-        last_offset: 0,
-        relay_last_offset: Some(0),
-    };
+    let binding =
+        TuiRuntimeBinding::codex_claim(&proof.source.path, Some(&proof.source.session_id));
     proof_for_binding(authority, context, &binding)?;
     session::write_codex_tui_rollout_marker_under_source_authority(
         authority,

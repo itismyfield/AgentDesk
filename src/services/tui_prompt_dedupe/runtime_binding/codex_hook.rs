@@ -34,15 +34,7 @@ pub fn register_codex_herdr_placeholder(logical: &str, channel_id: u64) {
     super::register_tmux_channel(logical, channel_id);
     with_tmux_source_authority(logical, |authority| {
         with_runtime_binding_state_under_source_authority(authority, |state| {
-            let placeholder = TuiRuntimeBinding {
-                runtime_kind: RuntimeHandoffKind::CodexTui,
-                output_path: String::new(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: None,
-                last_offset: 0,
-                relay_last_offset: None,
-            };
+            let placeholder = TuiRuntimeBinding::codex("", None, 0, (None, None));
             let recorded_at = Instant::now();
             let entry = TimedValue {
                 value: placeholder,
