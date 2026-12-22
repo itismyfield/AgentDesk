@@ -31,7 +31,7 @@ pub(crate) use crate::services::discord::queue_io::human_input::InjectAttempt;
 use crate::services::discord::queue_io::queued_head_inject::{
     BindingKey, binding_key, persistence_failed,
 };
-use crate::services::discord::router::live_intake_inject_covers;
+use crate::services::discord::router::queued_head_inject_covers;
 use crate::services::imsg_reply::{self, ReplyObligation, episode};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrTarget;
@@ -124,7 +124,7 @@ pub(super) fn mode(channel_id: u64) -> InjectMode {
 
 fn codex_enabled(channel_id: u64) -> bool {
     settings::channel(channel_id).settings.codex
-        || live_intake_inject_covers(ChannelId::new(channel_id), None)
+        || queued_head_inject_covers(ChannelId::new(channel_id), None)
 }
 
 /// Who holds the channel at one read: the mailbox claim and the durable row.

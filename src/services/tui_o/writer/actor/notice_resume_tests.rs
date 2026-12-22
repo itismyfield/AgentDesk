@@ -62,7 +62,8 @@ fn launch(c: &Case, resume: bool, native: &str) -> PreparedIncarnation {
 
 fn register_current(c: &Case, frame: &str) -> Value {
     use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
-    let SpawnNonceMarker::Known(nonce) = binding_context::observe_spawn_nonce_marker(&c.logical) else {
+    let SpawnNonceMarker::Known(nonce) = binding_context::observe_spawn_nonce_marker(&c.logical)
+    else {
         panic!("missing launch nonce");
     };
     let context = binding_context::execution_context("claude", &nonce).unwrap();

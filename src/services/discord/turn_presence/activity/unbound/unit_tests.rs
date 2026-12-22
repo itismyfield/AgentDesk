@@ -5,7 +5,9 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::test_support::{TOKEN, owner, record, wire};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::discord::inflight;
-use crate::services::session_host::{SessionTargetEvidenceSource, SessionTargetInput, TargetHost, resolve_session_target};
+use crate::services::session_host::{
+    SessionTargetEvidenceSource, SessionTargetInput, TargetHost, resolve_session_target,
+};
 use serde_json::json;
 
 struct Evidence(SessionTargetEvidence);

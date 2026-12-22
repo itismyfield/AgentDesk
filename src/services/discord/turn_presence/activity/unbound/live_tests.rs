@@ -635,7 +635,8 @@ async fn unreadable_retained_custody_keeps_restored_head_pg() {
     let bytes = b"unreadable retained terminal record";
     std::fs::create_dir_all(custody.parent().unwrap()).unwrap();
     std::fs::write(&custody, bytes).unwrap();
-    let mut item = crate::services::discord::turn_presence::activity::tests::effects::queued(child + 1);
+    let mut item =
+        crate::services::discord::turn_presence::activity::tests::effects::queued(child + 1);
     item.queued_generation = runtime_store::load_generation();
     item.source_message_ids.push(item.message_id);
     let message = item.message_id;

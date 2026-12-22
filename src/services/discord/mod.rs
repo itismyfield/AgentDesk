@@ -194,7 +194,6 @@ pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
 mod tui_prompt_relay;
 use adk_discord::services::discord::turn_finalizer;
 use adk_discord::services::discord::turn_view_reconciler;
-#[cfg(test)]
 pub(crate) use adk_discord::services::discord::zombie_foreground_release;
 use adk_discord::services::discord::{followup, turn_bridge, turn_context, turn_stop};
 pub(crate) use adk_runtime::services::discord::replay_policy;

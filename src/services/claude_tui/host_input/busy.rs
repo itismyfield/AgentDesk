@@ -147,7 +147,6 @@ impl BusyOperation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusyState {
-    Legacy,
     Idle,
     Held,
     Busy,
