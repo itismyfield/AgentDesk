@@ -313,8 +313,8 @@ async fn finish_admission(
         IntakeAdmission::DeferredWriterBoot(_, prepared) => {
             return boot_custody::retain(deps, submission, prepared).await;
         }
-        IntakeAdmission::WriterBlocked { ref reason, .. } => {
-            notify_blocked_intake(deps, &submission, reason).await;
+        IntakeAdmission::WriterBlocked { cause, ref reason } => {
+            notify_blocked_intake(deps, &submission, reason, Some(cause)).await;
             return Ok(SourceDisposition::LeaveUnread);
         }
         IntakeAdmission::Local(permit) => {
@@ -343,7 +343,7 @@ async fn finish_admission(
                     detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다. 완료 여부를 확인한 뒤 다시 시도해 주세요."
                         .into(),
                 };
-                notify_blocked_intake(deps, &submission, &reason).await;
+                notify_blocked_intake(deps, &submission, &reason, None).await;
             }
             let why = format!("replay check deferred ({defer:?})");
             hold_in_custody(deps, submission, why).await?;
@@ -351,7 +351,7 @@ async fn finish_admission(
         IntakeAdmission::Blocked { ref reason }
             if submission.origin.should_notify_blocked(reason) =>
         {
-            notify_blocked_intake(deps, &submission, reason).await;
+            notify_blocked_intake(deps, &submission, reason, None).await;
         }
         IntakeAdmission::Forwarded { .. }
         | IntakeAdmission::SkippedDuplicate
