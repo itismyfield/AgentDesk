@@ -271,7 +271,6 @@ pub(super) struct FinishIfMatches {
     pub(super) persistence: QueuePersistenceContext,
 }
 
-/// Finalizes the active turn only while it is the expected one.
 pub(super) fn finish_turn_if_matches(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,

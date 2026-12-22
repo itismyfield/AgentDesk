@@ -1025,8 +1025,6 @@ impl ChannelMailboxRegistry {
     }
 }
 
-// Once `CloseIfIdle` sets `state.closed`, the exhaustive `registry_purge::gate_closed_arm` passes
-// reads and refuses every other arm.
 enum ChannelMailboxMsg {
     Snapshot {
         reply: oneshot::Sender<ChannelMailboxSnapshot>,
