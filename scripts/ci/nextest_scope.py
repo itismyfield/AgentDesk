@@ -8,7 +8,7 @@ from rust_module_scope import GitQueryError, MappingError, git, select_modules
 
 SHARED_DIRS = (
     ".github/", ".cargo/", ".config/", "crates/", "tests/", "migrations/",
-    "scripts/", "policies/", "assets/", "examples/", "src/bin/", "src/test_support/",
+    "scripts/", "policies/", "assets/", "examples/", "src/bin/", "src/test_support/", "native/",
 )
 SHARED_NAMES = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "rust-toolchain"}
 SHARED_PATHS = {
