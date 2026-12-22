@@ -611,20 +611,23 @@ pub(super) fn run_decision_http_contract() {
 
 #[cfg(unix)]
 mod desktop_handoff {
+    use super::super::desktop_handoff::tests::fixture::Fake;
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::extract::ConnectInfo;
     use axum::http::header;
+    use futures::StreamExt;
     use std::os::unix::fs::PermissionsExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
     const LOCAL: &str = "127.0.0.1:50000";
     const TAILNET: &str = "100.64.0.12:50000";
     const BEARER: &str = "Bearer desktop-handoff-fixture";
     const SERVING: &str = "http://100.64.0.11:8791";
     const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
-import json, struct, sys, time, zlib
+import json, sys, time
 from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
@@ -637,21 +640,22 @@ marker = Path(__file__).with_name(tool + ".slow")
 if marker.exists():
     marker.unlink()
     time.sleep(1)
-marker = Path(__file__).with_name(tool + ".refuse")
+marker = Path(__file__).with_name(tool + (".foreground" if args.get("delivery_mode") == "foreground" else ".refuse"))
 if marker.exists():
     marker_code = marker.read_text() or "background_unavailable"
     marker.unlink()
     print(json.dumps({"code": marker_code, "effect": "refused"}))
     sys.exit(1)
+context = Path(__file__).with_name(args["session"])
 if tool == "get_window_state":
-    out = sys.argv[sys.argv.index("--screenshot-out-file") + 1]
-    screen = Path(__file__).with_name("screen")
-    width = int(screen.read_text()) if screen.exists() else 3
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
-    header = struct.pack(">IIBBBBB", width, 2, 8, 0, 0, 0, 0)
-    data = zlib.compress(bytes((width + 1) * 2))
-    Path(out).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", data) + chunk(b"IEND", b""))
+    assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
+    Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
+    context.touch()
+if tool in ("click", "drag") and not context.exists():
+    print(json.dumps({"code":"screenshot_context_missing", "reason":"window_never_read"}))
+    sys.exit(1)
+if tool == "end_session":
+    context.unlink(missing_ok=True)
 print(json.dumps({"ok": True}))
 "#;
 
@@ -660,6 +664,7 @@ print(json.dumps({"ok": True}))
         pool: Option<sqlx::PgPool>,
         registry: Option<Arc<HealthRegistry>>,
         link_base: &str,
+        capture: Fake,
     ) -> Router {
         let mut state = state(root);
         let mut config = (*state.config).clone();
@@ -676,7 +681,7 @@ print(json.dumps({"ok": True}))
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).unwrap();
         Router::new().nest(
             "/api",
-            super::super::desktop_handoff::router(state.clone(), driver).with_state(state),
+            capture.router(state.clone(), driver).with_state(state),
         )
     }
 
@@ -711,8 +716,14 @@ print(json.dumps({"ok": True}))
     #[tokio::test]
     async fn desktop_handoff_rejects_untrusted_peers_and_browser_creators() {
         let root = tempfile::tempdir().unwrap();
-        let app = handoff_app(root.path(), None, None, SERVING);
-        let loopback_only = handoff_app(root.path(), None, None, "http://127.0.0.1:8791");
+        let app = handoff_app(root.path(), None, None, SERVING, Fake::default());
+        let loopback_only = handoff_app(
+            root.path(),
+            None,
+            None,
+            "http://127.0.0.1:8791",
+            Fake::default(),
+        );
         let refused = send(
             &loopback_only,
             "POST",
@@ -785,7 +796,9 @@ print(json.dumps({"ok": True}))
         }
     }
 
-    async fn pg_app(root: &std::path::Path) -> (Router, sqlx::PgPool, TestPostgresDb, impl Sized) {
+    async fn pg_app(
+        root: &std::path::Path,
+    ) -> (Router, sqlx::PgPool, TestPostgresDb, Fake, impl Sized) {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         crate::db::agents::insert_agent_channels_for_tests(
@@ -799,16 +812,23 @@ print(json.dumps({"ok": True}))
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
         let pane = InjectPane::new(7_896_451, "external");
         pane.set("fail_paste", "");
-        let app = handoff_app(root, Some(pool.clone()), Some(registry), SERVING);
-        (app, pool, db, (pane, runtime))
+        let capture = Fake::default();
+        let app = handoff_app(
+            root,
+            Some(pool.clone()),
+            Some(registry),
+            SERVING,
+            capture.clone(),
+        );
+        (app, pool, db, capture, (pane, runtime))
     }
 
-    async fn issue(app: &Router) -> String {
+    async fn create_link(app: &Router) -> axum::response::Response {
         let create = json!({
             "agent_id": "handoff-agent", "channel_id": "7896451", "provider": "claude",
             "pid": 41, "window_id": 93, "resume_prompt": "Continue after checking the window."
         });
-        let response = send(
+        send(
             app,
             "POST",
             "/api/handoffs",
@@ -816,7 +836,11 @@ print(json.dumps({"ok": True}))
             &[("authorization", BEARER)],
             create,
         )
-        .await;
+        .await
+    }
+
+    async fn issue(app: &Router) -> String {
+        let response = create_link(app).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         let url = json_body(response).await["url"]
             .as_str()
@@ -830,11 +854,35 @@ print(json.dumps({"ok": True}))
         format!("/api/handoffs/{id}")
     }
 
+    async fn connect(
+        app: &Router,
+        link: &str,
+        cookie: &str,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = app
+            .clone()
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let mut req = format!("ws://{addr}{link}/stream")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        let (socket, _) = await_within(tokio_tungstenite::connect_async(req), WAIT_CAP)
+            .await
+            .unwrap();
+        task.abort();
+        socket
+    }
+
     #[tokio::test]
     async fn desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg() {
         let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = tempfile::tempdir().unwrap();
-        let (app, pool, db, guards) = pg_app(root.path()).await;
+        let (app, pool, db, capture, guards) = pg_app(root.path()).await;
         let link = issue(&app).await;
         let auth = [("authorization", BEARER)];
         let active = async || {
@@ -843,13 +891,9 @@ print(json.dumps({"ok": True}))
         assert_eq!(active().await, 1);
         let at = |op: &str| format!("{link}/{op}");
 
-        std::fs::write(root.path().join("get_window_state.fail"), "").unwrap();
-        let failed = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
-        assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert!(!failed.headers().contains_key(header::SET_COOKIE));
         let first = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
         assert_eq!(first.status(), StatusCode::OK);
-        assert_eq!(first.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(first.headers()[header::CONTENT_TYPE], "image/jpeg");
         let set_cookie = first.headers()[header::SET_COOKIE].to_str().unwrap();
         assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
         assert!(set_cookie.contains(&format!("Path={link}")));
@@ -858,10 +902,44 @@ print(json.dumps({"ok": True}))
         let second_device = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
         assert_eq!(second_device.status(), StatusCode::GONE);
 
+        let mut stream = connect(&app, &link, &cookie).await;
+        let first_frame = await_within(stream.next(), WAIT_CAP)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            first_frame,
+            Message::Binary(vec![0xff, 0xd8, 3, 0xff, 0xd9].into())
+        );
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs_f64(1.0 / 30.0));
+        for width in 34..64 {
+            ticks.tick().await;
+            capture.resize(width);
+            let frame = await_within(stream.next(), WAIT_CAP)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                frame,
+                Message::Binary(vec![0xff, 0xd8, width as u8, 0xff, 0xd9].into())
+            );
+        }
+        for width in 4..=33 {
+            capture.resize(width);
+        }
+        let latest = await_within(stream.next(), WAIT_CAP)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            latest,
+            Message::Binary(vec![0xff, 0xd8, 33, 0xff, 0xd9].into())
+        );
         let tap = json!({"u": 1.0, "v": 0.0});
         let tapped = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
-        assert_eq!(tapped.status(), StatusCode::OK);
+        assert_eq!(tapped.status(), StatusCode::NO_CONTENT);
         std::fs::write(root.path().join("click.refuse"), "").unwrap();
+        std::fs::write(root.path().join("click.foreground"), "").unwrap();
         let refused = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
         assert_eq!(refused.status(), StatusCode::CONFLICT);
         assert_eq!(json_body(refused).await["error"], "input_refused");
@@ -904,7 +982,7 @@ print(json.dumps({"ok": True}))
                 send(&app, "POST", &at("input"), TAILNET, &viewer, payload)
                     .await
                     .status(),
-                StatusCode::OK
+                StatusCode::NO_CONTENT
             );
         }
 
@@ -940,7 +1018,7 @@ print(json.dumps({"ok": True}))
                 .await
             }
         );
-        assert_eq!(busy.status(), StatusCode::OK);
+        assert_eq!(busy.status(), StatusCode::NO_CONTENT);
         assert_eq!(late.status(), StatusCode::GONE);
         let mut statuses = [left.status(), right.status()];
         statuses.sort();
@@ -962,6 +1040,9 @@ print(json.dumps({"ok": True}))
         let closed = send(&app, "POST", &at("input"), TAILNET, &viewer, tap).await;
         assert_eq!(closed.status(), StatusCode::GONE);
 
+        assert!(
+            matches!(await_within(stream.next(),WAIT_CAP).await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4001)
+        );
         let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
         let calls: Vec<Value> = log
             .lines()
@@ -974,10 +1055,12 @@ print(json.dumps({"ok": True}))
                 .collect::<Vec<_>>()
         };
         let clicks = named("click");
-        assert_eq!(clicks.len(), 2);
+        assert_eq!(clicks.len(), 3);
+        assert_eq!(clicks[1][1]["delivery_mode"], "background");
+        assert_eq!(clicks[2][1]["delivery_mode"], "foreground");
         assert_eq!(
             (clicks[0][1]["x"].as_u64(), clicks[0][1]["y"].as_u64()),
-            (Some(2), Some(0))
+            (Some(32), Some(0))
         );
         assert_eq!(
             (
@@ -999,9 +1082,39 @@ print(json.dumps({"ok": True}))
         }
 
         let expiring = issue(&app).await;
-        let restarted = handoff_app(root.path(), Some(pool.clone()), None, SERVING);
+        let restarted = handoff_app(
+            root.path(),
+            Some(pool.clone()),
+            None,
+            SERVING,
+            Fake::default(),
+        );
+        let first = send(
+            &app,
+            "GET",
+            &format!("{expiring}/frame"),
+            TAILNET,
+            &[],
+            Value::Null,
+        )
+        .await;
+        let cookie = first.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mut stream = connect(&app, &expiring, cookie).await;
+        assert!(matches!(
+            await_within(stream.next(), WAIT_CAP).await,
+            Some(Ok(Message::Binary(_)))
+        ));
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(600)).await;
+        tokio::time::resume();
+        assert!(
+            matches!(await_within(stream.next(),WAIT_CAP).await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4001)
+        );
         for (router, link) in [(&app, &expiring), (&restarted, &expiring), (&app, &link)] {
             let response = send(
                 router,
@@ -1023,7 +1136,18 @@ print(json.dumps({"ok": True}))
             );
         }
         assert_eq!(active().await, 0);
-        tokio::time::resume();
+        crate::test_support::wait::poll_within(
+            async || {
+                let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
+                (log.matches("end_session").count() == 2)
+                    .then_some(())
+                    .ok_or(log)
+            },
+            WAIT_CAP,
+            "expiry ends the driver",
+        )
+        .await
+        .unwrap();
         drop((app, restarted, guards));
         pool.close().await;
         db.drop().await;
@@ -1034,13 +1158,21 @@ print(json.dumps({"ok": True}))
     async fn desktop_handoff_applies_five_taps_in_order_across_a_window_resize_pg() {
         let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = tempfile::tempdir().unwrap();
-        let (app, pool, db, guards) = pg_app(root.path()).await;
-        let link = issue(&app).await;
+        let (app, pool, db, capture, guards) = pg_app(root.path()).await;
+        std::fs::write(root.path().join("get_window_state.fail"), "").unwrap();
+        assert_eq!(
+            create_link(&app).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
+        assert_eq!(log.matches("end_session").count(), 1);
+        std::fs::write(root.path().join("driver.log"), "").unwrap();
+        let link = issue(&app).await.replace("/handoffs/", "/handoff/");
         let input = format!("{link}/input");
         let first = send(
             &app,
             "GET",
-            &format!("{link}/frame"),
+            &format!("{link}/screen"),
             TAILNET,
             &[],
             Value::Null,
@@ -1055,13 +1187,40 @@ print(json.dumps({"ok": True}))
             .unwrap()
             .to_owned();
         let viewer = [("cookie", cookie.as_str())];
-        std::fs::write(root.path().join("screen"), "5").unwrap();
+        capture.resize(5);
         for u in [0.8, 0.2, 0.8, 0.6, 0.0] {
             let body = json!({"u": u, "v": 0.0});
             let tapped = send(&app, "POST", &input, TAILNET, &viewer, body).await;
-            assert_eq!(tapped.status(), StatusCode::OK);
-            assert_eq!(tapped.headers()["x-px-w"], "5");
+            assert_eq!(tapped.status(), StatusCode::NO_CONTENT);
+            let screen = send(
+                &app,
+                "GET",
+                &format!("{link}/screen"),
+                TAILNET,
+                &viewer,
+                Value::Null,
+            )
+            .await;
+            assert_eq!(screen.headers()["x-px-w"], "5");
         }
+        capture.resize(2000);
+        let screen = send(
+            &app,
+            "GET",
+            &format!("{link}/screen"),
+            TAILNET,
+            &viewer,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(screen.headers()["x-px-w"], "2000");
+        let drag = json!({"start_x":0.2,"start_y":0.5,"end_x":0.8,"end_y":0.5,"duration_ms":220});
+        assert_eq!(
+            send(&app, "POST", &input, TAILNET, &viewer, drag.clone())
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
         let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
         let clicked: Vec<u64> = log
             .lines()
@@ -1070,6 +1229,42 @@ print(json.dumps({"ok": True}))
             .map(|call| call[1]["x"].as_u64().unwrap())
             .collect();
         assert_eq!(clicked, [2, 1, 4, 3, 0]);
+        assert_eq!(log.matches("get_window_state").count(), 1);
+        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last[0], "drag");
+        assert_eq!(last[1]["from_x"], 400);
+        assert_eq!(last[1]["from_y"], 500);
+        assert_eq!(last[1]["to_x"], 1600);
+        assert_eq!(last[1]["to_y"], 500);
+        std::fs::write(root.path().join("drag.refuse"), "no_effect").unwrap();
+        assert_eq!(
+            send(&app, "POST", &input, TAILNET, &viewer, drag)
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
+        assert_eq!(log.matches("get_window_state").count(), 1);
+        assert_eq!(log.matches("foreground").count(), 1);
+        let mut stream = connect(&app, &link, &cookie).await;
+        assert!(matches!(
+            await_within(stream.next(), WAIT_CAP).await,
+            Some(Ok(Message::Binary(_)))
+        ));
+        std::fs::write(root.path().join("click.refuse"), "window_id_not_found").unwrap();
+        let lost = send(
+            &app,
+            "POST",
+            &input,
+            TAILNET,
+            &viewer,
+            json!({"u":0.0,"v":0.5}),
+        )
+        .await;
+        assert_eq!(json_body(lost).await["error"], "window_closed");
+        assert!(
+            matches!(await_within(stream.next(),WAIT_CAP).await,Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4002)
+        );
         drop((app, guards));
         pool.close().await;
         db.drop().await;
