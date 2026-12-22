@@ -23,7 +23,15 @@ adk-discord services::discord::formatting::restart_marker::tests::rejected_resta
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::issue_4313_prompt_policy_contract | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-engine api_caller_observability::tests::identity_consumption_fields_projection_excludes_authorization | removed | #10111: 루틴 삭제 API 전용 호출자 감사 기록 삭제
 adk-engine api_caller_observability::tests::manager_channel_flag_requires_matching_claimed_header | removed | #10111: 루틴 삭제 API 전용 호출자 감사 기록 삭제
+adk-engine services::maintenance::jobs::db_retention::record_caps::tests::db_retention_keeps_ledger_rows_live_readers_still_use | removed | #9307: 쓰는 코드가 없는 옛 테이블의 보존 청소 삭제
+adk-engine services::maintenance::jobs::db_retention::record_caps::tests::db_retention_keeps_the_phase_gate_skip_on_ties_and_null_runs | removed | #9307: 쓰는 코드가 없는 옛 테이블의 보존 청소 삭제
+adk-engine services::maintenance::jobs::db_retention::tests::db_retention_deletes_aged_terminal_entries_of_finished_runs_only | removed | #9307: 쓰는 코드가 없는 옛 테이블의 보존 청소 삭제
+adk-engine services::maintenance::jobs::worktree_orphan_sweep::active_dispatch_worktree_keep_set_pg_tests::active_dispatch_worktree_paths_are_collected | removed | #9307: 쓰는 코드가 없는 task_dispatches의 작업 경로 조회 삭제
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
+adk-engine services::message_outbox_circuit_authority_tests::fence_live_authority_clears_and_stamps_pg | removed | #9307: 차단 판정 삭제, 점유 유지는 fence_live_lease_clears_and_stamps_pg가 본다
+adk-engine services::message_outbox_circuit_authority_tests::fence_non_circuit_row_clears_pg | removed | #9307: fence_live_lease_clears_and_stamps_pg로 이름 변경
+adk-engine services::message_outbox_circuit_authority_tests::fence_revoked_authority_cancels_processing_row_pg | removed | #9307: 차단 표시를 넣는 코드가 없어 차단 판정 삭제
+adk-engine services::message_outbox_circuit_authority_tests::fence_superseded_epoch_cancels_processing_row_pg | removed | #9307: 차단 표시를 넣는 코드가 없어 차단 판정 삭제
 adk-engine services::message_outbox_recovery_tests::* | removed | #10111: 실패 알림 재발송 API와 감사 표 삭제
 adk-engine services::pr_summary::tests::* | removed | #10111: PR 요약 API와 캐시 삭제
 adk-engine services::routines::store::tests::routine_delete_scope_gate_preserves_typed_audit_projection | removed | #10111: 루틴 삭제 API 전용 판정 함수 삭제
@@ -61,6 +69,7 @@ agentdesk server::database_fixture_invariant_tests::tests::cluster_fixtures_neve
 agentdesk server::database_fixture_invariant_tests::tests::cluster_fixtures_read_the_shared_base_url_helper | removed | #10111: 검사하던 네 cluster 시험 장치가 삭제된 파일에 있었다
 agentdesk server::issue_specs::issue_specs_pg_tests::* | removed | #10111: 이슈 명세 API 삭제
 agentdesk server::issue_specs::tests::* | removed | #10111: 이슈 명세 API 삭제
+agentdesk server::message_outbox_retry_tests::drain_fences_superseded_circuit_row_before_delivery_pg | removed | #9307: 차단 표시를 넣는 코드가 없어 차단 판정 삭제, 발송 직전 점유 확인은 drain_skips_a_row_reclaimed_before_delivery_pg가 본다
 agentdesk server::multinode_regression::multinode_regression_pg_tests::* | removed | #10111: 작업 청구·자원 잠금 API 삭제, 리더 잠금은 node_registry 시험이 본다
 agentdesk server::outbox_actionable_delivery::routine_incident_pg_tests::a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_pg | removed | #10111: 재발송 API 삭제로 a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg로 바꿨다
 agentdesk server::resource_locks::resource_locks_pg_tests::* | removed | #10111: 자원 잠금 API 삭제
@@ -90,4 +99,5 @@ agentdesk services::discord::dl_turn_finalizer_unix_test_host::native_input_test
 agentdesk services::discord::health::tests::reload_bot_tokens_keeps_previous_client_when_credential_is_missing | removed | #10111: 봇 토큰 재적재 API 삭제
 agentdesk services::discord::health::tests::reload_bot_tokens_reports_success_and_invalidates_user_id_cache | removed | #10111: 봇 토큰 재적재 API 삭제
 agentdesk services::discord::runtime_bootstrap::gateway_lease_recovery_tests::codex_custody::takeover::claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg | removed | [platform=windows] Posting receipt verification uses the Unix-only delivery_evidence module. Unix coverage retained (Refs #8464).
+agentdesk services::discord::stall_recovery::ke_queue_tests::db_retention_record_caps_reader_pg::retention_keeps_the_newest_campaign_rows_and_the_whole_current_run_pg | removed | #9307: 쓰는 코드가 없는 옛 테이블의 보존 청소 삭제
 agentdesk services::discord::tui_prompt_relay::synthetic_orphan_reclaim::tests::pending_start_reclaim_orphan_fn_uses_real_ordering_for_session_bound_orphan | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
