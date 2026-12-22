@@ -455,6 +455,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .env("AGENTDESK_CONFIG", r.join("agentdesk.yaml"))
                 .env("DATABASE_URL", &self.database.url)
                 .env("RUST_LOG", "info")
+                .env("NO_COLOR", "1")
                 .env(
                     "AGENTDESK_DISCORD_API_BASE_URL",
                     format!("{}/api/v10", self.origin),
@@ -520,7 +521,29 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         async fn restart_with(&mut self, binary: PathBuf) {
+            self.restart_until(binary, false).await;
+        }
+
+        pub(crate) async fn restart_at_writer_boot(&mut self) {
+            self.restart_until(executable(), true).await;
+        }
+
+        async fn restart_until(&mut self, binary: PathBuf, first_drain: bool) {
             self.server.take();
+            let channel = format!("channel={} ", self.channel);
+            let drain_record = || {
+                fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log"))
+                    .ok()?
+                    .lines()
+                    .rev()
+                    .find(|line| {
+                        line.contains("[tui_o] writer boot stage")
+                            && line.contains(&channel)
+                            && line.contains(r#"stage="first_drain" status="ok""#)
+                    })
+                    .map(str::to_owned)
+            };
+            let previous = first_drain.then(&drain_record).flatten();
             let before = self.mock.ready.load(Ordering::SeqCst);
             let mut server = self.spawn_server(binary);
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -560,6 +583,12 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                         })
                     {
                         return Err(format!("waiting for {} loopback READY", self.provider));
+                    }
+                    if first_drain {
+                        return drain_record()
+                            .filter(|line| Some(line) != previous.as_ref())
+                            .map(|_| ())
+                            .ok_or_else(|| format!("waiting for {channel} first writer drain"));
                     }
                     let doctor = &health["latest_startup_doctor"];
                     if doctor["available"] != true {

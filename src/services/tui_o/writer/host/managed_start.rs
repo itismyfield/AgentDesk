@@ -223,6 +223,34 @@ pub fn start_managed<I: HostIo>(
     tasks
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) type PublicationPause = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl Readiness {
+    pub fn pause_publication_for_test(
+        &self,
+        channel: u64,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (enter, entered) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        assert!(
+            locked(&self.publication_pauses)
+                .insert(channel, (enter, released))
+                .is_none()
+        );
+        (entered, release)
+    }
+
+    pub(super) async fn await_publication_for_test(&self, channel: u64) {
+        let pause = locked(&self.publication_pauses).remove(&channel);
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
