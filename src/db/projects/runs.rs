@@ -507,7 +507,7 @@ struct Mate {
     project_id: String,
 }
 
-async fn mates(conn: &mut PgConnection, lead: &Run, tool: &str, most: u32) -> AppResult<Vec<Mate>> {
+async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> AppResult<Vec<Mate>> {
     let mates = sqlx::query_as(concat!(
         "SELECT r.id, r.item_uid, i.project_id
          FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
@@ -518,13 +518,14 @@ async fn mates(conn: &mut PgConnection, lead: &Run, tool: &str, most: u32) -> Ap
          JOIN project_pipeline_revisions lv ON lv.id = l.pipeline_revision_id
          JOIN projects lw ON lw.id = lv.project_id
          WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
-             ELSE NOT r.resource_held AND r.kind = l.kind AND r.executor->>'tool' = $2
+             ELSE NOT r.resource_held AND r.kind = l.kind AND r.executor = l.executor
+                  AND r.evidence->'tool_hash' = l.evidence->'tool_hash'
                   AND w.workspace_id = lw.workspace_id AND i.repo IS NOT DISTINCT FROM li.repo END
              AND ",
         due!(),
-        ") ORDER BY r.id <> $1, i.priority NULLS LAST, r.reserved_at LIMIT $3"
+        ") ORDER BY r.id <> $1, i.priority NULLS LAST, r.reserved_at LIMIT $2"
     ));
-    let mates = mates.bind(lead.id).bind(tool).bind(i64::from(most));
+    let mates = mates.bind(lead).bind(i64::from(most));
     Ok(mates.fetch_all(conn).await?)
 }
 
@@ -561,7 +562,7 @@ pub async fn consume(
         .and_then(|tool| tool.batch_max)
         .filter(|_| !lane)
         .unwrap_or(1);
-    let mates = mates(&mut tx, &lead, name.map_or("", |name| name), most).await?;
+    let mates = mates(&mut tx, id, most).await?;
     let mut projects: Vec<_> = mates.iter().map(|mate| &mate.project_id).collect();
     projects.sort();
     projects.dedup();

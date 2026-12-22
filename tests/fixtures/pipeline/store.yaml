@@ -31,6 +31,10 @@ pipelines:
     pipeline: batched
     stages:
       - {id: land, name: 착지, run: {tool: batch}, outputs: {pr: data}}
+  hurried:
+    pipeline: hurried
+    stages:
+      - {id: land, name: 착지, run: {tool: batch, with: {urgent: true}}, outputs: {pr: data}}
   paid:
     pipeline: paid
     budget_usd: 10

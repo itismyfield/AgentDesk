@@ -69,6 +69,9 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
 async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
     let lab = Lab::new().await;
     lab.project("code", "batched").await;
+    lab.project("rush", "hurried").await;
+    let hurried = lab.add("rush", "z", &[]).await.unwrap().uid;
+    lab.plan(hurried).await;
     let mut runs = Vec::new();
     for id in ["a", "b", "c", "d", "e"] {
         let uid = lab.add("code", id, &[]).await.unwrap().uid;
@@ -76,6 +79,7 @@ async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
     }
     let batch = lab.take(runs[0].id).await.unwrap();
     assert_eq!(batch.len(), 4);
+    assert!(batch.iter().all(|run| run.item_uid != hurried));
     assert!(batch.iter().all(|run| run.batch_id == batch[0].batch_id));
     let left = runs
         .iter()
