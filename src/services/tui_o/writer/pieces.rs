@@ -12,6 +12,7 @@ use super::tool_cards::{ToolCardRun, ToolMeta};
 use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
+use crate::services::session_host::adopted::parent_of;
 use crate::services::tui_o::shadow::identity::{
     RecordFact, UnitContent, classify_with_version, claude_turn_end, codex_announced_body,
 };
@@ -114,6 +115,7 @@ pub struct UnitDeriver {
     restart: super::restart_end::Projection,
     pub(super) boot_backlog: Option<super::restart_end::BootBacklog>,
     source: Option<SourceId>,
+    child: bool,
     classifier_prompts: HashMap<Option<SourceId>, String>,
     user_uploads: UserUploads,
     owed_coords: Option<HashMap<OwedCoordKey, Option<SettledCoord>>>,
@@ -145,6 +147,7 @@ impl UnitDeriver {
             restart: super::restart_end::Projection::default(),
             boot_backlog: None,
             source: None,
+            child: false,
             classifier_prompts: HashMap::new(),
             user_uploads: UserUploads::default(),
             owed_coords: None,
@@ -267,6 +270,7 @@ impl UnitDeriver {
     pub(crate) fn enter_source(&mut self, source: &SourceId) {
         if self.source.as_ref() != Some(source) {
             self.source = Some(source.clone());
+            self.child = parent_of(self.channel, source).is_some();
             self.user_uploads = UserUploads::default();
         }
         if let Some(summary) = &mut self.summary {
@@ -346,7 +350,7 @@ impl UnitDeriver {
         {
             *facts = classify_with_version(self.provider, value, version);
         }
-        let origin = self.notices.enabled().then(|| {
+        let origin = (self.notices.enabled() && !self.child).then(|| {
             if needs_origin(record) {
                 notice_origin()
             } else {
@@ -572,6 +576,9 @@ impl UnitDeriver {
                 boundary @ (RecordFact::Prompt(..)
                 | RecordFact::TurnStart(..)
                 | RecordFact::Idle(..)) => {
+                    if self.child {
+                        continue;
+                    }
                     if track_uploads {
                         self.observe_upload_boundary(&boundary, &value);
                     }

@@ -622,6 +622,10 @@ async fn clear_channel_session_state_with_audit(
     explicit_session_key: Option<&str>,
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
+    #[cfg(unix)]
+    if crate::services::session_host::adopted::by_channel(channel_id.get()).is_some() {
+        anyhow::bail!(super::super::external_adopt::EXTERNAL_OWNED_NOTICE);
+    }
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
     if let Some(result) = native::settlement::route_clear(

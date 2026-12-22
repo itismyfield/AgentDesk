@@ -8,9 +8,11 @@ pub use listing::{DispatchedSessionSnapshot, list_dispatched_session_snapshots_p
 
 #[path = "dispatched_sessions/hosted_execution.rs"]
 pub mod hosted_execution;
+mod provider_session_claim;
+pub use provider_session_claim::provider_session_bound_elsewhere_pg;
 mod provider_session_selector;
 pub use provider_session_selector::{
-    ProviderSessionIds, claude_resume_bound_elsewhere_pg, load_provider_session_ids_pg,
+    ProviderSessionIds, exclusive_provider_session, load_provider_session_ids_pg,
     rebind_session_provider_by_id_pg,
 };
 #[path = "dispatched_sessions/provider_resume_fence.rs"]

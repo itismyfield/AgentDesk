@@ -65,7 +65,17 @@ pub async fn post(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (StatusCode, Value) {
-    let mut request = Request::builder().method("POST").uri("/herdr/terminate");
+    post_to(app, "/herdr/terminate", peer, headers, body).await
+}
+
+pub async fn post_to(
+    app: &Router,
+    path: &str,
+    peer: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method("POST").uri(path);
     for (name, value) in headers {
         request = request.header(*name, *value);
     }

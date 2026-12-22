@@ -70,6 +70,7 @@ pub enum HerdrGateRefusal {
     TerminateUnsupportedServer,
     MutationBusy,
     ExecutionClosing,
+    ExternalOwned,
 }
 
 /// What one server reports of the recorded pane: a reading for a reconnect or a retire, never an
@@ -167,15 +168,25 @@ fn fence_at(key: FenceKey) -> Arc<ExecutionFence> {
 /// Restores the fence a restart lost for a Bound execution a reconnect matched exactly, so a
 /// notice admission finds it; an existing entry keeps its closing tombstone.
 pub fn restore_execution_fence(stored: &HostedExecution) -> bool {
-    let (Some(location), Some(expected)) = (&stored.location, &stored.expected) else {
-        return false;
-    };
+    stored_fence(stored).is_some()
+}
+
+pub fn close_execution_fence(
+    stored: &HostedExecution,
+) -> Result<TerminationFence, HerdrGateRefusal> {
+    stored_fence(stored)
+        .ok_or(HerdrGateRefusal::NoStoredExecution)?
+        .exclude_termination()
+}
+
+fn stored_fence(stored: &HostedExecution) -> Option<Arc<ExecutionFence>> {
+    let (location, expected) = (stored.location.as_ref()?, stored.expected.as_ref()?);
     if !matches!(stored.state, HostedState::Bound)
         || expected.binding_nonce != stored.execution_nonce
     {
-        return false;
+        return None;
     }
-    fence_at((
+    Some(fence_at((
         location.execution_node.clone(),
         location.endpoint_config_key.clone(),
         std::path::Path::new(&location.socket_addr)
@@ -184,8 +195,7 @@ pub fn restore_execution_fence(stored: &HostedExecution) -> bool {
         location.named_session.clone(),
         location.pane_id.clone(),
         stored.execution_nonce.clone(),
-    ));
-    true
+    )))
 }
 
 impl ExecutionFence {
@@ -278,6 +288,7 @@ struct PaneGate {
     pane: String,
     nonce: String,
     logical_key: String,
+    adopted_server: Option<String>,
     expected: Option<ExpectedExecution>,
     read_restore: fn(&dyn HerdrTransport, &HerdrEndpoint) -> RestoreResume,
     evidence: Result<ExistingMutationEvidence, Unverified>,
@@ -409,6 +420,9 @@ impl HerdrTarget {
             pane: location.pane_id.clone(),
             nonce: stored.execution_nonce.clone(),
             logical_key: stored.owner.logical_key.clone(),
+            adopted_server: stored
+                .external()
+                .map(|adoption| adoption.server_identity.clone()),
             expected: stored.expected.clone(),
             read_restore: read_restore_off,
             evidence,
@@ -457,6 +471,7 @@ impl HerdrTarget {
 
     /// Keeps this nonce closed and excludes all pane writes through settlement.
     pub fn termination_fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
+        self.0.refuse_external_close()?;
         self.0.fence.exclude_termination()
     }
 
@@ -492,6 +507,9 @@ impl HerdrTarget {
     pub fn pin(&self, mutation: Mutation) -> Result<(), HerdrGateRefusal> {
         let mut pinned = self.0.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         *pinned = None;
+        if mutation == Mutation::Terminate {
+            self.0.refuse_external_close()?;
+        }
         let judged = self.0.fence.acquire(mutation).and_then(|permit| {
             self.0.judge(mutation).map(|mut judged| {
                 judged._permit = Some(permit);
@@ -575,6 +593,9 @@ impl HerdrTarget {
     }
 
     fn write_pinned_close(&self, authority: PinnedClose<'_>) -> CloseEffect {
+        if self.0.refuse_external_close().is_err() {
+            return CloseEffect::NotSent(super::adopted::EXTERNAL_OWNED.into());
+        }
         let judged = self
             .0
             .pinned
@@ -812,6 +833,21 @@ struct Reads<'a> {
     transport: &'a dyn HerdrTransport,
     next_id: &'a AtomicU64,
     pane: &'a str,
+    external: bool,
+}
+
+pub(super) fn pane_processes(
+    transport: &dyn HerdrTransport,
+    next_id: &AtomicU64,
+    pane: &str,
+) -> PaneProcesses {
+    Reads {
+        transport,
+        next_id,
+        pane,
+        external: true,
+    }
+    .processes()
 }
 
 impl Reads<'_> {
@@ -838,6 +874,7 @@ impl Reads<'_> {
         let request = ProbeRequest {
             provider,
             nonce,
+            external: self.external,
             launched_at: UNIX_EPOCH,
             witness,
             window,
@@ -853,6 +890,7 @@ pub struct HerdrPaneView {
     pane: String,
     nonce: String,
     provider: String,
+    external: bool,
     os: Arc<dyn ProcessOs>,
     next_id: AtomicU64,
 }
@@ -883,6 +921,7 @@ impl HerdrPaneView {
             pane: location.pane_id.clone(),
             nonce: stored.execution_nonce.clone(),
             provider: stored.owner.provider.clone(),
+            external: stored.external().is_some(),
             os: Arc::new(HostOs),
             next_id: AtomicU64::new(1),
         })
@@ -930,6 +969,7 @@ impl HerdrPaneView {
             transport: self.transport.as_ref(),
             next_id: &self.next_id,
             pane: &self.pane,
+            external: self.external,
         };
         let call = next_call(&self.next_id, HerdrRequest::SessionSnapshot {});
         let (outcome, answered) = self.transport.call(&call);
@@ -1047,6 +1087,9 @@ impl PaneGate {
     /// Admission first (no I/O), the `.host_kind` marker, then endpoint policy and the exact
     /// pane execution on its permitted server.
     fn judge(&self, mutation: Mutation) -> Result<Judged, HerdrGateRefusal> {
+        if mutation == Mutation::Terminate {
+            self.refuse_external_close()?;
+        }
         if mutation == Mutation::Input {
             herdr_admission::check().map_err(HerdrGateRefusal::AdmissionStopped)?;
         }
@@ -1059,8 +1102,39 @@ impl PaneGate {
         })
     }
 
+    fn refuse_external_close(&self) -> Result<(), HerdrGateRefusal> {
+        match self.adopted_server {
+            Some(_) => Err(HerdrGateRefusal::ExternalOwned),
+            None => Ok(()),
+        }
+    }
+
+    fn adopted_marker_absent(&self) -> Result<(), HerdrGateRefusal> {
+        match super::pane_state::stored_host_kind(&self.logical_key) {
+            HostKindMarker::Absent => {}
+            HostKindMarker::Known(_) => return Err(HerdrGateRefusal::MarkerOtherHost),
+            _ => return Err(HerdrGateRefusal::MarkerUnverified),
+        }
+        match pane_probe::stored_nonce_exists(&self.logical_key) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(HerdrGateRefusal::OtherNonce),
+            Err(_) => Err(HerdrGateRefusal::MarkerUnverified),
+        }
+    }
+
     /// The host marker and endpoint policy select the server every later read and write must reach.
     fn restore_witness(&self, mutation: Mutation) -> Result<ServerWitness, HerdrGateRefusal> {
+        if mutation == Mutation::Terminate {
+            self.refuse_external_close()?;
+        }
+        if let Some(adopted) = &self.adopted_server {
+            self.adopted_marker_absent()?;
+            let witness = self.policy_witness(mutation)?;
+            return match witness.identity_text() == *adopted {
+                true => Ok(witness),
+                false => Err(HerdrGateRefusal::ServerChanged),
+            };
+        }
         match read_host_kind_marker(&self.logical_key) {
             HostKindMarker::Known(HostKind::Herdr) => {}
             HostKindMarker::Known(_) => return Err(HerdrGateRefusal::MarkerOtherHost),
@@ -1091,7 +1165,11 @@ impl PaneGate {
                 socket_addr: self.endpoint.socket_path().to_string_lossy().into_owned(),
                 herdr_session: self.endpoint.herdr_session().into(),
             };
-            return ExistingMutationPermit::issue(&endpoint, &self.nonce, witness, evidence)
+            let issue = match self.adopted_server {
+                Some(_) => ExistingMutationPermit::issue_adopted,
+                None => ExistingMutationPermit::issue,
+            };
+            return issue(&endpoint, &self.nonce, witness, evidence)
                 .map(|permit| permit.witness().clone())
                 .map_err(HerdrGateRefusal::PolicyUnverified);
         }
@@ -1119,6 +1197,7 @@ impl PaneGate {
             transport: self.transport.as_ref(),
             next_id: &self.next_id,
             pane: &self.pane,
+            external: self.adopted_server.is_some(),
         };
         reads.provider_on(
             &expected.binding_provider,
@@ -1190,6 +1269,12 @@ impl PaneGate {
         }
         if !request_matches(judged.mutation, &request) || judged.mutation == Mutation::Terminate {
             return Ok(refused("herdr_judgment_request_mismatch"));
+        }
+        if self.adopted_server.is_some()
+            && judged.mutation == Mutation::Cancel
+            && !matches!(&request, HerdrRequest::PaneSendKeys { keys, .. } if keys.as_slice() == ["esc"])
+        {
+            return Ok(refused("external_cancel_is_escape_only"));
         }
         let call = self.call(request);
         #[cfg(any(test, feature = "test-support"))]

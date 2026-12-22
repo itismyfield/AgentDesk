@@ -75,9 +75,9 @@ impl HerdrTransport for Shared {
     }
 }
 
-struct Registered {
-    endpoint: HerdrEndpoint,
-    transport: Shared,
+pub(super) struct Registered {
+    pub(super) endpoint: HerdrEndpoint,
+    pub(super) transport: Shared,
     host: HerdrHost<Shared>,
 }
 
@@ -88,12 +88,12 @@ type TestReads = (
 );
 
 pub struct HerdrRegistry {
-    endpoints: Vec<Registered>,
+    pub(super) endpoints: Vec<Registered>,
     #[cfg(unix)]
     launch: Option<SocketHerdrLaunchHost>,
     /// E7 and process reads every target gets instead of the OS ones.
     #[cfg(any(test, feature = "test-support"))]
-    reads: Option<TestReads>,
+    pub(super) reads: Option<TestReads>,
 }
 
 impl HerdrRegistry {

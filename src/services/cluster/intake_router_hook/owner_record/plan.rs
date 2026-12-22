@@ -1,9 +1,12 @@
 //! A staged plan preserves its observed home and owner; promotion must recheck both.
 use super::{OwnerIdentity, custody, fallback::Target, snapshot};
 use crate::db::channel_custody_lock;
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedCasOutcome, HostedObservation, HostedRecord, external,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -212,7 +215,11 @@ pub(crate) async fn replan_stale(
     } else {
         let (fallback, _) = crate::services::cluster::input_fallback_config::current();
         let Some(pair) = fallback.pair_for(id.raw_channel_id(), policy).cloned() else {
-            return release_held(pool, id).await.map(|()| None);
+            let mut tx = pool.begin().await?;
+            channel_custody_lock::lock(&mut tx, id).await?;
+            release_held_on_tx(&mut tx, id, RELEASED).await?;
+            tx.commit().await?;
+            return Ok(None);
         };
         pair
     };
@@ -220,24 +227,26 @@ pub(crate) async fn replan_stale(
     replan_held(pool, id, &context).await
 }
 
-async fn release_held(pool: &sqlx::PgPool, id: &OwnerIdentity) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    channel_custody_lock::lock(&mut tx, id).await?;
+pub(crate) async fn release_held_on_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &OwnerIdentity,
+    notice: &str,
+) -> Result<(), sqlx::Error> {
     let held: Vec<(i64, i64)> = sqlx::query_as("SELECT d.id,d.routing_receipt_id FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.routing_state='held' AND r.replay_disposition='registered_not_started' ORDER BY d.id FOR UPDATE OF d")
-        .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut *tx).await?;
+        .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut **tx).await?;
     let target = format!("channel:{}", id.raw_channel_id());
     for (delivery, receipt) in held {
-        crate::db::replay_disposition::write::withhold_owner_loss_on_tx(&mut tx, receipt).await?;
+        crate::db::replay_disposition::write::withhold_owner_loss_on_tx(tx, receipt).await?;
         sqlx::query("UPDATE intake_outbox SET routing_state='superseded' WHERE id=$1")
             .bind(delivery)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         let session = format!("routing-held:{delivery}");
         crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
-            &mut tx,
+            tx,
             crate::services::message_outbox::OutboxMessage {
                 target: &target,
-                content: RELEASED,
+                content: notice,
                 bot: super::event::BOT,
                 source: "lifecycle_notifier",
                 reason_code: Some("routing.held_released"),
@@ -247,5 +256,42 @@ async fn release_held(pool: &sqlx::PgPool, id: &OwnerIdentity) -> Result<(), sql
         .await
         .map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
     }
-    tx.commit().await
+    Ok(())
+}
+
+pub async fn retire_external(
+    pool: &PgPool,
+    observed: &HostedObservation,
+    nonce: &str,
+    notice: &str,
+) -> Result<bool, String> {
+    let HostedRecord::Known(record) = &observed.record else {
+        return Err("external record is unreadable".into());
+    };
+    let thread = OwnerIdentity::new(&record.owner.provider, &record.owner.channel_id);
+    let failed = |error: sqlx::Error| error.to_string();
+    let mut tx = pool.begin().await.map_err(failed)?;
+    match external::retire_external_on_tx(&mut tx, observed, nonce).await {
+        Ok(HostedCasOutcome::Written) => {}
+        Ok(HostedCasOutcome::Stale) => return Ok(false),
+        Err(error) => return Err(format!("{error:?}")),
+    }
+    release_held_on_tx(&mut tx, &thread, notice)
+        .await
+        .map_err(failed)?;
+    crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
+        &mut tx,
+        crate::services::message_outbox::OutboxMessage {
+            target: &format!("channel:{}", thread.raw_channel_id()),
+            content: notice,
+            bot: super::event::BOT,
+            source: "lifecycle_notifier",
+            reason_code: Some("external.unbound"),
+            session_key: Some(&format!("external-unbound:{nonce}")),
+        },
+    )
+    .await
+    .map_err(|error| format!("{error:?}"))?;
+    tx.commit().await.map_err(failed)?;
+    Ok(true)
 }

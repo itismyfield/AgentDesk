@@ -857,6 +857,7 @@ fn bound_for_first_input(fx: &Fixture, nonce: &str) -> HostedExecution {
     );
     crate::services::claude_tui::readiness::test_support::pre_source(fx.logical(), &transcript);
     HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.into(),

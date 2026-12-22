@@ -13,7 +13,7 @@ pub(in crate::services::discord) mod missing_marker {
             matches!((&row.record, attach),
                 (HostedRecord::Known(record), HerdrSourceAttach::Refused(HostReconcile::Herdr(
                     HerdrExecutionMatch::Unknown(HerdrUnknown::MarkerLost))))
-                    if record.state == HostedState::Bound
+                    if record.state == HostedState::Bound && record.external().is_none()
             )
             .then(|| Self(row.clone()))
         }
@@ -61,7 +61,7 @@ impl RootReplacedCandidate {
     ) -> Option<Self> {
         matches!((&row.record, attach),
             (HostedRecord::Known(record), HerdrSourceAttach::Refused(HostReconcile::Herdr(
-                HerdrExecutionMatch::Mismatch(HerdrMismatch::RootReplaced)))) if record.state == HostedState::Bound
+                HerdrExecutionMatch::Mismatch(HerdrMismatch::RootReplaced)))) if record.state == HostedState::Bound && record.external().is_none()
         ).then(|| Self(row.clone()))
     }
     /// A Bound row on a server that replaced the one its grant admitted and has startup proof;
@@ -71,7 +71,7 @@ impl RootReplacedCandidate {
         server: &adk_runtime::services::session_host::ReplacedServer,
     ) -> Option<Self> {
         matches!(&row.record, HostedRecord::Known(record)
-            if record.state == HostedState::Bound && server.startup)
+            if record.state == HostedState::Bound && record.external().is_none() && server.startup)
         .then(|| Self(row.clone()))
     }
     pub(crate) fn matches(&self, row: &HostedObservation) -> bool {

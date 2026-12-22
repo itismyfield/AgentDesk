@@ -633,7 +633,7 @@ mod host_guard_tests {
             };
             let mut expected = rig.expected(&nonce);
             expected.binding_provider = provider.as_str().into();
-            let record = HostedExecution {
+            let record = HostedExecution { ownership: Default::default(),
                 schema: 1, state: HostedState::Bound, execution_nonce: nonce.clone(),
                 expected: Some(expected),
                 location: Some(HostedLocation {

@@ -1,5 +1,4 @@
 use super::rotation::CHECKPOINT_FILE;
-use super::spool::{Cursor, source_key, write_binding_cursor};
 use super::*;
 
 impl ChannelStore {
@@ -10,18 +9,6 @@ impl ChannelStore {
                 &store.dir.join(CHECKPOINT_FILE),
                 &serde_json::to_vec(&checkpoint)?,
             )?)
-        })
-    }
-
-    pub fn attach_source(&mut self, source: &SourceId) -> Result<Cursor, StoreError> {
-        if let Some(cursor) = self.cursor(source) {
-            return Ok(cursor.clone());
-        }
-        let cursor = Cursor::initial(source.clone());
-        self.mutate(|store| {
-            write_binding_cursor(&store.dir, &source_key(source), &cursor)?;
-            store.install_binding_cursor(cursor.clone());
-            Ok(cursor)
         })
     }
 }

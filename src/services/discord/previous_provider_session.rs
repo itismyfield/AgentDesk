@@ -408,6 +408,10 @@ pub async fn expire_before_resume(
     let Some(logical) = target.logical else {
         return Ok(false);
     };
+    #[cfg(unix)]
+    if super::external_adopt::external_owned(shared, channel).await {
+        return Ok(false);
+    }
     let pool = shared.pg_pool.as_ref();
     let stored = match (pool, target.key) {
         (Some(pool), Some(key)) => {
@@ -846,6 +850,9 @@ impl ExpiryTurn {
             return self.vacate_tmux().await;
         };
         let record = match &row.record {
+            HostedRecord::Known(record) if record.external().is_some() => {
+                return Err(crate::services::session_host::EXTERNAL_OWNED);
+            }
             HostedRecord::Known(record) => record,
             HostedRecord::Legacy => return self.vacate_tmux().await,
             HostedRecord::Unknown(_) => return Err("expired_herdr_row_unverified"),

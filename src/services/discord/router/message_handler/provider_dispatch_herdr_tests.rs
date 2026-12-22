@@ -707,6 +707,7 @@ fn pending_on(
     expected: Option<ExpectedExecution>,
 ) -> HostedExecution {
     HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Pending,
         execution_nonce: nonce.into(),

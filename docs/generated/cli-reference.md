@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 38
-- Commands including nested subcommands: 77
+- Commands including nested subcommands: 80
 
 ## Global options
 
@@ -95,11 +95,14 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk herdr status`](#agentdesk-herdr-status) | Each local Herdr row, its pane as read now and the held inputs; changes nothing |  |
 | [`agentdesk herdr retire`](#agentdesk-herdr-retire) | Retire a channel's execution once its pane is gone or only its shell is left |  |
 | [`agentdesk herdr terminate`](#agentdesk-herdr-terminate) | Ask the local server to close one execution's pane and retire it; needs the live switch |  |
+| [`agentdesk herdr adopt`](#agentdesk-herdr-adopt) | Bind an externally started Claude or Codex pane to an unused thread |  |
+| [`agentdesk herdr unbind`](#agentdesk-herdr-unbind) | Release an adopted pane; its process keeps running |  |
+| [`agentdesk herdr list-adopted`](#agentdesk-herdr-list-adopted) | List adopted panes and their threads |  |
 | [`agentdesk herdr probe-user-default`](#agentdesk-herdr-probe-user-default) | Check the execution user's own herdr server once; reads no AgentDesk config or database |  |
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
 | [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
-| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the operator under the request |  |
+| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the recipient under the request |  |
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
@@ -830,6 +833,9 @@ Subcommands:
 - `status` — Each local Herdr row, its pane as read now and the held inputs; changes nothing
 - `retire` — Retire a channel's execution once its pane is gone or only its shell is left
 - `terminate` — Ask the local server to close one execution's pane and retire it; needs the live switch
+- `adopt` — Bind an externally started Claude or Codex pane to an unused thread
+- `unbind` — Release an adopted pane; its process keeps running
+- `list-adopted` — List adopted panes and their threads
 - `probe-user-default` — Check the execution user's own herdr server once; reads no AgentDesk config or database
 
 ### `agentdesk herdr status`
@@ -861,6 +867,39 @@ Usage: `agentdesk herdr terminate [OPTIONS]`
 | `--reason <REASON>` (required) | `String` |  | Why it is terminated, kept in the server's result log |
 | `--verify-by-pane` | flag |  | With the channel's `.host_kind` marker absent, verify the pane alone: its root shell, provider and binding nonce must be the recorded ones |
 
+### `agentdesk herdr adopt`
+
+Bind an externally started Claude or Codex pane to an unused thread
+
+Usage: `agentdesk herdr adopt [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--node <NODE>` | `String` |  | Node running the pane; defaults to this node |
+| `--endpoint <ENDPOINT>` | `String` |  | Herdr endpoint key; needed when the node has several |
+| `--pane-id <PANE_ID>` | `String` |  | conflicts with `session_id` |
+| `--session-id <SESSION_ID>` | `String` |  | Provider session id that exactly one live pane runs |
+| `--thread <THREAD>` | `u64` |  | Unused Discord thread id (conflicts with `parent_channel`) |
+| `--parent-channel <PARENT_CHANNEL>` | `u64` |  | Channel in which a new thread is created |
+| `--name <NAME>` | `String` |  | Name of the new thread |
+
+### `agentdesk herdr unbind`
+
+Release an adopted pane; its process keeps running
+
+Usage: `agentdesk herdr unbind [OPTIONS] <THREAD>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<THREAD>` | `u64` |  |  |
+| `--force-offline` | flag |  | Settle the database only, for a node that cannot answer |
+
+### `agentdesk herdr list-adopted`
+
+List adopted panes and their threads
+
+Usage: `agentdesk herdr list-adopted`
+
 ### `agentdesk herdr probe-user-default`
 
 Check the execution user's own herdr server once; reads no AgentDesk config or database
@@ -881,7 +920,7 @@ Subcommands:
 
 - `ask` — Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session
 - `get` — Read one Decision request
-- `reply` — Post a follow-up that mentions the operator under the request
+- `reply` — Post a follow-up that mentions the recipient under the request
 - `close` — Close the request with its conclusion
 
 ### `agentdesk decision ask`
@@ -892,7 +931,7 @@ Usage: `agentdesk decision ask [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. |
+| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. |
 
 ### `agentdesk decision get`
 
@@ -906,7 +945,7 @@ Usage: `agentdesk decision get <REQUEST>`
 
 ### `agentdesk decision reply`
 
-Post a follow-up that mentions the operator under the request
+Post a follow-up that mentions the recipient under the request
 
 Usage: `agentdesk decision reply [OPTIONS] <REQUEST> <BODY>`
 

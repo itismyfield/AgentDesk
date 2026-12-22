@@ -102,6 +102,7 @@ pub(in crate::services::discord) async fn prepare(
         ProviderKind::Codex => (ShadowProvider::Codex, RuntimeHandoffKind::CodexTui),
         _ => return,
     };
+    seed_external(&snapshot, provider, kind, pool).await;
     let channels: Vec<_> = snapshot
         .proactive_channels()
         .into_iter()
@@ -136,6 +137,50 @@ pub(in crate::services::discord) async fn prepare(
             tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
         }
         snapshot.install_execution_observation(channel, result);
+    }
+}
+
+fn tui_kind(provider: &ProviderKind) -> Option<RuntimeHandoffKind> {
+    match provider {
+        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
+        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
+        _ => None,
+    }
+}
+
+async fn seed_external(
+    snapshot: &crate::services::tui_o::channel_policy::BootChannels,
+    provider: &ProviderKind,
+    kind: RuntimeHandoffKind,
+    pool: Option<&sqlx::PgPool>,
+) {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
+    use crate::services::session_host::adopted;
+    let (Some(pool), Some(local)) = (pool, snapshot.configured_id()) else {
+        return;
+    };
+    let read_pool = snapshot.execution_read_pool(pool);
+    let read_at = adopted::revision();
+    let read = external::list_external_pg(&read_pool, &["bound"]);
+    let Ok(Ok(rows)) = read_with_deadline("owner_execution.external", read).await else {
+        return;
+    };
+    let bound: Vec<_> = rows
+        .into_iter()
+        .filter_map(|row| match row.record {
+            HostedRecord::Known(record) => Some(record),
+            _ => None,
+        })
+        .filter(|record| {
+            record.owner.provider == provider.as_str() && record.owner.owner_node == local
+        })
+        .collect();
+    adopted::retain_bound(provider.as_str(), read_at, &bound);
+    for record in bound {
+        snapshot.adopt_external_thread(&record, kind);
+        if adopted::by_nonce(provider.as_str(), &record.execution_nonce).is_none() {
+            adopted::register(record);
+        }
     }
 }
 
@@ -234,6 +279,7 @@ async fn read_refresh(
 #[derive(PartialEq)]
 struct Authority {
     managed: bool,
+    external: bool,
     owner: Option<(String, i64)>,
     binding: Option<serde_json::Value>,
 }
@@ -250,6 +296,7 @@ async fn read_authority(
         (
             String,
             bool,
+            bool,
             Option<String>,
             Option<i64>,
             Option<serde_json::Value>,
@@ -260,8 +307,9 @@ async fn read_authority(
              WHERE provider = $1 AND channel_id = ANY($2::TEXT[])
                AND routing_receipt_id IS NOT NULL
          )
-         SELECT c.ch, m.channel_id IS NOT NULL, o.owner_instance_id, o.generation,
-                CASE WHEN m.channel_id IS NOT NULL AND o.generation IS NOT NULL THEN (
+         SELECT c.ch, m.channel_id IS NOT NULL OR x.record IS NOT NULL, x.record IS NOT NULL,
+                o.owner_instance_id, o.generation,
+                CASE WHEN x.record IS NOT NULL THEN x.record WHEN m.channel_id IS NOT NULL AND o.generation IS NOT NULL THEN (
                     SELECT r.replay_preserved #> '{projection,binding}'
                     FROM intake_outbox d JOIN intake_outbox r ON r.id = d.routing_receipt_id
                     WHERE d.provider = $1 AND d.channel_id = c.ch
@@ -272,6 +320,11 @@ async fn read_authority(
                 ) END
          FROM UNNEST($2::TEXT[]) AS c(ch)
          LEFT JOIN managed m ON m.channel_id = c.ch
+         LEFT JOIN LATERAL (
+             SELECT hosted_execution AS record FROM sessions
+             WHERE channel_id = c.ch AND hosted_execution -> 'ownership' IS NOT NULL
+             LIMIT 1
+         ) x ON TRUE
          LEFT JOIN LATERAL (
              SELECT owner_instance_id, generation FROM intake_session_owners
              WHERE provider = $1 AND raw_channel_id = c.ch AND status = 'active'
@@ -286,19 +339,20 @@ async fn read_authority(
     let Ok(Ok(rows)) = read_with_deadline("owner_cleanup.execution_authority", read).await else {
         return None;
     };
-    let rows = rows
-        .into_iter()
-        .filter_map(|(ch, managed, executor, generation, binding)| {
-            let owner = executor.zip(generation);
-            Some((
-                ch.parse().ok()?,
-                Authority {
-                    managed,
-                    owner,
-                    binding,
-                },
-            ))
-        });
+    let rows =
+        rows.into_iter()
+            .filter_map(|(ch, managed, external, executor, generation, binding)| {
+                let owner = executor.zip(generation);
+                Some((
+                    ch.parse().ok()?,
+                    Authority {
+                        managed,
+                        external,
+                        owner,
+                        binding,
+                    },
+                ))
+            });
     Some(rows.collect())
 }
 
@@ -345,7 +399,10 @@ fn settled(
 ) -> bool {
     let view = snapshot.execution(channel);
     let Some((executor, generation)) = &authority.owner else {
-        return !authority.managed && view.is_none();
+        return match view {
+            Some(view) => authority.external && view.refuses_execution(),
+            None => !authority.managed,
+        };
     };
     if !authority.managed && executor == local {
         return view.is_none();
@@ -370,6 +427,7 @@ fn settled(
         });
     let local_intact = installed
         && match &authority.binding {
+            Some(_) if authority.external => true,
             Some(binding) => {
                 execution::validate_local(provider.as_str(), channel, local, binding).is_ok()
             }
@@ -458,6 +516,9 @@ pub(super) async fn refresh(
     let Some(snapshot) = cutover::boot_snapshot() else {
         return Some(Settled::default());
     };
+    if let Some(kind) = tui_kind(provider) {
+        seed_external(&snapshot, provider, kind, pool).await;
+    }
     let Some((shadow, channels)) = local_channels(&snapshot, provider) else {
         return Some(Settled::default());
     };

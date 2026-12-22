@@ -827,7 +827,7 @@ enum IdleScanCase {
 fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::db::dispatched_sessions::hosted_execution::test_support::{
-        location, owner, record, wire,
+        externally_owned, location, owner, record, wire,
     };
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::krx_session_host_test_host::herdr_termination_rig;
@@ -1094,6 +1094,19 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                 }
             }
             pane(IDLE);
+            for (stored, managed) in [
+                (externally_owned(&execution, &path, SID), false),
+                (execution.clone(), true),
+            ] {
+                sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
+                    .bind(id).bind(wire(&stored)).execute(&pool).await.unwrap();
+                assert_eq!(supported().await, managed);
+                if !managed {
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert_eq!(closes(), 0);
+                }
+            }
             crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
             let expected_closes = usize::from(case != IdleScanCase::Ended);
             assert_eq!(closes(), expected_closes);
@@ -2282,4 +2295,379 @@ async fn late_session_webhook_release_keeps_active_dispatch_pg() {
     }
     pool.close().await;
     db.drop().await;
+}
+
+fn adopted_record(
+    root: &std::path::Path,
+    transcript: &std::path::Path,
+    (channel, sid, nonce): (u64, &str, &str),
+) -> crate::db::dispatched_sessions::hosted_execution::HostedExecution {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    let mut owner = test_support::owner(&channel.to_string());
+    owner.runtime_root = root.display().to_string();
+    owner.logical_key = format!("AgentDesk-claude-ops-t{channel}");
+    let record = test_support::record(&owner, nonce, HostedState::Bound);
+    test_support::externally_owned(&record, transcript, sid)
+}
+
+fn check_external_probe(root: &std::path::Path, sid: &str) {
+    use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    use crate::services::session_host::herdr::external_probe::{ExternalTarget, ProbeRefusal};
+    use crate::services::session_host::herdr_endpoints;
+    use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
+    use crate::services::session_host::herdr_for_test::pane_probe::{
+        ProcessOs,
+        test_support::{FakeOs, NONCE, env_naming},
+    };
+    use crate::services::session_host::herdr_for_test::provenance::ProcessStart;
+    use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE, PROVIDER, SHELL};
+    use serde_json::json;
+
+    struct Running(FakeOs, Vec<String>);
+    impl ProcessOs for Running {
+        fn argv(&self, _: u32) -> Result<Vec<String>, RestoreUnverified> {
+            Ok(self.1.clone())
+        }
+        fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
+            self.0.parent(pid)
+        }
+        fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
+            self.0.start(pid)
+        }
+        fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+            self.0.environ(pid)
+        }
+        fn exec_path(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+
+    const OTHER: &str = "82650000-0000-4000-8000-000000000099";
+    let pid = std::process::id();
+    let home = root.join("claude-home");
+    let cwd = std::env::current_dir().unwrap();
+    for session in [sid, OTHER] {
+        let path = claude_transcript_path(&cwd, session, Some(&home)).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "{}\n").unwrap();
+    }
+    let active = home.join("sessions").join(format!("{pid}.json"));
+    std::fs::create_dir_all(active.parent().unwrap()).unwrap();
+    let record = json!({"pid": pid, "sessionId": sid}).to_string();
+    std::fs::write(&active, &record).unwrap();
+
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    rig.show_panes(&[PANE]);
+    rig.foreground(&[pid]);
+    rig.answer(
+        "pane.get",
+        json!({"type": "pane_info", "pane": {"pane_id": PANE, "terminal_id": "t1",
+            "workspace_id": "w1", "tab_id": "w1:1", "focused": false,
+            "agent_status": "idle", "revision": 7}}),
+    );
+    let outside = vec![format!("CLAUDE_CONFIG_DIR={}", home.display())];
+    let run = |environ: Result<Vec<String>, RestoreUnverified>, program: &str| {
+        let mut os = FakeOs::launched(Vec::new());
+        os.environ = environ;
+        os.parents.insert(pid, SHELL);
+        let start = os.start(PROVIDER).unwrap();
+        rig.use_process_os_for_tests(Arc::new(Running(
+            os.starting(pid, &[start]),
+            vec![program.to_owned()],
+        )));
+    };
+    let probe = |target: ExternalTarget<'_>| {
+        herdr_endpoints()
+            .probe_external(None, target, "probe")
+            .map(|(_, session)| session.provider_session_id)
+    };
+    let pane = || probe(ExternalTarget::Pane(PANE));
+
+    run(Ok(outside.clone()), "claude");
+    assert_eq!(pane(), Ok(sid.to_owned()));
+    assert_eq!(probe(ExternalTarget::Session(sid)), Ok(sid.to_owned()));
+    assert_eq!(
+        probe(ExternalTarget::Session(OTHER)),
+        Err(ProbeRefusal::SessionNotUnique),
+        "another session of the same directory"
+    );
+    assert_eq!(
+        probe(ExternalTarget::Pane("w9-9")),
+        Err(ProbeRefusal::PaneMissing)
+    );
+    std::fs::remove_file(&active).unwrap();
+    assert_eq!(pane(), Err(ProbeRefusal::TranscriptUnproven));
+    std::fs::write(&active, &record).unwrap();
+
+    run(Ok(outside), "agy");
+    assert_eq!(pane(), Err(ProbeRefusal::ProviderUnsupported));
+    let context = rig.context(NONCE);
+    run(Ok(env_naming(&context)), "claude");
+    assert_eq!(pane(), Err(ProbeRefusal::ManagedPane));
+    run(Err(RestoreUnverified::ProcessUnreadable), "claude");
+    assert!(matches!(pane(), Err(ProbeRefusal::ProviderUnverified(_))));
+    assert!(rig.sends().is_empty());
+}
+
+#[test]
+fn adopted_parent_child_output_exactly_once() {
+    use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+    use crate::db::dispatched_sessions::hosted_execution::external::{
+        AdoptRefusal, AdoptRow, adopt_external_pg, load_external_by_thread_pg,
+    };
+    use crate::db::dispatched_sessions::rebind_session_provider_by_id_pg;
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        AcquireOutcome, OwnerIdentity, acquire_owner_in_tx, plan::retire_external,
+    };
+    use crate::services::session_host::adopted;
+    use crate::services::tui_o::cutover::test_override::{force_candidates, force_channels};
+    use crate::services::tui_o::ownership::{OwnershipGate, execution};
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::writer::activation::test_hook;
+    use crate::services::tui_o::writer::host::{self, HostParts, Readiness, test_io::TestHost};
+    use crate::services::tui_prompt_dedupe::binding_events;
+    use serde_json::json;
+
+    const THREAD: u64 = 826_501;
+    const NEXT: u64 = 826_502;
+    const SID: &str = "82650000-0000-4000-8000-000000000001";
+    const NONCE: &str = "82650000000000000000000000000001";
+    const RIVAL_NONCE: &str = "82650000000000000000000000000002";
+    const NODE: &str = "test-node";
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
+    check_external_probe(&root, SID);
+    let events = root.join("binding-log");
+    std::fs::create_dir_all(&events).unwrap();
+    let transcript = root.join("projects/work").join(format!("{SID}.jsonl"));
+    let subagents = transcript.with_extension("").join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    let (early, late) = (
+        subagents.join("agent-early.jsonl"),
+        subagents.join("agent-late.jsonl"),
+    );
+    let say = |path: &std::path::Path, id: &str, text: &str| {
+        let row = json!({"type":"assistant","uuid":format!("row-{id}-{}", path.display()),
+            "sessionId":SID,"isSidechain":path != transcript,"apiBlockIndex":0,
+            "message":{"id":id,"role":"assistant","content":[{"type":"text","text":text}]}});
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+    };
+    say(&transcript, "past", "parent before adoption");
+    say(&early, "past-child", "child before adoption");
+
+    let prepare = move || binding_events::set_test_root(Some(&events));
+    prepare();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(prepare)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate_with_max_connections(4).await;
+            let record = adopted_record(&root, &transcript, (THREAD, SID, NONCE));
+            let rival = adopted_record(&root, &transcript, (NEXT, SID, RIVAL_NONCE));
+            let adopt = |record: &HostedExecution| {
+                let (pool, record) = (pool.clone(), record.clone());
+                async move {
+                    let key = format!("claude/hash/{NODE}:{}", record.owner.logical_key);
+                    let row = AdoptRow {
+                        session_key: &key,
+                        agent_id: None,
+                        cwd: "/work",
+                        record: &record,
+                    };
+                    adopt_external_pg(&pool, row, || true).await.unwrap()
+                }
+            };
+            let claim = |thread: u64| {
+                let pool = pool.clone();
+                async move {
+                    let id = OwnerIdentity::new("claude", &thread.to_string());
+                    let mut tx = pool.begin().await.unwrap();
+                    let outcome = acquire_owner_in_tx(&mut tx, &id, "other-node", |_| true)
+                        .await
+                        .unwrap();
+                    tx.commit().await.unwrap();
+                    outcome
+                }
+            };
+            let (won, claimed) = tokio::join!(adopt(&record), claim(THREAD));
+            if won.is_err() {
+                assert!(matches!(claimed, AcquireOutcome::AcquiredLocal { .. }));
+                assert_eq!(won, Err(AdoptRefusal::ThreadHasOwner));
+                sqlx::query("DELETE FROM intake_session_owners").execute(&pool).await.unwrap();
+                adopt(&record).await.unwrap();
+            } else {
+                assert!(matches!(claimed, AcquireOutcome::ObservedForeign { .. }));
+            }
+            assert_eq!(adopt(&rival).await, Err(AdoptRefusal::SourceBound));
+
+            let row = load_external_by_thread_pg(&pool, &THREAD.to_string()).await.unwrap().unwrap();
+            assert!(adopted::register(record.clone()));
+            let permit = execution::read_observation(&pool, "claude", THREAD, NODE, || Ok(true))
+                .await.ok().flatten().unwrap();
+            let source = adopted::source_id(&record.external().unwrap().parent);
+            let io = TestHost::new([(THREAD, source)]);
+            *io.permit.lock().unwrap() = Some(permit);
+            let gate = Arc::new(OwnershipGate::default());
+            gate.acquired();
+            let run = || {
+                host::start(ShadowProvider::Claude, true, || HostParts {
+                    io: io.clone(),
+                    runtime_root: Some(root.clone()),
+                    gate: gate.clone(),
+                    readiness: Arc::new(Readiness::default()),
+                })
+            };
+            let stop = |hosts: Vec<tokio::task::JoinHandle<()>>| async move {
+                hosts.iter().for_each(tokio::task::JoinHandle::abort);
+                for host in hosts {
+                    let _ = host.await;
+                }
+            };
+            let posted = |text: &str| io.posts.to(THREAD).iter().filter(|post| post.contains(text)).count();
+            let wait = |text: &'static str| {
+                let io = io.clone();
+                async move {
+                    let seen = async {
+                        while !io.posts.to(THREAD).iter().any(|post| post.contains(text)) {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    };
+                    tokio::time::timeout(Duration::from_secs(20), seen).await.unwrap_or_else(|_| {
+                        panic!("{text} was not posted: {:?} {:?}", io.posts.to(THREAD), io.alarms.0.lock().unwrap())
+                    });
+                }
+            };
+
+            let interrupted = force_candidates(&[(THREAD, RuntimeHandoffKind::ClaudeTui)]);
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let at_init = reached.clone();
+            test_hook::set(THREAD, test_hook::Step::BeforeWrite, move || {
+                at_init.notify_one();
+                Err("stopped before init".into())
+            });
+            let hosts = run();
+            tokio::time::timeout(Duration::from_secs(20), reached.notified()).await.unwrap();
+            stop(hosts).await;
+            drop(interrupted);
+            assert_eq!(binding_events::binding_events_since(THREAD, 0).unwrap().len(), 1);
+            say(&transcript, "gap", "parent while interrupted");
+            say(&early, "gap-child", "child while interrupted");
+
+            let first = force_candidates(&[(THREAD, RuntimeHandoffKind::ClaudeTui)]);
+            let hosts = run();
+            wait("parent while interrupted").await;
+            wait("child while interrupted").await;
+            say(&late, "only-child", "child only");
+            say(&transcript, "shared", "said by both");
+            say(&late, "shared", "said by both");
+            say(&late, "after-shared", "child after both");
+            wait("child after both").await;
+            wait("said by both").await;
+            stop(hosts).await;
+            drop(first);
+            assert_eq!(binding_events::binding_events_since(THREAD, 0).unwrap().len(), 1);
+
+            say(&late, "down-child", "child while down");
+            let restarted = force_channels(&[(THREAD, RuntimeHandoffKind::ClaudeTui)]);
+            let hosts = run();
+            wait("child while down").await;
+            say(&early, "end-child", "last child line");
+            say(&transcript, "end", "last parent line");
+            wait("last child line").await;
+            wait("last parent line").await;
+            stop(hosts).await;
+            drop(restarted);
+            for text in [
+                "parent while interrupted",
+                "child while interrupted",
+                "child only",
+                "said by both",
+                "child after both",
+                "child while down",
+                "last child line",
+                "last parent line",
+            ] {
+                assert_eq!(posted(text), 1, "{text}: {:?}", io.posts.to(THREAD));
+            }
+            assert_eq!(posted("before adoption"), 0);
+
+            sqlx::query("UPDATE sessions SET raw_provider_transcript_len_watermark = 9 WHERE id = $1")
+                .bind(row.session_id())
+                .execute(&pool)
+                .await
+                .unwrap();
+            let (one, two) = tokio::join!(
+                retire_external(&pool, &row, NONCE, "unbound"),
+                retire_external(&pool, &row, NONCE, "unbound"),
+            );
+            assert_eq!([one, two].iter().filter(|done| **done == Ok(true)).count(), 1);
+            adopted::forget(NONCE);
+            let retired: (i64, String, Option<String>, String) = sqlx::query_as(
+                "SELECT raw_provider_transcript_len_watermark, hosted_execution->>'state', claude_session_id,
+                        hosted_execution#>>'{ownership,external_owned,provider_session_id}'
+                 FROM sessions WHERE id = $1",
+            )
+            .bind(row.session_id())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(retired, (0, "retired".into(), None, SID.into()));
+            assert!(matches!(claim(THREAD).await, AcquireOutcome::Blocked { .. }));
+            assert_eq!(adopt(&record).await, Err(AdoptRefusal::ThreadHasSession));
+            assert!(adopt(&rival).await.is_ok());
+
+            let day = root.join("codex/sessions/2026/12/23");
+            std::fs::create_dir_all(&day).unwrap();
+            let codex = |thread: u64, sid: &str| {
+                let rollout = day.join(format!("rollout-{sid}.jsonl"));
+                std::fs::write(&rollout, "{}\n").unwrap();
+                let nonce = format!("{thread:032}");
+                let mut record = adopted_record(&root, &rollout, (thread, sid, &nonce));
+                record.owner.provider = "codex".into();
+                record.source_ref.provider = "codex".into();
+                record.expected.as_mut().unwrap().binding_provider = "codex".into();
+                record.location.as_mut().unwrap().pane_id = format!("w-{thread}");
+                record
+            };
+            for round in 0..8 {
+                let shared = 826_510 + round;
+                let sid = uuid::Uuid::new_v4().to_string();
+                let record = codex(shared, &sid);
+                let (won, claimed) = tokio::join!(adopt(&record), claim(shared));
+                let claimed = matches!(claimed, AcquireOutcome::AcquiredLocal { .. });
+                assert_ne!(won.is_ok(), claimed, "one owner across providers: {won:?}");
+
+                let sid = uuid::Uuid::new_v4().to_string();
+                let record = codex(826_530 + round, &sid);
+                let resumed: i64 = sqlx::query_scalar(
+                    "INSERT INTO sessions (session_key, provider, status, channel_id)
+                     VALUES ($1, 'codex', 'idle', $2) RETURNING id",
+                )
+                .bind(format!("codex-resume-{round}"))
+                .bind((826_550 + round).to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let spelled = sid.to_uppercase();
+                let provider = Some(&crate::services::provider::ProviderKind::Codex);
+                let (won, resumed) = tokio::join!(
+                    adopt(&record),
+                    rebind_session_provider_by_id_pg(&pool, resumed, "/work", &spelled, provider),
+                );
+                assert_ne!(won.is_ok(), resumed.unwrap().is_some(), "{won:?}");
+            }
+            pool.close().await;
+            db.drop().await;
+        });
 }

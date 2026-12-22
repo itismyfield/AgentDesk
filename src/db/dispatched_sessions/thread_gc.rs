@@ -25,6 +25,7 @@ pub async fn load_stale_thread_cleanup_rows_pg(
                       WHERE a.session_id = s.id) AS aliases
          FROM sessions s
          WHERE s.thread_channel_id IS NOT NULL
+           AND s.hosted_execution->'ownership' IS NULL
            AND s.status IN ('idle', 'disconnected', 'aborted')
            AND s.active_dispatch_id IS NULL
            AND COALESCE(s.active_children, 0) = 0

@@ -30,6 +30,7 @@ use crate::services::termination_audit::host_terminate::herdr_terminate::{
     terminate_herdr_once,
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, MailboxUnreachable};
+use adk_runtime::services::session_host::EXTERNAL_OWNED;
 use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
@@ -595,6 +596,9 @@ async fn terminate_with_scope(
     let HostedRecord::Known(record) = &row.record else {
         return Err(Refused("unknown execution".into()));
     };
+    if record.external().is_some() {
+        return Err(Refused(EXTERNAL_OWNED.into()));
+    }
     if record.execution_nonce != request.execution_nonce
         || expected.as_ref().is_some_and(|e| e.owner != record.owner)
         || (record.state == HostedState::Retired && !resume_retired)

@@ -300,6 +300,102 @@ fn a_marker_not_naming_herdr_refuses_every_write() {
     set(Some("herdr"));
     assert_eq!(run(&target, &[TuiInputAction::Escape]), InputRun::Applied);
     assert_eq!(rig.server.sends().len(), 1);
+    set(None);
+    check_external_gate(&rig);
+}
+
+fn check_external_gate(rig: &Rig) {
+    use crate::db::dispatched_sessions::hosted_execution::HostedOwnership;
+    use crate::db::dispatched_sessions::hosted_execution::{AdoptedSource, ExternalAdoption};
+    let granted = ServerWitness {
+        socket: rig.server.path.clone(),
+        pid: SERVER,
+        start: start(1_000).identity,
+    };
+    let mut adopted = stored(&rig.server, HostedState::Bound);
+    adopted.expected.as_mut().unwrap().provenance = "external_adoption:ppid+env;exec=?".into();
+    adopted.source_ref.initial_source = Some("/work/s.jsonl".into());
+    adopted.ownership = HostedOwnership::ExternalOwned(ExternalAdoption {
+        provider_session_id: "s".into(),
+        transcript_path: "/work/s.jsonl".into(),
+        parent: AdoptedSource {
+            session_id: "s".into(),
+            path: "/work/s.jsonl".into(),
+            file: (1, 1),
+            delivery_start: 0,
+            prefix_hash: "hash".into(),
+        },
+        children: Vec::new(),
+        server_identity: granted.identity_text(),
+        owner_generation: 1,
+        parent_channel_id: "2".into(),
+        channel_name: "ops-t1".into(),
+        cwd: "/work".into(),
+    });
+    let target = |pid, os: FakeOs| {
+        let reads = (
+            off_where_dialled as Restore,
+            Arc::new(os) as Arc<dyn ProcessOs>,
+        );
+        let _registry = herdr_registry::force_for_test(registry(rig, vec![pid]).with_reads(reads));
+        InputTarget::from_hosted_target_for_test(&resolved(PANE), &adopted)
+    };
+    let live = || {
+        FakeOs::launched(vec![
+            "HOME=/home/operator".into(),
+            "HERDR_SESSION=main".into(),
+        ])
+    };
+    let input = [TuiInputAction::Literal("x".into()), TuiInputAction::Enter];
+    let sent = rig.server.sends().len();
+    let external = target(SERVER, live());
+    assert_eq!(run(&external, &input), InputRun::Applied);
+    assert_eq!(run(&external, &[TuiInputAction::Escape]), InputRun::Applied);
+    assert_eq!(rig.server.sends().len(), sent + 3);
+
+    let connections = rig.server.conns().len();
+    assert_eq!(
+        herdr(&external).pin(Mutation::Terminate),
+        Err(HerdrGateRefusal::ExternalOwned)
+    );
+    assert_eq!(
+        herdr(&external).termination_fence().err(),
+        Some(HerdrGateRefusal::ExternalOwned)
+    );
+    assert_eq!(
+        rig.server.conns().len(),
+        connections,
+        "refused before any I/O"
+    );
+
+    assert_eq!(
+        run(&target(8, live()), &input),
+        InputRun::Refused(InputRefusal::Herdr(HerdrGateRefusal::ServerChanged)),
+        "a valid server other than the one adopted on"
+    );
+    let mut unread = live();
+    unread.environ = Err(RestoreUnverified::ProcessUnreadable);
+    for (case, os) in [
+        ("reused pid", live().starting(PROVIDER, &[start(1_005)])),
+        ("managed pane", FakeOs::launched(env_naming(&rig.context))),
+        ("unread environment", unread),
+    ] {
+        let refused = run(&target(SERVER, os), &input);
+        assert!(
+            matches!(refused, InputRun::Refused(_)),
+            "{case}: {refused:?}"
+        );
+    }
+    assert_eq!(rig.server.sends().len(), sent + 3);
+    assert!(rig.server.conns().iter().all(|seen| {
+        seen.request
+            .as_ref()
+            .is_none_or(|call| call["method"] != crate::services::discord::krx_session_host_test_host::herdr_termination_rig::SINGLE_PANE_TERMINATION)
+    }));
+
+    let _closing = close_execution_fence(&adopted).unwrap();
+    assert!(matches!(run(&external, &input), InputRun::Refused(_)));
+    assert_eq!(rig.server.sends().len(), sent + 3, "no write after closing");
 }
 
 // With admission stopped no input goes out, yet a cancel key still does, after E7 and the pane.

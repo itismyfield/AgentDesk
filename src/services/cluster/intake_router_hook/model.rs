@@ -96,6 +96,7 @@ pub enum IntakeBlockedReason {
     AttachmentUnavailable { detail: String },
     RoutingDependencyFailed { detail: String },
     RemoteOWriter { owner_instance_id: String },
+    ExternalSessionUnbound,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

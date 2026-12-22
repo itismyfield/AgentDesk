@@ -21,6 +21,9 @@ struct ChildReservation {
 }
 
 pub fn of(turn: &HerdrTurn<'_>, nonce: &str) -> Result<Option<Arc<dyn ChildExecution>>, String> {
+    if session_host::adopted::by_nonce("claude", nonce).is_some() {
+        return Ok(None);
+    }
     let inherited = matches!(relation(turn.channel_id), Relation::Child { .. })
         && !crate::config::session_hosts::has_herdr_endpoint(turn.channel_id);
     let parent =

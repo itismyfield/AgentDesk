@@ -715,6 +715,18 @@ impl ChannelStore {
         segments.map(|segment| segment.bytes).sum()
     }
 
+    pub fn attach_source(&mut self, source: &SourceId) -> Result<Cursor, StoreError> {
+        if let Some(cursor) = self.cursor(source) {
+            return Ok(cursor.clone());
+        }
+        let cursor = Cursor::initial(source.clone());
+        self.mutate(|store| {
+            write_binding_cursor(&store.dir, &source_key(source), &cursor)?;
+            store.install_binding_cursor(cursor.clone());
+            Ok(cursor)
+        })
+    }
+
     pub(super) fn install_binding_cursor(&mut self, cursor: Cursor) {
         match self.sources.entry(source_key(&cursor.source)) {
             Entry::Occupied(mut entry) => entry.get_mut().cursor = cursor,

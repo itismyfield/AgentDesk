@@ -113,6 +113,7 @@ impl Case {
         let mut expected = rig.expected(&nonce);
         expected.binding_provider = provider.as_str().into();
         let record = HostedExecution {
+            ownership: Default::default(),
             schema: HOSTED_EXECUTION_SCHEMA,
             state: HostedState::Bound,
             execution_nonce: nonce.clone(),
