@@ -699,16 +699,24 @@ async fn terminate_with_scope(
         ExplicitProof::Idle(guard) => Some((request.session_key.as_str(), guard)),
         _ => None,
     };
-    let expired = || {
+    let idle_group = match (idle, &turn) {
+        (Some(_), Some(turn)) => idle_cleanup::native_group(&shared, turn, record).await,
+        _ => None,
+    };
+    let expired = |authorized: bool| {
         idle_channel_expired(
             &shared,
             actor.as_ref(),
             &provider,
             channel,
             turn.as_ref().zip(idle.map(|(_, guard)| guard.minutes())),
+            idle_group
+                .as_ref()
+                .filter(|_| authorized)
+                .map(|(_, group)| group),
         )
     };
-    if idle.is_some() && !expired().await {
+    if idle.is_some() && !expired(true).await {
         return Err(Refused("idle channel is occupied or recent".into()));
     }
     let captured = turn.as_ref().and_then(|turn| turn.dispatch_id.as_ref());
@@ -814,7 +822,17 @@ async fn terminate_with_scope(
                     (&fence, unsent),
                     idle,
                     idle_only.then_some((shared.as_ref(), &provider, channel)),
-                    expired,
+                    || {
+                        #[cfg(unix)]
+                        let authorized = idle_group.as_ref().is_some_and(|(id, _)| {
+                            native_claim
+                                .as_ref()
+                                .is_some_and(|claim| claim.attempt() == id)
+                        });
+                        #[cfg(not(unix))]
+                        let authorized = false;
+                        expired(authorized)
+                    },
                 )
                 .await?;
             }
@@ -1120,6 +1138,7 @@ async fn idle_channel_expired(
     provider: &ProviderKind,
     channel: ChannelId,
     expiring: Option<(&CapturedTurn, u64)>,
+    group: Option<&crate::services::turn_orchestrator::native_settlement::OriginalGroup>,
 ) -> bool {
     let current = shared.mailbox_peek(channel);
     let same_actor = match (mailbox, &current) {
@@ -1151,13 +1170,27 @@ async fn idle_channel_expired(
         if !expired
             || snapshot.pending_user_dispatch.is_some()
             || snapshot.clear_takes_injection_reservation
-            || snapshot
-                .v2_queue
-                .is_some_and(|(depth, held)| depth != 0 || held)
+            || snapshot.v2_queue.is_some_and(|(depth, _)| depth != 0)
             || !snapshot.intervention_queue.is_empty()
             || snapshot.recovery_started_at.is_some()
         {
             return false;
+        }
+        if snapshot.v2_queue.is_some_and(|(_, held)| held) {
+            let Some(group) = group.cloned() else {
+                return false;
+            };
+            if !mailbox
+                .v2_request(move |slot| {
+                    Ok(slot
+                        .as_ref()
+                        .is_some_and(|owner| owner.holds_only_native_group(&group)))
+                })
+                .await
+                .unwrap_or(false)
+            {
+                return false;
+            }
         }
     }
     matches!(

@@ -17,6 +17,7 @@ const STOP_UNCONFIRMED: &str = "실행 중이던 턴의 종료를 확인하지 �
 const TRANSITION_BUSY: &str = "진행 중이던 세션 작업이 끝나기를 기다리지 않고 초기화했어요.";
 const HERDR_TRANSITION_BUSY: &str = "진행 중인 세션 작업의 완료를 확인하지 못했어요.";
 const END_UNCONFIRMED: &str = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
+const TURN_CONTINUES: &str = "초기화를 완료하지 못했어요. 현재 턴이 계속 실행 중이에요. 턴이 끝날 때까지 기다리거나 잠시 후 /clear를 다시 실행해 주세요.";
 const COUNT_UNKNOWN: &str = "대기 메시지 수를 확인하지 못했어요.";
 const QUEUE_READ_ONLY: &str = "입력 보관 파일은 읽기 전용이라 비우지 않았어요. 원문을 보존했으며 호환되는 복구 도구로 확인해야 해요.";
 
@@ -118,7 +119,8 @@ impl ClearReport {
         let previous = self
             .previous_session_unconfirmed
             .then_some("직전 세션 식별값을 확인하지 못했어요.");
-        let causes: Vec<&str> = [kept, saved, busy, stop, end, previous]
+        let running = self.turn_continues.then_some(TURN_CONTINUES);
+        let causes: Vec<&str> = [kept, saved, busy, stop, end, previous, running]
             .into_iter()
             .flatten()
             .collect();
@@ -140,9 +142,7 @@ impl ClearReport {
             None => COUNT_UNKNOWN.to_string(),
         };
         if self.turn_continues {
-            return format!(
-                "{count}\n초기화를 완료하지 못했어요. 현재 턴이 계속 실행 중이에요. 턴이 끝날 때까지 기다리거나 잠시 후 /clear를 다시 실행해 주세요."
-            );
+            return format!("{count}\n{TURN_CONTINUES}");
         }
         if self.native_completion == Some(false) {
             return format!(

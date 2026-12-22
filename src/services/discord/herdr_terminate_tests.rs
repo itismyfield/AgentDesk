@@ -299,6 +299,7 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
             &provider,
             channel,
             Some((&turn, 360)),
+            None,
         )
     };
     assert!(!expired().await);
