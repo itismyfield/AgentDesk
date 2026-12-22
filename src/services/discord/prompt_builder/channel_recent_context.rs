@@ -21,7 +21,7 @@ pub struct ChannelRecentContextManifestInput {
     pub audit_reason: String,
     pub(super) pair_context_offset: usize,
     pub(super) allow_launch_previous: bool,
-    pub(super) codex_restart_pairs: Option<RestartPairs>,
+    pub(super) restart_pairs: Option<RestartPairs>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +38,7 @@ impl ChannelRecentContextManifestInput {
             audit_reason: format!("{reason};pairs=0"),
             pair_context_offset: 0,
             allow_launch_previous: false,
-            codex_restart_pairs: None,
+            restart_pairs: None,
         }
     }
 
@@ -49,7 +49,7 @@ impl ChannelRecentContextManifestInput {
         if !self.allow_launch_previous || self.pair_context_offset != 0 {
             return None;
         }
-        if let Some(restart) = &self.codex_restart_pairs {
+        if let Some(restart) = &self.restart_pairs {
             let reason = match previous {
                 Some(_) => "resume_failed",
                 None if restart.fresh => "fresh_session",
@@ -80,7 +80,7 @@ impl ChannelRecentContextManifestInput {
                 self.pair_count
             ),
             allow_launch_previous: false,
-            codex_restart_pairs: None,
+            restart_pairs: None,
         })
     }
 
@@ -106,7 +106,7 @@ pub async fn load_channel_recent_context<T>(
     dispatch_profile: DispatchProfile,
     active_dispatch_id_for_prompt: Option<&str>,
     session_retry_context: Option<&T>,
-    codex_restart: bool,
+    defer_restart: bool,
 ) -> Option<ChannelRecentContextManifestInput> {
     let recent_pairs = configured_recent_pairs();
     let gate = InjectionGateInputs {
@@ -126,14 +126,14 @@ pub async fn load_channel_recent_context<T>(
                 ..gate
             })
             .is_none();
-        if !codex_restart || !disabled.allow_launch_previous {
+        if !defer_restart || !disabled.allow_launch_previous {
             return Some(disabled);
         }
     }
     let deferred = |pairs: &[ChannelTranscriptPair]| {
         let mut input = ChannelRecentContextManifestInput::disabled("resumed_session");
         input.allow_launch_previous = true;
-        input.codex_restart_pairs = Some(RestartPairs {
+        input.restart_pairs = Some(RestartPairs {
             fresh: session_id.is_none(),
             pairs: prepare_pairs(pairs),
         });
@@ -184,7 +184,7 @@ pub async fn load_channel_recent_context<T>(
         (Some(RecentContextBoundaryKind::Cleared), _, _) | (None, false, true) => "cleared",
         (None, false, false) => "fresh_session",
     };
-    if codex_restart && (session_id.is_some() || (reason == "fresh_session" && previous.is_none()))
+    if defer_restart && (session_id.is_some() || (reason == "fresh_session" && previous.is_none()))
     {
         return deferred(&pairs);
     }
@@ -280,7 +280,7 @@ fn render_bounded_context(
         ),
         pair_context_offset,
         allow_launch_previous: previous.is_none() && reason == "fresh_session",
-        codex_restart_pairs: None,
+        restart_pairs: None,
     }
 }
 
@@ -647,6 +647,48 @@ mod tests {
             .bind("prior question")
             .execute(&pool)
             .await?;
+        for (retry, snapshot, profile, active, pairs) in [
+            (false, false, DispatchProfile::Full, None, true),
+            (true, false, DispatchProfile::Full, None, false),
+            (false, true, DispatchProfile::Full, None, false),
+            (false, false, DispatchProfile::Lite, None, false),
+            (false, false, DispatchProfile::Full, Some("job"), false),
+        ] {
+            let planned = load_channel_recent_context(
+                Some(&pool),
+                ChannelId::new(8452),
+                Some("01234567-1234-4123-8123-0123456789ab"),
+                false,
+                false,
+                snapshot,
+                profile,
+                active,
+                retry.then_some(&()),
+                true,
+            )
+            .await
+            .unwrap();
+            assert!(planned.rendered_context.is_empty());
+            assert!(!channel_recent_context_manifest_layer(Some(&planned)).enabled);
+            assert_eq!(planned.restart_pairs.is_some(), pairs);
+            let refused = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+            let rendered = planned.with_launch_previous(Some(PreviousProviderSession {
+                provider: "antigravity".into(),
+                session_id: refused.into(),
+                path: None,
+            }));
+            assert_eq!(rendered.is_some(), pairs);
+            if let Some(rendered) = rendered {
+                assert_eq!(rendered.pair_count, 1);
+                assert!(rendered.rendered_context.starts_with(&format!("[직전 세션 session_id={refused}]")));
+                for expected in [refused, "prior question", "prior answer", END] {
+                    assert_eq!(rendered.rendered_context.matches(expected).count(), 1);
+                }
+                let layer = channel_recent_context_manifest_layer(Some(&rendered));
+                assert_eq!(layer.reason.as_deref(), Some("resume_failed;pairs=1;previous_session=true"));
+                assert!(!layer.redacted_preview.as_deref().unwrap_or_default().contains(refused));
+            }
+        }
         let mut boundary = RecentContextBoundary {
             kind: RecentContextBoundaryKind::Cleared,
             previous_session: Some(PreviousProviderSession {

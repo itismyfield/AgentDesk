@@ -54,6 +54,10 @@ pub struct Placement {
 }
 
 impl Placement {
+    pub fn resumes(&self) -> bool {
+        self.selector.is_some()
+    }
+
     pub fn nonce(&self) -> Uuid {
         self.launch.plan().execution_nonce
     }
@@ -354,6 +358,28 @@ pub(super) async fn inspect_bound(
         }
         Err(reason) => Err(reason),
     }
+}
+
+pub async fn recorded_resume_selector(
+    pool: &PgPool,
+    (root, token_hash): (&Path, &str),
+    (channel, session_key): (u64, Option<&str>),
+) -> Option<String> {
+    let owner = turn_host::expected_owner(&ProviderKind::Antigravity, channel, session_key)
+        .filter(|owner| {
+            owner.discord_token_hash == token_hash && Path::new(&owner.runtime_root) == root
+        })?;
+    let HostedLookup::Found(current) =
+        load_hosted_execution_pg(pool, lookup(&owner, SessionIdentityKind::DiscordChannel)).await
+    else {
+        return None;
+    };
+    if !matches!(&current.record, HostedRecord::Known(record) if record.owner == owner && record.source_ref.initial_source.is_some()) {
+        return None;
+    }
+    current.provider_session_ids(pool).await.ok()??
+        .raw_provider_session_id
+        .filter(|id| agy_acp::session_files::is_native_session_id(id))
 }
 
 pub async fn prepare_recorded(
