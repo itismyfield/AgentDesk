@@ -1235,6 +1235,11 @@
       "path": "migrations/postgres/0256_message_outbox_command_default.sql",
       "sha256": "5bf1d7da4ed3ddf6f51f1f99319ac0ef5964e254b4ed2e76e7aaecfb622e9e47",
       "version": 256
+    },
+    {
+      "path": "migrations/postgres/0257_decision_inbox.sql",
+      "sha256": "b41b8fed1b028a147b2feb2c95caa70b965bf7604a6144870d41bf598afc5e1d",
+      "version": 257
     }
   ],
   "version": 1
