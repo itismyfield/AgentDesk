@@ -232,11 +232,8 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: Card) -> Result<
         }
         Err(e) => return Err(e.into()),
     };
-    sqlx::query(sql)
-        .bind(token)
-        .bind(card.revision)
-        .execute(pool)
-        .await?;
+    let update = sqlx::query(sql).bind(token).bind(card.revision);
+    update.execute(pool).await?;
     Ok(())
 }
 
