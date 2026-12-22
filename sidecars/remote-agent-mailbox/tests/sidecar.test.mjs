@@ -1207,3 +1207,88 @@ test('a killed process never repeats an uncertain routine POST or Pickle send', 
     ['progress', pickle],
   ].sort())
 })
+
+test('a refused routine key stays disabled across URL changes and transient failures never replay', async (t) => {
+  const { env } = await extraServices(),
+    f = await fixture(t, { extraEnv: env }),
+    ids = []
+  for (const status of [200, 429, 503, 403]) {
+    const id = randomUUID()
+    ids.push(id)
+    f.setRoutine(status)
+    assert.equal((await f.register(id, 'private', 'grokbot')).status, 202)
+    await f.flush()
+    f.advance(10_000)
+    await f.flush()
+  }
+  assert.deepEqual(f.routines.map(({ body }) => JSON.parse(body).request_id), ids)
+  assert.deepEqual(f.wire.map(({ request_id, kind }) => [request_id, kind]), ids.slice(1).map((id) => [id, 'progress']))
+  await f.restart({ grok: { ...f.cfg.grok, url: 'https://routine.example.invalid/another' } })
+  assert.equal((await f.register(randomUUID(), 'disabled', 'grokbot')).status, 403)
+})
+
+test('Pickle resumes a split answer after a 503 and restart without another CLI reply', { timeout: 10000 }, async (t) => {
+  const extra = await extraServices(),
+    f = await fixture(t, { extraEnv: { ...extra.env, HOME: extra.home, PATH: '/usr/bin:/bin' } }),
+    id = randomUUID(),
+    mark = '[ADK-' + id.slice(0, 8) + ']',
+    text = 'a'.repeat(1579) + '🙂'.repeat(1000)
+  assert.equal((await f.register(id, 'first', 'pickle')).status, 202)
+  await until(() => extra.count('wait'), 'Pickle must wait for the first answer')
+  const calls = await extra.calls()
+  assert.ok(calls[0].argv[1].startsWith(mark))
+  assert.deepEqual(calls[0].argv.slice(-2), ['--to', 'pickle'])
+  for (const { env } of calls) {
+    assert.equal(env.OHEASY_HOME, extra.home)
+    assert.deepEqual(Object.keys(env).sort(), ['HOME', 'OHEASY_HOME', 'OHEASY_NO_DOWNLOAD', 'OHEASY_WAIT_CAP', 'PATH'])
+  }
+  f.setReply(503)
+  await extra.answer('completed', mark + '\n' + text)
+  await until(() => f.wire.length, 'first part must reach AgentDesk')
+  await f.flush()
+  assert.deepEqual(f.wire.map((m) => m.kind), ['progress'])
+  await f.restart()
+  f.setReply(204)
+  f.advance(5000)
+  await f.flush()
+  await until(() => f.committed.has(id), 'all remaining parts must survive restart')
+  assert.deepEqual(f.delivered.map((m) => m.kind), ['progress', 'progress', 'final'])
+  assert.deepEqual(f.wire[0], f.delivered[0])
+  assert.ok(f.delivered.every((m) => m.text.isWellFormed() && m.text.length <= 1600))
+  assert.equal(f.delivered.map((m) => m.text.replace(/^\(\d\/\d\)\n/, '')).join(''), text)
+  assert.deepEqual((await extra.calls()).map(({ argv }) => argv[0]), ['send', 'wait'])
+})
+
+test('Pickle waits for app input once, queues the next request and stops a blocked send on shutdown', { timeout: 10000 }, async (t) => {
+  const extra = await extraServices(),
+    f = await fixture(t, { extraEnv: extra.env }),
+    first = randomUUID(),
+    next = randomUUID()
+  assert.equal((await f.register(first, 'first', 'pickle')).status, 202)
+  await until(() => extra.count('wait'), 'first wait must start')
+  assert.equal((await f.register(next, 'next', 'pickle')).status, 202)
+  for (let i = 1; i <= 2; i++) {
+    await extra.answer('input_required')
+    await until(async () => {
+      f.advance(1000)
+      await f.flush()
+      return (await extra.count('wait')) > i
+    }, 'waiting must continue without answering the approval card')
+  }
+  assert.deepEqual(f.wire, [{ request_id: first, kind: 'progress', text: '피클 앱에서 확인이 필요합니다.' }])
+  assert.deepEqual((await extra.calls()).map(({ argv }) => argv[0]), ['send', 'wait', 'wait', 'wait'])
+  await writeFile(join(extra.home, 'hang'), '')
+  f.setReply(400)
+  await extra.answer('completed', '[ADK-' + first.slice(0, 8) + '] ' + 'x'.repeat(3200))
+  await until(async () => (await extra.count('send')) === 2 && f.wire.length >= 2, 'next send must start')
+  await f.flush()
+  f.setReply(204)
+  await f.restart()
+  await until(() => f.delivered.some((m) => m.request_id === next), 'interrupted send must report uncertainty')
+  assert.deepEqual(f.wire.map((m) => [m.request_id, m.kind]), [
+    [first, 'progress'],
+    [first, 'progress'],
+    [next, 'progress'],
+  ])
+  assert.equal(await extra.count('send'), 2)
+})

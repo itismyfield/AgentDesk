@@ -47,7 +47,7 @@ export async function requestHandoff(
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
-    referrerPolicy: "no-referrer",
+    referrerPolicy: action === "frame" ? "no-referrer" : "same-origin",
     signal,
     ...(endpoint === "input" && {
       headers: { "Content-Type": "application/json" },
