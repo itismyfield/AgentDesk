@@ -11,14 +11,14 @@ let root: Root;
 let requests: Request[];
 
 const image = () => container.querySelector("img")!;
-const png = (seq: number, status = 200) => new Response("png", { status, headers: {
-  "Content-Type": "image/png", "x-frame-seq": String(seq), "x-px-w": "800", "x-px-h": "400",
+const png = () => new Response("png", { headers: {
+  "Content-Type": "image/png", "x-px-w": "800", "x-px-h": "400",
 } });
 const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const reply = async (response: Response) => act(async () => { requests.at(-1)!.respond(response); });
 const loaded = async () => act(async () => { image().dispatchEvent(new Event("load")); });
-const show = async (seq: number, status = 200) => {
-  await reply(png(seq, status));
+const show = async () => {
+  await reply(png());
   await loaded();
 };
 const tap = async (x: number) => act(async () => {
@@ -27,7 +27,7 @@ const tap = async (x: number) => act(async () => {
 });
 const inputs = () => requests.filter(({ url }) => url.endsWith("/input"))
   .map(({ init }) => JSON.parse(String(init.body)));
-const at = (x: number, frame_seq: number) => ({ u: x / 400, v: 0.5, frame_seq });
+const at = (x: number) => ({ u: x / 400, v: 0.5 });
 
 beforeEach(async () => {
   vi.useFakeTimers();
@@ -40,7 +40,7 @@ beforeEach(async () => {
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => { root.render(<HandoffPage id="fixture" />); });
-  await show(4);
+  await show();
 });
 
 afterEach(async () => {
@@ -50,31 +50,26 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("keeps the screen tappable during a background refresh and sends the tap for the screen the user saw", async () => {
+it("queues taps during a background refresh and while the next image loads", async () => {
   await tick(1000);
   expect(requests).toHaveLength(2);
   expect(image().getAttribute("aria-disabled")).toBe("false");
   expect(container.textContent).not.toContain("갱신 중");
   await tap(100);
-  await reply(png(5));
+  await reply(png());
   await tap(200);
   expect(inputs()).toEqual([]);
   await loaded();
-  expect(inputs()).toEqual([at(100, 4)]);
-  await show(5, 409);
-  expect(container.textContent).toContain("화면이 바뀌었어요");
-  expect(inputs()).toHaveLength(1);
-  await tap(300);
-  expect(inputs()).toEqual([at(100, 4), at(300, 5)]);
+  expect(inputs()).toEqual([at(100)]);
+  await show();
+  expect(inputs()).toEqual([at(100), at(200)]);
 });
 
-it("keeps a tap on the newly displayed frame after an older tap conflicts", async () => {
-  await tick(1000);
+it("sends the next queued tap when the first tap is refused", async () => {
   await tap(100);
-  await show(5);
   await tap(300);
-  await show(5, 409);
-  expect(inputs()).toEqual([at(100, 4), at(300, 5)]);
+  await reply(Response.json({ error: "input_refused" }, { status: 409 }));
+  expect(inputs()).toEqual([at(100), at(300)]);
 });
 
 it("sends five taps made within a second one at a time and in order", async () => {
@@ -83,12 +78,12 @@ it("sends five taps made within a second one at a time and in order", async () =
     await tap(x);
     await tick(200);
   }
-  expect(inputs()).toEqual([at(50, 4)]);
+  expect(inputs()).toEqual([at(50)]);
   for (let sent = 1; sent < taps.length; sent += 1) {
-    await show(4);
-    expect(inputs()).toEqual(taps.slice(0, sent + 1).map((x) => at(x, 4)));
+    await show();
+    expect(inputs()).toEqual(taps.slice(0, sent + 1).map(at));
   }
-  await show(4);
+  await show();
   expect(container.textContent).toContain("창 안을 탭해 주세요");
   await tick(1000);
   expect(inputs()).toHaveLength(taps.length);

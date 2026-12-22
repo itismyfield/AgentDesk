@@ -646,12 +646,11 @@ if marker.exists():
 if tool == "get_window_state":
     out = sys.argv[sys.argv.index("--screenshot-out-file") + 1]
     screen = Path(__file__).with_name("screen")
-    state = screen.read_text() if screen.exists() else ""
+    width = int(screen.read_text()) if screen.exists() else 3
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
-    header = struct.pack(">IIBBBBB", 3, 2, 8, 0, 0, 0, 0)
-    pixels = bytes([0, int(state == "moved"), 0, 0, 0, 0, 0, 0])
-    data = zlib.compress(pixels, 0 if state == "reencoded" else 6)
+    header = struct.pack(">IIBBBBB", width, 2, 8, 0, 0, 0, 0)
+    data = zlib.compress(bytes((width + 1) * 2))
     Path(out).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", data) + chunk(b"IEND", b""))
 print(json.dumps({"ok": True}))
 "#;
@@ -856,50 +855,14 @@ print(json.dumps({"ok": True}))
         assert!(set_cookie.contains(&format!("Path={link}")));
         let cookie = set_cookie.split(';').next().unwrap().to_owned();
         let viewer = [("cookie", cookie.as_str())];
-        let seq: u64 = first.headers()["x-frame-seq"]
-            .to_str()
-            .unwrap()
-            .parse()
-            .unwrap();
         let second_device = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
         assert_eq!(second_device.status(), StatusCode::GONE);
 
-        std::fs::write(root.path().join("screen"), "moved").unwrap();
-        let next = send(&app, "GET", &at("frame"), TAILNET, &viewer, Value::Null).await;
-        assert_eq!(next.status(), StatusCode::OK);
-        let stale = send(
-            &app,
-            "POST",
-            &at("input"),
-            TAILNET,
-            &viewer,
-            json!({"u": 1.0, "v": 0.0, "frame_seq": seq}),
-        )
-        .await;
-        assert_eq!(stale.status(), StatusCode::CONFLICT);
-        let latest: u64 = stale.headers()["x-frame-seq"]
-            .to_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        let tap = json!({"u": 1.0, "v": 0.0, "frame_seq": latest});
+        let tap = json!({"u": 1.0, "v": 0.0});
         let tapped = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
         assert_eq!(tapped.status(), StatusCode::OK);
-        let latest: u64 = tapped.headers()["x-frame-seq"]
-            .to_str()
-            .unwrap()
-            .parse()
-            .unwrap();
         std::fs::write(root.path().join("click.refuse"), "").unwrap();
-        let refused = send(
-            &app,
-            "POST",
-            &at("input"),
-            TAILNET,
-            &viewer,
-            json!({"u": 1.0, "v": 0.0, "frame_seq": latest}),
-        )
-        .await;
+        let refused = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
         assert_eq!(refused.status(), StatusCode::CONFLICT);
         assert_eq!(json_body(refused).await["error"], "input_refused");
         let recovered = send(&app, "GET", &at("frame"), TAILNET, &viewer, Value::Null).await;
@@ -921,7 +884,7 @@ print(json.dumps({"ok": True}))
         assert_eq!(unfocused.status(), StatusCode::CONFLICT);
         assert_eq!(json_body(unfocused).await["error"], "no_focused_text_input");
         for payload in [
-            json!({"u": 0.0, "v": 0.0, "frame_seq": seq, "pid": 99}),
+            json!({"u": 0.0, "v": 0.0, "pid": 99}),
             json!({"text": "fixture", "window_id": 999}),
             json!({"key": "Home"}),
         ] {
@@ -1068,19 +1031,12 @@ print(json.dumps({"ok": True}))
     }
 
     #[tokio::test]
-    async fn desktop_handoff_applies_rapid_taps_in_order_until_the_screen_changes_pg() {
+    async fn desktop_handoff_applies_five_taps_in_order_across_a_window_resize_pg() {
         let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = tempfile::tempdir().unwrap();
         let (app, pool, db, guards) = pg_app(root.path()).await;
         let link = issue(&app).await;
         let input = format!("{link}/input");
-        let sequence = |response: &axum::response::Response| -> u64 {
-            response.headers()["x-frame-seq"]
-                .to_str()
-                .unwrap()
-                .parse()
-                .unwrap()
-        };
         let first = send(
             &app,
             "GET",
@@ -1090,7 +1046,7 @@ print(json.dumps({"ok": True}))
             Value::Null,
         )
         .await;
-        let seen = sequence(&first);
+        assert_eq!(first.headers()["x-px-w"], "3");
         let cookie = first.headers()[header::SET_COOKIE]
             .to_str()
             .unwrap()
@@ -1099,46 +1055,13 @@ print(json.dumps({"ok": True}))
             .unwrap()
             .to_owned();
         let viewer = [("cookie", cookie.as_str())];
-        let tap = async |u: f64, seq: u64| {
-            let body = json!({"u": u, "v": 0.0, "frame_seq": seq});
-            send(&app, "POST", &input, TAILNET, &viewer, body).await
-        };
-        let taps = [0.0, 0.4, 0.8, 0.4, 0.0];
-        for u in taps {
-            let tapped = tap(u, seen).await;
-            assert_eq!((tapped.status(), sequence(&tapped)), (StatusCode::OK, seen));
+        std::fs::write(root.path().join("screen"), "5").unwrap();
+        for u in [0.8, 0.2, 0.8, 0.6, 0.0] {
+            let body = json!({"u": u, "v": 0.0});
+            let tapped = send(&app, "POST", &input, TAILNET, &viewer, body).await;
+            assert_eq!(tapped.status(), StatusCode::OK);
+            assert_eq!(tapped.headers()["x-px-w"], "5");
         }
-        std::fs::write(root.path().join("click.refuse"), "").unwrap();
-        assert_eq!(
-            json_body(tap(0.0, seen).await).await["error"],
-            "input_refused"
-        );
-        assert_eq!(tap(0.8, seen).await.status(), StatusCode::OK);
-        std::fs::write(root.path().join("screen"), "moved").unwrap();
-        let changed = tap(0.8, seen).await;
-        assert_eq!(changed.status(), StatusCode::CONFLICT);
-        assert!(sequence(&changed) > seen);
-        assert_eq!(tap(0.8, seen).await.status(), StatusCode::CONFLICT);
-        std::fs::write(root.path().join("click.refuse"), "").unwrap();
-        assert_eq!(
-            tap(0.0, sequence(&changed)).await.status(),
-            StatusCode::CONFLICT
-        );
-        std::fs::write(root.path().join("screen"), "reencoded").unwrap();
-        let restored = tap(0.8, sequence(&changed)).await;
-        assert_eq!(restored.status(), StatusCode::CONFLICT);
-        assert!(sequence(&restored) > sequence(&changed));
-        std::fs::write(root.path().join("screen"), "").unwrap();
-        let frame = send(
-            &app,
-            "GET",
-            &format!("{link}/frame"),
-            TAILNET,
-            &viewer,
-            Value::Null,
-        )
-        .await;
-        assert_eq!(sequence(&frame), sequence(&restored));
         let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
         let clicked: Vec<u64> = log
             .lines()
@@ -1146,7 +1069,7 @@ print(json.dumps({"ok": True}))
             .filter(|call| call[0] == "click")
             .map(|call| call[1]["x"].as_u64().unwrap())
             .collect();
-        assert_eq!(clicked, [0, 1, 2, 1, 0, 0, 2, 0]);
+        assert_eq!(clicked, [2, 1, 4, 3, 0]);
         drop((app, guards));
         pool.close().await;
         db.drop().await;
