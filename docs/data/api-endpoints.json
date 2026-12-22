@@ -3811,7 +3811,7 @@
   },
   {
     "category": "ops",
-    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues and assets whose `period_end` is more than 7 calendar days ago; `expired_deleted` counts issues only. Answers the summary only.",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Stored issues and assets are never deleted by age; `expired_deleted` is always 0. Answers the summary only.",
     "error_example": {
       "request": {
         "body": {
@@ -3898,10 +3898,15 @@
   },
   {
     "category": "ops",
-    "description": "List retained release-note issue summaries, newest `period_end` first. Issues whose `period_end` is more than 7 calendar days ago are hidden.",
+    "description": "List release-note issue summaries, newest `period_end` first, without an age limit. `next_cursor` is null on the last page; otherwise pass it back as `cursor`. A malformed cursor answers 400 with `context.reason` = `invalid_cursor`; restart from the first page.",
     "example": {
-      "request": {},
+      "request": {
+        "query": {
+          "limit": 1
+        }
+      },
       "response": {
+        "next_cursor": "2026-12-03_2026-12-02",
         "notes": [
           {
             "created_at": "2026-12-03T00:00:05Z",
@@ -3917,12 +3922,27 @@
       "status": 200
     },
     "method": "GET",
+    "params": {
+      "cursor": {
+        "description": "Opaque `next_cursor` from the previous page.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "limit": {
+        "default": 50,
+        "description": "Issues per page, clamped to 1..=200.",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      }
+    },
     "path": "/api/release-notes",
     "subcategory": "analytics"
   },
   {
     "category": "ops",
-    "description": "One retained release-note issue in full (summary fields plus `messages` and `data_model`). Unknown ids and issues whose `period_end` is more than 7 calendar days ago answer 404.",
+    "description": "One release-note issue in full (summary fields plus `messages` and `data_model`), whatever its age. Unknown ids answer 404.",
     "error_example": {
       "request": {
         "path": {
@@ -4041,7 +4061,7 @@
   },
   {
     "category": "ops",
-    "description": "Get the original image bytes with the validated Content-Type, Cache-Control: no-store and X-Content-Type-Options: nosniff. Missing assets and those whose period_end is more than 7 calendar days ago return 404. The next release-note PUT purges expired assets.",
+    "description": "Get the original image bytes with the validated Content-Type, Cache-Control: no-store and X-Content-Type-Options: nosniff. Missing assets return 404. Assets are never deleted by age.",
     "error_example": {
       "request": {
         "path": {
