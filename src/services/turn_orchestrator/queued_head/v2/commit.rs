@@ -20,6 +20,7 @@ impl Owner {
     pub(super) fn commit(&mut self, mut next: SnapshotV2) -> Result<(), String> {
         next.prune_retry_wait();
         next.forget_departed_unkeyed_attempts();
+        next.prune_hold_notices();
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }

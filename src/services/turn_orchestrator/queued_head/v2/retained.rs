@@ -380,6 +380,7 @@ impl Owner {
             if native.is_some_and(|expected| expected != members.as_slice()) {
                 return Err("native completion original cohort changed".into());
             }
+            next.deliver_hold_notices(&members);
             // A local submit settles the whole unit in this one transition.
             for identity in members {
                 next.closed.0.push(ClosedEntry::Terminal(TerminalIdentity {

@@ -132,7 +132,6 @@ pub(crate) struct QueueEntry {
     pub(crate) binds: Vec<v2_types::AdmissionBind>,
     pub(crate) start_failures: u8,
     pub(crate) retry: Option<Box<v2_types::FrontRetry>>,
-    pub(crate) notice: Option<Box<v2_types::HoldNotice>>,
     pub(crate) readiness: Option<Box<v2_types::ReadinessHold>>,
 }
 

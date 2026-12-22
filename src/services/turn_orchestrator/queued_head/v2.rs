@@ -106,7 +106,7 @@ pub enum DriveBlock {
 
 #[cfg(unix)]
 pub struct DriveState {
-    pub source: (u64, u64),
+    pub source: Option<(u64, u64)>,
     pub blocked: Option<DriveBlock>,
     pub due: Option<u64>,
     pub changes: tokio::sync::watch::Receiver<()>,
@@ -547,18 +547,23 @@ impl Owner {
             .head_injection
             .as_ref()
             .map(|head| &head.original)
-            .or_else(|| self.snapshot.items.first())?;
-        let blocked = self.front_block(original).or_else(|| {
-            if self.front_outstanding() {
-                Some(DriveBlock::OutstandingClaim)
-            } else {
-                self.front()
-                    .filter(|front| self.retry_waiting_for_recheck(front))
-                    .map(|_| DriveBlock::RetryWait)
-            }
+            .or_else(|| self.snapshot.items.first());
+        if original.is_none() && (!notices || self.snapshot.hold_notices.is_empty()) {
+            return None;
+        }
+        let blocked = original.and_then(|original| {
+            self.front_block(original).or_else(|| {
+                if self.front_outstanding() {
+                    Some(DriveBlock::OutstandingClaim)
+                } else {
+                    self.front()
+                        .filter(|front| self.retry_waiting_for_recheck(front))
+                        .map(|_| DriveBlock::RetryWait)
+                }
+            })
         });
         Some(DriveState {
-            source: (original.message_id, original.queued_generation),
+            source: original.map(|original| (original.message_id, original.queued_generation)),
             blocked,
             due: self.drive_due(notices),
             changes: self.drive_changes.subscribe(),

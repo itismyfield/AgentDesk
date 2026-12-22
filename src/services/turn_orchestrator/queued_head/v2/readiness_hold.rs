@@ -600,17 +600,18 @@ impl SnapshotV2 {
     pub(super) fn end_notice_episode(&mut self, member: &RefusedMember) -> bool {
         // Its notice keeps its message, but a later episode times its stages from its own start;
         // a request still open keeps the pin until it settles.
-        let Some(notice) = self.notice_mut(member) else {
-            return false;
-        };
-        if notice.started_at_ms.is_none() || notice.episode_ended {
-            return false;
+        let mut unpinned = false;
+        for notice in (self.hold_notices.iter_mut()).filter(|notice| notice.names(member)) {
+            if notice.started_at_ms.is_none() || notice.episode_ended {
+                continue;
+            }
+            unpinned = true;
+            match notice.pending {
+                Some(_) => notice.episode_ended = true,
+                None => notice.started_at_ms = None,
+            }
         }
-        match notice.pending {
-            Some(_) => notice.episode_ended = true,
-            None => notice.started_at_ms = None,
-        }
-        true
+        unpinned
     }
 
     /// A retry keeps the first deadline and the first unit it covers.

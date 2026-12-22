@@ -38,6 +38,8 @@ pub struct SnapshotV2 {
     pub items: Vec<PendingQueueItem>,
     pub head_injection: Option<InputAttempt>,
     pub retained_inputs: Vec<RetainedInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) hold_notices: Vec<HoldNotice>,
     #[serde(flatten)]
     pub(crate) closed: Closed,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,6 +380,10 @@ pub(crate) struct HoldNotice {
     pub(crate) tries: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) message_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reply_to: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) delivered: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -485,11 +491,9 @@ mod queued_items {
     use super::*;
 
     #[derive(Serialize, Deserialize)]
-    #[serde(bound(deserialize = "I: Deserialize<'de>, N: Deserialize<'de>, H: Deserialize<'de>"))]
-    struct Records<I, N, H> {
+    #[serde(bound(deserialize = "I: Deserialize<'de>, H: Deserialize<'de>"))]
+    struct Records<I, H> {
         items: I,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        hold_notices: Vec<N>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         readiness_holds: Vec<H>,
     }
@@ -504,10 +508,6 @@ mod queued_items {
                 .iter()
                 .filter_map(|item| item.entry.readiness.as_deref())
                 .collect(),
-            hold_notices: items
-                .iter()
-                .filter_map(|item| item.entry.notice.as_deref())
-                .collect(),
         }
         .serialize(serializer)
     }
@@ -517,17 +517,11 @@ mod queued_items {
     ) -> Result<Vec<PendingQueueItem>, D::Error> {
         let Records {
             mut items,
-            hold_notices,
             readiness_holds,
-        } = Records::<Vec<PendingQueueItem>, HoldNotice, ReadinessHold>::deserialize(deserializer)?;
+        } = Records::<Vec<PendingQueueItem>, ReadinessHold>::deserialize(deserializer)?;
         for hold in readiness_holds {
             if let Some(item) = items.iter_mut().find(|item| hold.matches_item(item)) {
                 item.entry.readiness = Some(Box::new(hold));
-            }
-        }
-        for notice in hold_notices {
-            if let Some(item) = items.iter_mut().find(|item| notice.matches_item(item)) {
-                item.entry.notice = Some(Box::new(notice));
             }
         }
         Ok(items)

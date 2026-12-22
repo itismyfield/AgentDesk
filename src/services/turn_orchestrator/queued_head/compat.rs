@@ -16,6 +16,10 @@ impl SnapshotRead {
     pub(crate) fn v2_owes_source_ack(&self) -> bool {
         matches!(self, Self::ReadOnlyV2(v2) if !v2.source_bindings.is_empty())
     }
+    #[cfg(unix)]
+    pub(crate) fn v2_owes_delay_notice(&self) -> bool {
+        matches!(self, Self::ReadOnlyV2(v2) if !v2.hold_notices.is_empty())
+    }
     /// Whether a V2 file holds input by [`SnapshotV2::holds_input`]; a legacy file never does here.
     pub(crate) fn v2_holds_input(&self) -> bool {
         matches!(self, Self::ReadOnlyV2(v2) if v2.holds_input())
