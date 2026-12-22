@@ -223,10 +223,8 @@ export function describeRoutineSchedule(
 
 export function statusTone(routine: RoutineRecord): "info" | "success" | "warn" | "neutral" | "danger" {
   if (routine.in_flight_run_id) return "info";
-  if (isRoutineClosed(routine)) return "neutral";
   if (routine.status === "enabled") return "success";
-  if (routine.status === "paused") return "warn";
-  if (routine.status === "detached") return "neutral";
+  if (routine.status === "paused" || routine.status === "detached") return "neutral";
   return "danger";
 }
 
@@ -256,7 +254,6 @@ export function runStatusTone(status: string | null | undefined): "info" | "succ
   if (status === "succeeded") return "success";
   if (status === "running") return "info";
   if (status === "failed" || status === "interrupted") return "danger";
-  if (status === "paused") return "warn";
   return "neutral";
 }
 
@@ -306,6 +303,7 @@ export function formatDateTime(value: string | null, localeTag: string): string 
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "Asia/Seoul",
   });
 }
 
@@ -390,21 +388,7 @@ export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): st
     });
   }
 
-  const owner = routine.agent_id;
-  const readableName = humanizeRoutineName(routine.name || routine.script_ref || routine.id);
-  return owner
-    ? t({
-        ko: `${readableName} 작업을 ${owner}가 정해진 시간에 실행합니다.`,
-        en: `${readableName} is run by ${owner} on its schedule.`,
-        ja: `${readableName} を ${owner} がスケジュールに沿って実行します。`,
-        zh: `${readableName} 由 ${owner} 按计划执行。`,
-      })
-    : t({
-        ko: `${readableName} 작업을 정해진 시간에 실행합니다.`,
-        en: `${readableName} runs on its schedule.`,
-        ja: `${readableName} をスケジュールに沿って実行します。`,
-        zh: `${readableName} 按计划执行。`,
-      });
+  return humanizeRoutineName(routine.name || routine.script_ref || routine.id);
 }
 
 export function previewValue(value: unknown, fallback = "-"): string {
@@ -629,89 +613,20 @@ export function runResultNoteLabel(key: string, t: TFunction): string {
 
 export type RoutineTone = "info" | "success" | "warn" | "neutral" | "danger";
 
-/** Kit Badge tone for a dashboard routine tone. */
-export function badgeTone(tone: RoutineTone): "info" | "success" | "warning" | "neutral" | "danger" {
-  return tone === "warn" ? "warning" : tone;
-}
-
 export function isRoutineRunning(routine: RoutineRecord): boolean {
   return Boolean(routine.in_flight_run_id) || routine.last_run?.status === "running";
 }
 
-const HOUR = 3_600_000;
 const DAY = 86_400_000;
-/** The timeline shows four hours back and eight hours ahead of now. */
-export const TIMELINE_PAST_MS = 4 * HOUR;
-export const TIMELINE_FUTURE_MS = 8 * HOUR;
-/** Touch target edge; markers in the same 44px column share one target. */
-export const MARKER_TARGET_PX = 44;
 
-export type RoutineMarkerState = "past" | "failed" | "running" | "future";
-
-export interface RoutineMarker {
-  routine: RoutineRecord;
-  at: number;
-  state: RoutineMarkerState;
-  tone: RoutineTone;
-  /** Position inside the window, 0 (start) to 1 (end). */
-  ratio: number;
-}
-
-/**
- * Markers from server data only: the last run start (past, failed or running) and `next_due_at` for enabled
- * routines. No run times are derived from the cron expression.
- */
-export function routineTimelineMarkers(routines: RoutineRecord[], now: number): RoutineMarker[] {
-  const start = now - TIMELINE_PAST_MS;
-  const end = now + TIMELINE_FUTURE_MS;
-  const ratio = (at: number) => (at - start) / (end - start);
-  const markers: RoutineMarker[] = [];
-  for (const routine of routines) {
-    const running = isRoutineRunning(routine);
-    const runAt = parseTime(routine.last_run?.started_at) ?? parseTime(routine.last_run_at);
-    if (running) {
-      const at = Math.min(now, Math.max(start, runAt ?? now));
-      markers.push({ routine, at, state: "running", tone: "info", ratio: ratio(at) });
-    } else if (runAt != null && runAt >= start && runAt <= now) {
-      const tone = runStatusTone(routine.last_run?.status);
-      markers.push({ routine, at: runAt, state: tone === "danger" ? "failed" : "past", tone, ratio: ratio(runAt) });
-    }
-    const due = parseTime(routine.next_due_at);
-    if (routine.status === "enabled" && due != null && due > now && due <= end) {
-      markers.push({ routine, at: due, state: "future", tone: "neutral", ratio: ratio(due) });
-    }
-  }
-  return markers.sort((left, right) => left.at - right.at || left.routine.name.localeCompare(right.routine.name));
-}
-
-export interface RoutineMarkerBucket {
-  index: number;
-  /** Centre of the 44px target in px. */
-  center: number;
-  markers: RoutineMarker[];
-}
-
-/** Groups markers into fixed 44px columns so every target is 44px wide and targets never overlap. */
-export function bucketRoutineMarkers(markers: RoutineMarker[], width: number): RoutineMarkerBucket[] {
-  const count = Math.max(1, Math.floor(width / MARKER_TARGET_PX));
-  const buckets = new Map<number, RoutineMarker[]>();
-  for (const marker of markers) {
-    const index = Math.min(count - 1, Math.max(0, Math.floor((marker.ratio * width) / MARKER_TARGET_PX)));
-    buckets.set(index, [...(buckets.get(index) ?? []), marker]);
-  }
-  return Array.from(buckets, ([index, group]) => ({ index, center: (index + 0.5) * MARKER_TARGET_PX, markers: group }));
-}
-
-function startOfDay(time: number): number {
-  const date = new Date(time);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
+export const KST_OFFSET_MS = 9 * 3_600_000;
+const kstDay = (time: number) => Math.floor((time + KST_OFFSET_MS) / DAY);
+const kstClock = (time: number) => new Date(time + KST_OFFSET_MS).toISOString().slice(11, 16);
 
 /** Today/tomorrow/yesterday, a short weekday within a week, otherwise month and day; then 24h HH:MM. */
 export function formatScheduleAbsolute(time: number, now: number, localeTag: string, t: TFunction): string {
   const date = new Date(time);
-  const days = Math.round((startOfDay(time) - startOfDay(now)) / DAY);
+  const days = kstDay(time) - kstDay(now);
   const day =
     days === 0
       ? t({ ko: "오늘", en: "Today", ja: "今日", zh: "今天" })
@@ -720,27 +635,10 @@ export function formatScheduleAbsolute(time: number, now: number, localeTag: str
         : days === -1
           ? t({ ko: "어제", en: "Yesterday", ja: "昨日", zh: "昨天" })
           : Math.abs(days) < 7
-            ? new Intl.DateTimeFormat(localeTag, { weekday: "short" }).format(date)
-            : new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric" }).format(date);
-  return `${day} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+            ? new Intl.DateTimeFormat(localeTag, { weekday: "short", timeZone: "Asia/Seoul" }).format(date)
+            : new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric", timeZone: "Asia/Seoul" }).format(date);
+  return `${day} ${kstClock(time)}`;
 }
 
-/** Hour ticks inside the window: every 2h, or every 4h on narrow charts. */
-export function timelineHourTicks(now: number, width: number): number[] {
-  const start = now - TIMELINE_PAST_MS;
-  const end = now + TIMELINE_FUTURE_MS;
-  const step = width < 420 ? 4 : 2;
-  const first = new Date(start);
-  first.setMinutes(0, 0, 0);
-  const ticks: number[] = [];
-  for (let time = first.getTime(); time < end; time += HOUR) {
-    if (time > start && new Date(time).getHours() % step === 0) ticks.push(time);
-  }
-  return ticks;
-}
-
-export function formatClock(time: number): string {
-  const date = new Date(time);
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
+export const formatClock = kstClock;
 

@@ -12,7 +12,6 @@ const fetchBootstrapSessions = vi.hoisted(() => vi.fn());
 const fetchBootstrapStats = vi.hoisted(() => vi.fn());
 vi.mock("./app/useDashboardSocket", () => ({
   useDashboardSocket: () => ({ wsConnected: false }),
-  useDashboardLastEventTs: () => null,
 }));
 vi.mock("./app/bootstrapQuery", () => ({
   dashboardBootstrapQueryKey: ["dashboard", "bootstrap"],
@@ -82,6 +81,7 @@ describe("dashboard bootstrap", () => {
     // Never resolve sessions or stats during initial assertion
     fetchBootstrapSessions.mockReturnValue(new Promise(() => {}));
     fetchBootstrapStats.mockReturnValue(new Promise(() => {}));
+    vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     container = document.createElement("div");

@@ -795,7 +795,7 @@ class DriverTests(unittest.TestCase):
         lifecycle = result.pop('lifecycle_steps')
         self.assertEqual(tuple(lifecycle), ('first_turn', 'followup_turn', 'stop', 'clear', 'post_clear_turn'))
         self.assertTrue(all(step['ok'] for step in lifecycle.values()))
-        self.assertEqual(result, {
+        self.assertEqual({k:v for k,v in result.items() if k not in ('attempt_file', 'attempt_log')}, {
             'status':'OBSERVED', 'input_source':'allowed_bot', 'human_input_coverage':False,
             'instance_id':self.root.name, 'nonce':self.record['nonce'], 'head':self.manifest['head'],
             'authors':self.manifest['profile']['bots'], 'transmissions':6, 'transmission_attempts':6,
@@ -809,6 +809,104 @@ class DriverTests(unittest.TestCase):
                 'output_path':str(provider_home(self.root, 'claude') / 'projects/fixture/native-session.jsonl'),
             },
         })
+
+    def test_permanent_notice_ends_only_its_own_input_and_preserves_each_attempt(self):
+        driver, _, _ = self.modules()
+        saved = []
+        cases = [(None, mid) for mid in ("900009", "900011", "900017")]
+        cases.extend((wrong, "900009") for wrong in
+                     ("input", "author", "class", "other_log", "notice", "provider", "channel", "both", "large", "startup"))
+        for wrong, mid in cases:
+            with self.subTest(wrong=wrong, mid=mid):
+                def factory(admitted, deadline):
+                    child = self.client(admitted, deadline)
+                    real_rows = child.messages
+                    if wrong == "both":
+                        child.select_parent = lambda provider: self.manifest['profile']['channels'][0]
+                        child.create_thread = lambda *args: self.fail("second target started after permanent refusal")
+                    def rows(target, message):
+                        if wrong is None and message != mid:
+                            return real_rows(target, message)
+                        notice = str(int(message) + 7)
+                        recorded = str(int(notice)-1) if wrong == "notice" else notice
+                        channel = str(int(target)-1) if wrong == "channel" else target
+                        provider = "codex" if wrong == "provider" else "claude"
+                        prefix = 'WARN untrusted::sink: observed INFO ' if wrong == "other_log" else '2026-12-21T04:00:00Z INFO '
+                        blocked = wrong in (None, "both", "large", "startup")
+                        stage = "result=transient channel_id={} reason=WriterStarting" if wrong == "startup" else "result=writer_blocked channel_id={} reason=gateway_lost"
+                        refusal = "startup_failed" if wrong == "startup" else "gateway_lost"
+                        input_id = str(int(message) - 1) if wrong == "input" else message
+                        kind = "transient" if wrong == "class" else "permanent"
+                        with (self.root / "logs/dcserver.stdout.log").open("a") as log:
+                            if wrong == "large":
+                                log.write("x" * (8 * 1024 * 1024 + 1) + "\n")
+                            log.write(f'INFO adk_base::logging::intake_stage: intake_stage msg_id={message} stage=route {stage.format(target)}\n')
+                            log.write(f'{prefix}adk_discord::router::intake_dispatch::notice: intake_notice_posted provider="{provider}" channel_id={channel} input_id={input_id} notice_id={recorded} reason="{refusal}" reason_class="{kind}" notice_kind="blocked"\n')
+                        posted = {"id":notice, "channel_id":target,
+                                  "author":{"bot":True, "id":admitted.manifest["profile"]["bots"]["codex" if wrong == "author" else "claude"]},
+                                  "content":"⛔ 실행 조건을 확인할 수 없습니다: 권한 상실. 잘못된 노드에 새 세션을 만들지 않도록 turn을 시작하지 않았습니다."}
+                        return [posted] + ([] if blocked else real_rows(target, message))
+                    child.messages = rows
+                    return child
+
+                elapsed = 0.0
+
+                def advance(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+
+                with mock.patch.object(driver.time, "monotonic", side_effect=lambda: elapsed), \
+                     mock.patch.object(driver.time, "sleep", side_effect=advance):
+                    result = self.execute(rest_factory=factory, input_target="both" if wrong == "both" else "thread")
+                blocked = wrong in (None, "both", "large", "startup")
+                self.assertEqual(result["status"], "UNEVALUABLE(intake_blocked)" if blocked else "OBSERVED")
+                obs = result
+                if wrong == "both":
+                    obs = result["observations"]["channel"]
+                    self.assertEqual(result["observations"]["thread"]["transmissions"], 0)
+                if blocked:
+                    self.assertEqual(elapsed, 0)
+                    self.assertEqual(obs["blocked_reason"], "startup_failed" if wrong == "startup" else "gateway_lost")
+                    self.assertEqual(obs["notice_id"], str(int(mid) + 7))
+                paths = [self.root / result["attempt_file"], self.root / result["attempt_log"]]
+                for path in paths:
+                    self.assertNotIn(path, saved)
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                    saved.append(path)
+                evidence = json.loads(paths[0].read_text())
+                self.assertEqual(evidence["status"], result["status"])
+                facts = [json.loads(line) for line in paths[1].read_text().splitlines()]
+                self.assertIn((mid, "WriterStarting" if wrong == "startup" else "gateway_lost"), [(r.get("msg_id"), r.get("reason")) for r in facts])
+                if blocked:
+                    self.assertIn((mid, obs["notice_id"]), [(r.get("input_id"), r.get("notice_id")) for r in facts])
+        self.assertTrue(all(p.exists() for p in saved))
+
+    def test_login_attempt_keeps_input_evidence_past_the_log_bound(self):
+        from dataclasses import replace
+        driver, admission, _ = self.modules()
+        admitted = admission.admit(self.fixture.base, self.root.name, time.monotonic()+10, request=self.request)
+        manifest = copy.deepcopy(admitted.manifest)
+        manifest['claude_login'] = {'mode': 'default_active', 'account_slot': 3,
+            'login_home': str(self.fixture.home), 'config_dir': str(self.root/'home/.adk/profiles/claude/test-claude'),
+            'cli': str(self.fixture.home/'.local/share/claude/fixture')}
+        def factory(admitted, deadline):
+            child = self.client(admitted, deadline)
+            send = child.send_prompt
+            def large(target, text):
+                message = send(target, text)
+                with (self.root/'logs/dcserver.stdout.log').open('a') as log:
+                    log.write('x' * (8 * 1024 * 1024 + 1) + '\n')
+                    log.write(f'INFO adk_base::logging::intake_stage: intake_stage msg_id={message} stage=route result=local channel_id={target}\n')
+                return message
+            child.send_prompt = large
+            return child
+        with mock.patch.object(driver, 'admit', return_value=replace(admitted, manifest=manifest)):
+            result = self.execute(rest_factory=factory)
+        self.assertEqual(result['log_capture']['status'], 'REFUSED')
+        path = self.root/result['attempt_log']
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        facts = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertIn((result['message_id'], 'route'), [(r.get('msg_id'), r.get('stage')) for r in facts])
 
     def test_driver_preserves_log_only_after_an_explicit_login_turn(self):
         from dataclasses import replace

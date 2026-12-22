@@ -93,7 +93,7 @@ export function buildOnboardingWizardDerived({
       label: tr("프로바이더 봇 검증", "Provider bots validated"),
       ok: providerBotsReady,
       detail: tr(
-        `${validatedProviderCount}/${providerBots.length}개 프로바이더 봇 토큰이 검증되었습니다.`,
+        `${validatedProviderCount}/${providerBots.length}개 토큰을 확인했어요.`,
         `${validatedProviderCount}/${providerBots.length} provider bot tokens are validated.`,
       ),
     },
@@ -103,22 +103,24 @@ export function buildOnboardingWizardDerived({
       ok: commandReady,
       detail: commandReady
         ? tr(
-            "채널 생성과 권한 설정에 사용할 커맨드 봇이 준비되었습니다.",
+            "채널을 만들고 권한을 정할 준비가 됐어요.",
             "Command bot is ready for channel creation and permissions.",
           )
         : tr(
-            "커맨드 봇이 없으면 실제 Discord 채널 생성이 진행되지 않습니다.",
+            "커맨드 봇이 없으면 Discord 채널을 만들 수 없어요.",
             "Without the command bot, real Discord channel setup cannot run.",
           ),
     },
     {
       key: "notify-bot",
-      label: tr("알림 봇 상태", "Notification bot status"),
+      label: tr("알림 봇 (선택)", "Notification bot status"),
       ok: notifyReady,
       detail: notifyToken.trim()
-        ? tr("알림 봇 토큰이 검증되었습니다.", "Notification bot token is validated.")
+        ? notifyReady
+          ? tr("토큰을 확인했어요.", "Notification bot token is validated.")
+          : tr("아직 확인되지 않은 토큰이에요. 토큰 검증을 눌러 주세요.", "This token is not validated yet. Validate the tokens.")
         : tr(
-            "선택 사항입니다. 비워두면 알림 봇 없이 진행합니다.",
+            "비워 두면 알림 봇 없이 진행해요.",
             "Optional. Leave blank to continue without a notification bot.",
           ),
     },
@@ -133,9 +135,9 @@ export function buildOnboardingWizardDerived({
       label: tr(`${providerCliName(provider)} 준비`, `${providerCliName(provider)} ready`),
       ok: installed && loggedIn,
       detail: !status
-        ? tr("아직 확인 전입니다. 다시 확인을 눌러 상태를 읽어오세요.", "Not checked yet. Re-run the provider check.")
+        ? tr("아직 확인하지 않았어요. ‘다시 확인’을 눌러 주세요.", "Not checked yet. Re-run the provider check.")
         : installed && loggedIn
-          ? tr("CLI 설치와 로그인 상태가 모두 확인되었습니다.", "CLI installation and login are both confirmed.")
+          ? tr("설치와 로그인을 모두 확인했어요.", "CLI installation and login are both confirmed.")
           : !installed
             ? providerInstallHint(provider, isKo)
             : `${tr("로그인 필요:", "Login required:")} ${providerLoginCommand(provider)}`,
@@ -145,36 +147,36 @@ export function buildOnboardingWizardDerived({
   const step3Checklist: ChecklistItem[] = [
     {
       key: "preset",
-      label: tr("역할 프리셋 또는 커스텀 팀 구성", "Role preset or custom team selected"),
+      label: tr("에이전트 고르기", "Role preset or custom team selected"),
       ok: agents.length > 0,
       detail: selectedTemplateInfo
         ? tr(
-            `${selectedTemplateInfo.name} 프리셋을 기준으로 ${agents.length}개 에이전트를 구성했습니다.`,
+            `${selectedTemplateInfo.name} 팀으로 에이전트 ${agents.length}개를 골랐어요.`,
             `${selectedTemplateInfo.nameEn} preset selected with ${agents.length} agents.`,
           )
         : tr(
-            `${agents.length}개 커스텀 에이전트를 직접 구성했습니다.`,
+            `직접 추가한 에이전트 ${agents.length}개예요.`,
             `${agents.length} custom agents configured manually.`,
           ),
     },
     {
       key: "prompts",
-      label: tr("모든 에이전트 프롬프트 준비", "All agent prompts prepared"),
+      label: tr("모든 에이전트의 프롬프트", "All agent prompts prepared"),
       ok: agentsReady,
       detail: agentsReady
-        ? tr("각 에이전트에 시스템 프롬프트가 채워져 있습니다.", "Every agent has a system prompt.")
-        : tr("비어 있는 시스템 프롬프트가 있으면 완료할 수 없습니다.", "Blank system prompts block completion."),
+        ? tr("프롬프트가 모두 채워져 있어요.", "Every agent has a system prompt.")
+        : tr("비어 있는 프롬프트를 채워야 설정을 마칠 수 있어요.", "Blank system prompts block completion."),
     },
     {
       key: "custom-guidance",
-      label: tr("커스텀 에이전트 설명 준비", "Custom agent descriptions ready"),
+      label: tr("직접 추가한 에이전트의 설명", "Custom agent descriptions ready"),
       ok: customAgentsReady,
       detail:
         customAgents.length === 0
-          ? tr("현재는 프리셋 에이전트만 사용 중입니다.", "Only preset agents are in use right now.")
+          ? tr("직접 추가한 에이전트가 없어요.", "Only preset agents are in use right now.")
           : customAgentsReady
-            ? tr("설명 기반으로 AI 프롬프트 초안을 생성할 준비가 되었습니다.", "Descriptions are ready for AI prompt generation.")
-            : tr("커스텀 에이전트의 이름과 설명을 채워야 AI 초안이 더 정확해집니다.", "Fill in custom agent names and descriptions for better AI prompt drafts."),
+            ? tr("AI 초안을 만들 수 있어요.", "Descriptions are ready for AI prompt generation.")
+            : tr("이름과 설명을 채우면 AI 초안이 더 정확해져요.", "Fill in custom agent names and descriptions for better AI prompt drafts."),
     },
   ];
 
@@ -184,29 +186,29 @@ export function buildOnboardingWizardDerived({
       label: tr("Discord 서버 선택", "Discord server selected"),
       ok: hasSelectedGuild,
       detail: hasSelectedGuild
-        ? tr("이 서버에 채널 생성/재사용을 적용합니다.", "Channel creation and reuse will target this server.")
-        : tr("실제 채널 생성을 위해 Discord 서버 선택이 필수입니다.", "Selecting a Discord server is required for real channel setup."),
+        ? tr("이 서버의 채널을 써요.", "Channel creation and reuse will target this server.")
+        : tr("채널을 만들려면 Discord 서버를 골라야 해요.", "Selecting a Discord server is required for real channel setup."),
     },
     {
       key: "assignments",
-      label: tr("에이전트별 채널 매핑", "Agent-to-channel mapping ready"),
+      label: tr("에이전트별 채널", "Agent-to-channel mapping ready"),
       ok: channelAssignmentsReady,
       detail: channelAssignmentsReady
         ? tr(
-            `${channelAssignments.length}개 에이전트 채널 매핑이 준비되었습니다.`,
+            `에이전트 ${channelAssignments.length}개의 채널을 정했어요.`,
             `${channelAssignments.length} agent channel mappings are ready.`,
           )
-        : tr("모든 에이전트에 채널 이름 또는 기존 채널을 지정해야 합니다.", "Each agent needs a channel name or existing channel."),
+        : tr("모든 에이전트에 채널을 정해 주세요.", "Each agent needs a channel name or existing channel."),
     },
     {
       key: "new-channels",
-      label: tr("새 채널 생성 준비", "New channel creation ready"),
+      label: tr("새 채널 만들기", "New channel creation ready"),
       ok: newChannelCount === 0 || commandReady,
       detail:
         newChannelCount === 0
-          ? tr("모든 에이전트가 기존 채널에 연결됩니다.", "All agents are mapped to existing channels.")
+          ? tr("모두 기존 채널을 써요.", "All agents are mapped to existing channels.")
           : tr(
-              `${newChannelCount}개 채널은 완료 시 자동 생성됩니다.`,
+              `설정을 마칠 때 채널 ${newChannelCount}개를 만들어요. 먼저 커맨드 봇을 확인해 주세요.`,
               `${newChannelCount} channels will be created automatically on completion.`,
             ),
     },
@@ -218,33 +220,33 @@ export function buildOnboardingWizardDerived({
       label: tr("소유자 ID 형식", "Owner ID format"),
       ok: ownerIdValid,
       detail: ownerId.trim()
-        ? tr("17~20자리 Discord 사용자 ID 형식인지 확인했습니다.", "Checked that the value matches a Discord user ID format.")
-        : tr("비워두면 첫 메시지 발신자가 자동 소유자가 됩니다.", "Leave blank to make the first message sender the owner."),
+        ? tr("17~20자리 숫자인지 확인해 주세요.", "Enter the 17-20 digit Discord user ID.")
+        : tr("비워 두면 처음 메시지를 보낸 사람이 소유자가 돼요.", "Leave blank to make the first message sender the owner."),
     },
     {
       key: "apply-ready",
-      label: tr("실제 세팅 적용 준비", "Ready to apply real setup"),
+      label: tr("앞 단계 모두 끝내기", "Ready to apply real setup"),
       ok: completionReady,
       detail: completionReady
         ? tr(
-            "완료 시 Discord 채널과 설정 파일 검증까지 서버에서 진행합니다.",
+            "이제 설정을 마칠 수 있어요.",
             "Completion will apply Discord channels and settings on the server.",
           )
-        : tr("이전 단계의 실패 항목이 남아 있어 아직 완료를 실행할 수 없습니다.", "A previous step is still failing, so completion is blocked."),
+        : tr("아직 끝나지 않은 단계가 있어서 설정을 마칠 수 없어요.", "A previous step is still failing, so completion is blocked."),
     },
     ...(hasExistingSetup
       ? [
           {
             key: "rerun-overwrite",
-            label: tr("재실행 덮어쓰기 확인", "Rerun overwrite acknowledgement"),
+            label: tr("기존 설정 변경 동의", "Rerun overwrite acknowledgement"),
             ok: overwriteAcknowledged,
             detail: overwriteAcknowledged
               ? tr(
-                  "기존 role_id 기반 에이전트와 채널 매핑을 다시 적용할 수 있다는 점을 확인했습니다.",
+                  "기존 에이전트와 채널 연결이 바뀔 수 있다는 걸 확인했어요.",
                   "You acknowledged that existing role-based agents and channel mappings may be applied again.",
                 )
               : tr(
-                  "현재 API는 기존 에이전트 구성을 프리필하지 않습니다. 같은 role_id를 다시 적용할 수 있다는 점을 확인해야 완료할 수 있습니다.",
+                  "위 확인란에 동의해야 설정을 마칠 수 있어요.",
                   "The current API does not prefill the existing agent layout. Completion requires acknowledging that the same role IDs may be applied again.",
                 ),
           },
@@ -275,11 +277,11 @@ export function buildOnboardingWizardDerived({
       label: tr("Discord 채널", "Discord channels"),
       detail: hasSelectedGuild
         ? tr(
-            `${channelAssignments.length}개 에이전트 채널 매핑을 적용하고, 새 채널 ${newChannelCount}개는 완료 시 실제 생성합니다. 네트워크 오류 뒤 재시도 전에는 Discord에 일부 채널이 먼저 생겼는지 확인하는 편이 안전합니다.`,
+            `에이전트 ${channelAssignments.length}개를 채널에 잇고 새 채널 ${newChannelCount}개를 만들어요. 네트워크 오류가 났다면 다시 하기 전에 Discord에 채널이 이미 생겼는지 확인해 주세요.`,
             `Applies ${channelAssignments.length} agent channel mappings and creates ${newChannelCount} new channels on completion. After a network error, check whether some channels were already created in Discord before retrying.`,
           )
         : tr(
-            "서버를 선택해야 실제 채널 생성과 기존 채널 연결을 확정할 수 있습니다.",
+            "서버를 골라야 채널을 만들거나 이을 수 있어요.",
             "Select a server before real channel creation and existing-channel reuse can be finalized.",
           ),
     },
@@ -287,15 +289,15 @@ export function buildOnboardingWizardDerived({
       key: "settings",
       label: tr("설정 저장", "Settings write"),
       detail: tr(
-        "owner ID, provider/command bot, provider 조합을 서버에 실제로 기록합니다.",
+        "소유자, 봇, 프로바이더 구성을 서버에 저장해요.",
         "Writes the owner ID, provider/command bot, and provider wiring to the server.",
       ),
     },
     {
       key: "verification",
-      label: tr("완료 후 검증", "Post-apply verification"),
+      label: tr("저장 결과 확인", "Post-apply verification"),
       detail: tr(
-        "성공 응답은 설정 산출물 검증이 끝난 뒤에만 내려옵니다. 현재 체크리스트는 read-back 비교가 아니라 생성/검증 결과 요약입니다.",
+        "서버가 저장된 설정을 확인한 뒤에 결과를 보여 줘요.",
         "A success response arrives only after settings artifacts are verified. The current checklist is a summary of creation/verification, not a read-back diff.",
       ),
     },
@@ -303,16 +305,16 @@ export function buildOnboardingWizardDerived({
 
   const draftNoticeTitle =
     resumeState === "partial_apply"
-      ? tr("중간에 멈춘 온보딩 상태를 복원했습니다.", "Restored the onboarding state from a partial apply.")
-      : tr("저장된 온보딩 진행 상태를 복원했습니다.", "Restored your saved onboarding progress.");
+      ? tr("중간에 멈춘 설정을 불러왔어요", "Restored the onboarding state from a partial apply.")
+      : tr("지난번에 하던 설정을 불러왔어요", "Restored your saved onboarding progress.");
   const draftNoticeDetail =
     resumeState === "partial_apply"
       ? tr(
-          "이전 적용이 중간에 멈췄습니다. 같은 설정으로 다시 완료를 실행하면 이미 만든 Discord 채널과 draft를 기준으로 이어서 진행합니다.",
+          "같은 내용으로 다시 마치면 이미 만든 Discord 채널을 이어서 써요.",
           "A previous apply stopped mid-flight. Re-running completion with the same setup will continue from the saved draft and any Discord channels that were already created.",
         )
       : tr(
-          "브라우저를 바꾸거나 새로고침해도 서버에 저장된 draft를 기준으로 이어서 진행할 수 있습니다. 처음부터 다시 하려면 임시 저장을 비우세요.",
+          "토큰은 다시 넣어야 할 수 있어요.",
           "You can resume from the server-side draft even after switching browsers or refreshing. Clear the draft if you want to start over.",
         );
 

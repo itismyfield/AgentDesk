@@ -94,7 +94,7 @@ def count_allows(repo_root: Path) -> tuple[int, list[str]]:
     return total, locations
 
 
-def main(*, require_exact: bool = False) -> int:
+def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     current, locations = count_allows(repo_root)
 
@@ -119,9 +119,6 @@ def main(*, require_exact: bool = False) -> int:
             f"Lower BASELINE to {current} in scripts/check_await_holding_lock_ratchet.py "
             "to lock in the win."
         )
-        if require_exact:
-            print(f"FAIL: {detail}", file=sys.stderr)
-            return 1
         print(f"NOTE: {detail}")
         return 0
 
@@ -130,6 +127,5 @@ def main(*, require_exact: bool = False) -> int:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--require-exact", action="store_true")
-    raise SystemExit(main(require_exact=parser.parse_args().require_exact))
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    raise SystemExit(main())

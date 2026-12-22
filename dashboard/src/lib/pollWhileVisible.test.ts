@@ -33,4 +33,26 @@ describe("pollWhileVisible", () => {
     setHidden(false);
     expect(run).toHaveBeenCalledTimes(2);
   });
+
+  it("never runs twice within one interval when the page comes and goes", () => {
+    vi.useFakeTimers();
+    const run = vi.fn();
+    const stop = pollWhileVisible(run, 60_000);
+    vi.advanceTimersByTime(59_000);
+    setHidden(true);
+    setHidden(false);
+    expect(run).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    setHidden(true);
+    vi.advanceTimersByTime(119_000);
+    setHidden(false);
+    expect(run).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(59_000);
+    expect(run).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1_000);
+    expect(run).toHaveBeenCalledTimes(3);
+    stop();
+  });
 });

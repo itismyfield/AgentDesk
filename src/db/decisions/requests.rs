@@ -4,6 +4,8 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::db::campaigns::NodePhase;
+
 /// One option of a request, in the order it was asked.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct OptionRow {
@@ -18,6 +20,16 @@ pub struct Image {
     pub filename: String,
     pub caption: Option<String>,
     pub place: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CampaignWait {
+    pub campaign_id: String,
+    pub node_id: String,
+    pub phase: NodePhase,
+    pub head_sha: String,
+    pub attempt: u32,
+    pub approve: String,
 }
 
 /// What an ask stores. The capability is only ever its hash here.
@@ -35,6 +47,7 @@ pub struct NewRequest<'a> {
     pub uploads: &'a [Vec<u8>],
     pub options: &'a [OptionRow],
     pub record_only: bool,
+    pub campaign_wait: Option<&'a CampaignWait>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,8 +70,8 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     let inserted = sqlx::query(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
-             title, context, record_only, images, uploads)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             title, context, record_only, images, uploads, campaign_wait)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -74,6 +87,7 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     .bind(new.record_only)
     .bind(sqlx::types::Json(new.images))
     .bind(new.uploads)
+    .bind(new.campaign_wait.map(sqlx::types::Json))
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {

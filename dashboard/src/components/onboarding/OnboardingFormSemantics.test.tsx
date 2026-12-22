@@ -77,13 +77,11 @@ describe("onboarding form semantics", () => {
     }
   });
 
-  it("renders the IntegrationFlow banner above the bot token guide", () => {
+  it("shows how the bots connect above the bot token guide", () => {
     const koStep = renderStep1(korean);
     const banner = koStep.querySelector<HTMLElement>('[data-testid="step1-integration-flow"]');
     expect(banner).not.toBeNull();
-    expect(banner?.querySelector('.aui-integration-flow[role="img"]')).not.toBeNull();
-    expect(banner?.textContent).toContain("Discord");
-    expect(banner?.textContent).toContain("AgentDesk");
+    expect(banner?.textContent).toMatch(/^Discord.*AgentDesk 허브.*Claude · Codex · Antigravity/);
     expect(banner?.textContent).not.toContain("Data Analysis");
     const html = koStep.innerHTML;
     expect(html.indexOf('data-testid="step1-integration-flow"')).toBeLessThan(html.indexOf("봇 토큰을 얻는 방법"));
@@ -136,7 +134,6 @@ describe("onboarding form semantics", () => {
           },
         ]}
         borderInput=""
-        borderLight=""
         btnPrimary=""
         btnSecondary=""
         btnSmall=""
@@ -148,6 +145,7 @@ describe("onboarding form semantics", () => {
         generateAiPrompt={asyncNoop}
         generatingPrompt={false}
         goToStep={noop}
+        inputStyle=""
         labelStyle=""
         removeAgent={noop}
         selectTemplate={noop}
@@ -184,7 +182,6 @@ describe("onboarding form semantics", () => {
     const commonProps = {
       actionRow: "",
       borderInput: "",
-      borderLight: "",
       btnPrimary: "",
       btnSecondary: "",
       channelAssignments: [
@@ -245,7 +242,6 @@ describe("onboarding form semantics", () => {
         commandToken=""
         applySummary={[]}
         borderInput=""
-        borderLight=""
         btnPrimary=""
         btnSecondary=""
         channelAssignments={[]}

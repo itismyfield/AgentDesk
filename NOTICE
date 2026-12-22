@@ -30,6 +30,14 @@ This product includes software derived from the following projects:
   f83f008bd855433e02caf584853dcd551e0d2ec6. Each file keeps its
   attribution header and change summary.
 
+- Gr8r Studio (https://github.com/gr8rstudio/gr8r-studio)
+  Copyright (c) 2026 Gr8r Studio
+  Licensed under the MIT License
+  (see dashboard/src/styles/LICENSE.gr8r-studio)
+  Dashboard color, line, radius, and spacing values and the layout of the
+  sidebar, board, calendar, and timeline are adapted from Gr8r Studio at
+  commit b432d9e. Its name and logo are not used.
+
 - Agent Observatory (https://github.com/zhjiang22/paseo-plugins/tree/main/agent-observatory)
   Copyright (c) 2026 Agent Observatory contributors
   Licensed under the MIT License
