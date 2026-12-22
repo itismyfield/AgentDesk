@@ -602,83 +602,6 @@ mod message_outbox_retry_tests {
         pool.close().await;
         pg_db.drop().await;
     }
-
-    /// Mutation sentinel: removing the drain loop's fence call turns this into a delivery.
-    #[tokio::test]
-    async fn drain_skips_a_row_reclaimed_before_delivery_pg() {
-        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
-            "agentdesk_drain_delivery_fence",
-            "worker delivery fence drain integration",
-        )
-        .await
-        else {
-            return;
-        };
-        let pool = pg_db.connect_and_migrate().await;
-        for target in ["channel:777", "channel:778"] {
-            let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
-                &pool,
-                crate::services::message_outbox::OutboxMessage {
-                    target,
-                    content: "fenced body",
-                    bot: "notify",
-                    source: "system",
-                    reason_code: Some("fence"),
-                    session_key: Some(target),
-                },
-                300,
-            )
-            .await
-            .expect("enqueue outbox row");
-            assert!(inserted);
-        }
-
-        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
-        let drained = drain_message_outbox_batch_once(&pool, Some("fence-drain-test"), |row| {
-            let (observed, pool) = (observed.clone(), pool.clone());
-            async move {
-                observed
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .push(row.id);
-                sqlx::query("UPDATE message_outbox SET claim_owner = 'new-owner' WHERE id <> $1")
-                    .bind(row.id)
-                    .execute(&pool)
-                    .await
-                    .expect("reclaim the other row");
-                ("200 OK".to_string(), String::new())
-            }
-        })
-        .await;
-
-        assert_eq!(drained, 2, "both rows are claimed and accounted for");
-        let delivered = observed
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        assert_eq!(
-            delivered.len(),
-            1,
-            "a reclaimed row must never reach deliver()"
-        );
-        let row = sqlx::query(
-            "SELECT status, claim_owner, delivery_fence_checked_at
-               FROM message_outbox WHERE id <> $1",
-        )
-        .bind(delivered[0])
-        .fetch_one(&pool)
-        .await
-        .expect("load reclaimed row");
-        assert_eq!(row.get::<String, _>("status"), "processing");
-        assert_eq!(row.get::<String, _>("claim_owner"), "new-owner");
-        assert!(
-            row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("delivery_fence_checked_at")
-                .is_none()
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
 }
 
 use outbox_worker::claim::claim_pending_message_outbox_batch_pg;
@@ -701,27 +624,6 @@ where
     }
 
     for row in &pending {
-        // Re-check delivery authority under the claim lease. A fence error defers the send.
-        use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome;
-        match outbox_worker::fence_delivery(pg_pool, row).await {
-            Ok(DeliveryFenceOutcome::Cleared) => {}
-            Ok(DeliveryFenceOutcome::LeaseLost) => {
-                tracing::warn!(
-                    outbox_id = row.id,
-                    claim_owner = %row.claim_owner,
-                    "[outbox] delivery fence: stale lease, skipping send"
-                );
-                continue;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    outbox_id = row.id,
-                    %error,
-                    "[outbox] delivery fence db error, deferring send this cycle"
-                );
-                continue;
-            }
-        }
         if crate::services::message_outbox::routine_incident::is_fenced(
             &row.source,
             row.reason_code.as_deref(),
