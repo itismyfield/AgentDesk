@@ -707,6 +707,10 @@ impl UnitDeriver {
         !self.seals.unsealed().is_empty()
     }
 
+    pub(super) fn has_unsealed_from(&self, source: &SourceId) -> bool {
+        self.seals.unsealed_from(source)
+    }
+
     pub(super) fn tool_card_debt(&self) -> usize {
         self.cards.as_ref().map_or(0, ToolCardRun::projection_debt)
     }

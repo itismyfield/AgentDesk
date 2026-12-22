@@ -632,6 +632,12 @@ mod retired_native {
                     .retired,
                 case != "suffix"
             );
+            actor.collect_settled_for_test();
+            let store = actor.writer_mut_for_test().store();
+            assert_eq!(
+                [&child, &parent].map(|source| store.retained_segments(source)),
+                [0, usize::from(!gc)]
+            );
         }
         if case == "missing" {
             std::fs::remove_file(&path).unwrap();
