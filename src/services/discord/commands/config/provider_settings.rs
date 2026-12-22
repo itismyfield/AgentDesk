@@ -360,7 +360,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
 pub(in crate::services::discord) async fn update_channel_fast_mode(
     shared: &Arc<SharedData>,
     token: &str,
-    channel_id: serenity::ChannelId,
+    mut channel_id: serenity::ChannelId,
     provider: &ProviderKind,
     enabled: bool,
     runtime_channel_id: serenity::ChannelId,
@@ -372,20 +372,24 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     let herdr = host(shared, provider, runtime_channel_id.get())
         .await
         .is_herdr();
+    let transition;
+    let mut asleep = None;
     if matches!(provider, ProviderKind::Claude) && herdr {
-        // A thread's pane takes the value its settings channel keeps.
-        let store =
-            super::super::fast_mode::herdr_store_channel(runtime_channel_id, async { channel_id });
-        let fast = super::super::tui_passthrough::herdr_settings::fast;
-        return fast(
-            shared,
-            token,
-            (runtime_channel_id, store.await),
-            Some(enabled),
-        )
-        .await
-        .map(|(_, changed)| changed)
-        .map_err(io::Error::other);
+        use super::super::tui_passthrough::herdr_settings;
+        channel_id =
+            super::super::fast_mode::herdr_store_channel(runtime_channel_id, async { channel_id })
+                .await;
+        transition = shared.session_transition_locks.lock(runtime_channel_id);
+        let held = transition.lock().await;
+        if !herdr_settings::dormant(shared, runtime_channel_id).await {
+            drop(held);
+            let channels = (runtime_channel_id, channel_id);
+            return herdr_settings::fast(shared, token, channels, Some(enabled))
+                .await
+                .map(|(_, changed)| changed)
+                .map_err(io::Error::other);
+        }
+        asleep = Some(held);
     }
     if runtime_channel_id != channel_id {
         shared.check_settings_owner(provider, channel_id).await?;
@@ -407,7 +411,7 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     candidate
         .channel_fast_mode_reset_pending
         .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, channel_id, provider));
-    let reset = !herdr_codex(provider, runtime_channel_id, herdr);
+    let reset = asleep.is_none() && !herdr_codex(provider, runtime_channel_id, herdr);
     if reset {
         candidate
             .channel_fast_mode_reset_pending

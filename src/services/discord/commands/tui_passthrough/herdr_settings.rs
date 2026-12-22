@@ -6,9 +6,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 
-use super::super::config::provider_settings::ProviderSettingsExt;
+use super::super::config::{herdr_claude_tui, provider_settings::ProviderSettingsExt};
 use super::SharedData;
-use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+};
 use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, host_input, input};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
@@ -26,6 +31,105 @@ pub(super) fn command_wait() -> Duration {
 
 type Target = (HerdrTarget, String, String);
 
+async fn recorded(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> HostedLookup {
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return HostedLookup::Unknown("pane 소유 기록 DB 없음".into());
+    };
+    let identity = CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: &shared.token_hash,
+        channel_id: &channel.get().to_string(),
+    };
+    let provider = provider.as_str();
+    load_hosted_execution_pg(pool, HostedLookupKey::Canonical { provider, identity }).await
+}
+
+pub(in crate::services::discord::commands) async fn dormant(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> bool {
+    let provider = ProviderKind::Claude;
+    herdr_claude_tui(&provider, channel, true)
+        && match recorded(shared, &provider, channel).await {
+            HostedLookup::Missing => true,
+            HostedLookup::Found(row) => {
+                matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Retired)
+            }
+            _ => false,
+        }
+}
+
+pub(super) async fn save_dormant_effort(
+    shared: &Arc<SharedData>,
+    token: &str,
+    channel: ChannelId,
+    level: &str,
+) -> Option<std::io::Result<bool>> {
+    let transition = shared.session_transition_locks.lock(channel);
+    let _transition = transition.lock().await;
+    if !dormant(shared, channel).await {
+        return None;
+    }
+    let save = super::super::config::update_channel_effort;
+    Some(save(shared, token, channel, &ProviderKind::Claude, level).await)
+}
+
+async fn identity(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<(String, String, String), String> {
+    let loaded = {
+        let core = shared.core.lock().await;
+        core.sessions
+            .get(&channel)
+            .filter(|session| session.session_id.is_some() || session.current_path.is_some())
+            .map(|session| {
+                (
+                    session.session_id.clone(),
+                    session.current_path.clone(),
+                    session.channel_name.clone(),
+                )
+            })
+    };
+    let (native, cwd, name) = match loaded {
+        Some(loaded) => loaded,
+        None => recorded_identity(shared, provider, channel).await?,
+    };
+    Ok((
+        native.ok_or("pane session_id 없음")?,
+        cwd.ok_or("채널 cwd 없음")?,
+        name.ok_or("pane logical key 없음")?,
+    ))
+}
+
+async fn recorded_identity(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<(Option<String>, Option<String>, Option<String>), String> {
+    let missing = "live pane 세션 없음";
+    let pool = shared.pg_pool.as_ref().ok_or(missing)?;
+    let HostedLookup::Found(row) = recorded(shared, provider, channel).await else {
+        return Err(missing.into());
+    };
+    let HostedRecord::Known(record) = &row.record else {
+        return Err(missing.into());
+    };
+    let ids = row
+        .provider_session_ids(pool)
+        .await
+        .map_err(|e| format!("pane 실행 메타데이터: {e}"))?
+        .ok_or(missing)?;
+    let parse = crate::services::provider::parse_provider_and_channel_from_tmux_name;
+    let name = parse(&record.owner.logical_key).map(|(_, name)| name);
+    Ok((ids.claude_session_id, ids.cwd, name))
+}
+
 async fn target(shared: &SharedData, channel: ChannelId) -> Result<Target, String> {
     target_at(shared, &ProviderKind::Claude, channel, None).await
 }
@@ -40,18 +144,7 @@ pub(super) async fn target_at(
         .check_settings_owner(provider, channel)
         .await
         .map_err(|e| e.to_string())?;
-    let (native, cwd, name) = {
-        let core = shared.core.lock().await;
-        let session = core.sessions.get(&channel).ok_or("live pane 세션 없음")?;
-        (
-            session.session_id.clone().ok_or("pane session_id 없음")?,
-            session.current_path.clone().ok_or("채널 cwd 없음")?,
-            session
-                .channel_name
-                .clone()
-                .ok_or("pane logical key 없음")?,
-        )
-    };
+    let (native, cwd, name) = identity(shared, provider, channel).await?;
     let logical = provider.build_tmux_session_name(&name);
     let pool = shared.pg_pool.as_ref().ok_or("pane 소유 기록 DB 없음")?;
     let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup(
@@ -274,17 +367,7 @@ pub(in crate::services::discord::commands) async fn fast(
     (channel, store): (ChannelId, ChannelId),
     desired: Option<bool>,
 ) -> Result<(bool, bool), String> {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    if resolve_provider_session_selection_with_channel(
-        &ProviderKind::Claude,
-        true,
-        Some(channel.get()),
-    )
-    .driver
-        != ProviderSessionDriver::TuiHosting
-    {
+    if !herdr_claude_tui(&ProviderKind::Claude, channel, true) {
         return Err("Herdr /fast는 live Claude TUI pane에서만 지원합니다.".into());
     }
     let apply = move |pane: &HerdrTarget, native: &str, after, timeout| {
