@@ -15,9 +15,14 @@ const OWNER: &str = "x-agentdesk-decision-owner";
 const CHANNEL: &str = "8211300001";
 
 fn app(root: &std::path::Path, pool: sqlx::PgPool) -> Router {
+    app_owned_by(root, pool, None)
+}
+
+fn app_owned_by(root: &std::path::Path, pool: sqlx::PgPool, owner: Option<u64>) -> Router {
     let mut config = crate::config::Config::default();
     config.server.host = "127.0.0.1".into();
     config.data.dir = root.join("data");
+    config.discord.owner_id = owner;
     let state = AppState {
         config: Arc::new(config),
         pg_pool: Some(pool),
@@ -354,6 +359,219 @@ async fn decision_record_only_ask_may_omit_target_and_reads_back_record_only_pg(
     let (_, replay) = call(&app, post, Some(&mine), &body).await;
     assert_eq!(replay["request_id"], with_images["request_id"]);
     assert_eq!(replay["created"], false);
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn wait_satisfied_nodes(app: &Router) -> [Vec<String>; 2] {
+    let (listed, list) = call(app, ("GET", "/api/campaigns"), None, &Value::Null).await;
+    let (shown, detail) = call(app, ("GET", "/api/campaigns/gate"), None, &Value::Null).await;
+    assert_eq!((listed, shown), (StatusCode::OK, StatusCode::OK));
+    [&list["stale"]["nodes"]["gate"], &detail["stale"]].map(|entries| {
+        let entries = entries.as_array().into_iter().flatten();
+        let satisfied = entries.filter(|entry| {
+            let reasons = entry["reasons"].as_array();
+            reasons.is_some_and(|reasons| reasons.contains(&json!("wait_satisfied")))
+        });
+        satisfied
+            .filter_map(|entry| entry["node_id"].as_str().map(str::to_string))
+            .collect()
+    })
+}
+
+#[tokio::test]
+async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
+    use crate::db::decisions::{discussion, requests};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('decision-asker', 'decision-asker', 'codex', $1)",
+    )
+    .bind(CHANNEL)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (owner, stranger) = (743_800_001_u64, 743_800_002_u64);
+    let app = app_owned_by(root.path(), pool.clone(), Some(owner));
+    let mine = "ab".repeat(32);
+    let post = ("POST", "/api/decisions");
+    let (head, moved_head) = ("a1".repeat(20), "b2".repeat(20));
+    let (approve, reject) = (Some(1_i16), Some(2_i16));
+    let cases = [
+        (
+            "approved",
+            "landing_prep",
+            Some(json!({"head_sha": head.to_uppercase()})),
+            Some((owner, approve)),
+        ),
+        ("undecided", "landing_prep", Some(json!({})), None),
+        (
+            "rejected",
+            "landing_prep",
+            Some(json!({})),
+            Some((owner, reject)),
+        ),
+        (
+            "opinion-only",
+            "landing_prep",
+            Some(json!({})),
+            Some((owner, None)),
+        ),
+        (
+            "stranger",
+            "landing_prep",
+            Some(json!({})),
+            Some((stranger, approve)),
+        ),
+        (
+            "other-campaign",
+            "landing_prep",
+            Some(json!({"campaign_id": "elsewhere"})),
+            Some((owner, approve)),
+        ),
+        (
+            "other-node",
+            "landing_prep",
+            Some(json!({"node_id": "elsewhere"})),
+            Some((owner, approve)),
+        ),
+        (
+            "other-sha",
+            "landing_prep",
+            Some(json!({"head_sha": moved_head})),
+            Some((owner, approve)),
+        ),
+        (
+            "other-phase",
+            "landing_prep",
+            Some(json!({"phase": "review"})),
+            Some((owner, approve)),
+        ),
+        (
+            "earlier-attempt",
+            "repair",
+            Some(json!({})),
+            Some((owner, approve)),
+        ),
+        ("unbound", "landing_prep", None, Some((owner, approve))),
+    ];
+    let ask = |node: &str, phase: &str, changed: &Option<Value>| {
+        let mut body = ask_body(node);
+        body["idempotency_key"] = json!(node);
+        body["options"][0]["key"] = json!("go");
+        body["options"][1]["key"] = json!("stop");
+        if let Some(changed) = changed {
+            let mut bound = json!({"campaign_id": "gate", "node_id": node, "phase": phase,
+                "head_sha": head, "attempt": 0, "approve": "go"});
+            for (field, value) in changed.as_object().unwrap() {
+                bound[field] = value.clone();
+            }
+            body["campaign_wait"] = bound;
+        }
+        body
+    };
+    let due_at = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    let (mut asked, mut nodes) = (Vec::new(), Vec::new());
+    for &(node, phase, ref changed, _) in &cases {
+        let (status, stored) = call(&app, post, Some(&mine), &ask(node, phase, changed)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{node}: {stored}");
+        let id = stored["request_id"].as_str().unwrap().to_string();
+        nodes.push(
+            json!({"id": node, "title": node, "status": "blocked", "stage": "gate",
+            "round": 1, "phase": phase, "head_sha": head, "due_at": due_at,
+            "wait": {"kind": "decision", "ref": id}}),
+        );
+        asked.push(uuid::Uuid::parse_str(&id).unwrap());
+    }
+    let ledger = json!({"id": "gate", "title": "Gate", "status": "active", "round": 1,
+        "nodes": nodes});
+    let (status, created) = call(&app, ("POST", "/api/campaigns"), None, &ledger).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let attempts = |node: usize| created["campaign"]["nodes"][node]["attempts"].clone();
+    assert_eq!((attempts(0), attempts(9)), (json!(0), json!(1)));
+    let none: [Vec<String>; 2] = Default::default();
+    assert_eq!(wait_satisfied_nodes(&app).await, none, "nothing is chosen");
+
+    for (index, &(node, _, _, answer)) in cases.iter().enumerate() {
+        let Some((actor, ordinal)) = answer else {
+            continue;
+        };
+        let (id, serial) = (asked[index], index as u64);
+        assert!(
+            requests::begin_publication(&pool, id, 11, 12, 13, &[])
+                .await
+                .unwrap()
+        );
+        let posted = requests::PublicationOutcome::Disabled {
+            thread_id: 7_438_100 + serial,
+            message_id: 7_438_200 + serial,
+        };
+        assert!(
+            requests::settle_publication(&pool, id, posted)
+                .await
+                .unwrap()
+        );
+        let request = requests::load(&pool, id).await.unwrap().unwrap();
+        let said = (actor, 7_438_300 + serial);
+        let admitted = discussion::admit(&pool, &request, said, ordinal, "답")
+            .await
+            .unwrap();
+        assert!(admitted, "{node}");
+    }
+    let only = |node: &str| [vec![node.to_string()], vec![node.to_string()]];
+    assert_eq!(wait_satisfied_nodes(&app).await, only("approved"));
+
+    for (current_owner, expected) in [
+        (Some(stranger), only("stranger")),
+        (None, none.clone()),
+        (Some(0), none.clone()),
+    ] {
+        let restarted = app_owned_by(root.path(), pool.clone(), current_owner);
+        assert_eq!(
+            wait_satisfied_nodes(&restarted).await,
+            expected,
+            "{current_owner:?}"
+        );
+    }
+
+    let moved = json!({"expected_revision": 1, "head_sha": moved_head});
+    let node = ("PATCH", "/api/campaigns/gate/nodes/approved");
+    let (status, patched) = call(&app, node, None, &moved).await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(
+        wait_satisfied_nodes(&app).await,
+        none,
+        "the candidate moved"
+    );
+
+    let bound = ask("approved", "landing_prep", &cases[0].2);
+    let (status, replay) = call(&app, post, Some(&mine), &bound).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{replay}");
+    assert_eq!(replay["created"], false);
+    let mut rebound = bound.clone();
+    rebound["campaign_wait"]["attempt"] = json!(1);
+    let (status, refused) = call(&app, post, Some(&mine), &rebound).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let stored = count(&pool, REQUESTS).await;
+    for (field, value) in [
+        ("approve", json!("진행")),
+        ("approve", json!("missing")),
+        ("head_sha", json!("a1b2c3d")),
+        ("phase", json!("unknown")),
+        ("attempt", Value::Null),
+        ("extra", json!(1)),
+    ] {
+        let mut invalid = bound.clone();
+        invalid["idempotency_key"] = json!(format!("invalid-{field}"));
+        invalid["campaign_wait"][field] = value;
+        let (status, refused) = call(&app, post, Some(&mine), &invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {refused}");
+        assert_eq!(refused["error"], "campaign_wait_invalid", "{field}");
+    }
+    assert_eq!(count(&pool, REQUESTS).await, stored);
     pool.close().await;
     db.drop().await;
 }
