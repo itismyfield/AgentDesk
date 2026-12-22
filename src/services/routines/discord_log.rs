@@ -11,6 +11,7 @@ use super::provider_choice::AgentProviderChannels;
 use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
 use super::store::{RecoveredRoutineRun, RoutineRecord, RoutineStore};
+use super::text::compact;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "discord_log/test_support.rs"]

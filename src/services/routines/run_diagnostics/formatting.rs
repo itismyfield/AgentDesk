@@ -1,6 +1,7 @@
 //! Shared history formatting has no Discord delivery dependency.
 use super::super::runtime::RoutineRunOutcome;
 use super::super::store::{ClaimedRoutineRun, RoutineRecord};
+use super::super::text::{compact, compact_multiline};
 use chrono::Datelike;
 use serde_json::Value;
 
@@ -289,19 +290,6 @@ pub(in crate::services::routines) fn korean_weekday(weekday: chrono::Weekday) ->
 
 pub(in crate::services::routines) fn short_id(value: &str) -> String {
     value.chars().take(8).collect()
-}
-
-pub(in crate::services::routines) fn compact(value: &str, max_chars: usize) -> String {
-    let trimmed = value.trim();
-    let mut result: String = trimmed.chars().take(max_chars).collect();
-    if trimmed.chars().count() > max_chars {
-        result.push_str("...");
-    }
-    result
-}
-
-pub(in crate::services::routines) fn compact_multiline(value: &str, max_chars: usize) -> String {
-    compact(&value.replace('\r', "").replace('\n', " / "), max_chars)
 }
 
 pub(in crate::services::routines) fn present_label(value: bool) -> &'static str {

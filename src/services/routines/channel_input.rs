@@ -11,8 +11,8 @@ use super::discord_port::{
 };
 use super::execution_mode::RoutineExecutionMode;
 use super::provider_choice::{AgentProviderChannels, ProviderChoice, channel_snowflake};
-use super::run_diagnostics::formatting::compact_multiline;
 use super::store::{ClaimedRoutineRun, RoutineStore};
+use super::text::compact_multiline;
 use crate::domain::message_split::{
     PLAIN_MESSAGE_SPLIT_LIMIT, discord_message_units, split_message_with_limit,
 };
