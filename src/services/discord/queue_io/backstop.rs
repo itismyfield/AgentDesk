@@ -94,34 +94,11 @@ const IDLE_QUEUE_BACKSTOP_WARN_TARGET: &str = "agentdesk::discord::idle_queue_ba
 static IDLE_QUEUE_BACKSTOP_FIRES_FOR_TESTS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DeferredIdleQueueKickoffProfile {
-    Normal,
-    ImmediateOnce,
-}
-
-impl DeferredIdleQueueKickoffProfile {
-    fn initial_presleep(self) -> std::time::Duration {
-        match self {
-            Self::Normal => DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
-            Self::ImmediateOnce => std::time::Duration::ZERO,
-        }
-    }
-
-    fn wakes_existing_task(self) -> bool {
-        matches!(self, Self::ImmediateOnce)
-    }
-}
-
-/// #3005/#4048: pre-sleep before the one non-event deferred-drain attempt.
-/// Completion events bypass this helper and kick their channel immediately.
-/// Every other caller keeps the 2s delay to avoid restart-window spin.
-#[cfg(any(test, feature = "test-support"))]
-pub fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::Duration {
-    if immediate_once {
-        DeferredIdleQueueKickoffProfile::ImmediateOnce.initial_presleep()
+pub fn deferred_idle_queue_initial_presleep(immediate: bool) -> std::time::Duration {
+    if immediate {
+        std::time::Duration::ZERO
     } else {
-        DeferredIdleQueueKickoffProfile::Normal.initial_presleep()
+        DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY
     }
 }
 
@@ -218,13 +195,7 @@ pub fn schedule_deferred_idle_queue_kickoff(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(
-        shared,
-        provider,
-        channel_id,
-        reason,
-        DeferredIdleQueueKickoffProfile::Normal,
-    );
+    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, false);
 }
 
 /// #3005/#4048: variant for already-confirmed non-finalizer paths. Turn
@@ -236,13 +207,7 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(
-        shared,
-        provider,
-        channel_id,
-        reason,
-        DeferredIdleQueueKickoffProfile::ImmediateOnce,
-    );
+    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, true);
 }
 
 pub(in crate::services::discord) fn schedule_recovered_queue_kick(
@@ -428,21 +393,6 @@ pub fn emit_idle_queue_backstop_warn(
     );
 }
 
-async fn idle_queue_backstop_backlog_units_all(
-    shared: &SharedData,
-    provider: &ProviderKind,
-) -> usize {
-    shared
-        .mailboxes
-        .snapshot_all()
-        .await
-        .into_iter()
-        .map(|(channel_id, snapshot)| {
-            idle_queue_backstop_backlog_units(shared, provider, channel_id, &snapshot)
-        })
-        .sum()
-}
-
 /// Hands schedules taken from a slot (`coalesced`) to the channel's owner as its wake.
 fn wake_coalesced(shared: &Arc<SharedData>, channel_id: ChannelId, coalesced: bool) {
     if coalesced {
@@ -607,8 +557,7 @@ fn schedule_single_slow_idle_queue_backstop(
     backlog_units: usize,
 ) -> bool {
     let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
-        dashmap::mapref::entry::Entry::Occupied(entry) => {
-            entry.get().request(false, None);
+        dashmap::mapref::entry::Entry::Occupied(_) => {
             tracing::debug!(
                 provider = provider.as_str(),
                 channel_id = channel_id.get(),
@@ -702,18 +651,10 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                         channel_id = event.channel_id.get(),
                         "queue-eligible completion event received; kicking idle queue channel"
                     );
-                    let outcome = kick_idle_queue_channel_if_context_available(
+                    kick_idle_queue_channel_if_context_available(
                         &shared,
                         &provider,
                         event.channel_id,
-                        "turn_completion_event",
-                    )
-                    .await;
-                    arm_event_backstop_after_no_start_if_queue_nonempty(
-                        &shared,
-                        &provider,
-                        event.channel_id,
-                        outcome,
                         "turn_completion_event",
                     )
                     .await;
@@ -736,31 +677,8 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                     .await;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                    tracing::error!(
-                        target: IDLE_QUEUE_BACKSTOP_WARN_TARGET,
-                        provider = provider.as_str(),
-                        "Turn-completion event bus closed; idle queue listener is falling back to the slow reconcile backstop"
-                    );
-                    loop {
-                        tokio::time::sleep(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
-                        let backlog_units =
-                            idle_queue_backstop_backlog_units_all(shared.as_ref(), &provider).await;
-                        if backlog_units > 0 {
-                            emit_idle_queue_backstop_warn(
-                                &provider,
-                                None,
-                                "turn_completion_event_bus_closed",
-                                backlog_units,
-                                "broadcast_closed_full_reconcile",
-                            );
-                        }
-                        let _ = reconcile_all_ready_idle_queues(
-                            &shared,
-                            &provider,
-                            "turn_completion_event_bus_closed",
-                        )
-                        .await;
-                    }
+                    tracing::error!("turn completion bus closed");
+                    break;
                 }
             }
         }
@@ -782,21 +700,11 @@ fn schedule_deferred_idle_queue_kickoff_inner(
     provider: ProviderKind,
     channel_id: ChannelId,
     reason: &'static str,
-    profile: DeferredIdleQueueKickoffProfile,
+    immediate: bool,
 ) {
     let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
         dashmap::mapref::entry::Entry::Occupied(entry) => {
-            entry
-                .get()
-                .request(profile.wakes_existing_task(), Some(channel_id));
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                reason,
-                immediate = matches!(profile, DeferredIdleQueueKickoffProfile::ImmediateOnce),
-                wake_existing = profile.wakes_existing_task(),
-                "Deferred drain: kickoff already active for channel; coalescing duplicate request"
-            );
+            entry.get().request(immediate, Some(channel_id));
             return;
         }
         dashmap::mapref::entry::Entry::Vacant(entry) => {
@@ -818,45 +726,33 @@ fn schedule_deferred_idle_queue_kickoff_inner(
     #[cfg(any(test, feature = "test-support"))]
     slot.observe_initial_request(channel_id);
     super::task_supervisor::spawn_observed("deferred_idle_queue_kickoff", async move {
-        // An owner takes the scheduling event as one direct wake, with no presleep or backstop.
-        let direct = owned(&shared, channel_id).await;
-        #[cfg(unix)]
-        if direct {
-            (shared.router_ports.owner_wake)(&shared, channel_id);
-        }
-        let initial_presleep = profile.initial_presleep();
-        if !direct && !initial_presleep.is_zero() {
+        let delay = deferred_idle_queue_initial_presleep(immediate);
+        let mut direct = owned(&shared, channel_id).await;
+        if !delay.is_zero() && !direct {
             tokio::select! {
-                _ = tokio::time::sleep(initial_presleep) => {}
+                _ = tokio::time::sleep(delay) => {}
                 _ = slot.wake.notified() => {}
             }
         }
-        if direct || owned(&shared, channel_id).await {
-            // A schedule coalesced here after the owner took the channel is a new event: it wakes
-            // the owner, until the slot is released with none left.
-            loop {
-                wake_coalesced(&shared, channel_id, slot.consume_requests());
-                if backlog_guard.release() {
-                    #[cfg(any(test, feature = "test-support"))]
-                    slot.complete_requests();
-                    return;
-                }
+        loop {
+            direct |= slot.consume_requests();
+            let owner = owned(&shared, channel_id).await;
+            #[cfg(any(test, feature = "test-support"))]
+            hook_tests::owner_answered_for_tests(channel_id, owner).await;
+            if owner {
+                wake_coalesced(&shared, channel_id, direct);
+            } else {
+                kick_idle_queue_channel_if_context_available(
+                    &shared, &provider, channel_id, reason,
+                )
+                .await;
+            }
+            direct = false;
+            #[cfg(any(test, feature = "test-support"))]
+            slot.complete_requests();
+            if backlog_guard.release() {
+                return;
             }
         }
-
-        let _ =
-            kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason)
-                .await;
-        #[cfg(any(test, feature = "test-support"))]
-        slot.complete_requests();
-        run_slow_idle_queue_backstop_loop(
-            &shared,
-            &provider,
-            channel_id,
-            reason,
-            &slot,
-            &mut backlog_guard,
-        )
-        .await;
     });
 }
