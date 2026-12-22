@@ -13,16 +13,20 @@ mod rules;
 mod simulation;
 
 const FLOWS: [(&str, &str, &str); 3] = [
-    ("code", "agentdesk", include_str!("../fixtures/code.yaml")),
+    (
+        "code",
+        "agentdesk",
+        include_str!("../../../../tests/fixtures/pipeline/code.yaml"),
+    ),
     (
         "concept_art",
         "cookingheart",
-        include_str!("../fixtures/concept_art.yaml"),
+        include_str!("../../../../tests/fixtures/pipeline/concept_art.yaml"),
     ),
     (
         "youtube_video",
         "daily",
-        include_str!("../fixtures/youtube_video.yaml"),
+        include_str!("../../../../tests/fixtures/pipeline/youtube_video.yaml"),
     ),
 ];
 
@@ -31,7 +35,9 @@ fn yaml(text: &str) -> Value {
 }
 
 fn tools(workspace: &str) -> BTreeMap<String, Tool> {
-    let config = yaml(include_str!("../fixtures/workspaces.yaml"));
+    let config = yaml(include_str!(
+        "../../../../tests/fixtures/pipeline/workspaces.yaml"
+    ));
     serde_json::from_value(config["workspaces"][workspace]["tools"].clone()).unwrap()
 }
 

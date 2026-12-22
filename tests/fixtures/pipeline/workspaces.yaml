@@ -7,8 +7,8 @@ workspaces:
   agentdesk:
     name: AgentDesk
     decision_agent: project-agentdesk
-    tools_dir: ~/ObsidianVault/RemoteVault/99_Skills/agentdesk-issue-pipeline/tools
-    nodes: [mac-book-release]
+    tools_dir: ~/tools/agentdesk
+    nodes: [release-node]
     tools:
       lane_mac: {argv: [lane_run.sh, mac], lane: [claude, codex, antigravity], resource: lane_mac}
       lane_wsl: {argv: [lane_run.sh, wsl], lane: [claude, codex], resource: lane_wsl}
@@ -25,7 +25,7 @@ workspaces:
   cookingheart:
     name: 쿠킹하트
     decision_agent: ch-ad
-    tools_dir: ~/ObsidianVault/RemoteVault/99_Skills/project-tools/cookingheart
+    tools_dir: ~/tools/cookingheart
     tools:
       image_generate: {argv: [image_generate.py, --size, 4K], resource: image_api, paid: {usd: 0.113}}
       image_inspect: {argv: [image_inspect.py], measures: [short_side_px, aspect_error, clipped_ratio, max_similarity]}
@@ -33,7 +33,7 @@ workspaces:
   daily:
     name: 일상
     decision_agent: personal-obiseo
-    tools_dir: ~/ObsidianVault/RemoteVault/99_Skills/project-tools/daily
+    tools_dir: ~/tools/daily
     tools:
       storyboard_check: {argv: [storyboard_check.py], measures: [scene_count, total_seconds, scene_seconds_min, scene_seconds_max, missing_line_ratio]}
       image_generate: {argv: [image_generate.py, --size, 1K], resource: image_api, paid: {usd: 0.0336}}

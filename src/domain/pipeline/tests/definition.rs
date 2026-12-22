@@ -65,7 +65,9 @@ fn the_three_flows_and_their_variants_are_saved() {
 #[test]
 fn a_broken_definition_is_refused_at_its_place() {
     type Broken = (String, String, Value, String, String);
-    let broken = yaml(include_str!("../fixtures/broken.yaml"));
+    let broken = yaml(include_str!(
+        "../../../../tests/fixtures/pipeline/broken.yaml"
+    ));
     let broken: Vec<Broken> = serde_json::from_value(broken).unwrap();
     for (flow, stage, patch, at, code) in broken {
         let found = patched(&flow, &stage, patch.clone());
