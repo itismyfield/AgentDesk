@@ -178,3 +178,315 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
         [old, new]
     );
 }
+
+#[cfg(unix)]
+struct RecoveryWakeHook(ChannelId);
+
+#[cfg(unix)]
+impl Drop for RecoveryWakeHook {
+    fn drop(&mut self) {
+        discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(self.0, None);
+    }
+}
+
+#[cfg(unix)]
+fn recording_boot_delivery(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+) -> (
+    RecoveryWakeHook,
+    tokio::sync::mpsc::UnboundedReceiver<Vec<u64>>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use discord::queue_io::input_owner::{
+        drive::{self, Front, Handoff},
+        effect::{Completion, Leaf, PreparedPayload},
+        pump,
+    };
+    use discord::shared_state::RestartWork;
+    use serde_json::json;
+
+    let (sent, received) = tokio::sync::mpsc::unbounded_channel();
+    let mailbox = shared.mailbox(channel);
+    let for_effect = mailbox.clone();
+    let idle: Handoff = Arc::new(move |front: Front| {
+        let (mailbox, sent) = (for_effect.clone(), sent.clone());
+        Box::pin(async move {
+            let claim = drive::claim_turn(&mailbox, front.1.message_id, &front)
+                .await?
+                .expect("production drive grants the original");
+            let unit = std::iter::once(&claim.front().1)
+                .chain(claim.followers())
+                .collect::<Vec<_>>();
+            let delivered = unit.iter().map(|item| item.message_id).collect::<Vec<_>>();
+            let text = unit
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let payload = PreparedPayload {
+                frame: text.clone(),
+                sources: Vec::new(),
+                attempt: json!({"nonce":nonce,"provider":"claude",
+                    "target":{"host":"herdr","owner":format!("boot-recovery-{channel}"),"root":"/boot-recovery",
+                        "execution_nonce":nonce},
+                    "source":{"kind":"pre_source","expected_session_id":null,
+                        "expected_transcript":null,"binding_watermark":null}}),
+            };
+            let leaf: Leaf = Box::new(move |frame| {
+                assert_eq!(frame, text);
+                Ok(Completion::Submitted)
+            });
+            let clock = Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64);
+            let completion =
+                pump::submit_front(&mailbox, Some(claim), payload, clock, leaf).await?;
+            completion.for_handoff()?;
+            sent.send(delivered).unwrap();
+            Ok(())
+        })
+    });
+    let drive = discord::router::message_handler::owner_drive_for_test(
+        (mailbox, None),
+        (shared.provider.clone(), channel.get()),
+        idle,
+        Some(shared.clone()),
+    );
+    let observed_both = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = observed_both.clone();
+    let shared = shared.clone();
+    let hook = move || {
+        if shared.restart_work_in_scope(channel, RestartWork::History)
+            && shared.restart_work_in_scope(channel, RestartWork::Owner)
+        {
+            observed.store(true, Ordering::Release);
+        }
+        drive::wake(drive.clone());
+    };
+    assert!(set_owner_wake_for_tests(channel, Some(Arc::new(hook))).is_none());
+    (RecoveryWakeHook(channel), received, observed_both)
+}
+
+#[cfg(unix)]
+async fn recovered_delivery_ids(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u64>>,
+    expected: [MessageId; 3],
+) {
+    let mut actual = Vec::new();
+    while actual.len() < expected.len() {
+        actual.extend(rx.recv().await.expect("owner drove the queue"));
+    }
+    assert_eq!(actual, expected.map(MessageId::get));
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() {
+    use discord::inflight::{InflightTurnState, save_inflight_state};
+    use discord::runtime_bootstrap::{register_candidates, restore_queued_and_inflight_for_tests};
+    use discord::shared_state::RestartWork;
+    use tokio::sync::oneshot;
+
+    let mut fx = Fixture::new().await;
+    Arc::get_mut(&mut fx.shared)
+        .unwrap()
+        .restart
+        .current_generation = 8;
+    let generation = discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "8").unwrap();
+    let slow = ChannelId::new(7_800_110);
+    let active = ChannelId::new(7_800_112);
+    let recent = ChannelId::new(7_800_114);
+    let (slow_checkpoint, slow_old, slow_missed, slow_live) =
+        (id(1, 950), id(2, 250), id(3, 150), id(4, 30));
+    let (active_checkpoint, active_old, active_missed, active_live) =
+        (id(1, 420), id(2, 200), id(3, 100), id(4, 10));
+    fx.seed_checkpoint(slow, slow_checkpoint);
+    fx.seed_checkpoint(active, active_checkpoint);
+    fx.shared.last_message_ids.insert(recent, id(5, 2).get());
+    write_v2_queue(&fx, slow, slow_old);
+    write_v2_queue(&fx, active, active_old);
+    discord::agentdesk_config::write_bindings_for_test(
+        fx.root.path(),
+        serde_json::json!([{"id":"recent-boot", "name":"Recent boot", "provider":"claude",
+            "channels":{"claude":{"id":recent.to_string()}}}]),
+    );
+    let mut inflight = InflightTurnState::new(
+        fx.provider.clone(),
+        active.get(),
+        None,
+        HUMAN_ID,
+        active_checkpoint.get(),
+        0,
+        "inflight during shutdown".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    inflight.born_generation = 7;
+    save_inflight_state(&inflight).unwrap();
+    assert!(discord::inflight::inflight_state_file_exists(
+        &fx.provider,
+        active.get()
+    ));
+
+    let (_rest_log, _rest) =
+        discord::shared_state::test_rest::recording_mock(7_800_200, active.get()).await;
+    let (active_hook, mut active_deliveries, active_history_owner) =
+        recording_boot_delivery(&fx.shared, active);
+    let (slow_hook, mut slow_deliveries, _) = recording_boot_delivery(&fx.shared, slow);
+    fx.shared
+        .restart
+        .reconcile_done
+        .store(false, Ordering::Release);
+    let http = fx.shared.serenity_http_or_token_fallback().unwrap();
+    let api = StrictApi::new(&fx.shared)
+        .with_history(
+            active,
+            vec![
+                own_reply(active, active_checkpoint),
+                human(active, active_old),
+                human(active, active_missed),
+                human(active, active_live),
+            ],
+        )
+        .with_history(
+            slow,
+            vec![
+                own_reply(slow, slow_checkpoint),
+                human(slow, slow_old),
+                human(slow, slow_missed),
+                human(slow, slow_live),
+            ],
+        )
+        .with_history(recent, vec![own_reply(recent, id(1, 900))]);
+    let shared = fx.shared.clone();
+    *api.before_scan.lock().unwrap() = Some(Box::pin(async move {
+        let concurrent = StrictApi::new(&shared);
+        discord::catch_up::catch_up_missed_messages_with_api(
+            &concurrent,
+            &shared,
+            &shared.provider,
+        )
+        .await;
+        assert!(
+            concurrent
+                .fetch_log()
+                .iter()
+                .all(|(id, _, _)| *id != active && *id != slow)
+        );
+        for (channel, live) in [(active, active_live), (slow, slow_live)] {
+            assert!(shared.restart_work_in_scope(channel, RestartWork::History));
+            assert!(!shared.restart_work_in_scope(channel, RestartWork::Owner));
+            assert!(ingress::restart_held(&shared, channel));
+            let result = ingress::intake(
+                &shared,
+                &shared.provider,
+                &live_request(channel, live, None),
+                vec![],
+                ingress::IntakeSource::Live,
+            )
+            .await;
+            assert_eq!(result, Some(Intake::Accepted));
+        }
+    }));
+    let (blocked, at_barrier) = oneshot::channel();
+    let (release, continue_scan) = oneshot::channel();
+    *api.before_fetch.lock().unwrap() = Some((
+        slow,
+        Box::pin(async move {
+            blocked.send(()).unwrap();
+            continue_scan.await.unwrap();
+        }),
+    ));
+    let recovery = discord::catch_up::boot_catch_up_with_api(
+        &http,
+        &fx.shared,
+        &fx.provider,
+        register_candidates,
+        &api,
+        restore_queued_and_inflight_for_tests(&http, &fx.shared, &fx.provider),
+    );
+    tokio::pin!(recovery);
+    let verify = async {
+        at_barrier.await.unwrap();
+        assert_eq!(api.fetch_log().first().map(|entry| entry.0), Some(active));
+        assert!(active_history_owner.load(Ordering::Acquire));
+        assert!(!fx.shared.restart.reconcile_done.load(Ordering::Acquire));
+        assert!(!fx.shared.channel_restart_recovery_pending(active));
+        assert!(!ingress::restart_held(&fx.shared, active));
+        assert!(fx.shared.channel_restart_recovery_pending(slow));
+        assert!(ingress::restart_held(&fx.shared, slow));
+        recovered_delivery_ids(
+            &mut active_deliveries,
+            [active_old, active_missed, active_live],
+        )
+        .await;
+        assert!(matches!(
+            slow_deliveries.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        assert_eq!(
+            snapshot(&fx, slow).await["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["message_id"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [slow_old.get(), slow_live.get()],
+        );
+    };
+    tokio::select! {
+        () = verify => {}
+        _ = &mut recovery => panic!("boot passed the slow channel's barrier"),
+        _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("the active channel did not deliver while the slow peer was blocked"),
+    }
+    release.send(()).unwrap();
+    recovery.await;
+    assert!(!fx.shared.channel_restart_recovery_pending(slow));
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        recovered_delivery_ids(&mut slow_deliveries, [slow_old, slow_missed, slow_live]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(accepted(&api), [active_missed.get(), slow_missed.get()]);
+    assert!(
+        active_deliveries.try_recv().is_err(),
+        "the slow peer must not replay the active queue"
+    );
+    for channel in [active, slow] {
+        assert!(
+            snapshot(&fx, channel).await["items"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        api.bindings
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|channel| **channel == recent)
+            .count(),
+        1
+    );
+    assert_eq!(
+        api.fetch_log()
+            .iter()
+            .filter(|(channel, _, _)| *channel == recent)
+            .map(|(_, request, _)| *request)
+            .collect::<Vec<_>>(),
+        [CatchUpFetchRequest::new(50)],
+    );
+    drop((active_hook, slow_hook));
+}

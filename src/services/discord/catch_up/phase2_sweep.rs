@@ -1,12 +1,17 @@
 use super::retry_state::{merge_catch_up_retry_state, rebase_retry_to_scan_progress};
 use super::*;
 
+pub(super) const RECENT_LIMIT: u8 = 20;
+
 // Run unanswered-message recovery after phase one has retained its barriers.
-pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
+pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
-    candidates: &BTreeMap<u64, CatchUpChannelCandidate>,
+    candidate: &CatchUpChannelCandidate,
     state: &mut SweepState,
-) {
+    binding: &mut Option<RuntimeChannelBindingStatus>,
+    bots: &SweepBotIds,
+    reusable_recent: Option<Vec<serenity::Message>>,
+) -> usize {
     let CatchUpDeps {
         api,
         shared,
@@ -24,73 +29,33 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         open_barriers,
         phase1_read_through,
     } = state;
-    // Phase 2: Scan for unanswered messages since last bot response or intake record.
-    // Catches messages that were queued in-memory but lost on restart. This
-    // intentionally also scans configured channels that currently have no
-    // checkpoint file, because `/clear` or stale-checkpoint pruning can leave
-    // an otherwise valid channel without a disk cursor during a restart gap.
-    let mut phase2_recovered = 0usize;
-    let allowed_bot_ids_phase2: Vec<u64> = {
-        let settings = shared.settings.read().await;
-        settings.allowed_bot_ids.clone()
+    let channel_id = candidate.channel_id;
+    if unowned_channels.contains(&channel_id)
+        || incomplete_recent_channels.contains(&channel_id)
+        || ttl_retired_channels.contains(&channel_id)
+    {
+        return 0;
+    }
+
+    let Some(mut channel_scan) = try_channel_scan(shared, channel_id, None) else {
+        return 0;
     };
-    let (command_resolution_phase2, notify_resolution_phase2) =
-        api.utility_bot_user_ids(shared).await;
-
-    // Same per-channel pacing as phase 1 (see `catch_up_scan_pace`).
-    let mut paced_scan_phase2 = false;
-    for candidate in candidates.values() {
-        let channel_id = candidate.channel_id;
-        let _finished = context
-            .deps
-            .boot
-            .is_some()
-            .then(|| shared.finishing_restart(channel_id, RestartWork::History));
-
-        if unowned_channels.contains(&channel_id)
-            || incomplete_recent_channels.contains(&channel_id)
-            || ttl_retired_channels.contains(&channel_id)
-        {
-            continue;
+    match resolve_scan_binding(context, channel_id, binding).await {
+        RuntimeChannelBindingStatus::Owned => {}
+        RuntimeChannelBindingStatus::Unowned => {
+            retire_unowned_candidate(shared, provider, candidate, channel_scan);
+            consumed_retry_states_this_cycle.remove(&channel_id);
+            open_barriers.remove(&channel_id);
+            return 0;
         }
+        RuntimeChannelBindingStatus::Unknown => return 0,
+    }
 
-        {
-            let settings = shared.settings.read().await;
-            if !o_threads::candidate_allowed(
-                &settings,
-                provider,
-                candidate,
-                &context.foreign_channels,
-            ) {
-                continue;
-            }
-        }
-
-        if should_pace_before_scan(paced_scan_phase2) {
-            catch_up_scan_pace_gap().await;
-        }
-        paced_scan_phase2 = true;
-
-        let Some(mut channel_scan) = try_channel_scan(shared, channel_id, None) else {
-            continue;
-        };
-        match api
-            .resolve_runtime_channel_binding_status(provider, channel_id)
-            .await
-        {
-            RuntimeChannelBindingStatus::Owned => {}
-            RuntimeChannelBindingStatus::Unowned => {
-                retire_unowned_candidate(shared, provider, candidate, channel_scan);
-                consumed_retry_states_this_cycle.remove(&channel_id);
-                open_barriers.remove(&channel_id);
-                continue;
-            }
-            RuntimeChannelBindingStatus::Unknown => continue,
-        }
-
-        // Fetch last 20 messages (newest first — default Discord order)
-        let recent = match api
-            .fetch_messages(channel_id, CatchUpFetchRequest::new(20))
+    // Fetch last 20 messages (newest first — default Discord order)
+    let recent = match reusable_recent {
+        Some(messages) => messages,
+        None => match api
+            .fetch_messages(channel_id, CatchUpFetchRequest::new(RECENT_LIMIT))
             .await
         {
             Ok(msgs) => msgs,
@@ -105,220 +70,231 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
                         let _ = fs::remove_file(path);
                     }
                 }
-                continue;
+                return 0;
             }
-        };
+        },
+    };
 
-        if recent.is_empty() {
-            continue;
-        }
+    if recent.is_empty() {
+        return 0;
+    }
 
-        // Find the newest bot response (first bot message in newest-first order)
-        let last_bot_idx = recent.iter().position(|m| {
-            Some(m.author.id.get()) == current_bot_user_id && !m.content.trim().is_empty()
+    // Find the newest bot response (first bot message in newest-first order)
+    let last_bot_idx = recent.iter().position(|m| {
+        Some(m.author.id.get()) == current_bot_user_id && !m.content.trim().is_empty()
+    });
+
+    // No bot response found — skip (new/inactive channel).
+    let Some(last_bot_idx) = last_bot_idx else {
+        return 0;
+    };
+    // A bot post (e.g. a queued placeholder) answers nothing intake never recorded, so inputs
+    // past both the live intake checkpoint and phase 1's read range stay unanswered too.
+    let live_checkpoint = shared.last_message_ids.get(&channel_id).map(|v| *v);
+    let unrecorded = live_checkpoint
+        .or_else(|| phase1_read_through.get(&channel_id).copied())
+        .map_or(0, |checkpoint| {
+            let floor = (phase1_read_through.get(&channel_id))
+                .map_or(checkpoint, |&read| read.max(checkpoint));
+            let past = recent.iter().take_while(|m| m.id.get() > floor).count();
+            // Only an input extends the slice; our own posts alone keep the channel quiet.
+            (recent[..past].iter())
+                .rposition(|m| Some(m.author.id.get()) != current_bot_user_id)
+                .map_or(0, |oldest_input| oldest_input + 1)
         });
+    let slice_end = last_bot_idx.max(unrecorded);
+    if slice_end == 0 {
+        return 0;
+    }
+    let last_bot_response_id = recent[last_bot_idx].id.get();
+    let unanswered_slice = &recent[..slice_end];
+    let scan_after = scan_progress::read(provider, channel_id);
+    let receipt_end =
+        unanswered_slice.partition_point(|msg| scan_after.is_none_or(|after| msg.id.get() > after));
+    let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
+        shared.pg_pool.as_ref(),
+        channel_id,
+        &unanswered_slice[..receipt_end],
+        "phase2",
+    )
+    .await
+    else {
+        // Phase 1 owns its read range, and /clear can advance the scan floor during the query.
+        channel_scan.rearm_after_receipt_failure(provider, |progress| {
+            let read_through = progress
+                .max(scan_after)
+                .max(phase1_read_through.get(&channel_id).copied());
+            let first_unread = unanswered_slice[..receipt_end]
+                .iter()
+                .rev()
+                .map(|msg| msg.id.get())
+                .find(|&id| read_through.is_none_or(|read| id > read))?;
+            let mut retry = CatchUpRetryState::new_at(first_unread - 1, scan_instant);
+            retry.phase2_range = Some((first_unread, recent[0].id.get()));
+            let prior = consumed_retry_states_this_cycle
+                .get(&channel_id)
+                .copied()
+                .filter(|state| !state.is_exhausted_hold())
+                .map(|prior| {
+                    read_through.map_or(prior, |after| rebase_retry_to_scan_progress(prior, after))
+                });
+            Some(merge_catch_up_retry_state(prior, retry))
+        });
+        return 0;
+    };
+    // Notice replies come from the whole fetched page, as in phase 1, not only the slice.
+    let noticed = super::classification::noticed_messages(&recent, current_bot_user_id);
 
-        // No bot response found — skip (new/inactive channel).
-        let Some(last_bot_idx) = last_bot_idx else {
-            continue;
-        };
-        // A bot post (e.g. a queued placeholder) answers nothing intake never recorded, so inputs
-        // past both the live intake checkpoint and phase 1's read range stay unanswered too.
-        let live_checkpoint = shared.last_message_ids.get(&channel_id).map(|v| *v);
-        let unrecorded = live_checkpoint
-            .or_else(|| phase1_read_through.get(&channel_id).copied())
-            .map_or(0, |checkpoint| {
-                let floor = (phase1_read_through.get(&channel_id))
-                    .map_or(checkpoint, |&read| read.max(checkpoint));
-                let past = recent.iter().take_while(|m| m.id.get() > floor).count();
-                // Only an input extends the slice; our own posts alone keep the channel quiet.
-                (recent[..past].iter())
-                    .rposition(|m| Some(m.author.id.get()) != current_bot_user_id)
-                    .map_or(0, |oldest_input| oldest_input + 1)
-            });
-        let slice_end = last_bot_idx.max(unrecorded);
-        if slice_end == 0 {
-            continue;
-        }
-        let last_bot_response_id = recent[last_bot_idx].id.get();
-        let unanswered_slice = &recent[..slice_end];
-        let scan_after = scan_progress::read(provider, channel_id);
-        let receipt_end = unanswered_slice
-            .partition_point(|msg| scan_after.is_none_or(|after| msg.id.get() > after));
-        let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
-            shared.pg_pool.as_ref(),
-            channel_id,
-            &unanswered_slice[..receipt_end],
-            "phase2",
-        )
-        .await
-        else {
-            // Phase 1 owns its read range, and /clear can advance the scan floor during the query.
-            channel_scan.rearm_after_receipt_failure(provider, |progress| {
-                let read_through = progress
-                    .max(scan_after)
-                    .max(phase1_read_through.get(&channel_id).copied());
-                let first_unread = unanswered_slice[..receipt_end]
-                    .iter()
-                    .rev()
-                    .map(|msg| msg.id.get())
-                    .find(|&id| read_through.is_none_or(|read| id > read))?;
-                let mut retry = CatchUpRetryState::new_at(first_unread - 1, scan_instant);
-                retry.phase2_range = Some((first_unread, recent[0].id.get()));
-                let prior = consumed_retry_states_this_cycle
-                    .get(&channel_id)
-                    .copied()
-                    .filter(|state| !state.is_exhausted_hold())
-                    .map(|prior| {
-                        read_through
-                            .map_or(prior, |after| rebase_retry_to_scan_progress(prior, after))
-                    });
-                Some(merge_catch_up_retry_state(prior, retry))
-            });
-            continue;
-        };
-        // Notice replies come from the whole fetched page, as in phase 1, not only the slice.
-        let noticed = super::classification::noticed_messages(&recent, current_bot_user_id);
+    // Collect existing queue IDs for dedup from the same snapshot used for
+    // capacity so the initial phase2 claim boundary is internally coherent.
+    let mailbox = mailbox_snapshot(shared, channel_id).await;
+    let remaining_capacity = catch_up_remaining_queue_capacity(mailbox.intervention_queue.len());
+    // #5996: keep the arm that answered for each id — only the arm can say
+    // whether a membership carries the evidence an advance must earn.
+    let (mut known_arms, mut existing_ids) = recovery_known_arms_and_ids(&mailbox);
+    let fence = crate::services::discord::queue_io::held_sources::merge_v2_held_sources;
+    fence(shared, channel_id, &mut known_arms, &mut existing_ids).await;
+    // Phase 1's ledger consult, re-read per channel. A Settled outcome
+    // skips (no enqueue): an answered message is never re-surfaced.
+    #[cfg(unix)]
+    super::super::outbound::completed_turn_ledger::o_pending::project(
+        shared,
+        provider,
+        channel_id.get(),
+    )
+    .await;
+    let ledger = settled_ledger_consult::read(provider, channel_id);
+    let mut settled_ids = ledger.settle(&mailbox, &mut known_arms, &mut existing_ids);
+    settled_ids.extend(&shared_delivered_ids);
+    let injected = inject_disposition::scan_view(provider);
+    injected.merge(&mut known_arms, &mut existing_ids);
+    channel_scan.merge_dispatched(&mut known_arms, &mut existing_ids);
+    injected.log_hits(
+        "phase2",
+        channel_id,
+        unanswered_slice.iter().map(|m| m.id.get()),
+    );
+    let consumed = consumed_commands::read(provider, channel_id);
+    let barrier = open_barriers.get(&channel_id).map(|r| r.barrier);
+    let frontier = Phase2Frontier::new(barrier, last_bot_response_id);
+    let mut phase2_checkpoint = frontier.scan_checkpoint(live_checkpoint);
+    let phase2_prior = catch_up_retry_prior(
+        shared,
+        channel_id,
+        consumed_retry_states_this_cycle.get(&channel_id).copied(),
+    );
+    if let Some(hold) = phase2_prior.filter(|state| state.is_exhausted_hold()) {
+        phase2_checkpoint = Some(hold.checkpoint);
+    }
+    let phase2_checkpoint_start = phase2_checkpoint;
+    let phase2_age_reference =
+        catch_up_message_age_reference_time(scan_wall_time, scan_instant, phase2_prior);
+    let stats = Phase2RecoveryStats {
+        returned: recent.len(),
+        discovered: unanswered_slice.len(),
+        ..Phase2RecoveryStats::default()
+    };
+    let phase2_retry_after: Option<u64> = None;
 
-        // Collect existing queue IDs for dedup from the same snapshot used for
-        // capacity so the initial phase2 claim boundary is internally coherent.
-        let mailbox = mailbox_snapshot(shared, channel_id).await;
-        let remaining_capacity =
-            catch_up_remaining_queue_capacity(mailbox.intervention_queue.len());
-        // #5996: keep the arm that answered for each id — only the arm can say
-        // whether a membership carries the evidence an advance must earn.
-        let (mut known_arms, mut existing_ids) = recovery_known_arms_and_ids(&mailbox);
-        let fence = crate::services::discord::queue_io::held_sources::merge_v2_held_sources;
-        fence(shared, channel_id, &mut known_arms, &mut existing_ids).await;
-        // Phase 1's ledger consult, re-read per channel. A Settled outcome
-        // skips (no enqueue): an answered message is never re-surfaced.
-        #[cfg(unix)]
-        super::super::outbound::completed_turn_ledger::o_pending::project(
-            shared,
-            provider,
-            channel_id.get(),
-        )
-        .await;
-        let ledger = settled_ledger_consult::read(provider, channel_id);
-        let mut settled_ids = ledger.settle(&mailbox, &mut known_arms, &mut existing_ids);
-        settled_ids.extend(&shared_delivered_ids);
-        let injected = inject_disposition::scan_view(provider);
-        injected.merge(&mut known_arms, &mut existing_ids);
-        channel_scan.merge_dispatched(&mut known_arms, &mut existing_ids);
-        injected.log_hits(
-            "phase2",
-            channel_id,
-            unanswered_slice.iter().map(|m| m.id.get()),
-        );
-        let consumed = consumed_commands::read(provider, channel_id);
-        let barrier = open_barriers.get(&channel_id).map(|r| r.barrier);
-        let frontier = Phase2Frontier::new(barrier, last_bot_response_id);
-        let mut phase2_checkpoint = frontier.scan_checkpoint(live_checkpoint);
-        let phase2_prior = catch_up_retry_prior(
-            shared,
-            channel_id,
-            consumed_retry_states_this_cycle.get(&channel_id).copied(),
-        );
-        if let Some(hold) = phase2_prior.filter(|state| state.is_exhausted_hold()) {
-            phase2_checkpoint = Some(hold.checkpoint);
-        }
-        let phase2_checkpoint_start = phase2_checkpoint;
-        let phase2_age_reference =
-            catch_up_message_age_reference_time(scan_wall_time, scan_instant, phase2_prior);
-        let stats = Phase2RecoveryStats {
-            returned: recent.len(),
-            discovered: unanswered_slice.len(),
-            ..Phase2RecoveryStats::default()
-        };
-        let phase2_retry_after: Option<u64> = None;
+    let mut progress = RecoveryProgress {
+        frontier,
+        phase2_checkpoint,
+        phase2_retry_after,
+        stats,
+    };
+    recover_messages(
+        context,
+        channel_id,
+        unanswered_slice,
+        phase2_age_reference,
+        phase2_prior,
+        MessageEvidence {
+            mailbox: &mailbox,
+            remaining_capacity,
+            known_arms: &known_arms,
+            existing_ids: &mut existing_ids,
+            settled_ids: &settled_ids,
+            shared_delivered_ids: &shared_delivered_ids,
+            consumed: &consumed,
+            noticed: &noticed,
+            allowed_bot_ids_phase2: &bots.allowed,
+            command_resolution_phase2: bots.command,
+            notify_resolution_phase2: bots.notify,
+            phase1_read_through: phase1_read_through.get(&channel_id).copied(),
+            consumed_retry_states_this_cycle,
+        },
+        &mut progress,
+    )
+    .await;
+    let RecoveryProgress {
+        frontier,
+        phase2_checkpoint,
+        phase2_retry_after,
+        stats,
+    } = progress;
 
-        let mut progress = RecoveryProgress {
-            frontier,
-            phase2_checkpoint,
-            phase2_retry_after,
-            stats,
-        };
-        recover_messages(
-            context,
-            channel_id,
-            unanswered_slice,
-            phase2_age_reference,
-            phase2_prior,
-            MessageEvidence {
-                mailbox: &mailbox,
-                remaining_capacity,
-                known_arms: &known_arms,
-                existing_ids: &mut existing_ids,
-                settled_ids: &settled_ids,
-                shared_delivered_ids: &shared_delivered_ids,
-                consumed: &consumed,
-                noticed: &noticed,
-                allowed_bot_ids_phase2: &allowed_bot_ids_phase2,
-                command_resolution_phase2,
-                notify_resolution_phase2,
-                phase1_read_through: phase1_read_through.get(&channel_id).copied(),
-                consumed_retry_states_this_cycle,
-            },
-            &mut progress,
-        )
-        .await;
-        let RecoveryProgress {
-            frontier,
-            phase2_checkpoint,
-            phase2_retry_after,
-            stats,
-        } = progress;
+    if let Some(newest) = frontier.durable() {
+        advance_last_message_checkpoint(shared, provider, channel_id, MessageId::new(newest));
+    }
+    channel_scan.settled(frontier.durable());
+    frontier.retain_into(open_barriers, channel_id, phase2_checkpoint);
+    finish_hold_scan(
+        shared,
+        channel_id,
+        phase2_prior,
+        frontier.durable(),
+        open_barriers.get(&channel_id).copied(),
+    );
+    if stats.deferred > 0 && phase2_retry_after.is_none() {
+        open_barriers
+            .entry(channel_id)
+            .and_modify(|r| r.exhausted = true);
+    }
 
-        if let Some(newest) = frontier.durable() {
-            advance_last_message_checkpoint(shared, provider, channel_id, MessageId::new(newest));
-        }
-        channel_scan.settled(frontier.durable());
-        frontier.retain_into(open_barriers, channel_id, phase2_checkpoint);
-        finish_hold_scan(
-            shared,
-            channel_id,
-            phase2_prior,
-            frontier.durable(),
-            open_barriers.get(&channel_id).copied(),
-        );
-        phase2_recovered += stats.enqueued;
-        if stats.deferred > 0 && phase2_retry_after.is_none() {
-            open_barriers
-                .entry(channel_id)
-                .and_modify(|r| r.exhausted = true);
-        }
-
-        if stats.enqueued > 0 {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(target: "agentdesk::services::discord::catch_up",
-                "  [{ts}] 🔍 CATCH-UP phase2: recovered {} unanswered message(s) for channel {}",
-                stats.enqueued,
-                channel_id
-            );
-        }
-
+    if stats.enqueued > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(target: "agentdesk::services::discord::catch_up",
-            "  [{ts}] 🔍 catch-up phase2 scan: channel={} returned={} discovered={} eligible={} duplicate={} skipped={} enqueued={} deferred={} checkpoint_start={:?} checkpoint_final={:?} retry_after={:?}",
-            channel_id,
-            stats.returned,
-            stats.discovered,
-            stats.eligible,
-            stats.duplicate,
-            stats.skipped,
+            "  [{ts}] 🔍 CATCH-UP phase2: recovered {} unanswered message(s) for channel {}",
             stats.enqueued,
-            stats.deferred,
-            phase2_checkpoint_start,
-            phase2_checkpoint,
-            phase2_retry_after,
+            channel_id
         );
     }
 
-    if phase2_recovered > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(target: "agentdesk::services::discord::catch_up",
-            "  [{ts}] 🔍 CATCH-UP phase2: total {phase2_recovered} unanswered message(s) recovered"
+    let ts = chrono::Local::now().format("%H:%M:%S");
+    tracing::info!(target: "agentdesk::services::discord::catch_up",
+        "  [{ts}] 🔍 catch-up phase2 scan: channel={} returned={} discovered={} eligible={} duplicate={} skipped={} enqueued={} deferred={} checkpoint_start={:?} checkpoint_final={:?} retry_after={:?}",
+        channel_id,
+        stats.returned,
+        stats.discovered,
+        stats.eligible,
+        stats.duplicate,
+        stats.skipped,
+        stats.enqueued,
+        stats.deferred,
+        phase2_checkpoint_start,
+        phase2_checkpoint,
+        phase2_retry_after,
+    );
+    stats.enqueued
+}
+
+#[cfg(test)]
+pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
+    context: &SweepContext<'_, A>,
+    candidates: &BTreeMap<u64, CatchUpChannelCandidate>,
+    state: &mut SweepState,
+) {
+    let bots = SweepBotIds::resolve(context).await;
+    for candidate in candidates.values() {
+        let allowed = o_threads::candidate_allowed(
+            &*context.deps.shared.settings.read().await,
+            context.deps.provider,
+            candidate,
+            &context.foreign_channels,
         );
+        if allowed {
+            scan_channel(context, candidate, state, &mut None, &bots, None).await;
+        }
     }
 }
 
