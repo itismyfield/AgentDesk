@@ -30,10 +30,10 @@ const show = async () => {
   await reply(jpeg());
   await loaded();
 };
-const pointer = (type: string, x: number, id = 1) => act(async () => {
-  image().getBoundingClientRect = () => new DOMRect(0, 0, 400, 200);
+const pointer = (type: string, x: number, id = 1, y = 100, height = 200) => act(async () => {
+  image().getBoundingClientRect = () => new DOMRect(0, 0, 400, height);
   image().setPointerCapture = vi.fn();
-  image().dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: id, clientX: x, clientY: 100 }));
+  image().dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: id, clientX: x, clientY: y }));
 });
 const tap = async (x: number) => {
   await pointer("pointerdown", x);
@@ -90,6 +90,13 @@ it("ends a drag released outside the image at its edge", async () => {
   expect(container.querySelector("i")!.style.left).toBe("100%");
 });
 
+it("marks the image edge when a drag ends in the letterbox", async () => {
+  await pointer("pointerdown", 200, 1, 200, 400);
+  await pointer("pointerup", 200, 1, 50, 400);
+  expect(inputs()).toMatchObject([{ end_x: 0.5, end_y: 0 }]);
+  expect(container.querySelector("i")!.style.top).toBe("25%");
+});
+
 it("ignores cancelled gestures and other pointers", async () => {
   await pointer("pointerdown", 100);
   await pointer("pointerdown", 200, 2);
@@ -132,6 +139,14 @@ it("reconnects with backoff but stops on session expiry", async () => {
   await tick(5000);
   expect(requests).toHaveLength(3);
   expect(image()).toBeNull();
+});
+
+it("stops viewing without reconnecting when another tab takes over", async () => {
+  await act(async () => { stream().onclose!({ code: 4003 }); });
+  await tick(8000);
+  expect(requests.map(({ url }) => url)).toEqual(["/api/handoff/fixture/screen"]);
+  expect(image()).toBeNull();
+  expect(container.textContent).toContain("다른 창");
 });
 
 it("allows completion after the stream reports a closed window", async () => {

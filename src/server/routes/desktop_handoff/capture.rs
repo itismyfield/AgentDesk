@@ -15,6 +15,17 @@ pub(super) struct Frame {
 
 type Latest = Result<Frame, HandoffError>;
 
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn publish(sender: &watch::Sender<Latest>, next: Latest) {
+    sender.send_if_modified(|slot| {
+        if matches!(slot, Err(HandoffError::Closed | HandoffError::WindowClosed)) {
+            return false;
+        }
+        *slot = next;
+        true
+    });
+}
+
 pub(super) struct Capture {
     pub frames: watch::Sender<Latest>,
     pub displayed: watch::Sender<(u32, u32)>,
@@ -182,16 +193,6 @@ mod mac {
             HandoffError::Unavailable
         };
         publish(unsafe { &*sender }, Err(reason));
-    }
-
-    fn publish(sender: &Sender, next: Latest) {
-        sender.send_if_modified(|slot| {
-            if matches!(slot, Err(HandoffError::Closed | HandoffError::WindowClosed)) {
-                return false;
-            }
-            *slot = next;
-            true
-        });
     }
 
     #[async_trait::async_trait]

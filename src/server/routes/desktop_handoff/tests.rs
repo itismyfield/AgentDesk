@@ -82,16 +82,17 @@ pub(in crate::server::routes) mod fixture {
         }
 
         pub fn resize(&self, width: u32) {
-            let _ = self
-                .0
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .send_replace(Ok(Frame {
-                    jpeg: vec![0xff, 0xd8, width as u8, 0xff, 0xd9].into(),
+            self.paint(width, width as u8);
+        }
+
+        pub fn paint(&self, width: u32, pixel: u8) {
+            capture::publish(
+                self.0.lock().unwrap().as_ref().unwrap(),
+                Ok(Frame {
+                    jpeg: vec![0xff, 0xd8, pixel, 0xff, 0xd9].into(),
                     native: (width, width / 2),
-                }));
+                }),
+            );
         }
     }
 

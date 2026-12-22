@@ -969,17 +969,32 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             await_within(stream.next(), WAIT_CAP).await,
             Some(Ok(Message::Binary(_)))
         ));
-        assert!(!matches!(
-            await_within(replaced.next(), WAIT_CAP).await,
-            Some(Ok(Message::Binary(_)))
-        ));
+        let replaced_close = await_within(replaced.next(), WAIT_CAP).await;
         let tap = json!({"u": 1.0, "v": 0.0});
         let tapped = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
         assert_eq!(tapped.status(), StatusCode::NO_CONTENT);
         std::fs::write(root.path().join("click.refuse"), "").unwrap();
-        std::fs::write(root.path().join("click.foreground"), "").unwrap();
+        std::fs::write(root.path().join("click.foreground"), "no_effect").unwrap();
         let refused = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
-        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        std::fs::write(root.path().join("type_text.refuse"), "no_effect").unwrap();
+        let text = send(
+            &app,
+            "POST",
+            &at("input"),
+            TAILNET,
+            &viewer,
+            json!({"text":"fixture"}),
+        )
+        .await;
+        let close_code = match replaced_close {
+            Some(Ok(Message::Close(Some(frame)))) => Some(u16::from(frame.code)),
+            _ => None,
+        };
+        assert_eq!(
+            (close_code, text.status(), refused.status()),
+            (Some(4003), StatusCode::CONFLICT, StatusCode::CONFLICT)
+        );
+        assert_eq!(json_body(text).await["error"], "input_refused");
         assert_eq!(json_body(refused).await["error"], "input_refused");
         let recovered = send(&app, "GET", &at("screen"), TAILNET, &viewer, Value::Null).await;
         assert_eq!(recovered.status(), StatusCode::OK);
@@ -1100,15 +1115,17 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             (clicks[0][1]["x"].as_u64(), clicks[0][1]["y"].as_u64()),
             (Some(32), Some(0))
         );
-        assert_eq!(
-            (
-                named("type_text").len(),
-                named("press_key").len(),
-                named("end_session").len()
-            ),
-            (2, 2, 1)
+        assert!(
+            named("type_text")
+                .iter()
+                .any(|call| call[1]["text"] == "fixture")
         );
-        assert_eq!(calls.last().unwrap()[0], "end_session");
+        assert!(
+            named("press_key")
+                .iter()
+                .any(|call| call[1]["key"] == "Return")
+        );
+        assert_eq!(named("end_session").len(), 1);
         let session = &named("end_session")[0][1]["session"];
         for call in calls.iter().filter(|call| call[0] != "end_session") {
             assert_eq!(
@@ -1291,14 +1308,33 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         assert_eq!(last[1]["from_y"], 500);
         assert_eq!(last[1]["to_x"], 1600);
         assert_eq!(last[1]["to_y"], 500);
-        std::fs::write(root.path().join("drag.slow"), "").unwrap();
-        let (moved, ()) = tokio::join!(send(&app, "POST", &input, TAILNET, &viewer, drag), async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            capture.resize(2000);
-        });
-        assert_eq!(moved.status(), StatusCode::NO_CONTENT);
-        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
-        assert_eq!(log.matches("\"drag\"").count(), 3);
+        std::fs::write(root.path().join("drag.refuse"), "no_effect").unwrap();
+        std::fs::write(root.path().join("drag.foreground"), "").unwrap();
+        let refused = send(&app, "POST", &input, TAILNET, &viewer, drag.clone()).await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(refused).await["error"], "input_refused");
+        for (pixel, expected) in [
+            (2000_u32 as u8, StatusCode::CONFLICT),
+            (42, StatusCode::NO_CONTENT),
+        ] {
+            std::fs::write(root.path().join("drag.slow"), "").unwrap();
+            std::fs::write(
+                root.path().join("drag.foreground"),
+                "target_focus_unconfirmed",
+            )
+            .unwrap();
+            let (moved, ()) = tokio::join!(
+                send(&app, "POST", &input, TAILNET, &viewer, drag.clone()),
+                async {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    capture.paint(2000, pixel);
+                }
+            );
+            assert_eq!(moved.status(), expected);
+            if expected == StatusCode::CONFLICT {
+                assert_eq!(json_body(moved).await["error"], "input_refused");
+            }
+        }
         let mut stream = connect(&app, &link, &cookie).await;
         assert!(matches!(
             await_within(stream.next(), WAIT_CAP).await,
