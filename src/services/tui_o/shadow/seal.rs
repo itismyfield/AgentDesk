@@ -28,7 +28,7 @@ pub(crate) struct AnnouncedBody {
 #[derive(Debug, Default)]
 pub struct SealRegistry {
     sealed: HashMap<UnitKey, UnitPlan>,
-    announced: BTreeMap<UnitKey, HashMap<SourceId, AnnouncedBody>>,
+    announced: BTreeMap<UnitKey, HashMap<SourceId, Option<AnnouncedBody>>>,
 }
 
 impl SealRegistry {
@@ -46,7 +46,9 @@ impl SealRegistry {
         }) + map_bytes(self.announced.iter(), |(key, pending)| {
             key.native_key.len()
                 + map_bytes(pending.iter(), |(source, body)| {
-                    source.path.as_os_str().len() + source.session_id.len() + body.text.len()
+                    source.path.as_os_str().len()
+                        + source.session_id.len()
+                        + body.as_ref().map_or(0, |body| body.text.len())
                 })
         })
     }
@@ -60,14 +62,8 @@ impl SealRegistry {
             return;
         }
         let sources = self.announced.entry(key).or_default();
-        match body {
-            Some((source, Some(body))) => {
-                sources.insert(source.clone(), body);
-            }
-            Some((source, None)) => {
-                sources.remove(source);
-            }
-            None => {}
+        if let Some((source, body)) = body {
+            sources.insert(source.clone(), body);
         }
     }
 
@@ -96,6 +92,12 @@ impl SealRegistry {
         self.announced.keys().cloned().collect()
     }
 
+    pub(crate) fn unsealed_from(&self, source: &SourceId) -> bool {
+        self.announced
+            .values()
+            .any(|sources| sources.is_empty() || sources.contains_key(source))
+    }
+
     pub(crate) fn end_announced(
         &mut self,
         source: &SourceId,
@@ -104,7 +106,7 @@ impl SealRegistry {
         let mut bodies: Vec<_> = keys
             .iter()
             .filter_map(|key| {
-                let body = self.announced.remove(key)?.remove(source)?;
+                let body = self.announced.remove(key)?.remove(source)??;
                 Some((key.clone(), body))
             })
             .collect();
