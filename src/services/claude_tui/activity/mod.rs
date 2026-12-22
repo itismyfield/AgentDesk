@@ -198,6 +198,7 @@ pub struct Snapshot {
     stamp: Option<Stamp>,
     expires: Option<DateTime<Utc>>,
     terminal: u64,
+    stop_closed: bool,
     release_stop: Option<(std::ops::Range<u64>, DateTime<Utc>)>,
 }
 impl Snapshot {
@@ -212,6 +213,7 @@ impl Snapshot {
             stamp: None,
             expires: None,
             terminal: 0,
+            stop_closed: false,
             release_stop: None,
         }
     }
@@ -239,13 +241,21 @@ impl Snapshot {
     }
 
     #[cfg(unix)]
+    pub(crate) fn expiry_foreground(&self) -> Foreground {
+        match self.stop_closed {
+            true => Foreground::Idle,
+            false => self.foreground,
+        }
+    }
+
+    #[cfg(unix)]
     pub(crate) fn idle_turn_started_at(
         &self,
         path: &std::path::Path,
         nonce: &str,
     ) -> Option<DateTime<Utc>> {
         let source = self.source.as_ref()?;
-        if self.foreground != Foreground::Idle
+        if self.expiry_foreground() != Foreground::Idle
             || self.background != Background::Clear
             || source.path != path
             || source.nonce != nonce
@@ -456,12 +466,15 @@ pub fn observe(session: &str) -> Snapshot {
 
 #[cfg(unix)]
 pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
-    let Some(source) = Source::recorded(&binding) else {
-        return false;
-    };
-    let Some(stamp) = source.stamp() else {
-        return false;
-    };
+    recorded(&binding).is_some_and(|snapshot| {
+        snapshot.foreground == Foreground::Idle && snapshot.background == Background::Clear
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
+    let source = Source::recorded(binding)?;
+    let stamp = source.stamp()?;
     let mut previous = ledger()
         .entries
         .get(&source)
@@ -469,24 +482,20 @@ pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
     let mut caught_up = None;
     for _ in 0..64 {
         let through = previous.as_ref().map_or(0, |frame| frame.through);
-        let Some(frame) = transcript::read(&source, previous) else {
-            return false;
-        };
+        let frame = transcript::read(&source, previous)?;
         if frame.stamp != stamp {
-            return false;
+            return None;
         }
         if frame.caught_up() {
             caught_up = Some(frame);
             break;
         }
         if frame.through <= through {
-            return false;
+            return None;
         }
         previous = Some(frame);
     }
-    let Some(mut frame) = caught_up else {
-        return false;
-    };
+    let mut frame = caught_up?;
     frame.children.refresh(&source);
     let (mut entry, mut pending) = {
         let state = ledger();
@@ -501,14 +510,13 @@ pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
         )
     };
     if !installable(&entry, &source, &frame) {
-        return false;
+        return None;
     }
     fold(&mut entry, &mut pending, &source, &frame);
     let snapshot = make_snapshot(source.clone(), &entry, clock(&source.session), false);
-    snapshot.foreground == Foreground::Idle
-        && snapshot.background == Background::Clear
-        && Source::recorded(&binding).as_ref() == Some(&source)
-        && source.stamp().as_ref() == Some(&frame.stamp)
+    (Source::recorded(binding).as_ref() == Some(&source)
+        && source.stamp().as_ref() == Some(&frame.stamp))
+    .then_some(snapshot)
 }
 
 pub fn observe_for_stop(session: &str) -> Snapshot {
@@ -597,6 +605,15 @@ fn make_snapshot(
         Foreground::Submitted => frame.turn.as_ref().map(|turn| turn.at + tools::TOOL_LEASE),
         _ => None,
     };
+    let stop_closed = foreground == Foreground::Unknown
+        && !entry.tainted
+        && !entry.tools.uncertain()
+        && frame.caught_up()
+        && frame.stopped > entry.continuation
+        && frame
+            .turn
+            .as_ref()
+            .is_some_and(|turn| frame.stopped > turn.floor);
     let coherent = !entry.tainted && frame.caught_up() && frame.turn.is_some();
     let background = if coherent {
         frame.children.state(&source)
@@ -618,6 +635,7 @@ fn make_snapshot(
         revision: entry.revision,
         stamp: Some(frame.stamp.clone()),
         terminal: frame.terminal,
+        stop_closed,
         release_stop: None,
     }
 }
