@@ -296,10 +296,7 @@ async fn done(
     .map_err(|_| HandoffError::Unavailable)?
 }
 
-async fn capture(
-    sessions: &Sessions,
-    session: &mut Session,
-) -> Result<Response, HandoffError> {
+async fn capture(sessions: &Sessions, session: &mut Session) -> Result<Response, HandoffError> {
     let dir = tempfile::tempdir().map_err(|_| HandoffError::Unavailable)?;
     let path = dir.path().join("window.png");
     let args = json!({
