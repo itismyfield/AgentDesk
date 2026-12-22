@@ -31,9 +31,7 @@ pub use self::completion_scan::{
 use self::completion_scan::{is_interactive_mode_housekeeping_type, is_torn_trailing_fragment};
 #[path = "tui_turn_state/tool_open.rs"]
 mod tool_open;
-pub use self::tool_open::{
-    ToolCalls, latest_provider_record_unix_nanos_widening, provider_tool_calls,
-};
+pub use self::tool_open::{ToolCalls, latest_provider_record_unix_nanos, provider_tool_calls};
 
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,13 +112,6 @@ pub fn observe_provider_jsonl_turn_state(provider: &ProviderKind, path: &Path) -
         ProviderKind::Codex => observe_codex_jsonl_turn_state(path),
         _ => TuiTurnState::Unknown,
     }
-}
-
-/// Unix nanos of the newest stamped provider conversation record in `path`'s tail window.
-/// `None` is "no measurable output": unstamped records and the file mtime never stand in.
-pub fn latest_provider_record_unix_nanos(provider: &ProviderKind, path: &Path) -> Option<i64> {
-    let window = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES).ok()?;
-    latest_record_in(provider, &window.lines)
 }
 
 /// The newest stamped conversation record among `lines`.
@@ -624,6 +615,32 @@ mod tests {
             jsonl_turn_end_terminator_idle(&ProviderKind::Codex, file.path()),
         );
         assert_eq!(actual, (observer, drain, finalize, finalize), "{events:?}");
+    }
+
+    #[test]
+    fn last_conversation_is_found_before_a_large_trailing_attachment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native.jsonl");
+        let at = "2026-12-21T18:00:00Z";
+        let reply =
+            serde_json::json!({"type":"assistant","timestamp":at,"message":{"content":"done"}});
+        let attachment = |bytes: usize| {
+            serde_json::json!({"type":"attachment","timestamp":"2026-12-21T18:00:05Z",
+                "attachment":{"type":"file","content":"x".repeat(bytes)}})
+        };
+        let (large, small) = (attachment(224 * 1024), attachment(11 * 1024));
+        std::fs::write(&path, format!("{reply}\n{large}\n{small}\n")).unwrap();
+        let expected = chrono::DateTime::parse_from_rfc3339(at)
+            .unwrap()
+            .timestamp_nanos_opt();
+        let latest = || latest_provider_record_unix_nanos(&ProviderKind::Claude, &path);
+        assert_eq!(latest(), expected);
+        std::fs::write(&path, format!("{large}\n{small}\n")).unwrap();
+        assert_eq!(
+            latest(),
+            None,
+            "an attachment never stands in for a conversation"
+        );
     }
 
     #[test]

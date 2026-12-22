@@ -142,10 +142,10 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | `ToolReturns` (:25), `Metadata` (:28) | 도구 종료와 tail 유형 변화. `activity/tools.rs:31,77`의 훅·프레임 합성과 `activity/transcript.rs:45`의 프레임 판독. |
 | `Outgrow` (:31) | 역사적 꼬리 읽기 한도 추상화. 현재 판독 실패·불확실성은 `activity/transcript.rs:45`, `activity/mod.rs:514`의 관측으로 들어온다. 미판독 자체는 Esc 허가가 아니다. |
 | `Finish`, `FinishLate` (:34–37) | `activity/mod.rs:52`의 종료 처리와 `activity/transcript.rs:45`의 완료 기록. 화면 갱신과 이 기록은 별도 관측이다. |
-| `Stop`, `Next` (:67–72) | 이전 화면 정책의 최종 판정을 보존한 모형. 역사적 화면 분류기는 `turn_stop/claude_stop_pane.rs:72`에 남지만 현재 전달의 권한은 아래 foreground 경계에 있다. |
+| `Stop`, `Next` (:67–72) | 이전 화면 정책의 최종 판정을 보존한 모형. 역사적 화면 분류기는 `turn_stop/claude_stop_pane.rs:23`에 남지만 현재 전달의 권한은 아래 foreground 경계에 있다. |
 | `ForegroundInit` (:98), `BeginStop` (:116) | 현재 소스를 읽는 `activity/source.rs:30`, `activity/mod.rs:514`; tmux 초기 `turn_stop/claude_stop_foreground.rs:91`, Herdr `turn_stop/codex_stop_delivery.rs:701`. |
 | `LoseForeground` (:123) | `activity/hooks.rs:77`, `activity/transcript.rs:45`, `activity/tools.rs:112,153`의 종료·임대·열린 호출 판정. |
-| `ShowProtectedInput`, `HideProtectedInput` (:129–134) | `turn_stop/claude_stop_foreground.rs:51`, `turn_stop/claude_stop_pane.rs:51`의 capture 실패, 초안 및 모달 veto. |
+| `ShowProtectedInput`, `HideProtectedInput` (:129–134) | `turn_stop/claude_stop_foreground.rs:51`, `turn_stop/claude_stop_pane.rs:3`의 capture 실패, 초안 및 모달 veto. |
 | `ReplaceExecution` (:139) | `activity/mod.rs:280,301`의 소스·턴 대조, `turn_stop/claude_stop_delivery.rs:12,41`의 토큰/세대와 composer 경계. |
 | `DecideEscape`, `StopDecided`, `ForegroundNext` (:144–154) | tmux `turn_stop/claude_stop_foreground.rs:76,104,122` 재검증·키, Herdr `turn_stop/codex_stop_delivery.rs:701`의 pin 검증·전송. 완료 뒤 후속 정리는 모델 밖이다. |
 
