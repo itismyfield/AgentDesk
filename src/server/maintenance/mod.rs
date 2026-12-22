@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeZone, Utc};
-use serde::Serialize;
 use sqlx::PgPool;
 
 mod nightly_replay;
@@ -295,52 +294,9 @@ impl Records {
         }))
     }
 
-    fn text(&self, record: &str, field: &str) -> Option<String> {
-        self.0
-            .get(&kv_key(record, field))
-            .filter(|value| !value.trim().is_empty())
-            .cloned()
-    }
-
     fn number(&self, record: &str, field: &str) -> Option<i64> {
         self.0.get(&kv_key(record, field))?.parse().ok()
     }
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MaintenanceJobStatus {
-    id: String,
-    name: String,
-    enabled: bool,
-    schedule: MaintenanceScheduleStatus,
-    state: MaintenanceJobState,
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MaintenanceScheduleStatus {
-    kind: &'static str,
-    every_ms: i64,
-    startup_stagger_ms: i64,
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MaintenanceJobState {
-    status: &'static str,
-    last_status: String,
-    last_run_at_ms: Option<i64>,
-    last_run_at: Option<String>,
-    next_run_at_ms: Option<i64>,
-    next_run_at: Option<String>,
-    last_duration_ms: Option<i64>,
-    last_error: Option<String>,
-    run_count: i64,
-    failure_count: i64,
 }
 
 pub(crate) async fn scheduler_loop(
@@ -356,17 +312,6 @@ pub(crate) async fn scheduler_loop(
     );
     let node = crate::services::platform::hostname_short();
     run_scheduler_loop(&pg_pool, &table, scope, &node, pg_pool.as_ref(), None).await;
-}
-
-pub(crate) async fn list_job_statuses_pg(pg_pool: PgPool) -> Vec<MaintenanceJobStatus> {
-    let node = crate::services::platform::hostname_short();
-    let records = Records::load(&pg_pool).await;
-    let now = Utc::now();
-    job_table(Default::default())
-        .iter()
-        .enumerate()
-        .map(|(index, job)| job_status(job, index, &record_name(job, &node), &records, now))
-        .collect()
 }
 
 async fn run_scheduler_loop(
@@ -462,45 +407,6 @@ async fn run_job_once(
     } else {
         write_metric(store, record, "failure_count", &bumped("failure_count")).await;
         tracing::warn!(job = job.name, duration_ms, outcome, error = %message, "maintenance job completed");
-    }
-}
-
-fn job_status(
-    job: &MaintenanceJob,
-    index: usize,
-    record: &str,
-    records: &Records,
-    now: DateTime<Utc>,
-) -> MaintenanceJobStatus {
-    let last_run_ms = records.number(record, "last_run_ms");
-    let next_run_ms = records.number(record, "next_run_ms").unwrap_or_else(|| {
-        let last_run = last_run_ms.and_then(datetime_from_millis);
-        startup_next_run(job, last_run, now, index).timestamp_millis()
-    });
-    let rfc3339 = |value| datetime_from_millis(value).map(|at| at.to_rfc3339());
-    MaintenanceJobStatus {
-        id: job.name.to_string(),
-        name: job.name.to_string(),
-        enabled: true,
-        schedule: MaintenanceScheduleStatus {
-            kind: "every",
-            every_ms: duration_millis_i64(job.every),
-            startup_stagger_ms: duration_millis_i64(job.startup_stagger),
-        },
-        state: MaintenanceJobState {
-            status: "active",
-            last_status: records
-                .text(record, "last_status")
-                .unwrap_or_else(|| "never".to_string()),
-            last_run_at_ms: last_run_ms,
-            last_run_at: last_run_ms.and_then(rfc3339),
-            next_run_at_ms: Some(next_run_ms),
-            next_run_at: rfc3339(next_run_ms),
-            last_duration_ms: records.number(record, "last_duration_ms"),
-            last_error: records.text(record, "last_error"),
-            run_count: records.number(record, "run_count").unwrap_or(0),
-            failure_count: records.number(record, "failure_count").unwrap_or(0),
-        },
     }
 }
 

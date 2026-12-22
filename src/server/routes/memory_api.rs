@@ -1,5 +1,3 @@
-//! #1066 — `/api/memory/{recall,remember,forget}` dual-mode API.
-//!
 //! Two backends:
 //! * `Memento` — reuses the existing `MementoBackend` to call the local
 //!   memento MCP server. Requires a runtime-configured memento endpoint +
@@ -9,12 +7,6 @@
 //!   `ADK_FORCE_LOCAL_MEMORY=1` is set.
 //!
 //! Auto-selection is performed per request by [`detect_memory_backend`].
-//!
-//! NOTE (#1066/#3743): memento `recall` and `forget` bridge invocations are
-//! not implemented on this HTTP route. When memento is the detected backend,
-//! those operations return an explicit capability error instead of falling back
-//! to local `local_memory`, so callers cannot mistake fallback rows for MCP
-//! backed memory.
 
 use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
@@ -82,12 +74,6 @@ pub struct RememberBody {
     pub keywords: Option<Vec<String>>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct ForgetBody {
-    pub id: String,
-}
-
 // ── Handlers ─────────────────────────────────────────────────────
 
 /// POST /api/memory/recall
@@ -98,7 +84,7 @@ pub async fn memory_recall(
     let backend = detect_memory_backend();
 
     if backend == MemoryBackend::Memento {
-        return Ok(memento_memory_operation_unsupported("recall"));
+        return Ok(memento_recall_unsupported());
     }
 
     let fragments = local_recall_pg(&state, &body)
@@ -196,55 +182,18 @@ fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
     None
 }
 
-/// POST /api/memory/forget
-pub async fn memory_forget(
-    State(state): State<AppState>,
-    Json(body): Json<ForgetBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    let id = body.id.trim().to_string();
-    if id.is_empty() {
-        return Err(AppError::bad_request("id is required"));
-    }
-
-    let backend = detect_memory_backend();
-
-    if backend == MemoryBackend::Memento {
-        return Ok(memento_memory_operation_unsupported("forget"));
-    }
-
-    match local_forget_pg(&state, &id).await {
-        Ok(true) => Ok((
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "source": MemoryBackend::Local.as_str(),
-                "detected_backend": backend.as_str(),
-            })),
-        )),
-        Ok(false) => Ok((
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "ok": false,
-                "error": "id not found",
-                "detected_backend": backend.as_str(),
-            })),
-        )),
-        Err(error) => Err(AppError::database(format!("local forget failed: {error}"))),
-    }
-}
-
-fn memento_memory_operation_unsupported(operation: &'static str) -> (StatusCode, Json<Value>) {
+fn memento_recall_unsupported() -> (StatusCode, Json<Value>) {
     (
         StatusCode::NOT_IMPLEMENTED,
         Json(json!({
             "ok": false,
-            "error": format!("memento {operation} bridge is not implemented on /api/memory/{operation}"),
-            "code": format!("memento_{operation}_unsupported"),
-            "operation": operation,
+            "error": "memento recall bridge is not implemented on /api/memory/recall",
+            "code": "memento_recall_unsupported",
+            "operation": "recall",
             "source": MemoryBackend::Memento.as_str(),
             "detected_backend": MemoryBackend::Memento.as_str(),
             "local_fallback_available": true,
-            "local_fallback_hint": "set ADK_FORCE_LOCAL_MEMORY=1 to query/delete only PostgreSQL local_memory fallback rows",
+            "local_fallback_hint": "set ADK_FORCE_LOCAL_MEMORY=1 to query only PostgreSQL local_memory fallback rows",
         })),
     )
 }
@@ -370,23 +319,9 @@ async fn local_remember_pg(state: &AppState, body: &RememberBody) -> Result<Stri
     Ok(id)
 }
 
-async fn local_forget_pg(state: &AppState, id: &str) -> Result<bool, String> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err("postgres pool unavailable".to_string());
-    };
-    sqlx::query("DELETE FROM local_memory WHERE id = $1")
-        .bind(id)
-        .execute(pool)
-        .await
-        .map(|result| result.rows_affected() > 0)
-        .map_err(|error| format!("delete local_memory: {error}"))
-}
-
 fn uuid_like() -> String {
     uuid::Uuid::new_v4().to_string()
 }
-
-// ── Memento bridge (remember only; recall/forget TBD) ────────────
 
 async fn memento_remember(body: &RememberBody) -> Result<(), String> {
     let base = crate::services::channel_roles::memory_settings_for_binding(None);
@@ -629,7 +564,7 @@ mod request_body_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn memory_recall_forget_handlers_use_local_when_memento_runtime_unavailable() {
+    async fn memory_recall_handler_uses_local_when_memento_runtime_unavailable() {
         let env = memory_env_guard();
         let root = tempfile::tempdir().expect("runtime root");
         write_memento_runtime_config(root.path());
@@ -657,7 +592,7 @@ mod request_body_tests {
             .expect("seed local memory row");
 
         let (recall_status, Json(recall)) = memory_recall(
-            State(state.clone()),
+            State(state),
             Json(RecallBody {
                 keywords: Some(vec!["inactive-memento".to_string()]),
                 workspace: Some("issue-3743".to_string()),
@@ -671,14 +606,6 @@ mod request_body_tests {
         assert_eq!(recall["source"], "local");
         assert_eq!(recall["detected_backend"], "local");
         assert_eq!(recall["fragments"][0]["id"], id);
-
-        let (forget_status, Json(forget)) = memory_forget(State(state), Json(ForgetBody { id }))
-            .await
-            .expect("forget local memory through route");
-        assert_eq!(forget_status, StatusCode::OK);
-        assert_eq!(forget["ok"], true);
-        assert_eq!(forget["source"], "local");
-        assert_eq!(forget["detected_backend"], "local");
 
         pool.close().await;
         pg_db.drop().await;
@@ -723,17 +650,6 @@ mod request_body_tests {
         assert_eq!(fragments[0]["id"], id);
         assert_eq!(fragments[0]["topic"], "memory-migration");
         assert_eq!(fragments[0]["keywords"], json!(["relay", "fallback"]));
-
-        assert!(
-            local_forget_pg(&state, &id)
-                .await
-                .expect("forget local memory row")
-        );
-        assert!(
-            !local_forget_pg(&state, &id)
-                .await
-                .expect("forget missing local memory row")
-        );
 
         pool.close().await;
         pg_db.drop().await;

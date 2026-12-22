@@ -76,16 +76,15 @@ pub(crate) type SessionKeyRefusal = for<'a> fn(
     &'a str,
 ) -> futures::future::BoxFuture<'a, Option<String>>;
 
-pub async fn tmux_output<R>(
+pub async fn session_output<R>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-    Query(params): Query<TmuxOutputQuery>,
+    Query(params): Query<SessionOutputQuery>,
     refusal: SessionKeyRefusal,
-    allow_hosted: bool,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let requested_lines = params.lines.unwrap_or(TMUX_OUTPUT_DEFAULT_LINES);
-    let effective_lines = requested_lines.max(1).min(TMUX_OUTPUT_MAX_LINES);
+    let requested_lines = params.lines.unwrap_or(SESSION_OUTPUT_DEFAULT_LINES);
+    let effective_lines = requested_lines.max(1).min(SESSION_OUTPUT_MAX_LINES);
 
     let Some(pool) = state.pg_pool_ref() else {
         return error_reply(
@@ -112,7 +111,7 @@ pub async fn tmux_output<R>(
     let forward_context = ForwardCallerContext::from(&state);
     let owner = owner_instance_id.as_deref();
     match resolve_forwarded_session(&forward_context, &headers, owner, pool).await {
-        Ok(ForwardResolution::Forward(target)) if allow_hosted => {
+        Ok(ForwardResolution::Forward(target)) => {
             let endpoint = format!("/api/sessions/{id}/output");
             let request = match session_forwarding::trusted_request(
                 &forward_context,
@@ -124,15 +123,6 @@ pub async fn tmux_output<R>(
                 Err(response) => return response,
             };
             return session_forwarding::forward_json_response(request, "output", &target).await;
-        }
-        Ok(ForwardResolution::Forward(target)) => {
-            return session_forwarding::forward_tmux_output(
-                &forward_context,
-                &target,
-                id,
-                effective_lines,
-            )
-            .await;
         }
         Ok(_) => {}
         Err(reply) => return reply,
@@ -169,22 +159,20 @@ pub async fn tmux_output<R>(
         )
     };
 
-    if allow_hosted {
-        let key = HostedLookupKey::OutputRow {
-            id,
-            session_key: &session_key,
-            instance_id: owner_instance_id.as_deref(),
-        };
-        let captured_at_ms = capture_clock();
-        match capture_hosted(pool, key, effective_lines).await {
-            Ok(Some(capture)) => return reply(None, capture, captured_at_ms),
-            Ok(None) => {} // A legacy row still uses the existing by-name guard.
-            Err(reason) => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({"error": reason, "session_id": id, "session_key": session_key})),
-                );
-            }
+    let key = HostedLookupKey::OutputRow {
+        id,
+        session_key: &session_key,
+        instance_id: owner_instance_id.as_deref(),
+    };
+    let captured_at_ms = capture_clock();
+    match capture_hosted(pool, key, effective_lines).await {
+        Ok(Some(capture)) => return reply(None, capture, captured_at_ms),
+        Ok(None) => {} // A legacy row still uses the existing by-name guard.
+        Err(reason) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({"error": reason, "session_id": id, "session_key": session_key})),
+            );
         }
     }
 

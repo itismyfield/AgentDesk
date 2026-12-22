@@ -182,7 +182,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   `relay_frames_received = 0` for adk-cc is *expected and harmless* — that path
   was never the claude-TUI relay owner. The cluster monitor showing the session
   "active/recovering with 0 frames" is a **reporting artifact**, not the stall.
-- **Confirmed live (2026-05-29):** `GET /api/cluster/sessions` reports channel
+- **Confirmed live (2026-05-29):** `GET /api/cluster/sessions` (since removed) reported channel
   `900000000000000185` (adk-cc, claude) with
   `expected_rollout_path=…AgentDesk-claude-adk-cc.jsonl` and
   `relay_frames_received=0`, while that `.jsonl` does not exist on disk (only

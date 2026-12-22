@@ -55,12 +55,3 @@ pub fn migration_state_wire_value(state: &MigrationState) -> String {
         .and_then(|value| value.as_str().map(str::to_string))
         .unwrap_or_else(|| format!("{state:?}"))
 }
-
-/// Request body for `PATCH /api/provider-cli/{provider}`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ProviderCliActionRequest {
-    /// "confirm_promote" | "rollback" | "rollback_to_previous"
-    pub action: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub evidence: Option<String>,
-}

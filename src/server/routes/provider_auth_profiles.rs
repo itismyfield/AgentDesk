@@ -41,12 +41,6 @@ pub struct LoginCompleteBody {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct AuthProfilePatchBody {
-    #[serde(default, deserialize_with = "deserialize_auth_profile_patch")]
-    pub auth_profile: Option<Value>,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct PrimaryProfileBody {
     #[serde(default)]
     pub profile_id: Option<String>,
@@ -421,26 +415,6 @@ pub fn apply_agent_auth_profile_patch(
         .map_err(write_error)
 }
 
-/// PATCH /api/channels/{id}
-pub async fn patch_channel_auth_profile(
-    Path(channel_id): Path<String>,
-    Json(body): Json<AuthProfilePatchBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    let Some(value) = body.auth_profile.as_ref() else {
-        return Err(AppError::bad_request("auth_profile is required"));
-    };
-    repository::set_channel_auth_profile(&channel_id, parse_auth_profile_patch(value)?)
-        .map_err(write_error)?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "channel_id": channel_id,
-            "auth_profile": value,
-        })),
-    ))
-}
-
 fn parse_auth_profile_patch(value: &Value) -> Result<Option<&str>, AppError> {
     match value {
         Value::Null => Ok(None),
@@ -649,9 +623,7 @@ mod tests {
 
     #[test]
     fn provider_auth_profile_writes_preserve_http_error_contract() {
-        use repository::{
-            remove_provider_auth_profile, set_agent_auth_profile, set_channel_auth_profile,
-        };
+        use repository::{remove_provider_auth_profile, set_agent_auth_profile};
         use std::fs;
 
         let remove = |id: &str| remove_provider_auth_profile(id, "codex");
@@ -695,13 +667,12 @@ provider_auth_fallbacks: {codex: {fallback_profile: fallback}}
         cases.extend([
             (remove("absent"), StatusCode::NOT_FOUND, "auth profile 'absent' not found".into()),
             (set_agent_auth_profile("absent", None), StatusCode::NOT_FOUND, format!("agent 'absent' not found in '{}'", org.display())),
-            (set_channel_auth_profile("absent", None), StatusCode::NOT_FOUND, format!("channel 'absent' not found in '{}'", org.display())),
             (remove("agent-only"), StatusCode::CONFLICT, "auth profile 'agent-only' is still bound to agents [worker] or channels []; select default first".into()),
             (remove("channel-only"), StatusCode::CONFLICT, "auth profile 'channel-only' is still bound to agents [] or channels [42]; select default first".into()),
             (remove("fallback"), StatusCode::CONFLICT, "auth profile 'fallback' is still bound to a fallback policy; detach it first".into()),
             (remove("primary"), StatusCode::BAD_REQUEST, "auth profile 'primary' is the provider primary; select another primary first".into()),
             (set_agent_auth_profile("worker", Some("absent")), StatusCode::BAD_REQUEST, "unknown auth_profile 'absent'".into()),
-            (set_channel_auth_profile("42", Some("alternate")), StatusCode::BAD_REQUEST, "auth_profile 'alternate' provider 'claude' does not match channel '42' provider 'codex'".into()),
+            (set_agent_auth_profile("worker", Some("alternate")), StatusCode::BAD_REQUEST, "auth_profile 'alternate' provider 'claude' does not match agent 'worker' provider 'codex'".into()),
         ]);
         for (result, expected, message) in cases {
             let (status, Json(body)) = write_error(result.unwrap_err()).into_json_response();
@@ -720,11 +691,6 @@ provider_auth_fallbacks: {codex: {fallback_profile: fallback}}
             parse_auth_profile_patch(&json!("default")).unwrap(),
             Some("default")
         );
-        let explicit: AuthProfilePatchBody =
-            serde_json::from_value(json!({"auth_profile": null})).unwrap();
-        assert_eq!(explicit.auth_profile, Some(Value::Null));
-        let absent: AuthProfilePatchBody = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(absent.auth_profile, None);
         let agent_body: super::super::agents_crud::UpdateAgentBody =
             serde_json::from_value(json!({"auth_profile": null})).unwrap();
         assert!(format!("{agent_body:?}").contains("auth_profile: Some(Null)"));

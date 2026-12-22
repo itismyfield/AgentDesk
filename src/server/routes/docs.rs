@@ -21,9 +21,7 @@ pub(crate) use taxonomy::{
     GROUP_NAMES, categories_for_group, category_description, category_to_group, effective_category,
     endpoints_for_category, group_description,
 };
-use taxonomy::{
-    canonical_category, category_summaries, is_canonical_category, subcategory_summaries,
-};
+use taxonomy::{canonical_category, is_canonical_category, subcategory_summaries};
 
 const OK: StatusCode = StatusCode::OK;
 const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
@@ -34,12 +32,6 @@ const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
 pub struct ApiDocsQuery {
     pub format: Option<String>,
     pub category: Option<String>,
-}
-
-/// GET /api/help — combined category summary plus detailed endpoint inventory.
-pub async fn api_help() -> Reply {
-    let endpoints = all_endpoints();
-    ok(json!({"categories": category_summaries(endpoints), "endpoints": endpoints}))
 }
 
 /// GET /api/docs — the group hierarchy with its `guides` index, `?format=flat` for every
@@ -307,12 +299,9 @@ mod tests {
         (parts.status, parts.headers, body)
     }
 
-    // Root docs routes keep their top-level JSON contract.
     #[tokio::test]
-    async fn root_docs_and_help_routes_keep_top_level_contract() {
-        let router = Router::new()
-            .route("/api/docs", get(api_docs))
-            .route("/api/help", get(api_help));
+    async fn root_docs_route_keeps_top_level_contract() {
+        let router = Router::new().route("/api/docs", get(api_docs));
 
         let (status, body) = request_docs_json(&router, "/api/docs").await;
         assert_eq!(status, StatusCode::OK, "/api/docs: {body}");
@@ -335,33 +324,14 @@ mod tests {
         }
         assert!(body["guides"].is_array(), "guides: {}", body["guides"]);
 
-        let (status, body) = request_docs_json(&router, "/api/help").await;
-        assert_eq!(status, StatusCode::OK, "/api/help");
-        let keys: BTreeSet<&str> = body
-            .as_object()
-            .expect("/api/help body must be an object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(keys, BTreeSet::from(["categories", "endpoints"]));
-        assert!(body["categories"].is_array());
-        assert_eq!(
-            body["endpoints"].as_array().map(Vec::len),
-            Some(all_endpoints().len())
-        );
-
         let (status, flat) = request_docs_json(&router, "/api/docs?format=flat").await;
         assert_eq!(status, StatusCode::OK, "{flat}");
         let endpoints = flat["endpoints"].as_array().unwrap();
-        for method in ["GET", "PATCH"] {
-            assert!(
-                endpoints.iter().any(|endpoint| {
-                    endpoint["method"] == method
-                        && endpoint["path"] == "/api/campaigns/{id}/nodes/{node_id}"
-                }),
-                "GET /api/docs must advertise node {method}"
-            );
-        }
+        assert_eq!(endpoints.len(), all_endpoints().len());
+        assert!(endpoints.iter().any(|endpoint| {
+            endpoint["method"] == "PATCH"
+                && endpoint["path"] == "/api/campaigns/{id}/nodes/{node_id}"
+        }));
     }
 
     #[tokio::test]
@@ -649,44 +619,5 @@ mod tests {
                 .expect("send docs must include a curl example")
                 .contains("X-AgentDesk-Source: cli")
         );
-    }
-
-    #[test]
-    fn session_termination_events_docs_include_filters_and_response_shape() {
-        let endpoints = all_endpoints();
-        let endpoint = endpoints
-            .iter()
-            .find(|endpoint| {
-                endpoint.method == "GET" && endpoint.path == "/api/session-termination-events"
-            })
-            .expect("GET /api/session-termination-events must be documented");
-
-        for param in ["dispatch_id", "card_id", "session_key", "limit"] {
-            assert!(
-                endpoint.params.contains_key(param),
-                "termination event docs must include {param}"
-            );
-        }
-        assert_eq!(
-            endpoint
-                .params
-                .get("limit")
-                .expect("limit should be documented")
-                .default,
-            Some(json!(50))
-        );
-        assert!(
-            !endpoint.description.contains("TODO"),
-            "termination event docs should not be a placeholder"
-        );
-
-        let event = &endpoint
-            .example
-            .as_ref()
-            .expect("termination event docs must include an example")
-            .response["events"][0];
-        assert_eq!(event["tmux_alive"], false);
-        assert_eq!(event["last_offset"], Value::Null);
-        assert_eq!(event["created_at"], "2026-05-16T04:15:48.151Z");
     }
 }

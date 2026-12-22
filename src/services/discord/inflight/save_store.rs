@@ -91,14 +91,6 @@ pub fn save_inflight_state(state: &InflightTurnState) -> Result<(), String> {
     save_inflight_state_in_root(&root, state)
 }
 
-/// #897 counter-model review P2 #1 — atomic "create, don't overwrite"
-/// variant of `save_inflight_state`. Used by `POST /api/inflight/rebind` so a
-/// concurrent legitimate turn that wins the mailbox race between the rebind
-/// handler's existence check and its write cannot have its canonical
-/// inflight file silently overwritten by the synthetic rebind state
-/// (`user_msg_id=0`, placeholder ids zeroed). Returns `InflightAlreadyExists`
-/// when the target path is already occupied — the handler translates that
-/// into HTTP 409 and the operator retries (or leaves it to the live turn).
 #[derive(Debug)]
 pub enum CreateNewInflightError {
     /// A state file already exists at the target path — another path wrote

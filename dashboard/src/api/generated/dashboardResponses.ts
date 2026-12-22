@@ -45,10 +45,6 @@ export type Check = { probe: Probe, due_h: number, deadline: string | null, rece
 export type CheckKind = "ci" | "log" | "api" | "e2e" | "human";
 export type CheckReceipt = { verdict: Verdict, evidence_ref: string, };
 export type Claim = { id: string, expires_at: string, };
-export type CronJob = { "source": "cron", id: string, name: string, enabled: boolean, schedule: CronSchedule, state: CronJobState, } | { "source": "maintenance" } & MaintenanceJobStatus;
-export type CronJobState = { status: string, lastStatus: string, lastRunAtMs: number | null, nextRunAtMs: number | null, };
-export type CronJobsResponse = { jobs: Array<CronJob>, };
-export type CronSchedule = { kind: string, everyMs: number, };
 export type DailyTokenUsage = { date: string, input_tokens: number, output_tokens: number, cache_read_tokens: number, cache_creation_tokens: number, total_tokens: number, cost: number, };
 export type DashboardDispatchedSession = { active_dispatch_id: string | null, agent_id: string | null, avatar_emoji: string, connected_at: number | null, cwd: string | null, delivery_state: string, dispatch_created_at: string | null, dispatch_row_status: string | null, dispatch_sent_at: string | null, dispatch_thread_id: string | null, dispatch_type: string | null, id: string, instance_id: string | null, last_heartbeat: string | null, last_seen_at: string | null, linked_agent_id: string | null, model: string | null, name: string | null, owner?: SessionOwnerResponse, provider: string | null, recovery_identifiers: DashboardRecoveryIdentifiers, resolved_thread_channel_id: string | null, session_info: string | null, session_info_raw: string | null, session_key: string | null, sprite_number: number | null, status: string, thread_channel_id: string | null, tmux_session: string | null, tokens: number, };
 export type DashboardRecoveryIdentifiers = { active_dispatch_id: string | null, session_key: string | null, thread_channel_id: string | null, tmux_session: string | null, };
@@ -75,9 +71,6 @@ export type IssueDrift = { issue_url: string, reason: DriftReason, observed_at: 
 export type JoinInstructions = { "status": "ready", hub_instance_id: string, hub_tailnet_origin: string, postgres: PostgresTarget, trusted_forward_origin: string, } | { "status": "cluster_disabled" } | { "status": "hub_unavailable" } | { "status": "tailnet_origin_unavailable" } | { "status": "postgres_target_unavailable" };
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 export type LaunchEntry = { node_id: string, priority: Slot | null, roi: number | null, newly_unblocked: number, };
-export type MaintenanceJobState = { status: string, lastStatus: string, lastRunAtMs: number | null, lastRunAt: string | null, nextRunAtMs: number | null, nextRunAt: string | null, lastDurationMs: number | null, lastError: string | null, runCount: number, failureCount: number, };
-export type MaintenanceJobStatus = { id: string, name: string, enabled: boolean, schedule: MaintenanceScheduleStatus, state: MaintenanceJobState, };
-export type MaintenanceScheduleStatus = { kind: string, everyMs: number, startupStaggerMs: number, };
 export type ManagedAgent = { id: string, name: string, name_ko: string | null, provider: string | null, cli_provider: string | null, identity: AgentIdentityResponse, avatar_emoji: string | null, discord_channel_id: string | null, discord_channel_alt: string | null, discord_channel_cc: string | null, discord_channel_cdx: string | null, discord_channel_id_codex: string | null, status: string | null, visual_status: string, visual_status_emoji: string, visual_status_code: string, stats_tasks_done: number, stats_tokens: number, sprite_number: number | null, created_at: string | null, alias: null, role_id: string | null, personality: null, current_task_id: string | null, current_thread_channel_id: string | null, prompt_path: string | null, prompt_content: string | null, };
 export type MementoConnection = { status: MementoConnectionStatus, checked_at: string | null, };
 export type MementoConnectionStatus = "unconfigured" | "unknown" | "connected" | "disconnected";
@@ -239,7 +232,6 @@ export interface DashboardResponses {
   RoutineLifecycleResult: RoutineLifecycleResult;
   ReleaseNoteList: ReleaseNoteList;
   ReleaseNote: ReleaseNote;
-  CronJobsResponse: CronJobsResponse;
   AgentDispatchedSessionsResponse: AgentDispatchedSessionsResponse;
   DiscordBindingsResponse: DiscordBindingsResponse;
   DiscordChannelInfo: DiscordChannelInfo;

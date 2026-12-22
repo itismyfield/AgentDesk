@@ -1,7 +1,6 @@
 use super::AppState;
 use crate::error::{AppError, AppResult};
 use crate::services::cluster::agent_execution_node::{self, AgentExecutionNode};
-use crate::services::cluster::execution_requirements::{self, ExecutionRequirements};
 use axum::{
     Json,
     extract::{Path, State},
@@ -73,34 +72,4 @@ pub(super) async fn put_node(
         return Err(AppError::not_found("agent not found"));
     }
     Ok(Json(policy))
-}
-
-pub(super) async fn get(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> AppResult<Json<Value>> {
-    let pool = pool(&state)?;
-    let policy = execution_requirements::get(pool, &id)
-        .await
-        .map_err(internal)?;
-    Ok(Json(
-        json!({"execution_requirements":policy.ok_or_else(|| AppError::not_found("agent not found"))?}),
-    ))
-}
-
-pub(super) async fn put(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(value): Json<Value>,
-) -> AppResult<Json<Value>> {
-    let policy = ExecutionRequirements::parse(value).map_err(AppError::bad_request)?;
-    let value = serde_json::to_value(policy).map_err(internal)?;
-    let pool = pool(&state)?;
-    let updated = execution_requirements::set(pool, &id, &value)
-        .await
-        .map_err(internal)?;
-    if !updated {
-        return Err(AppError::not_found("agent not found"));
-    }
-    Ok(Json(json!({"execution_requirements":value})))
 }
