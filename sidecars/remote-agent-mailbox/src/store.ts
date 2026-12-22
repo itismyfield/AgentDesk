@@ -70,7 +70,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, rid TEXT NOT NULL REFERENCES boxes(id) ON DELETE CASCADE, kind TEXT NOT NULL, digest TEXT NOT NULL, body TEXT, tries INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, result INTEGER NOT NULL DEFAULT 0, UNIQUE(rid,kind,digest));
       CREATE INDEX IF NOT EXISTS dispatch ON jobs(result,due);
       CREATE TEMP VIEW ready AS SELECT j.rowid AS seq, j.* FROM jobs j WHERE j.result=0
-        AND (j.kind!='progress' OR NOT EXISTS (SELECT 1 FROM jobs p WHERE p.rid=j.rid
+        AND (j.kind='wake' OR NOT EXISTS (SELECT 1 FROM jobs p WHERE p.rid=j.rid
           AND p.kind='progress' AND p.result=0 AND p.rowid<j.rowid));`)
     const check = this.hash('storage-key'),
       prior = this.one<{ check_key: string }>('SELECT check_key FROM identity')
@@ -130,12 +130,9 @@ export class Store {
   wake(rid: string) {
     return this.one<Job>("SELECT * FROM jobs WHERE rid=? AND kind='wake'", rid)!
   }
-  abandonWake(rid: string) {
-    this.run("UPDATE jobs SET result=? WHERE rid=? AND kind='wake'", unknown, rid)
-  }
   private routineDigest() {
     const { grok } = this.cfg
-    return this.hash('routine', grok!.url, grok!.key)
+    return this.hash('routine', grok!.key)
   }
   refuseRoutine() {
     this.run('INSERT OR IGNORE INTO refused_routines VALUES(?)', this.routineDigest())
@@ -191,7 +188,14 @@ export class Store {
       return 202
     })
   }
-  intent(principal: string, rid: string, kind: 'progress' | 'final', text: string, now: number): Job | number {
+  intent(
+    principal: string,
+    rid: string,
+    kind: 'progress' | 'final',
+    text: string,
+    now: number,
+    leading: string[] = [],
+  ): Job | number {
     const b = this.box(principal, rid)
     if (!b) return 404
     const sig = this.hash(rid, kind, text)
@@ -204,12 +208,17 @@ export class Store {
     if (kind === 'final') {
       this.run('UPDATE boxes SET final=?,body=NULL WHERE id=?', sig, rid)
       this.run('UPDATE jobs SET result=410,body=NULL WHERE rid=? AND result=0', rid)
+      for (const part of leading) this.queue(rid, 'progress', part, now)
     }
     return this.queue(rid, kind, text, now)
   }
   settle(j: Job, code: number) {
     this.run('UPDATE jobs SET result=?,body=NULL WHERE id=? AND result IN (0,?)', code, j.id, unknown)
-    if (j.kind === 'final' || (j.kind === 'progress' && [404, 409, 410].includes(code))) {
+    const failedPart =
+      j.kind === 'progress' &&
+      code !== 204 &&
+      ([404, 409, 410].includes(code) || this.one('SELECT id FROM boxes WHERE id=? AND final IS NOT NULL', j.rid))
+    if (j.kind === 'final' || failedPart) {
       this.run('UPDATE boxes SET phase=?,body=NULL WHERE id=?', code, j.rid)
       this.run('UPDATE jobs SET result=410,body=NULL WHERE rid=? AND result=0', j.rid)
     }
