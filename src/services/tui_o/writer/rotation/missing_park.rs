@@ -244,6 +244,38 @@ impl<B: BindingEvents> Sources<B> {
         Ok(())
     }
 
+    pub(in crate::services::tui_o::writer) fn certify_ended(
+        &self,
+        store: &mut ChannelStore,
+        source: &SourceId,
+    ) -> Result<usize, WriterAlarm> {
+        let ended = store.cursor(source).is_some_and(|cursor| cursor.retired);
+        let retained = store.retained_segments(source);
+        if !ended || retained == 0 {
+            return Ok(0);
+        }
+        let ledger = store.ledger();
+        let notices = ledger.input_notices();
+        let unpublished = notices.evidence.iter().any(|(id, notice)| {
+            id.0 == *source
+                && !notices.unresolved.contains_key(id)
+                && !notices.terminal(ledger, id, notice)
+        });
+        if unpublished {
+            return Ok(retained);
+        }
+        if let Some(scope) = self.replay_scope(source, self.replay_projection, Some(store)) {
+            store
+                .backfill_replay(source, scope, &[])
+                .map_err(halted("settled replay"))?;
+        }
+        let certified = self
+            .rotation
+            .link(source)
+            .is_none_or(|link| link.parent.is_none() || self.retired_fork_certified(store, link));
+        Ok(usize::from(!certified))
+    }
+
     pub(super) fn park_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
