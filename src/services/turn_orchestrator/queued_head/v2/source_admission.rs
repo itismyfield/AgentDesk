@@ -716,7 +716,7 @@ impl Owner {
             return Err(AdmitError::NotCommitted("owner recovery required".into()));
         }
         let mut fresh = original.clone();
-        fresh.entry = QueueEntry::default();
+        fresh.entry = Default::default();
         let ids = sources::identity(original).sources;
         let known: Vec<_> = ids
             .iter()

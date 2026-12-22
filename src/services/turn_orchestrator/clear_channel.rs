@@ -15,6 +15,37 @@ use super::{
 };
 use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
 
+use super::clear_pending_user_dispatch;
+
+impl ChannelMailboxState {
+    pub(super) fn discard_dispatch(&mut self) {
+        clear_pending_user_dispatch(self);
+        self.recently_valve_cleared_dispatch = None;
+    }
+
+    pub(super) fn begin_queue_clear(&mut self, persistence: &QueuePersistenceContext) {
+        self.discard_dispatch();
+        queued_head::release_for_clear(self, persistence);
+        self.remint_fence.begin_clear();
+    }
+}
+
+pub(super) fn clear_and_signal(
+    state: &mut ChannelMailboxState,
+    channel_id: ChannelId,
+    persistence: QueuePersistenceContext,
+    active: ActivePolicy,
+) -> ClearChannelResult {
+    let result = clear_channel_state(state, channel_id, persistence, active);
+    if active == ActivePolicy::Release
+        && !result.persistence.failed.contains(&"queue_read_only")
+        && !result.persistence.failed.contains(&"native_input")
+    {
+        super::mark_turn_finished_signal_done(channel_id);
+    }
+    result
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActivePolicy {
     Release,
@@ -374,7 +405,6 @@ impl super::ChannelMailboxRegistry {
 
 #[cfg(all(test, unix))]
 mod merge_tests {
-    use super::super::clear_purge::clear_and_signal;
     use super::*;
     use crate::services::provider::{CancelToken, ProviderKind};
     use futures::FutureExt;

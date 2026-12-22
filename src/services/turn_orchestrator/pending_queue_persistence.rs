@@ -5,7 +5,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::queue_store;
 use super::queued_head::SnapshotMeta;
 use super::source_generation::PendingQueueSourceGeneration;
 use super::{
@@ -30,7 +29,7 @@ const RECOVERY_LOG_TARGET: &str = module_path!();
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingQueueItem {
     #[serde(skip)]
-    pub(crate) entry: super::queued_head::v2_types::QueueEntry,
+    pub(crate) entry: super::queued_head::QueueEntry,
     pub author_id: u64,
     #[serde(default)]
     pub author_is_bot: bool,
@@ -425,7 +424,7 @@ pub(super) fn pending_queue_item_from_intervention(
 /// Lets a metadata-free test write replace only a missing file or a legacy array.
 #[cfg(any(test, feature = "test-support"))]
 fn refuse_metadata_loss(path: &Path) -> Result<(), String> {
-    match queue_store::legacy(path)? {
+    match super::queued_head::legacy(path)? {
         (_, None) => Ok(()),
         _ => Err(format!("refusing to overwrite {}", path.display())),
     }

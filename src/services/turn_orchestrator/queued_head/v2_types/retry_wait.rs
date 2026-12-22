@@ -31,14 +31,7 @@ pub(crate) struct Waits {
     pub(crate) seq: u64,
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct FrontRetry {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait: Option<RetryWait>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) host_retries: Option<HostRetryBudget>,
-}
-
+pub(crate) use super::FrontRetry;
 impl Waits {
     pub(crate) fn is_unused(&self) -> bool {
         self.front.wait.is_none() && self.front.host_retries.is_none() && self.seq == 0

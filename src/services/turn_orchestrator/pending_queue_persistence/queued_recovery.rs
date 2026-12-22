@@ -192,7 +192,7 @@ fn read_channel_queue(
 ) -> Result<Option<SnapshotRead>, String> {
     let path = super::pending_queue_file_path(provider, token_hash, channel)
         .ok_or_else(|| "pending queue root unavailable".to_owned())?;
-    super::queue_store::read(&path)
+    compat::read(&path)
 }
 
 #[cfg(unix)]
@@ -290,7 +290,7 @@ pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalo
             Some(id) => id,
             None => continue,
         };
-        let items = match super::queue_store::read(&path) {
+        let items = match compat::read(&path) {
             Ok(Some(items)) => items,
             Ok(None) => continue,
             Err(error) => {

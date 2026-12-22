@@ -497,7 +497,7 @@ mod herdr {
         let (provider, token) = (&persistence.provider, &persistence.token_hash);
         let path = pending_queue_file_path(provider, token, channel_id)
             .ok_or_else(|| format!("pending queue root unavailable for channel {channel_id}"))?;
-        super::super::queue_store::legacy(&path)
+        super::super::queued_head::legacy(&path)
     }
 
     /// After a save error, whether the file holds the drained queue (`true`), still the previous

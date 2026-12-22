@@ -2,9 +2,10 @@
 pub mod boot;
 mod control;
 mod effects_and_delivery;
+#[path = "native_settlement/state.rs"]
+mod phase;
 #[cfg(test)]
 mod settlement_tests;
-mod state;
 mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,13 +24,13 @@ pub use effects_and_delivery::{
     Delivery, DeliveryEvent, EffectCapture, EffectClaim, EffectConfirmation, EffectDebt,
     EffectEvent, EffectReason, EffectStep,
 };
-use state::Obligation;
-pub use state::{
+use phase::Obligation;
+pub use phase::{
     AttemptPhase, Attribution, Barrier, Command, Control, Disposition, Frame, FrameHash,
     OriginalGroup, Outcome, Receipt, ReceiptKind, Receipts, Refusal, SourceBinding, SourceGrant,
     SourceHandle, SourceId, SourceRelease, SourceRoute, SourceSeal, Supersession,
 };
-pub use state::{Budget, Provenance};
+pub use phase::{Budget, Provenance};
 pub use store::{ChannelStore, StoreError};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -149,6 +150,59 @@ struct InputRecord {
     delivered: Option<AttemptId>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Format4 {
+    revision: u64,
+    #[serde(with = "store::pairs")]
+    attempts: BTreeMap<AttemptId, Attempt>,
+    inputs: BTreeMap<u64, InputRecord>,
+    input_fence: u64,
+    #[serde(with = "store::pairs")]
+    rows: BTreeMap<RowKey, AttemptId>,
+    floor: phase::Floor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    migration_drain: Option<MigrationDrain>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "store::pairs"
+    )]
+    effects: BTreeMap<AttemptId, EffectDebt>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    deliveries: BTreeMap<u64, effects_and_delivery::PendingDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clear: Option<ClearProgress>,
+    #[serde(default, skip_serializing_if = "NativeControls::is_empty")]
+    controls: NativeControls,
+}
+
+impl Format4 {
+    fn restore(self) -> Result<State, StoreError> {
+        let mut state = State {
+            revision: self.revision,
+            attempts: self.attempts,
+            inputs: self.inputs,
+            input_fence: self.input_fence,
+            rows: self.rows,
+            floor: self.floor,
+            migration_drain: self.migration_drain,
+            deliveries: self.deliveries,
+            clear: self.clear,
+            controls: self.controls,
+        };
+        for (id, debt) in self.effects {
+            state
+                .attempts
+                .get_mut(&id)
+                .ok_or_else(|| StoreError::Corrupt("orphan native effect".into()))?
+                .phase
+                .set_effect(debt)
+                .map_err(|_| StoreError::Corrupt("native effect outcome mismatch".into()))?;
+        }
+        Ok(state)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
     revision: u64,
@@ -156,7 +210,7 @@ struct State {
     inputs: BTreeMap<u64, InputRecord>,
     input_fence: u64,
     rows: BTreeMap<RowKey, AttemptId>,
-    floor: state::Floor,
+    floor: phase::Floor,
     migration_drain: Option<MigrationDrain>,
     deliveries: BTreeMap<u64, effects_and_delivery::PendingDelivery>,
     clear: Option<ClearProgress>,
@@ -258,7 +312,7 @@ impl ChannelSettlement {
             }
             #[cfg(unix)]
             SettlementEvent::ConfirmNativeRefusal(NativeRefusal { attempt, reason }) => {
-                let reason = state::NoKeyQueueDebt::Refused(reason);
+                let reason = phase::NoKeyQueueDebt::Refused(reason);
                 let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
                 let live = current
                     .attribution
@@ -338,7 +392,7 @@ impl ChannelSettlement {
                     self.transition(&mut next, &attempt, &Command::MarkAbandoned, Origin::Live)?;
                 if changed {
                     let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
-                    live.queue_refusal = Some(state::NoKeyQueueDebt::Interrupted);
+                    live.queue_refusal = Some(phase::NoKeyQueueDebt::Interrupted);
                 }
                 changed
             }
@@ -454,7 +508,7 @@ impl ChannelSettlement {
                     {
                         return Err(Refusal::ForeignSource);
                     }
-                    state::bind_route(&mut next, &attempt, &handle, binding, from)?
+                    phase::bind_route(&mut next, &attempt, &handle, binding, from)?
                 } else {
                     false
                 };
@@ -566,13 +620,13 @@ impl ChannelSettlement {
             }
             #[cfg(unix)]
             SettlementEvent::SealSource { source: id, seal } => {
-                state::seal_route(&mut next, &id, seal)?
+                phase::seal_route(&mut next, &id, seal)?
             }
             #[cfg(unix)]
             SettlementEvent::ReleaseSource {
                 source: id,
                 release,
-            } => state::release_route(&mut next, &id, release)?,
+            } => phase::release_route(&mut next, &id, release)?,
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
             SettlementEvent::Delivery(event) => next.delivery_event(self.channel, event)?,
             SettlementEvent::Effect(event) => self.apply_effect(&mut next, event)?,
@@ -583,7 +637,7 @@ impl ChannelSettlement {
                     && next
                         .attempts
                         .values()
-                        .any(|a| state::obligation(&next.floor, a) == Obligation::Compressible)
+                        .any(|a| phase::obligation(&next.floor, a) == Obligation::Compressible)
             }
         };
         if !changed {
@@ -867,7 +921,7 @@ impl ChannelSettlement {
             attempt.phase = phase;
         }
         if let Some(source) = closed {
-            state::close_sealed_route(next, &source);
+            phase::close_sealed_route(next, &source);
         }
         Ok(true)
     }
@@ -932,7 +986,7 @@ fn close_source(state: &mut State, ordinal: u64) -> Result<bool, Refusal> {
             .phase
             .source()
             .is_some_and(|source| source.ordinal == ordinal)
-            && state::obligation(&state.floor, attempt) == Obligation::Debt
+            && phase::obligation(&state.floor, attempt) == Obligation::Debt
     });
     if live {
         return Err(Refusal::SourceLive);

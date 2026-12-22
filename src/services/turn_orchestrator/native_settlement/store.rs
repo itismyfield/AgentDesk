@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
@@ -6,9 +6,8 @@ use std::thread::JoinHandle;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Attempt, AttemptId, AttemptPhase, Budget, ChannelSettlement, ClearProgress, EffectDebt,
-    InputRecord, MigrationDrain, NativeControls, Refusal, RowKey, SettlementEvent, SourceBinding,
-    SourceId, SourceRoute, State, effects_and_delivery, state,
+    AttemptId, AttemptPhase, Budget, ChannelSettlement, Format4, MigrationDrain, Refusal,
+    SettlementEvent, SourceBinding, SourceId, SourceRoute, State,
 };
 #[cfg(unix)]
 use super::{SourceGrant, SourceRelease, SourceSeal};
@@ -17,55 +16,6 @@ use crate::services::discord::runtime_store::AtomicWriteContext;
 use crate::services::discord::runtime_store::durable_publish::{
     FlushStatus, critical_publish_status,
 };
-
-#[derive(Serialize, Deserialize)]
-struct Format4 {
-    revision: u64,
-    #[serde(with = "pairs")]
-    attempts: BTreeMap<AttemptId, Attempt>,
-    inputs: BTreeMap<u64, InputRecord>,
-    input_fence: u64,
-    #[serde(with = "pairs")]
-    rows: BTreeMap<RowKey, AttemptId>,
-    floor: state::Floor,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    migration_drain: Option<MigrationDrain>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "pairs")]
-    effects: BTreeMap<AttemptId, EffectDebt>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    deliveries: BTreeMap<u64, effects_and_delivery::PendingDelivery>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    clear: Option<ClearProgress>,
-    #[serde(default, skip_serializing_if = "NativeControls::is_empty")]
-    controls: NativeControls,
-}
-
-impl Format4 {
-    fn restore(self) -> Result<State, StoreError> {
-        let mut state = State {
-            revision: self.revision,
-            attempts: self.attempts,
-            inputs: self.inputs,
-            input_fence: self.input_fence,
-            rows: self.rows,
-            floor: self.floor,
-            migration_drain: self.migration_drain,
-            deliveries: self.deliveries,
-            clear: self.clear,
-            controls: self.controls,
-        };
-        for (id, debt) in self.effects {
-            state
-                .attempts
-                .get_mut(&id)
-                .ok_or_else(|| StoreError::Corrupt("orphan native effect".into()))?
-                .phase
-                .set_effect(debt)
-                .map_err(|_| StoreError::Corrupt("native effect outcome mismatch".into()))?;
-        }
-        Ok(state)
-    }
-}
 
 impl Serialize for State {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -94,15 +44,6 @@ impl Serialize for State {
             map.serialize_entry("controls", &self.controls)?;
         }
         map.end()
-    }
-}
-
-#[cfg(test)]
-impl<'de> Deserialize<'de> for State {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Format4::deserialize(deserializer)?
-            .restore()
-            .map_err(|e| serde::de::Error::custom(format!("{e:?}")))
     }
 }
 
@@ -979,7 +920,7 @@ impl ChannelStore {
         source: &SourceId,
         release: &SourceRelease,
     ) -> Result<(), StoreError> {
-        super::state::closing_ordinals(&self.settlement().committed, source, release)
+        super::phase::closing_ordinals(&self.settlement().committed, source, release)
             .map(drop)
             .map_err(StoreError::Refused)
     }

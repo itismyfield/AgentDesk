@@ -8,7 +8,7 @@ impl RetainedInput {
         enqueued: bool,
     ) -> Self {
         let mut original = original.clone();
-        original.entry = QueueEntry::default();
+        original.entry = Default::default();
         Self {
             input: InputAttempt {
                 identity: sources::identity(&original),

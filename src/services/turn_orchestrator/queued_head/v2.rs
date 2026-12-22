@@ -391,9 +391,9 @@ impl Owner {
             next.unfinished_handoff = None;
         }
         let mut original = next.items.first().ok_or("empty queue")?.clone();
-        original.entry = QueueEntry::default();
+        original.entry = Default::default();
         for follower in &mut payload.followers {
-            follower.entry = QueueEntry::default();
+            follower.entry = Default::default();
         }
         if let Some(hold) = next.readiness_hold(&original) {
             if let Some(cold) = &hold.cold_pane

@@ -18,7 +18,7 @@ pub(super) fn save_channel_queue_locked(
             channel_id.get()
         ));
     };
-    let ownerless = match queue_store::read(&path)? {
+    let ownerless = match super::super::queued_head::compat::read(&path)? {
         Some(SnapshotRead::ReadOnlyV2(snapshot)) if ownerless_v2_writable(provider, &snapshot) => {
             Some(snapshot)
         }
@@ -104,7 +104,7 @@ pub(super) fn load_channel_pending_queue_checked(
             channel_id.get()
         )
     })?;
-    let items = match queue_store::read(&path)? {
+    let items = match super::super::queued_head::compat::read(&path)? {
         None => return Ok((Vec::new(), None)),
         Some(SnapshotRead::Legacy(items, _)) => items,
         Some(SnapshotRead::ReadOnlyV2(snapshot)) if ownerless_v2_writable(provider, &snapshot) => {

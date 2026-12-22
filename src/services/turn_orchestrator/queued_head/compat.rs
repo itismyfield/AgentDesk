@@ -92,7 +92,65 @@ impl SnapshotV2 {
     }
 }
 
-pub use super::super::queue_store::inspect;
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ChannelQueueSnapshotV1 {
+    version: u32,
+    items: Vec<PendingQueueItem>,
+    #[serde(flatten)]
+    meta: SnapshotMeta,
+}
+
+pub fn snapshot_json(
+    items: Vec<PendingQueueItem>,
+    meta: Option<&SnapshotMeta>,
+) -> serde_json::Result<String> {
+    let Some(meta) = meta.cloned() else {
+        return serde_json::to_string_pretty(&items);
+    };
+    serde_json::to_string_pretty(&ChannelQueueSnapshotV1 {
+        version: 1,
+        items,
+        meta,
+    })
+}
+
+pub fn inspect(content: &str) -> Result<SnapshotRead, String> {
+    let value: serde_json::Value = serde_json::from_str(content).map_err(|e| e.to_string())?;
+    if value.is_array() {
+        return serde_json::from_value(value)
+            .map(|items| SnapshotRead::Legacy(items, None))
+            .map_err(|e| e.to_string());
+    }
+    if value.get("version").and_then(serde_json::Value::as_u64) == Some(2) {
+        return serde_json::from_value(value)
+            .map(SnapshotRead::ReadOnlyV2)
+            .map_err(|e| e.to_string());
+    }
+    let snapshot: ChannelQueueSnapshotV1 =
+        serde_json::from_str(content).map_err(|e| e.to_string())?;
+    if snapshot.version != 1 {
+        return Err(format!(
+            "unsupported queue snapshot version {}",
+            snapshot.version
+        ));
+    }
+    if let Some(head) = &snapshot.meta.head_injection {
+        let first = snapshot
+            .items
+            .first()
+            .ok_or("reserved snapshot has no head")?;
+        head.validate_original(first)?;
+    }
+    Ok(SnapshotRead::Legacy(
+        snapshot.items,
+        Some(Box::new(snapshot.meta)),
+    ))
+}
+pub(in crate::services::turn_orchestrator) fn read(
+    path: &Path,
+) -> Result<Option<SnapshotRead>, String> {
+    super::super::queue_store::read(path, inspect)
+}
 
 pub(crate) fn ownerless(provider: &ProviderKind) -> bool {
     !adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available(provider)
@@ -103,5 +161,10 @@ pub(crate) fn ownerless_v2_writable(provider: &ProviderKind, v2: &SnapshotV2) ->
 }
 
 pub fn require_legacy_write(path: &Path) -> Result<(), String> {
-    super::super::queue_store::legacy(path).map(drop)
+    match read(path)? {
+        Some(SnapshotRead::ReadOnlyV2(_)) => {
+            Err(format!("{} is a read-only V2 queue", path.display()))
+        }
+        _ => Ok(()),
+    }
 }

@@ -393,13 +393,12 @@ impl RefusalKey {
     }
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct QueueEntry {
-    pub(crate) binds: Vec<AdmissionBind>,
-    pub(crate) start_failures: u8,
-    pub(crate) retry: Option<Box<retry_wait::FrontRetry>>,
-    pub(crate) notice: Option<Box<HoldNotice>>,
-    pub(crate) readiness: Option<Box<ReadinessHold>>,
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FrontRetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<retry_wait::RetryWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host_retries: Option<retry_wait::HostRetryBudget>,
 }
 
 impl SnapshotV2 {

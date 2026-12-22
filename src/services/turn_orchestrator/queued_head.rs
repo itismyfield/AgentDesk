@@ -127,6 +127,15 @@ impl SnapshotMeta {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct QueueEntry {
+    pub(crate) binds: Vec<v2_types::AdmissionBind>,
+    pub(crate) start_failures: u8,
+    pub(crate) retry: Option<Box<v2_types::FrontRetry>>,
+    pub(crate) notice: Option<Box<v2_types::HoldNotice>>,
+    pub(crate) readiness: Option<Box<v2_types::ReadinessHold>>,
+}
+
 pub mod compat;
 pub mod v2;
 #[cfg(unix)]
@@ -154,9 +163,20 @@ pub use v2_types::retry_wait::RetryCause as RetryWaitCause;
 pub mod v2_types;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use super::pending_queue_persistence::queued_recovery::read_catalog;
-#[cfg(all(test, unix))]
-pub(super) use super::queue_store::parse_snapshot;
-pub use super::queue_store::snapshot_json;
+pub(super) fn legacy(path: &Path) -> Result<(Vec<PendingQueueItem>, Option<SnapshotMeta>), String> {
+    Ok(super::queue_store::read(path, parse_snapshot)?.unwrap_or_default())
+}
+
+pub(super) fn parse_snapshot(
+    content: &str,
+) -> Result<(Vec<PendingQueueItem>, Option<SnapshotMeta>), String> {
+    match compat::inspect(content)? {
+        compat::SnapshotRead::Legacy(items, meta) => Ok((items, meta.map(|m| *m))),
+        compat::SnapshotRead::ReadOnlyV2(_) => Err("read-only V2 queue".into()),
+    }
+}
+
+pub use compat::snapshot_json;
 
 /// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
 /// an error for a file that cannot be read or parsed, legacy or not.
@@ -164,7 +184,7 @@ fn read_snapshot_meta(
     path: &Path,
     writer: Option<&ProviderKind>,
 ) -> Result<Option<SnapshotMeta>, String> {
-    match super::queue_store::read(path).map_err(queue_unread)? {
+    match compat::read(path).map_err(queue_unread)? {
         None => Ok(None),
         Some(compat::SnapshotRead::Legacy(_, meta)) => {
             Ok(meta.map(|m| *m).filter(SnapshotMeta::is_set))
@@ -440,6 +460,56 @@ fn same_queue_payload(a: PendingQueueItem, b: PendingQueueItem) -> bool {
         serde_json::to_value(item).ok()
     };
     payload(a).is_some_and(|value| Some(value) == payload(b))
+}
+
+impl PersistedHeadInjection {
+    fn validate_original(&self, first: &PendingQueueItem) -> Result<(), String> {
+        for item in [first, &self.original] {
+            if item.message_id == 0
+                || item.author_id == 0
+                || item.channel_id.is_none_or(|channel| channel == 0)
+                || item.source_message_ids.contains(&0)
+                || item
+                    .source_text_segments
+                    .iter()
+                    .any(|segment| segment.message_id == 0)
+            {
+                return Err("reserved snapshot has an invalid zero identity".into());
+            }
+        }
+        let identity = |item: &PendingQueueItem| QueueIdentity {
+            primary: item.message_id,
+            queued_generation: item.queued_generation,
+            sources: (if item.source_message_ids.is_empty() {
+                vec![item.message_id]
+            } else {
+                item.source_message_ids.clone()
+            })
+            .into_iter()
+            .map(|message_id| SourceIdentity {
+                message_id,
+                queued_generation: item
+                    .source_message_queued_generations
+                    .iter()
+                    .find(|owner| owner.message_id == message_id)
+                    .map_or(item.queued_generation, |owner| owner.queued_generation),
+            })
+            .collect(),
+        };
+        if identity(first) != self.identity || identity(&self.original) != self.identity {
+            return Err("reserved snapshot source identity differs from its original".into());
+        }
+        let channel = first.channel_id.ok_or("reserved snapshot has no channel")?;
+        let item = super::pending_queue_persistence::pending_queue_item_to_intervention(
+            first.clone(),
+            std::time::SystemTime::now(),
+            Instant::now(),
+        );
+        if !is_head(self, &item, ChannelId::new(channel)) {
+            return Err("reserved snapshot payload differs from its original".into());
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn is_head(

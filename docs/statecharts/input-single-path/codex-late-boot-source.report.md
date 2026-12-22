@@ -22,7 +22,7 @@
 | 첫 부팅 | `runtime_bootstrap/recovery_flush.rs` → `restore.rs`의 `restore_tmux_watchers` | 부팅 watcher 복구와 `DeadSessionCleanup` 실행 |
 | 늦은 발견 | `source_tick.rs`의 `codex_source_phase` | 바인딩을 복원하고 확인된 소스의 입력 큐에 wake 1회 요청 |
 | 반복 tick | `source_tick.rs`의 `wake_exact_codex_owners` | 같은 (채널, tmux, source)의 바인딩 유지, wake 요청 1회, watcher 제출 0 |
-| 큐 kick | `queue_io/backstop.rs:218` | 소유자 있으면 `:812` owner wake, 없으면 지연 kick 후 `activity` 판독(정확한 source만 Idle) |
+| 큐 kick | `queue_io/backstop.rs:218` | 소유자 있으면 `wake_coalesced` owner wake, 없으면 지연 kick 후 `activity` 판독(정확한 source만 Idle) |
 
 ## TLC 결과 (tla2tools 1.7.4, `-deadlock`)
 

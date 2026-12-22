@@ -1287,3 +1287,14 @@ mod store {
         assert!(!store.settlement().input_not_sent(42));
     }
 }
+
+mod wire {
+    use super::*;
+    impl<'de> Deserialize<'de> for State {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            Format4::deserialize(deserializer)?
+                .restore()
+                .map_err(|e| serde::de::Error::custom(format!("{e:?}")))
+        }
+    }
+}
