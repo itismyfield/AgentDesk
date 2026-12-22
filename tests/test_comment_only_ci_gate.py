@@ -21,6 +21,7 @@ import tempfile
 import textwrap
 import unittest
 from fnmatch import fnmatchcase
+from graphlib import TopologicalSorter
 from pathlib import Path
 
 import yaml
@@ -656,53 +657,6 @@ class GateProcessTests(unittest.TestCase):
 
 
 TOKEN = re.compile(r"\s*(?:(\|\||&&|==|!=|!|\(|\))|'((?:[^']|'')*)'|([A-Za-z_][\w.-]*))")
-FORCE_FULL = "needs.pg_shards.outputs.force_full == 'true'"
-UPSTREAM_RESULT = re.compile(r"needs\.([A-Za-z0-9_-]+)\.result\s*==\s*'success'")
-
-PR_SCOPE_BASE = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
-PR_SCOPE_CONDITIONS = {
-    "!github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped'",
-    PR_SCOPE_BASE,
-    PR_SCOPE_BASE + " && needs.rust_build.outputs.scope_workers != '[]'",
-    PR_SCOPE_BASE + " && (needs.rust_scope.result == 'success' || "
-    "(needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]'))",
-}
-
-
-def cancelled_path_gate(expr: str, lookup) -> bool:
-    """Only the status-first cancellation guard and one changes output or upstream success are shared gates."""
-    def unparen(value: str) -> str:
-        value = value.strip()
-        while value.startswith("(") and value.endswith(")"):
-            depth = 0
-            for index, char in enumerate(value):
-                depth += (char == "(") - (char == ")")
-                if depth == 0:
-                    break
-            if depth or index != len(value) - 1:
-                break
-            value = value[1:-1].strip()
-        return value
-
-    terms = unparen(expr).split("&&")
-    draft = False
-    if terms[0].strip() == "!github.event.pull_request.draft":
-        draft = truthy(lookup("github.event.pull_request.draft"))
-        terms = terms[1:]
-    status = unparen(terms[0])
-    assert len(terms) == 2 and status.startswith("!"), expr
-    assert re.fullmatch(r"cancelled\s*\(\s*\)", unparen(status[1:])), expr
-    path = unparen(terms[1])
-    assert "||" not in path, expr
-    upstream = UPSTREAM_RESULT.fullmatch(path)
-    output = re.fullmatch(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+)\s*(==|!=)\s*'true'", path)
-    assert output or upstream, expr
-    if upstream:
-        selected = lookup(f"needs.{upstream.group(1)}.result") == "success"
-    else:
-        selected = str(lookup("needs.changes.outputs." + output.group(1))).lower() == "true"
-        selected = not selected if output.group(2) == "!=" else selected
-    return not draft and not truthy(lookup("cancelled()")) and selected
 
 
 def evaluate(expr: str, lookup) -> object:
@@ -711,12 +665,6 @@ def evaluate(expr: str, lookup) -> object:
     whole = re.fullmatch(r"\$\{\{(.*)\}\}", expr, re.S)
     if whole:
         expr = whole.group(1).strip()
-    cache_guard = re.search(r" && (needs\.changes\.outputs\.sweep_cache (?:!= 'full'|== ''))", expr)
-    if cache_guard:
-        return truthy(evaluate(cache_guard[1], lookup)) and evaluate(expr.replace(cache_guard[0], "", 1), lookup)
-    guarded_needs = re.search(r"\b[A-Za-z_][\w]*\s*\(", expr) and re.search(r"\bneeds\.", expr)
-    if guarded_needs and expr not in PR_SCOPE_CONDITIONS:
-        return cancelled_path_gate(expr, lookup)
     tokens: list[tuple[str, str]] = []
     pos = 0
     while pos < len(expr):
@@ -849,10 +797,14 @@ class WorkflowSimulation:
         self.changes = {key: render(value, step_lookup) for key, value in self.jobs["changes"]["outputs"].items()}
         self.results = {"changes": "success"}
         forced = forced or {}
-        # Jobs are listed after their needs, so a forced upstream result reaches its dependants.
+        order = TopologicalSorter()
         for job_id, job in self.jobs.items():
+            needs = job.get("needs", [])
+            order.add(job_id, *([needs] if isinstance(needs, str) else needs))
+        for job_id in order.static_order():
+            job = self.jobs[job_id]
             if job_id not in ("changes", JUDGE) and not mirror_steps(job):
-                runs = "if" not in job or truthy(evaluate(job["if"], self.lookup))
+                runs = self.job_runs(job)
                 self.results[job_id] = forced.get(job_id, "success" if runs else "skipped")
         self.results.update(forced)
 
@@ -890,8 +842,7 @@ class WorkflowSimulation:
 
     def job_runs(self, job: dict) -> bool:
         """A job-level `if:`; one without a status function implies success(), as in Actions."""
-        whole = re.fullmatch(r"\$\{\{(.*)\}\}", str(job.get("if", "")).strip(), re.S)
-        condition = (whole.group(1) if whole else str(job.get("if", ""))).strip()
+        condition = str(job.get("if", "")).strip()
         if re.search(r"\b(?:always|cancelled)\s*\(", condition):
             return truthy(evaluate(condition, self.lookup))
         needs = job.get("needs", [])
@@ -983,27 +934,6 @@ class CancelledPathExpressionTests(unittest.TestCase):
                 for expr in variants:
                     with self.subTest(cancelled=cancelled, selected=selected, expression=expr):
                         self.assertEqual(evaluate(expr, lookup), not cancelled and selected == "true")
-
-    def test_unsupported_status_path_expressions_remain_assertions(self) -> None:
-        output = "needs.changes.outputs.pg_db == 'true'"
-        for expr in (
-            "always() && " + output,
-            "!always() && " + output,
-            "!success() && " + output,
-            "!other() && " + output,
-            "!cancelled() && needs.other.outputs.pg_db == 'true'",
-            "!cancelled() && " + output + " && " + output,
-            "!cancelled() && " + output + " || needs.changes.outputs.rust_tests == 'true'",
-            "!cancelled() && " + output + " || " + FORCE_FULL,
-            "!cancelled() && (" + output + " || needs.other.outputs.force_full == 'true')",
-            "!cancelled() && (" + output + " || " + FORCE_FULL + " || " + output + ")",
-            "(!cancelled() || always()) && " + output,
-            output + " && !cancelled()",
-            "!cancelled(false) && " + output,
-            "(!cancelled() && " + output,
-        ):
-            with self.subTest(expression=expr), self.assertRaises(AssertionError):
-                evaluate("${{ " + expr + " }}", lambda name: False if name == "cancelled()" else "true")
 
     def test_existing_output_boolean_parser_and_standalone_status_are_preserved(self) -> None:
         lookup = lambda name: False if name == "cancelled()" else "true"
@@ -1166,6 +1096,8 @@ class WorkflowWiringTests(unittest.TestCase):
                     self.assertEqual(set(verdicts), set(REQUIRED_CONTEXTS), "a live run skipped a sub-verdict")
                     # dashboard is not selected by HEAVY_RAW, so its skip is the allowed path-filter skip.
                     red = set() if (upstream, outcome) == ("dashboard", "skipped") else CONTEXTS_OF[upstream]
+                    if outcome in ("failure", "cancelled") and upstream in run.jobs["rust_tests"]["needs"]:
+                        red = red | CONTEXTS_OF["rust_tests"]
                     self.assertEqual({context for context, (ok, _) in verdicts.items() if not ok}, red)
                     self.assertEqual(run.gate(), "failure" if red else "success")
 

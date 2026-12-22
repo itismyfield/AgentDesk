@@ -116,7 +116,7 @@ pub(in crate::services::discord) async fn dispatch_boot_with_provider_for_tests(
     checkpoint: impl FnOnce() + Send,
 ) -> Result<(), Error> {
     let submission = live_submission(provider, request, Vec::new());
-    super::dispatch_live_text_intake(deps, submission, checkpoint).await
+    super::dispatch_live_text_intake(deps, submission, Box::new(checkpoint)).await
 }
 
 pub(in crate::services::discord) fn pause_boot_preflight_for_tests(
@@ -154,7 +154,7 @@ pub(in crate::services::discord) async fn dispatch_boot_gate_for_tests(
     checkpoint: impl FnOnce() + Send,
 ) -> Result<(), Error> {
     let submission = live_submission(ProviderKind::Claude, request, Vec::new());
-    super::dispatch_o_hold_intake(deps, submission, checkpoint).await
+    super::dispatch_o_hold_intake(deps, submission, Box::new(checkpoint)).await
 }
 
 pub(in crate::services::discord) async fn dispatch_boot_payload_for_tests(
@@ -164,7 +164,7 @@ pub(in crate::services::discord) async fn dispatch_boot_payload_for_tests(
     checkpoint: impl FnOnce() + Send,
 ) -> Result<(), Error> {
     let submission = live_submission(ProviderKind::Claude, request, uploads);
-    super::dispatch_live_text_intake(deps, submission, checkpoint).await
+    super::dispatch_live_text_intake(deps, submission, Box::new(checkpoint)).await
 }
 
 pub(in crate::services::discord) fn override_boot_payload_for_tests(
