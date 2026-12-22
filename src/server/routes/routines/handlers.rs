@@ -257,6 +257,9 @@ pub async fn attach_routine(
     Json(body): Json<AttachRoutineBody>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
     let store = routine_store(&state)?;
+    if body.post_prompt == Some(None) {
+        return Err(unprocessable("post_prompt cannot be cleared".into()));
+    }
     let script_ref = body
         .script_ref
         .as_deref()
@@ -311,6 +314,7 @@ pub async fn attach_routine(
                 checkpoint: body.checkpoint,
                 discord_thread_id: body.discord_thread_id,
                 timeout_secs: None,
+                post_prompt: body.post_prompt.flatten(),
             },
             execution.as_ref(),
             DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
@@ -340,6 +344,9 @@ pub async fn patch_routine(
     Json(body): Json<PatchRoutineBody>,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(&state)?;
+    if body.post_prompt == Some(None) {
+        return Err(unprocessable("post_prompt cannot be cleared".into()));
+    }
     if let Some(Some(schedule)) = body.schedule.as_ref() {
         validate_schedule_request(Some(schedule))?;
     }

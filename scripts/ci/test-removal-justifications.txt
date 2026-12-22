@@ -21,8 +21,10 @@
 # Vitest buildSetupBody / buildDuplicateBody > preserves department_id null when unset | removed | #8466: the duplicate request no longer carries department_id, and the server inherits it from the source agent.
 adk-discord services::discord::formatting::restart_marker::tests::rejected_restart_marker_edit_reposts_once_after_reclaiming_continuations | removed | [platform=windows] The test calls the Unix-only tmux_restart_handoff module, which causes E0433 when compiling adk-discord lib tests for Windows. The test remains enabled on Linux and macOS (Refs #8705).
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::issue_4313_prompt_policy_contract | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
+adk-discord services::discord::receipt_settle::tests::native_turn_receipt_rejects_conflicting_identity_and_terminal_pg | removed | #9054: native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn_pg로 이름과 단언을 바꿔 첫 종결 보존과 다른 채널·provider 거절을 계속 검증한다.
 adk-engine api_caller_observability::tests::identity_consumption_fields_projection_excludes_authorization | removed | #10111: 루틴 삭제 API 전용 호출자 감사 기록 삭제
 adk-engine api_caller_observability::tests::manager_channel_flag_requires_matching_claimed_header | removed | #10111: 루틴 삭제 API 전용 호출자 감사 기록 삭제
+adk-engine services::krx_db_unix_tests::turns_receipt::native_cancel_still_conflicts_with_a_completed_row_that_consumed_origins_pg | removed | #9054: 영구 충돌을 고정하던 단언을 저장된 영수증 보존 확인으로 바꾸고 native_cancel_keeps_a_completed_row_that_consumed_origins_pg로 이름을 바꿨다.
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::message_outbox_recovery_tests::* | removed | #10111: 실패 알림 재발송 API와 감사 표 삭제
 adk-engine services::pr_summary::tests::* | removed | #10111: PR 요약 API와 캐시 삭제
@@ -49,6 +51,8 @@ adk-runtime services::tui_o::store::ledger::operator_resume_tests::operator_resu
 adk-runtime services::tui_o::store::restart_end::tests::failed_first_write_can_be_retried_without_an_end_or_duplicate | removed | keep-essential-tests-1202: 6범주 밖
 adk-runtime services::tui_o::writer::input_notices::tests::history_tests::empty_migration_cohort_still_floors_unfrozen_sources | removed | [platform=windows] The test requires the Unix-only crate::services::tui_o::writer::test_support::Harness, so it cannot compile on Windows. #[cfg(unix)] keeps it enabled on Linux and macOS (Refs #9064).
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
+agentdesk ke_routines_tests::execution_mode_pg::agent_routine_enqueues_one_input_in_the_bound_channel_or_a_new_thread_per_run_pg | removed | #9742: 입력 발신함 대신 채널·스레드에 3200자 원문이 한 번 직접 수락되고 표시는 별도 게시되는 결과를 검증한다.
+agentdesk ke_routines_tests::execution_mode_pg::failed_agent_input_insert_does_not_consume_the_checkpoint_pg | removed | #9742: 사라진 입력 발신함 삽입 오류 대신 실제 턴 수락 거절 시 failed, 체크포인트·quiet_until 미소비를 검증한다.
 agentdesk krx_db_tests::canonical_identity_pg::hosted_execution_bulk_cleanup_keeps_live_and_unknown_rows_pg | removed | #10111: 끊긴 세션 일괄 정리 API 삭제
 agentdesk krx_db_tests::canonical_identity_pg::hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg | removed | #10111: 끊긴 세션 일괄 정리 API 삭제
 agentdesk server::control_plane_auth_tests::tui_send_allows_loopback_without_bearer_when_protected | removed | #10111: /tui/send 삭제, 훅 경로 인증 시험은 남긴다
@@ -70,7 +74,6 @@ agentdesk server::routes::api_transport_tests::pg_less_docs_and_cron_bodies | re
 agentdesk server::routes::api_transport_tests::quota_contract_projects_local_cli_observations | removed | #10111: 할당량·검색 API 삭제
 agentdesk server::routes::api_transport_tests::quota_overview_preserves_reachable_nodes_when_a_peer_fails | removed | #10111: 할당량·검색 API 삭제
 agentdesk server::routes::api_transport_tests::search_requires_auth_and_redacts_results_pg | removed | #10111: 할당량·검색 API 삭제
-agentdesk server::routes::campaigns::tests::postgres_campaign_list_digest_preserves_home_counts_and_approvals_pg | removed | #10100: 호출자가 없는 GET /api/campaigns?view=digest 응답과 계산 질의를 삭제해 그 응답만 검사하던 시험을 함께 지웠다.
 agentdesk server::routes::docs::tests::root_docs_and_help_routes_keep_top_level_contract | removed | #10111: /api/help·세션 종료 기록 API 삭제, 문서 첫 화면은 root_docs_route_keeps_top_level_contract가 본다
 agentdesk server::routes::docs::tests::session_termination_events_docs_include_filters_and_response_shape | removed | #10111: /api/help·세션 종료 기록 API 삭제, 문서 첫 화면은 root_docs_route_keeps_top_level_contract가 본다
 agentdesk server::routes::health_api::tests::discord_bot_token_reload_router_rejects_non_loopback_auth_token_without_bearer | removed | #10111: 봇 토큰 재적재 API 삭제

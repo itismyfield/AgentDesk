@@ -1096,7 +1096,7 @@ mod tests {
             assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
         }
         assert!(idle_clear(root.path(), channel.get(), execution));
-        crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
         let joined = shared
             .turn_view_reconciler
             .ops()

@@ -67,6 +67,66 @@ async fn routine_modes_accept_channel_and_thread_and_reject_headless_pg() {
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn routine_post_prompt_defaults_preserves_and_updates_over_http_pg() {
+    let scripts = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
+    let peer = "100.64.0.1:1";
+    let path = "/api/routines";
+
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        path,
+        peer,
+        r#"{"script_ref":"daily.js","post_prompt":null}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(rows(&pool).await.is_empty());
+
+    for (request, expected) in [
+        (r#"{"script_ref":"daily.js"}"#, true),
+        (r#"{"script_ref":"quiet.js","post_prompt":false}"#, false),
+    ] {
+        let (status, _, created) = conditional_request(&app, "POST", path, peer, request).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["routine"]["post_prompt"], expected);
+        let id = created["routine"]["id"].as_str().unwrap();
+        let detail = format!("{path}/{id}");
+        let (status, _, preserved) =
+            conditional_request(&app, "PATCH", &detail, peer, r#"{"name":"Renamed"}"#).await;
+        assert_eq!(status, StatusCode::OK, "{preserved}");
+        assert_eq!(preserved["routine"]["post_prompt"], expected);
+
+        let (status, _, refused) =
+            conditional_request(&app, "PATCH", &detail, peer, r#"{"post_prompt":null}"#).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        let assert_listed = async |expected: bool| {
+            let (status, _, listed) = conditional_request(&app, "GET", path, peer, "").await;
+            assert_eq!(status, StatusCode::OK, "{listed}");
+            let row = listed["routines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap();
+            assert_eq!(row["post_prompt"], expected);
+        };
+        assert_listed(expected).await;
+
+        let update = json!({"post_prompt": !expected}).to_string();
+        let (status, _, patched) = conditional_request(&app, "PATCH", &detail, peer, &update).await;
+        assert_eq!(status, StatusCode::OK, "{patched}");
+        assert_eq!(patched["routine"]["post_prompt"], !expected);
+        assert_listed(!expected).await;
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[test]
 fn routine_requests_reject_retired_engine_options() {
     for field in [
@@ -761,14 +821,12 @@ async fn quickjs_routine_view_hides_retired_engine_options_pg() {
         "execution_compatibility": "legacy_fresh", "execution_mode": null, "expires_at": null,
         "id": "golden", "in_flight_run_id": null, "last_result": null, "last_run_at": null,
         "name": "daily", "next_due_at": null, "one_shot": false, "pause_reason": null,
+        "post_prompt": true,
         "runner": {"kind": "quickjs", "script_ref": "daily.js"}, "schedule": null,
         "script_ref": "daily.js", "status": "enabled",
         "updated_at": "2026-01-01T00:00:00Z", "wake_on_check": false,
     });
-    assert_eq!(
-        serde_json::to_string(&get_view(&state, "golden").await).unwrap(),
-        serde_json::to_string(&expected).unwrap()
-    );
+    assert_eq!(get_view(&state, "golden").await, expected);
 
     pool.close().await;
     db.drop().await;
@@ -840,6 +898,7 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
         name: "notify".into(),
         status: None,
         execution_strategy: "persistent".into(),
+        post_prompt: None,
         schedule: None,
         next_due_at: Some(due),
         checkpoint: None,

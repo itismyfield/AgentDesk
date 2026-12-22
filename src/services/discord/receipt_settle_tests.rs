@@ -317,7 +317,7 @@ async fn a_forced_stop_that_removes_the_row_records_the_cancel_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn native_turn_receipt_rejects_conflicting_identity_and_terminal_pg() {
+async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut original = row(&ProviderKind::Claude, 7_340_951, Some(ORIGIN));
@@ -381,15 +381,24 @@ async fn native_turn_receipt_rejects_conflicting_identity_and_terminal_pg() {
             "provider" => forged.provider = ProviderKind::Codex.as_str().into(),
             _ => unreachable!(),
         }
-        assert!(
+        assert_eq!(
             commit_native_receipt(&pool, &forged, &[axis.into()], confirmed, outcome)
                 .await
                 .is_err(),
+            matches!(axis, "channel" | "provider"),
             "{axis}"
         );
     }
     assert_eq!(
         receipt(&pool, &original).await,
-        Some((vec!["A-carried".into(), ORIGIN.into()], "completed".into()))
+        Some((
+            vec![
+                "A-carried".into(),
+                ORIGIN.into(),
+                "session".into(),
+                "started".into()
+            ],
+            "completed".into()
+        ))
     );
 }

@@ -26,9 +26,6 @@ fn resolve_rollout_enabled(authorized_outbox_path: bool, rollout_flag_enabled: b
     authorized_outbox_path && rollout_flag_enabled
 }
 
-/// Resolves the nonce for the <=2,000-character manual/v3 inline send path.
-/// Oversize attachment and chunk delivery return before this resolver and do
-/// not currently receive a Discord nonce.
 pub(super) fn resolve_headless_delivery_nonce(
     enabled: bool,
     source: &str,
