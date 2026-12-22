@@ -231,6 +231,10 @@ pub(crate) struct Controls {
     pub(crate) matched_line: Option<&'static str>,
 }
 
+static NAVIGATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)^(?:\S+ to [^·]+·\s*)*esc to (?:close|go back)$").unwrap()
+});
+
 pub(crate) fn controls(capture: &str) -> Controls {
     let (mut effort, mut adjust, mut confirm, mut allow, mut deny) =
         (false, false, None, false, false);
@@ -238,27 +242,24 @@ pub(crate) fn controls(capture: &str) -> Controls {
         let lower = line.to_lowercase();
         effort |= lower.contains("effort");
         adjust |= lower.contains(['←', '→']) && lower.contains("adjust");
-        let ascii = line.to_ascii_lowercase();
-        if ascii.contains("enter to confirm") {
+        if lower.contains("enter to confirm") {
             confirm = Some("Enter to confirm");
-        } else if ascii.contains("esc to cancel") {
+        } else if lower.contains("esc to cancel") {
             confirm = Some("Esc to cancel");
-        } else if ascii.contains("esc to close") {
-            confirm = Some("Esc to close");
-        } else if ascii.contains("esc to go back") {
-            confirm = Some("Esc to go back");
-        } else if ascii.contains("enter") && ascii.contains("select") {
+        } else if NAVIGATION.is_match(line) {
+            confirm = match lower.ends_with("close") {
+                true => Some("Esc to close"),
+                false => Some("Esc to go back"),
+            };
+        } else if lower.contains("enter") && lower.contains("select") {
             confirm = Some("Enter to select");
         }
-        allow |= ascii.contains("allow");
-        deny |= ascii.contains("deny") || ascii.contains("reject");
+        allow |= lower.contains("allow");
+        deny |= lower.contains("deny") || lower.contains("reject");
     }
     let selector = effort && adjust;
-    let matched_line = if selector {
-        Some("Effort")
-    } else {
-        confirm.or((allow && deny).then_some("Allow"))
-    };
+    let permission = (allow && deny).then_some("Allow");
+    let matched_line = selector.then_some("Effort").or(confirm).or(permission);
     Controls {
         selector,
         modal: matched_line.is_some(),
@@ -371,7 +372,7 @@ impl ModalScan {
         });
         static PANEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(concat!(
-                r"(?i)(?:^|·)\s*(?:❯\s*)?(?:press )?(?:esc to (?:cancel|close|go back)|enter to (?:confirm|select))\s*(?:·|$)",
+                r"(?i)(?:^|·)\s*(?:❯\s*)?(?:press )?(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
                 r"|^(?:❯\s*(?:\d+[.)]\s*)?|\d+[.)]\s*)(?:allow|deny|reject)\b",
                 r"|(?:(?:^|\?\s+)allow\s*(?:or|[/·])\s*(?:deny|reject)|^(?:allow|deny|reject))(?: (?:once|always|this time))?[.?]?$",
                 r"|^effort(?:$|\s{2,}|:|\s+.*[─\[])|^[←→/ ]+\s*(?:to )?adjust(?:$|\s*·|\s+enter to confirm)",
@@ -403,7 +404,7 @@ impl ModalScan {
             {
                 continue;
             }
-            if PANEL.is_match(line) {
+            if PANEL.is_match(line) || NAVIGATION.is_match(line) {
                 panel.push(line);
             }
         }

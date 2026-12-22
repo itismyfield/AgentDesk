@@ -265,14 +265,13 @@ fn option(line: &str) -> Option<&str> {
 }
 
 fn modal_legend(lower: &str) -> bool {
-    [
-        "enter to confirm",
-        "esc to cancel",
-        "press enter to continue",
-        "enter continue",
-    ]
-    .iter()
-    .any(|hint| lower.contains(hint))
+    let hint = lower.strip_prefix("press ").unwrap_or(lower);
+    let first = hint.split(" · ").next().unwrap_or_default();
+    let action = first.strip_suffix(" or esc to cancel").unwrap_or(first);
+    matches!(
+        action,
+        "enter to confirm" | "esc to cancel" | "enter to continue" | "enter continue"
+    )
 }
 
 fn selected_choice(line: &str) -> bool {
