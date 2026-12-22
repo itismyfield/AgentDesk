@@ -445,7 +445,7 @@ pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
 }
 
 #[cfg(unix)]
-pub(crate) fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
+fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
     let source = Source::recorded(binding)?;
     let stamp = source.stamp()?;
     let mut previous = ledger()

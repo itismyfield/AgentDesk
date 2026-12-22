@@ -1332,7 +1332,7 @@ fn an_idle_claude_session_expires_on_the_records_claude_really_writes() {
         ("oversized trailing attachment", None, decide(&large, false)),
         (
             "runtime binding left on another file",
-            None,
+            Some("claude_background_unknown"),
             decide(&|_| String::new(), true),
         ),
         (
@@ -1392,6 +1392,26 @@ fn an_idle_claude_session_expires_on_the_records_claude_really_writes() {
     ));
     cases.retain(|(_, expected, got)| expected != got);
     assert!(cases.is_empty(), "(case, expected, got): {cases:#?}");
+}
+
+#[test]
+fn idle_cleanup_rejects_a_runtime_id_missing_from_the_pinned_path() {
+    use crate::services::tui_prompt_dedupe::{
+        register_tmux_runtime_binding, runtime_binding_for_tmux_session,
+    };
+
+    let claude = idle_claude();
+    let target = herdr_registry::registry().target(&claude.row).unwrap();
+    let reason = || {
+        let proven = target.idle_cleanup_proven(&claude.row, 360);
+        proven.err().map(|why| why.as_str())
+    };
+    assert_eq!(reason(), None);
+    let mut binding = runtime_binding_for_tmux_session(IDLE_CLAUDE).unwrap();
+    assert_eq!(std::path::Path::new(&binding.output_path), claude.path);
+    binding.session_id = None;
+    register_tmux_runtime_binding(IDLE_CLAUDE, binding);
+    assert_eq!(reason(), Some("claude_background_unknown"));
 }
 
 #[test]

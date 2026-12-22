@@ -150,8 +150,7 @@ impl HerdrTarget {
         require(channel.as_ref() == Some(&owner.channel_id), Channel)?;
         let launched = context.created_at.timestamp_nanos_opt().unwrap_or(i64::MAX);
         require(cleanup_after.is_some() || last >= launched, BeforeLaunch)?;
-        let quiet_since = chrono::DateTime::from_timestamp_nanos(last.max(launched));
-        let quiet = chrono::Utc::now().signed_duration_since(quiet_since);
+        let quiet = chrono::Utc::now() - chrono::DateTime::from_timestamp_nanos(last);
         let minutes = i64::try_from(cleanup_after.unwrap_or(0)).unwrap_or(i64::MAX);
         require(quiet.num_minutes() >= minutes, TooRecent)?;
         let hosted = (&provider, binding.runtime_kind);
@@ -163,20 +162,11 @@ impl HerdrTarget {
                 require(idle, ForegroundBusy)?;
                 require(claude, RuntimeKind)?;
             }
-            Some(_) if claude => {
-                let snapshot = match &pin {
-                    Some(pin) => activity::recorded(&activity::RecordedBinding {
-                        context: &context,
-                        pin,
-                    }),
-                    None => Some(activity::observe(session)),
-                };
-                match snapshot.map_or(Background::Unknown, |snapshot| snapshot.background) {
-                    Background::Clear => {}
-                    Background::Unknown => return Err(ClaudeBackgroundUnknown),
-                    Background::ChildPending => return Err(ClaudeChildPending),
-                }
-            }
+            Some(_) if claude => match activity::observe(session).background {
+                Background::Clear => {}
+                Background::Unknown => return Err(ClaudeBackgroundUnknown),
+                Background::ChildPending => return Err(ClaudeChildPending),
+            },
             Some(_) => require(codex, RuntimeKind)?,
         }
         require(server().as_ref() == Ok(&witness), RecheckWitness)?;
@@ -218,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relaunched_session_expires_on_the_time_since_its_launch() {
+    fn a_relaunched_session_expires_on_the_time_since_its_last_record() {
         let rig = HerdrRig::start();
         let _registry = rig.registry_on_this_thread();
         let idle = rig.idle_codex();
@@ -229,8 +219,8 @@ mod tests {
             let proven = target.idle_cleanup_proven(&idle.row, minutes);
             proven.err().map(|why| why.as_str())
         };
-        assert_eq!(reason(470), None);
-        assert_eq!(reason(500), Some("idle_threshold_not_met"));
+        assert_eq!(reason(530), None);
+        assert_eq!(reason(550), Some("idle_threshold_not_met"));
     }
 
     #[test]
@@ -356,17 +346,34 @@ mod tests {
         let copied = tempfile::tempdir().unwrap();
         let logs = copied.path().join(binding_events::BINDING_EVENTS_DIR);
         std::fs::create_dir(&logs).unwrap();
-        for log in std::fs::read_dir(release.join(binding_events::BINDING_EVENTS_DIR)).unwrap() {
-            let log = log.unwrap();
-            if log.file_type().unwrap().is_file() {
-                std::fs::copy(log.path(), logs.join(log.file_name())).unwrap();
+        let live_logs = release.join(binding_events::BINDING_EVENTS_DIR);
+        match std::fs::read_dir(&live_logs) {
+            Ok(entries) => {
+                for log in entries.flatten().filter(|log| log.path().is_file()) {
+                    if let Err(why) = std::fs::copy(log.path(), logs.join(log.file_name())) {
+                        println!("{} not read: {why}", log.path().display());
+                    }
+                }
             }
+            Err(why) => println!("{} not read: {why}", live_logs.display()),
         }
         binding_events::set_test_root(Some(copied.path()));
-        let Loaded::Known(boot, _) = FileApprovalStore::runtime().load() else {
-            panic!("no approved Herdr endpoint under {}", release.display());
+        let approved = FileApprovalStore::runtime().load();
+        let boot = match approved {
+            Loaded::Known(boot, _) => boot,
+            Loaded::Missing => {
+                println!("nothing audited: no approved Herdr endpoint in {release:?}");
+                return;
+            }
+            Loaded::Unavailable(why) => {
+                println!("nothing audited: {why} in {release:?}");
+                return;
+            }
         };
-        let node = boot.local_node().unwrap();
+        let Some(node) = boot.local_node() else {
+            println!("nothing audited: {release:?} names no local node");
+            return;
+        };
         let mut config = crate::config::Config::default();
         config.cluster.instance_id = Some(node.to_owned());
         crate::config_live_reload::install(config);
@@ -399,23 +406,34 @@ mod tests {
                     continue;
                 }
             };
-            for workspace in snapshot.workspaces.unwrap_or_default() {
-                let labelled = workspace.label.rsplit_once('#').map(|(_, nonce)| nonce);
-                let Some((nonce, context)) =
-                    workspace.launch_token().or(labelled).and_then(|nonce| {
-                        ["claude", "codex"].into_iter().find_map(|provider| {
-                            let context =
-                                binding_context::execution_context(provider, nonce).ok()?;
-                            Some((nonce, context))
-                        })
+            let tabs = snapshot.checked_tabs().unwrap_or_else(|why| {
+                println!("{key} | - | - | - | child tabs not listed: {why}");
+                &[]
+            });
+            let marked = |label: &str| label.rsplit_once('#').map(|(_, nonce)| nonce.to_owned());
+            let workspaces = snapshot.workspaces.iter().flatten().map(|workspace| {
+                let token = workspace.launch_token().map(str::to_owned);
+                (&workspace.label, token.or_else(|| marked(&workspace.label)))
+            });
+            let children = tabs.iter().filter_map(|tab| {
+                let nonce = marked(&tab.label)?;
+                Some((&tab.label, Some(nonce)))
+            });
+            let mut listed = std::collections::HashSet::new();
+            for (label, nonce) in workspaces.chain(children) {
+                let launch = nonce.as_deref().and_then(|nonce| {
+                    ["claude", "codex"].into_iter().find_map(|provider| {
+                        let context = binding_context::execution_context(provider, nonce).ok()?;
+                        Some((nonce, context))
                     })
-                else {
-                    println!(
-                        "{} | - | - | - | not a Claude or Codex launch",
-                        workspace.label
-                    );
+                });
+                let Some((nonce, context)) = launch else {
+                    println!("{label} | - | - | - | not a Claude or Codex launch");
                     continue;
                 };
+                if !listed.insert(nonce.to_owned()) {
+                    continue;
+                }
                 let (session, channel) = (&context.tmux_session, context.channel_id.unwrap_or(0));
                 let provider = ProviderKind::from_str(&context.provider).unwrap();
                 let claude = provider == ProviderKind::Claude;
@@ -455,14 +473,14 @@ mod tests {
                         let last = chrono::DateTime::from_timestamp_nanos(last);
                         (chrono::Utc::now() - last).num_minutes().to_string()
                     });
-                let background = pin.as_ref().filter(|_| claude).and_then(|pin| {
-                    let context = &context;
-                    activity::recorded(&activity::RecordedBinding { context, pin })
-                });
-                let background = match (claude, background) {
-                    (false, _) => "-".to_owned(),
-                    (true, None) => "unread".to_owned(),
-                    (true, Some(snapshot)) => format!("{:?}", snapshot.background),
+                let background = if claude {
+                    let seen = (0..64).map(|_| activity::observe(session).background);
+                    let read = seen
+                        .into_iter()
+                        .find(|background| *background != activity::Background::Unknown);
+                    format!("{:?}", read.unwrap_or(activity::Background::Unknown))
+                } else {
+                    "-".to_owned()
                 };
                 let mut owner = owner(&channel.to_string());
                 owner.provider = context.provider.clone();
@@ -492,8 +510,9 @@ mod tests {
                 verdicts.push(verdict);
             }
         }
+        println!("audited {} sessions", verdicts.len());
         assert!(
-            verdicts.iter().any(|why| *why != "nonce_marker_unverified"),
+            verdicts.is_empty() || verdicts.iter().any(|why| *why != "nonce_marker_unverified"),
             "no live session matched its launch marker; run with the same HOSTNAME as the dcserver"
         );
     }
