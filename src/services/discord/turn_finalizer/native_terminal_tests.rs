@@ -311,46 +311,13 @@ pub(super) async fn bound_herdr_session(
     channel: u64,
     target: &serde_json::Value,
 ) {
-    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
 
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return;
-    };
-    let mut owner = test_support::owner(&channel.to_string());
-    owner.discord_token_hash.clone_from(&shared.token_hash);
-    owner.provider = shared.provider.as_str().into();
-    owner.logical_key = target["owner"].as_str().unwrap().into();
-    owner.runtime_root = target["root"].as_str().unwrap().into();
-    let nonce = target["execution_nonce"].as_str().unwrap();
-    let mut hosted = test_support::record(&owner, nonce, HostedState::Bound);
-    hosted
-        .expected
-        .as_mut()
-        .unwrap()
-        .binding_provider
-        .clone_from(&owner.provider);
-    insert_bound_session(pool, &hosted).await;
-}
-
-async fn insert_bound_session(
-    pool: &sqlx::PgPool,
-    hosted: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-) {
-    let owner = &hosted.owner;
-    let channel = &owner.channel_id;
-    sqlx::query(
-        "INSERT INTO sessions
-         (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution)
-         VALUES ($1, $5, 'idle', 'discord_channel', $2, $3, $4)",
-    )
-    .bind(format!("{}/{}/{}:fixture-{channel}", owner.provider, owner.discord_token_hash, owner.owner_node))
-    .bind(&owner.discord_token_hash)
-    .bind(channel)
-    .bind(serde_json::to_value(hosted).unwrap())
-    .bind(&owner.provider)
-    .execute(pool)
-    .await
-    .unwrap();
+    if let Some(pool) = shared.pg_pool.as_ref() {
+        let provider = shared.provider.as_str();
+        test_support::insert_herdr_target(pool, provider, &shared.token_hash, channel, target)
+            .await;
+    }
 }
 
 async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig, channel: u64) {
@@ -376,7 +343,7 @@ async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig,
         pane_id: PANE.into(),
     });
     hosted.expected = Some(rig.expected(NONCE));
-    insert_bound_session(pool, &hosted).await;
+    test_support::insert_session(pool, &hosted).await;
     rig.show_panes(&[]);
     rig.exists(PROVIDER, false);
 }
