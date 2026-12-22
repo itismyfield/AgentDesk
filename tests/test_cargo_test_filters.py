@@ -17,7 +17,7 @@ class CargoTestFilters(unittest.TestCase):
     def test_checked_in_workflows_run_whole_targets(self) -> None:
         self.assertEqual(F.findings(ROOT), [])
 
-    def test_a_name_filter_or_expansion_in_any_of_the_three_workflows_fails(self) -> None:
+    def test_a_name_filter_or_expansion_in_any_checked_workflow_fails(self) -> None:
         main_cmd = "cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres\n"
         nightly_cmd = "cargo test --bins --examples --test '*' -- --skip _pg --skip pg_ --skip postgres\n"
         cases = (
@@ -51,7 +51,7 @@ class CargoTestFilters(unittest.TestCase):
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn(workflow, errors[0])
                 self.assertIn(word, errors[0])
-        self.assertEqual(copies.call_count, 3)
+        self.assertEqual(copies.call_count, 4)
 
     def test_values_libtest_options_and_the_allowed_doctest_are_not_filters(self) -> None:
         for script in ("cargo test --test e2e -- --test-threads=1 2>&1 | tee log",

@@ -180,39 +180,33 @@ pub(super) fn submit_owned(
         _ => serde_json::json!({"kind":"pre_source","expected_session_id":attached.session_id,
             "expected_transcript":transcript,"binding_watermark":null}),
     };
-    let slot = Arc::new(std::sync::Mutex::new(None));
-    let (ticket, cancel, sender) = (slot.clone(), turn.cancel.clone(), sender.clone());
-    let epoch_scope = clear_epoch::current();
+    let (cancel, sender) = (turn.cancel.clone(), sender.clone());
     let nonce = attached.nonce.clone();
     let notice = post.map(|post| Arc::new(move |hold: &str| post(&nonce, hold)) as Arc<Notice>);
-    let submit = Box::new(move |frame: String| {
-        let _epoch = clear_epoch::install(epoch_scope);
-        guarded_outcome::capture_preparation(|| {
-            let notice = notice.as_deref();
-            let written = write(
-                &logical,
-                cancel.as_deref(),
-                attached,
-                &frame,
-                &sender,
-                notice,
-            )?;
-            let submitted = written.ok_or_else(|| {
-                before_payload(&logical, "input cancelled before first key", None)
-            })?;
-            *ticket.lock().unwrap_or_else(|e| e.into_inner()) = Some(submitted);
-            Ok(())
-        })
-    });
-    hook(
+    crate::services::claude_tui::owner_input::run_herdr_hook(
+        hook,
         lineage,
         target,
         source,
-        Some(format!("{socket}#{pane}")),
-        submit,
-    )?;
-    let submitted = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    submitted.ok_or_else(|| "herdr turn: the owner submitted without a ticket".into())
+        format!("{socket}#{pane}"),
+        clear_epoch::scoped_effect(move |frame: String| {
+            guarded_outcome::capture_preparation_value(|| {
+                let notice = notice.as_deref();
+                let written = write(
+                    &logical,
+                    cancel.as_deref(),
+                    attached,
+                    &frame,
+                    &sender,
+                    notice,
+                )?;
+                let submitted = written.ok_or_else(|| {
+                    before_payload(&logical, "input cancelled before first key", None)
+                })?;
+                Ok(submitted)
+            })
+        }),
+    )
 }
 
 /// The direct submit, for tests outside this module.
@@ -616,14 +610,12 @@ pub(super) fn observe(
     if child && !first_record(path, &attached.session_id, None) {
         return Err("child transcript identity unverified".into());
     }
-    let binding = |last_offset| TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: transcript.clone(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some(attached.session_id.clone()),
-        last_offset,
-        relay_last_offset: None,
+    let binding = |last_offset| {
+        TuiRuntimeBinding::claude(
+            transcript.clone(),
+            Some(attached.session_id.clone()),
+            last_offset,
+        )
     };
     // Resolve and verify the launch source before the first read exposes the busy turn.
     let mut bound = attached.bound;
