@@ -116,7 +116,11 @@ fn local_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool)
             == ProviderSessionDriver::TuiHosting
 }
 
-fn herdr_claude_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool) -> bool {
+pub(in crate::services::discord::commands) fn herdr_claude_tui(
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    herdr: bool,
+) -> bool {
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel,
     };
@@ -226,7 +230,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
     shared.check_settings_owner(provider, channel).await?;
     let herdr = herdr_now(shared, provider, channel).await;
     let local = local_tui(provider, channel, herdr);
-    let claude_launch = level == "ultra" && herdr_claude_tui(provider, channel, herdr);
+    let claude_launch = herdr_claude_tui(provider, channel, herdr);
     if !local && !claude_launch && !herdr_codex(provider, channel, herdr) {
         return Err(io::Error::other(not_local(provider)));
     }

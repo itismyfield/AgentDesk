@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 
-use super::super::config::provider_settings::ProviderSettingsExt;
+use super::super::config::{herdr_claude_tui, provider_settings::ProviderSettingsExt};
 use super::SharedData;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, host_input, input};
@@ -25,6 +25,98 @@ pub(super) fn command_wait() -> Duration {
 }
 
 type Target = (HerdrTarget, String, String);
+type Identity = (Option<String>, Option<String>, Option<String>);
+
+pub(in crate::services::discord::commands) async fn dormant(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> bool {
+    #[cfg(unix)]
+    {
+        let provider = ProviderKind::Claude;
+        let live = super::super::effort_restart::live_execution;
+        herdr_claude_tui(&provider, channel, true)
+            && matches!(live(shared, &provider, channel).await, Ok(None))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (shared, channel);
+        false
+    }
+}
+
+pub(super) async fn save_dormant_effort(
+    shared: &Arc<SharedData>,
+    token: &str,
+    channel: ChannelId,
+    level: &str,
+) -> Option<std::io::Result<bool>> {
+    let transition = shared.session_transition_locks.lock(channel);
+    let _transition = transition.lock().await;
+    if !dormant(shared, channel).await {
+        return None;
+    }
+    let save = super::super::config::update_channel_effort;
+    Some(save(shared, token, channel, &ProviderKind::Claude, level).await)
+}
+
+async fn identity(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<(String, String, String), String> {
+    let loaded = {
+        let core = shared.core.lock().await;
+        core.sessions
+            .get(&channel)
+            .filter(|session| session.session_id.is_some() || session.current_path.is_some())
+            .map(|session| {
+                (
+                    session.session_id.clone(),
+                    session.current_path.clone(),
+                    session.channel_name.clone(),
+                )
+            })
+    };
+    let (native, cwd, name) = match loaded {
+        Some(loaded) => loaded,
+        None => recorded_identity(shared, provider, channel).await?,
+    };
+    Ok((
+        native.ok_or("pane session_id 없음")?,
+        cwd.ok_or("채널 cwd 없음")?,
+        name.ok_or("pane logical key 없음")?,
+    ))
+}
+
+#[cfg(unix)]
+async fn recorded_identity(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<Identity, String> {
+    let live = super::super::effort_restart::live_execution(shared, provider, channel)
+        .await?
+        .ok_or("live pane 세션 없음")?;
+    let (native, cwd): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT claude_session_id, cwd FROM sessions WHERE session_key = $1")
+            .bind(&live.key)
+            .fetch_one(&live.pool)
+            .await
+            .map_err(|e| format!("pane 실행 메타데이터: {e}"))?;
+    let parse = crate::services::provider::parse_provider_and_channel_from_tmux_name;
+    let name = parse(&live.record.owner.logical_key).map(|(_, name)| name);
+    Ok((native, cwd, name))
+}
+
+#[cfg(not(unix))]
+async fn recorded_identity(
+    _: &SharedData,
+    _: &ProviderKind,
+    _: ChannelId,
+) -> Result<Identity, String> {
+    Err("live pane 세션 없음".into())
+}
 
 async fn target(shared: &SharedData, channel: ChannelId) -> Result<Target, String> {
     target_at(shared, &ProviderKind::Claude, channel, None).await
@@ -40,18 +132,7 @@ pub(super) async fn target_at(
         .check_settings_owner(provider, channel)
         .await
         .map_err(|e| e.to_string())?;
-    let (native, cwd, name) = {
-        let core = shared.core.lock().await;
-        let session = core.sessions.get(&channel).ok_or("live pane 세션 없음")?;
-        (
-            session.session_id.clone().ok_or("pane session_id 없음")?,
-            session.current_path.clone().ok_or("채널 cwd 없음")?,
-            session
-                .channel_name
-                .clone()
-                .ok_or("pane logical key 없음")?,
-        )
-    };
+    let (native, cwd, name) = identity(shared, provider, channel).await?;
     let logical = provider.build_tmux_session_name(&name);
     let pool = shared.pg_pool.as_ref().ok_or("pane 소유 기록 DB 없음")?;
     let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup(
@@ -274,17 +355,7 @@ pub(in crate::services::discord::commands) async fn fast(
     (channel, store): (ChannelId, ChannelId),
     desired: Option<bool>,
 ) -> Result<(bool, bool), String> {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    if resolve_provider_session_selection_with_channel(
-        &ProviderKind::Claude,
-        true,
-        Some(channel.get()),
-    )
-    .driver
-        != ProviderSessionDriver::TuiHosting
-    {
+    if !herdr_claude_tui(&ProviderKind::Claude, channel, true) {
         return Err("Herdr /fast는 live Claude TUI pane에서만 지원합니다.".into());
     }
     let apply = move |pane: &HerdrTarget, native: &str, after, timeout| {

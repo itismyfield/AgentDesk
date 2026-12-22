@@ -733,6 +733,105 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
     });
 }
 
+impl Fixture {
+    async fn restart_dcserver(&self) {
+        self.shared.core.lock().await.sessions.clear();
+    }
+
+    async fn record_execution(&self, state: HostedState) {
+        let mut record = self.bound.clone();
+        record.state = state;
+        sqlx::query("UPDATE sessions SET hosted_execution=$1")
+            .bind(serde_json::to_value(&record).unwrap())
+            .execute(self.shared.pg_pool.as_ref().unwrap())
+            .await
+            .unwrap();
+    }
+
+    async fn next_launch(&self) -> (Option<String>, Option<bool>) {
+        use super::super::config::{channel_fast_mode_setting, channel_model_and_effort};
+        let channel = ChannelId::new(CHANNEL);
+        let (_, effort) =
+            channel_model_and_effort(&self.shared, &ProviderKind::Claude, channel).await;
+        (
+            effort,
+            channel_fast_mode_setting(&self.shared, channel).await,
+        )
+    }
+}
+
+#[test]
+fn herdr_effort_on_a_dormant_channel_runs_from_the_next_message_pg() {
+    with_fast_rig(|rig, _, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            fx.record_execution(HostedState::Retired).await;
+            for (level, restarted) in [("medium", false), ("high", true)] {
+                if restarted {
+                    fx.restart_dcserver().await;
+                }
+                let notice = short_wait(fx.command_level(level)).await;
+                assert_eq!(
+                    notice,
+                    format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                );
+                assert_eq!(fx.next_launch().await.0.as_deref(), Some(level));
+            }
+            assert!(rig.sends().is_empty());
+            assert!(
+                fx.shared
+                    .settings
+                    .read()
+                    .await
+                    .channel_relaunch_pending
+                    .is_empty()
+            );
+
+            fx.record_execution(HostedState::Bound).await;
+            fx.record_on_confirm(
+                rig,
+                json!({"session_id":native(),"written_at":"fresh","effort":{"level":"low"}}),
+            );
+            let notice = fx.command_level("low").await;
+            assert!(notice.contains("effort를 `low`로 적용했습니다"), "{notice}");
+            assert_eq!(typed(&rig.sends()), ["/effort low", "enter"]);
+            fx.record_execution(HostedState::Retired).await;
+            assert_eq!(fx.next_launch().await.0.as_deref(), Some("low"));
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
+fn herdr_fast_on_a_dormant_channel_runs_from_the_next_message_pg() {
+    with_fast_rig(|rig, _, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            fx.record_execution(HostedState::Retired).await;
+            fx.restart_dcserver().await;
+            for enabled in [true, false] {
+                let notice = fx.fast(rig, CHANNEL, CHANNEL, None, None).await;
+                assert_eq!(
+                    notice,
+                    format!("fast mode를 `{enabled}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                );
+                assert_eq!(fx.next_launch().await.1, Some(enabled));
+            }
+            assert!(rig.sends().is_empty());
+            assert!(fx.shared.overrides.session_reset_pending.is_empty());
+            assert!(
+                fx.shared
+                    .settings
+                    .read()
+                    .await
+                    .channel_fast_mode_reset_pending
+                    .is_empty()
+            );
+            fx.finish().await;
+        })
+    });
+}
+
 const FAST_PICKER: &str = "↯ Fast mode\n  Fast mode  OFF  $8/$40 per Mtok\nSpace to toggle · Enter to confirm · Esc to cancel";
 
 #[test]
@@ -880,6 +979,7 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
                 system_prompt: None,
                 model: None,
                 effort: None,
+                fast_mode: None,
                 hook_endpoint: None,
                 cancel: None,
             };
