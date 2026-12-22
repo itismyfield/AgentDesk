@@ -21,7 +21,7 @@ export const WORKSPACES: readonly WorkspaceEntry[] = [
 ];
 
 const DEFAULT_WORKSPACE: WorkspaceId = "agentdesk";
-const isWorkspaceId = (value: unknown): value is WorkspaceId => WORKSPACES.some((entry) => entry.id === value);
+export const isWorkspaceId = (value: unknown): value is WorkspaceId => WORKSPACES.some((entry) => entry.id === value);
 
 export interface ProjectLike {
   workspace?: unknown;

@@ -5,6 +5,8 @@ import { BrowserRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getCampaignDetail, getCampaigns, updateCampaignNode, type Campaign } from "../../api/campaigns";
 import { ApiRequestError } from "../../api/httpClient";
+import { WorkspaceSwitcher } from "../projects/WorkspaceSwitcher";
+import { ProjectScopeProvider } from "../projects/workspaces";
 import CampaignsPanel from "./CampaignsPanel";
 import { makeCampaignNode, makeLargeCampaign } from "./campaignTestFixtures";
 
@@ -184,6 +186,41 @@ it("retries the open project itself and keeps its failure off the list", async (
   await poll(new Error("Offline"));
   await go("/projects");
   expect(page()).not.toContain("Offline");
+});
+
+it("treats an open project as gone once the server says it was deleted", async () => {
+  await render();
+  await poll(new ApiRequestError("Not found", { status: 404 }));
+  expect(page()).toContain("This project was not found.");
+  expect(container.querySelector("[data-testid=campaign-delete-trigger]")).toBeNull();
+});
+
+it("brings the workspace back with the browser history", async () => {
+  window.localStorage.clear();
+  window.history.replaceState(null, "", "/projects");
+  await act(async () => root.render(
+    <BrowserRouter>
+      <ProjectScopeProvider digest={{ data: { legacy: [] }, failed: false, at: null }}>
+        <WorkspaceSwitcher isKo={false} />
+        <CampaignsPanel language="en" />
+      </ProjectScopeProvider>
+    </BrowserRouter>,
+  ));
+  const rows = () => container.querySelectorAll("[data-campaign-key]").length;
+  const pop = (state: unknown) => act(async () => {
+    window.history.replaceState(state, "", "/projects");
+    window.dispatchEvent(new PopStateEvent("popstate", { state }));
+  });
+  const first = window.history.state;
+  expect(rows()).toBeGreaterThan(0);
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-testid=workspace-switcher]")!.click());
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]")].find((item) => item.textContent?.includes("Daily"))!.click());
+  const second = window.history.state;
+  expect(rows()).toBe(0);
+  await pop(first);
+  expect(rows()).toBeGreaterThan(0);
+  await pop(second);
+  expect(rows()).toBe(0);
 });
 
 it("opens a project created after the list was read", async () => {

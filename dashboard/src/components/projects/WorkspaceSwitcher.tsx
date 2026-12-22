@@ -1,6 +1,6 @@
 import { Check, ChevronsUpDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { matchPath, useLocation, useNavigate } from "react-router";
 import { ROW_HOVER_CLASS, cn } from "../common/KitPrimitives";
 import { focusMenuItem, handleMenuKeys } from "../common/menuKeys";
 import { WORKSPACES, useProjectScope, type WorkspaceEntry } from "./workspaces";
@@ -52,7 +52,7 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
     trigger.current?.focus();
     if (id === workspace.id) return;
     selectWorkspace(id);
-    if (pathname.startsWith("/projects")) void navigate("/projects");
+    if (matchPath({ path: "/projects", end: false }, pathname)) void navigate("/projects", { state: { workspace: id } });
   };
   const label = isKo ? `워크스페이스: ${name(workspace)}` : `Workspace: ${name(workspace)}`;
   return (

@@ -17,7 +17,7 @@ import ProjectList from "../projects/ProjectList";
 import ProjectTaskList from "../projects/ProjectTaskList";
 import { WorkspaceSwitcher } from "../projects/WorkspaceSwitcher";
 import { progressOf } from "../projects/progress";
-import { useProjectScope, workspaceOf } from "../projects/workspaces";
+import { isWorkspaceId, useProjectScope, workspaceOf } from "../projects/workspaces";
 import CampaignDetail from "./CampaignDetail";
 import { campaignIssueLabel } from "./campaignModel";
 import CampaignNodeDetails, { type CampaignDraft } from "./CampaignNodeDetails";
@@ -88,7 +88,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
     readDetail(selectedId);
   }, [selectedId, listSettled, heldInFull, readDetail]);
   const failedDetail = detailError && detailError.id === selectedId ? detailError : null;
-  const missing = !campaign && failedDetail?.notFound === true;
+  const missing = failedDetail?.notFound === true && !(campaign && editing);
   const error = missing ? null : failedDetail?.message ?? (campaign && selectedId ? null : legacy.error);
 
   const effectiveView: CampaignDetailView =
@@ -108,8 +108,9 @@ export default function CampaignsPanel({ language }: { language: string }) {
     enabled: !phone,
     editorUrl: targetEditorUrl,
     onBack: () => {
-      if (leave.current) restoreRelationsRef.current();
-      leaveEditor(() => setEditing(null));
+      let left = false;
+      leaveEditor(() => { left = true; setEditing(null); });
+      if (!left) restoreRelationsRef.current();
     },
   });
   restoreRelationsRef.current = relationsHistory.restoreEntry;
@@ -140,7 +141,8 @@ export default function CampaignsPanel({ language }: { language: string }) {
     shownKey.current = routed.key;
     const next = parseCampaignLocation(routed.search);
     const apply = () => {
-      if ((next?.campaign ?? null) !== selectedId) setEdit(null);
+      if (next?.edit && !isOrphanedEditorEntry()) setEdit({ campaign: next.campaign, scope: next.edit });
+      else if ((next?.campaign ?? null) !== selectedId) setEdit(null);
       setSelectedId(next?.campaign ?? null);
       setNode(next?.node ?? null);
       setDetailView(next?.view ?? "overview");
@@ -157,6 +159,15 @@ export default function CampaignsPanel({ language }: { language: string }) {
     const own = workspaceOf(campaign);
     if (own !== scope.workspace.id) scope.selectWorkspace(own);
   }, [campaign, scope]);
+  const listedKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!scope || selectedId || parseCampaignLocation(routed.search)) { listedKey.current = null; return; }
+    if (listedKey.current === routed.key) return;
+    listedKey.current = routed.key;
+    const kept = (routed.state as { workspace?: unknown } | null)?.workspace;
+    if (!isWorkspaceId(kept)) navigate({ search: routed.search }, { replace: true, state: { workspace: scope.workspace.id } });
+    else if (kept !== scope.workspace.id) scope.selectWorkspace(kept);
+  }, [scope, selectedId, routed, navigate]);
   const inScope = campaigns.filter((value) => !scope || workspaceOf(value) === scope.workspace.id);
   const entries = inScope.map((value) => legacyEntry(value, live[value.id], tr));
 
@@ -196,7 +207,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
     counts.approvals && tr(`승인 대기 ${counts.approvals}`, `${counts.approvals} awaiting approval`), counts.blocked && tr(`막힘 ${counts.blocked}`, `${counts.blocked} blocked`),
     counts.failed && tr(`실패 ${counts.failed}`, `${counts.failed} failed`), tr(`완료 ${counts.done}`, `${counts.done} done`), counts.skipped && tr(`건너뜀 ${counts.skipped}`, `${counts.skipped} skipped`),
   ].filter(Boolean).join(" · ");
-  const legacyDetail = campaign && <CampaignDetail key={`legacy:${campaign.id}`} title={campaign.title} tr={tr}
+  const legacyDetail = campaign && !missing && <CampaignDetail key={`legacy:${campaign.id}`} title={campaign.title} tr={tr}
     view={effectiveView} onViewChange={setDetailView}
     status={{ tone: STATUS_TONE[campaign.status], label: tr(...LEDGER_STATUS_LABELS[campaign.status]) }}
     summary={summary}
