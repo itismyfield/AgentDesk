@@ -684,38 +684,13 @@ fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
         json!({"configOptions":options})
     };
     for (requested, current, level, footer) in [
-        (
-            "gemini-4-neon-high",
-            "gemini-4-neon-high",
-            None,
-            "Gemini Neon (high)",
-        ),
-        (
-            "gemini-4-neon-high",
-            "gemini-4-neon",
-            None,
-            "Gemini Neon (high)",
-        ),
-        (
-            "gemini-4-neon-high",
-            "gemini-4-neon",
-            Some("low"),
-            "Gemini Neon (low)",
-        ),
-        (
-            "gemini-4-neon-high",
-            "gemini-4-neon-lite",
-            None,
-            "Gemini Neon Lite",
-        ),
-        (
-            "gemini-4-neon-lite",
-            "gemini-4-neon-lite",
-            None,
-            "Gemini Neon Lite",
-        ),
-        ("gemini-4-neon", "gemini-4-neon", None, "Gemini Neon"),
+        ("-high", "-high", None, " (high)"),
+        ("-high", "", None, " (high)"),
+        ("-high", "", Some("low"), " (low)"),
+        ("-high", "-lite", None, " Lite"),
+        ("", "", None, ""),
     ] {
+        let [requested, current] = [requested, current].map(|id| format!("gemini-4-neon{id}"));
         let mut log = Recording::new();
         let turn = log.append(&[
             rpc::request(
@@ -723,13 +698,13 @@ fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
                 "session/set_config_option",
                 json!({"sessionId":"s","configId":"model","value":requested}),
             ),
-            rpc::response(&json!(1), options(current, level)),
+            rpc::response(&json!(1), options(&current, level)),
             prompt(2),
             done(2),
         ]);
         assert_eq!(
             turn.completed_footer(None, None, None),
-            format!("-# ✅ · {footer}"),
+            format!("-# ✅ · Gemini Neon{footer}"),
             "{requested} / {current} / {level:?}"
         );
     }

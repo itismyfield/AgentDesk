@@ -70,8 +70,6 @@ impl ModelOptions {
         })
     }
 
-    /// The current model with the effort it runs at: the advertised thinking level first, else
-    /// the level in the current ID, else the one in the `requested` ID the current model applied.
     #[cfg(unix)]
     pub(super) fn selected(&self, requested: Option<&str>) -> Option<SelectedModel> {
         let id = self.current().filter(|s| !s.is_empty())?;
