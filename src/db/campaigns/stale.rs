@@ -208,7 +208,7 @@ async fn approved_decision_waits(
          JOIN decision_requests r ON r.request_id = k.request_id
          JOIN decision_input_events s ON s.request_id = r.request_id AND s.kind = 'selection'
          JOIN decision_options o ON o.request_id = r.request_id AND o.ordinal = s.option_ordinal
-         WHERE r.campaign_wait - 'approve' = k.bound::JSONB
+         WHERE r.campaign_wait - 'approve'::TEXT = k.bound::JSONB
            AND o.option_key = r.campaign_wait->>'approve'
            AND s.actor_user_id = $3",
     )
