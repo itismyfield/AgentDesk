@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use uuid::Uuid;
 
+use super::translate::Translations;
 use super::{Effect, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease};
 use crate::services::agy_acp::relay::{Header, launch::recover_prompt, output::RecordedPrompt};
 use crate::services::provider::CancelToken;
@@ -129,11 +130,30 @@ pub async fn recover_custody(
                     .and_then(|nonce| Uuid::parse_str(nonce).ok())
                     == Some(key.nonce)
             });
+            let mut translations = Translations::new();
             if same_turn
                 && host == Some(HostRecovery::SameExecution)
                 && let Some(open) = prompt.as_ref().filter(|prompt| prompt.terminal.is_none())
             {
-                match recover_prompt((dir, header, key), open, cancel, (gate, epoch)).await {
+                match activity.capture(root, &open.output, None) {
+                    Ok(thoughts) => translations.start(thoughts),
+                    Err(error) => tracing::warn!(channel, ?error, "agy recovered thinking held"),
+                }
+                let recovered = {
+                    let recovering =
+                        recover_prompt((dir, header, key), open, cancel, (gate, epoch));
+                    tokio::pin!(recovering);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            result = &mut recovering => break result,
+                            () = translations.ready() => {
+                                activity.apply_translations(&mut translations).map_err(edit_held)?;
+                            }
+                        }
+                    }
+                };
+                match recovered {
                     Ok(Some(terminal)) => prompt = Some(terminal),
                     Ok(None) => prompt = snapshot(dir, header, key, false).await?.0,
                     Err(error) => {
@@ -145,9 +165,10 @@ pub async fn recover_custody(
             if let Some(prompt) = prompt {
                 activity
                     .capture(root, &prompt.output, prompt.terminal.as_ref())
-                    .map_err(|error| {
-                        StoreError::Rejected(format!("agy activity capture held: {error:?}"))
-                    })?;
+                    .map_err(capture_held)?;
+                activity
+                    .apply_translations(&mut translations)
+                    .map_err(edit_held)?;
                 if prompt.terminal.is_some() {
                     let members = projection
                         .steering_members(key, execution)
@@ -196,6 +217,14 @@ pub async fn recover_custody(
         settled &= finish_recorded(root, gate, epoch, &plan, port, delivery, projection).await?;
     }
     Ok(settled)
+}
+
+fn capture_held(error: super::Error) -> StoreError {
+    StoreError::Rejected(format!("agy activity capture held: {error:?}"))
+}
+
+fn edit_held(error: super::Error) -> StoreError {
+    StoreError::Rejected(format!("agy thinking edit held: {error:?}"))
 }
 
 async fn snapshot(

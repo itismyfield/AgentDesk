@@ -138,7 +138,6 @@ impl<'a> LiveReplay<'a> {
         };
         let tools = visible(Display::Tool);
         let thoughts = visible(Display::Thinking);
-        let previous = self.slots();
         for card in cards {
             let show = match &output.activity[card.ordinal].1 {
                 Activity::Thought(_) => thoughts,
@@ -152,17 +151,22 @@ impl<'a> LiveReplay<'a> {
             .live
             .as_ref()
             .expect("open live journal");
-        Ok(live.cards[previous..]
+        Ok(live
+            .cards
             .iter()
-            .filter_map(|card| {
-                if !matches!(&output.activity[card.ordinal].1, Activity::Thought(_)) {
-                    return None;
-                }
-                Some((
-                    card.ordinal,
-                    card.piece,
-                    card.pending.as_ref()?.payload.clone(),
-                ))
+            .filter(|card| {
+                card.translated_payload.is_none()
+                    && matches!(
+                        output.activity.get(card.ordinal),
+                        Some((_, Activity::Thought(_)))
+                    )
+            })
+            .map(|card| {
+                let payload = card
+                    .pending
+                    .as_ref()
+                    .map_or(&card.payload, |write| &write.payload);
+                (card.ordinal, card.piece, payload.clone())
             })
             .collect())
     }
