@@ -1,0 +1,3 @@
+[
+  "validated_constraint:public.intake_outbox:intake_outbox_dispatched_requires_clock"
+]
