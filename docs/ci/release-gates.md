@@ -169,7 +169,7 @@ invocation 하한은 이 게이트가 보장하지 않는다.
 lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대조
 (`scripts/ci/rust_test_sources.py compare`), 그리고 `test_evidence` 감사가 맡는다. Main의
 12개 worker의 실행 의존성은 `rust_build` 하나다. 소스 배선은 병렬 `scripts_contracts`에서
-검사하고, 컴파일된 시험 목록과 소스 및 relay authority 계약의 대조는 `test_evidence`에서 실행한다. 시험 삭제나
+검사하고, 컴파일된 시험 목록과 소스 및 relay authority 계약의 대조는 Main은 `test_inventory`, PR은 `base_compare`에서 실행한다. 시험 삭제나
 `#[ignore]` 전환은 `scripts/ci/test-removal-justifications.txt`의 정확한 ID·종류 행이 있어야 통과한다.
 
 ### Gate ↔ 실제 커맨드
