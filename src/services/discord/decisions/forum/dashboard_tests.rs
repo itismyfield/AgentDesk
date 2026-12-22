@@ -396,11 +396,12 @@ async fn dashboard_other_dm_buttons_and_dm_messages_stay_unhandled_pg() {
     })
     .await;
     assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
-    let forum = rig.mock.lock().unwrap();
-    assert_eq!(forum.callbacks, 0);
-    assert!(forum.edits.is_empty());
-    assert!(forum.dms.is_empty());
-    drop(forum);
+    {
+        let forum = rig.mock.lock().unwrap();
+        assert_eq!(forum.callbacks, 0);
+        assert!(forum.edits.is_empty());
+        assert!(forum.dms.is_empty());
+    }
     rig.close().await;
 }
 
