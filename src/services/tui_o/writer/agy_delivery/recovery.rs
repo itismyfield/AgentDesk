@@ -355,6 +355,29 @@ pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreErr
         .collect())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettledInput {
+    Reported,
+    Cleared,
+}
+
+pub fn settled_input(
+    root: &Path,
+    channel: u64,
+    id: std::num::NonZeroU64,
+) -> Result<Option<SettledInput>, StoreError> {
+    Ok(survey(root, channel)?
+        .iter()
+        .find(|state| state.lease().key.id == id && state.is_terminal() && !state.unsent_failure())
+        .map(|state| {
+            if state.cleared() {
+                SettledInput::Cleared
+            } else {
+                SettledInput::Reported
+            }
+        }))
+}
+
 pub fn has_clear_work(root: &Path, channel: u64) -> Result<bool, StoreError> {
     Ok(survey(root, channel)?
         .iter()
@@ -471,26 +494,6 @@ pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, Store
         .filter(|state| state.live.is_some() && state.sealed() && (!state.is_terminal()))
         .map(|state| state.restore_plan())
         .collect()
-}
-
-pub async fn finish_unreserved(
-    gate: &OwnershipGate,
-    epoch: u64,
-    (lease, execution): (TurnLease, Option<Uuid>),
-    projection: &impl Projection,
-) -> Result<(), String> {
-    let finish = async {
-        projection.recorded_prompt_ended(lease);
-        projection
-            .apply(lease, Effect::SettleSession(execution))
-            .await?;
-        projection.apply(lease, Effect::ReleaseLease).await?;
-        projection.wake_queue(lease).await?;
-        Ok(())
-    };
-    super::guarded(gate, epoch, finish, || Ok(()))
-        .await
-        .map_err(|error| format!("agy unreserved settlement held: {error:?}"))?
 }
 
 pub async fn finish_recorded(

@@ -1262,70 +1262,61 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
 
 #[tokio::test]
 async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_input() {
-    for reserved in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let lease = TurnLease {
-            revision: id(1),
-            key: TurnKey {
-                destination: id(7),
-                id: id(100),
-                nonce: Uuid::new_v4(),
-            },
-        };
-        let execution = Uuid::new_v4();
-        let gate = OwnershipGate::default();
-        let epoch = gate.acquired();
-        let effects = Effects::default();
-        effects.session.set(Some(lease));
-        effects.active.set(Some(lease));
-        effects.queued.set(true);
-        let wire = Wire::default();
-        if reserved {
-            let plan = LiveReplay::reserve_recorded(
-                root.path(),
-                &gate,
-                epoch,
-                lease,
-                (execution, &[], None),
-                None,
-            )
-            .unwrap()
-            .seal_unsent()
-            .unwrap();
-            assert!(plan.body.is_empty());
-            let plans = recovery::sealed_plans(root.path(), 7).unwrap();
-            assert_eq!(plans, [plan]);
-            assert!(
-                finish_recorded(
-                    root.path(),
-                    &gate,
-                    epoch,
-                    &plans[0],
-                    &wire,
-                    &Delivery,
-                    &effects
-                )
-                .await
-                .unwrap()
-            );
-            assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
-            assert_eq!(
-                wire.messages.lock().unwrap()[0].content,
-                "-# Antigravity 실행 실패"
-            );
-        } else {
-            finish_unreserved(&gate, epoch, (lease, None), &effects)
-                .await
-                .unwrap();
-            assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
-        }
-        assert_eq!(wire.calls.load(Ordering::Relaxed), usize::from(reserved));
-        assert!(effects.session.get().is_none());
-        assert!(effects.active.get().is_none());
-        assert_eq!(effects.releases.get(), 1);
-        assert_eq!(effects.wake_requests.get(), 1);
-        assert_eq!(effects.claims.get(), 1);
-    }
+    let root = tempfile::tempdir().unwrap();
+    let lease = TurnLease {
+        revision: id(1),
+        key: TurnKey {
+            destination: id(7),
+            id: id(100),
+            nonce: Uuid::new_v4(),
+        },
+    };
+    let execution = Uuid::new_v4();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let effects = Effects::default();
+    effects.session.set(Some(lease));
+    effects.active.set(Some(lease));
+    effects.queued.set(true);
+    let wire = Wire::default();
+    let plan = LiveReplay::reserve_recorded(
+        root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap()
+    .seal_unsent()
+    .unwrap();
+    assert!(plan.body.is_empty());
+    let plans = recovery::sealed_plans(root.path(), 7).unwrap();
+    assert_eq!(plans, [plan]);
+    assert!(
+        finish_recorded(
+            root.path(),
+            &gate,
+            epoch,
+            &plans[0],
+            &wire,
+            &Delivery,
+            &effects
+        )
+        .await
+        .unwrap()
+    );
+    assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
+    assert_eq!(
+        wire.messages.lock().unwrap()[0].content,
+        "-# Antigravity 실행 실패"
+    );
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    assert!(effects.session.get().is_none());
+    assert!(effects.active.get().is_none());
+    assert_eq!(effects.releases.get(), 1);
+    assert_eq!(effects.wake_requests.get(), 1);
+    assert_eq!(effects.claims.get(), 1);
 }
 
 #[tokio::test]
@@ -3215,7 +3206,7 @@ IFS= read -r stop
             record_custody_scan(root, [channel]);
             assert!(matches!(
                 deliver(old.clone(), first, None, false, Duration::from_millis(20)).await,
-                Err(ProduceFailure::SetupUnsettled(_))
+                Err(ProduceFailure::Unsent(_))
             ));
             first
                 .settle_session(pool, &owner.discord_token_hash, Some(nonce))
@@ -3340,7 +3331,7 @@ IFS= read -r stop
         if mismatch {
             assert!(matches!(
                 deliver(reopen.clone(), next, Some(selector.clone()), true, WAIT_CAP).await,
-                Err(ProduceFailure::SetupUnsettled(_))
+                Err(ProduceFailure::Unsent(_))
             ));
             assert!(
                 matches!(producer::inspect_bound(pool,&row,&reopen,Some(&selector)).await,Err(reason) if reason=="session_mismatch")

@@ -255,7 +255,7 @@ impl Request<'_> {
             super::super::agy_recorded::Handoff,
             crate::services::turn_host::TurnHost,
         )>,
-        HeadlessTurnStartError,
+        super::super::intake_turn::replay_start::SetupError,
     > {
         let Some(candidate) = candidate else {
             return Ok(None);
@@ -264,8 +264,7 @@ impl Request<'_> {
         candidate.stamp_target(state);
         let (recorded, host) = candidate
             .prepare(http, self.shared, state, input, start)
-            .await
-            .map_err(|error| HeadlessTurnStartError::Conflict(error.to_string()))?;
+            .await?;
         Ok(Some((recorded, host)))
     }
 

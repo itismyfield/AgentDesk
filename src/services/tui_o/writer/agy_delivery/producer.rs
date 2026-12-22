@@ -568,8 +568,7 @@ pub struct ApprovedTurn<'a> {
 
 #[derive(Debug)]
 pub enum ProduceFailure {
-    Unreserved(String),
-    SetupUnsettled(String),
+    Unsent(String),
     Held(String),
 }
 
@@ -583,7 +582,7 @@ pub async fn produce_recorded(
         || turn.placement.execution.recorded.as_ref() != Some(plan)
         || plan.owner.channel_id != turn.lease.key.destination.to_string()
     {
-        return Err(ProduceFailure::Unreserved(
+        return Err(ProduceFailure::Unsent(
             "agy recorded execution was not approved".into(),
         ));
     }
@@ -595,7 +594,7 @@ pub async fn produce_recorded(
         (plan.execution_nonce, turn.inputs, Some(turn.transcript)),
         turn.origin,
     )
-    .map_err(|error| ProduceFailure::Held(problem(error)))?;
+    .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
     let channel = turn.lease.key.destination.get();
     let cancel = turn.request.cancel.clone();
     let mut handed_off = false;
@@ -617,13 +616,13 @@ pub async fn produce_recorded(
                 ) =>
         {
             live.discard_unsent()
-                .map_err(|error| ProduceFailure::Held(problem(error)))?;
-            Err(ProduceFailure::SetupUnsettled(error))
+                .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
+            Err(ProduceFailure::Unsent(error))
         }
         Err(error) if !handed_off => {
             tracing::warn!(channel, %error, "agy recorded prompt failed before send");
             live.seal_unsent()
-                .map_err(|error| ProduceFailure::Held(problem(error)))
+                .map_err(|error| ProduceFailure::Unsent(problem(error)))
         }
         Err(error) => Err(ProduceFailure::Held(error)),
     }

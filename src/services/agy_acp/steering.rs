@@ -37,6 +37,9 @@ mod recorded {
         message: u64,
         original: &str,
     ) -> Result<Joined, sqlx::Error> {
+        if message == key.id.get() {
+            return Ok(Joined::AlreadyOwned);
+        }
         let channel = key.destination.to_string();
         let episode = key.id.to_string();
         let message_id = message.to_string();

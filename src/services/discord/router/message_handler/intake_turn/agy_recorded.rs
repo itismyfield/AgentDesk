@@ -19,8 +19,9 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, Placement, ProduceFailure, TranscriptSource, TurnLease, finish_recorded,
-        finish_unreserved, idle_scan_complete, prepare_recorded, produce_recorded, unfinished,
+        ApprovedTurn, Effect, Placement, ProduceFailure, Projection, TranscriptSource, TurnLease,
+        finish_recorded, idle_scan_complete, prepare_recorded, produce_recorded, settled_input,
+        unfinished,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -165,6 +166,7 @@ pub(super) struct Handoff {
     http: Arc<serenity::Http>,
     placement: Placement,
     request: ProviderTurnRequest,
+    cancel: Arc<CancelToken>,
     lease: TurnLease,
     port: GatewayPort,
     origin: Option<Origin>,
@@ -226,17 +228,18 @@ impl Candidate {
         let root = self.channel.root.clone();
         let gate = self.channel.gate.clone();
         let target = self.channel.target;
-        let admitted = tokio::task::spawn_blocking(move || {
-            let settled = unfinished(&root, channel)
-                .map_err(|error| {
-                    tracing::warn!(channel, ?error, "agy delivery journal read failed");
-                    std::io::Error::other("agy delivery journal unavailable")
-                })?
-                .is_empty();
+        let message = self.message.into();
+        let (admitted, input_settled) = tokio::task::spawn_blocking(move || {
+            let unreadable = |error| {
+                tracing::warn!(channel, ?error, "agy delivery journal read failed");
+                std::io::Error::other("agy delivery journal unavailable")
+            };
+            let settled = unfinished(&root, channel).map_err(unreadable)?.is_empty();
+            let input_settled = settled_input(&root, channel, message).map_err(unreadable)?;
             AgyShadowHost::start(root, target, gate)?
                 .ok_or_else(|| std::io::Error::other("agy shadow reader lost custody"))?
                 .adopt(&Default::default(), settled)
-                .map(|(permit, _)| permit.is_some())
+                .map(|(permit, _)| (permit.is_some(), input_settled))
         })
         .await
         .map_err(|error| error.to_string())?
@@ -246,6 +249,9 @@ impl Candidate {
         }
         if !admitted {
             return Err(SetupError::PreviousTurnOpen);
+        }
+        if let Some(settled) = input_settled {
+            return Err(SetupError::AlreadySettled(settled));
         }
         let nonce = input
             .cancel
@@ -344,6 +350,7 @@ impl Candidate {
                 http: http.clone(),
                 placement,
                 request,
+                cancel: input.cancel.clone(),
                 lease: TurnLease {
                     key,
                     revision: NonZeroU64::MIN,
@@ -411,7 +418,9 @@ impl Start {
         elapsed: Duration,
         error: String,
     ) -> StartResult {
-        if matches!(self, Self::Headless(_)) {
+        if matches!(self, Self::Headless(_))
+            || crate::services::provider::cancel_requested(Some(cancel.as_ref()))
+        {
             crate::services::discord::mailbox_finish::unwind_unstarted_turn(
                 shared,
                 ChannelId::new(state.channel_id),
@@ -440,7 +449,7 @@ impl Handoff {
         start: ReplayStart,
         mut entry: Start,
     ) -> StartResult {
-        use HeadlessTurnStartError::{Conflict, Internal};
+        use HeadlessTurnStartError::Internal;
         let channel = self.candidate.destination.get();
         let provider = ProviderKind::Antigravity;
         let projection = AgyProjection(shared.clone());
@@ -449,36 +458,49 @@ impl Handoff {
         let gate = &self.candidate.channel.gate;
         let lease = self.lease;
         let execution = self.placement.nonce();
-        let unreserved = async |error: String| {
-            tracing::warn!(channel, %error, "agy unreserved prompt failed before send");
-            finish_unreserved(gate, epoch.get(), (lease, Some(execution)), &projection)
-                .await
-                .map_err(Internal)?;
-            Err(Conflict(error))
+        let handoff = match &mut entry {
+            Start::Discord => None,
+            Start::Headless(tx) => tx.take(),
         };
-        let Some(cancel) = self.request.cancel.as_ref() else {
-            return unreserved("agy turn actor missing".into()).await;
+        let attempted = std::time::Instant::now();
+        let unsent = async |error: String| {
+            tracing::warn!(channel, %error, "agy prompt failed before send");
+            projection.recorded_prompt_ended(lease);
+            if gate.current().epoch() == Some(epoch.get())
+                && let Err(error) = projection
+                    .apply(lease, Effect::SettleSession(Some(execution)))
+                    .await
+            {
+                tracing::warn!(channel, %error, "agy unsent session settlement held");
+            }
+            let outcome = entry
+                .unsettled(
+                    &self.http,
+                    &shared,
+                    &self.state,
+                    &self.cancel,
+                    attempted.elapsed(),
+                    error,
+                )
+                .await;
+            projection.note_released(lease).await;
+            outcome
         };
         let target = EffectTarget::ProviderStart {
             provider: provider.as_str().into(),
             channel: channel.to_string(),
         };
-        if let Err(error) = start.spend(&target, &self.request.prompt, cancel) {
-            return unreserved(format!("{error:?}")).await;
+        if let Err(error) = start.spend(&target, &self.request.prompt, &self.cancel) {
+            return unsent(format!("{error:?}")).await;
         }
         let leases = ChannelLeases::from_shared(shared.clone());
-        let pool = shared
-            .pg_pool
-            .as_ref()
-            .ok_or_else(|| Internal("agy recorded pool missing".into()))?;
-        let attempted = std::time::Instant::now();
+        let Some(pool) = shared.pg_pool.as_ref() else {
+            return unsent("agy recorded pool missing".into()).await;
+        };
         let plan = produce_recorded(
             ApprovedTurn {
                 heartbeat_interval: Duration::from_secs(30),
-                handoff: match &mut entry {
-                    Start::Discord => None,
-                    Start::Headless(tx) => tx.take(),
-                },
+                handoff,
                 placement: self.placement,
                 request: &self.request,
                 root,
@@ -496,29 +518,7 @@ impl Handoff {
         .await;
         let plan = match plan {
             Ok(plan) => plan,
-            Err(ProduceFailure::Unreserved(error)) => return unreserved(error).await,
-            Err(ProduceFailure::SetupUnsettled(error)) => {
-                use crate::services::tui_o::writer::agy_delivery::{Effect, Projection};
-                if gate.current().epoch() != Some(epoch.get()) {
-                    return Err(Internal("agy handback ownership changed".into()));
-                }
-                let settlement = projection
-                    .apply(lease, Effect::SettleSession(Some(execution)))
-                    .await;
-                let outcome = entry
-                    .unsettled(
-                        &self.http,
-                        &shared,
-                        &self.state,
-                        cancel,
-                        attempted.elapsed(),
-                        error,
-                    )
-                    .await;
-                projection.note_released(lease).await;
-                settlement.map_err(Internal)?;
-                return outcome;
-            }
+            Err(ProduceFailure::Unsent(error)) => return unsent(error).await,
             Err(ProduceFailure::Held(error)) => return Err(Internal(error)),
         };
         let completed = finish_recorded(
@@ -2433,6 +2433,7 @@ mod tests {
                 Arc::new(AbsentHost(Default::default())),
             ),
             request,
+            cancel,
             lease,
             origin: None,
             inputs: Vec::new(),
