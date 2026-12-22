@@ -58,6 +58,7 @@ pub(super) async fn call(
                 | "target_focus_unconfirmed"
                 | "window_not_key",
             ) => Err(HandoffError::InputRefused),
+            Some("no_focused_text_input") => Err(HandoffError::NoFocusedTextInput),
             _ if !finished.status.success()
                 || result["ok"] == false
                 || output["isError"] == true
