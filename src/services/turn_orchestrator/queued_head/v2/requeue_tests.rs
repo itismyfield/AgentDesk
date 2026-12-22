@@ -73,26 +73,10 @@ async fn retain(handle: &ChannelMailboxHandle, unit: &'static [u64], queued: Vec
             owner.reserve_unit(attempt(&format!("old-{told}")), prepared)?;
             let mut next = owner.snapshot.clone();
             let input = next.head_injection.take().ok_or("no head")?;
-            let queued_binds: Vec<AdmissionBind> = (next.admission_binds.iter())
-                .filter(|b| matches!(b.at, BindAt::Queued { .. }))
-                .cloned()
-                .collect();
-            next.admission_binds
-                .retain(|b| !matches!(b.at, BindAt::Queued { .. }));
             next.items = copies;
-            for (index, item) in next.items.clone().iter().enumerate() {
-                let digest = next.queued_digest(index).ok_or("no digest")?;
-                let own = queued_binds.iter().find(|b| {
-                    matches!(&b.at, BindAt::Queued { item: d, .. } if *d == digest)
-                        && !unit.contains(&item.message_id)
-                });
-                if let Some(own) = own {
-                    let mut bind = own.clone();
-                    bind.at = BindAt::Queued {
-                        index,
-                        item: digest,
-                    };
-                    next.admission_binds.push(bind);
+            for item in &mut next.items {
+                if unit.contains(&item.message_id) {
+                    item.entry.binds.clear();
                 }
             }
             next.retained_inputs.push(RetainedInput {

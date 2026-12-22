@@ -88,6 +88,16 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
             support::set_owner_wake_for_tests(channel, Some(hook));
             let _unhook = WakeHook(channel);
             let completion = support::KickoffCompletion::install(channel);
+            let kicks = Arc::new(Mutex::new(Vec::new()));
+            let recorded = kicks.clone();
+            let kickoff = discord::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+                move |_, _, at, reason| {
+                    if at == channel {
+                        recorded.lock().unwrap().push((reason, row.exists()));
+                    }
+                    Box::pin(async { None })
+                },
+            ));
             let mut events =
                 discord::turn_completion_events::subscribe_turn_completion_events(&shared);
 
@@ -120,8 +130,15 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
                 }
             }
             assert_eq!(eligible, 0, "{case:?}: the token release wakes no queue");
+            await_within(completion.processed(0, WAIT_CAP), WAIT_CAP).await;
+            assert_eq!(
+                completion.started_requests(),
+                1,
+                "{case:?}: one release request"
+            );
+            drop(kickoff);
             if case.owned {
-                await_within(completion.processed(0, WAIT_CAP), WAIT_CAP).await;
+                assert!(kicks.lock().unwrap().is_empty());
                 let wakes = wakes.lock().unwrap().clone();
                 assert_eq!(
                     wakes,
@@ -133,8 +150,11 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
                     wakes.lock().unwrap().is_empty(),
                     "{case:?}: no owner to wake"
                 );
-                let kicked = shared.restart.deferred_hook_channels.contains_key(&channel);
-                assert!(kicked, "{case:?}: the legacy backlog keeps its kickoff");
+                assert_eq!(
+                    *kicks.lock().unwrap(),
+                    [("runtime_stop_fallback", false)],
+                    "{case:?}: one legacy kickoff after cleanup"
+                );
                 let depth = discord::mailbox_snapshot(&shared, channel)
                     .await
                     .queue_depth();

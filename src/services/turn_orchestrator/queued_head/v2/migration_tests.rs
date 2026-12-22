@@ -129,7 +129,7 @@ fn legacy_shapes_migrate_once_without_inventing_provenance() {
             );
         }
         if shape != "array" {
-            assert_eq!(owner.snapshot.terminal_identities.len(), 1, "{shape}");
+            assert_eq!(owner.snapshot.closed.terminals().count(), 1, "{shape}");
         }
     }
 }
