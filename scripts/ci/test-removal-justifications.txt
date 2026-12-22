@@ -26,7 +26,6 @@ adk-discord services::discord::outbound::o_delivery_evidence::tests::closed_epis
 adk-discord services::discord::outbound::o_writer_io::tests::round_trip_on_an_approved_test_channel | removed | #10161: 제품 호출 0인 writer round_trip 삭제에 따른 전용 수동 시험
 adk-discord services::discord::placeholder_cleanup::terminal_anchor_guard_tests::orphan_panel_sweep_committed_delete_emits_relay_delete | removed | #10161: 제품 호출 0인 orphan panel sweep 함수 삭제에 따른 전용 시험
 adk-discord services::discord::placeholder_cleanup::terminal_anchor_guard_tests::panel_sweep_delete_outcome_classifies_three_ways | removed | #10161: 제품 호출 0인 orphan panel sweep 함수 삭제에 따른 전용 시험
-adk-discord services::discord::placeholder_controller::edit_retry_tests::cancelled_edit_releases_incarnation_mutex_without_claiming_wire_result | removed | #10161: 제품 호출 0인 카드 revoke·detach·캐시 무효화 함수 삭제에 따른 전용 시험
 adk-discord services::discord::placeholder_controller::edit_retry_tests::detach_tombstones_retained_incarnation_before_late_patch | removed | #10161: 제품 호출 0인 카드 revoke·detach·캐시 무효화 함수 삭제에 따른 전용 시험
 adk-discord services::discord::placeholder_controller::edit_retry_tests::incarnation_revocation_serializes_with_edits_and_cannot_rebind | removed | #10161: 제품 호출 0인 카드 revoke·detach·캐시 무효화 함수 삭제에 따른 전용 시험
 adk-discord services::discord::placeholder_controller::edit_retry_tests::mismatched_key_and_slot_capability_cannot_remove_or_mutate_maps | removed | #10161: 제품 호출 0인 카드 revoke·detach·캐시 무효화 함수 삭제에 따른 전용 시험

@@ -616,6 +616,7 @@ mod edit_retry_tests {
     /// so we can rehearse the retry helper's behaviour against the exact error
     /// strings serenity surfaces (429 with retry_after / 5xx / 4xx).
     struct ScriptedGateway {
+        edit_started: tokio::sync::Notify,
         responses: tokio::sync::Mutex<Vec<Result<(), String>>>,
         calls: AtomicUsize,
     }
@@ -623,6 +624,7 @@ mod edit_retry_tests {
     impl ScriptedGateway {
         fn new(responses: Vec<Result<(), String>>) -> Self {
             Self {
+                edit_started: tokio::sync::Notify::new(),
                 responses: tokio::sync::Mutex::new(responses),
                 calls: AtomicUsize::new(0),
             }
@@ -646,6 +648,7 @@ mod edit_retry_tests {
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
+                self.edit_started.notify_one();
                 let mut queue = self.responses.lock().await;
                 if queue.is_empty() {
                     Err("scripted gateway exhausted".to_string())
@@ -709,6 +712,31 @@ mod edit_retry_tests {
         fn bot_owner_provider(&self) -> Option<crate::services::provider::ProviderKind> {
             Some(crate::services::provider::ProviderKind::Codex)
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_edit_releases_incarnation_mutex_without_claiming_wire_result() {
+        use super::live_events_tests::{input, key};
+
+        let controller = PlaceholderController::default();
+        let gateway = ScriptedGateway::new(vec![Ok(())]);
+        let key = key();
+        let incarnation = controller.incarnation(&key);
+        let pending = gateway.responses.lock().await;
+        tokio::select! {
+            _ = gateway.edit_started.notified() => {}
+            result = controller.ensure_active_incarnation(&gateway, &incarnation, input()) => {
+                panic!("edit finished before PATCH response: {result:?}")
+            }
+        }
+        drop(pending);
+        let queued = tokio::time::timeout(
+            Duration::from_secs(1),
+            controller.ensure_queued(&gateway, key, input()),
+        )
+        .await
+        .expect("cancelled edit blocked the next card update");
+        assert_eq!(queued, PlaceholderControllerOutcome::Edited);
     }
 
     /// A synthetic id's edit error ends like a missing message, never as a retry.
@@ -939,7 +967,7 @@ mod live_events_tests {
         }
     }
 
-    fn key() -> PlaceholderKey {
+    pub(super) fn key() -> PlaceholderKey {
         PlaceholderKey {
             provider: ProviderKind::Codex,
             channel_id: ChannelId::new(1),
@@ -947,7 +975,7 @@ mod live_events_tests {
         }
     }
 
-    fn input() -> PlaceholderActiveInput {
+    pub(super) fn input() -> PlaceholderActiveInput {
         PlaceholderActiveInput {
             reason: MonitorHandoffReason::ExplicitCall,
             started_at_unix: 1_700_000_000,
