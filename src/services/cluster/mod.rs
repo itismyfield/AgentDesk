@@ -31,7 +31,7 @@ pub(crate) mod pre_accept_sweep;
 pub mod readiness;
 pub mod registry_adapter_sink;
 pub mod relay_producer_registry;
-pub use placement as routing_constraint;
+pub mod routing_constraint;
 pub mod session_discovery;
 pub mod session_matcher;
 pub mod session_registry;
