@@ -2,6 +2,27 @@ use std::{fs, path::Path};
 
 fn main() {
     rerun_if_changed_recursively(Path::new("migrations/postgres"));
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let source = "src/server/routes/desktop_handoff/sc_capture.m";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new()
+            .file(source)
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("sc_capture");
+        println!("cargo:rustc-link-lib=objc");
+        for name in [
+            "Foundation",
+            "CoreGraphics",
+            "CoreVideo",
+            "CoreMedia",
+            "CoreImage",
+            "ImageIO",
+            "ScreenCaptureKit",
+        ] {
+            println!("cargo:rustc-link-lib=framework={name}");
+        }
+    }
 }
 
 fn rerun_if_changed_recursively(path: &Path) {

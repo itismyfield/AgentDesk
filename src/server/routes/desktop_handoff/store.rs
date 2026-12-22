@@ -1,3 +1,4 @@
+use super::capture::{Capture, CaptureBackend};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,7 +16,7 @@ pub(super) struct Session {
     pub pid: i32,
     pub window_id: u64,
     pub viewer: Option<String>,
-    pub dimensions: Option<(u32, u32)>,
+    pub capture: Capture,
     pub resume: Option<(HumanInputRequest, Option<ThreadTurnRuntime>)>,
 }
 
@@ -24,6 +25,7 @@ type Entries = HashMap<String, (Instant, Arc<SessionLock<Session>>)>;
 #[derive(Clone)]
 pub(super) struct Sessions {
     pub driver_bin: Arc<PathBuf>,
+    pub backend: Arc<dyn CaptureBackend>,
     pub entries: Arc<Mutex<Entries>>,
 }
 
@@ -32,6 +34,14 @@ impl Sessions {
         let deadline = Instant::now() + TTL;
         self.live()
             .insert(hash, (deadline, Arc::new(SessionLock::new(session))));
+        let entries = Arc::downgrade(&self.entries);
+        let bin = self.driver_bin.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            if let Some(entries) = entries.upgrade() {
+                drop(Self::purge(&entries, &bin));
+            }
+        });
     }
 
     pub async fn lock(&self, hash: &str) -> Option<OwnedMutexGuard<Session>> {
@@ -46,17 +56,27 @@ impl Sessions {
     }
 
     pub fn live(&self) -> MutexGuard<'_, Entries> {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::purge(&self.entries, &self.driver_bin)
+    }
+
+    fn purge<'a>(entries: &'a Mutex<Entries>, bin: &Arc<PathBuf>) -> MutexGuard<'a,Entries> {
         let now = Instant::now();
-        entries.retain(|hash, (deadline, _)| {
-            let live = *deadline > now;
-            if !live {
-                let bin = Arc::clone(&self.driver_bin);
-                let driver = format!("handoff-{hash}");
-                tokio::spawn(async move { super::driver::close(&bin, &driver).await });
-            }
-            live
-        });
+        let mut entries = entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|_, (deadline, session)| {
+                if *deadline > now {
+                    return true;
+                }
+                let bin = bin.clone();
+                let session = session.clone();
+                tokio::spawn(async move {
+                    let mut session = session.lock().await;
+                    if session.resume.take().is_some() {
+                        session.capture.stop(super::HandoffError::Closed);
+                        super::driver::close(&bin, &session.driver).await;
+                    }
+                });
+                false
+            });
         entries
     }
 }
