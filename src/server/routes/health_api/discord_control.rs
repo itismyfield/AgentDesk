@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 
 use super::{AppState, legacy_json_response, non_loopback_rejection, standalone_rejection};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
-use crate::services::discord::announce_audit::AnnounceActor;
+use crate::services::discord::command_audit::CommandActor;
 
 pub(super) fn discord_control_endpoints_allowed(
     config: &crate::config::Config,
@@ -68,7 +68,7 @@ pub async fn send_to_agent_handler(
             registry,
             state.pg_pool_ref(),
             &body_str,
-            AnnounceActor::from(auth_strength),
+            CommandActor::from(auth_strength),
         )
         .await;
     legacy_json_response(status_str, &response_body)

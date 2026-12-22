@@ -1,5 +1,6 @@
 //! Claim an id-ordered prefix holding at most one image, keeping the existing lease.
 
+use crate::domain::bot_role::UtilityBotRole;
 use crate::server::*;
 use crate::services::cluster::intake_router_hook::owner_record::event as routing;
 
@@ -105,7 +106,8 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
                 id: row.try_get::<i64, _>("id").ok()?,
                 target: row.try_get::<String, _>("target").ok()?,
                 content: row.try_get::<String, _>("content").ok()?,
-                bot: row.try_get::<String, _>("bot").ok()?,
+                bot: UtilityBotRole::canonical_alias(&row.try_get::<String, _>("bot").ok()?)
+                    .to_owned(),
                 source: row.try_get::<String, _>("source").ok()?,
                 reason_code: row.try_get::<Option<String>, _>("reason_code").ok()?,
                 session_key: row.try_get::<Option<String>, _>("session_key").ok()?,

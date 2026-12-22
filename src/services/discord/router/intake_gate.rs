@@ -246,13 +246,13 @@ pub(in crate::services::discord) async fn handle_event(
 
             let ids = Span::start(message, "sender_identity");
             let current_bot_id = ctx.cache.current_user().id;
-            let (announce_resolution, notify_resolution) = if let Some(registry) =
+            let (command_resolution, notify_resolution) = if let Some(registry) =
                 crate::services::discord::health::registry_for(&data.shared)
             {
                 (
                     registry
                         .utility_bot_user_id_resolution(
-                            crate::domain::bot_role::UtilityBotRole::Announce,
+                            crate::domain::bot_role::UtilityBotRole::Command,
                         )
                         .await,
                     registry
@@ -268,7 +268,7 @@ pub(in crate::services::discord) async fn handle_event(
                 )
             };
             ids.finish("checked");
-            let announce_bot_id = announce_resolution.user_id();
+            let command_bot_id = command_resolution.user_id();
             let policy = Span::start(message, "message_policy");
             let settings_snapshot = {
                 intake_stage::lock_wait("gate_settings_lock", data.shared.settings.read())
@@ -277,7 +277,7 @@ pub(in crate::services::discord) async fn handle_event(
             };
             let bot_ids = TurnBotIds {
                 allowed: &settings_snapshot.allowed_bot_ids,
-                announce: announce_bot_id,
+                command: command_bot_id,
                 notify: notify_resolution.user_id(),
             };
             let user_id = new_message.author.id;
@@ -408,7 +408,7 @@ pub(in crate::services::discord) async fn handle_event(
             if is_allowed_bot_sender
                 && !should_admit_turn_message(
                     &settings_snapshot.allowed_bot_ids,
-                    announce_bot_id,
+                    command_bot_id,
                     user_id.get(),
                     new_message.author.bot,
                     raw_text,

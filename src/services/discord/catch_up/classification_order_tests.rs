@@ -50,10 +50,10 @@ fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> Catch
 
 fn classify_with_resolutions(
     view: &CatchUpMessageView,
-    announce_resolution: UtilityBotUserIdResolution,
+    command_resolution: UtilityBotUserIdResolution,
     notify_resolution: UtilityBotUserIdResolution,
 ) -> CatchUpClassificationDecision {
-    classify_with_resolutions_for_author(view, announce_resolution, notify_resolution, true)
+    classify_with_resolutions_for_author(view, command_resolution, notify_resolution, true)
 }
 
 /// #6042: the authorization bit is now a classifier input for both catch-up
@@ -61,7 +61,7 @@ fn classify_with_resolutions(
 /// passing an authorized author; only the gate's own tests pass `false`.
 fn classify_with_resolutions_for_author(
     view: &CatchUpMessageView,
-    announce_resolution: UtilityBotUserIdResolution,
+    command_resolution: UtilityBotUserIdResolution,
     notify_resolution: UtilityBotUserIdResolution,
     author_is_authorized: bool,
 ) -> CatchUpClassificationDecision {
@@ -71,7 +71,7 @@ fn classify_with_resolutions_for_author(
         &HashSet::new(),
         300,
         &[],
-        announce_resolution,
+        command_resolution,
         notify_resolution,
         author_is_authorized,
     )
@@ -120,7 +120,7 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         );
     }
 
-    for (label, author_id, allowed_bot_ids, announce_bot_id, text) in [
+    for (label, author_id, allowed_bot_ids, command_bot_id, text) in [
         (
             "announce",
             ANNOUNCE_BOT_ID,
@@ -145,7 +145,7 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
                 &HashSet::new(),
                 300,
                 &allowed_bot_ids,
-                announce_bot_id,
+                command_bot_id,
                 Some(NOTIFY_BOT_ID),
             ),
             CatchUpClassification::TooOld,
@@ -158,7 +158,7 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
                 &HashSet::new(),
                 300,
                 &allowed_bot_ids,
-                announce_bot_id,
+                command_bot_id,
                 Some(NOTIFY_BOT_ID),
             ),
             CatchUpClassification::Recover,
@@ -323,7 +323,7 @@ struct TestCatchUpApi {
     scripted_fetches: Option<ScriptedHistoryFetches>,
     fetch_calls: AtomicUsize,
     dead_letters: Arc<Mutex<Vec<crate::db::relay_dead_letter::RelayDeadLetterRecord>>>,
-    announce_resolution: UtilityBotUserIdResolution,
+    command_resolution: UtilityBotUserIdResolution,
     notify_resolution: UtilityBotUserIdResolution,
     fail_dead_letter: bool,
 }
@@ -337,7 +337,7 @@ impl TestCatchUpApi {
             scripted_fetches: None,
             fetch_calls: AtomicUsize::new(0),
             dead_letters: Arc::new(Mutex::new(Vec::new())),
-            announce_resolution: UtilityBotUserIdResolution::Unconfigured,
+            command_resolution: UtilityBotUserIdResolution::Unconfigured,
             notify_resolution: UtilityBotUserIdResolution::Unconfigured,
             fail_dead_letter: false,
         }
@@ -345,10 +345,10 @@ impl TestCatchUpApi {
 
     fn with_utility_bot_ids(
         mut self,
-        announce_bot_id: Option<u64>,
+        command_bot_id: Option<u64>,
         notify_bot_id: Option<u64>,
     ) -> Self {
-        self.announce_resolution = announce_bot_id.map_or(
+        self.command_resolution = command_bot_id.map_or(
             UtilityBotUserIdResolution::Unconfigured,
             UtilityBotUserIdResolution::Resolved,
         );
@@ -361,10 +361,10 @@ impl TestCatchUpApi {
 
     fn with_utility_bot_resolutions(
         mut self,
-        announce_resolution: UtilityBotUserIdResolution,
+        command_resolution: UtilityBotUserIdResolution,
         notify_resolution: UtilityBotUserIdResolution,
     ) -> Self {
-        self.announce_resolution = announce_resolution;
+        self.command_resolution = command_resolution;
         self.notify_resolution = notify_resolution;
         self
     }
@@ -451,7 +451,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         &self,
         _shared: &super::SharedData,
     ) -> (UtilityBotUserIdResolution, UtilityBotUserIdResolution) {
-        (self.announce_resolution, self.notify_resolution)
+        (self.command_resolution, self.notify_resolution)
     }
 }
 
