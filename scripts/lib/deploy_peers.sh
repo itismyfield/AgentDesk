@@ -244,6 +244,38 @@ PY
     [ "$rc" = 0 ]
 }
 
+_deploy_builder_host() {
+    [ -f "$ADK_REL/config/deploy-builder.txt" ] || return 0
+    sed -nE 's/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d; p; q' \
+        "$ADK_REL/config/deploy-builder.txt"
+}
+
+_send_shared_config_to_peer() {
+    local peer="$1" remote_path="$2/runtime/shared-config.yaml" builder config payload command
+    builder="$(_deploy_builder_host)" || return 1
+    if [ -n "$builder" ] && [ "$(hostname -s)" != "$builder" ]; then
+        echo "▸ [peer:$peer] shared config sync skipped: the canonical config is on $builder"
+        return 0
+    fi
+    echo "▸ [peer:$peer] Sending shared agentdesk.yaml settings..."
+    config="$(_release_config_path)" || return 1
+    payload="$(ruby "$SCRIPT_DIR/sync_shared_config.rb" export "$config")" || return 1
+    remote_path="$(printf '%q' "$remote_path")"
+    command="umask 077 && mkdir -p ${remote_path%/*} && cat >${remote_path}.new && mv -f ${remote_path}.new ${remote_path}"
+    ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$peer" "bash -lc $(printf '%q' "$command")" <<<"$payload" || return 1
+    shared_config_env=" AGENTDESK_DEPLOY_SHARED_CONFIG=$remote_path"
+}
+
+_apply_shared_config() {
+    local payload="${AGENTDESK_DEPLOY_SHARED_CONFIG:-}" config
+    [ -n "$payload" ] || return 0
+    echo "▸ Applying shared agentdesk.yaml settings..."
+    config="$(_release_config_path)" || return 1
+    AGENTDESK_ROOT_DIR="$ADK_REL" ruby "$SCRIPT_DIR/sync_shared_config.rb" apply "$config" "$STAGED_BINARY" \
+        <"$payload" || return 1
+    rm -f "$payload"
+}
+
 _deploy_to_one_peer() {
     local peer="$1"
     shift
@@ -257,6 +289,7 @@ _deploy_to_one_peer() {
     local peer_log_path
     local peer_manifest_path
     local remote_deploy_command
+    local shared_config_env=""
     local peer_started="$SECONDS" verdict_rc=0
     env_prelude="$(_deploy_peer_env_prelude) AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR="
     expected_repo_head="$(git -C "$REPO" rev-parse HEAD)"
@@ -343,6 +376,12 @@ echo \"\$port\"")"'')"; then
             return 1
         fi
     fi
+
+    if ! _send_shared_config_to_peer "$peer" "$peer_adk_rel"; then
+        echo "✗ [peer:$peer] could not send the shared config; the peer was not deployed"
+        return 1
+    fi
+    env_prelude="$env_prelude$shared_config_env"
 
     if _prepare_peer_binary "$peer" "$remote_cd_command" "$peer_adk_rel" "$expected_repo_head"; then
         env_prelude="$env_prelude $PEER_BINARY_ENV"
