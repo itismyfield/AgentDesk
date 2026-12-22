@@ -448,7 +448,6 @@ const KILL_LIMIT: usize = 3;
 
 type Cursor = (chrono::DateTime<chrono::Utc>, i64);
 
-/// Refusals a session may repeat at the scan's own five-minute pace before it is spaced out.
 const PROMPT_RETRIES: u32 = 4;
 const FIRST_DELAY: Duration = Duration::from_secs(10 * 60);
 const MAX_DELAY: Duration = Duration::from_secs(60 * 60);
@@ -459,7 +458,6 @@ struct Refused {
     until: Instant,
 }
 
-/// Sessions whose idle proof keeps failing; new activity in the session starts it afresh.
 #[derive(Default)]
 struct Refusals(HashMap<String, Refused>);
 

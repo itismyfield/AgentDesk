@@ -240,8 +240,6 @@ impl Snapshot {
             .is_some_and(|entry| entry.revision == self.revision && entry.turn == self.turn)
     }
 
-    /// The foreground for an expiry that already proved hours of silence: Claude writes no
-    /// `turn_duration` for a short turn, so its clean Stop summary is the only end on record.
     #[cfg(unix)]
     pub(crate) fn expiry_foreground(&self) -> Foreground {
         match self.stop_closed {
@@ -473,7 +471,6 @@ pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
     })
 }
 
-/// The pinned transcript's whole state, for an execution whose runtime binding is gone or stale.
 #[cfg(unix)]
 pub(crate) fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
     let source = Source::recorded(binding)?;

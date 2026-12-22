@@ -29,7 +29,6 @@ struct Slot {
     cursor: Option<child::Cursor>,
 }
 impl Slot {
-    /// Unfinished work of this execution; what an earlier process launched ended with it.
     fn open(&self, source: &Source) -> bool {
         self.child.finished.is_none() && self.child.at >= source.launched
     }
@@ -326,13 +325,11 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
             .trim(),
     )
 }
-/// The background task a successful `TaskStop` result names.
 fn stopped_task(row: &Value) -> Option<&str> {
     let result = &row["toolUseResult"];
     result["task_type"].as_str()?;
     result["task_id"].as_str().filter(|id| !id.is_empty())
 }
-/// A native completion notice: its own user record, or an attachment queued into a running turn.
 pub(super) fn notice(row: &Value) -> Option<(&str, Option<&str>, bool)> {
     let native = |record: &Value| record["origin"]["kind"] == "task-notification";
     let content = match row["type"].as_str()? {

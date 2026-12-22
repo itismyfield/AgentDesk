@@ -30,7 +30,6 @@ pub(super) struct Frame {
     pub uses: HashMap<String, Invocation>,
     pub results: HashSet<String>,
     pub terminal: u64,
-    /// The end of a clean Stop summary no later record has continued.
     pub stopped: u64,
     pub progress: Option<(u64, DateTime<Utc>)>,
     pub through: u64,

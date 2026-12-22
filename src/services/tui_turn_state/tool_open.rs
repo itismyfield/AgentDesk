@@ -18,9 +18,6 @@ pub enum ToolCalls {
     Inconclusive,
 }
 
-/// Unix nanos of the newest stamped conversation record, however much housekeeping follows it
-/// within the widest tail. `None` is "no measurable output": unstamped records and the file mtime
-/// never stand in.
 pub fn latest_provider_record_unix_nanos(provider: &ProviderKind, path: &Path) -> Option<i64> {
     widen(path, MAX_PROGRESS_TAIL_BYTES, |window| {
         let found = latest_record_in(provider, &window.lines);

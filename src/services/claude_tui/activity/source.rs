@@ -25,7 +25,6 @@ pub(super) struct Source {
     pub path: PathBuf,
     pub file: (u64, u64),
     pub visit: DateTime<Utc>,
-    /// When this execution was launched; no child of an earlier process outlives it here.
     pub launched: DateTime<Utc>,
 }
 impl Source {

@@ -1232,7 +1232,6 @@ impl Drop for IdleClaude {
     }
 }
 
-/// One bound Claude execution whose last turn ended seven hours ago.
 fn idle_claude() -> IdleClaude {
     use std::os::unix::fs::MetadataExt;
 
