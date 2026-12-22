@@ -1,10 +1,14 @@
 import copy
+import io
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 HELPER = Path(__file__).resolve().parents[1] / "skills/decision-forum/scripts/decision_ask.py"
 REQUEST = {
@@ -40,6 +44,33 @@ class DecisionAsk(unittest.TestCase):
                 return
             self.assertEqual(done.returncode, 0, done.stderr)
             return json.loads(sent.read_text(encoding="utf-8"))
+
+    def test_home_skill_link_over_broken_sibling(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict("os.environ", HOME=root, GEMINI_DECISION_SCRIPT=""):
+            skills = Path(root) / "release/skills"
+            helper = skills / "decision-forum/scripts/decision_ask.py"
+            helper.parent.mkdir(parents=True)
+            helper.write_bytes(HELPER.read_bytes())
+            sibling = skills / "gemini-decision/scripts/decide.py"
+            sibling.parent.mkdir(parents=True)
+            sibling.write_text("import gemini_keys")
+            source = Path(root) / "source/gemini-decision"
+            (source / "scripts").mkdir(parents=True)
+            (source / "scripts/decide.py").touch()
+            link = Path(root) / ".claude/skills/gemini-decision"
+            link.parent.mkdir(parents=True)
+            link.symlink_to(source)
+            self.assertEqual(runpy.run_path(str(helper))["decide_script"](None), link / "scripts/decide.py")
+
+    def test_failure_logs_last_nonempty_stderr_line(self):
+        with tempfile.TemporaryDirectory() as root:
+            script = Path(root) / "decide.py"
+            script.write_text("import sys\nsys.exit('trace\\nmissing gemini_keys\\n  \\n')")
+            with redirect_stderr(io.StringIO()) as log:
+                self.assertIsNone(runpy.run_path(str(HELPER))["percents"](REQUEST, script, 1))
+            self.assertIn("CalledProcessError", log.getvalue())
+            self.assertIn("missing gemini_keys", log.getvalue())
+            self.assertNotIn("trace", log.getvalue())
 
     def test_percents_are_whole_and_sum_to_100(self):
         answer = {"probabilities": {"o1": 0.335, "o2": 0.335, "o3": 0.33}}
