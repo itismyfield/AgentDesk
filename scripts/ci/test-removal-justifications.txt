@@ -11,6 +11,8 @@
 # Python Census.test_all_release_paths_remain_in_the_census (aggregate count) | removed | #8705: 내부 고정 — relay_recovery/apply.rs 삭제로 무효가 된 합계 10 단언만 제거하고 실제 매핑 연산과 해제 호출의 경로별 대조는 유지한다.
 # Python RelayRecoveryCiWiringTest::* | removed | #8705: 시험 전용 relay_recovery 삭제로 #4423 비PG 실행 대상이 사라졌으며 두 시험은 명령 문자열과 횟수만 고정했다.
 # Python WaitTimeoutClassification.test_e51_report_events_classify_as_queue_blocked_not_started (partial replays) | removed | keep-essential-tests-1202 (#8476): keep the complete incident replay and use the dedicated health-only and watcher-only tests for isolated evidence.
+# Python FastCheckCiWiringTests.test_cross_os_derived_selectors_match_source | removed | #9549: 선택자 목록의 문자열·순서 일치는 실제 소비자 누락을 뜻하지 않으며 전체 소스와 릴레이 소비자의 Windows 선택 시험은 유지한다.
+# Python ExitBranchTests.test_ci_below_baseline_fails | removed | #9549: 감소를 거절하는 옛 CI 계약 대신 기존 시험이 감소 NOTE와 초과 FAIL을 각각 검증한다.
 # Shell test_deploy_rollback_health_4348 > single relay reason is deploy-ready | removed | keep-essential-tests-1202 (#8476): relay-only readiness already covers the allow rule across multiple reasons.
 # Shell test_deploy_rollback_health_4348 > #5736 predicate boundaries | removed | keep-essential-tests-1202 (#8476): readiness covers relay-only, mixed, and malformed relay reasons at the deploy boundary.
 # Vitest discord-routing > parses tmux-backed session keys into channel names | removed | keep-essential-tests-1202 (#8476): dispatch fallback covers session-key parsing at the dashboard boundary.
