@@ -370,7 +370,6 @@ check_runtime_guide_deploy() (
         prompts/shared-agent-rules.md
         prompts/channel-role-binding.md
         prompts/longterm-memory.md
-        prompts/queued-turn-rules.md
         prompts/secretary-delegation.md
     )
     local tool=prompts/tool-output-efficiency.md tool_source

@@ -36,7 +36,6 @@ export type BotProviders = { provider: string | null, provider2: string | null, 
 export type Campaign = { id: string, title: string, description: string, status: CampaignStatus, round: number, revision: number, auto_queue: boolean, nodes: Array<Node>, created_at: string, updated_at: string, };
 export type CampaignDeleteResponse = { deleted: string, deleted_revisions: number, };
 export type CampaignDetailResponse = { campaign: Campaign, live: { [key in string]: NodeLiveStatus }, issue_drift: Array<DriftEntry>, stale: Array<StaleNode>, launch_order: Array<LaunchEntry>, priority_stall: Array<StallEntry>, };
-export type CampaignDigestListResponse = { campaigns: Array<JsonValue>, limit: number, offset: number, };
 export type CampaignListResponse = { campaigns: Array<Campaign>, live: { [key in string]: { [key in string]: NodeLiveStatus } }, issue_drift: { [key in string]: Array<DriftEntry> }, stale: CampaignStaleResponse, limit: number, offset: number, };
 export type CampaignStaleResponse = { nodes: { [key in string]: Array<StaleNode> }, open_issues_without_node: Array<OpenIssueWithoutNode>, open_issues_refreshed_at: { [key in string]: string }, };
 export type CampaignStatus = "planned" | "active" | "paused" | "completed" | "cancelled";
@@ -231,7 +230,6 @@ export interface DashboardResponses {
   SessionListResponse: SessionListResponse;
   DispatchedSessionListResponse: DispatchedSessionListResponse;
   CampaignListResponse: CampaignListResponse;
-  CampaignDigestListResponse: CampaignDigestListResponse;
   CampaignDetailResponse: CampaignDetailResponse;
   PublicHealthResponse: PublicHealthResponse;
   RoutineListResponse: RoutineListResponse;

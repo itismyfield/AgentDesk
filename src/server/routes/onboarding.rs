@@ -12,7 +12,6 @@ use crate::services::cluster::{node_registry, session_routing::resolve_worker_ap
 use crate::services::onboarding as service;
 use axum::{http::header::CACHE_CONTROL, response::IntoResponse};
 use serde::Serialize;
-use sqlx::postgres::PgConnectOptions;
 
 pub async fn status(
     state: State<AppState>,
@@ -99,14 +98,21 @@ pub(crate) async fn join_instructions(
         let nodes = node_registry::list_worker_nodes(pool, config.lease_ttl_secs)
             .await
             .map_err(|_| AppError::internal("cluster registry unavailable"))?;
-        guide(&state, &nodes, &pool.connect_options())
+        let (listen_addresses, port): (String, i32) = sqlx::query_as(
+            "SELECT current_setting('listen_addresses'), current_setting('port')::int4",
+        )
+        .fetch_one(pool)
+        .await
+        .map_err(|_| AppError::internal("shared database address unavailable"))?;
+        let postgres = PostgresTarget::shared(&pool.connect_options(), &listen_addresses, port);
+        guide(&state, &nodes, postgres)
     } else {
         JoinInstructions::ClusterDisabled
     };
     Ok(([(CACHE_CONTROL, "no-store")], Json(instructions)))
 }
 
-fn guide(state: &AppState, nodes: &[Value], db: &PgConnectOptions) -> JoinInstructions {
+fn guide(state: &AppState, nodes: &[Value], postgres: Option<PostgresTarget>) -> JoinInstructions {
     let config = &state.config.cluster;
     let Some(hub) = node_registry::online_hub(nodes) else {
         return JoinInstructions::HubUnavailable;
@@ -131,10 +137,7 @@ fn guide(state: &AppState, nodes: &[Value], db: &PgConnectOptions) -> JoinInstru
     else {
         return JoinInstructions::TailnetOriginUnavailable;
     };
-    let Some(postgres) = origin
-        .host_str()
-        .and_then(|host| PostgresTarget::from_options_at_host(db, host))
-    else {
+    let Some(postgres) = postgres else {
         return JoinInstructions::PostgresTargetUnavailable;
     };
     let origin = origin.origin().ascii_serialization();
