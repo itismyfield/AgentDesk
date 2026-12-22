@@ -24,7 +24,7 @@
 
 | 제안 위치 | 책임·레이어 |
 |---|---|
-| `src/services/decision_gate/mod.rs` | 기동 1회 키 조회·메모리 보관·HTTP client·설치된 handle·응답 검증을 소유하는 `adapter(2)` |
+| `src/services/decision_gate.rs` | 기동 1회 키 조회·메모리 보관·HTTP client·설치된 handle·응답 검증을 소유하는 `adapter(2)` |
 | `src/services/decision_gate/types.rs` | 질문·결과·안전 사유 enum, `vocabulary(0)` |
 | `src/config/decision_gate.rs` | serde 기본값·정책 DTO, `vocabulary(0)` |
 | `src/services/decision_gate/policy.rs` | 설정 DTO와 Scope를 받는 순수 정책 투영 한 곳, `foundation(1)` |

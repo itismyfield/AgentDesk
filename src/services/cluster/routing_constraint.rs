@@ -1,3 +1,4 @@
+use super::placement::ranked;
 use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -6,7 +7,6 @@ use std::collections::BTreeMap;
 use crate::config::{
     ClusterBlackoutWindowConfig, ClusterConfig, ClusterNodeConfig, NOOP_CONSTRAINT_NAME,
 };
-use crate::services::cluster::node_registry::CapabilityRouteCandidate;
 
 pub(crate) const NODE_CONCURRENCY_CAP_CONSTRAINT_NAME: &str = "node_concurrency_cap";
 pub(crate) const BLACKOUT_WINDOW_CONSTRAINT_NAME: &str = "blackout_window";
@@ -45,29 +45,10 @@ impl ConstraintOutcome {
 }
 
 #[derive(Clone, Debug)]
-pub struct RoutingDispatch {
-    // Routing-input contract built at every dispatch site (RoutingDispatch::new);
-    // constraints receive the full dispatch so future capability/type-aware
-    // constraints can inspect these without changing all call sites.
-    #[allow(dead_code)]
-    pub(crate) dispatch_id: String,
-    #[allow(dead_code)]
-    pub(crate) dispatch_type: Option<String>,
-    #[allow(dead_code)]
-    pub(crate) required_capabilities: Option<Value>,
-}
-
+pub struct RoutingDispatch;
 impl RoutingDispatch {
-    pub fn new(
-        dispatch_id: impl Into<String>,
-        dispatch_type: Option<String>,
-        required_capabilities: Option<Value>,
-    ) -> Self {
-        Self {
-            dispatch_id: dispatch_id.into(),
-            dispatch_type,
-            required_capabilities,
-        }
+    pub fn new(_: impl Into<String>, _: Option<String>, _: Option<Value>) -> Self {
+        Self
     }
 }
 
@@ -161,18 +142,12 @@ impl RoutingEngine {
         required_capabilities: &Value,
         dispatch: &RoutingDispatch,
     ) -> RoutingEngineDecision {
-        let capability_candidates =
-            crate::services::cluster::node_registry::select_capability_route(
-                nodes,
-                required_capabilities,
-            );
         let mut selected = None;
         let mut candidates = Vec::new();
-
-        for capability_candidate in capability_candidates {
-            let Some(node) = node_for_candidate(nodes, &capability_candidate) else {
+        for (node, capability_candidate) in ranked(nodes, required_capabilities) {
+            if capability_candidate.decision.instance_id.is_none() {
                 continue;
-            };
+            }
             let constraints = self.evaluate_constraints(node, dispatch);
             let final_outcome = aggregate_outcome(&constraints);
             let candidate = RoutingEngineCandidate {
@@ -468,12 +443,56 @@ fn aggregate_outcome(results: &[ConstraintCheckResult]) -> ConstraintOutcome {
     ConstraintOutcome::Available
 }
 
-fn node_for_candidate<'a>(
-    nodes: &'a [Value],
-    candidate: &CapabilityRouteCandidate,
-) -> Option<&'a Value> {
-    let instance_id = candidate.decision.instance_id.as_deref()?;
-    nodes
-        .iter()
-        .find(|node| node.get("instance_id").and_then(Value::as_str) == Some(instance_id))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routing_diagnostics_report_cap_and_overnight_blackout() {
+        let nodes = [
+            json!({"instance_id":"a","status":"online","active_dispatch_count":2}),
+            json!({"instance_id":"b","status":"online"}),
+        ];
+        let dispatch = RoutingDispatch::new("request", None, None);
+        let route = |config: &ClusterConfig| {
+            RoutingEngine::from_cluster_config(config).route(&nodes, &json!({}), &dispatch)
+        };
+        let mut config = ClusterConfig::default();
+        assert_eq!(route(&config).selected_instance_id(), Some("a"));
+        config
+            .nodes
+            .entry("a".into())
+            .or_default()
+            .max_concurrent_dispatches = Some(2);
+        let capped = route(&config);
+        assert_eq!(capped.selected_instance_id(), Some("b"));
+        assert_eq!(
+            capped.constraint_results_json()[0]["final_outcome"]["outcome"],
+            "wait"
+        );
+        config.blackout_windows.insert(
+            "b".into(),
+            vec![
+                ClusterBlackoutWindowConfig {
+                    start: "23:00".into(),
+                    end: "05:00".into(),
+                    reason: None,
+                },
+                ClusterBlackoutWindowConfig {
+                    start: "05:00".into(),
+                    end: "23:00".into(),
+                    reason: None,
+                },
+            ],
+        );
+        let blocked = route(&config);
+        assert_eq!(blocked.selected_instance_id(), None);
+        assert!(
+            blocked.constraint_results_json()[1]["constraints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["constraint"] == "blackout_window" && c["outcome"]["outcome"] == "wait")
+        );
+    }
 }

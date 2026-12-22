@@ -1261,7 +1261,7 @@ depend on 2-pre.3 specifically — it can ship in parallel with
 2-pre.1/2 since it touches different files.
 
 ### Phase 2 — Routing primitives (no behaviour change)
-- `src/services/cluster/intake_routing.rs` (new) — pure functions:
+- `src/services/cluster/placement.rs` (new) — pure functions:
   `resolve_intake_target(...) -> IntakeTarget`.
 - `src/db/intake_outbox/` (new) — INSERT (with pg_advisory_xact_lock),
   claim (FOR UPDATE SKIP LOCKED, instance-locked), state transitions

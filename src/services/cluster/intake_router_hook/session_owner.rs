@@ -36,6 +36,28 @@ pub async fn resolve_session_owner(
     worker_lease_ttl_secs: u64,
     preserve_on_cancel: bool,
 ) -> Result<SessionOwnerResolution, String> {
+    resolve(
+        pool,
+        provider,
+        channel_id,
+        local_instance_id,
+        preserve_on_cancel,
+        async {
+            crate::services::cluster::node_registry::list_worker_nodes(pool, worker_lease_ttl_secs)
+                .await
+        },
+    )
+    .await
+}
+
+pub(super) async fn resolve(
+    pool: &PgPool,
+    provider: &str,
+    channel_id: &str,
+    local_instance_id: &str,
+    preserve_on_cancel: bool,
+    nodes: impl std::future::Future<Output = Result<Vec<serde_json::Value>, String>>,
+) -> Result<SessionOwnerResolution, String> {
     let mut instance_ids: Vec<String> = sqlx::query_scalar(
         r#"
         SELECT DISTINCT NULLIF(BTRIM(instance_id), '') AS instance_id
@@ -62,7 +84,7 @@ pub async fn resolve_session_owner(
         .iter()
         .any(|instance_id| instance_id != local_instance_id);
     let worker_nodes = if has_foreign_candidate {
-        crate::services::cluster::node_registry::list_worker_nodes(pool, worker_lease_ttl_secs)
+        nodes
             .await
             .map_err(|error| format!("classify session owner worker: {error}"))?
     } else {

@@ -425,7 +425,14 @@ class TransportLegacyInventoryTests(unittest.TestCase):
         worker = self.WORKER.read_text(encoding="utf-8")
         owner = self.OWNER.read_text(encoding="utf-8")
 
-        tick = self.item(worker, "pub async fn run_intake_worker_tick<S: IntakeHost>(")
+        entry = self.item(worker, "pub async fn run_intake_worker_tick<S: IntakeHost>(")
+        self.assertIn("cancelled: &(dyn Fn() -> bool + Sync),", entry)
+        self.assertRegex(
+            entry,
+            r"worker_tick\(\s*pool,\s*shared,\s*target_instance_id,"
+            r"\s*provider,\s*claim_owner,\s*cancelled,\s*port,",
+        )
+        tick = self.item(worker, "async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(")
         self.assertIn("cancelled: &(dyn Fn() -> bool + Sync),", tick)
         self.assertEqual(
             self.CHECKPOINT.findall(tick),
@@ -459,7 +466,7 @@ class TransportLegacyInventoryTests(unittest.TestCase):
         self.assertRegex(
             code,
             r"\bloop\s*\{\s*if cancelled\(\)\s*\{[^{}]*\breturn;\s*\}\s*"
-            r"let tick = run_intake_worker_tick\(\s*&pool,\s*&shared,\s*&target_instance_id,"
+            r"let tick = worker_tick\(\s*&pool,\s*&shared,\s*&target_instance_id,"
             r"\s*&provider,\s*&claim_owner,\s*&cancelled,",
         )
         self.assertRegex(code, r"Ok\(TickOutcome::Cancelled\) => \{[^{}]*\breturn;\s*\}")

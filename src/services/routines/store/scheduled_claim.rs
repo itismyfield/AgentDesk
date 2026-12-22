@@ -14,11 +14,6 @@ type DueRow = (
 );
 
 impl RoutineStore {
-    /// Claim due routines in a short transaction.
-    ///
-    /// This only creates `routine_runs` rows and marks parent routines
-    /// in-flight. JS execution and finish/fail handling must happen after this
-    /// transaction commits.
     pub async fn claim_due_runs(&self, limit: u32) -> Result<Vec<ClaimedRoutineRun>> {
         if limit == 0 {
             return Ok(Vec::new());

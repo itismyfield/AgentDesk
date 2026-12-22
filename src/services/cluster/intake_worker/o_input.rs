@@ -110,51 +110,33 @@ pub(super) mod scope_key {
     pub struct WorkerScopeKey(pub(super) ());
 }
 
-/// The first entry consumes the slot even when the request does not match.
-#[cfg(unix)]
-pub fn take_before_effects(
-    request: &IntakeRequest,
-    checkpoint_waits: CheckpointWaits,
-) -> Option<BeforeEffects> {
-    crate::intake_consent_authority::issuer::take(scope_key::WorkerScopeKey(())).filter(|proof| {
-        intake_request_from_row(proof.row(), checkpoint_waits)
-            .is_ok_and(|original| original == *request)
-    })
-}
-
-#[cfg(unix)]
-async fn scope_before_effects<T>(
+pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
     row: &IntakeOutboxRow,
-    execution: impl std::future::Future<Output = T>,
-) -> T {
-    crate::intake_consent_authority::issuer::scope(scope_key::WorkerScopeKey(()), row, execution)
-        .await
-}
-
-pub(super) async fn execute_before_effects<S>(
-    row: &IntakeOutboxRow,
-    execute: ExecuteIntakeTurn<S>,
+    (execute, waits): (ExecuteIntakeTurn<S, T>, CheckpointWaits),
     http: &Arc<serenity::http::Http>,
     shared: &Arc<S>,
     token: &str,
     request: IntakeRequest,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 ) -> Result<IntakeExecution, Box<dyn std::error::Error + Send + Sync>> {
-    let execution = execute(http, shared, token, request, uploads);
-    #[cfg(unix)]
-    {
-        scope_before_effects(row, execution).await
-    }
     #[cfg(not(unix))]
-    {
-        let _ = row;
-        execution.await
-    }
+    let _ = (row, waits);
+    execute(
+        http,
+        shared,
+        token,
+        WorkerTurn {
+            request,
+            #[cfg(unix)]
+            proof: BeforeEffects::issue(scope_key::WorkerScopeKey(()), row),
+            #[cfg(unix)]
+            waits,
+        }
+        .into(),
+        uploads,
+    )
+    .await
 }
-
-#[cfg(all(test, unix))]
-#[path = "consent_scope_tests.rs"]
-mod tests;
 
 #[cfg(all(test, unix))]
 #[tokio::test]
@@ -169,7 +151,7 @@ async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
     for (channel, fresh_incarnation) in [("891290", false), ("891291", true)] {
         let fixture = consent_handoff::tests::setup(&pool, channel).await;
         let original = &fixture.0;
-        let request = intake_request_from_row(original, test_executor::CHECKPOINT_WAITS).unwrap();
+        let request = intake_request_from_row(original, |_| false).unwrap();
         let original_token = original.claim_owner.as_deref().unwrap();
         let next_incarnation = format!("{original_token}-fresh-incarnation");
         let token = if fresh_incarnation {
@@ -178,16 +160,16 @@ async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
             original_token
         };
         assert_eq!(token == original_token, !fresh_incarnation);
-        assert!(take_before_effects(&request, test_executor::CHECKPOINT_WAITS).is_none());
+        let proof = super::consent_scope::verified(
+            BeforeEffects::issue(scope_key::WorkerScopeKey(()), original),
+            &request,
+            |_| false,
+        )
+        .unwrap();
         assert!(
-            scope_before_effects(original, async {
-                let proof = take_before_effects(&request, test_executor::CHECKPOINT_WAITS).unwrap();
-                assert!(take_before_effects(&request, test_executor::CHECKPOINT_WAITS).is_none());
-                consent_handoff::return_before_record(&pool, proof)
-                    .await
-                    .unwrap()
-            })
-            .await
+            consent_handoff::return_before_record(&pool, proof)
+                .await
+                .unwrap()
         );
         let rearmed = snapshot(&pool, original.id).await;
         assert_eq!(rearmed["status"], "pending");
@@ -203,28 +185,25 @@ async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
         let before = snapshot(&pool, original.id).await;
         assert_eq!(before["status"], "spawned");
         assert_eq!(before["last_error"], rearmed["last_error"]);
-        let reclaimed_request =
-            intake_request_from_row(&claimed, test_executor::CHECKPOINT_WAITS).unwrap();
-        assert!(take_before_effects(&reclaimed_request, test_executor::CHECKPOINT_WAITS).is_none());
+        let reclaimed_request = intake_request_from_row(&claimed, |_| false).unwrap();
+        let proof = super::consent_scope::verified(
+            BeforeEffects::issue(scope_key::WorkerScopeKey(()), &claimed),
+            &reclaimed_request,
+            |_| false,
+        )
+        .unwrap();
         assert!(
-            !scope_before_effects(&claimed, async {
-                let proof =
-                    take_before_effects(&reclaimed_request, test_executor::CHECKPOINT_WAITS)
-                        .unwrap();
-                assert!(
-                    take_before_effects(&reclaimed_request, test_executor::CHECKPOINT_WAITS)
-                        .is_none()
-                );
-                consent_handoff::return_before_record(&pool, proof)
-                    .await
-                    .unwrap()
-            })
-            .await
+            !consent_handoff::return_before_record(&pool, proof)
+                .await
+                .unwrap()
         );
-        assert!(take_before_effects(&reclaimed_request, test_executor::CHECKPOINT_WAITS).is_none());
         assert_eq!(snapshot(&pool, original.id).await, before);
         drop(fixture);
     }
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(all(test, unix))]
+#[path = "consent_scope_tests.rs"]
+mod tests;
