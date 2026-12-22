@@ -3,12 +3,7 @@ use crate::services::cluster::stream_relay::{SourceFileIdentity, SourceWitness};
 use std::ops::ControlFlow;
 
 pub(super) struct StreamChunkState<'a> {
-    pub(super) shared: &'a Arc<SharedData>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) watcher_provider: &'a ProviderKind,
-    pub(super) tmux_session_name: &'a str,
-    pub(super) channel_id: ChannelId,
-    pub(super) watcher_instance_id: u64,
+    pub(super) ctx: &'a TurnStreamCollectorContext,
     pub(super) source_authority: WatcherSourceAuthority,
     pub(super) mixed_read_provenance: &'a mut bool,
     pub(super) retained_source: bool,
@@ -56,12 +51,7 @@ pub(super) fn process_stream_chunk(
     phase: StreamChunkState<'_>,
 ) -> ControlFlow<(), (bool, SupervisorRelayForward)> {
     let StreamChunkState {
-        shared,
-        #[cfg(any(test, feature = "test-support"))]
-        watcher_provider,
-        tmux_session_name,
-        channel_id,
-        watcher_instance_id,
+        ctx,
         source_authority,
         mixed_read_provenance,
         retained_source,
@@ -100,6 +90,8 @@ pub(super) fn process_stream_chunk(
         assistant_text_seen,
         fresh_assistant_text_seen,
     } = phase;
+    let tmux_session_name = ctx.tmux_session_name.as_str();
+    let channel_id = ctx.channel_id;
     let authority = if retained_source {
         // This is the original opened descriptor, not a new file/marker
         // pair observed through a path that may have been replaced.
@@ -146,7 +138,11 @@ pub(super) fn process_stream_chunk(
         Some(turn_terminal_start_offset),
     );
     #[cfg(any(test, feature = "test-support"))]
-    o_test::response_inner(watcher_provider.clone(), channel_id, full_response.clone());
+    o_test::response_inner(
+        ctx.watcher_provider.clone(),
+        channel_id,
+        full_response.clone(),
+    );
     // #3041 P1-3 (Part a, B1): deferred forward of THIS streaming
     // chunk. `outcome.found_result` now tells us whether this is
     // the RESULT-bearing chunk; if so it rides a TERMINAL frame
@@ -159,7 +155,7 @@ pub(super) fn process_stream_chunk(
         chunk_buffer_start_offset,
         outcome.pre_turn_bytes_skipped,
         authority,
-        watcher_instance_id,
+        ctx.watcher_instance_id,
     );
     let streaming_terminal_fence = watcher_terminal_commit_fence(
         outcome.found_result,
@@ -193,7 +189,7 @@ pub(super) fn process_stream_chunk(
     *all_data_start_offset =
         advance_buffer_start_offset(chunk_buffer_start_offset, chunk_buffer_len, all_data.len());
     if watcher_live_events_dirty_should_force_status_update(
-        flush_placeholder_live_events(shared, channel_id, tool_state),
+        flush_placeholder_live_events(&ctx.shared, channel_id, tool_state),
         single_message_panel_footer_mode,
     ) {
         force_next_watcher_status_update(last_status_update);
@@ -227,7 +223,7 @@ pub(super) fn process_stream_chunk(
     *fresh_assistant_text_seen |= outcome.assistant_text_seen;
     #[cfg(any(test, feature = "test-support"))]
     o_test::inner(
-        watcher_provider.clone(),
+        ctx.watcher_provider.clone(),
         channel_id,
         *task_notification_kind,
     );

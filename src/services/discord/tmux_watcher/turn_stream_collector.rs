@@ -579,12 +579,7 @@ async fn collect_turn_stream_body(
                     .await;
                     let (auto_compacted, _chunk_forwarded_to_session_relay) =
                         match stream_chunk::process_stream_chunk(stream_chunk::StreamChunkState {
-                            shared: &shared,
-                            #[cfg(any(test, feature = "test-support"))]
-                            watcher_provider: &watcher_provider,
-                            tmux_session_name: &tmux_session_name,
-                            channel_id,
-                            watcher_instance_id: ctx.watcher_instance_id,
+                            ctx,
                             source_authority,
                             mixed_read_provenance: &mut mixed_read_provenance,
                             retained_source: parser.retained_source.is_some(),
