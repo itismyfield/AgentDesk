@@ -152,17 +152,6 @@ async fn kickoff_queue_channel_inner(
         return IdleQueueKickoffChannelOutcome::default();
     }
 
-    // #4270 A — pre-dequeue hosted-TUI readiness gate. A verifiably busy hosted
-    // TUI defers the promotion BEFORE `take_next_soft` and BEFORE the queued-view
-    // teardown below (turn-view started/⏳ flip + 📬 marker drain + merged-card
-    // deletion), so a still-busy channel keeps its steady `📬 Queued` view with
-    // zero churn. No-start here is fail-open: callers arm the slow (60s)
-    // backstop on a no-start with backlog, and the watcher-idle re-drain
-    // delivers the fast edge once the TUI reaches Idle.
-    if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel_id).await {
-        return IdleQueueKickoffChannelOutcome::default();
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     let _cancel_backstop_race = cancel_backstop_test_support::pause(channel_id).await;
 

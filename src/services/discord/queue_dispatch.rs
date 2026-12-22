@@ -185,6 +185,9 @@ pub(super) async fn mailbox_take_next_automatic_under_transition(
     channel: ChannelId,
     transition: tokio::sync::OwnedMutexGuard<()>,
 ) -> MailboxTakeNextSoftOutcome {
+    if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel).await {
+        return MailboxTakeNextSoftOutcome::default();
+    }
     #[cfg(unix)]
     let target = AutomaticQueueTarget {
         channel,

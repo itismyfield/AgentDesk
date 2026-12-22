@@ -10,7 +10,7 @@ fn unexpected_port(port: &str) -> ! {
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     owner_wake: |_, _| unexpected_port("owner_wake"),
-    promote_readiness_blocked: |_, _, _| unexpected_port("promote_readiness_blocked"),
+    promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
     admit_and_finish_queued: |_, _, _| unexpected_port("admit_and_finish_queued"),
     start_exact_retry: |_, _, _, _| unexpected_port("start_exact_retry"),
     queued_head_inject_covers: |_, _| unexpected_port("queued_head_inject_covers"),
