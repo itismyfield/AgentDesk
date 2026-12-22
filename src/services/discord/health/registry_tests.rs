@@ -757,6 +757,116 @@ mod subagent_card_regressions {
     }
 
     #[tokio::test]
+    async fn subagent_thread_delivers_backlog_after_completion_outage() {
+        use crate::services::discord::subagent_card::connect_card;
+        const CHANNEL: u64 = 871_460;
+        const THREAD: u64 = 871_461;
+        let offline = Arc::new(AtomicBool::new(true));
+        let outage = offline.clone();
+        let mock = await_within(MockDiscord::start_with(Arc::new(move |method, path| {
+            match (method.as_str(), path) {
+                ("GET", "/api/v10/channels/871460") =>
+                    Some((200, json!({"id":CHANNEL,"type":0,"guild_id":"42","name":"test"}))),
+                ("POST", "/api/v10/channels/871460/messages") =>
+                    Some((200, message_json(THREAD, CHANNEL, 44, "", AT))),
+                ("POST", "/api/v10/channels/871460/messages/871461/threads") =>
+                    Some((200, json!({"id":THREAD,"type":11,"parent_id":CHANNEL,"guild_id":"42","name":"test"}))),
+                ("POST", "/api/v10/channels/871461/messages") if outage.load(Ordering::Relaxed) =>
+                    Some((503, json!({"code":0,"message":"Unavailable"}))),
+                _ => None,
+            }
+        })), WAIT_CAP).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let children = parent.path().with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        let mut child = std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
+        let reply = |text| json!({"type":"assistant","message":{"content":text}});
+        writeln!(child, "{}", reply("backlog")).unwrap();
+        launch(&mut parent);
+        let mut tail = Tail::default();
+        assert!(tick(&mut tail, &mock, CHANNEL, parent.path()).await);
+        let link = await_within(
+            connect_card(
+                &mock.http,
+                ChannelId::new(CHANNEL),
+                serenity::MessageId::new(THREAD),
+            ),
+            WAIT_CAP,
+        )
+        .await;
+        writeln!(
+            child,
+            "{}",
+            json!({"type":"user","content":"x".repeat(300_000)})
+        )
+        .unwrap();
+        writeln!(child, "{}", reply("final reply")).unwrap();
+        append(
+            &mut parent,
+            "first",
+            AT,
+            json!({"agentId":"child","totalToolUseCount":3}),
+        );
+        assert!(tick(&mut tail, &mock, CHANNEL, parent.path()).await);
+        assert!(
+            mock.successful_requests_for(CHANNEL)
+                .iter()
+                .any(|call| call.starts_with("PATCH") && call.contains("완료"))
+        );
+        offline.store(false, Ordering::Relaxed);
+        for _ in 0..2 {
+            assert!(tick(&mut tail, &mock, CHANNEL, parent.path()).await);
+        }
+        let replies = mock
+            .successful_requests_for(THREAD)
+            .into_iter()
+            .filter_map(|call| {
+                let body = call.strip_prefix("POST /api/v10/channels/871461/messages ")?;
+                Some(serde_json::from_str::<Value>(body).unwrap()["content"].clone())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(replies, [json!("backlog"), json!("final reply")]);
+        assert_eq!(link.unwrap().get(), THREAD);
+    }
+
+    #[tokio::test]
+    async fn subagent_unknown_card_retires_after_parent_loss_or_expiry() {
+        use crate::services::discord::status_panel_orphan_store as store;
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let token = &shared.token_hash;
+        for (channel, age) in [(871_462, 1), (871_463, 25)] {
+            let mock = discord(channel, Some("PATCH")).await;
+            let mut parent = tempfile::NamedTempFile::new().unwrap();
+            let at = chrono::Utc::now() - chrono::Duration::hours(age);
+            append(
+                &mut parent,
+                "first",
+                &at.to_rfc3339(),
+                json!({"status":"async_launched","agentId":"child"}),
+            );
+            let mut tail = Tail::for_bot(token.clone());
+            assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+            drop(tail);
+            let drain = || store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+            await_within(drain(), WAIT_CAP).await;
+            await_within(drain(), WAIT_CAP).await;
+            assert!(
+                mock.successful_requests_for(channel)
+                    .iter()
+                    .any(|call| call.starts_with("PATCH") && call.contains("알 수 없음"))
+            );
+            if age == 1 {
+                assert_eq!(store::subagent_cards(token), [(channel, 871491)]);
+                parent.close().unwrap();
+                await_within(drain(), WAIT_CAP).await;
+            }
+            assert!(store::subagent_cards(token).is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn subagent_card_restart_patch_is_retried_by_orphan_drain() {
         use crate::services::discord::status_panel_orphan_store;
 
@@ -765,7 +875,13 @@ mod subagent_card_regressions {
         let mock = discord(channel, Some("PATCH")).await;
         let dir = tempfile::tempdir().unwrap();
         let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
-        launch(&mut parent);
+        let launched = chrono::Utc::now() - chrono::Duration::minutes(1);
+        append(
+            &mut parent,
+            "first",
+            &launched.to_rfc3339(),
+            json!({"status":"async_launched","agentId":"child"}),
+        );
         let shared = crate::services::discord::make_shared_data_for_tests();
         let token = &shared.token_hash;
         {
@@ -807,7 +923,7 @@ mod subagent_card_regressions {
             format!(
                 "{}\n",
                 json!({
-                    "sessionId":"parent","agentId":"child","timestamp":AT,"type":"assistant",
+                    "sessionId":"parent","agentId":"child","timestamp":chrono::Utc::now(),"type":"assistant",
                     "message":{"stop_reason":"end_turn"}
                 })
             ),
