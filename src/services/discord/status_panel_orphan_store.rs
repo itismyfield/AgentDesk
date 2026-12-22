@@ -403,6 +403,13 @@ impl super::SharedData {
 
 pub const SUBAGENT_RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
 
+async fn bot_id(http: &serenity::Http, shared: &super::SharedData) -> Option<serenity::UserId> {
+    match shared.http.cached_serenity_ctx.get() {
+        Some(ctx) => Some(ctx.cache.current_user().id),
+        None => http.get_current_user().await.ok().map(|bot| bot.id),
+    }
+}
+
 async fn reclaim_subagent_card(
     http: &Arc<serenity::Http>,
     shared: &Arc<crate::services::discord::SharedData>,
@@ -420,11 +427,7 @@ async fn reclaim_subagent_card(
         Ok(msg) => msg,
         Err(error) => return super::http::is_unknown_message(&error),
     };
-    if !http
-        .get_current_user()
-        .await
-        .is_ok_and(|bot| bot.id == msg.author.id)
-    {
+    if bot_id(http, shared).await != Some(msg.author.id) {
         return false;
     }
     let current = match msg.content.lines().next() {
@@ -444,26 +447,28 @@ async fn reclaim_subagent_card(
         }
         _ => return true,
     };
-    let tracked = source.is_some();
-    let status = if let Some(source) = source {
+    let (status, recoverable) = if let Some(source) = source {
         tokio::task::spawn_blocking(move || {
-            adk_runtime::services::claude_tui::activity::ChildCompletion::replay(
+            let status = adk_runtime::services::claude_tui::activity::ChildCompletion::replay(
                 &source.parent,
                 &source.native,
                 &source.agent,
                 source.launched,
-            )
+            );
+            let recoverable = status.is_none()
+                && chrono::Utc::now() - source.launched < chrono::Duration::hours(24)
+                && source.parent.try_exists().unwrap_or(true);
+            (status, recoverable)
         })
         .await
-        .ok()
-        .flatten()
+        .unwrap_or((None, true))
     } else {
-        None
+        (None, false)
     };
     let target = match status {
         Some(true) => "완료",
         Some(false) => "실패",
-        None if current == "알 수 없음" => return false,
+        None if current == "알 수 없음" => return !recoverable,
         None => "알 수 없음",
     };
     match super::gateway::edit_outbound_message_classified(
@@ -475,7 +480,7 @@ async fn reclaim_subagent_card(
     )
     .await
     {
-        Ok(()) => !tracked || status.is_some(),
+        Ok(()) => !recoverable,
         Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_)) => true,
         Err(_) => false,
     }
@@ -881,12 +886,8 @@ async fn drain_one(
         if provider != &ProviderKind::Claude || token_hash != shared.token_hash {
             return false;
         }
-        let bot = match shared.http.cached_serenity_ctx.get() {
-            Some(ctx) => ctx.cache.current_user().id,
-            None => match http.get_current_user().await {
-                Ok(user) => user.id,
-                Err(_) => return false,
-            },
+        let Some(bot) = bot_id(http, shared).await else {
+            return false;
         };
         let msg = match channel.message(http, message).await {
             Ok(msg) if msg.channel_id == channel && msg.id == message => msg,

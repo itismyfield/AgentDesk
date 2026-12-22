@@ -36,6 +36,7 @@ struct Relay {
     relay_offset: u64,
     sent: u32,
     pending: VecDeque<String>,
+    deferred: bool,
 }
 
 fn relay_output(content: &Value, pending: &mut VecDeque<String>) {
@@ -65,6 +66,21 @@ fn relay_output(content: &Value, pending: &mut VecDeque<String>) {
 }
 
 impl Relay {
+    async fn relay(&mut self, http: &serenity::Http) {
+        self.deferred = true;
+        self.deferred = match self.flush(http).await {
+            Ok(()) => false,
+            Err(error) => {
+                let terminal = matches!(&error,
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+                    if matches!((response.status_code.as_u16(), response.error.code), (403 | 404, _) | (400, 50083))
+                );
+                tracing::warn!(%error, terminal, "background subagent relay failed");
+                !terminal
+            }
+        };
+    }
+
     async fn flush(&mut self, http: &serenity::Http) -> serenity::Result<()> {
         let Some(channel) = self.channel else {
             return Ok(());
@@ -404,7 +420,9 @@ impl Tail {
     }
 
     fn has_running(&self) -> bool {
-        self.agents.values().any(|agent| agent.running.is_some())
+        self.agents.values().any(|agent| {
+            agent.running.is_some() || agent.thread.try_lock().is_ok_and(|relay| relay.deferred)
+        })
     }
 
     async fn scan(
@@ -565,6 +583,11 @@ impl Agent {
         id: &str,
     ) -> serenity::Result<()> {
         let Some(run) = &mut self.running else {
+            if let Ok(mut relay) = self.thread.try_lock()
+                && relay.deferred
+            {
+                relay.relay(http).await;
+            }
             return Ok(());
         };
         if let Some((native, at)) = run.source.clone() {
@@ -581,14 +604,10 @@ impl Agent {
                 return self.finish(http, terminal_status(success), None).await;
             }
         }
-        self.relay(http).await;
-        Ok(())
-    }
-
-    async fn relay(&self, http: &serenity::Http) {
-        if let Err(error) = self.thread.lock().await.flush(http).await {
-            tracing::warn!(%error, "background subagent relay deferred");
+        if let Ok(mut relay) = self.thread.try_lock() {
+            relay.relay(http).await;
         }
+        Ok(())
     }
 
     async fn finish(
@@ -598,7 +617,7 @@ impl Agent {
         summary: Option<SubagentSummary>,
     ) -> serenity::Result<()> {
         if let Some(run) = &self.running {
-            self.relay(http).await;
+            self.thread.lock().await.relay(http).await;
             let done = summary.as_ref().and_then(render_subagent_done_summary);
             let edit = super::http::edit_channel_message(
                 http,
@@ -709,7 +728,7 @@ pub(super) async fn connect(
 }
 
 pub(super) async fn connect_card(
-    http: &serenity::Http,
+    http: &Arc<serenity::Http>,
     channel: ChannelId,
     message: MessageId,
 ) -> serenity::Result<ChannelId> {
@@ -718,30 +737,18 @@ pub(super) async fn connect_card(
         .filter(|card| card.0 == channel)
         .map(|card| card.1.clone())
         .ok_or(serenity::Error::Other("subagent card unavailable"))?;
-    connect_thread(http, channel, message, &binding).await
-}
-
-async fn connect_thread(
-    http: &serenity::Http,
-    channel: ChannelId,
-    starter: MessageId,
-    binding: &ThreadBinding,
-) -> serenity::Result<ChannelId> {
-    let mut bound = binding.lock().await;
+    let mut bound = binding.lock_owned().await;
     if let Some(thread) = bound.channel {
-        bound.flush(http).await?;
         return Ok(thread);
     }
     let builder = serenity::CreateThread::new("백그라운드 서브에이전트");
     let thread = match channel
-        .create_thread_from_message(http, starter, builder)
+        .create_thread_from_message(http, message, builder)
         .await
     {
         Ok(thread) => thread,
-        // Discord accepts only one thread per starter, including when the
-        // create succeeded but its response was lost.
         Err(error) => http
-            .get_channel(ChannelId::new(starter.get()))
+            .get_channel(ChannelId::new(message.get()))
             .await
             .ok()
             .and_then(serenity::Channel::guild)
@@ -749,7 +756,8 @@ async fn connect_thread(
             .ok_or(error)?,
     };
     bound.channel = Some(thread.id);
-    bound.flush(http).await?;
+    let http = http.clone();
+    tokio::spawn(async move { bound.relay(&http).await });
     Ok(thread.id)
 }
 
