@@ -94,10 +94,9 @@ impl Port {
         let mut matches = Vec::new();
         for registration in store.native_evidence_registrations().iter() {
             let ticket = &registration.ticket;
-            let target = &ticket.key["attempt"]["target"];
             if registration.not_sent
-                || target["owner"] != origin.logical_session
-                || target["execution_nonce"] != origin.execution_nonce
+                || ticket.key.owner() != Some(origin.logical_session.as_str())
+                || ticket.key.execution_nonce() != Some(origin.execution_nonce.as_str())
             {
                 continue;
             }
@@ -354,7 +353,6 @@ pub async fn cancel_captured(
             .as_ref()
             .filter(|e| !e.extra.contains_key("execution"))
     {
-        let target = &ticket.key["attempt"]["target"];
         let source = ticket.source.as_ref();
         let mut row = InflightTurnState::new(
             provider.clone(),
@@ -365,18 +363,19 @@ pub async fn cancel_captured(
             0,
             String::new(),
             source.map(|s| s.session_id.clone()),
-            target["owner"].as_str().map(str::to_owned),
+            ticket.key.owner().map(str::to_owned),
             source.map(|s| s.transcript.display().to_string()),
             None,
             0,
         );
         row.born_generation = episode.generation;
         row.turn_nonce = Some(episode.turn_nonce.clone());
-        let nonce = target["execution_nonce"]
-            .as_str()
+        let nonce = ticket
+            .key
+            .execution_nonce()
             .ok_or("native execution missing")?
             .to_owned();
-        match target["host"].as_str() {
+        match ticket.key.host() {
             Some("herdr") => row.hosted_execution_nonce = Some(nonce),
             Some("tmux") => row.tmux_execution_nonce = Some(nonce),
             _ => return Err("native execution unknown".into()),

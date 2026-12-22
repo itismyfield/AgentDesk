@@ -102,7 +102,7 @@ pub struct Outcome {
     pub disposition: Disposition,
     pub range: Option<[u64; 2]>,
     #[serde(flatten)]
-    pub extra: serde_json::Map<String, Value>,
+    pub extra: Extra,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +116,7 @@ pub struct Settlement {
     #[serde(default)]
     pub(crate) warned: bool,
     #[serde(flatten)]
-    pub extra: serde_json::Map<String, Value>,
+    pub extra: Extra,
 }
 
 impl Outcome {
@@ -135,7 +135,7 @@ impl Outcome {
 
 impl Settlement {
     pub fn not_sent(&self) -> bool {
-        self.extra.get("not_sent") == Some(&Value::Bool(true))
+        self.extra.is_true("not_sent")
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -186,7 +186,7 @@ impl RestoredRecord {
                 !provider.is_empty()
                     && !token.is_empty()
                     && !token.contains('/')
-                    && record.settlement.ticket.key["attempt"]["provider"] == provider
+                    && record.settlement.ticket.key.provider() == Some(provider)
             })
         {
             return Err("native activation ticket scope invalid".into());
@@ -281,7 +281,7 @@ fn boot_records_for(
     registrations
         .filter_map(|(registration, entry)| {
             let settlement = registration.native_settlement.as_ref()?;
-            let key_provider = registration.key["attempt"]["provider"].as_str();
+            let key_provider = registration.key.provider();
             let namespace_provider = registration.namespace.split_once('/').map(|(name, _)| name);
             let must_validate = if include_complete {
                 key_provider == Some(provider)
@@ -303,7 +303,7 @@ fn boot_records_for(
             #[cfg(not(unix))]
             settlement.validate(registration)?;
             if include_complete
-                && (registration.key["attempt"]["provider"] != provider
+                && (registration.key.provider() != Some(provider)
                     || registration
                         .namespace
                         .split_once('/')
@@ -395,15 +395,12 @@ impl Registry {
     pub fn prepare_native_intent(
         &self,
         namespace: &str,
-        key: &Value,
+        key: impl Into<Key>,
         channel: u64,
         intent: &Intent,
     ) -> Result<(), String> {
-        let episode = intent.episode(
-            key["identity"]["primary"]
-                .as_u64()
-                .ok_or("missing primary")?,
-        )?;
+        let key = &key.into();
+        let episode = intent.episode(key.primary().ok_or("missing primary")?)?;
         self.fixture_registration(namespace, key, |registration| {
             let ticket = Ticket {
                 key: key.clone(),
@@ -469,7 +466,7 @@ impl Registry {
     fn inspect_settlement<T>(
         &self,
         namespace: &str,
-        key: &Value,
+        key: &Key,
         op: impl FnOnce(&Settlement) -> Result<T, String>,
     ) -> Result<T, String> {
         self.inspect(|snapshot| {
@@ -497,8 +494,8 @@ impl Registry {
         })
     }
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub fn native_ticket(&self, namespace: &str, key: &Value) -> Result<Ticket, String> {
-        self.inspect_settlement(namespace, key, |current| Ok(current.ticket.clone()))
+    pub fn native_ticket(&self, namespace: &str, key: impl Into<Key>) -> Result<Ticket, String> {
+        self.inspect_settlement(namespace, &key.into(), |current| Ok(current.ticket.clone()))
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -564,7 +561,7 @@ impl Registry {
     pub(super) fn fixture_registration<T>(
         &self,
         namespace: &str,
-        key: &Value,
+        key: &Key,
         edit: impl FnOnce(&mut Registration) -> Result<T, String>,
     ) -> Result<T, String> {
         self.transaction(|state| {

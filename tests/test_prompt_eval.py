@@ -215,6 +215,14 @@ class PromptEvalTests(unittest.TestCase):
         with self.assertRaisesRegex(assembler.PullRequestError, "unframed; capture a current session"):
             assembler.assemble(audit, {shared: after[shared]}, before)
 
+    def test_tool_output_template_change_keeps_its_frame(self):
+        path = "prompts/tool-output-efficiency.md"
+        audit = dict(origin="current_session", sections=[dict(
+            name="tool_output_efficiency",
+            text="<adk:tool-output-efficiency>\n[Old tool]\nOld rule\n</adk:tool-output-efficiency>")])
+        self.assertEqual(assembler.assemble(audit, {path: "[New tool]\nNew rule\n"}, {path: "[Old tool]\nOld rule\n"}),
+                         "<adk:tool-output-efficiency>\n[New tool]\nNew rule\n</adk:tool-output-efficiency>")
+
     def test_watch_counts_skill_changes_but_not_manifest_only(self):
         manifest = "skills/manifest.json"
         rc, out, err = self.dry_watch([manifest], [manifest, "skills/example/SKILL.md"])

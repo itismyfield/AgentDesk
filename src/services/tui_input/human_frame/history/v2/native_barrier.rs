@@ -14,7 +14,7 @@ pub struct Barrier {
     pub registrations_fingerprint: String,
 }
 
-type ValidateSource = fn(&Source, &Value) -> Result<(), String>;
+type ValidateSource = fn(&Source, &Key) -> Result<(), String>;
 
 impl Barrier {
     pub(crate) fn validate(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
@@ -80,10 +80,9 @@ impl Settlement {
         self.extra
             .get("foreign_prompt_barrier")
             .map(|v| {
-                let proof: Barrier =
-                    serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                let proof: Barrier = serde_json::from_value(v).map_err(|e| e.to_string())?;
                 proof.validate_with_source(namespace, &self.ticket, validate_source)?;
-                if self.extra.get("any_key") != Some(&Value::Bool(true)) {
+                if !self.extra.is_true("any_key") {
                     return Err("barrier has no key receipt".into());
                 }
                 Ok(proof)
@@ -122,7 +121,7 @@ impl Settlement {
             return Ok(None);
         };
         let raw = serde_json::to_value(&barrier).map_err(|e| e.to_string())?;
-        Ok((self.extra.get("foreign_prompt_barrier") == Some(&raw)).then_some(barrier))
+        Ok((self.extra.get("foreign_prompt_barrier") == Some(raw)).then_some(barrier))
     }
 
     /// A native result crosses the barrier stored now only as its exact interrupt supersession.
@@ -147,7 +146,7 @@ impl Settlement {
     ) -> Result<Option<(Barrier, String)>, String> {
         let proof = outcome
             .and_then(|o| o.extra.get("native_proof"))
-            .unwrap_or(&Value::Null);
+            .unwrap_or_default();
         if !self.extra.contains_key("foreign_prompt_barrier") && proof["supersedes"].is_null() {
             return Ok(None);
         }
