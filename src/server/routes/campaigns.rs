@@ -12,9 +12,7 @@ use super::AppState;
 pub(super) mod dashboard_response;
 pub(super) mod deploy_checks;
 use crate::db::campaigns::issue_sync::{DriftEntry, drift_entries};
-use crate::db::campaigns::stale::{
-    closed_issue_waits, decision_waits, open_issues_without_node, stale_nodes,
-};
+use crate::db::campaigns::stale::{open_issues_without_node, satisfied_waits, stale_nodes};
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use dashboard_response::{
@@ -145,6 +143,7 @@ pub async fn list(
     let limit = i64::from(query.limit.unwrap_or(100).clamp(1, 500));
     let offset = i64::from(query.offset.unwrap_or(0));
     let pool = state.require_pg_pool()?;
+    let owner = state.config.discord.owner_id;
     let body = match query.view {
         ListView::Digest => serialized(&CampaignDigestListResponse {
             campaigns: campaigns::list_digest(pool, limit, offset)
@@ -155,7 +154,7 @@ pub async fn list(
         }),
         ListView::Full => {
             let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
-            let (live, issue_drift, stale) = list_annotations(&state, pool, &campaigns).await?;
+            let (live, issue_drift, stale) = list_annotations(pool, owner, &campaigns).await?;
             serialized(&CampaignListResponse {
                 campaigns,
                 live,
@@ -172,7 +171,7 @@ pub async fn list(
                     .map_err(error)?
                     .into_iter()
                     .unzip();
-            let (live, issue_drift, stale) = list_annotations(&state, pool, &campaigns).await?;
+            let (live, issue_drift, stale) = list_annotations(pool, owner, &campaigns).await?;
             serialized(&CampaignSummaryListResponse {
                 campaigns: documents,
                 live,
@@ -187,8 +186,8 @@ pub async fn list(
 }
 
 async fn list_annotations(
-    state: &AppState,
     pool: &sqlx::PgPool,
+    owner: Option<u64>,
     campaigns: &[campaigns::Campaign],
 ) -> AppResult<(
     CampaignLive,
@@ -206,15 +205,14 @@ async fn list_annotations(
         })
         .collect();
     let now = chrono::Utc::now();
-    let closed = closed_issue_waits(pool, campaigns).await.map_err(error)?;
-    let decided = decision_waits(pool, campaigns, state.config.discord.owner_id)
+    let satisfied = satisfied_waits(pool, campaigns, owner)
         .await
         .map_err(error)?;
     let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
     let nodes = campaigns
         .iter()
         .filter_map(|campaign| {
-            let entries = stale_nodes(campaign, now, &closed, &decided);
+            let entries = stale_nodes(campaign, now, &satisfied);
             (!entries.is_empty()).then(|| (campaign.id.clone(), entries))
         })
         .collect();
@@ -238,14 +236,11 @@ pub async fn get(
         .map_err(error)?;
     let live = live.remove(&campaign.id).unwrap_or_default();
     let issue_drift = drift_entries(&campaign);
-    let closed = closed_issue_waits(pool, std::slice::from_ref(&campaign))
-        .await
-        .map_err(error)?;
     let owner = state.config.discord.owner_id;
-    let decided = decision_waits(pool, std::slice::from_ref(&campaign), owner)
+    let satisfied = satisfied_waits(pool, std::slice::from_ref(&campaign), owner)
         .await
         .map_err(error)?;
-    let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed, &decided);
+    let stale = stale_nodes(&campaign, chrono::Utc::now(), &satisfied);
     let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
     let body = serialized(&CampaignDetailResponse {
         campaign: &campaign,
@@ -456,7 +451,6 @@ mod tests {
     fn router_with_pool(pool: Option<sqlx::PgPool>) -> Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("campaign-test-token".into());
-        config.discord.owner_id = Some(4242);
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: pool,

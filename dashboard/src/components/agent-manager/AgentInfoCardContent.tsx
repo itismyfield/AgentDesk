@@ -37,7 +37,7 @@ export function resolveActiveAgentProvider(
 import { buildAttention, type AttentionReason } from "./agentsAttention";
 import { AgentNowSection, AgentRunSettingsSection } from "./AgentInfoProfileSections";
 import { AgentConnectionSection, AgentSourceSection } from "./AgentInfoRoutingSections";
-import { AgentActivitySection, AgentCronSection, AgentSkillsSection } from "./AgentInfoOperationsSections";
+import { AgentActivitySection, AgentSkillsSection } from "./AgentInfoOperationsSections";
 import { AgentInfoTurnsSection } from "./AgentInfoTurnsSection";
 import { AgentExecutionNodeSelect } from "./AgentExecutionNodeSelect";
 import type { DetailFold } from "./AgentInfoCardSections";
@@ -46,34 +46,26 @@ import { isDiscordSnowflake } from "./discord-routing";
 import { agentSecondaryLine } from "./AgentRow";
 import { useAgentDetailData, useAgentDetailShared, useDiscordChannels, useReadWhenOpen, type AgentDetailShared } from "./useAgentDetailData";
 
-type FoldKey = "run" | "connections" | "turns" | "skills" | "activity" | "cron" | "source";
-// These fold on every screen, so their reads wait until someone opens them; phones fold everything but "now".
-const ALWAYS_FOLDED = new Set<FoldKey>(["turns", "activity", "cron"]);
+type FoldKey = "run" | "connections" | "turns" | "skills" | "activity" | "source";
+const ALWAYS_FOLDED = new Set<FoldKey>(["turns", "activity"]);
 
-const readCron = (agentId: string) => api.getAgentCron(agentId);
 const readTimeline = (agentId: string) => api.getAgentTimeline(agentId, 30);
 const readAudit = (agentId: string) => api.getAuditLogs(20, { agentId });
 
 interface AgentInfoCardContentProps {
   agent: Agent;
-  /** Home's state for the agent, when the caller knows the sessions. */
   state?: HomeAgentState;
   isKo: boolean;
   locale: string;
   tr: Translator;
   onAgentUpdated?: () => void;
-  /** Buttons on the right of the title row (edit, menu, close). */
   actions?: ReactNode;
   titleId?: string;
-  /** Reads shared by every detail on the page; without them (home, ⌘K) the detail reads its own. */
   shared?: AgentDetailShared;
-  /** Live turns the caller already polls; without them a desktop detail polls this agent while it works. */
   turns?: Map<string, HomeTurn>;
   reasons?: AttentionReason[];
 }
 
-/** Agent detail body, shared by the agents page, home and ⌘K: now, run settings, connections, recent turns, skills,
- * activity, cron and source of truth, in that order. */
 export function AgentInfoCardContent({
   agent,
   state,
@@ -122,7 +114,6 @@ export function AgentInfoCardContent({
     setSelectedProvider((agent.cli_provider || (agent as { provider?: string }).provider)?.trim() || "claude");
   }, [agent, agent.alias, agent.cli_provider, agent.id]);
 
-  // An override belongs to one Provider, so another Provider (switched here or in the edit form) shows the primary account.
   useEffect(() => {
     if (!profiles) return;
     const override = profiles.agent_profile_overrides?.find((entry) => entry.agent_id === agent.id && entry.provider === selectedProvider);
@@ -189,13 +180,11 @@ export function AgentInfoCardContent({
   ];
 
   const bindings = useMemo(() => (shared.bindings ?? []).filter((binding) => binding.agentId === agent.id), [shared.bindings, agent.id]);
-  const live = sessions?.live ?? [];
+  const live = useMemo(() => sessions?.live ?? [], [sessions?.live]);
   const workingSessions = live.filter(isTurnSession);
   const connections = fold("connections");
 
-  const cronFold = fold("cron");
   const activityFold = fold("activity");
-  const cronRead = useReadWhenOpen(cronFold.open, agent.id, readCron);
   const timelineRead = useReadWhenOpen(activityFold.open, agent.id, readTimeline);
   const auditRead = useReadWhenOpen(activityFold.open, agent.id, readAudit);
   const calls = useMemo(() => (shared.skillCalls ? agentSkillCalls(shared.skillCalls, agent.id) : shared.skillCalls), [shared.skillCalls, agent.id]);
@@ -213,7 +202,6 @@ export function AgentInfoCardContent({
     setConfirmStopOpen(false);
   }, [agent.id, state, agent.status]);
 
-  // Phones read no turns (as home); a caller that already polls the list's working agents hands its map over.
   const working = Boolean(state === "working" || agent.status === "working" || workingSessions.length > 0);
   const effectiveState: HomeAgentState | undefined = workingSessions.length > 0 ? "working" : state;
   const ownTurns = useAgentTurns(turns || isMobile || !working ? [] : [agent.id]);
@@ -252,17 +240,18 @@ export function AgentInfoCardContent({
         return rightTs - leftTs;
       });
   }, [live]);
+  const monitored = monitor !== null;
   const nowSessions = useMemo(() => {
     if (
       candidateNowSessions.length === 1
-      && monitor !== null
+      && monitored
       && !isThreadSession(candidateNowSessions[0])
       && Boolean(liveTurn?.session_key && candidateNowSessions[0].session_key === liveTurn.session_key)
     ) {
       return [];
     }
     return candidateNowSessions;
-  }, [candidateNowSessions, monitor, liveTurn?.session_key]);
+  }, [candidateNowSessions, monitored, liveTurn?.session_key]);
   const nowChannelIds = useMemo(
     () => nowSessions.map((s) => s.thread_channel_id ?? s.resolved_thread_channel_id ?? s.thread_id),
     [nowSessions],
@@ -311,7 +300,6 @@ export function AgentInfoCardContent({
     requestAnimationFrame(() => root.current?.querySelector('[data-testid="agent-detail-turns"]')?.scrollIntoView({ block: "nearest" }));
   };
 
-  // Counts show once read, so an unread list never reads as zero.
   const routeCount = shared.bindings === undefined ? null : bindings.length;
   const liveCount = sessions ? live.length : null;
   const connectionSummary = isMobile
@@ -325,7 +313,7 @@ export function AgentInfoCardContent({
       <div className="flex min-w-0 items-start gap-3 pb-4">
         <AgentPersona agent={agent} state={working ? "working" : undefined} size={44} animated />
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} tabIndex={-1} className="m-0 text-base font-semibold leading-6 text-(--fg) outline-none">
+          <h2 id={titleId} tabIndex={-1} className="m-0 text-[17px] leading-6 font-semibold tracking-[-0.01em] text-(--fg) outline-none">
             {primaryName}
           </h2>
           <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-xs leading-5 text-(--fg-muted)">
@@ -454,7 +442,6 @@ export function AgentInfoCardContent({
         onRetryTimeline={timelineRead.retry}
         onRetryAudit={auditRead.retry}
       />
-      <AgentCronSection tr={tr} isKo={isKo} fold={cronFold} jobs={cronRead.value} onRetry={cronRead.retry} />
       <AgentSourceSection agent={agent} tr={tr} fold={fold("source")} roleMap={bindings.some((binding) => inferBindingSource(binding) === "role-map")} />
     </div>
   );

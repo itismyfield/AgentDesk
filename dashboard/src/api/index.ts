@@ -15,7 +15,6 @@ export {
   patchSettingsConfig,
   getStats,
   getDispatchedSessions,
-  getAgentCron,
   getAgentDispatchedSessions,
   getAgentTurn,
   getAgentTranscripts,
@@ -48,9 +47,6 @@ export {
 } from "./client";
 export type { RoutingDecisionTrace } from "../types/routingDecision";
 export type {
-  CronJob,
-  CronSchedule,
-  CronJobState,
   AgentTurnToolEvent,
   AgentTurnState,
   SessionTranscriptEventKind,

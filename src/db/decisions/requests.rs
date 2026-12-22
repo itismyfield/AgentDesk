@@ -5,6 +5,8 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::db::campaigns::NodePhase;
+
 const MAX_OPTIONS: usize = 5;
 const ASKED_LIMIT: usize = 1_400;
 
@@ -79,6 +81,16 @@ pub struct Image {
     pub place: Option<String>,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CampaignWait {
+    pub campaign_id: String,
+    pub node_id: String,
+    pub phase: NodePhase,
+    pub head_sha: String,
+    pub attempt: u32,
+    pub approve: String,
+}
+
 /// What an ask stores. The capability is only ever its hash here.
 pub struct NewRequest<'a> {
     pub agent_id: &'a str,
@@ -95,6 +107,7 @@ pub struct NewRequest<'a> {
     pub options: &'a [OptionRow],
     pub record_only: bool,
     pub expires_at: Option<DateTime<Utc>>,
+    pub campaign_wait: Option<&'a CampaignWait>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -145,8 +158,8 @@ pub async fn create_on_tx(
     let inserted = sqlx::query(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
-             title, context, record_only, images, uploads, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             title, context, record_only, images, uploads, expires_at, campaign_wait)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -163,6 +176,7 @@ pub async fn create_on_tx(
     .bind(sqlx::types::Json(new.images))
     .bind(new.uploads)
     .bind(new.expires_at)
+    .bind(new.campaign_wait.map(sqlx::types::Json))
     .execute(&mut **tx)
     .await?;
     if inserted.rows_affected() == 0 {

@@ -18,7 +18,7 @@
 - 결론은 답글로 올리고 starter에는 "요청자가 종료함"을 표시한다.
 - 아직 시작할 수 없는 대상은 예약하지 않고 기다린다.
 - 루틴은 `pause`의 `decision`으로 같은 요청을 만든다. 이 요청은 `record_only`이고 `expires_at`을 가지며, 기한이 지나면 선택 유무를 다시 확인한 뒤 닫힌다. 계약은 [루틴 조건 문서](routines/conditional-triggers.md#wait-for-a-decision)에 있다.
-- 캠페인 노드는 `decision` 대기의 답을 `stale` 사유로만 읽는다. 결속용 `ref` 형식은 [캠페인 원장](campaign-ledger.md)에 있다.
+- 캠페인 노드는 `decision` 대기의 답을 `stale` 사유로만 읽는다. 결속은 요청의 `campaign_wait`로 하며, 그 계약은 [캠페인 원장](campaign-ledger.md)에 있다.
 
 ## 설계
 

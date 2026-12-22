@@ -58,25 +58,18 @@ export function useNotifications(maxItems = 50) {
 
 const TOAST_TTL_MS = 5000;
 
-export const NOTIFICATION_TYPE_COLORS: Record<Notification["type"], string> = {
-  info: "#60a5fa",
-  success: "#34d399",
-  warning: "#fbbf24",
-  error: "#f87171",
-};
-
-const NOTIFICATION_TYPE_BACKGROUNDS: Record<Notification["type"], string> = {
-  info: "rgba(96,165,250,0.14)",
-  success: "rgba(52,211,153,0.14)",
-  warning: "rgba(251,191,36,0.14)",
-  error: "rgba(248,113,113,0.14)",
+const NOTIFICATION_TYPE_COLORS: Record<Notification["type"], string> = {
+  info: "var(--fg-muted)",
+  success: "var(--ok)",
+  warning: "var(--warn)",
+  error: "var(--err)",
 };
 
 const NOTIFICATION_TYPE_ICONS: Record<Notification["type"], ReactNode> = {
-  info: <Info size={16} aria-hidden="true" />,
-  success: <CheckCircle2 size={16} aria-hidden="true" />,
-  warning: <TriangleAlert size={16} aria-hidden="true" />,
-  error: <XCircle size={16} aria-hidden="true" />,
+  info: <Info size={16} color={NOTIFICATION_TYPE_COLORS.info} aria-hidden="true" />,
+  success: <CheckCircle2 size={16} color={NOTIFICATION_TYPE_COLORS.success} aria-hidden="true" />,
+  warning: <TriangleAlert size={16} color={NOTIFICATION_TYPE_COLORS.warning} aria-hidden="true" />,
+  error: <XCircle size={16} color={NOTIFICATION_TYPE_COLORS.error} aria-hidden="true" />,
 };
 
 function showToast(
@@ -90,9 +83,10 @@ function showToast(
     closeButton: true,
     icon: NOTIFICATION_TYPE_ICONS[type],
     style: {
-      borderColor: `${NOTIFICATION_TYPE_COLORS[type]}55`,
-      background: `linear-gradient(135deg, ${NOTIFICATION_TYPE_BACKGROUNDS[type]}, color-mix(in srgb, var(--th-surface) 94%, transparent))`,
-      color: "var(--th-text)",
+      borderColor: "var(--line-soft)",
+      background: "var(--bg-2)",
+      color: "var(--fg)",
+      borderRadius: "var(--r-md)",
     },
   } as const;
 

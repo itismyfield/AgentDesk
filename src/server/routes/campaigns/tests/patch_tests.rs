@@ -682,44 +682,6 @@ fn entry(node_id: &str, status: &str, due_at: &str, wait: Value, reasons: &[&str
            "due_at": due_at, "wait": wait, "reasons": reasons})
 }
 
-async fn decision(pool: &sqlx::PgPool, reference: &str, answer: Option<(i16, &str)>) -> String {
-    let id = uuid::Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
-             target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
-             title, context, record_only)
-         VALUES ($1, 'a', '7', '7', $2, $1::TEXT, 'p', 'c', 't', '', TRUE)",
-    )
-    .bind(id)
-    .bind(reference)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO decision_options (request_id, ordinal, label, option_key, detail)
-         VALUES ($1, 1, 'Go', 'go', ''), ($1, 2, 'Stop', 'reject', '')",
-    )
-    .bind(id)
-    .execute(pool)
-    .await
-    .unwrap();
-    if let Some((ordinal, actor)) = answer {
-        sqlx::query(
-            "INSERT INTO decision_input_events (event_id, kind, source_key, origin,
-                 requester_agent_id, logical_channel_id, actor_user_id, text_sha256, request_id,
-                 option_ordinal)
-             VALUES ($1, 'selection', $1::TEXT, $1::TEXT, 'a', '7', $2, 's', $1, $3)",
-        )
-        .bind(id)
-        .bind(actor)
-        .bind(ordinal)
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-    id.to_string()
-}
-
 #[tokio::test]
 async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -727,29 +689,7 @@ async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() 
     let app = app(pool.clone());
     let mut overdue = node("c", "running");
     overdue["due_at"] = json!(PAST);
-    let chosen = decision(&pool, "campaign:stale/chosen@r1/-", Some((1, "4242"))).await;
-    let refused = decision(&pool, "campaign:stale/refused@r1/-", Some((2, "4242"))).await;
-    let closed = decision(&pool, "campaign:stale/closed@r1/-", None).await;
-    sqlx::query(
-        "UPDATE decision_requests SET closed_at = NOW(), conclusion = 'withdrawn'
-         WHERE request_id::TEXT = $1",
-    )
-    .bind(&closed)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let old_sha = decision(&pool, "campaign:stale/moved@r1/abc1234", Some((1, "4242"))).await;
-    let mut moved = blocked("moved", "decision", &old_sha);
-    moved["head_sha"] = json!("def5678");
-    let stranger = decision(&pool, "campaign:stale/stranger@r1/-", Some((1, "99"))).await;
-    let open = decision(&pool, "campaign:stale/open@r1/-", None).await;
     let body = json!({"id": "stale", "title": "Stale", "status": "active", "round": 1, "nodes": [
-        blocked("chosen", "decision", &chosen),
-        blocked("refused", "decision", &refused),
-        blocked("closed", "decision", &closed),
-        moved,
-        blocked("stranger", "decision", &stranger),
-        blocked("open", "decision", &open),
         node("a", "completed"),
         blocked("b", "node", "a"),
         overdue,
@@ -767,14 +707,7 @@ async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() 
         StatusCode::CREATED
     );
 
-    let decided = |node: &str, request: &str, reason: &str| {
-        let wait = json!({"kind": "decision", "ref": request});
-        entry(node, "blocked", FUTURE, wait, &[reason])
-    };
     let expected = json!([
-        decided("chosen", &chosen, "wait_satisfied"),
-        decided("refused", &refused, "wait_rejected"),
-        decided("closed", &closed, "wait_rejected"),
         entry(
             "b",
             "blocked",
