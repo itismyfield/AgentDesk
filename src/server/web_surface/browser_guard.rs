@@ -238,6 +238,15 @@ async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) 
     };
     guard.report(violation, &req, peer);
     if setup || guard.mode == BrowserGuardMode::Enforce {
+        if matches!(
+            violation,
+            Violation::CrossSite | Violation::OriginNotAllowed
+        ) && matches!(
+            super::api_domain(req.uri().path(), "/api/"),
+            Some("user-session" | "decision-inbox")
+        ) {
+            return super::routes::request_actor::origin_mismatch().into_response();
+        }
         return (
             violation.status(),
             Json(serde_json::json!({"error": "forbidden", "code": violation.code()})),

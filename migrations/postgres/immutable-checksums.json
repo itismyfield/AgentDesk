@@ -1230,6 +1230,11 @@
       "path": "migrations/postgres/0255_drop_deleted_route_tables.sql",
       "sha256": "09c245467acabbe1bd620aa7f3968fa2c1f52be4884836d6de69d245ca07ca0e",
       "version": 255
+    },
+    {
+      "path": "migrations/postgres/0256_decision_inbox.sql",
+      "sha256": "b41b8fed1b028a147b2feb2c95caa70b965bf7604a6144870d41bf598afc5e1d",
+      "version": 256
     }
   ],
   "version": 1
