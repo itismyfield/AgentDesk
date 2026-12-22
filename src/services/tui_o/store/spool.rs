@@ -1331,6 +1331,45 @@ mod tests {
     }
 
     #[test]
+    fn an_ended_source_certifies_holes_settled_without_a_proof_and_reopens_empty() {
+        use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
+        use crate::services::tui_o::store::ledger::SettledCoord;
+
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        two_batches(&fixture, &mut channel);
+        let source = &fixture.source;
+        let mut coord = SettledCoord::new(source.clone(), 3..6);
+        channel
+            .certify_settlement(&mut coord, (0, 0, 0), std::slice::from_ref(&(0..3)))
+            .unwrap();
+        channel
+            .append_ledger(LedgerEntry::Excluded {
+                unit_key: UnitKey {
+                    channel_id: 7,
+                    provider: ShadowProvider::Claude,
+                    native_key: "fixture".into(),
+                    kind: UnitKind::Body,
+                },
+                reason: "fixture settled".into(),
+                settled_coord: Some(coord),
+            })
+            .unwrap();
+        for retired in [false, true] {
+            channel.set_retired(source, retired).unwrap();
+            channel.backfill_replay(source, (0, 0, 0), &[]).unwrap();
+            assert_eq!(channel.settled_replay_allows_gc(source), retired);
+        }
+        channel.gc_oldest_segment(source).unwrap();
+        let reopened = fixture.open().unwrap();
+        assert_eq!(reopened.retained_segments(source), 0);
+        assert_eq!(
+            reopened.settled_retired_capture(source, (0, 0, 0)),
+            Some(true)
+        );
+    }
+
+    #[test]
     fn active_segment_replay_seeks_past_proof_but_never_blesses_a_rewritten_prefix() {
         use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
         use crate::services::tui_o::store::ledger::SettledCoord;
