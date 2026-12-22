@@ -21,6 +21,9 @@ DEFAULT_MANIFEST = Path("scripts/relay_authority_contract_targets.json")
 PR_WORKFLOW = Path(".github/workflows/ci-pr.yml")
 RELAY_AUTHORITY_CONTEXT = "relay-authority-contract"
 JUDGE_JOB = "required_contexts"
+LABEL_GATE = "github.event.action != 'labeled' || github.event.label.name == 'ci-retest'"
+JUDGE_IF = f"${{{{ always() && ({LABEL_GATE}) }}}}"
+JUDGE_NAME = f"${{{{ ({LABEL_GATE}) && 'CI required' || 'CI required (label ignored)' }}}}"
 BUILD_JOB = "rust_build"
 RELAY_AUTHORITY_MUTATIONS_JOB = "relay_authority_mutations"
 # The judge reads these for the relay context: the single nextest run (N) and the mutation shards.
@@ -106,10 +109,10 @@ def validate_workflow_contract(
     import nextest_required as required
     # One native job judges every context, the relay one included, and runs even after a failed need.
     if (
-        judge.get("if") != "${{ always() }}"
+        judge.get("if") != JUDGE_IF
         or "continue-on-error" in judge
         or "strategy" in judge
-        or judge.get("name") != required.GATE
+        or judge.get("name") != JUDGE_NAME
         or not set(JUDGE_NEEDS) <= set(needs)
         or RELAY_AUTHORITY_CONTEXT not in required.CONTEXTS
     ):

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import yaml
 
+from scripts.check_relay_authority_contract import JUDGE_IF, JUDGE_NAME
 from scripts.ci import nextest_required
 from scripts.ci.script_check_registry import ROOT as REPO_ROOT, RUNNER, check_files, registry_text, runner_prelude
 from tests import test_ci_script_checks_registry as registry
@@ -443,7 +444,7 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
     """Replay the workflow's judge step for Script checks against upstream shard results."""
 
     def run_judge(self, job: dict, results: dict[str, str | None], root: Path = REPO_ROOT) -> str:
-        if job.get("if") != "${{ always() }}":
+        if job.get("if") != JUDGE_IF:
             raise AssertionError(f"unmodelled judge condition: {job.get('if')}")
         outputs = dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract", "high_risk_recovery",
                                  "dashboard", "cross_os_rust", "relay_authority_mutations"), "true") | {"rust_tests_skip": "false"}
@@ -527,7 +528,7 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         jobs = load_jobs()
         job = jobs[JUDGE_JOB]
         self.assertIn("Script checks", nextest_required.CONTEXTS)
-        self.assertEqual(job["name"], nextest_required.GATE)
+        self.assertEqual(job["name"], JUDGE_NAME)
         shard_jobs = sorted(workflow_shards(jobs))
         self.assertTrue(shard_jobs)
         self.assertLessEqual(set(shard_jobs), set(job["needs"]))

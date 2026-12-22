@@ -57,7 +57,7 @@ def write_workflow(
         yaml.safe_dump({"jobs": {
             "changes": {"outputs": {"rust_tests_skip": contract.VERIFIED_RUST_SKIP}},
             contract.JUDGE_JOB: {
-                "name": required.GATE, "if": "${{ always() }}", "needs": list(contract.JUDGE_NEEDS),
+                "name": contract.JUDGE_NAME, "if": contract.JUDGE_IF, "needs": list(contract.JUDGE_NEEDS),
                 "steps": [{"run": "python3 scripts/ci/nextest_ci.py required-gate"}],
             },
             contract.BUILD_JOB: {"steps": [{"name": "Archive, list, compare and plan",
