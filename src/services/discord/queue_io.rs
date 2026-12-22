@@ -457,18 +457,10 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
         }
 
         drop(transition_guard);
-        let outcome = kick_idle_queue_channel_if_context_available(
+        kick_idle_queue_channel_if_context_available(
             &shared,
             &provider,
             channel_id,
-            "race_loss_requeue_idle_recheck",
-        )
-        .await;
-        arm_event_backstop_after_no_start_if_queue_nonempty(
-            &shared,
-            &provider,
-            channel_id,
-            outcome,
             "race_loss_requeue_idle_recheck",
         )
         .await;
@@ -525,18 +517,10 @@ pub fn schedule_post_enqueue_idle_queue_kick(
     super::task_supervisor::spawn_observed("post_enqueue_idle_queue_kick", async move {
         let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
         if idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {
-            let outcome = kick_idle_queue_channel_if_context_available(
+            kick_idle_queue_channel_if_context_available(
                 &shared,
                 &provider,
                 channel_id,
-                "post_enqueue_idle_snapshot",
-            )
-            .await;
-            arm_event_backstop_after_no_start_if_queue_nonempty(
-                &shared,
-                &provider,
-                channel_id,
-                outcome,
                 "post_enqueue_idle_snapshot",
             )
             .await;

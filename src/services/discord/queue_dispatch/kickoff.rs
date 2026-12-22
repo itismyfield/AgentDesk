@@ -341,17 +341,8 @@ pub async fn kickoff_idle_queues_with_deps(
         }
         use queue_io::auto_queue_eligibility::{QueuedReach, queued_reach};
         let reason = "full_reconcile_queued_head";
-        match queued_reach(shared, provider, channel_id, &snapshot) {
-            QueuedReach::Ready => {
-                channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)))
-            }
-            QueuedReach::Wait => {
-                super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                    shared, provider, channel_id, reason,
-                )
-                .await;
-            }
-            QueuedReach::NoCandidate => {}
+        if queued_reach(shared, provider, channel_id, &snapshot) == QueuedReach::Ready {
+            channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)));
         }
     }
 
@@ -370,19 +361,6 @@ pub async fn kickoff_idle_queues_with_deps(
         let outcome = kickoff_queue_channel(deps, provider, channel_id, lane).await;
         if outcome.started {
             started_count += 1;
-        } else if lane != KickoffLane::Idle
-            || crate::services::tui_o::turn_mode::transcript_turns(channel_id.get())
-        {
-            // Boot and full reconcile have no later no-start arm; a held direct turn needs one,
-            // and so does whatever a queued-only paste left behind.
-            let reason = match lane {
-                KickoffLane::Idle => "boot kickoff turn-mode no-start",
-                KickoffLane::QueuedOnly(reason) => reason,
-            };
-            super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                shared, provider, channel_id, reason,
-            )
-            .await;
         }
     }
     started_count

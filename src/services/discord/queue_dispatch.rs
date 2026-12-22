@@ -262,11 +262,6 @@ pub async fn mailbox_take_next_automatic_intervention(
                 reason = observed.reason,
                 "[turn_presence] dequeue_held"
             );
-            let reason = "turn presence hold";
-            super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                shared, provider, channel_id, reason,
-            )
-            .await;
             return MailboxTakeNextSoftOutcome::default();
         }
     }
