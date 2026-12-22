@@ -1,6 +1,11 @@
 use super::common::{
     EVENT_LINE_MAX_CHARS, STATUS_PANEL_MAX_CHARS, STATUS_PANEL_SUBAGENT_LIMIT, truncate_chars,
 };
+use super::status_events::{
+    status_events_from_json_for_footer_mode, status_events_from_task_notification,
+    status_events_from_task_notification_xml_for_footer_mode, status_events_from_tool_use,
+    status_events_from_tool_use_with_id_for_footer_mode,
+};
 use super::*;
 use crate::config::ToolActivityDisplay::Class;
 use crate::services::session_host;
