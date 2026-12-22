@@ -47,13 +47,28 @@ class WindowsCrossCheck(unittest.TestCase):
             if workflow != "ci-nightly":
                 self.assertEqual(job["timeout-minutes"], 12)
             if workflow == "ci-pr":
-                for name in ("check_fast_cross_os", "check_fast_cross_os_targets"):
-                    self.assertEqual(jobs[name]["timeout-minutes"], 12)
+                for name, minimum in (("check_fast_cross_os", 33), ("check_fast_cross_os_targets", 75)):
+                    with self.subTest(job=name):
+                        native = jobs[name]
+                        budget = sum(step.get("timeout-minutes", 0) for step in native["steps"])
+                        self.assertGreaterEqual(native["timeout-minutes"], max(minimum, budget))
             cache = next(step for step in job["steps"] if step.get("name") == "Cache MinGW packages")
             self.assertTrue(cache["uses"].startswith("actions/cache@"))
             self.assertEqual(cache["if"], "runner.environment == 'github-hosted'")
             self.assertEqual(cache["with"]["path"], "${{ runner.temp }}/mingw-apt/*.deb")
             self.assertIn("hashFiles('scripts/ci/windows_cross_check.py')", cache["with"]["key"])
+            with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as temp:
+                export = next((step for step in job["steps"][:job["steps"].index(cache)]
+                               if "ImageVersion" in step.get("run", "")), None)
+                self.assertIsNotNone(export)
+                keys = set()
+                for version in ("20261201.1", "20261208.1"):
+                    output = Path(temp) / version
+                    subprocess.run(["bash", "-ec", export["run"]], check=True,
+                                   env={**os.environ, "ImageVersion": version, "GITHUB_ENV": str(output)})
+                    name, value = output.read_text().strip().split("=", 1)
+                    keys.add(cache["with"]["key"].replace("${{ env." + name + " }}", value))
+                self.assertEqual(len(keys), 2)
 
     def test_hosted_install_reuses_cached_debs_for_one_mingw_variant(self):
         with (tempfile.TemporaryDirectory() as temp,

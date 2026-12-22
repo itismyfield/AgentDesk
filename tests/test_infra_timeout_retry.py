@@ -42,6 +42,7 @@ with (p / "calls.jsonl").open("a") as out:
 sources = {
     "repos/offline/repo/actions/runs/7/attempts/1": "attempt.json",
     "repos/offline/repo/actions/runs/7/attempts/1/jobs?per_page=100": "jobs.json",
+    "repos/offline/repo/check-runs/812/annotations?per_page=100": "annotations.json",
     "repos/offline/repo/actions/jobs/901/logs": "job.log",
     "repos/offline/repo/actions/jobs/902/logs": "worker.log",
     "repos/offline/repo/actions/runs/7": "latest.json",
@@ -263,6 +264,16 @@ except KeyboardInterrupt:
         self.assertIn("decision=no-op:unknown", self.run_classifier())
         self.assertNotIn("suspected-job-timeout", self.summary)
 
+    def test_cancelled_windows_retry_requires_timeout_annotation(self):
+        self.job.update(name="Script checks runner (windows)",
+                        check_run_url="https://api.github.com/repos/offline/repo/check-runs/812")
+        self.write("annotations.json", [dict(annotation_level="failure", message="The operation was canceled.")])
+        self.assertIn("decision=no-op:unknown", self.run_classifier())
+        self.write("annotations.json", [dict(annotation_level="failure", message=TIMEOUT.replace("45m", "12m"))])
+        self.assertIn("decision=rerun-requested:infra", self.run_classifier(dry_run=False))
+        self.log += "FAILED (failures=1)\n"
+        self.assertIn("decision=no-op:regression", self.run_classifier())
+
     def test_timed_out_windows_job_retries_once(self):
         self.attempt["conclusion"] = self.latest["conclusion"] = "timed_out"
         self.job.update(name="Script checks runner (windows)", conclusion="timed_out")
@@ -303,7 +314,7 @@ except KeyboardInterrupt:
     def test_workflow_allows_only_retryable_initial_runs(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci-pr-infra-retry.yml").read_text())
         self.assertNotIn("checks", workflow["permissions"])
-        self.assertNotIn("checks", workflow["jobs"]["retry"]["permissions"])
+        self.assertEqual(workflow["jobs"]["retry"]["permissions"]["checks"], "read")
         condition = workflow["jobs"]["retry"]["if"]
         for conclusion in ("failure", "cancelled", "timed_out", "success", "skipped"):
             for attempt in (1, 2):
