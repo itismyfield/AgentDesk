@@ -154,16 +154,18 @@ fn local_path_protection(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return None,
         }
-        if let Some(id) = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .and_then(|stem| stem.get(stem.len().checked_sub(36)?..))
-            .and_then(|id| Uuid::parse_str(id).ok())
-        {
-            evidence.ids.insert(id);
-        }
         evidence.paths.insert(path);
     }
+    evidence
+        .ids
+        .extend(evidence.paths.iter().filter_map(|path| {
+            let stem = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(kernel::rollout_stem)
+                .or_else(|| path.file_stem()?.to_str())?;
+            Uuid::parse_str(stem.get(stem.len().checked_sub(36)?..)?).ok()
+        }));
     Some(evidence)
 }
 
@@ -180,7 +182,7 @@ fn foreign_windows_rollout_id(path: &str) -> Option<Uuid> {
         return None;
     }
     let name = path.rsplit(['/', '\\']).next()?;
-    let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let stem = kernel::rollout_stem(name)?;
     Uuid::parse_str(stem.get(stem.len().checked_sub(36)?..)?).ok()
 }
 
@@ -283,9 +285,10 @@ mod tests {
         let malformed = root.join("rollout-2026-01-01T00-00-00-no-id.jsonl.zst");
         let bytes = fs::copy(archive(closed), &malformed).unwrap();
         stamp(&malformed, 31);
-        let source = home
-            .join(".codex/sessions")
-            .join(archive(bound).file_name().unwrap());
+        let source = home.join("bound-session");
+        let bound_path = home.join(archive(bound).file_name().unwrap());
+        fs::write(&bound_path, b"").unwrap();
+        std::os::unix::fs::symlink(&bound_path, &source).unwrap();
         let report = kernel::cleanup(
             &home,
             now,
@@ -293,7 +296,10 @@ mod tests {
             || (local_path_protection([open].into(), [source]), None),
         );
         assert!(!archive(closed).exists());
-        assert_eq!((report.codex_deleted_files, report.codex_freed_bytes), (1, bytes));
+        assert_eq!(
+            (report.codex_deleted_files, report.codex_freed_bytes),
+            (1, bytes)
+        );
         assert!(malformed.exists());
         for id in [recent, open, bound, child, nested, mismatch, broken] {
             assert!(archive(id).exists(), "{id}");
