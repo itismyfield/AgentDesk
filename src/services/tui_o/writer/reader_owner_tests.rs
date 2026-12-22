@@ -246,21 +246,27 @@ fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
     });
     let pending = |seq, pane: &str| {
         let mut event = bound(
-        seq,
-        None,
-        BindingTarget::Pending {
-            payload_session_id: "waiting".into(),
-            payload_transcript_path: ids[0].path.with_file_name("waiting.jsonl"),
-        },
-        BindingCause::Startup,
-        None,
+            seq,
+            None,
+            BindingTarget::Pending {
+                payload_session_id: "waiting".into(),
+                payload_transcript_path: ids[0].path.with_file_name("waiting.jsonl"),
+            },
+            BindingCause::Startup,
+            None,
         );
         event.tmux_session = pane.into();
         event
     };
     let last = ids.last().unwrap();
     let rebound = |seq, pane: &str| {
-        let mut event = bound(seq, None, BindingTarget::Source(last.clone()), BindingCause::Startup, None);
+        let mut event = bound(
+            seq,
+            None,
+            BindingTarget::Source(last.clone()),
+            BindingCause::Startup,
+            None,
+        );
         event.tmux_session = pane.into();
         event
     };
@@ -271,7 +277,9 @@ fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
     bindings.commit(pending(LAST_HOP + 1, "tmux"));
     let mut owed = VecDeque::new();
     sources.follow(&mut writer).unwrap();
-    sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
     sources.tend(&mut writer).unwrap();
     assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(LAST_HOP));
     assert_eq!(sources.reading_count(), ids.len());
@@ -279,16 +287,25 @@ fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
     bindings.commit(pending(LAST_HOP + 2, "pane-b"));
     bindings.commit(rebound(LAST_HOP + 3, "tmux"));
     sources.follow(&mut writer).unwrap();
-    sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
     sources.tend(&mut writer).unwrap();
-    assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(LAST_HOP + 1));
+    assert_eq!(
+        writer.store().binding_checkpoint().unwrap(),
+        Some(LAST_HOP + 1)
+    );
     assert!(!active(&health).contains(&reason));
-    let late: Vec<_> = (0..MAX_READERS).map(|i| row(&format!("late-{i}"), "still writing")).collect();
+    let late: Vec<_> = (0..MAX_READERS)
+        .map(|i| row(&format!("late-{i}"), "still writing"))
+        .collect();
     for (source, data) in ids.iter().zip(&late) {
         append(&source.path, &data[..data.len() / 2]);
     }
     sources.follow(&mut writer).unwrap();
-    sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
     sources.tend(&mut writer).unwrap();
     assert_eq!(counts.lock().unwrap().last(), Some(&(MAX_READERS + 1)));
     assert!(active(&health).contains(&reason));
@@ -296,18 +313,30 @@ fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
         append(&source.path, &data[data.len() / 2..]);
     }
     sources.follow(&mut writer).unwrap();
-    sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
     sources.tend(&mut writer).unwrap();
     assert!(active(&health).contains(&reason));
     bindings.commit(rebound(LAST_HOP + 4, "pane-b"));
     sources.follow(&mut writer).unwrap();
-    sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
     sources.tend(&mut writer).unwrap();
-    assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(LAST_HOP + 4));
+    assert_eq!(
+        writer.store().binding_checkpoint().unwrap(),
+        Some(LAST_HOP + 4)
+    );
     assert_eq!(counts.lock().unwrap().last(), Some(&1));
     assert!(!active(&health).contains(&reason));
     let mut historical = writer.store().rotation().unwrap();
-    assert!(historical.successors.values().all(|next| next.replaced_by.is_some()));
+    assert!(
+        historical
+            .successors
+            .values()
+            .all(|next| next.replaced_by.is_some())
+    );
     for next in historical.successors.values_mut() {
         next.replaced_by = None;
     }
@@ -315,7 +344,15 @@ fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
     drop((sources, writer));
     for _ in 0..2 {
         let (sources, (mut writer, health, counts), _) = restarted(&harness, bindings.clone());
-        assert!(writer.store().rotation().unwrap().successors.values().all(|next| next.replaced_by.is_some()));
+        assert!(
+            writer
+                .store()
+                .rotation()
+                .unwrap()
+                .successors
+                .values()
+                .all(|next| next.replaced_by.is_some())
+        );
         assert_eq!(sources.reading_count(), ids.len());
         assert_eq!(counts.lock().unwrap().last(), Some(&1));
         assert!(!active(&health).contains(&reason));
@@ -493,17 +530,52 @@ fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &
     let late = resolution(3, 1, old);
     let at_hop = resolution(2, 1, old);
     let newest = scope(hop(4, old, new), "tmux", "new");
-    let adopt = scope(bound(4, None, BindingTarget::Source(new.clone()), BindingCause::Startup, None), "other", "next");
+    let adopt = scope(
+        bound(
+            4,
+            None,
+            BindingTarget::Source(new.clone()),
+            BindingCause::Startup,
+            None,
+        ),
+        "other",
+        "next",
+    );
     let foreign = scope(adopt.clone(), "foreign", "next");
     let repin = scope(hop(4, new, new), "other", "next");
     let bad = scope(resolution(5, 3, new), "other", "wrong");
     type Case<'a> = (&'a str, u64, &'a [&'a BindingEvent], Option<u64>);
     let cases: &[Case<'_>] = &[
-        ("not yet adopted", 3, &[&first, &next, &waiting, &adopt], None),
-        ("authoritative takeover", 4, &[&first, &next, &waiting, &adopt], Some(2)),
-        ("foreign pane takeover", 4, &[&first, &next, &waiting, &foreign], None),
-        ("same-session repin", 4, &[&first, &next, &waiting, &repin], None),
-        ("bad resolution after takeover", 5, &[&first, &next, &waiting, &adopt, &bad], None),
+        (
+            "not yet adopted",
+            3,
+            &[&first, &next, &waiting, &adopt],
+            None,
+        ),
+        (
+            "authoritative takeover",
+            4,
+            &[&first, &next, &waiting, &adopt],
+            Some(2),
+        ),
+        (
+            "foreign pane takeover",
+            4,
+            &[&first, &next, &waiting, &foreign],
+            None,
+        ),
+        (
+            "same-session repin",
+            4,
+            &[&first, &next, &waiting, &repin],
+            None,
+        ),
+        (
+            "bad resolution after takeover",
+            5,
+            &[&first, &next, &waiting, &adopt, &bad],
+            None,
+        ),
         ("future pending", 2, &[&first, &next, &waiting], Some(2)),
         (
             "unrelated pending",

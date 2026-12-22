@@ -27,9 +27,11 @@ impl<B: BindingEvents> Sources<B> {
         let mut stalled = Vec::new();
         for reader in self.readers.iter_mut().filter(|reader| reader.reading()) {
             raw += 1;
-            let may_be_replaced = limited_history && self.rotation.successors.contains_key(&reader.key)
+            let may_be_replaced = limited_history
+                && self.rotation.successors.contains_key(&reader.key)
                 || replaced(&self.rotation, reader);
-            if self.checkpoint.is_none() || !may_be_replaced
+            if self.checkpoint.is_none()
+                || !may_be_replaced
                 || reader.pending.is_some()
                 || reader.drain_to.is_some()
                 || !reader
@@ -55,7 +57,11 @@ impl<B: BindingEvents> Sources<B> {
         }
         if count > MAX_READERS || count + uncertain <= MAX_READERS {
             if count > MAX_READERS && !self.readers_alarmed {
-                writer.alarm(WriterAlarm::TooManyReaders { count, open: raw, uncertain });
+                writer.alarm(WriterAlarm::TooManyReaders {
+                    count,
+                    open: raw,
+                    uncertain,
+                });
             }
             self.readers_alarmed = count > MAX_READERS;
             writer.reconcile_reader_count(count);
@@ -107,14 +113,19 @@ impl<B: BindingEvents> Sources<B> {
             return;
         };
         if self.provider == ShadowProvider::Claude
-            && self.rotation.successors.values().any(|next| next.replaced_by.is_none())
+            && self
+                .rotation
+                .successors
+                .values()
+                .any(|next| next.replaced_by.is_none())
             && raw.last().is_some_and(|row| row.seq >= checkpoint)
             && raw.iter().zip(1..).all(|(row, seq)| {
                 row.seq == seq && row.channel_id == self.channel && row.provider == self.provider
             })
         {
             let dropped = superseded_pending(raw);
-            let (complete, changed) = project_replacements(&mut self.rotation, named, checkpoint, &dropped);
+            let (complete, changed) =
+                project_replacements(&mut self.rotation, named, checkpoint, &dropped);
             self.replacement_complete = complete;
             self.dirty |= changed;
         }
@@ -242,7 +253,13 @@ fn superseded_pending(events: &[BindingEvent]) -> HashMap<u64, u64> {
             dropped.insert(waiting.seq, row.seq);
             pending.remove(pane);
         }
-        if matches!(row.record, BindingRecord::Bound { new: BindingTarget::Pending { .. }, .. }) {
+        if matches!(
+            row.record,
+            BindingRecord::Bound {
+                new: BindingTarget::Pending { .. },
+                ..
+            }
+        ) {
             pending.insert(pane, row);
         }
     }
@@ -251,10 +268,17 @@ fn superseded_pending(events: &[BindingEvent]) -> HashMap<u64, u64> {
 
 impl ReplacementHistory {
     pub(in crate::services::tui_o::writer) fn new(events: Vec<BindingEvent>) -> Self {
-        Self { dropped: superseded_pending(&events), events }
+        Self {
+            dropped: superseded_pending(&events),
+            events,
+        }
     }
 
-    pub(in crate::services::tui_o::writer) fn project(&self, rotation: &mut Rotation, checkpoint: u64) -> bool {
+    pub(in crate::services::tui_o::writer) fn project(
+        &self,
+        rotation: &mut Rotation,
+        checkpoint: u64,
+    ) -> bool {
         project_replacements(rotation, &self.events, checkpoint, &self.dropped).0
     }
 }
@@ -272,11 +296,15 @@ fn project_replacements(
     let mut index = applied
         .last()
         .filter(|event| event.seq == checkpoint)
-        .and_then(|_| ReplacementIndex::new(applied, rotation.successors.len(), dropped, checkpoint));
+        .and_then(|_| {
+            ReplacementIndex::new(applied, rotation.successors.len(), dropped, checkpoint)
+        });
     let complete = index.is_some();
     let mut changed = false;
     for (key, next) in &mut rotation.successors {
-        let proof = index.as_mut().and_then(|index| index.replacement(key, next.seq?, next.tmux_session.as_deref()?));
+        let proof = index
+            .as_mut()
+            .and_then(|index| index.replacement(key, next.seq?, next.tmux_session.as_deref()?));
         changed |= next.replaced_by != proof;
         next.replaced_by = proof;
     }
@@ -289,7 +317,12 @@ struct ReplacementIndex<'a> {
 }
 
 impl<'a> ReplacementIndex<'a> {
-    fn new(events: &'a [BindingEvent], successors: usize, dropped: &HashMap<u64, u64>, checkpoint: u64) -> Option<Self> {
+    fn new(
+        events: &'a [BindingEvent],
+        successors: usize,
+        dropped: &HashMap<u64, u64>,
+        checkpoint: u64,
+    ) -> Option<Self> {
         let mut settlements = HashMap::new();
         let mut latest = HashMap::new();
         for event in events {
@@ -317,7 +350,12 @@ impl<'a> ReplacementIndex<'a> {
                     new: BindingTarget::Pending { .. },
                     ..
                 } => match settlements.get(&event.seq) {
-                    None if dropped.get(&event.seq).is_some_and(|seq| *seq <= checkpoint) => continue,
+                    None if dropped
+                        .get(&event.seq)
+                        .is_some_and(|seq| *seq <= checkpoint) =>
+                    {
+                        continue;
+                    }
                     settled => std::slice::from_ref((*settled?)?),
                 },
                 _ => &[],
