@@ -6,9 +6,7 @@ use uuid::Uuid;
 
 use super::live::{CardChanges, VisibleCard, visible_cards};
 use super::translate::{ThoughtPiece, Translations};
-use super::{
-    Effect, Error, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease,
-};
+use super::{Error, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease};
 use crate::services::agy_acp::relay::{
     Header,
     launch::{RecordedObserver, recover_prompt},
