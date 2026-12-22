@@ -99,9 +99,15 @@ pub(super) fn message(
     };
     for part in parts(surface, strict)? {
         components.push(match part {
-            Part::Display(payload)=>payload,
-            Part::Row(row)=>json!({"type":1,"components":row.into_iter().map(&mut mount).collect::<Result<Vec<_>,_>>()?}),
-            Part::Section(content,button)=>json!({"type":9,"components":[{"type":10,"content":content}],"accessory":mount(button)?}),
+            Part::Display(payload) => payload,
+            Part::Row(row) => {
+                let children=row.into_iter().map(&mut mount).collect::<Result<Vec<_>,_>>()?;
+                json!({"type":1,"components":children})
+            }
+            Part::Section(content,button) => {
+                let accessory=mount(button)?;
+                json!({"type":9,"components":[{"type":10,"content":content}],"accessory":accessory})
+            }
         });
     }
     let mut message = DiscordMessage::container(components, json!({"parse":[]}));

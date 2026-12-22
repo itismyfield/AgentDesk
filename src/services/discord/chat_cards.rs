@@ -141,10 +141,19 @@ async fn publish(pool:&PgPool,http:&discord::Http,(channel_id,logical):(ChannelI
             .and_then(|s| s.parse::<i64>().ok())
             .ok_or(Code::BAD_GATEWAY)?;
         if interactive {
-            let result=sqlx::query("INSERT INTO discord_chat_cards(card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
-                VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '24 hours')")
-                .bind(token).bind(channel_id.get() as i64).bind((logical!=channel_id).then_some(logical.get() as i64))
-                .bind(agent).bind(provider).bind(id).bind(surface.snapshot()).execute(pool).await;
+            let result = sqlx::query(
+                "INSERT INTO discord_chat_cards
+                 (card_token,channel_id,parent_channel_id,agent_id,provider,card_message_id,snapshot,expires_at)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '24 hours')",
+            )
+            .bind(token)
+            .bind(channel_id.get() as i64)
+            .bind((logical!=channel_id).then_some(logical.get() as i64))
+            .bind(agent)
+            .bind(provider)
+            .bind(id)
+            .bind(surface.snapshot())
+            .execute(pool).await;
             if result.is_err() {
                 let _ = http
                     .delete_message(channel_id, discord::MessageId::new(id as u64), None)
@@ -198,16 +207,33 @@ async fn accept(
     let mut surface = Surface::publication(&snapshot)?;
     let (action, close) = surface.activate(c.index, c.values)?;
     let origin = format!("a2ui:{}:r{}:{}", c.token, c.revision + 1, c.index);
-    let payload=action.map(|action|json!({"text":action.to_string(),"channel_id":c.channel.to_string(),"provider":c.provider,
-        "author_discord_user_id":c.user.to_string(),"source":"a2ui_card","origin_id":origin,"oneShot":close}));
-    let won=sqlx::query("UPDATE discord_chat_cards SET revision=revision+1, snapshot=$6,
+    let payload = action.map(|action|json!({
+        "text":action.to_string(),
+        "channel_id":c.channel.to_string(),
+        "provider":c.provider,
+        "author_discord_user_id":c.user.to_string(),
+        "source":"a2ui_card",
+        "origin_id":origin,
+        "oneShot":close
+    }));
+    let won = sqlx::query(
+        "UPDATE discord_chat_cards SET revision=revision+1, snapshot=$6,
         pending_origin=$7,pending_user_id=$8,pending_payload=$9,delivery_state=CASE WHEN $7 IS NULL THEN 'idle' ELSE 'pending' END
         WHERE card_token=$1 AND channel_id=$2 AND card_message_id=$3 AND provider=$4 AND revision=$5
         AND displayed_revision=revision AND status='active' AND expires_at>clock_timestamp()
-        AND delivery_state IN ('idle','confirmed') AND agent_id=$10")
-        .bind(c.token).bind(c.channel).bind(c.message).bind(c.provider).bind(c.revision)
-        .bind(surface.snapshot()).bind(payload.as_ref().map(|_|origin)).bind(c.user).bind(payload).bind(agent)
-        .execute(pool).await?;
+        AND delivery_state IN ('idle','confirmed') AND agent_id=$10",
+    )
+    .bind(c.token)
+    .bind(c.channel)
+    .bind(c.message)
+    .bind(c.provider)
+    .bind(c.revision)
+    .bind(surface.snapshot())
+    .bind(payload.as_ref().map(|_|origin))
+    .bind(c.user)
+    .bind(payload)
+    .bind(agent)
+    .execute(pool).await?;
     Ok(won.rows_affected() == 1)
 }
 
@@ -336,10 +362,16 @@ pub(super) fn recover(
             {
                 continue;
             }
-            let rows=sqlx::query_as::<_,(String,i64)>("SELECT card_token,COALESCE(parent_channel_id,channel_id) FROM discord_chat_cards
-                WHERE provider=$1 AND (delivery_state='pending' OR (delivery_state IN ('confirmed','idle') AND displayed_revision<revision))")
-                .bind(provider.as_str()).fetch_all(pool).await;
-            for (token, logical) in rows.unwrap_or_default() {
+            let rows = sqlx::query_as::<_,(String,i64)>(
+                "SELECT card_token,COALESCE(parent_channel_id,channel_id) FROM discord_chat_cards
+                 WHERE provider=$1 AND (delivery_state='pending'
+                    OR (delivery_state IN ('confirmed','idle') AND displayed_revision<revision))",
+            ).bind(provider.as_str()).fetch_all(pool).await;
+            let Ok(rows)=rows else{
+                tracing::warn!("chat card recovery query failed");
+                continue;
+            };
+            for (token, logical) in rows {
                 let id = ChannelId::new(logical as u64);
                 if channel_a2ui_enabled(id,None) && registry
                     .shared_for_provider_on_channel(&provider, id)

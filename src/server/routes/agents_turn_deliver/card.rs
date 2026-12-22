@@ -38,11 +38,19 @@ pub(super) async fn route(
         .and_then(|s| s.split_once(':'))
         .map(|v| v.0)
         .ok_or_else(denied)?;
-    let logical=sqlx::query_scalar::<_,i64>("SELECT COALESCE(parent_channel_id,channel_id) FROM discord_chat_cards
+    let logical=sqlx::query_scalar::<_,i64>(
+        "SELECT COALESCE(parent_channel_id,channel_id) FROM discord_chat_cards
         WHERE card_token=$1 AND agent_id=$2 AND channel_id::text=$3 AND provider=$4 AND pending_origin=$5
-        AND pending_payload=$6 AND pending_user_id::text=$7 AND delivery_state IN ('pending','unknown','confirmed')")
-        .bind(token).bind(agent).bind(channel).bind(provider).bind(origin).bind(body)
-        .bind(body["author_discord_user_id"].as_str()).fetch_optional(pool).await.map_err(unavailable)?.ok_or_else(denied)?;
+        AND pending_payload=$6 AND pending_user_id::text=$7 AND delivery_state IN ('pending','unknown','confirmed')",
+    )
+    .bind(token)
+    .bind(agent)
+    .bind(channel)
+    .bind(provider)
+    .bind(origin)
+    .bind(body)
+    .bind(body["author_discord_user_id"].as_str())
+    .fetch_optional(pool).await.map_err(unavailable)?.ok_or_else(denied)?;
     let owner = owner(pool, provider, channel).await.map_err(unavailable)?;
     let local = context.cluster_instance_id.as_deref();
     forwarding::enforce_receiver_fence(headers, owner.as_deref(), local)?;
