@@ -12,6 +12,7 @@ use poise::serenity_prelude as serenity;
 
 #[derive(Debug)]
 pub(in crate::services::discord::router) struct QueuedTransitionBusyHandoff {
+    pub(in crate::services::discord::router) held_channel: Option<serenity::ChannelId>,
     pub(in crate::services::discord::router) owned_uploads:
         crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 }

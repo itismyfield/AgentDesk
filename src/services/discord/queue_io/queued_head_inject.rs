@@ -159,6 +159,7 @@ pub async fn try_busy(
             deps.shared,
             provider,
             channel,
+            channel,
             "queued_head_transition_released",
         );
         return true;

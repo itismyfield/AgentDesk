@@ -121,6 +121,7 @@ pub async fn finalize_and_drain_queued_turns(
                             &shared_owned,
                             &bot_owner_provider,
                             channel_id,
+                            channel_id,
                             "finalize epilogue transition fence",
                         );
                         MailboxTakeNextSoftOutcome::default()

@@ -41,6 +41,7 @@ pub(super) async fn admitted_owner_uploads(
     if queued_drain {
         use super::super::super::intake_dispatch::QueuedTransitionBusyHandoff;
         return Err(Box::new(QueuedTransitionBusyHandoff {
+            held_channel: None,
             owned_uploads: uploads,
         }));
     }

@@ -398,40 +398,18 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
     channel_id: ChannelId,
 ) {
     super::task_supervisor::spawn_observed("race_loss_requeue_idle_recheck", async move {
-        // A race-loss recheck is an edge-trigger, not competing transition
-        // authority — so it must not park in the transition lock's waiter queue.
-        //
-        // #5170 B: `tokio::sync::Mutex` hands a released permit straight to the
-        // head of its waiter queue and only returns it to the free-permit
-        // counter once that queue is empty, while `try_lock_owned()` consults
-        // the free-permit counter alone. One blocking waiter parked here
-        // therefore makes every non-blocking acquirer fail for as long as this
-        // task waits — including intake
-        // (`turn_start::try_intake_runtime_transition_after_redirect`) and the
-        // kickoff dequeue gate (`idle_queue_take_next_soft_if_ready`). #4794's
-        // `lock_owned().await` was meant to coalesce this recheck behind the
-        // live transition; instead it starved the very kickoff it was about to
-        // perform, and each starved intake requeued and spawned another waiter
-        // here. Not owning the transition means not owning an edge: defer to
-        // the slow fail-open backstop, the same treatment the finalize epilogue
-        // transition fence already gives a transition-owned channel.
         let Ok(transition_guard) = shared
             .session_transition_locks
             .lock(channel_id)
             .try_lock_owned()
         else {
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                "Deferred drain: session transition owns channel; race-loss requeue recheck defers to the slow backstop"
-            );
-            arm_slow_idle_queue_backstop_if_queue_nonempty(
+            kick_after_transition(
                 &shared,
                 &provider,
                 channel_id,
+                channel_id,
                 "race_loss_requeue_transition_busy",
-            )
-            .await;
+            );
             return;
         };
 
@@ -544,21 +522,23 @@ pub(in crate::services::discord) fn kick_after_transition(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
+    held: ChannelId,
     reason: &'static str,
 ) {
-    if !shared.restart.queue_transition_waiters.insert(channel) {
+    let key = (channel, held);
+    if !shared.restart.queue_transition_waiters.insert(key) {
         return;
     }
     let shared = Arc::clone(shared);
     let provider = provider.clone();
     super::task_supervisor::spawn_observed("queue_transition_released", async move {
         let Some(transport) = QueueTransport::from_runtime(&shared) else {
-            shared.restart.queue_transition_waiters.remove(&channel);
+            shared.restart.queue_transition_waiters.remove(&key);
             return;
         };
-        let transition = shared.session_transition_locks.lock(channel);
+        let transition = shared.session_transition_locks.lock(held);
         let guard = transition.lock_owned().await;
-        shared.restart.queue_transition_waiters.remove(&channel);
+        shared.restart.queue_transition_waiters.remove(&key);
         drop(guard);
         kick_with_transport(
             Some(transport),

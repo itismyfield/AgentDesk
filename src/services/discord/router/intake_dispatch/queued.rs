@@ -44,6 +44,7 @@ struct QueuedRestoreOwner {
 impl QueuedRestoreOwner {
     async fn restore(
         self,
+        held_channel: Option<serenity::ChannelId>,
         deps: &super::super::message_handler::IntakeDeps<'_>,
     ) -> super::super::IntakeExecution {
         loop {
@@ -69,13 +70,23 @@ impl QueuedRestoreOwner {
             tokio::time::sleep(super::super::super::queue_io::DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY)
                 .await;
         }
-        super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            deps.shared,
-            &self.provider,
-            self.channel_id,
-            "queued transition busy restored",
-        )
-        .await;
+        if let Some(held) = held_channel {
+            super::super::super::queue_io::kick_after_transition(
+                deps.shared,
+                &self.provider,
+                self.channel_id,
+                held,
+                "queued_transition_busy_restored",
+            );
+        } else {
+            super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
+                deps.shared,
+                &self.provider,
+                self.channel_id,
+                "queued_host_refusal",
+            )
+            .await;
+        }
         super::super::IntakeExecution::Deferred
     }
 }
@@ -548,7 +559,7 @@ async fn finish_admitted(
             Ok(handoff) => {
                 // The handoff already includes the original queue uploads once.
                 owner.original.pending_uploads = handoff.owned_uploads;
-                Ok(owner.restore(deps).await)
+                Ok(owner.restore(deps, handoff.held_channel).await)
             }
             Err(error) => {
                 let error = match error.downcast::<race_loss::RaceLostReturn>() {
