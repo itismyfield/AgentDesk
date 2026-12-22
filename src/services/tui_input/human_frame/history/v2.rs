@@ -26,7 +26,7 @@ mod slots;
 pub mod transcript_evidence;
 use slots::Slots;
 
-pub use crate::domain::human_input::native_source::Source;
+pub use crate::domain::human_input::native_source::{Expected, Extra, Key, Source};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Frame {
@@ -56,9 +56,9 @@ impl Frame {
             screen_prefix: screen::prefix(text),
         }
     }
-    fn bind(&self, key: &Value, source: &Source) -> Entry {
+    fn bind(&self, key: &Key, source: &Source) -> Entry {
         Entry {
-            id: key["attempt"]["nonce"].as_str().unwrap_or_default().into(),
+            id: key.nonce().unwrap_or_default().into(),
             provider: source.provider.clone(),
             session: source.target["owner"].as_str().unwrap_or_default().into(),
             path: source.transcript.clone(),
@@ -79,7 +79,7 @@ impl Frame {
 #[derive(Clone, Serialize, Deserialize)]
 struct Registration {
     namespace: String,
-    key: Value,
+    key: Key,
     frame: Frame,
     #[serde(default)]
     source: Option<Source>,
@@ -161,7 +161,7 @@ struct Snapshot {
     passive: Slots<Digested<Passive>>,
 }
 impl Snapshot {
-    fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
+    fn locate(&self, namespace: &str, key: &Key) -> Option<(&Registration, Option<&Entry>)> {
         if let Some(at) = self.live.find(namespace, key) {
             return Some((&self.live[at].registration, Some(&self.live[at].entry)));
         }
@@ -172,7 +172,7 @@ impl Snapshot {
         Some((passive.registration.as_ref()?, passive.entry.as_ref()))
     }
     /// The queue proved this attempt was never sent, so no native row can be its own.
-    fn abandoned(&self, namespace: &str, key: &Value) -> bool {
+    fn abandoned(&self, namespace: &str, key: &Key) -> bool {
         (self.passive.positions(namespace, key))
             .any(|at| self.passive[at].state == collision::ABANDONED)
     }
@@ -312,14 +312,13 @@ impl Registry {
         } else {
             None
         };
+        let key = Key::from(key);
         if let Some(source) = &source {
             source.validate(&key)?;
         }
         if namespace.is_empty()
-            || key["attempt"]["nonce"].as_str().is_none_or(str::is_empty)
-            || key["identity"]["sources"]
-                .as_array()
-                .is_none_or(Vec::is_empty)
+            || key.nonce().is_none_or(str::is_empty)
+            || key.messages().is_empty()
         {
             return Err("missing full attempt identity".into());
         }
@@ -366,7 +365,13 @@ impl Registry {
         }
         Ok(())
     }
-    pub fn bind(&self, namespace: &str, key: &Value, source: &Source) -> Result<(), String> {
+    pub fn bind(
+        &self,
+        namespace: &str,
+        key: impl Into<Key>,
+        source: &Source,
+    ) -> Result<(), String> {
+        let key = &key.into();
         source.validate(key)?;
         self.transaction(|state| {
             if let Some((registered, _)) = state.locate(namespace, key)
@@ -409,9 +414,7 @@ impl Registry {
                 if r.namespace != namespace {
                     return None;
                 }
-                let same = |input: &Value| {
-                    input["identity"] == r.key["identity"] && input["attempt"] == r.key["attempt"]
-                };
+                let same = |input: &Value| r.key.matches_input(input);
                 if same(&snapshot["head_injection"]) {
                     return None;
                 }
@@ -437,7 +440,11 @@ impl Registry {
                 }
                 if snapshot["terminal_identities"]
                     .as_array()
-                    .is_some_and(|xs| xs.iter().any(|x| x["identity"] == r.key["identity"]))
+                    .is_some_and(|xs| {
+                        let named =
+                            |x: &&Value| x["identity"]["primary"].as_u64() == r.key.primary();
+                        (xs.iter().filter(named)).any(|x| x["identity"] == r.key.identity())
+                    })
                 {
                     return Some("settled");
                 }
@@ -519,7 +526,8 @@ impl Registry {
         cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
         apply(&mut cache)
     }
-    pub fn source(&self, namespace: &str, key: &Value) -> Result<Source, String> {
+    pub fn source(&self, namespace: &str, key: impl Into<Key>) -> Result<Source, String> {
+        let key = &key.into();
         self.inspect(|state| {
             state
                 .locate(namespace, key)
@@ -527,7 +535,7 @@ impl Registry {
                 .ok_or_else(|| "source not bound".into())
         })
     }
-    fn registered(&self, namespace: &str, key: &Value, path: &Path, frame: &str) -> bool {
+    fn registered(&self, namespace: &str, key: &Key, path: &Path, frame: &str) -> bool {
         self.inspect(|state| {
             Ok(state.locate(namespace, key).is_some_and(|(r, e)| {
                 r.frame.hash == hash(frame)
@@ -542,9 +550,10 @@ impl Registry {
     pub fn receipt(
         &self,
         namespace: &str,
-        key: &Value,
+        key: impl Into<Key>,
         (path, offset, kind, row, frame): (&Path, u64, &str, Option<&str>, &str),
     ) -> Option<bool> {
+        let key = &key.into();
         let file = file_id(&std::fs::metadata(path).ok()?);
         self.transaction(|state| {
             let Some((registration, Some(entry))) = state.locate(namespace, key) else {
@@ -630,7 +639,7 @@ impl ScopedAttempt {
 struct Context {
     attempt: ScopedAttempt,
     namespace: String,
-    key: Value,
+    key: Key,
 }
 thread_local! { static CONTEXT: std::cell::RefCell<Option<Context>> = const { std::cell::RefCell::new(None) }; }
 struct Scope(Option<Context>);
@@ -650,9 +659,10 @@ fn with_context<T>(context: Context, f: impl FnOnce() -> T) -> T {
 pub fn with_attempt<T>(
     registry: &Registry,
     namespace: &str,
-    key: &Value,
+    key: impl Into<Key>,
     f: impl FnOnce() -> T,
 ) -> Result<T, String> {
+    let key = &key.into();
     let source = registry.inspect(|state| {
         state
             .locate(namespace, key)
@@ -727,7 +737,7 @@ pub(super) fn scoped_register(
     };
     Some(source.and_then(|s| {
         (registered
-            && c.key["attempt"]["nonce"] == nonce
+            && c.key.nonce() == Some(nonce)
             && s.provider == provider
             && s.target["owner"] == session
             && offset >= s.offset)
@@ -750,7 +760,7 @@ fn registered_source<'a>(
 pub(super) fn scoped_registered(id: &str, path: &Path, frame: &str) -> Option<bool> {
     let c = context()?;
     Some(
-        c.key["attempt"]["nonce"] == id
+        c.key.nonce() == Some(id)
             && match c.attempt {
                 ScopedAttempt::Ledger(registry) => {
                     registry.registered(&c.namespace, &c.key, path, frame)
@@ -771,7 +781,7 @@ pub(super) fn scoped_receipt(
     frame: &str,
 ) -> Option<Option<bool>> {
     let c = context()?;
-    if c.key["attempt"]["nonce"] != id {
+    if c.key.nonce() != Some(id) {
         return Some(None);
     }
     Some(match c.attempt {
@@ -904,12 +914,10 @@ fn materialize(candidate: OwnedEntry<'_>, on_materialize: impl FnOnce()) -> Entr
         OwnedEntry::Bound(entry) => return entry.clone(),
         OwnedEntry::Unbound(r) => r,
     };
-    let attempt = &r.key["attempt"];
-    let owner = attempt["target"]["owner"].as_str().unwrap_or_default();
     Entry {
-        id: attempt["nonce"].as_str().unwrap_or_default().into(),
-        provider: attempt["provider"].as_str().unwrap_or_default().into(),
-        session: owner.into(),
+        id: r.key.nonce().unwrap_or_default().into(),
+        provider: r.key.provider().unwrap_or_default().into(),
+        session: r.key.owner().unwrap_or_default().into(),
         path: PathBuf::new(),
         file: [0, 0],
         offset: 0,

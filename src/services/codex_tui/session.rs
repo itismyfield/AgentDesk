@@ -264,15 +264,12 @@ fn hook_retired(
     rollout_path: &Path,
     session_id: Option<&str>,
 ) -> bool {
-    let claim = crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-        output_path: rollout_path.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: session_id.map(str::to_owned),
-        last_offset: 0,
-        relay_last_offset: None,
-    };
+    let claim = crate::services::tui_prompt_dedupe::TuiRuntimeBinding::codex(
+        rollout_path,
+        session_id.map(str::to_owned),
+        0,
+        (None, None),
+    );
     crate::services::tui_prompt_dedupe::codex_tail_source_retired(authority, &claim)
 }
 
@@ -326,15 +323,12 @@ pub fn publish_discovered_launch(
         if source.created_at.is_none_or(|at| at < context.created_at) {
             return Err("Codex discovered source predates its fresh execution".into());
         }
-        let binding = dedupe::TuiRuntimeBinding {
-            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-            output_path: source.rollout_path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some(source.session_id),
-            last_offset: 0,
-            relay_last_offset: None,
-        };
+        let binding = dedupe::TuiRuntimeBinding::codex(
+            &source.rollout_path,
+            Some(source.session_id),
+            0,
+            (None, None),
+        );
         if !install_binding_under_source_authority(authority, Some(0), binding, true, true) {
             return Err("Codex discovery publication was refused".into());
         }

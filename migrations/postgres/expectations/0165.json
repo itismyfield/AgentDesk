@@ -1,0 +1,4 @@
+[
+  "column:message_outbox.output_origin",
+  "constraint:message_outbox_output_origin_object"
+]

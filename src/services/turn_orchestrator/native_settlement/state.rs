@@ -156,7 +156,7 @@ pub struct Attribution {
     pub(super) history_digest: Option<String>,
     pub(super) channel: Option<u64>,
     pub(super) source: Option<Source>,
-    pub(super) extra: serde_json::Map<String, serde_json::Value>,
+    pub(super) extra: crate::domain::human_input::native_source::Extra,
     pub(super) exact_frame_hash: String,
     pub(super) frame_class_hash: String,
     pub(super) receipts: Vec<(String, Receipt)>,
@@ -170,7 +170,7 @@ impl Attribution {
     pub(super) fn native_ticket(&self) -> Option<native::Ticket> {
         Some(native::Ticket {
             channel_id: self.channel?,
-            key: serde_json::to_value(&self.key).ok()?,
+            key: serde_json::to_value(&self.key).ok()?.into(),
             owning_episode: self.owning_episode.clone(),
             source: self.source.clone(),
             extra: self.extra.clone(),
@@ -613,8 +613,8 @@ impl Barrier {
                 let owner = |kind, row| state.rows.get(&(file.clone(), kind, row));
                 let kinds = [ReceiptKind::User, ReceiptKind::Command];
                 w.namespace == id.namespace
-                    && w.ticket.key["attempt"]["nonce"] == id.key
-                    && w.ticket.key["identity"]["primary"] == attempt.ticket.input
+                    && w.ticket.key.nonce() == Some(id.key.as_str())
+                    && w.ticket.key.primary() == Some(attempt.ticket.input)
                     && w.ticket.channel_id == handle.owner
                     && source.transcript == std::path::Path::new(&file.path)
                     && source.file[1] == file.ino
@@ -2048,7 +2048,9 @@ impl ChannelStore {
             .native_ticket(attempt)
             .ok_or(StoreError::Refused(Refusal::UnknownAttempt))
             .and_then(|ticket| {
-                if proof.channel() != ticket.channel_id || !proof.matches_attempt(&ticket.key) {
+                if proof.channel() != ticket.channel_id
+                    || !proof.matches_attempt(&ticket.key.to_value())
+                {
                     return Err(StoreError::Refused(Refusal::ForeignSource));
                 }
                 Ok(NativeRefusal {
