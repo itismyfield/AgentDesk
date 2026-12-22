@@ -1,9 +1,11 @@
+use crate::services::claude_tui::hook_server::adoption_retry::DurableKind;
 use crate::services::claude_tui::hook_server::observation_ingress::IngressOutcome;
 use crate::services::claude_tui::hook_server::observation_ingress::observe_binding_hook;
 use crate::services::session_host;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_o::writer::actor;
+use crate::services::tui_o::writer::binding::BindingEvents;
 use crate::services::tui_o::writer::source_read_support::*;
 use crate::services::tui_o::writer::*;
 use crate::services::tui_prompt_dedupe::binding_context::{

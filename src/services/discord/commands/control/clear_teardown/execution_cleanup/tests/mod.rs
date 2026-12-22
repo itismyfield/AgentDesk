@@ -237,7 +237,7 @@ async fn owner_cleanup_actual_normal_end_retries_and_retires_only_exact_launch_f
         let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         if !absent {
             crate::services::session_backend::insert_process_session(
-                owner.into(),
+                owner,
                 crate::services::session_backend::SessionHandle::TestProcess {
                     pid: 7_336_906,
                     alive: alive.clone(),
@@ -384,7 +384,6 @@ async fn owner_cleanup_completed_inflight_restart_archives_exact_source_before_f
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    fake.mark_present();
     assert_eq!(native_completed(&shared, &observed), Ok(true));
     let completed = inflight_ready(&shared, &row).await;
     assert!(

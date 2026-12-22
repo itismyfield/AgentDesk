@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 pub(crate) use crate::services::discord::router::message_handler::HeadlessHost;
 
 pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
-    TestOverrideGuard, age_file, fingerprint,
+    age_file, fingerprint,
 };
 
 /// Fingerprints of every file under `dir`, keyed by path.
@@ -338,4 +338,32 @@ pub(super) async fn seed_runtime_session(shared: &Arc<SharedData>, channel: Chan
             born_generation: crate::services::discord::runtime_store::process_generation(),
         },
     );
+}
+
+pub struct TestOverrideGuard<T: Copy + 'static> {
+    cell: &'static std::sync::Mutex<Option<T>>,
+    previous: Option<T>,
+}
+
+impl<T: Copy + 'static> TestOverrideGuard<T> {
+    pub fn current(cell: &std::sync::Mutex<Option<T>>) -> Option<T> {
+        *cell.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub fn replace(cell: &'static std::sync::Mutex<Option<T>>, value: T) -> Self {
+        let previous = cell
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .replace(value);
+        Self { cell, previous }
+    }
+}
+
+impl<T: Copy + 'static> Drop for TestOverrideGuard<T> {
+    fn drop(&mut self) {
+        *self
+            .cell
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = self.previous.take();
+    }
 }

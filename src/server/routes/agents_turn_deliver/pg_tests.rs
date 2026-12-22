@@ -826,7 +826,13 @@ async fn the_route_appends_once_to_an_attached_composer_pg() {
     .await;
     let draft = "  사람 초안 첫 줄\n\n  둘째 줄 — 그대로 보존";
     let mut outside = InjectPane::new(agents[0].1, "external");
-    outside.seed_composer(draft);
+    let screen = outside
+        .read("cap.before")
+        .unwrap()
+        .replace("❯\u{00a0}", &format!("❯\u{00a0}{draft}"));
+    outside.set("cap.before", &screen);
+    outside.bind_hosted(&pool, &shared.token_hash).await;
+    outside.set("composer", draft);
     let app = router(Some(pool), Some(registry));
     let input = json!({
         "text": "status?", "author_discord_user_id": "200",
@@ -839,7 +845,8 @@ async fn the_route_appends_once_to_an_attached_composer_pg() {
     assert_eq!(body["reason"], "inject_unconfirmed", "{body}");
     assert_eq!(body["detail"], "contaminated_submit", "{body}");
     assert!(queue_texts(&shared, agents[0].1).await.is_empty());
-    assert_eq!(outside.applied(), ["paste", "Enter"]);
+    assert_eq!(outside.keys(), ["paste-buffer", "send-keys"]);
+    assert_eq!(outside.tmux_calls(), 0);
     let records = outside.records();
     assert_eq!(records.len(), 1);
     let buffer = outside.read("buffer").unwrap();

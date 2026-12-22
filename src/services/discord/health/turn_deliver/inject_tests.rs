@@ -291,9 +291,13 @@ impl InjectPane {
                         )
                     })
                     .unwrap_or_else(|_| {
+                        let composer = dir.join("composer");
+                        let mut content = fs::read_to_string(&composer).unwrap_or_default();
+                        content.push_str(&pasted);
+                        fs::write(composer, "").unwrap();
                         serde_json::json!({
                             "type": "queue-operation", "operation": "enqueue",
-                            "content": pasted, "sessionId": Self::SESSION,
+                            "content": content, "sessionId": Self::SESSION,
                             "timestamp": "2026-10-06T00:00:00.000Z"
                         })
                         .to_string()

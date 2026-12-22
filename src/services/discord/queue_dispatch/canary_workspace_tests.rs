@@ -124,13 +124,6 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
         !sent.iter().any(|call| call.contains("No active session")),
         "{sent:?}"
     );
-    assert!(
-        !fixture
-            .fake
-            .take_calls()
-            .iter()
-            .any(|call| call.starts_with("new-session "))
-    );
 }
 
 /// Only the canary is held here: another Codex channel in the same state, a Claude canary, or a

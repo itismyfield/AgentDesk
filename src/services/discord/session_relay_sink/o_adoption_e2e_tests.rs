@@ -339,6 +339,7 @@ fn write_second(path: &str, body: &str) -> (u64, String) {
 
 /// Hands the second turn to A's Legacy sink over its own open turn, as its tail would.
 async fn deliver_second(leg: &Leg, start: u64, rows: &str) {
+    let session = &leg.binding.expected_session_name;
     let mut row =
         inflight_with_identity_offset(leg.channel, session, 711, SECOND_STARTED, Some(start));
     row.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);

@@ -176,52 +176,42 @@ async fn runtime(channel: u64) -> (TestPostgresDb, Arc<SharedData>, InjectPane) 
 #[tokio::test(flavor = "current_thread")]
 async fn unavailable_pane_hands_back_without_losing_discord_input_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    for (offset, display) in ["exit 0", "printf '1\\n'", "exit 1"]
-        .into_iter()
-        .enumerate()
-    {
-        let channel = 7_414_100 + offset as u64;
-        let (_database, shared, pane) = runtime(channel).await;
-        let _gate = test_support::open_gate(channel);
-        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
-        pane.set(
-            "tmux",
-            &r#"#!/bin/sh
-d='@D@'
-echo "$*" >> "$d/log"
-case "$2" in
-display-message) @DISPLAY@ ;;
-capture-pane) exit 1 ;;
-paste-buffer|send-keys) echo "$2" >> "$d/keys"; exit 1 ;;
-esac
-exit 0
-"#
-            .replace(
-                "@D@",
-                &pane.path("tmux").parent().unwrap().display().to_string(),
-            )
-            .replace("@DISPLAY@", display),
-        );
-        let message = message(channel, "after clear", 0);
-        let result = attempt(&shared, &ProviderKind::Claude, &live(&message, &[])).await;
-        assert!(
-            matches!(
-                result,
-                Some(InjectAttempt::HandedBack {
-                    veto: "pane_unavailable",
-                    ..
-                })
-            ),
-            "display={display}: {result:?}"
-        );
-        assert!(
-            pane.keys().is_empty(),
-            "unavailable pane must receive no keys"
-        );
-        let snapshot =
-            crate::services::discord::mailbox_snapshot(&shared, message.channel_id).await;
-        assert_eq!(snapshot.intervention_queue.len(), 1);
-        assert_eq!(snapshot.intervention_queue[0].message_id, message.id);
-        assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 0);
-    }
+    use crate::services::discord::health::{InjectOrigin, inject_human_input};
+    use crate::services::discord::queue_io::human_input::HumanInputRequest;
+    let channel = 7_414_100;
+    let (_database, shared, mut pane) = runtime(channel).await;
+    let _gate = test_support::open_gate(channel);
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
+    pane.bind_hosted(shared.pg_pool.as_ref().unwrap(), &shared.token_hash)
+        .await;
+    pane.menu();
+    let message = message(channel, "after clear", 0);
+    let live = live(&message, &[]);
+    let request = HumanInputRequest {
+        channel_id: message.channel_id,
+        provider: ProviderKind::Claude,
+        text: body(&live, &[]),
+        author_id: message.author.id.get(),
+        source: format!("discord:{}:{}", message.channel_id, message.id),
+        metadata: None,
+        channel_name_hint: None,
+    };
+    let origin = InjectOrigin::Discord {
+        message: message.id,
+        guard: inject_disposition::claim_source(&request.provider, message.id, Instant::now())
+            .unwrap(),
+        handback: Box::new(handback(&live)),
+        name: message.author.name.clone(),
+    };
+    let result = inject_human_input(&shared, &request, origin).await;
+    assert!(
+        matches!(result, InjectAttempt::HandedBack { veto: "modal", .. }),
+        "{result:?}"
+    );
+    assert!(pane.keys().is_empty());
+    assert_eq!(pane.tmux_calls(), 0);
+    let snapshot = crate::services::discord::mailbox_snapshot(&shared, message.channel_id).await;
+    assert_eq!(snapshot.intervention_queue.len(), 1);
+    assert_eq!(snapshot.intervention_queue[0].message_id, message.id);
+    assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 0);
 }

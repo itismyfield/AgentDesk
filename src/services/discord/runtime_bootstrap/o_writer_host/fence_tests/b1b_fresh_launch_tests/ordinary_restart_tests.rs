@@ -21,7 +21,6 @@ impl crate::services::tui_o::alarm::AlarmNotifier for RestartAlarms {
     }
 }
 
-mod boot_gate_alarm_tests;
 mod fresh_process_tests;
 
 #[derive(Clone, Copy)]

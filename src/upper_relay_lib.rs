@@ -10,11 +10,9 @@
 mod services {
     #[cfg(unix)]
     pub(crate) use adk_runtime::services::provider;
-    pub(crate) use adk_runtime::services::{agent_protocol, session_backend};
+    pub(crate) use adk_runtime::services::{agent_protocol, codex_tui, session_backend};
 
     pub(crate) mod discord {
-        #[cfg(unix)]
-        pub(crate) use adk_discord::services::discord::tmux;
 
         mod tui_prompt_relay {
             mod tests {

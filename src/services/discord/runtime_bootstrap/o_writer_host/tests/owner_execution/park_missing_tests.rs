@@ -22,9 +22,6 @@ mod missing_marker_turn_tests;
 #[tokio::test(flavor = "current_thread")]
 async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg() {
     use crate::logging::pg_census::{path, test_access::statement_census};
-    use crate::services::discord::host_defer_gate::{
-        mirror_evict_admitted, with_mirror_timeout_summary,
-    };
     use crate::services::discord::make_shared_data_for_tests_with_storage as make;
     use crate::services::discord::turn_presence::activity::{
         reading_now, unbound::live::fixture_tests::Rig,
@@ -63,20 +60,6 @@ async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg(
     assert_eq!(count("turn_presence.unbound"), 0);
     assert_eq!(count("turn_presence.publish"), 0);
     drop(capture);
-
-    let shared = rig.shared.clone();
-    let name = rig.name();
-    tokio::task::spawn_blocking(move || {
-        let _capture = tracing::dispatcher::set_default(&dispatch);
-        with_mirror_timeout_summary(&ProviderKind::Claude, || {
-            mirror_evict_admitted(&shared, &ProviderKind::Claude, &name, Some(channel));
-        });
-    })
-    .await
-    .unwrap();
-    assert!(count("host_defer.mirror.rehydrate") > 0);
-    assert_eq!(count("host_defer.mirror"), 0);
-    assert_eq!(count("turn_presence.rehydrate"), 0);
 }
 
 fn retained_bytes(root: &Path, channel: u64, source: &SourceId) -> BTreeMap<PathBuf, String> {

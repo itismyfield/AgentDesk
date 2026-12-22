@@ -880,7 +880,8 @@ impl crate::services::discord::gateway::TurnGateway for RelayContractFakeGateway
 
 impl SessionBoundDiscordRelaySink {
     pub(in crate::services::discord) fn enable_delivery_for_test(&self) {
-        SESSION_BOUND_DISCORD_DELIVERY_ENABLED.store(true, Ordering::Release);
+        crate::services::discord::relay_coord::SESSION_BOUND_DISCORD_DELIVERY_ENABLED
+            .store(true, Ordering::Release);
     }
 }
 

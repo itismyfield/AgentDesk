@@ -24,7 +24,7 @@ const OTHER_INTERNAL: [&str; 2] = [
     "/api/internal/node-probe/suffix",
     "/api/dispatched-sessions/webhook",
 ];
-const HOOK_TUI: [&str; 6] = [
+const HOOK_TUI: [&str; 5] = [
     "/api/hook/reset-status",
     "/api/hook/skill-usage",
     "/api/hook/session/example",

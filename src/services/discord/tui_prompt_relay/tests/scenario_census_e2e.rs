@@ -282,12 +282,11 @@ fn runnable_scenarios_replay_their_declared_markers_through_production_parsers()
 
 #[test]
 fn e25_task_complete_body_and_streamed_text_relay_exactly_once() {
-    let scenario = load_scenarios()
-        .into_iter()
-        .find(|scenario| scenario.id == "E-25")
-        .expect("E-25 must still exist");
-    let mut frames = scenario
-        .steps
+    let scenario: Value = serde_yaml::from_str(include_str!(
+        "../../../../../tests/e2e/tui_relay/scenarios/retired/E-25-codex-modern-schema-fixture.yaml"
+    ))
+    .unwrap();
+    let mut frames = seq_of(&scenario, "steps")
         .iter()
         .filter_map(|step| step.get("replay_fixture"))
         .find(|spec| text_of(spec, "provider").as_deref() == Some("codex"))
