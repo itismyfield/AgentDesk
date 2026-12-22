@@ -7,15 +7,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::AppState;
 use super::request_actor::{
-    cleared_session_cookie, cookie, dashboard_pool, same_origin, session_cookie, session_token,
-    set_cookie, signed_in,
+    DashboardState, OriginRule, cleared_session_cookie, cookie, same_origin, session_cookie,
+    session_token, set_cookie, signed_in,
 };
 use super::respond::{database_unavailable, refusal, strict_body};
 use crate::db::user_sessions::{self, Opened, PairingState, Redemption, Secret, UserSession};
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::server::dashboard_auth::DashboardAccess;
 
 const PAIRING_COOKIE: &str = "adk_pairing";
 const PAIRING_SECONDS: u32 = 600;
@@ -27,20 +25,15 @@ pub(super) async fn no_store(mut response: Response) -> Response {
     response
 }
 
-fn configured_owner(state: &AppState) -> AppResult<u64> {
-    state
-        .config
-        .discord
-        .owner_id
-        .filter(|id| *id != 0)
-        .ok_or_else(|| {
-            refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                ErrorCode::Config,
-                "owner_not_configured",
-                "discord.owner_id is not configured",
-            )
-        })
+fn configured_owner(state: &DashboardState) -> AppResult<u64> {
+    state.owner.ok_or_else(|| {
+        refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Config,
+            "owner_not_configured",
+            "discord.owner_id is not configured",
+        )
+    })
 }
 
 fn browser(headers: &HeaderMap) -> String {
@@ -87,7 +80,10 @@ fn session_body(user: Option<&UserSession>) -> Json<Value> {
     }))
 }
 
-pub(super) async fn show(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
+pub(super) async fn show(
+    State(state): State<DashboardState>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
     let current = signed_in(&state, &headers).await?;
     Ok(match current.filter(|current| current.is_owner) {
         Some(current) => {
@@ -103,15 +99,15 @@ pub(super) async fn show(State(state): State<AppState>, headers: HeaderMap) -> A
 pub(super) struct OpenPairing {}
 
 pub(super) async fn open_pairing(
-    State(state): State<AppState>,
-    Extension(access): Extension<DashboardAccess>,
+    State(state): State<DashboardState>,
+    Extension(origin): Extension<OriginRule>,
     headers: HeaderMap,
     body: Result<Json<OpenPairing>, JsonRejection>,
 ) -> AppResult<Response> {
-    let secure = same_origin(&access, &headers)?;
+    let secure = same_origin(&origin, &headers)?;
     strict_body(body)?;
     let owner = configured_owner(&state)?;
-    let pool = dashboard_pool(&state)?;
+    let pool = state.pool()?;
     let held = cookie(&headers, PAIRING_COOKIE).map(user_sessions::hash);
     let binding = Secret::generate();
     let opened = user_sessions::open_pairing(
@@ -158,12 +154,12 @@ fn bound(headers: &HeaderMap, pairing_id: &str) -> AppResult<(Uuid, String)> {
 }
 
 pub(super) async fn pairing(
-    State(state): State<AppState>,
+    State(state): State<DashboardState>,
     headers: HeaderMap,
     Path(pairing_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let (id, binding) = bound(&headers, &pairing_id)?;
-    let pool = dashboard_pool(&state)?;
+    let pool = state.pool()?;
     let pairing = user_sessions::pairing(pool, id, &binding)
         .await
         .map_err(database_unavailable)?
@@ -178,16 +174,16 @@ pub(super) struct Redeem {
 }
 
 pub(super) async fn issue(
-    State(state): State<AppState>,
-    Extension(access): Extension<DashboardAccess>,
+    State(state): State<DashboardState>,
+    Extension(origin): Extension<OriginRule>,
     headers: HeaderMap,
     body: Result<Json<Redeem>, JsonRejection>,
 ) -> AppResult<Response> {
-    let secure = same_origin(&access, &headers)?;
+    let secure = same_origin(&origin, &headers)?;
     let body = strict_body(body)?;
     let (id, binding) = bound(&headers, &body.pairing_id)?;
     let owner = configured_owner(&state)?;
-    let pool = dashboard_pool(&state)?;
+    let pool = state.pool()?;
     let session = Secret::generate();
     let redeemed =
         user_sessions::redeem(pool, (id, &binding), owner, (&session.hash, secure)).await;
@@ -248,12 +244,12 @@ fn unfinished(state: PairingState) -> AppError {
 }
 
 pub(super) async fn revoke(
-    State(state): State<AppState>,
-    Extension(access): Extension<DashboardAccess>,
+    State(state): State<DashboardState>,
+    Extension(origin): Extension<OriginRule>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
-    let secure = same_origin(&access, &headers)?;
-    let pool = dashboard_pool(&state)?;
+    let secure = same_origin(&origin, &headers)?;
+    let pool = state.pool()?;
     if let Some(token) = session_token(&headers) {
         user_sessions::revoke(pool, &user_sessions::hash(token))
             .await

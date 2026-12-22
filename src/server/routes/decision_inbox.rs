@@ -10,14 +10,12 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::AppState;
-use super::request_actor::{SignedIn, dashboard_pool, require_owner, same_origin};
+use super::request_actor::{DashboardState, OriginRule, SignedIn, require_owner, same_origin};
 use super::respond::{database_unavailable, refusal, strict_body};
 use crate::db::decisions::discussion::{Admission, Source};
 use crate::db::decisions::inbox::{self, Entry};
 use crate::db::decisions::requests::{self, RequestRow};
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::server::dashboard_auth::DashboardAccess;
 use crate::services::discord::decisions::discussion;
 
 const OPINION_LIMIT: usize = 1_800;
@@ -109,7 +107,7 @@ fn cursor_position(status: Status, cursor: &str) -> Option<(DateTime<Utc>, Uuid)
 }
 
 pub(super) async fn list(
-    State(state): State<AppState>,
+    State(state): State<DashboardState>,
     headers: HeaderMap,
     query: Result<Query<InboxQuery>, QueryRejection>,
 ) -> AppResult<Response> {
@@ -124,7 +122,7 @@ pub(super) async fn list(
         ),
         None => None,
     };
-    let pool = dashboard_pool(&state)?;
+    let pool = state.pool()?;
     let limit = query.limit as usize;
     let (open_count, mut decisions) =
         inbox::page(pool, query.status.lifecycle(), before, query.limit + 1)
@@ -143,12 +141,12 @@ pub(super) async fn list(
 }
 
 pub(super) async fn detail(
-    State(state): State<AppState>,
+    State(state): State<DashboardState>,
     headers: HeaderMap,
     Path(request_id): Path<String>,
 ) -> AppResult<Response> {
     let id = Uuid::try_parse(&request_id).map_err(|_| not_found())?;
-    let pool = dashboard_pool(&state)?;
+    let pool = state.pool()?;
     let decision = inbox::detail(pool, id)
         .await
         .map_err(database_unavailable)?
@@ -203,26 +201,26 @@ pub(super) struct Selection {
 }
 
 pub(super) async fn select(
-    State(state): State<AppState>,
-    Extension(access): Extension<DashboardAccess>,
+    State(state): State<DashboardState>,
+    Extension(origin): Extension<OriginRule>,
     headers: HeaderMap,
     Path(request_id): Path<String>,
     body: Result<Json<Selection>, JsonRejection>,
 ) -> AppResult<Response> {
-    same_origin(&access, &headers)?;
+    same_origin(&origin, &headers)?;
     let owner = require_owner(&state, &headers).await?;
     let answer = record_selection(&state, &owner, &request_id, body).await;
     Ok(owner.answer(answer))
 }
 
 async fn record_selection(
-    state: &AppState,
+    state: &DashboardState,
     owner: &SignedIn,
     request_id: &str,
     body: Result<Json<Selection>, JsonRejection>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let ordinal = strict_body(body)?.option_ordinal;
-    let pool = dashboard_pool(state)?;
+    let pool = state.pool()?;
     let request = asked(pool, request_id).await?;
     let index = ordinal
         .checked_sub(1)
@@ -269,20 +267,20 @@ pub(super) struct Opinion {
 }
 
 pub(super) async fn opine(
-    State(state): State<AppState>,
-    Extension(access): Extension<DashboardAccess>,
+    State(state): State<DashboardState>,
+    Extension(origin): Extension<OriginRule>,
     headers: HeaderMap,
     Path(request_id): Path<String>,
     body: Result<Json<Opinion>, JsonRejection>,
 ) -> AppResult<Response> {
-    same_origin(&access, &headers)?;
+    same_origin(&origin, &headers)?;
     let owner = require_owner(&state, &headers).await?;
     let answer = record_opinion(&state, &owner, &request_id, body).await;
     Ok(owner.answer(answer))
 }
 
 async fn record_opinion(
-    state: &AppState,
+    state: &DashboardState,
     owner: &SignedIn,
     request_id: &str,
     body: Result<Json<Opinion>, JsonRejection>,
@@ -297,7 +295,7 @@ async fn record_opinion(
             "an opinion is 1 to 1800 UTF-16 units",
         ));
     }
-    let pool = dashboard_pool(state)?;
+    let pool = state.pool()?;
     let request = asked(pool, request_id).await?;
     let key = Some(said.idempotency_key);
     let (status, recorded, event_id) =

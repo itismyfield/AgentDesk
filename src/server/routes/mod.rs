@@ -289,9 +289,12 @@ pub(super) fn api_router_with_dashboard_access(
         state.health_registry.clone(),
     );
 
+    let rule = access.clone();
+    let origin = request_actor::OriginRule::new(move |headers| rule.request_origin(headers).ok());
     compose_api_router(state.clone())
         .with_state(state)
         .route_layer(axum::middleware::map_request(route_calls::count))
+        .layer(axum::Extension(origin))
         .layer(axum::Extension(access))
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(axum::middleware::from_fn(

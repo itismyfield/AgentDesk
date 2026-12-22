@@ -1,20 +1,43 @@
+use std::sync::Arc;
+
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sqlx::PgPool;
 
-use super::AppState;
 use super::respond::{POOL_UNAVAILABLE, database_unavailable, refusal};
 use crate::db::user_sessions::{self, UserSession};
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::server::dashboard_auth::DashboardAccess;
 
 const SESSION_COOKIE: &str = "adk_user_session";
 const SESSION_SECONDS: u32 = 7_776_000;
 
-pub(super) fn dashboard_pool(state: &AppState) -> AppResult<&PgPool> {
-    state
-        .pg_pool_ref()
-        .ok_or_else(|| database_unavailable(POOL_UNAVAILABLE))
+#[derive(Clone)]
+pub(super) struct DashboardState {
+    pool: Option<PgPool>,
+    pub owner: Option<u64>,
+}
+
+impl DashboardState {
+    pub fn new(pool: Option<PgPool>, owner: Option<u64>) -> Self {
+        let owner = owner.filter(|id| *id != 0);
+        Self { pool, owner }
+    }
+
+    pub fn pool(&self) -> AppResult<&PgPool> {
+        let pool = self.pool.as_ref();
+        pool.ok_or_else(|| database_unavailable(POOL_UNAVAILABLE))
+    }
+}
+
+type Origin = dyn Fn(&HeaderMap) -> Option<String> + Send + Sync;
+
+#[derive(Clone)]
+pub(super) struct OriginRule(Arc<Origin>);
+
+impl OriginRule {
+    pub fn new(rule: impl Fn(&HeaderMap) -> Option<String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(rule))
+    }
 }
 
 pub(super) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -53,8 +76,8 @@ pub(super) fn session_token(headers: &HeaderMap) -> Option<&str> {
     cookie(headers, SESSION_COOKIE)
 }
 
-pub(super) fn same_origin(access: &DashboardAccess, headers: &HeaderMap) -> AppResult<bool> {
-    let origin = access.request_origin(headers).map_err(|_| {
+pub(super) fn same_origin(rule: &OriginRule, headers: &HeaderMap) -> AppResult<bool> {
+    let origin = (rule.0)(headers).ok_or_else(|| {
         refusal(
             StatusCode::FORBIDDEN,
             ErrorCode::Policy,
@@ -74,12 +97,13 @@ pub(super) struct SignedIn {
 impl SignedIn {
     async fn admitted(
         pool: &PgPool,
-        state: &AppState,
+        state: &DashboardState,
         (token, mut user): (&str, UserSession),
     ) -> AppResult<Self> {
-        let owner = state.config.discord.owner_id.filter(|id| *id != 0);
         let is_owner = user.role == "owner"
-            && owner.is_some_and(|owner| owner.to_string() == user.discord_user_id);
+            && state
+                .owner
+                .is_some_and(|owner| owner.to_string() == user.discord_user_id);
         let mut reissued = None;
         if is_owner
             && user.renewal_due
@@ -120,10 +144,10 @@ async fn presented<'a>(
 }
 
 pub(super) async fn signed_in(
-    state: &AppState,
+    state: &DashboardState,
     headers: &HeaderMap,
 ) -> AppResult<Option<SignedIn>> {
-    let pool = dashboard_pool(state)?;
+    let pool = state.pool()?;
     match presented(pool, headers).await? {
         Some(session) => SignedIn::admitted(pool, state, session).await.map(Some),
         None => Ok(None),
@@ -168,10 +192,10 @@ impl From<Unresolved> for AppError {
 }
 
 pub(super) async fn resolve(
-    state: &AppState,
+    state: &DashboardState,
     headers: &HeaderMap,
 ) -> Result<RequestActor, Unresolved> {
-    let pool = dashboard_pool(state)?;
+    let pool = state.pool()?;
     let session = presented(pool, headers).await?;
     let claimed = headers
         .get("x-agent-id")
@@ -196,7 +220,10 @@ pub(super) async fn resolve(
     }
 }
 
-pub(super) async fn require_owner(state: &AppState, headers: &HeaderMap) -> AppResult<SignedIn> {
+pub(super) async fn require_owner(
+    state: &DashboardState,
+    headers: &HeaderMap,
+) -> AppResult<SignedIn> {
     let session_required = || {
         refusal(
             StatusCode::FORBIDDEN,
