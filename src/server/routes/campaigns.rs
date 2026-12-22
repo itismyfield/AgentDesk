@@ -12,7 +12,9 @@ use super::AppState;
 pub(super) mod dashboard_response;
 pub(super) mod deploy_checks;
 use crate::db::campaigns::issue_sync::{DriftEntry, drift_entries};
-use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
+use crate::db::campaigns::stale::{
+    closed_issue_waits, decision_waits, open_issues_without_node, stale_nodes,
+};
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use dashboard_response::{
@@ -153,7 +155,7 @@ pub async fn list(
         }),
         ListView::Full => {
             let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
-            let (live, issue_drift, stale) = list_annotations(pool, &campaigns).await?;
+            let (live, issue_drift, stale) = list_annotations(&state, pool, &campaigns).await?;
             serialized(&CampaignListResponse {
                 campaigns,
                 live,
@@ -170,7 +172,7 @@ pub async fn list(
                     .map_err(error)?
                     .into_iter()
                     .unzip();
-            let (live, issue_drift, stale) = list_annotations(pool, &campaigns).await?;
+            let (live, issue_drift, stale) = list_annotations(&state, pool, &campaigns).await?;
             serialized(&CampaignSummaryListResponse {
                 campaigns: documents,
                 live,
@@ -185,6 +187,7 @@ pub async fn list(
 }
 
 async fn list_annotations(
+    state: &AppState,
     pool: &sqlx::PgPool,
     campaigns: &[campaigns::Campaign],
 ) -> AppResult<(
@@ -204,11 +207,14 @@ async fn list_annotations(
         .collect();
     let now = chrono::Utc::now();
     let closed = closed_issue_waits(pool, campaigns).await.map_err(error)?;
+    let decided = decision_waits(pool, campaigns, state.config.discord.owner_id)
+        .await
+        .map_err(error)?;
     let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
     let nodes = campaigns
         .iter()
         .filter_map(|campaign| {
-            let entries = stale_nodes(campaign, now, &closed);
+            let entries = stale_nodes(campaign, now, &closed, &decided);
             (!entries.is_empty()).then(|| (campaign.id.clone(), entries))
         })
         .collect();
@@ -235,7 +241,11 @@ pub async fn get(
     let closed = closed_issue_waits(pool, std::slice::from_ref(&campaign))
         .await
         .map_err(error)?;
-    let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed);
+    let owner = state.config.discord.owner_id;
+    let decided = decision_waits(pool, std::slice::from_ref(&campaign), owner)
+        .await
+        .map_err(error)?;
+    let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed, &decided);
     let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
     let body = serialized(&CampaignDetailResponse {
         campaign: &campaign,

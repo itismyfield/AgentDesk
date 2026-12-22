@@ -6,7 +6,7 @@ use sqlx::{PgPool, types::Json};
 
 use super::{
     Campaign, CampaignError, CampaignStatus, NodePhase, NodeStatus, NodeWait, WaitKind,
-    issue_identity,
+    issue_identity, trimmed,
 };
 
 pub const OPEN_ISSUES_REFRESHED_AT_KEY: &str = "github_sync.open_issues_refreshed_at:";
@@ -16,6 +16,7 @@ pub const OPEN_ISSUES_REFRESHED_AT_KEY: &str = "github_sync.open_issues_refreshe
 #[serde(rename_all = "snake_case")]
 pub enum StaleReason {
     WaitSatisfied,
+    WaitRejected,
     Overdue,
     BlockedWithoutWait,
 }
@@ -44,6 +45,7 @@ pub struct OpenIssueWithoutNode {
 }
 
 pub type ClosedIssueWaits = HashMap<String, HashSet<String>>;
+pub type DecisionWaits = HashMap<(String, String), StaleReason>;
 
 #[derive(sqlx::FromRow)]
 struct SnapshotRow {
@@ -59,6 +61,7 @@ pub fn stale_nodes(
     campaign: &Campaign,
     now: DateTime<Utc>,
     closed_issue_waits: &ClosedIssueWaits,
+    decision_waits: &DecisionWaits,
 ) -> Vec<StaleNode> {
     if campaign.status != CampaignStatus::Active {
         return Vec::new();
@@ -100,13 +103,19 @@ pub fn stale_nodes(
                 })
             };
             let blocked = node.status == NodeStatus::Blocked;
+            let decided = decision_waits.get(&(campaign.id.clone(), node.id.clone()));
             let reasons: Vec<StaleReason> = [
                 (
                     blocked
                         && (node.wait.as_ref().is_some_and(|wait| {
                             wait_satisfied(wait, &statuses, now) || deploy_wait(wait)
-                        }) || closed_issues.is_some_and(|ids| ids.contains(&node.id))),
+                        }) || closed_issues.is_some_and(|ids| ids.contains(&node.id))
+                            || decided == Some(&StaleReason::WaitSatisfied)),
                     StaleReason::WaitSatisfied,
+                ),
+                (
+                    blocked && decided == Some(&StaleReason::WaitRejected),
+                    StaleReason::WaitRejected,
                 ),
                 (
                     node.due_at.is_some_and(|due| due < now),
@@ -206,6 +215,64 @@ pub async fn closed_issue_waits(
             .insert(node_id.clone());
     }
     Ok(satisfied)
+}
+
+pub async fn decision_waits(
+    pool: &PgPool,
+    campaigns: &[Campaign],
+    owner: Option<u64>,
+) -> Result<DecisionWaits, CampaignError> {
+    let mut waiting = Vec::new();
+    for campaign in campaigns
+        .iter()
+        .filter(|c| c.status == CampaignStatus::Active)
+    {
+        for node in campaign.nodes.iter().map(|node| &node.input) {
+            let request = (node.wait.as_ref())
+                .filter(|wait| {
+                    node.status == NodeStatus::Blocked && wait.kind == WaitKind::Decision
+                })
+                .and_then(|wait| uuid::Uuid::parse_str(&wait.reference).ok());
+            if let Some(request) = request {
+                let head = trimmed(node.head_sha.as_deref()).unwrap_or_else(|| "-".into());
+                let bound = format!(
+                    "campaign:{}/{}@r{}/{head}",
+                    campaign.id, node.id, node.round
+                );
+                waiting.push(((campaign.id.clone(), node.id.clone()), request, bound));
+            }
+        }
+    }
+    if waiting.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let requests: Vec<uuid::Uuid> = waiting.iter().map(|(_, request, _)| *request).collect();
+    let bounds: Vec<&str> = waiting.iter().map(|(_, _, bound)| bound.as_str()).collect();
+    let decided: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT k.idx, s.event_id IS NOT NULL AND o.option_key IS DISTINCT FROM 'reject'
+         FROM UNNEST($1::UUID[], $2::TEXT[]) WITH ORDINALITY AS k(request_id, request_ref, idx)
+         JOIN decision_requests r USING (request_id, request_ref)
+         LEFT JOIN decision_input_events s
+                ON s.request_id = r.request_id AND s.kind = 'selection'
+         LEFT JOIN decision_options o
+                ON o.request_id = r.request_id AND o.ordinal = s.option_ordinal
+         WHERE s.actor_user_id = $3 OR (s.event_id IS NULL AND r.closed_at IS NOT NULL)",
+    )
+    .bind(&requests)
+    .bind(&bounds)
+    .bind(owner.filter(|id| *id != 0).map(|id| id.to_string()))
+    .fetch_all(pool)
+    .await?;
+    let verdict = |(idx, satisfied): (i64, bool)| {
+        let (node, _, _) = waiting.get(usize::try_from(idx - 1).ok()?)?;
+        let reason = if satisfied {
+            StaleReason::WaitSatisfied
+        } else {
+            StaleReason::WaitRejected
+        };
+        Some((node.clone(), reason))
+    };
+    Ok(decided.into_iter().filter_map(verdict).collect())
 }
 
 pub async fn open_issues_without_node(

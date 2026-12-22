@@ -257,11 +257,19 @@ like `issue_drift`. `stale.nodes` maps campaign id to the non-finished nodes of
 active campaigns with `reasons`: `overdue` (past `due_at`), `wait_satisfied`
 (blocked while its `node` wait is completed, its `time` wait has passed, or its
 `issue` wait names an issue missing from a complete open-issue list that
-github-sync read after the node was last written; `deploy`, `decision` and
-`human` are not judged yet and surface only through `due_at`) and
+github-sync read after the node was last written, or its `decision` wait was
+answered; `human` is not judged and surfaces only through `due_at`),
+`wait_rejected` (its `decision` wait was rejected or closed without a choice) and
 `blocked_without_wait` (blocked without `wait` or `due_at`, from documents
 written before the fields existed). Each entry carries `node_id`, `issue_url`,
 `status`, `phase`, `due_at`, `wait` and `reasons`.
+
+A `decision` wait is judged only when the request's `ref` is exactly
+`campaign:<campaign id>/<node id>@r<node round>/<head_sha>`, with `-` when the node
+has no `head_sha`, and the person who chose is the current `discord.owner_id`. The
+option key `reject` rejects; any other option satisfies the wait. A request with
+another `ref`, another chooser or no answer yields neither reason. The server only
+reports the reason and never changes the node.
 
 Each github-sync cycle also reads up to 1000 open issues per repo into
 `github_open_issues` and records the read time in `kv_meta` under

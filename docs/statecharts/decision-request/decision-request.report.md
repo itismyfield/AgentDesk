@@ -269,3 +269,7 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 `ChoiceEventuallySettled`는 선택이 생긴 뒤에만 그 진행을 묻는다(`choice # 0`).
 
 모델과 코드가 다른 곳: non-owner 큐의 원본은 늦은 NotSent가 닫힌 요청을 만나면 event가 먼저 `closing`이 되고, 원본은 다음 dequeue에서 실행 없이 버려진다.
+
+## 기한 만료 닫힘 (#9020)
+
+루틴이 만든 요청만 `expires_at`을 갖는다. 만료 닫힘과 선택의 경합은 [루틴 결정 대기 모델](../routine-run/routine-decision-wait.report.md)이 다룬다. 이 폴더의 모델은 바꾸지 않았다.

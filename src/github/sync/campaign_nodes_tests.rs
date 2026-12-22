@@ -423,7 +423,7 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
     assert!(restored.auto_closed_from.is_none());
     assert_eq!(last_evidence(restored).result.as_deref(), Some("restored"));
     assert_eq!(restored.input.due_at, Some(at(-60)));
-    let stale = campaigns::stale::stale_nodes(&campaign, at(5), &HashMap::new());
+    let stale = campaigns::stale::stale_nodes(&campaign, at(5), &HashMap::new(), &HashMap::new());
     assert_eq!(stale[0].reasons, [campaigns::stale::StaleReason::Overdue]);
 
     pool.close().await;

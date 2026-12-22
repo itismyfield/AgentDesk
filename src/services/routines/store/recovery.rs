@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::decisions::requests;
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_on_tx};
 use crate::services::routines::action::checkpoint;
 
@@ -97,6 +98,13 @@ impl RoutineStore {
         if accepting_input && let Some(input) = input {
             enqueue_outbox_pg_on_tx(&mut tx, input).await?;
         }
+        let asked = match close.decision {
+            Some(new) if !expired && run_status == "paused" => {
+                let asked = requests::create_on_tx(&mut tx, new).await?;
+                Some(asked.ok_or_else(|| anyhow!("routine run {run_id} asked twice"))?)
+            }
+            _ => None,
+        };
         let terminal = if expired {
             result_json = Some(json!({"reason": "expired"}));
             Some("expired")
@@ -129,7 +137,14 @@ impl RoutineStore {
         } else {
             None
         };
+        let answered_once = schedule.is_none()
+            && !from_hook
+            && run_status != "failed"
+            && decision_wait::decision_answer(&mut *tx, run_id)
+                .await?
+                .is_some();
         let should_update_next_due_at = terminal.is_some()
+            || answered_once
             || (!from_hook
                 && (close.next_due_at.should_update() || scheduled_next_due_at.is_some()));
         let checkpoint = if expired {
@@ -163,7 +178,11 @@ impl RoutineStore {
         .bind(terminal.is_some() || close.pause_routine)
         .bind(run_id)
         .bind(should_update_next_due_at)
-        .bind(terminal.or(close.pause_reason))
+        .bind(
+            terminal
+                .or(asked.map(|_| PAUSE_REASON_DECISION))
+                .or(close.pause_reason),
+        )
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow!("close run {run_id}: update routine {routine_id}: {e}"))?;
@@ -196,6 +215,7 @@ impl RoutineStore {
                 finished_at = NOW(),
                 lease_expires_at = NULL,
                 next_retry_at = NULL,
+                decision_request_id = $6,
                 updated_at = NOW()
             WHERE id = $1
               AND status = 'running'
@@ -206,6 +226,7 @@ impl RoutineStore {
         .bind(if expired { Some("skip") } else { close.action })
         .bind(&result_json)
         .bind(if expired { None } else { error })
+        .bind(asked)
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow!("close run {run_id}: update run: {e}"))?;

@@ -1,0 +1,189 @@
+use sha2::{Digest, Sha256};
+use sqlx::PgExecutor;
+
+use super::*;
+use crate::db::decisions::discussion::{Ending, end_if_decided};
+use crate::db::decisions::requests::{self, NewRequest};
+use crate::services::routines::action::DecisionAsk;
+
+const REJECT: &str = "reject";
+
+pub(super) async fn decision_answer<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: &str,
+) -> Result<Option<Value>> {
+    let answer = sqlx::query_scalar(
+        "SELECT asked.result_json -> 'decision' FROM routine_runs me
+         JOIN routine_runs asked ON asked.routine_id = me.routine_id
+          AND asked.started_at < me.started_at
+          AND asked.decision_request_id IS NOT NULL
+          AND asked.status IN ('succeeded', 'skipped')
+         WHERE me.id = $1
+           AND NOT EXISTS (
+               SELECT 1 FROM routine_runs used
+               WHERE used.routine_id = me.routine_id AND used.id <> me.id
+                 AND used.started_at > asked.started_at
+                 AND used.status IN ('succeeded', 'skipped', 'paused')
+                 AND COALESCE(used.run_spec ->> 'source', '') <> 'hook')
+         ORDER BY asked.started_at DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(answer)
+}
+
+impl RoutineStore {
+    pub(in crate::services::routines) async fn decision_answer(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<Value>> {
+        decision_answer(self.pool(), run_id).await
+    }
+
+    pub(in crate::services::routines) async fn pause_for_decision(
+        &self,
+        run_id: &str,
+        (agent_id, channel_id): (&str, u64),
+        ask: &DecisionAsk,
+        (result_json, checkpoint): (Option<Value>, Option<Value>),
+        last_result: Option<&str>,
+    ) -> Result<bool> {
+        let request_ref = format!("routine:{run_id}");
+        let title = ask.title.trim();
+        let options = requests::stored_options(&ask.options).map_err(Error::msg)?;
+        if !requests::fits([title, &ask.context, agent_id, &request_ref], &ask.options) {
+            return Err(anyhow!("decision_post_too_long"));
+        }
+        let digest = |text: String| hex::encode(Sha256::digest(text));
+        let payload = json!([
+            agent_id,
+            channel_id,
+            request_ref,
+            title,
+            ask.context,
+            options
+        ]);
+        let decision = NewRequest {
+            agent_id,
+            logical_channel_id: channel_id,
+            target_channel_id: channel_id,
+            request_ref: &request_ref,
+            idempotency_key: run_id,
+            payload_sha256: &digest(payload.to_string()),
+            capability_sha256: &digest(Uuid::new_v4().to_string()),
+            title,
+            context: &ask.context,
+            images: &[],
+            uploads: &[],
+            options: &options,
+            record_only: true,
+            expires_at: Some(ask.expires_at),
+        };
+        self.close_run(
+            run_id,
+            CloseRun {
+                run_status: "paused",
+                action: Some("pause"),
+                result_json,
+                checkpoint,
+                last_result,
+                next_due_at: NextDueAtUpdate::Clear,
+                pause_routine: true,
+                pause_reason: Some(PAUSE_REASON_MANUAL),
+                decision: Some(&decision),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn settle_decision_waits(&self) -> Result<u64> {
+        let due: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT r.request_id FROM decision_requests r
+             CROSS JOIN LATERAL (
+                 SELECT EXISTS (SELECT 1 FROM decision_input_events e
+                                WHERE e.request_id = r.request_id AND e.kind = 'selection') AS chosen,
+                        EXISTS (SELECT 1 FROM routine_runs rr
+                                WHERE rr.decision_request_id = r.request_id
+                                  AND rr.status = 'paused') AS waiting,
+                        EXISTS (SELECT 1 FROM decision_publications p
+                                WHERE p.request_id = r.request_id
+                                  AND p.state = 'post_failed') AS post_failed) s
+             WHERE r.expires_at IS NOT NULL
+               AND ((s.waiting AND (s.chosen OR s.post_failed OR r.closed_at IS NOT NULL))
+                    OR (r.closed_at IS NULL AND NOT s.chosen
+                        AND r.expires_at <= clock_timestamp()))
+             ORDER BY r.created_at",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mut settled = 0;
+        for id in due {
+            match self.settle_decision_wait(id).await {
+                Ok(ended) => settled += u64::from(ended),
+                Err(error) => tracing::warn!(%id, %error, "routine decision wait not settled"),
+            }
+        }
+        Ok(settled)
+    }
+
+    async fn settle_decision_wait(&self, id: Uuid) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let Some(ending) = end_if_decided(&mut tx, id).await? else {
+            return Ok(false);
+        };
+        let (outcome, key, label) = match ending {
+            Ending::Chosen { key, label } if key.as_deref() == Some(REJECT) => {
+                ("rejected", key, Some(label))
+            }
+            Ending::Chosen { key, label } => ("selected", key, Some(label)),
+            Ending::PostFailed => ("post_failed", None, None),
+            Ending::Expired => ("expired", None, None),
+            Ending::Closed => ("rejected", None, None),
+        };
+        let selected = outcome == "selected";
+        let reason = (!selected).then(|| format!("decision_{outcome}"));
+        let mut result = json!({"decision": {
+            "source": "decision", "outcome": outcome, "option_key": key, "label": label,
+            "request_id": id,
+        }});
+        if let Some(reason) = &reason {
+            result["reason"] = json!(reason);
+        }
+        let waiting: Option<(String, DateTime<Utc>)> = sqlx::query_as(
+            "UPDATE routine_runs
+             SET status = $2, updated_at = NOW(),
+                 result_json = CASE WHEN result_json IS NULL THEN '{}'::jsonb
+                                    WHEN jsonb_typeof(result_json) = 'object' THEN result_json
+                                    ELSE jsonb_build_object('result', result_json) END || $3
+             WHERE decision_request_id = $1 AND status = 'paused'
+             RETURNING routine_id, started_at",
+        )
+        .bind(id)
+        .bind(if selected { "succeeded" } else { "skipped" })
+        .bind(result)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((routine_id, started_at)) = &waiting {
+            sqlx::query(
+                "UPDATE routines r
+                 SET status = 'enabled', pause_reason = NULL, updated_at = NOW(),
+                     next_due_at = CASE WHEN $3 THEN NOW() ELSE next_due_at END,
+                     last_result = COALESCE($4, last_result)
+                 WHERE r.id = $1 AND r.status = 'paused' AND r.pause_reason = $5
+                   AND NOT EXISTS (SELECT 1 FROM routine_runs later
+                                   WHERE later.routine_id = r.id AND later.started_at > $2)",
+            )
+            .bind(routine_id)
+            .bind(started_at)
+            .bind(selected)
+            .bind(reason)
+            .bind(PAUSE_REASON_DECISION)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(waiting.is_some())
+    }
+}

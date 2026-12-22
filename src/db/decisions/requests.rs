@@ -1,8 +1,67 @@
 //! Decision requests as an agent asked them: the immutable question, its options and the hash of
 //! the requester's capability. One idempotency key names one request per requester scope.
 
-use sqlx::PgPool;
+use chrono::{DateTime, Utc};
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
+
+const MAX_OPTIONS: usize = 5;
+const ASKED_LIMIT: usize = 1_400;
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct AskOption {
+    pub label: String,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub recommendation_percent: Option<i16>,
+}
+
+fn reads_as_ordinal(name: &str) -> bool {
+    let digits = name.strip_suffix('번').unwrap_or(name);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub fn stored_options(asked: &[AskOption]) -> Result<Vec<OptionRow>, &'static str> {
+    if !(2..=MAX_OPTIONS).contains(&asked.len()) {
+        return Err("options_must_be_two_to_five");
+    }
+    let mut names: Vec<&str> = Vec::new();
+    let mut options = Vec::new();
+    for option in asked {
+        let key = option.key.as_deref().map(str::trim);
+        for name in std::iter::once(option.label.trim()).chain(key) {
+            if name.is_empty() || reads_as_ordinal(name) || names.contains(&name) {
+                return Err("option_names_must_be_distinct_words");
+            }
+            names.push(name);
+        }
+        options.push(OptionRow {
+            label: option.label.trim().to_string(),
+            key: key.map(str::to_string),
+            detail: option.detail.clone(),
+            recommendation_percent: option.recommendation_percent,
+        });
+    }
+    let percents: Vec<i16> = (options.iter())
+        .filter_map(|option| option.recommendation_percent)
+        .collect();
+    let whole = percents.len() == options.len()
+        && percents.iter().all(|percent| (0..=100).contains(percent))
+        && percents.iter().sum::<i16>() == 100;
+    if !percents.is_empty() && !whole {
+        return Err("recommendation_must_cover_every_option_and_sum_to_100");
+    }
+    Ok(options)
+}
+
+pub fn fits(texts: [&str; 4], asked: &[AskOption]) -> bool {
+    let options = asked.iter().flat_map(|o| [o.label.as_str(), &o.detail]);
+    let units = |text: &str| text.encode_utf16().count();
+    options.chain(texts).map(units).sum::<usize>() <= ASKED_LIMIT
+}
 
 /// One option of a request, in the order it was asked.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -35,6 +94,7 @@ pub struct NewRequest<'a> {
     pub uploads: &'a [Vec<u8>],
     pub options: &'a [OptionRow],
     pub record_only: bool,
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,23 +108,51 @@ pub enum Stored {
 
 /// Stores the request and its options in one transaction, once per idempotency key.
 pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, sqlx::Error> {
-    let request_id = Uuid::new_v4();
-    let (logical, target) = (
-        new.logical_channel_id.to_string(),
-        new.target_channel_id.to_string(),
-    );
     let mut tx = pool.begin().await?;
+    if let Some(request_id) = create_on_tx(&mut tx, new).await? {
+        tx.commit().await?;
+        return Ok(Stored::Created(request_id));
+    }
+    tx.rollback().await?;
+    let held: Option<HeldRequest> = sqlx::query_as(
+        "SELECT r.request_id, r.payload_sha256, r.capability_sha256,
+                COALESCE(p.state, 'pending') AS publication, p.forum_id, p.forum_thread_id,
+                p.forum_message_id, p.error AS publication_error
+         FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
+         WHERE r.requester_agent_id = $1 AND r.logical_channel_id = $2 AND r.idempotency_key = $3",
+    )
+    .bind(new.agent_id)
+    .bind(new.logical_channel_id.to_string())
+    .bind(new.idempotency_key)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match held {
+        Some(row)
+            if row.payload_sha256 == new.payload_sha256
+                && row.capability_sha256 == new.capability_sha256 =>
+        {
+            Stored::Same(row.request_id, row.publication)
+        }
+        _ => Stored::Conflict,
+    })
+}
+
+pub async fn create_on_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    new: &NewRequest<'_>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let request_id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
-             title, context, record_only, images, uploads)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             title, context, record_only, images, uploads, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
     .bind(new.agent_id)
-    .bind(&logical)
-    .bind(&target)
+    .bind(new.logical_channel_id.to_string())
+    .bind(new.target_channel_id.to_string())
     .bind(new.request_ref)
     .bind(new.idempotency_key)
     .bind(new.payload_sha256)
@@ -74,31 +162,11 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     .bind(new.record_only)
     .bind(sqlx::types::Json(new.images))
     .bind(new.uploads)
-    .execute(&mut *tx)
+    .bind(new.expires_at)
+    .execute(&mut **tx)
     .await?;
     if inserted.rows_affected() == 0 {
-        tx.rollback().await?;
-        let held: Option<HeldRequest> = sqlx::query_as(
-            "SELECT r.request_id, r.payload_sha256, r.capability_sha256,
-                    COALESCE(p.state, 'pending') AS publication, p.forum_id, p.forum_thread_id,
-                    p.forum_message_id, p.error AS publication_error
-             FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
-             WHERE r.requester_agent_id = $1 AND r.logical_channel_id = $2 AND r.idempotency_key = $3",
-        )
-        .bind(new.agent_id)
-        .bind(&logical)
-        .bind(new.idempotency_key)
-        .fetch_optional(pool)
-        .await?;
-        return Ok(match held {
-            Some(row)
-                if row.payload_sha256 == new.payload_sha256
-                    && row.capability_sha256 == new.capability_sha256 =>
-            {
-                Stored::Same(row.request_id, row.publication)
-            }
-            _ => Stored::Conflict,
-        });
+        return Ok(None);
     }
     for (index, option) in new.options.iter().enumerate() {
         sqlx::query(
@@ -112,11 +180,10 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
         .bind(&option.key)
         .bind(&option.detail)
         .bind(option.recommendation_percent)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
-    tx.commit().await?;
-    Ok(Stored::Created(request_id))
+    Ok(Some(request_id))
 }
 
 #[derive(sqlx::FromRow)]
@@ -243,6 +310,8 @@ pub struct RequestRow {
     pub context: String,
     pub record_only: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
     #[sqlx(flatten)]
     #[serde(flatten)]
     pub publication: Publication,
@@ -303,7 +372,7 @@ async fn read(
 ) -> Result<Option<RequestRow>, sqlx::Error> {
     let request: Option<RequestRow> = sqlx::query_as(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
-                r.target_channel_id, r.request_ref, r.title, r.context, r.images, r.uploads, r.record_only, r.created_at,
+                r.target_channel_id, r.request_ref, r.title, r.context, r.images, r.uploads, r.record_only, r.created_at, r.expires_at,
                 r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
                 p.forum_thread_id, p.forum_message_id, p.error AS publication_error,
                 p.provider_bot_id, p.provider_application_id, p.rendered, p.scan_cursor,
