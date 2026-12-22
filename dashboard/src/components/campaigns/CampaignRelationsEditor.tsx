@@ -262,7 +262,7 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
       return Object.keys(remaining).length === 0;
     } catch (cause) {
       const busy = cause instanceof ApiRequestError && cause.status === 409;
-      setProblem({ text: busy ? tr("캠페인이 계속 바뀌고 있어요. 잠시 뒤 다시 저장해 보세요.", "The campaign keeps changing. Try saving again shortly.")
+      setProblem({ text: busy ? tr("프로젝트가 계속 바뀌고 있어요. 잠시 뒤 다시 저장해 보세요.", "The project keeps changing. Try saving again shortly.")
         : cause instanceof Error ? cause.message : tr("저장하지 못했어요.", "Could not save.") });
       return false;
     } finally { setSaving(false); }
@@ -555,10 +555,10 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
       else if (!typing && event.key === "Escape" && !wide && selection) { event.preventDefault(); event.stopPropagation(); closeInspector(); }
     }}>
     <header className="flex min-h-14 min-w-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--line-soft)] px-6 py-2">
-      <Button variant="ghost" icon={<ArrowLeft aria-hidden className="size-4" />} onClick={() => request(onExit)}>{tr("캠페인", "Campaign")}</Button>
+      <Button variant="ghost" icon={<ArrowLeft aria-hidden className="size-4" />} onClick={() => request(onExit)}>{tr("프로젝트", "Project")}</Button>
       <div className="grid min-w-0 flex-[0_1_auto] gap-0.5">
         <span className="flex min-w-0 items-center gap-2"><strong className="truncate text-[15px] text-[var(--fg)]">{base.title}</strong><Badge status={base.status} label={tr(...LEDGER_STATUS_LABELS[base.status])} tr={tr} /></span>
-        <span className="truncate text-xs text-[var(--fg-muted)] tabular-nums">{tr(`원장 · rev ${base.revision} · 작업 ${nodes.length}개 · 완료 ${finished}`, `Ledger · rev ${base.revision} · ${nodes.length} tasks · ${finished} done`)}</span>
+        <span className="truncate text-xs text-[var(--fg-muted)] tabular-nums">{tr(`작업 ${nodes.length}개 · 완료 ${finished} · rev ${base.revision}`, `${nodes.length} tasks · ${finished} done · rev ${base.revision}`)}</span>
       </div>
       <div className="ml-auto flex flex-wrap items-center gap-2">
         <KitBadge size="md" tone={errors ? "danger" : "success"}>{errors ? tr(`오류 ${errors}`, `${errors} errors`) : tr("검사 통과", "Checks pass")}</KitBadge>

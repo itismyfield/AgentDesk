@@ -1,27 +1,16 @@
-import { Info } from "lucide-react";
-import { type CSSProperties, type ReactNode } from "react";
+import { ChevronDown, Info } from "lucide-react";
+import { useId, type CSSProperties, type ReactNode } from "react";
 import { Button, type ButtonProps } from "../../kit/free/button-clean";
 import { Switch, type SwitchProps } from "../../kit/free/switch-clean";
 import { TextField, type TextFieldProps } from "../../kit/free/text-field-clean";
-import { Desc } from "../common/KitPrimitives";
-
-// Settings v3 wrappers over KitPrimitives and vendored free kit controls.
-// Promotion candidates for common/: SettingsButton, SettingsSwitch, SettingsTextField.
+import { Cap, StatusDot, cn, toneText, type DotTone } from "../common/KitPrimitives";
 
 const join = (...classes: Array<string | undefined | false>) => classes.filter(Boolean).join(" ");
-
-/** Shared card class kept for cross-slice callers until all v3 slices land. */
-export const SETTINGS_CARD_CLASS =
-  "min-w-0 rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-2)] text-[var(--fg)]";
-
-/** Shared recessed tray class kept for cross-slice callers until all v3 slices land. */
-export const SETTINGS_TRAY_CLASS =
-  "rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-1)]";
 
 const BUTTON_TOKEN_VARS = {
   "--aui-button-clean-solid": "var(--accent)",
   "--aui-button-clean-solid-hover": "color-mix(in oklab, var(--accent) 88%, white)",
-  "--aui-button-clean-on-solid": "#ffffff",
+  "--aui-button-clean-on-solid": "var(--accent-ink)",
   "--aui-button-clean-surface": "var(--bg-2)",
   "--aui-button-clean-title": "var(--fg)",
   "--aui-button-clean-ink": "var(--fg)",
@@ -72,11 +61,10 @@ const TEXT_FIELD_TOKEN_CLASS = [
   "[--radius:var(--r-sm)]!",
 ].join(" ");
 
-/** Kit Button mapped to v3 `.btn` (36px / 10px radius) and `.btn-sm` (30px / 8px radius) tokens, 44px on touch. */
 export function SettingsButton({ size = "md", className, style, ...props }: ButtonProps) {
   const sizeClass =
     size === "sm"
-      ? "[--aui-button-clean-h:30px]! [--aui-button-clean-px:10px]! [--aui-button-clean-radius:8px]! max-[899px]:[--aui-button-clean-h:44px]! pointer-coarse:[--aui-button-clean-h:44px]!"
+      ? "[--aui-button-clean-h:30px]! [--aui-button-clean-px:10px]! [--aui-button-clean-radius:var(--r-sm)]! max-[899px]:[--aui-button-clean-h:44px]! pointer-coarse:[--aui-button-clean-h:44px]!"
       : "[--aui-button-clean-h:36px]! [--aui-button-clean-px:14px]! [--aui-button-clean-radius:var(--r-sm)]! max-[899px]:[--aui-button-clean-h:44px]! pointer-coarse:[--aui-button-clean-h:44px]!";
   return (
     <Button
@@ -88,12 +76,10 @@ export function SettingsButton({ size = "md", className, style, ...props }: Butt
   );
 }
 
-/** Compact secondary kit action button (`.btn-sm`, 44px on coarse pointers). */
 export function SettingsAction({ variant = "secondary", size = "sm", ...props }: ButtonProps) {
   return <SettingsButton variant={variant} size={size} {...props} />;
 }
 
-/** Kit Switch mapped to v3 `.toggle` (36x20px, or 48x28px in phone sheets) with `--accent` active fill and white thumb. */
 export function SettingsSwitch({
   sheet = false,
   className,
@@ -108,18 +94,16 @@ export function SettingsSwitch({
         "[&_.aui-switch-clean__track]:box-border [&_.aui-switch-clean__track]:border! [&_.aui-switch-clean__track]:border-[var(--line)]!",
         "[&_input:not(:checked)+.aui-switch-clean__track_.aui-switch-clean__thumb]:bg-[var(--fg-muted)]! [&_input:not(:checked)+.aui-switch-clean__track_.aui-switch-clean__thumb]:shadow-none!",
         "[&_input:checked+.aui-switch-clean__track]:border-[var(--accent)]!",
-        "[&_input:checked+.aui-switch-clean__track_.aui-switch-clean__thumb]:bg-white! [&_input:checked+.aui-switch-clean__track_.aui-switch-clean__thumb]:shadow-none!",
+        "[&_input:checked+.aui-switch-clean__track_.aui-switch-clean__thumb]:bg-[var(--accent-ink)]! [&_input:checked+.aui-switch-clean__track_.aui-switch-clean__thumb]:shadow-none!",
         className,
       )}
     />
   );
 }
 
-// Keyboard focus rings the rounded field box instead of the bare input inside it.
 const FIELD_FOCUS_CLASS =
   "[&_div:has(>input:focus-visible)]:outline-2 [&_div:has(>input:focus-visible)]:outline-offset-2 [&_div:has(>input:focus-visible)]:outline-solid [&_div:has(>input:focus-visible)]:outline-[color:var(--th-focus-ring,var(--accent))]";
 
-/** Kit TextField mapped onto v3 `.input` surface tokens (`--bg-2`, `1px solid var(--line)`, 10px radius). */
 export function SettingsTextField({ className, inputClassName, ...props }: TextFieldProps) {
   return (
     <TextField
@@ -133,55 +117,138 @@ export function SettingsTextField({ className, inputClassName, ...props }: TextF
 export function SettingsSectionHead({
   title,
   description,
-  id,
+  level = 3,
   actions,
 }: {
   title: string;
   description?: ReactNode;
-  id?: string;
+  level?: 2 | 3;
   actions?: ReactNode;
 }) {
+  const Heading = level === 2 ? "h2" : "h3";
   return (
-    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
-      <div className="min-w-[12rem] flex-1">
-        <h3 id={id} className="m-0 text-sm leading-5 font-semibold break-keep text-[var(--fg)]">{title}</h3>
-        {description ? <Desc className="mt-0.5 block max-w-[39rem] break-keep">{description}</Desc> : null}
+    <header className="flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-[var(--line)] pb-2">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
+        <Heading className={cn("m-0 leading-6 font-semibold break-keep text-[var(--fg)]", level === 2 ? "text-base" : "text-[13.5px]")}>{title}</Heading>
+        {description ? <Cap>{description}</Cap> : null}
       </div>
       {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
-    </div>
+    </header>
   );
 }
 
-/** Soft notice strip with a glyph, for alerts and status notices inside a panel. */
+export function SettingsFilterPill({ on, count, onToggle, children }: { on: boolean; count: number; onToggle: () => void; children: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      disabled={count === 0 && !on}
+      onClick={onToggle}
+      className="inline-flex h-7 items-center gap-1.5 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-transparent px-2.5 text-xs text-[var(--fg-dim)] hover:border-[var(--line)] disabled:text-[var(--fg-muted)] disabled:hover:border-[var(--line-soft)] aria-pressed:border-[var(--accent)] aria-pressed:text-[var(--fg)] max-[899px]:h-11 max-[899px]:px-3 max-[899px]:text-[13px] pointer-coarse:h-11"
+    >
+      {children}
+      <span className="font-display tabular-nums">{count}</span>
+    </button>
+  );
+}
+
+const NOTICE_CLASS = {
+  muted: "text-[var(--fg-muted)]",
+  warn: "text-[var(--fg)]",
+  err: "rounded-[var(--r-sm)] bg-[var(--err-soft)] px-3 py-2.5 text-[var(--err-fg)]",
+};
+const NOTICE_ICON_CLASS = { muted: "text-[var(--fg-muted)]", warn: "text-[var(--warn)]", err: "text-[var(--err)]" };
+
 export function SettingsNotice({
   children,
   tone = "muted",
   role,
   icon,
-  testId,
+  className,
 }: {
   children: ReactNode;
-  tone?: "muted" | "warn";
+  tone?: "muted" | "warn" | "err";
   role?: "alert" | "status";
   icon?: ReactNode;
-  testId?: string;
+  className?: string;
 }) {
-  const warn = tone === "warn";
   return (
-    <div
-      role={role}
-      data-testid={testId}
-      className={join(
-        "flex items-start gap-2 rounded-[var(--r-md)] border px-3 py-2.5 text-[13px] leading-5 break-keep",
-        warn
-          ? "border-[color-mix(in_oklch,var(--warn)_40%,transparent)] bg-[var(--warn-soft)] text-[var(--fg)]"
-          : "border-[var(--line-soft)] bg-[var(--bg-1)] text-[var(--fg-dim)]",
-      )}
-    >
-      <span aria-hidden className={join("inline-flex h-5 shrink-0 items-center", warn ? "text-[var(--warn)]" : "text-[var(--fg-muted)]")}>
+    <div role={role} className={cn("flex items-start gap-2 text-[13px] leading-5 break-keep", NOTICE_CLASS[tone], className)}>
+      <span aria-hidden className={cn("inline-flex h-5 shrink-0 items-center", NOTICE_ICON_CLASS[tone])}>
         {icon ?? <Info size={15} />}
       </span>
       <div className="min-w-0">{children}</div>
     </div>
+  );
+}
+
+export function SettingsDisclosure({
+  tone,
+  name,
+  meta,
+  value,
+  open,
+  onToggle,
+  testId,
+  as: Tag = "div",
+  children,
+}: {
+  tone: DotTone;
+  name: string;
+  meta?: ReactNode;
+  value?: ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  testId?: string;
+  as?: "div" | "article";
+  children: ReactNode;
+}) {
+  const bodyId = useId();
+  return (
+    <Tag data-testid={testId} aria-label={name} className="@container min-w-0 border-b border-[var(--line-soft)]">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? bodyId : undefined}
+        onClick={onToggle}
+        className="flex min-h-[60px] w-full min-w-0 items-center gap-3 rounded-[var(--r-sm)] border-0 bg-transparent py-2.5 text-left"
+      >
+        <StatusDot tone={tone} />
+        <span className="min-w-0 flex-1">
+          <span className="block text-[13.5px] leading-5 font-medium text-[var(--fg)] [overflow-wrap:anywhere]">{name}</span>
+          {meta ? <Cap className="mt-0.5 block break-keep">{meta}</Cap> : null}
+        </span>
+        {value ? (
+          <span className="shrink-0 text-right text-[13px] leading-5 text-[var(--fg-dim)] tabular-nums" style={{ color: toneText(tone) }}>{value}</span>
+        ) : null}
+        <ChevronDown size={15} aria-hidden className={cn("shrink-0 text-[var(--fg-faint)] transition-transform motion-reduce:transition-none", open && "rotate-180")} />
+      </button>
+      {open ? <div id={bodyId} className="flex min-w-0 flex-col gap-6 pt-1 pb-6 sm:pl-[19px]">{children}</div> : null}
+    </Tag>
+  );
+}
+
+export function DetailSection({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="min-w-0">
+      <div className="mb-1 flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <h4 className="m-0 text-xs leading-5 font-semibold text-[var(--fg-dim)]">{title}</h4>
+        {aside}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export function DetailList({ children }: { children: ReactNode }) {
+  return <dl className="m-0 grid min-w-0 grid-cols-[minmax(6.5rem,auto)_minmax(0,1fr)] gap-x-5 gap-y-1.5 text-[13px] leading-5">{children}</dl>;
+}
+
+export function DetailItem({ label, tone, children }: { label: string; tone?: DotTone; children: ReactNode }) {
+  return (
+    <>
+      <dt className="text-[var(--fg-muted)]">{label}</dt>
+      <dd className="m-0 min-w-0 text-[var(--fg)] tabular-nums [overflow-wrap:anywhere]" style={{ color: tone && toneText(tone) }}>{children}</dd>
+    </>
   );
 }
