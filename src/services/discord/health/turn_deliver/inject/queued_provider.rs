@@ -120,7 +120,9 @@ impl QueuedProvider {
         if self != Self::Codex || encoded["attempt"]["provider"] != "codex" {
             return Err("exact provider receipt unavailable".into());
         }
-        history.source(namespace, &encoded)?.validate(&encoded)?;
+        history
+            .source(namespace, &encoded)?
+            .validate(&(&encoded).into())?;
         Ok(ReceiptAdapter {
             provider: self,
             history: history.clone(),

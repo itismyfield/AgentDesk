@@ -55,6 +55,18 @@ os.execv({cargo!r}, [{cargo!r}, *args])
             for relative in ("build.rs", "scripts/build-release.sh", "scripts/package_release.py",
                              "scripts/install_runtime_assets.py", "scripts/release_source.py"):
                 (repo / relative).write_bytes((REPO / relative).read_bytes())
+            shutil.copytree(REPO / "native", repo / "native")
+            (repo / "cc/src").mkdir(parents=True)
+            (repo / "cc/Cargo.toml").write_text(
+                '[package]\nname="cc"\nversion="1.0.0"\nedition="2021"\n')
+            (repo / "cc/src/lib.rs").write_text("""pub struct Build;
+impl Build {
+    pub fn new() -> Self { Self }
+    pub fn file(&mut self, _: &str) -> &mut Self { self }
+    pub fn flag(&mut self, _: &str) -> &mut Self { self }
+    pub fn compile(&self, _: &str) {}
+}
+""")
             token = (REPO / "scripts/build_token.py").read_text()
             canonical = 'CANONICAL_TOKEN_PATH = "/tmp/adk-build-token.lock"'
             self.assertEqual(token.count(canonical), 1)
@@ -66,6 +78,7 @@ os.execv({cargo!r}, [{cargo!r}, *args])
             (repo / ".gitignore").write_text("/target/\n/dist/\n__pycache__/\n")
             (repo / "Cargo.toml").write_text(
                 '[package]\nname="release-cargo-fixture"\nversion="0.1.0"\nedition="2021"\n'
+                '[build-dependencies]\ncc={path="cc"}\n'
             )
             source = repo / "src/bin/agentdesk.rs"
             source.write_text('fn main() { println!("release fixture"); }\n')
