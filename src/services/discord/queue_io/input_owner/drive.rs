@@ -334,7 +334,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
 
         let notices = staged(&drive) && drive.notice.is_some();
         let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
-        let source = state.as_ref().map(|state| state.source);
+        let source = state.as_ref().and_then(|state| state.source);
         if source.is_none() {
             use super::held_watch::{self, Verdict};
             let expired = if let Some((message, generation)) = recheck.source {
@@ -369,9 +369,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         if pass.is_none()
             && let Some(kind) = next_pass.take()
         {
-            let covered = state
-                .as_ref()
-                .is_some_and(|state| super::held_watch::covers(&drive, state.source));
+            let covered = source.is_some_and(|source| super::held_watch::covers(&drive, source));
             let allowed = match kind {
                 Pass::Follower => !covered,
                 Pass::Recheck => !covered && !custody_retry,
@@ -384,29 +382,29 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             }
         }
         if pass.is_none() {
-            if source.is_none() {
+            if state.is_none() {
                 return;
-            } else if !custody_retry {
+            } else if source.is_some() && !custody_retry {
                 recheck.at.get_or_insert_with(|| {
                     Instant::now() + Duration::from_secs(RECHECK_SECONDS[recheck.step])
                 });
             }
         }
 
-        let warn = state.as_ref().and_then(|state| {
-            if Some(state.source) != recheck.source {
+        let warn = state.as_ref().zip(source).and_then(|(state, source)| {
+            if Some(source) != recheck.source {
                 return None;
             }
             let reason: &dyn std::fmt::Debug = match (state.blocked, &held) {
                 (Some(DriveBlock::HeadInjection), _) => return None,
                 (Some(DriveBlock::OutstandingClaim), _) if pass.is_some() => return None,
-                (_, Some((front, reason))) if *front == state.source => reason,
+                (_, Some((front, reason))) if *front == source => reason,
                 (Some(ref blocked), _) => {
-                    return recheck.warn_at(drive.channel, state.source, blocked);
+                    return recheck.warn_at(drive.channel, source, blocked);
                 }
                 _ => return None,
             };
-            recheck.warn_at(drive.channel, state.source, reason)
+            recheck.warn_at(drive.channel, source, reason)
         });
         // An in-flight handoff owns its new head until it asks the drive to time it.
         let due_ms = state
@@ -599,7 +597,10 @@ async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
             } else {
                 None
             };
-            let regrant = deadline || claimed.as_ref().is_none_or(|claim| claim.modal.is_none());
+            let regrant = deadline
+                || claimed
+                    .as_ref()
+                    .is_none_or(|claim| claim.modal.is_none() && !claim.delivered);
             Ok((claimed, regrant))
         })
         .await?;

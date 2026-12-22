@@ -154,7 +154,11 @@ pub(super) fn spawn(drive: Arc<Drive>, claimed: HoldNoticeRequest) {
         return;
     };
     tokio::spawn(async move {
-        let content = if let Some((branch, matched_line)) = claimed.modal {
+        let content = if claimed.delivered {
+            crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
+                "✅ 대기 중이던 입력을 세션에 전달했습니다.",
+            )
+        } else if let Some((branch, matched_line)) = claimed.modal {
             let elapsed = if claimed.stage == 1 { "60초" } else { "2분" };
             let body = format!(
                 "⏳ Claude에서 확인 창이 감지돼 {elapsed}째 입력을 보류하고 있습니다. 창을 닫으면 전달을 다시 시도합니다. 근거: branch={branch} · matched_line={matched_line}"

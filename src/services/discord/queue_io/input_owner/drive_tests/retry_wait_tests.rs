@@ -4,7 +4,7 @@ use super::*;
 use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
 use crate::services::discord::queue_io::input_owner::{held_watch, ingress::Hold};
 use crate::services::turn_orchestrator::RetryWaitCause;
-use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
@@ -855,5 +855,241 @@ async fn watched_modal_notice(channel: u64, interrupted: bool) {
         assert!(crate::services::discord::queue_io::retained_notice::is_non_turn(content));
         assert!(content.contains("measured_controls") && content.contains("Effort"));
         assert!(!content.contains("세션 시작 상태를 확인하지 못함"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn input_owner_retries_momentary_refusals_silently_and_delivers_once() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    for (channel, cause, reason) in [
+        (7_292_841, Cause::WriterBusy, "LockContended"),
+        (
+            7_292_842,
+            Cause::SourceAuthorityBusy,
+            "source_authority_busy",
+        ),
+        (7_292_843, Cause::TurnChanged, "TurnChanged"),
+    ] {
+        let _on = owner_input::force_pre_key_hold_for_test(channel);
+        let mailbox = owner(&registry, channel, 1).await;
+        test_clock::pin(channel, NOTICE_START);
+        let (notice, calls) = recorded(|_| answered(Ok(Some(9284))));
+        let ready = Arc::new(AtomicBool::new(false));
+        let writable = ready.clone();
+        let refused = Arc::new(AtomicBool::new(false));
+        let held = refused.clone();
+        let (sent, mut submissions) = tokio::sync::mpsc::unbounded_channel();
+        let answer = move |frame: &str| {
+            if writable.load(Ordering::SeqCst) {
+                sent.send(frame.to_owned()).unwrap();
+                return Completion::Submitted;
+            }
+            held.store(true, Ordering::SeqCst);
+            Completion::Held(NoKey::new(cause, reason))
+        };
+        let drive = Arc::new(Drive {
+            notice: Some(notice),
+            mailbox: mailbox.clone(),
+            channel,
+            handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+            settled: None,
+        });
+        wake(drive.clone());
+        at(channel, NOTICE_START, 100).await;
+        assert!(refused.load(Ordering::SeqCst), "{reason}");
+        assert!(submissions.try_recv().is_err());
+        ready.store(true, Ordering::SeqCst);
+        wake(drive);
+        assert_eq!(
+            await_within(submissions.recv(), WAIT_CAP).await.as_deref(),
+            Some("input 0"),
+            "{reason}"
+        );
+        at(channel, NOTICE_START, 125_000).await;
+        let after = snapshot(&mailbox).await;
+        assert_eq!(after["items"], json!([]), "{reason}: {after}");
+        assert!(after["head_injection"].is_null(), "{reason}: {after}");
+        assert!(
+            submissions.try_recv().is_err(),
+            "{reason}: duplicate submission"
+        );
+        let requests = calls.lock().unwrap();
+        assert!(requests.is_empty(), "{reason}: {requests:?}");
+    }
+}
+
+async fn native_io_done(
+    mailbox: &ChannelMailboxHandle,
+    channel: u64,
+    what: &str,
+    done: impl Fn(&serde_json::Value) -> bool,
+) {
+    tokio::time::resume();
+    let sample = async || {
+        let now = snapshot(mailbox).await;
+        let idle = !super::super::running_for_test(channel);
+        (idle && done(&now)).then_some(()).ok_or(now.to_string())
+    };
+    let result = poll_within(sample, WAIT_CAP, what).await;
+    tokio::time::pause();
+    result.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and_a_restart() {
+    use crate::services::discord::queue_io::input_owner::recovery;
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef;
+    use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_channels, v2_queue};
+    use poise::serenity_prelude::ChannelId;
+
+    for (channel, answered_late) in [(7_292_851, false), (7_292_852, true)] {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let base = root.path().canonicalize().unwrap();
+        let singleton =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let _on = owner_input::force_pre_key_hold_for_test(channel);
+        let (provider, token) = (ProviderKind::Claude, "native-delay");
+        let id = ChannelId::new(channel);
+        let queue = v2_queue(&QueuePersistenceContext::new(&provider, token, None), id).unwrap();
+        let active = ActivationRoot::activate(&singleton, &base, &queue.1, || Ok(())).unwrap();
+        let owners = ChannelOwners::new(active).unwrap();
+        let native = owners.channel(channel).await.unwrap();
+        let registry = ChannelMailboxRegistry::default();
+        let mailbox = registry.handle(id);
+        mailbox
+            .v2_ensure(queue.0.clone(), queue.1.clone())
+            .await
+            .unwrap();
+        let admitted = admit(&mailbox, &original(channel, 0), AdmissionTicket::new()).await;
+        assert!(matches!(
+            admitted,
+            super::super::super::admission::Admission::Accepted(_)
+        ));
+        test_clock::pin(channel, NOTICE_START);
+
+        let (release, posted) = tokio::sync::oneshot::channel::<()>();
+        let posted = Mutex::new(Some(posted));
+        let (notice, calls) = recorded(move |n| match n {
+            0 => {
+                let posted = posted.lock().unwrap().take().unwrap();
+                Box::pin(async move {
+                    let _ = posted.await;
+                    Ok(Some(MessageId::new(9284)))
+                }) as Answer
+            }
+            1 => answered(Err("transient".into())),
+            _ => answered(Ok(Some(9284))),
+        });
+        let ready = Arc::new(AtomicBool::new(false));
+        let writable = ready.clone();
+        let refused = Arc::new(AtomicBool::new(false));
+        let held = refused.clone();
+        let (sent, mut submissions) = tokio::sync::mpsc::unbounded_channel();
+        let answer = move |frame: &str| {
+            if writable.load(Ordering::SeqCst) {
+                sent.send(frame.to_owned()).unwrap();
+                return Completion::Submitted;
+            }
+            held.store(true, Ordering::SeqCst);
+            Completion::ReadinessHeld(NoKey::new(Cause::PaneUnavailable, "PaneUnavailable"))
+        };
+        let submit = handoff_through(
+            Some(native),
+            mailbox.clone(),
+            channel,
+            |_| Box::pin(async {}),
+            answer,
+        );
+        let drive = |mailbox: &ChannelMailboxHandle| {
+            Arc::new(Drive {
+                notice: Some(notice.clone()),
+                mailbox: mailbox.clone(),
+                channel,
+                handoff: submit.clone(),
+                settled: None,
+            })
+        };
+        wake(drive(&mailbox));
+        native_io_done(&mailbox, channel, "refused before any key", |_| {
+            refused.load(Ordering::SeqCst)
+        })
+        .await;
+        at(channel, NOTICE_START, 31_000).await;
+        native_io_done(&mailbox, channel, "one delay notice", |_| {
+            !posts(&calls).is_empty()
+        })
+        .await;
+        assert_eq!(posts(&calls).len(), 1, "held at its writer: one notice");
+        let mut release = Some(release);
+        if !answered_late {
+            release.take().unwrap().send(()).unwrap();
+            native_io_done(&mailbox, channel, "notice answered", |now| {
+                now["hold_notices"][0]["message_id"] == 9284
+            })
+            .await;
+        }
+        ready.store(true, Ordering::SeqCst);
+        wake(drive(&mailbox));
+        native_io_done(&mailbox, channel, "native custody", |now| {
+            now["retained_inputs"][0]["disposition"] == "native_held"
+        })
+        .await;
+        assert_eq!(submissions.try_recv().as_deref(), Ok("input 0"));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let held = snapshot(&mailbox).await;
+        assert_eq!(held["items"], json!([]), "{held}");
+        assert!(patches(&calls).is_empty(), "delivery is not settled yet");
+
+        let now = test_clock::now(channel).unwrap();
+        let settled = mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let state = owner.json()?;
+            let input = &state["retained_inputs"][0]["input"];
+            let key: AttemptRef = serde_json::from_value(
+                json!({"identity": input["identity"], "attempt": input["attempt"]}),
+            )
+            .map_err(|error| error.to_string())?;
+            let originals = [key.identity.clone()];
+            owner.settle_native(&key, &originals, now)
+        });
+        settled.await.unwrap();
+        if let Some(release) = release {
+            release.send(()).unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            patches(&calls),
+            [9284],
+            "delivered but its delay notice still says it waits"
+        );
+
+        assert!(
+            v2_channels(&provider, token).contains(&id),
+            "boot recovers the owed edit"
+        );
+        let restarted = ChannelMailboxRegistry::default();
+        let mailbox = restarted.handle(id);
+        let now = test_clock::now(channel).unwrap();
+        recovery::recover_owner(&mailbox, queue, None, None, ("claude", channel, now))
+            .await
+            .unwrap();
+        wake(drive(&mailbox));
+        at(channel, NOTICE_START, 1_200_000).await;
+        assert_eq!(patches(&calls), [9284, 9284], "retried until it succeeds");
+        assert_eq!(posts(&calls).len(), 1);
+        {
+            let calls = calls.lock().unwrap();
+            let Some(Request::Patch { content, .. }) = calls.last() else {
+                panic!("{calls:?}");
+            };
+            assert!(content.contains("전달했습니다"), "{content}");
+            assert!(!content.contains("기다리"), "{content}");
+        }
+        assert!(submissions.try_recv().is_err(), "submitted once");
+        assert!(!v2_channels(&provider, token).contains(&id));
     }
 }
