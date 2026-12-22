@@ -1,14 +1,12 @@
 export const keys = ["Return", "Delete", "Tab", "Escape", "Up", "Down"] as const;
 export type Input =
-  | { u: number; v: number; frame_seq: number }
+  | { u: number; v: number }
   | { text: string }
   | { key: typeof keys[number] };
 
 export type Frame = {
-  seq: number;
   width: number;
   height: number;
-  stale: boolean;
   blob: Blob;
 };
 
@@ -55,13 +53,11 @@ export async function requestHandoff(
     }),
   });
   const { status, headers } = response;
-  if (action !== "done" && (status === 200 || status === 409)
+  if (action !== "done" && status === 200
     && headers.get("content-type")?.split(";")[0] === "image/png") {
     return {
-      seq: dimension(response, "x-frame-seq"),
       width: dimension(response, "x-px-w"),
       height: dimension(response, "x-px-h"),
-      stale: status === 409,
       blob: await response.blob(),
     };
   }

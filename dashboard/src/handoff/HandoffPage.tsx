@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { closed, keys, reply, requestHandoff, unconfirmed, type End, type Frame, type Input } from "./handoffApi";
 import "./HandoffPage.css";
 
-type Display = Pick<Frame, "seq" | "width" | "height"> & {
+type Display = Pick<Frame, "width" | "height"> & {
   url: string;
   loaded: (success: boolean) => void;
 };
@@ -20,7 +20,7 @@ function tapPoint(event: MouseEvent<HTMLImageElement>, frame: Display) {
   const v = (y - rect.height / 2) / (frame.height * scale) + 0.5;
   if (u < 0 || u > 1 || v < 0 || v > 1) return;
   return {
-    input: { u, v, frame_seq: frame.seq },
+    input: { u, v },
     marker: { left: `${100 * x / rect.width}%`, top: `${100 * y / rect.height}%` },
   };
 }
@@ -65,11 +65,6 @@ function useHandoff(id: string, finish: (end: End) => void) {
     let current: Action | "frame" | undefined;
     let queue: Action[] = [];
 
-    function cancelInputs(keepSeq?: number) {
-      queue = queue.filter((action) => action === "done" ||
-        ("frame_seq" in action.input && action.input.frame_seq === keepSeq));
-    }
-
     function releaseImage() {
       if (url) URL.revokeObjectURL(url);
       url = undefined;
@@ -106,41 +101,36 @@ function useHandoff(id: string, finish: (end: End) => void) {
           setFrame(undefined);
           setText("");
           setWindowStop(result.windowStopped);
-          cancelInputs();
+          queue = queue.filter((queued) => queued === "done");
           return;
         }
         if ("refused" in result) {
-          cancelInputs();
           setNotice(result.refused);
           return;
         }
         mode = "active";
         if (queue[0] === "done") return;
-        const { width, height, seq, stale } = result;
+        const { width, height } = result;
         releaseImage();
         const src = URL.createObjectURL(result.blob);
         url = src;
         const loaded = await new Promise<boolean>((resolve) => {
-          setFrame({ width, height, seq, url: src, loaded: resolve });
+          setFrame({ width, height, url: src, loaded: resolve });
         });
         if (stopped) return;
         if (!loaded) throw new Error();
         if (typeof action !== "string") {
-          if (action.tappedAt !== undefined && !stale) {
+          if (action.tappedAt !== undefined) {
             setLatency(Math.round(performance.now() - action.tappedAt));
           }
-          if ("text" in action.input && !stale) setText("");
-          if (stale) cancelInputs(seq);
-          setNotice(stale ? "화면이 바뀌었어요. 확인 후 다시 탭해 주세요." : "");
+          if ("text" in action.input) setText("");
+          setNotice("");
         }
       } catch {
         if (stopped) return;
         if (action === "done") return end(unconfirmed);
         setFrame(undefined);
-        if (action !== "frame") {
-          cancelInputs();
-          setNotice("입력 결과를 확인할 수 없어요. 화면을 확인해 주세요.");
-        }
+        if (action !== "frame") setNotice("입력 결과를 확인할 수 없어요. 화면을 확인해 주세요.");
       } finally {
         window.clearTimeout(timeout);
         current = undefined;
