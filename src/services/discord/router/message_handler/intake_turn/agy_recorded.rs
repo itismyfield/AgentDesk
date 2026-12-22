@@ -55,6 +55,7 @@ struct ReadyChannel {
 }
 
 pub(super) struct Candidate {
+    planned_resume: Option<bool>,
     channel: ReadyChannel,
     destination: ChannelId,
     message: MessageId,
@@ -141,6 +142,7 @@ pub(super) fn candidate(
     })
     .ok()?;
     Some(Candidate {
+        planned_resume: None,
         channel,
         destination,
         message,
@@ -185,6 +187,21 @@ impl<T: Into<String>> From<T> for SetupError {
 }
 
 impl Candidate {
+    pub(super) async fn prompt_selector(
+        &mut self,
+        shared: &SharedData,
+        session_key: Option<&str>,
+    ) -> Option<String> {
+        let id = crate::services::tui_o::writer::agy_delivery::recorded_resume_selector(
+            shared.pg_pool.as_ref()?,
+            (&self.channel.root, &shared.token_hash),
+            (self.destination.get(), session_key),
+        )
+        .await;
+        self.planned_resume = Some(id.is_some());
+        id
+    }
+
     pub(super) fn stamp_target(&self, state: &mut InflightTurnState) {
         if state.agy_imessage_source_sha256.is_none() && state.channel_id == self.destination.get()
         {
@@ -326,6 +343,12 @@ impl Candidate {
             (&transition, gateway, HERDR_OWNER_PORT),
         )
         .await?;
+        if self
+            .planned_resume
+            .is_some_and(|planned| planned != placement.resumes())
+        {
+            return Err("agy recorded resume state changed during prompt preparation".into());
+        }
         Ok((
             Handoff {
                 candidate: self,
