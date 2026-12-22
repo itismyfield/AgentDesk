@@ -547,6 +547,7 @@ mod tests {
                 "--quiet",
             ])
             .env_clear()
+            .envs(std::env::var_os("SystemRoot").map(|value| ("SystemRoot", value)))
             .env("HOME", root.path())
             .env("AGENTDESK_ROOT_DIR", root.path())
             .env("AGENTDESK_CONFIG", config)
@@ -607,13 +608,22 @@ mod tests {
     }
 
     fn assert_cli_success(output: std::process::Output) {
-        assert!(output.status.success(), "{:?}", output.stderr);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(text.ends_with("{\n  \"ok\": true\n}\n"), "{text}");
     }
 
     fn cli_error(output: std::process::Output) -> String {
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert_eq!(
             stdout.strip_prefix("\nrunning 1 test\n").unwrap_or(&stdout),

@@ -926,7 +926,6 @@ mod thread_role_inheritance_tests {
             parent.0,
             "token",
             Some(binding),
-            false,
             super::super::super::super::prompt_builder::PromptProfiles::foreground(
                 DispatchProfile::Full,
             ),

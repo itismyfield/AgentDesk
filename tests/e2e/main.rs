@@ -3,6 +3,9 @@
 //! Spawns a real AgentDesk server on a random port, runs the full API lifecycle,
 //! and verifies responses. No Discord integration required.
 
+#[cfg(target_os = "linux")]
+use adk_runtime::config;
+
 mod smoke_test;
 
 #[path = "../../src/config/runtime_root_guard/test_process.rs"]
@@ -54,6 +57,7 @@ mod scenario {
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_agentdesk").into())
     }
 
+    const NOTIFY_BOT_ID: u64 = crate::mock_support::BOT_ID + 3;
     const THREAD_ID: u64 = CHANNEL_ID + 20;
     pub(crate) const FAKE_E2E_WAIT_CAP: Duration = Duration::from_secs(60);
     pub(crate) const FAKE_E2E_OUTER_CAP: Duration =
@@ -85,6 +89,7 @@ mod scenario {
         pub(crate) mock: DiscordMockState,
         origin: String,
         health_url: String,
+        attachment_proxy: Option<(Process, String, String)>,
         server: Option<Process>,
         herdr: Option<Process>,
         transport: tokio::task::JoinHandle<()>,
@@ -317,6 +322,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if name == "new-thread" && kind != "antigravity" {
                 config["runtime"]["herdr_cancel_enabled"] = json!(true);
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
+                config["discord"]["bots"]["provider"]["auth"] =
+                    json!({"allowed_bot_ids":[NOTIFY_BOT_ID]});
             }
             if name == "idle-first-http-retained" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(false);
@@ -392,6 +399,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 mock,
                 origin,
                 health_url: format!("http://127.0.0.1:{port}/api/health"),
+                attachment_proxy: None,
                 server: None,
                 herdr: None,
                 transport,
@@ -446,6 +454,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let mut cmd = self.command(binary, "dcserver");
             if self.provider == "antigravity" {
                 cmd.env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
+            }
+            if let Some((_, proxy, cert)) = &self.attachment_proxy {
+                cmd.env("HTTPS_PROXY", proxy)
+                    .env("NO_PROXY", "127.0.0.1,localhost")
+                    .env("SSL_CERT_FILE", cert);
             }
             cmd.arg("dcserver")
                 .env("RUST_MIN_STACK", "8388608")
@@ -1202,8 +1215,19 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         async fn http_start_and_post(&self, answer: &str, new_session: bool) -> String {
+            self.http_prompt("cold9747", "fixture-9747", answer, new_session)
+                .await
+        }
+
+        async fn http_prompt(
+            &self,
+            prompt: &str,
+            origin_id: &str,
+            answer: &str,
+            new_session: bool,
+        ) -> String {
             let origin = self.health_url.strip_suffix("/api/health").unwrap();
-            let mut request = json!({"channel_id":self.channel.to_string(),"prompt":"cold9747","origin_id":"fixture-9747"});
+            let mut request = json!({"channel_id":self.channel.to_string(),"prompt":prompt,"origin_id":origin_id});
             if new_session {
                 request["new_session"] = json!(true);
             }
@@ -1269,12 +1293,21 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         pub(crate) async fn discord_after_idle_new_session(name: &str) {
-            let t = Self::start(
+            let mut steps = json!({
+                "cold9747":{"answer":"started9284","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"wait":"release"},{"record":{"type":"system","subtype":"init"}},{"mark":"idle.json"}]},
+                "followup9284":{"answer":"delivered9284"}
+            });
+            let thread = name == "new-thread";
+            if thread {
+                steps["alert9284"] = json!({"answer":"notified9284"});
+                steps["upload9284"] = json!({"answer":"attached9284"});
+                steps["http9284"] = json!({"answer":"accepted9284"});
+            }
+            let t = Self::start_with(
+                "claude",
                 name,
-                json!({
-                    "cold9747":{"answer":"started9284","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"wait":"release"},{"record":{"type":"system","subtype":"init"}},{"mark":"idle.json"}]},
-                    "followup9284":{"answer":"delivered9284"}
-                }),
+                json!({"steps":steps,"attachment_proxy":thread}),
+                executable(),
             )
             .await;
             t.http_start_and_post("started9284", true).await;
@@ -1287,31 +1320,78 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .await;
             let event = t.send("followup9284");
             t.visible("delivered9284").await;
-            t.until("Discord turn closed", || t.summaries() == 2).await;
-            t.assert_inputs(&["cold9747", "followup9284"]);
+            let closed = |n: usize| t.summaries() == n && !t.inflight_path().exists();
+            t.until("Discord turn closed", || closed(2)).await;
             t.assert_injection_delay(&event, "followup9284");
+            let mut markers = vec!["cold9747", "followup9284"];
+            let mut answers = vec!["delivered9284"];
+            if thread {
+                let mut alert =
+                    discord_mock::history_message_json(t.mock.message_id(), "alert9284", true);
+                alert["author"] =
+                    crate::mock_support::discord_user_json(NOTIFY_BOT_ID, "notify", true);
+                let alert = t.dispatch_input(alert);
+                t.visible("notified9284").await;
+                t.until("bot turn closed", || closed(3)).await;
+                t.assert_injection_delay(&alert, "alert9284");
+                let mut message =
+                    discord_mock::history_message_json(t.mock.message_id(), "upload9284", false);
+                let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
+                message["attachments"] = json!([{"id":"940632600000060","filename":"one.txt","size":3,"url":url,"proxy_url":url}]);
+                let upload = t.dispatch_input(message);
+                t.visible("attached9284").await;
+                t.until("attachment turn closed", || closed(4)).await;
+                t.assert_injection_delay(&upload, "upload9284");
+                assert!(
+                    t.receipts("inputs")[3]["prompt"]
+                        .as_str()
+                        .unwrap()
+                        .contains("one.txt")
+                );
+                t.http_prompt("http9284", "fixture-9284", "accepted9284", false)
+                    .await;
+                t.until("HTTP follow-up closed", || closed(5)).await;
+                markers.extend(["alert9284", "upload9284", "http9284"]);
+                answers.extend(["notified9284", "attached9284", "accepted9284"]);
+            }
+            t.assert_inputs(&markers);
             let inputs = t.receipts("inputs");
-            assert_eq!(inputs.len(), 2);
-            assert_eq!(inputs[0]["pid"], inputs[1]["pid"]);
-            assert_eq!(t.count("delivered9284"), 1);
+            assert_eq!(inputs.len(), markers.len());
+            assert!(
+                inputs.iter().all(|input| input["pid"] == inputs[0]["pid"]),
+                "{inputs:?}"
+            );
             let events = fs::read_to_string(t.evidence.join("fake-discord-events.jsonl")).unwrap();
-            let mut replies = 0;
+            let mut replies = Vec::new();
             for line in events.lines() {
                 let row: Value = serde_json::from_str(line).unwrap();
                 let event = &row["event"];
                 if event["channel"] == t.channel
                     && let Some(text) = event["post"]["content"].as_str()
                 {
-                    if text.contains("delivered9284") {
-                        replies += 1;
-                    }
+                    replies.extend(
+                        answers
+                            .iter()
+                            .copied()
+                            .filter(|answer| text.contains(*answer)),
+                    );
                     assert!(
-                        !text.contains("이 입력은") && !text.contains("큐에 들어갔습니다"),
+                        ![
+                            "이 입력은",
+                            "큐에 들어갔습니다",
+                            "입력을 보관했어요",
+                            "입력을 보류하고 있습니다"
+                        ]
+                        .iter()
+                        .any(|notice| text.contains(notice)),
                         "{text}"
                     );
                 }
             }
-            assert_eq!(replies, 1);
+            assert_eq!(replies, answers);
+            for answer in answers {
+                assert_eq!(t.count(answer), 1, "{answer}");
+            }
         }
 
         pub(crate) async fn idle_channel_http_start() {
@@ -1628,6 +1708,23 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             endpoint: Option<std::net::SocketAddr>,
         ) -> Self {
             let mut test = Self::configured(name, kind, endpoint).await;
+            if control.get("attachment_proxy") == Some(&Value::Bool(true)) {
+                use std::io::{BufRead, BufReader};
+                let mut proxy = Process(
+                    test.command("/usr/bin/python3".into(), "attachment")
+                        .args(["-c", include_str!("attachment_proxy.py")])
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap(),
+                );
+                let mut line = String::new();
+                BufReader::new(proxy.0.stdout.take().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let (port, cert) = line.trim().split_once(' ').expect("attachment proxy ready");
+                test.attachment_proxy =
+                    Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
+            }
             let pane_env = if name == "upgrade-thread" {
                 "TMUX_PANE"
             } else {
@@ -1704,6 +1801,109 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(test.count("old9054"), 0);
         }
 
+        async fn retain_prior_execution(
+            &self,
+            queue: &std::path::Path,
+            namespace: &str,
+            mut target: Value,
+        ) {
+            use adk_engine::services::turn_orchestrator::{
+                ChannelMailboxRegistry,
+                native_settlement::{
+                    AttemptId, Command, Disposition, EffectCapture, EffectReason, Outcome,
+                    boot::ActivationRoot,
+                },
+            };
+            let path = self.root.path();
+            let _root = crate::config::set_agentdesk_root_for_test(path);
+            let owned = adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
+            let root = ActivationRoot::activate_with(&owned, path, namespace, |_| Ok(())).unwrap();
+            let mut store = root.open(self.channel).unwrap();
+            let mailbox = ChannelMailboxRegistry::default()
+                .handle(serenity::all::ChannelId::new(self.channel));
+            mailbox
+                .v2_adopt(queue.to_owned(), namespace.to_owned())
+                .await
+                .unwrap();
+            target["execution_nonce"] = json!("previous-execution");
+            for n in 0..6 {
+                let message = self.mock.message_id();
+                let channel = self.channel;
+                let attempt = serde_json::from_value(json!({
+                    "nonce":format!("held-{n}"), "provider":"codex", "target":target,
+                    "source":{"kind":"pre_source"}
+                }))
+                .unwrap();
+                let (key, item) = mailbox
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        let item = serde_json::from_value(json!({
+                            "author_id":USER_ID,"message_id":message,"channel_id":channel,
+                            "text":format!("prior9054-{n}"),"queued_generation":1
+                        }))
+                        .unwrap();
+                        assert!(owner.enqueue(&item)?);
+                        let key = owner
+                            .reserve_unit(attempt, |item| Some(("a".into(), item.text.clone())))?;
+                        Ok((key, item))
+                    })
+                    .await
+                    .unwrap();
+                store
+                    .with_first_key(
+                        store.settlement().epoch(),
+                        &mailbox,
+                        &key,
+                        &item,
+                        |_, _, _| (),
+                    )
+                    .await
+                    .unwrap();
+                let id = AttemptId {
+                    namespace: namespace.to_owned(),
+                    key: key.attempt.nonce.clone(),
+                };
+                store.retain_native_custody(&mailbox, &id).await.unwrap();
+                if n >= 2 {
+                    let proof = (n == 2).then(|| {
+                        let mut ticket = json!(store.native_ticket(&id).unwrap());
+                        ticket["source"] = json!({
+                            "target":target, "provider":"codex", "session_id":"prior9054",
+                            "transcript":path.join("prior9054.jsonl"), "file":[1,2], "offset":0
+                        });
+                        json!({"evidence":{"namespace":namespace,"ticket":ticket,
+                            "range":[0,1],"disposition":"withdrawn_not_executed"},
+                            "transcript_digest":null})
+                    });
+                    store
+                        .publish_effect(
+                            id,
+                            Command::CommitOutcome(if n == 2 {
+                                Outcome {
+                                    disposition: Disposition::Withdrawn,
+                                    range: Some([0, 1]),
+                                }
+                            } else {
+                                Outcome {
+                                    disposition: Disposition::Transferred,
+                                    range: None,
+                                }
+                            }),
+                            EffectCapture {
+                                row: None,
+                                proof,
+                                joined: vec![],
+                                origins: vec![],
+                                confirmed_at: chrono::Utc::now(),
+                                reason: EffectReason::Outcome,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+
         pub(crate) async fn clear_settled_native_held() {
             use adk_runtime::utils::discord::discord_token_hash;
 
@@ -1776,22 +1976,59 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
 
             test.drain().await;
+            let message_ids = |test: &Self| {
+                test.mock
+                    .messages
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let before = message_ids(&test);
+            test.retain_prior_execution(
+                &queue,
+                &format!("codex/{hash}"),
+                retained["input"]["attempt"]["target"].clone(),
+            )
+            .await;
             let mut snapshot = read(&queue).unwrap();
             snapshot["terminal_identities"]
                 .as_array_mut()
                 .unwrap()
                 .retain(|entry| entry["identity"]["primary"] != id);
-            snapshot["retained_inputs"] = json!([retained]);
+            let entries = snapshot["retained_inputs"].as_array_mut().unwrap();
+            assert_eq!(entries.len(), 6);
+            entries.push(retained.clone());
             fs::write(&queue, serde_json::to_vec(&snapshot).unwrap()).unwrap();
             test.restart().await;
             test.expect_idle_queue_hold(true).await;
-            test.send("!clear");
-            test.visible("세션을 초기화했어요.").await;
+            let after_boot = read(&queue).unwrap();
+            assert_eq!(message_ids(&test), before);
+            test.assert_inputs(&["held9054"]);
+            let command = test.send("!clear");
+            let command_id = command["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
+            test.until("clear response", || {
+                test.count("세션을 초기화했어요.") > 0
+                    || test.count("세션 정리를 아직 확인하지 못했어요.") > 0
+            })
+            .await;
+            assert_eq!(test.count("세션을 초기화했어요."), 1);
+            assert_eq!(after_boot["retained_inputs"], json!([retained]));
+            let after = message_ids(&test);
+            let mut replies = after.difference(&before).filter(|&&id| id != command_id);
+            let reply = replies.next().unwrap();
+            assert_eq!(
+                test.mock.messages.lock().unwrap()[reply].reply_to,
+                Some(command_id)
+            );
+            assert!(replies.next().is_none());
             assert_eq!(read(&queue).unwrap()["retained_inputs"], json!([]));
             test.expect_idle_queue_hold(false).await;
 
             test.restart().await;
             test.expect_idle_queue_hold(false).await;
+            assert_eq!(message_ids(&test), after);
             test.mock.dispatch.send(event).unwrap();
             let fresh = test.send("next9054");
             test.visible("fresh9054").await;

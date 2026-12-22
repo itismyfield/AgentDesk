@@ -94,6 +94,7 @@ pub fn load_pending_queues_checked(
 fn recover_v2(provider: &ProviderKind, snapshot: &SnapshotRead) -> bool {
     !compat::ownerless(provider)
         && (snapshot.v2_holds_input()
+            || snapshot.v2_owes_delay_notice()
             || (*provider == ProviderKind::Claude
                 && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack())))
 }
@@ -120,8 +121,6 @@ pub fn boot_queue_channels(
     queues
 }
 
-/// Channels whose V2 queue file still holds an input, or for Claude a pre-key source pin, for the
-/// boot recovery that re-adopts them. Any other file stays untouched until the channel's next input.
 #[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
     let snapshots = read_catalog(provider, token_hash).snapshots.into_iter();

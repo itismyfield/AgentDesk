@@ -14,6 +14,7 @@ export type Frame = {
 
 export type End = { title: string; message: string };
 export type WindowStop = { windowStopped: End };
+export type Refusal = { refused: string };
 
 export const reply = '일을 마쳤다면 아이메시지로 "했어"라고 답해 주세요.';
 export function closed(message = reply): End {
@@ -38,7 +39,7 @@ export async function requestHandoff(
   id: string,
   action: "frame" | "done" | Input,
   signal: AbortSignal,
-): Promise<Frame | WindowStop | End> {
+): Promise<Frame | WindowStop | Refusal | End> {
   const endpoint = typeof action === "string" ? action : "input";
   const response = await fetch(`/api/handoffs/${id}/${endpoint}`, {
     method: action === "frame" ? "GET" : "POST",
@@ -46,7 +47,7 @@ export async function requestHandoff(
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
-    referrerPolicy: "no-referrer",
+    referrerPolicy: action === "frame" ? "no-referrer" : "same-origin",
     signal,
     ...(endpoint === "input" && {
       headers: { "Content-Type": "application/json" },
@@ -75,6 +76,9 @@ export async function requestHandoff(
   }
   if (status === 409 && body?.error === "window_closed") {
     return { windowStopped: { title: "창이 닫혔어요", message: "도움이 필요한 작업을 마쳤는지 확인해 주세요." } };
+  }
+  if (status === 409 && body?.error === "input_refused") {
+    return { refused: "이 부분은 맥에서 직접 해야 해요. 맥에서 해당 창을 열어 누르거나, 여기서 다른 곳을 눌러 주세요." };
   }
   if (action === "done" && response.ok) {
     switch (body?.resume_status) {

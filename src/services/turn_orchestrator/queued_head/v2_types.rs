@@ -384,6 +384,10 @@ pub(crate) struct HoldNotice {
     pub(crate) tries: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) message_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reply_to: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) delivered: bool,
 }
 
 /// The front original a refusal before any attempt names; it carries no attempt by construction.

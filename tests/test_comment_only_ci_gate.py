@@ -369,7 +369,6 @@ class GateProcessTests(unittest.TestCase):
             "prompts/shared-agent-rules.md",
             "prompts/channel-role-binding.md",
             "prompts/longterm-memory.md",
-            "prompts/queued-turn-rules.md",
             "prompts/secretary-delegation.md",
         ]
         self.write(tool, "Tool guidance\n")
