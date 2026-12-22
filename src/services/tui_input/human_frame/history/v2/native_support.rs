@@ -56,7 +56,7 @@ impl Fixture {
         let history = Registry::at(path);
         history.prepare(namespace, &input).unwrap();
         let ticket = Ticket {
-            key: key.clone(),
+            key: Key::from(&key),
             channel_id: channel,
             source: Some(history.source(namespace, &key).unwrap()),
             extra: Default::default(),
@@ -125,7 +125,7 @@ impl Registry {
 
     pub fn native_not_sent_blocking(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
         self.edit_native_fixture(namespace, ticket, |saved| {
-            if saved.outcome.is_some() || saved.extra.get("any_key") == Some(&Value::Bool(true)) {
+            if saved.outcome.is_some() || saved.extra.is_true("any_key") {
                 return Err("native fixture already keyed or settled".into());
             }
             saved.extra.insert("not_sent".into(), Value::Bool(true));
@@ -214,7 +214,7 @@ impl Registry {
         hold_bound_notice: Option<uuid::Uuid>,
     ) -> Result<(), String> {
         self.edit_native_fixture(namespace, ticket, |saved| {
-            if saved.extra.get("any_key") != Some(&Value::Bool(true)) || saved.not_sent() {
+            if !saved.extra.is_true("any_key") || saved.not_sent() {
                 return Err("native fixture not keyed".into());
             }
             let intent = super::native::control::Intent {
@@ -228,7 +228,7 @@ impl Registry {
             let outcome = Outcome {
                 disposition,
                 range: None,
-                extra: serde_json::Map::from_iter([("control_proof".into(), proof.clone())]),
+                extra: Extra::from_iter([("control_proof".into(), proof.clone())]),
             };
             if !intent.validates(namespace, &saved.ticket, &outcome) {
                 return Err("native fixture control proof invalid".into());
@@ -271,7 +271,7 @@ impl Registry {
                 .as_ref()
                 .ok_or("native fixture missing")?;
             if saved.ticket != *ticket
-                || saved.extra.get("any_key") != Some(&Value::Bool(true))
+                || !saved.extra.is_true("any_key")
                 || saved.not_sent()
                 || registration.frame.hash != observed_hash
             {
@@ -355,7 +355,7 @@ impl Registry {
             "native fixture missing",
             |saved| {
                 if saved.ticket != proof.ticket
-                    || saved.extra.get("any_key") != Some(&Value::Bool(true))
+                    || !saved.extra.is_true("any_key")
                     || saved.outcome.is_some()
                 {
                     return Err("native fixture barrier mismatch".into());

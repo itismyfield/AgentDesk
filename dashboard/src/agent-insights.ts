@@ -43,16 +43,6 @@ export function getAgentWorkSummary(
   return "Task in progress";
 }
 
-export function getAgentWorkElapsedMs(
-  _agent: Agent,
-  linkedSessions: DispatchedSession[] = [],
-): number | null {
-  const active = linkedSessions.filter((session) => session.status === "working");
-  if (active.length === 0) return null;
-  const startAt = Math.min(...active.map((session) => session.connected_at || Date.now()));
-  return Math.max(0, Date.now() - startAt);
-}
-
 export function getStaleLinkedSessions(
   linkedSessions: DispatchedSession[] = [],
   now = Date.now(),

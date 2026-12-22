@@ -116,6 +116,7 @@ struct Ports<'a> {
     attaches: Mutex<Vec<(usize, bool)>>,
     o: Option<&'a Mutex<Option<ODrive>>>,
     posted_before_attach: Mutex<Vec<Vec<String>>>,
+    observer_lost_while: Option<HostedState>,
 }
 
 impl CodexHerdrPorts for Ports<'_> {
@@ -164,7 +165,14 @@ impl CodexHerdrPorts for Ports<'_> {
             let posts = tokio::runtime::Handle::current().block_on(drive.step());
             self.posted_before_attach.lock().unwrap().push(posts);
         }
-        CodexHerdrPorts::attach(&self.boot, owner, record, source, target)
+        if self.observer_lost_while == Some(HostedState::Pending) {
+            return Err("observer lost".into());
+        }
+        let attached = CodexHerdrPorts::attach(&self.boot, owner, record, source, target);
+        match self.observer_lost_while {
+            Some(_) => Err("observer lost".into()),
+            None => attached,
+        }
     }
 
     fn confirm_bound(
@@ -371,6 +379,7 @@ impl Fixture {
             attaches: Mutex::default(),
             o: None,
             posted_before_attach: Mutex::default(),
+            observer_lost_while: None,
         }
     }
 
@@ -740,6 +749,47 @@ fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg()
     assert!(second.unwrap_err().contains("input held"));
     assert_eq!(fx.rig.sends(), prompt_sends()[..1]);
     assert_eq!(fx.row(), Some(HostedState::Pending));
+}
+
+#[test]
+fn a_delivered_prompt_held_by_a_lost_observer_admits_the_next_input_only_with_its_receipt_pg() {
+    for state in [HostedState::Bound, HostedState::Pending] {
+        let fx = Fixture::admitted("lost-observer");
+        let launcher = fx.launcher(None);
+        let mut ports = fx.ports(&launcher);
+        ports.observer_lost_while = Some(state);
+        let mut rollout = None;
+        let (first, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
+            let nonce = fx.start_provider(&launcher, true).unwrap();
+            rollout = fx.answer(&nonce);
+        });
+        assert_eq!(first, Err("observer lost".into()));
+        let (_, path) = rollout.unwrap();
+        let nonce = launcher.nonces.lock().unwrap()[0].clone();
+        assert!(hold_of(&nonce).exists());
+        assert_eq!(fx.row(), Some(state));
+        if state == HostedState::Pending {
+            crate::services::tui_prompt_dedupe::reset_state_for_tests();
+        }
+
+        let (unproven, _) = fx.turn(&fx.record(), &fx.ports(&launcher), || {});
+        assert!(unproven.unwrap_err().contains("input held"));
+        assert_eq!(fx.rig.sends(), prompt_sends());
+        assert!(hold_of(&nonce).exists());
+        assert_eq!(fx.row(), Some(state));
+
+        let received = json!({"type": "response_item", "payload": {"type": "message",
+            "role": "user", "content": [{"type": "input_text", "text": "질문"}]}});
+        append(&path, &[received]);
+        let (next, messages) = fx.turn(&fx.record(), &fx.ports(&launcher), || {
+            reply(&fx, &path, 4, "t2", "후속")
+        });
+        assert_eq!(next, Ok(()), "{state:?}");
+        assert_eq!(texts(&messages), ["후속"]);
+        assert_eq!(fx.rig.sends(), [prompt_sends(), prompt_sends()].concat());
+        assert_eq!(fx.row(), Some(HostedState::Bound));
+        assert!(!hold_of(&nonce).exists());
+    }
 }
 
 #[path = "provider_dispatch_codex_herdr_followup_tests.rs"]

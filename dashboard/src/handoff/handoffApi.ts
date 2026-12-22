@@ -1,6 +1,7 @@
 export const keys = ["Return", "Delete", "Tab", "Escape", "Up", "Down"] as const;
 export type Input =
   | { u: number; v: number }
+  | { start_x: number; start_y: number; end_x: number; end_y: number; duration_ms: number }
   | { text: string }
   | { key: typeof keys[number] };
 
@@ -22,6 +23,8 @@ export function closed(message = reply): End {
   };
 }
 
+export const windowClosed = { title: "창이 닫혔어요", message: "도움이 필요한 작업을 마쳤는지 확인해 주세요." };
+
 export const unconfirmed: End = {
   title: "완료 결과를 확인할 수 없어요",
   message: "다시 보내지 않았어요. 아이메시지로 에이전트가 작업을 이어가는지 확인해 주세요.",
@@ -35,17 +38,17 @@ function dimension(response: Response, header: string) {
 
 export async function requestHandoff(
   id: string,
-  action: "frame" | "done" | Input,
+  action: "screen" | "done" | Input,
   signal: AbortSignal,
-): Promise<Frame | WindowStop | Refusal | End> {
+): Promise<Frame | { accepted: true } | WindowStop | Refusal | End> {
   const endpoint = typeof action === "string" ? action : "input";
-  const response = await fetch(`/api/handoffs/${id}/${endpoint}`, {
-    method: action === "frame" ? "GET" : "POST",
+  const response = await fetch(`/api/handoff/${id}/${endpoint}`, {
+    method: action === "screen" ? "GET" : "POST",
     mode: "same-origin",
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
-    referrerPolicy: action === "frame" ? "no-referrer" : "same-origin",
+    referrerPolicy: action === "screen" ? "no-referrer" : "same-origin",
     signal,
     ...(endpoint === "input" && {
       headers: { "Content-Type": "application/json" },
@@ -53,8 +56,9 @@ export async function requestHandoff(
     }),
   });
   const { status, headers } = response;
-  if (action !== "done" && status === 200
-    && headers.get("content-type")?.split(";")[0] === "image/png") {
+  if (endpoint === "input" && status === 204) return { accepted: true };
+  if (action === "screen" && status === 200
+    && headers.get("content-type")?.split(";")[0] === "image/jpeg") {
     return {
       width: dimension(response, "x-px-w"),
       height: dimension(response, "x-px-h"),
@@ -71,7 +75,7 @@ export async function requestHandoff(
       : { title: "접근할 수 없어요", message: "Tailscale에 연결한 뒤 처음 열었던 기기에서 링크를 다시 열어 주세요." };
   }
   if (status === 409 && body?.error === "window_closed") {
-    return { windowStopped: { title: "창이 닫혔어요", message: "도움이 필요한 작업을 마쳤는지 확인해 주세요." } };
+    return { windowStopped: windowClosed };
   }
   if (status === 409 && body?.error === "input_refused") {
     return { refused: "이 부분은 맥에서 직접 해야 해요. 맥에서 해당 창을 열어 누르거나, 여기서 다른 곳을 눌러 주세요." };

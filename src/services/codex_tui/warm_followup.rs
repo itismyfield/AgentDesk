@@ -130,7 +130,7 @@ enum WarmInputDecision {
 }
 
 fn decide_warm_input(snapshot: &PromptReadinessSnapshot) -> WarmInputDecision {
-    if snapshot.tmux_pane_alive && snapshot.capture_available && snapshot.composer_marker_detected {
+    if snapshot.live_marker() {
         WarmInputDecision::ReusePane
     } else {
         WarmInputDecision::Fallback(CodexWarmFallbackReason::InputReadinessFailed)
@@ -226,7 +226,7 @@ fn warm_followup_on(
         Ok(session) => session,
         Err(refusal) => {
             let run = host_input::InputRun::Refused(refusal);
-            return CodexWarmFollowupOutcome::Terminal(Err(host_input::refusal_error(&run)));
+            return CodexWarmFollowupOutcome::Terminal(Err(host_input::LEGACY_INPUT.refusal(&run)));
         }
     };
     let marker = super::session::read_codex_tui_rollout_marker(tmux_session_name);

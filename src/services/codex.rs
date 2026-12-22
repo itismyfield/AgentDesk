@@ -412,18 +412,14 @@ fn codex_tui_idle_relay_binding(
     tail_result: &crate::services::codex_tui::rollout_tail::CodexTuiTailResult,
 ) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
     let relay_output_path = session_host::session_temp_path(tmux_session_name, "jsonl");
-    let relay_last_offset = std::fs::metadata(&relay_output_path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-        output_path: tail_result.rollout_path.display().to_string(),
-        relay_output_path: Some(relay_output_path),
-        input_fifo_path: None,
-        session_id: tail_result.session_id.clone(),
-        last_offset: tail_result.final_offset,
-        relay_last_offset: Some(relay_last_offset),
-    }
+    let relay_last_offset =
+        std::fs::metadata(&relay_output_path).map_or(0, |metadata| metadata.len());
+    crate::services::tui_prompt_dedupe::TuiRuntimeBinding::codex(
+        &tail_result.rollout_path,
+        tail_result.session_id.clone(),
+        tail_result.final_offset,
+        (Some(relay_output_path), Some(relay_last_offset)),
+    )
 }
 fn render_codex_tui_tmux_script(env_lines: &str, codex_bin: &str, args: &[String]) -> String {
     let rendered_args = args
@@ -1395,7 +1391,27 @@ mod tui_hosting_tests {
         assert_eq!(binding.output_path, rollout_path.display().to_string());
         assert_eq!(binding.session_id.as_deref(), Some("thread-xyz"));
         assert_eq!(binding.last_offset, 321);
+        assert_eq!(binding.input_fifo_path, None);
+        assert_eq!(
+            binding.relay_output_path,
+            Some(crate::services::session_host::session_temp_path(
+                &tmux_session_name,
+                "jsonl"
+            ))
+        );
         assert_eq!(binding.relay_last_offset, Some(0));
+        for (relay_offset, consumed) in [(None, 321), (Some(0), 0), (Some(19), 19)] {
+            let binding = crate::services::tui_prompt_dedupe::TuiRuntimeBinding::codex(
+                &rollout_path,
+                None,
+                321,
+                (None, relay_offset),
+            );
+            assert_eq!(binding.relay_output_path, None);
+            assert_eq!(binding.relay_output_path(), binding.output_path);
+            assert_eq!(binding.relay_last_offset, relay_offset);
+            assert_eq!(binding.relay_last_offset(), consumed);
+        }
     }
 
     #[test]

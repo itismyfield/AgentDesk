@@ -5,19 +5,18 @@ import { Button } from "../../kit/free/button-clean";
 import { UsageMeter, type UsageMeterLabels } from "../../kit/pro/usage-meter";
 import { useNow } from "../../lib/useNow";
 import {
-  Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, toneText,
+Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, toneText,
 } from "../common/KitPrimitives";
 import { describeRoutinePurpose, formatClock } from "../dashboard/routineModel";
 import {
-  agentName,
-  autoPauseRule,
-  buildCampaignRows,
-  buildTodayRoutines,
-  buildUsageRows,
-  pauseMeterScale,
-  usageDetail,
-  type RawUsageProvider,
-  type Tr,
+autoPauseRule,
+buildCampaignRows,
+buildTodayRoutines,
+buildUsageRows,
+pauseMeterScale,
+usageDetail,
+type RawUsageProvider,
+type Tr
 } from "./homeModel";
 import { loadHomeRoutines, loadHomeUsage, loadRuntimeConfig, usePolled, type HomeCampaigns, type Loaded } from "./useHomeData";
 

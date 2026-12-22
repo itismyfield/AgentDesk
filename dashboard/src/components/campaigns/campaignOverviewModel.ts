@@ -1,8 +1,8 @@
 import type { Campaign, CampaignNode, CampaignNodeLive, CampaignNodeStatus } from "../../api/campaigns";
 import type { Agent } from "../../types";
-import type { DotTone, TrackSegment } from "../common/KitPrimitives";
+import type { DotTone } from "../common/KitPrimitives";
 import { campaignProgress, campaignTaskNumber, campaignTaskTitle, ledgerPhase, liveIsWorking, repairLabel, safeCampaignLink } from "./campaignModel";
-import { LABELS, type Tr } from "./campaignPresentation";
+import type { Tr } from "./campaignPresentation";
 import { progressOf } from "../projects/progress";
 import { nodeMarker, type MarkerTone } from "./StatusMarker";
 
@@ -41,9 +41,6 @@ function attentionText(blocked: number, failed: number, tr: Tr): string | null {
 }
 
 const GATES = ["start", "implementation", "review", "landing", "merge", "deploy"] as const;
-export const GATE_LABELS: Record<(typeof GATES)[number], Label> = {
-  start: ["착수", "Start"], implementation: ["구현", "Implementation"], review: ["리뷰", "Review"], landing: ["착지", "Landing"], merge: ["머지", "Merge"], deploy: ["배포", "Deploy"],
-};
 export interface PendingGate {
   gate: (typeof GATES)[number];
   openedAt: string | null;

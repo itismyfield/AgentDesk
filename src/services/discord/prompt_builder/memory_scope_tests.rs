@@ -161,7 +161,15 @@ fn registered_template_binding_rejects_missing_context() {
     fs::write(&tool, "normal adjacent tool").unwrap();
     let good = build(None);
     let exact = format!("[AgentDesk Runtime Guide]\nchannel=1 unbound {key}\nnormal adjacent tool");
-    assert!(good.system_prompt.contains(&exact));
+    assert!(good.system_prompt.contains(&format!(
+        "{exact}\n\n<adk:tool-output-efficiency>\nnormal adjacent tool\n</adk:tool-output-efficiency>"
+    )));
+    assert_eq!(
+        good.system_prompt
+            .matches("<adk:tool-output-efficiency>")
+            .count(),
+        1
+    );
     let manifest = good.manifest.unwrap();
     let layer = manifest
         .layers
@@ -431,7 +439,7 @@ fn channel_templates_preserve_context_and_echo() {
     let edited = build(dm(), one, full, true);
     let (block, _) = edited
         .system_prompt
-        .split_once("\n\n[Tool Output Efficiency]")
+        .split_once("\n\n<adk:tool-output-efficiency>")
         .unwrap();
     assert!(block.contains("새 서문\n대화: DM") && block.contains("(ID: 18) [요청자]"));
     assert_eq!(
