@@ -157,6 +157,9 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
     if !installable(entry, &source, &frame) {
         return None;
     }
+    if *kind == HookEventKind::Stop && continuing {
+        frame.continued = frame.stamp.len;
+    }
     let before = entry.clone();
     fold(entry, pending_prompts, &source, &frame);
     if !entry.tainted {

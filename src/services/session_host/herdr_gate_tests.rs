@@ -1537,6 +1537,11 @@ fn an_idle_claude_session_expires_on_the_records_claude_really_writes() {
         )
     };
     let short = |prevented| move |at| line(user(), at) + &line(stop(prevented), at);
+    let local_command = |at| {
+        let command = json!({"type":"user","uuid":"command","message":{"content":"/letter"}});
+        let output = json!({"type":"system","subtype":"local_command","parentUuid":"command"});
+        short(false)(at) + &line(command, at) + &line(output, at)
+    };
     let earlier = |at: chrono::DateTime<chrono::Utc>| {
         let before = at - chrono::Duration::hours(2);
         after_launch(before, json!({"type":"mode"})) + &line(user(), at) + &line(result(), at)
@@ -1553,6 +1558,11 @@ fn an_idle_claude_session_expires_on_the_records_claude_really_writes() {
             "short turn with only its Stop summary",
             None,
             decide(&short(false), false),
+        ),
+        (
+            "local command after a short turn",
+            None,
+            decide(&local_command, false),
         ),
         (
             "Stop summary that prevented the end",
