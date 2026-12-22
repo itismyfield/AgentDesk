@@ -4,7 +4,7 @@ use std::path::Path;
 #[tokio::test]
 async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
     let registry = HealthRegistry::new();
-    let runtime = registry.utility_bot(UtilityBotRole::Announce);
+    let runtime = registry.utility_bot(UtilityBotRole::Command);
     let old_http = Arc::new(serenity::Http::new("Bot old-token"));
     let new_http = Arc::new(serenity::Http::new("Bot new-token"));
 

@@ -61,8 +61,12 @@ impl<'a> PromptViewModel<'a> {
                 .value("agent.id", agent_id.map(str::to_owned))
                 .value("bot.name", Some(self.bot_name()))
                 .value(
+                    "bot.command",
+                    Some(UtilityBotRole::Command.alias().to_owned()),
+                )
+                .value(
                     "bot.announce",
-                    Some(UtilityBotRole::Announce.alias().to_owned()),
+                    Some(UtilityBotRole::Command.alias().to_owned()),
                 )
                 .value(
                     "bot.notify",

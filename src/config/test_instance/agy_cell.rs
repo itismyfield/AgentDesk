@@ -25,9 +25,9 @@ const TUI_LIVE: Profile = Profile {
     providers: &["claude", "codex"],
     #[cfg(unix)]
     credentials: &[
-        "announce_bot_token",
         "claude_bot_token",
         "codex_bot_token",
+        "command_bot_token",
         "notify_bot_token",
     ],
     #[cfg(unix)]
@@ -38,8 +38,8 @@ static AGY: Profile = Profile {
     providers: &["antigravity"],
     #[cfg(unix)]
     credentials: &[
-        "announce_bot_token",
         "antigravity_bot_token",
+        "command_bot_token",
         "notify_bot_token",
     ],
     #[cfg(unix)]
