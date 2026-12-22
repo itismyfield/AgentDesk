@@ -521,6 +521,7 @@ mod tests {
     fn a_timestamp_migration_merged_late_is_ahead_even_below_the_latest() {
         let resolved = [255, 20261222233000];
         assert!(schema_ahead_detail(&status(&resolved, &[20261222120000])).is_some());
+        assert!(schema_ahead_detail(&status(&resolved, &[256])).is_some());
         assert!(schema_ahead_detail(&status(&resolved, &[254])).is_none());
         assert!(schema_ahead_detail(&status(&resolved, &[254, 20261222120000])).is_none());
     }
