@@ -11,7 +11,10 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
     super::super::task_supervisor::spawn_observed(
         "claude_idle_transcript_relay",
         async move {
+            let mut next_rehydrate = tokio::time::Instant::now();
             loop {
+                super::source_tick::claude_rehydrate_source_phase(&shared, &mut next_rehydrate)
+                    .await;
                 let mut candidates = Vec::new();
                 for phase in CLAUDE_IDLE_TICK_PHASES {
                     match phase {

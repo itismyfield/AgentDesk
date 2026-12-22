@@ -1,4 +1,6 @@
+use super::super::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared;
 use super::*;
+use crate::services::claude_tui::hook_server;
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 
 pub(super) const CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES: u64 = 65_536;
@@ -16,6 +18,39 @@ pub(super) struct CodexResolvedSource {
     pub binding: TuiRuntimeBinding,
     pub rollout_path: PathBuf,
     pub scan_legacy_inputs: bool,
+}
+
+async fn rehydrate_when_due(
+    provider: ProviderKind,
+    next_rehydrate: &mut tokio::time::Instant,
+    pass: impl FnOnce(&ProviderKind) + Send + 'static,
+) {
+    let now = tokio::time::Instant::now();
+    if now < *next_rehydrate {
+        return;
+    }
+    let name = provider.as_str().to_owned();
+    if let Err(error) = tokio::task::spawn_blocking(move || pass(&provider)).await {
+        tracing::warn!(
+            provider = name,
+            %error,
+            "TUI binding rehydrate task panicked or was cancelled"
+        );
+    }
+    *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
+}
+
+pub(super) async fn claude_rehydrate_source_phase(
+    shared: &Arc<SharedData>,
+    next_rehydrate: &mut tokio::time::Instant,
+) {
+    let shared = shared.clone();
+    rehydrate_when_due(ProviderKind::Claude, next_rehydrate, move |provider| {
+        hook_server::retry_deferred_claude_adoptions();
+        reconnect_restarted_herdr_with_shared(&shared, provider);
+        hook_server::mark_boot_discovery_complete();
+    })
+    .await;
 }
 
 pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) -> Vec<ClaudeIdleSource> {
@@ -98,14 +133,12 @@ pub(super) async fn codex_source_phase(
     shared: &Arc<SharedData>,
     next_rehydrate: &mut tokio::time::Instant,
 ) -> Vec<CodexResolvedSource> {
-    let now = tokio::time::Instant::now();
-    if now >= *next_rehydrate {
-        super::codex_idle_rollout::codex_discovery_pass(
-            crate::services::tui_prompt_dedupe::resolve_codex_claims,
-        )
-        .await;
-        *next_rehydrate = now + CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
-    }
+    let shared_for_rehydrate = shared.clone();
+    rehydrate_when_due(ProviderKind::Codex, next_rehydrate, move |provider| {
+        crate::services::tui_prompt_dedupe::resolve_codex_claims();
+        reconnect_restarted_herdr_with_shared(&shared_for_rehydrate, provider);
+    })
+    .await;
 
     let mut candidates = Vec::new();
     for (tmux_session_name, _) in
