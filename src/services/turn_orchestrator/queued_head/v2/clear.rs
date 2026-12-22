@@ -184,6 +184,22 @@ impl Owner {
         })
     }
 
+    pub fn holds_only_native_group(&self, group: &OriginalGroup) -> bool {
+        if self.pending.is_some() || !self.holds_native_group(group) {
+            return false;
+        }
+        let (key, members) = group;
+        let mut remaining = self.snapshot.clone();
+        remaining.retained_inputs.retain(|entry| {
+            !(entry.native_held() && key.matches(&entry.input) && entry.input.same_members(members))
+        });
+        remaining.admission_binds.retain(|bind| {
+            !matches!(&bind.at, BindAt::Attempt { identity, attempt }
+                if *attempt == key.attempt && members.contains(identity))
+        });
+        !remaining.holds_input()
+    }
+
     fn needs_native_clear(&self) -> bool {
         self.has_native_held()
             || self
