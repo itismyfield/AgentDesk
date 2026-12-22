@@ -472,7 +472,7 @@ pub fn local_writer_pending(provider: &str, channel: u64, route: &IntakeRoute) -
         && remote_writer(provider, channel).is_none()
         && host::channel_startup_failure(channel).is_none()
         && host::live_writer_can_resume(channel)
-            .unwrap_or_else(|| writer_wait(provider, channel).is_some())
+            .unwrap_or_else(|| Observed::now(provider, channel).wait().is_some())
 }
 
 /// A known terminal startup failure of this provider's current local O writer.
