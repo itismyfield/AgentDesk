@@ -702,3 +702,63 @@ async fn an_ended_source_with_an_unpublished_notice_keeps_its_spool_until_it_set
     }
     assert_eq!(harness.port.posts(), ["b first"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn settled_notice_hole_does_not_reopen_a_closed_retired_turn() {
+    use crate::services::tui_o::writer::{actor::Actor, input_notices::Projection};
+
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let (harness, path, source, bindings) = started(b"");
+    let typed = codex_line(serde_json::json!({"type":"user","uuid":"typed",
+        "message":{"role":"user","content":"typed input"}}));
+    append(&path, &[typed, turn_end()].concat());
+    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("missing batch")
+    };
+    let mut store = harness.channel();
+    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+    store.set_retired(&source, true).unwrap();
+    drop(store);
+
+    let resume = || {
+        let provider = ShadowProvider::Claude;
+        let mut actor = Actor::new_for_test(
+            harness.writer(),
+            UnitDeriver::new(CHANNEL, provider)
+                .with_input_notices_for_test(Projection::for_tests()),
+            super::super::super::rotation::Sources::new(CHANNEL, provider, bindings.clone()),
+            bindings.clone(),
+        );
+        actor.resume_sources_for_test().unwrap();
+        actor
+    };
+    let mut actor = resume();
+    let keys = actor.persist_notice_evidence_for_test();
+    assert_eq!(keys.len(), 1);
+    drop(actor);
+
+    let mut actor = resume();
+    assert_eq!(actor.owed_for_test().len(), 1);
+    actor.collect_settled_for_test();
+    let writer = actor.writer_mut_for_test();
+    assert_eq!(writer.store().retained_segments(&source), 1);
+    assert!(!writer.store().settled_replay_allows_gc(&source));
+    writer
+        .record_for_test(LedgerEntry::Excluded {
+            unit_key: keys[0].clone(),
+            reason: "settled by the operator".into(),
+            settled_coord: None,
+        })
+        .unwrap();
+    drop(actor);
+
+    let mut actor = resume();
+    assert!(actor.owed_for_test().is_empty());
+    actor.collect_settled_for_test();
+    drop(actor);
+    assert_eq!(harness.channel().retained_segments(&source), 0);
+    assert!(resume().owed_for_test().is_empty());
+    assert!(harness.port.posts().is_empty());
+    drop(guard);
+}
