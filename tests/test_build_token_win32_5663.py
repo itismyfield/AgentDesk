@@ -278,7 +278,7 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
         ])
         mirror = jobs["win32_build_token_required_context"]
         self.assertEqual(mirror["needs"], ["changes", "win32_build_token"])
-        self.assertEqual(self._job_condition(mirror["if"]), "!github.event.pull_request.draft && !cancelled()")
+        self.assertEqual(self._job_condition(mirror["if"]), "!github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped'")
         self.assertEqual(mirror["runs-on"], "ubuntu-24.04")
         self.assertIs(mirror.get("continue-on-error", False), False)
         execution = [step for step in mirror["steps"] if "run" in step]
@@ -321,7 +321,7 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
                     self._assert_workflow_contract(document)
 
     def test_equivalent_mirror_if_forms_preserve_required_lane_contract(self):
-        for expression in ("!github.event.pull_request.draft && !cancelled()", "${{ !github.event.pull_request.draft && !cancelled() }}"):
+        for expression in ("!github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped'", "${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}"):
             with self.subTest(expression=expression):
                 document = deepcopy(self.workflow)
                 document["jobs"]["win32_build_token_required_context"]["if"] = expression
