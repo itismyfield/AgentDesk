@@ -71,7 +71,7 @@ fn shell_executable<'a>(
 ) -> Option<&'a str> {
     loop {
         match words.next()? {
-            w if shell_assignment_key(w).is_some() => (),
+            w if shell_assignment_key(w).is_some() && !w.contains("$(") && !w.contains('`') => (),
             "cd" => {
                 base.push(words.next()?.trim_matches(['\'', '"']));
                 words.next().filter(|w| matches!(*w, "&&" | ";"))?;
@@ -83,8 +83,11 @@ fn shell_executable<'a>(
 }
 
 pub(super) fn first_executable(raw: &str) -> Option<String> {
-    let mut words = shell_words(raw.lines().next()?);
-    shell_executable(&mut words, &mut std::path::PathBuf::new()).map(str::to_owned)
+    let line = raw.lines().next()?;
+    if sensitive_shell(line) {
+        return None;
+    }
+    shell_executable(&mut shell_words(line), &mut std::path::PathBuf::new()).map(str::to_owned)
 }
 
 pub(super) fn shell_target(masked: &str, cwd: Option<&str>) -> Option<(String, String)> {

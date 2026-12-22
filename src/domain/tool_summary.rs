@@ -574,9 +574,6 @@ fn shell_text(raw: &str, cwd: Option<&str>) -> Option<String> {
     }
     let command = body.unwrap_or(raw);
     let Some(masked) = shell_masked(command, 0) else {
-        if sensitive_shell(command) {
-            return None;
-        }
         return code_mode::first_executable(command);
     };
     compact_long_shell(masked.lines().next()?.trim(), cwd).or_else(|| text_masked(&masked, 80))
