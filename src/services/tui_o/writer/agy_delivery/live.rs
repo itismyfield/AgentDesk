@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
+use super::plan::{DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE};
 use super::translate::{ThoughtPiece, Translations};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
@@ -362,7 +362,7 @@ impl<'a> LiveReplay<'a> {
                         conversation: prompt.conversation,
                         sha256: hash(&body),
                         body,
-                        split_version: 1,
+                        split_version: DONE_SPLIT_VERSION,
                     },
                     footer,
                 )
