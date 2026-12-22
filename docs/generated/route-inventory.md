@@ -104,7 +104,7 @@
 | `POST` | `/api/provider-auth-profiles/{provider}/login-start` | `provider_auth_profiles::login_start` | `src/server/routes/provider_auth_profiles.rs:246` | `src/server/routes/domains/integrations.rs:28` |
 | `PUT` | `/api/provider-auth-profiles/{provider}/primary` | `provider_auth_profiles::set_primary_profile` | `src/server/routes/provider_auth_profiles.rs:222` | `src/server/routes/domains/integrations.rs:36` |
 | `DELETE` | `/api/provider-auth-profiles/{provider}/{profile_id}` | `provider_auth_profiles::remove_profile` | `src/server/routes/provider_auth_profiles.rs:388` | `src/server/routes/domains/integrations.rs:40` |
-| `GET` | `/api/provider-cli` | `provider_cli_api::get_provider_cli_status` | `src/server/routes/provider_cli_api.rs:19` | `src/server/routes/domains/runtime.rs:109` |
+| `GET` | `/api/provider-cli` | `provider_cli_api::get_provider_cli_status` | `src/server/routes/provider_cli_api.rs:11` | `src/server/routes/domains/runtime.rs:109` |
 | `GET` | `/api/rate-limits` | `analytics::rate_limits` | `src/server/routes/analytics.rs:177` | `src/server/routes/domains/analytics.rs:22` |
 | `POST` | `/api/rate-limits/ingest` | `analytics::ingest::ingest` | `src/server/routes/analytics/ingest.rs:127` | `src/server/routes/domains/analytics.rs:23` |
 | `GET` | `/api/receipt` | `receipt::get_receipt` | `src/server/routes/receipt.rs:549` | `src/server/routes/domains/analytics.rs:19` |

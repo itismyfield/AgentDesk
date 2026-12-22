@@ -256,7 +256,6 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
             loaded_existed,
             false,
         )
-        .map_err(|e| format!("audit runtime config: {e}"))?
         .config;
     }
 
@@ -272,7 +271,6 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
                         root, loaded, false, pool,
                     )
                     .await
-                    .map_err(|e| format!("persist runtime config audit after pg migration: {e}"))?
                     .config;
             }
             Ok(())

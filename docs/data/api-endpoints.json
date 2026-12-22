@@ -4542,17 +4542,24 @@
   },
   {
     "category": "ops",
-    "description": "List current channel snapshots and migration states for all providers (codex, claude).",
+    "description": "List the public provider catalog.",
     "example": {
       "request": null,
       "response": {
-        "generated_at": "2026-01-01T00:00:00Z",
-        "migrations": [],
-        "providers": [
+        "catalog": [
           {
-            "candidate": null,
-            "current": null,
-            "provider": "codex"
+            "binary_name": "claude",
+            "channel_suffix": "-cc",
+            "context_window_tokens": 1000000,
+            "display_name": "Claude",
+            "execution_surface": "claude",
+            "id": "claude",
+            "supports_restricted_tool_policy": true,
+            "supports_resume": true,
+            "supports_structured_output": true,
+            "supports_tool_stream": true,
+            "supports_tui_hosting": true,
+            "system_prompt_transport": "native"
           }
         ]
       },

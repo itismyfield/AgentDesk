@@ -4,7 +4,6 @@ pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
 pub use adk_engine::services::decision_gate;
 pub use adk_runtime::services::agent_protocol;
-pub use adk_runtime::services::agent_recovery;
 pub(crate) use adk_runtime::services::agy_acp;
 pub use adk_runtime::services::analytics;
 pub(crate) use adk_runtime::services::channel_roles;

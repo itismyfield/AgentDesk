@@ -53,7 +53,6 @@ pub(in super::super) struct StreamContentArmContext<'a> {
     pub(in super::super) channel_id: ChannelId,
     pub(in super::super) provider: &'a ProviderKind,
     pub(in super::super) cancel_token: &'a CancelToken,
-    pub(in super::super) recovery_lease: Option<&'a crate::services::agent_recovery::RecoveryLease>,
     pub(in super::super) expected_identity:
         &'a crate::services::discord::inflight::InflightTurnIdentity,
     pub(in super::super) watcher_owns_assistant_relay: bool,

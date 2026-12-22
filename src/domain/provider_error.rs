@@ -88,3 +88,55 @@ pub(crate) fn has_account_quota_marker(lowercase_message: &str) -> bool {
     .iter()
     .any(|marker| lowercase_message.contains(marker))
 }
+
+pub fn is_provider_outage(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    has_account_quota_marker(&lower)
+        || lower
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|part| part == "429")
+        || [
+            "produced no output for",
+            "rate limit",
+            "rate_limit",
+            "rate-limit",
+            TEMPORARY_USAGE_LIMIT_MARKER,
+            "unresponsive",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || (lower.contains("tmux") && (lower.contains("dead") || lower.contains("not found")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_provider_outage;
+
+    #[test]
+    fn classify_provider_limits_without_generic_quota_false_positives() {
+        for error in [
+            "HTTP 429 Too Many Requests",
+            "rate_limit_error",
+            "RESOURCE_EXHAUSTED",
+            "You exceeded your current quota",
+            "You've hit your limit",
+            "usage limit reached",
+            "API Error: Server is temporarily limiting requests (not your usage limit) · The usage limit has been reached",
+            "AGY produced no output for 180 seconds",
+            "provider process is unresponsive",
+            "tmux session not found",
+        ] {
+            assert!(is_provider_outage(error), "{error}");
+        }
+        for error in [
+            "HTTP 401 invalid API key",
+            "permission denied",
+            "could not load quota settings",
+            "request id 14290 failed",
+            "context window exceeded",
+            "file not found",
+        ] {
+            assert!(!is_provider_outage(error), "{error}");
+        }
+    }
+}

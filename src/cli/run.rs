@@ -83,7 +83,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Config { .. }
         | Commands::Api(_)
         | Commands::Doctor(_)
-        | Commands::ProviderCli(..)
         | Commands::Health
         | Commands::MachineCompare
         | Commands::Activity(_)
@@ -428,7 +427,6 @@ pub(crate) fn execute(
         Commands::ReleaseMigratePostgres => exit_for_cli(super::direct::run_async(
             super::direct::cmd_release_migrate_postgres(),
         )),
-        Commands::ProviderCli(args) => exit_for_cli(super::provider_cli::cmd_provider_cli(args)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
         Commands::O(command) => exit_for_cli(super::o::run(command)),

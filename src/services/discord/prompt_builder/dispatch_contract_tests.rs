@@ -1230,53 +1230,6 @@ fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
     );
 }
 
-#[test]
-fn system_prompt_inspection_preserves_pending_restore_for_the_next_turn() {
-    let root = runtime_with_prompt_templates();
-    let channel = ChannelId::new(7_378_901);
-    let id = channel.get().to_string();
-    let packet = "pending owner restore packet for inspection";
-    crate::services::agent_recovery::stage_restore_packet_for_test(&id, packet);
-    let build = |profiles| {
-        build_system_prompt_with_manifest(
-            "ctx",
-            &[],
-            root.path().to_str().unwrap(),
-            channel,
-            channel,
-            "test-token",
-            None,
-            profiles,
-            None,
-            None,
-            None,
-            false,
-            false,
-            None,
-            None,
-            None,
-        )
-    };
-    let built = build(PromptProfiles::inspection(DispatchProfile::Full));
-    let remaining = crate::services::agent_recovery::take_restore_packet(&id);
-    assert!(built.system_prompt.contains(packet));
-    assert_eq!(
-        remaining.as_deref(),
-        Some(packet),
-        "inspection must not consume the next owner's restore packet"
-    );
-    crate::services::agent_recovery::stage_restore_packet_for_test(&id, packet);
-    assert!(
-        build(PromptProfiles::foreground(DispatchProfile::Full))
-            .system_prompt
-            .contains(packet)
-    );
-    assert!(
-        crate::services::agent_recovery::take_restore_packet(&id).is_none(),
-        "normal turns still consume restore packets"
-    );
-}
-
 fn peer_directory_prompt() -> String {
     build_system_prompt(
         "ctx",
@@ -1313,8 +1266,7 @@ fn peer_directory_shared_keywords_are_not_voice_aliases_or_meeting_keywords() {
         loaded.path,
         loaded.existed,
         true,
-    )
-    .unwrap();
+    );
     assert_eq!(audit.report.status, "ok");
     assert_eq!(audit.report.warnings_count, 0);
 

@@ -105,8 +105,6 @@ pub(crate) enum Commands {
     /// Apply pending PostgreSQL migrations before release activation
     #[command(hide = true)]
     ReleaseMigratePostgres,
-    /// Provider CLI safe migration management
-    ProviderCli(super::provider_cli::ProviderCliArgs),
     /// Show consolidated health snapshot of the current node (server status,
     /// dcserver pid, last deploy time, queue lag, Discord/disk/outbox).
     Health,
@@ -937,7 +935,6 @@ mod tests {
             "api",
             "doctor",
             "release-migrate-postgres",
-            "provider-cli",
             "health",
             "machine-compare",
             "activity",
@@ -987,7 +984,6 @@ mod tests {
             assert!(rendered.contains("Usage: agentdesk"));
             assert!(rendered.contains("Commands:"));
             assert!(rendered.contains("discord-sendmessage"));
-            assert!(rendered.contains("provider-cli"));
         }
 
         let Err(error) = Cli::try_parse_from(["agentdesk", "help"]) else {
@@ -1304,17 +1300,6 @@ mod tests {
 
         assert!(rendered.contains("<JSON>"));
         assert!(!rendered.contains("<CONFIG_JSON>"));
-    }
-
-    #[test]
-    fn provider_cli_status_coexists_with_global_json() {
-        // provider-cli status carries its own nested `json`; the global flag
-        // must coexist without a clap arg-id conflict (clap builds this arg
-        // subtree only when parsing descends into it, so a shallow parse of an
-        // unrelated command would not surface a conflict).
-        let cli = Cli::try_parse_from(["agentdesk", "provider-cli", "status", "--json"])
-            .expect("provider-cli status --json parses");
-        assert!(cli.json);
     }
 
     #[test]

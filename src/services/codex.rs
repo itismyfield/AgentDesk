@@ -141,7 +141,6 @@ pub struct CodexLaunchOptions {
     pub(crate) compact_token_limit: Option<u64>,
     pub(crate) readonly_mode: bool,
     pub(crate) fast_mode_enabled: Option<bool>,
-    pub(crate) goals_enabled: Option<bool>,
     pub(crate) cwd: Option<String>,
     pub(crate) add_dirs: Vec<String>,
 }
@@ -187,11 +186,6 @@ impl CodexLaunchOptions {
 
     pub fn with_fast_mode_enabled(mut self, value: Option<bool>) -> Self {
         self.fast_mode_enabled = value;
-        self
-    }
-
-    pub fn with_goals_enabled(mut self, value: Option<bool>) -> Self {
-        self.goals_enabled = value;
         self
     }
 
@@ -364,7 +358,6 @@ fn append_codex_common_launch_args(args: &mut Vec<String>, options: &CodexLaunch
         args.push(model.to_string());
     }
     append_feature_override_args(args, "fast_mode", options.fast_mode_enabled);
-    append_feature_override_args(args, "goals", options.goals_enabled);
     if let Some(cwd) = options.cwd.as_deref() {
         args.push("-C".to_string());
         args.push(cwd.to_string());
@@ -767,7 +760,6 @@ pub fn execute_command_streaming(
     report_provider: Option<ProviderKind>,
     model: Option<&str>,
     fast_mode_enabled: Option<bool>,
-    goals_enabled: Option<bool>,
     compact_token_limit: Option<u64>,
     force_fresh_provider_session: bool,
 ) -> Result<(), String> {
@@ -787,7 +779,6 @@ pub fn execute_command_streaming(
             model,
             fast_mode_enabled,
             effort: None,
-            goals_enabled,
             compact_token_limit,
             force_fresh_provider_session,
         },
@@ -816,7 +807,6 @@ fn execute_streaming_direct(
     model: Option<&str>,
     fast_mode_enabled: Option<bool>,
     effort: Option<&str>,
-    goals_enabled: Option<bool>,
     working_dir: &str,
     sender: Sender<StreamMessage>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
@@ -842,7 +832,6 @@ fn execute_streaming_direct(
             .with_compact_token_limit(compact_token_limit)
             .with_readonly_mode(readonly_mode)
             .with_fast_mode_enabled(fast_mode_enabled)
-            .with_goals_enabled(goals_enabled)
             .with_cwd(Some(working_dir)),
     );
 
@@ -945,7 +934,6 @@ fn execute_streaming_local_tui_tmux(
     model: Option<&str>,
     fast_mode_enabled: Option<bool>,
     effort: Option<&str>,
-    goals_enabled: Option<bool>,
     working_dir: &str,
     sender: Sender<StreamMessage>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
@@ -964,7 +952,6 @@ fn execute_streaming_local_tui_tmux(
             model,
             fast_mode_enabled,
             effort,
-            goals_enabled,
             working_dir,
             sender,
             cancel_token,
@@ -1376,15 +1363,13 @@ mod tui_hosting_tests {
         model_reasoning_effort: Option<&str>,
         readonly_mode: bool,
         fast_mode_enabled: Option<bool>,
-        goals_enabled: Option<bool>,
     ) -> Vec<String> {
         let options = CodexLaunchOptions::new(prompt)
             .with_resume_session_id(resume_session_id)
             .with_model(model)
             .with_reasoning_effort(model_reasoning_effort)
             .with_readonly_mode(readonly_mode)
-            .with_fast_mode_enabled(fast_mode_enabled)
-            .with_goals_enabled(goals_enabled);
+            .with_fast_mode_enabled(fast_mode_enabled);
         build_codex_tui_args(&options)
     }
 
@@ -1422,7 +1407,6 @@ mod tui_hosting_tests {
             Some("high"),
             false,
             Some(true),
-            None,
         );
 
         assert_eq!(args.first().map(String::as_str), Some("resume"));
@@ -1444,7 +1428,6 @@ mod tui_hosting_tests {
             Some("high"),
             false,
             Some(true),
-            None,
         );
 
         assert!(!args.iter().any(|arg| arg == "resume"));
@@ -1460,7 +1443,6 @@ mod tui_hosting_tests {
             Some("gpt-5-codex"),
             None,
             false,
-            None,
             None,
         );
 
@@ -1497,7 +1479,6 @@ mod tui_hosting_tests {
             Some("medium"),
             false,
             Some(true),
-            Some(false),
         );
         let script = render_codex_tui_tmux_script("unset CLAUDECODE\n", "/opt/bin/codex", &args);
 
@@ -1517,7 +1498,6 @@ mod tui_hosting_tests {
             Some("gpt-5-codex"),
             None,
             false,
-            None,
             None,
         );
 
@@ -1593,7 +1573,6 @@ mod tui_hosting_tests {
             Some("adk-codex-managed-refusal"),
             None,
             Some(584_534),
-            None,
             None,
             None,
             None,
@@ -1768,7 +1747,6 @@ mod verified_admission_tests {
                 None,
                 None,
                 None,
-                None,
                 root.path().to_str().unwrap(),
                 tx,
                 None,
@@ -1860,7 +1838,6 @@ mod verified_admission_tests {
             assert!(
                 execute_streaming_local_tui_tmux(
                     "not submitted",
-                    None,
                     None,
                     None,
                     None,

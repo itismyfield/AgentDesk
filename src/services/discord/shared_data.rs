@@ -82,13 +82,6 @@ pub struct SharedData {
     pub dispatch: DispatchRoutingState,
     /// Set to true after Discord gateway ready event fires.
     pub bot_connected: std::sync::atomic::AtomicBool,
-    /// #3038 cluster D — session-scoped override / reset-pending state (the
-    /// `model_overrides` map, the fast-mode / Codex-goals enablement sets, the
-    /// per-cause `*_session_reset_pending` sets plus the aggregated
-    /// `session_reset_pending` set, and the staged `model_picker_pending`
-    /// selections). Field declarations and docs live on
-    /// `shared_state::SessionOverrideState`; call sites access the members via
-    /// `shared.overrides.<original field name>`.
     pub overrides: SessionOverrideState,
     /// Per-channel last processed message ID — used for startup catch-up polling.
     pub last_message_ids: dashmap::DashMap<ChannelId, u64>,
@@ -492,8 +485,6 @@ pub fn make_shared_data_for_tests_with_ports(
             model_overrides: dashmap::DashMap::new(),
             fast_mode_channels: dashmap::DashSet::new(),
             fast_mode_session_reset_pending: dashmap::DashSet::new(),
-            codex_goals_session_reset_pending: dashmap::DashSet::new(),
-            node_overrides: dashmap::DashMap::new(),
             model_session_reset_pending: dashmap::DashSet::new(),
             session_reset_pending: dashmap::DashSet::new(),
             model_picker_pending: dashmap::DashMap::new(),
