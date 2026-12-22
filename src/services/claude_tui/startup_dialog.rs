@@ -64,7 +64,9 @@ pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStar
     if !contains_ascii_icase(pane_tail, DIALOG_FOOTER_MARKER) {
         return None;
     }
-    if let Some((_, workspace)) = confirmation_at_bottom(pane_tail).and_then(trust_heading) {
+    if let Some((FOLDER | REPOSITORY, workspace)) =
+        confirmation_at_bottom(pane_tail).and_then(trust_heading)
+    {
         return Some(ClaudeStartupDialog::WorkspaceTrust {
             workspace: workspace.into(),
         });
@@ -87,7 +89,9 @@ pub(crate) fn detect_claude_startup_dialog(pane_tail: &str) -> Option<ClaudeStar
         return Some(ClaudeStartupDialog::RateLimitFallback);
     }
     if contains_ascii_icase(pane_tail, WORKSPACE_TRUST_MARKER) {
-        let workspace = workspace_trust_dialog_path(pane_tail).unwrap_or_default();
+        let workspace = trust_heading(pane_tail)
+            .map_or("", |(_, path)| path)
+            .to_owned();
         return Some(ClaudeStartupDialog::WorkspaceTrust { workspace });
     }
     None
@@ -152,6 +156,9 @@ fn trust_heading(capture: &str) -> Option<(&'static str, &str)> {
         .rev();
     let mut path = "";
     for row in rows {
+        if contains_ascii_icase(row, WORKSPACE_TRUST_PATH_HEADER) {
+            return Some((WORKSPACE_TRUST_MARKER, path));
+        }
         if let Some(heading) = [FOLDER, REPOSITORY]
             .into_iter()
             .find(|title| row.eq_ignore_ascii_case(title))
@@ -188,7 +195,7 @@ impl<'a> TrustMenu<'a> {
                 .map_or(choice, |(_, label)| label)
         });
         let accept = match trust_heading(body) {
-            Some((_, path)) if !Path::new(path).is_dir() => return None,
+            Some((FOLDER | REPOSITORY, path)) if !Path::new(path).is_dir() => return None,
             Some((REPOSITORY, _)) => "Yes, I trust this repository",
             _ => "Yes, I trust this folder",
         };
@@ -244,25 +251,6 @@ fn workspace_trust_auto_accept_allowed(workspace: &str, home: Option<&Path>) -> 
         }
         _ => false,
     }
-}
-
-/// The trust dialog renders the workspace path on its own line below the
-/// `Accessing workspace:` header (blank line in between). A long path may
-/// wrap, in which case the first line is a prefix of the real path — still
-/// sufficient for the under-home policy check, since a path prefix inside the
-/// home directory implies the full path is too.
-fn workspace_trust_dialog_path(pane_tail: &str) -> Option<String> {
-    let mut after_header = false;
-    for line in pane_tail.lines() {
-        let trimmed = line.trim();
-        if after_header && !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-        if contains_ascii_icase(trimmed, WORKSPACE_TRUST_PATH_HEADER) {
-            after_header = true;
-        }
-    }
-    None
 }
 
 #[cfg(test)]
