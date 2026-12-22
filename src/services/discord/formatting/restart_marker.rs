@@ -132,7 +132,7 @@ mod tests {
             state.full_response = PARTIAL.to_string();
             inflight::save_inflight_state(&state).unwrap();
             let state = inflight::load_inflight_state(&ProviderKind::Codex, CHANNEL).unwrap();
-            handoff::start_restart_handoff_from_state(
+            super::handoff::start_restart_handoff_from_state(
                 ChannelId::new(CHANNEL),
                 &recorder.http,
                 &shared,

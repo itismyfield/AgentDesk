@@ -416,7 +416,7 @@ pub fn small_tail_limits(channel: u64) -> impl Drop {
 
 #[cfg(test)]
 #[path = "activity_tests/effect_tests.rs"]
-mod effects;
+pub(super) mod effects;
 
 pub async fn installed(watch: &Mutex<Watch>) {
     tokio::time::timeout(Duration::from_secs(10), async {

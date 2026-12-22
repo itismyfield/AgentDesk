@@ -532,6 +532,8 @@ mod tests {
 
     #[test]
     fn indeterminate_active_escape_is_fenced_without_reporting_delivery() {
+        use crate::services::session_host::HostMutation;
+
         let session = "claude-stop-indeterminate-active-escape";
         let token = CancelToken::new();
         token.bind_claude_tmux_session(session);

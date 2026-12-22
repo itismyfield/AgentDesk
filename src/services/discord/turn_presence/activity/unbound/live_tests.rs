@@ -635,7 +635,9 @@ async fn unreadable_retained_custody_keeps_restored_head_pg() {
     let bytes = b"unreadable retained terminal record";
     std::fs::create_dir_all(custody.parent().unwrap()).unwrap();
     std::fs::write(&custody, bytes).unwrap();
-    let item = crate::services::discord::health::test_support::queued(child + 1);
+    let mut item = crate::services::discord::turn_presence::activity::tests::effects::queued(child + 1);
+    item.queued_generation = runtime_store::load_generation();
+    item.source_message_ids.push(item.message_id);
     let message = item.message_id;
     let context =
         crate::services::discord::queue_persistence_context(&rig.shared, &provider, channel);
@@ -648,7 +650,7 @@ async fn unreadable_retained_custody_keeps_restored_head_pg() {
         read(&rig.shared, &provider, channel, rig.watch()).await.0,
         observed(Activity::Unknown, "session_identity_unresolved")
     );
-    let held = crate::services::discord::mailbox_take_next_automatic_intervention(
+    let held = crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention(
         &rig.shared,
         &provider,
         channel,
