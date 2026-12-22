@@ -38,9 +38,6 @@ pub(super) async fn run_watcher_terminal_token_update(ctx: WatcherTerminalTokenU
                 .get(&channel_id)
                 .and_then(|s| s.channel_name.clone())
         };
-        let thread_channel_id = channel_name
-            .as_deref()
-            .and_then(crate::services::discord::adk_session::parse_thread_channel_id_from_name);
         let agent_id = resolve_role_binding(channel_id, channel_name.as_deref())
             .map(|binding| binding.role_id);
         crate::services::discord::adk_session::post_adk_session_status(
@@ -53,7 +50,7 @@ pub(super) async fn run_watcher_terminal_token_update(ctx: WatcherTerminalTokenU
             Some(tokens),
             None,
             None,
-            thread_channel_id,
+            None,
             Some(channel_id),
             agent_id.as_deref(),
             shared.api_port,

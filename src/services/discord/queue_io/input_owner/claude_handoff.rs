@@ -273,7 +273,7 @@ async fn judge(
     }
     if !continuing
         && (!crate::services::turn_host::herdr_turn_switched_on()
-            || !crate::services::session_host::thread_host::next_is_herdr(channel.get()))
+            || !crate::services::session_host::thread_host::legacy_handoff_target(channel.get()))
     {
         return Ok(None);
     }
@@ -684,7 +684,7 @@ pub fn observe_busy(
         TurnHost::Tmux => return BusyObservation::only(BusyState::Legacy),
         TurnHost::Herdr(plan) => plan,
         // Lifecycle refusals and returns keep the existing driver's recovery policy.
-        TurnHost::Return(_) | TurnHost::Refused(_) => {
+        TurnHost::StreamJson | TurnHost::Return(_) | TurnHost::Refused(_) => {
             return BusyObservation::only(BusyState::Idle);
         }
     };

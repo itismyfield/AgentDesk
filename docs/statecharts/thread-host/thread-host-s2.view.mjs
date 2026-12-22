@@ -2,7 +2,7 @@ export const title = "thread under a Herdr parent: where its new session runs (S
 export const state = (v) =>
   v.inq === "Refused" ? "Input refused"
   : v.exec === "Unread" ? "Row unreadable"
-  : v.exec === "Pending" ? (v.made ? "Herdr pane made, location not recorded" : "Herdr row Pending, no pane yet")
+  : v.exec === "Pending" ? (v.made !== "None" ? "Herdr pane made, location not recorded" : "Herdr row Pending, no pane yet")
   : v.exec === "Placed" ? "Herdr pane placed, not bound yet"
   : v.boot === "Gate" ? "Boot waits before consumers"
   : v.exec === "Bound" ? (v.inq === "Queued" ? "Herdr pane bound, first input waiting" : v.idle ? "Herdr pane idle" : "Herdr pane running")
@@ -18,7 +18,7 @@ export const group = (v) =>
 export const colors = { Herdr: "teal", Tmux: "tan", None: "blue", Refused: "pink" };
 const steps = {
   Launch: "a queued input starts the thread's session (turn host judges the host)",
-  Create: "Herdr creates the pane (answer may be lost)",
+  Create: "Bound parent → ParentTab, unbound parent → Workspace (reply may be lost)",
   Resolve: "unplaced row resolved: the pane adopted (not bound), or the row retired",
   Bind: "own SessionStart and source checked: the row binds",
   OrdinaryReady: "an ordinary adoption's writer becomes ready",

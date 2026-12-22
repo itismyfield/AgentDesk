@@ -24,7 +24,6 @@ pub(super) async fn poll_watcher_output_or_continue(
     let watcher_provider = context.watcher_provider;
     let tmux_session_name = context.tmux_session_name;
     let output_path = context.output_path;
-    let watcher_thread_channel_id = context.watcher_thread_channel_id;
     let watcher_instance_id = context.watcher_instance_id;
     let cancel = controls.cancel;
     let paused = controls.paused;
@@ -521,7 +520,7 @@ pub(super) async fn poll_watcher_output_or_continue(
             &shared.token_hash,
             watcher_provider,
             tmux_session_name,
-            watcher_thread_channel_id,
+            None,
             "post_terminal_suppressed_output_while_tmux_alive",
             "tmux_watcher.rs:post_terminal_no_inflight_suppressed_output",
         )
@@ -535,7 +534,7 @@ pub(super) async fn poll_watcher_output_or_continue(
         &shared.token_hash,
         watcher_provider,
         tmux_session_name,
-        watcher_thread_channel_id,
+        None,
         &mut *loop_poll_state.last_activity_heartbeat_at,
     )
     .await;

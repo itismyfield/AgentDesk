@@ -5,10 +5,8 @@ use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::claude::{fresh_notice, tui_session_launch::ResumePane};
 use crate::services::discord::prompt_builder::{DispatchProfile, load_channel_recent_context};
 use crate::services::discord::router::message_handler::intake_turn::session_preparation as prep;
-use crate::services::platform::tmux::PaneLiveness::{self, DeadOrAbsent, Live, ProbeError};
 use crate::services::provider::ProviderKind::{self, Claude, Codex};
 use crate::services::session_host::surface_policy::VerifiedSurface;
-use crate::services::tmux_diagnostics::PaneLivenessOverrideGuard as Pane;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{claude_thread, test_override};
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
@@ -49,14 +47,12 @@ pub(in crate::services::discord) fn thread_child(
     test_override::force_boot(boot)
 }
 
-/// One way a turn differs from a person's reply to a routine's process session on a gone pane.
 enum Turn {
     Reply,
     By(ProviderKind),
-    Pane(Option<PaneLiveness>),
     /// What the thread's durable files say about `NATIVE`.
     History(&'static str),
-    Herdr,
+    Unconfigured,
     NoThread,
 }
 
@@ -83,40 +79,40 @@ fn write_history(root: &std::path::Path, channel: u64, history: &str) -> std::pa
     transcript
 }
 
-// Only a Claude turn headed for a gone pane in a reserved thread, whose stored session nothing
-// verified, is started fresh; it then carries recent messages and is no longer a refused resume.
 #[tokio::test]
 async fn unverified_thread_cold_resume_starts_fresh() {
     let cases = [
         ("reply to a routine's process session", Turn::Reply),
-        ("input joining a live pane", Turn::Pane(Some(Live))),
-        ("pane that could not be read", Turn::Pane(Some(ProbeError))),
-        ("turn without a pane", Turn::Pane(None)),
         ("Codex turn in a Claude thread", Turn::By(Codex)),
         ("hook-verified session", Turn::History("verified")),
         ("session with a resume frontier", Turn::History("reserved")),
         ("unreadable binding history", Turn::History("unreadable")),
-        ("Herdr-hosted thread", Turn::Herdr),
+        ("unconfigured parent", Turn::Unconfigured),
         ("channel that is no reserved thread", Turn::NoThread),
     ];
     let root = crate::config::TestRuntimeRootGuard::new();
     p5::set_test_root(Some(root.path()));
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     for (index, (name, turn)) in cases.into_iter().enumerate() {
         let (fresh, id) = (matches!(turn, Turn::Reply), 8_372_200 + index as u64);
-        let (mut provider, mut pane, mut history) = (Claude, Some(DeadOrAbsent), "");
-        let (child, herdr) = (!matches!(turn, Turn::NoThread), matches!(turn, Turn::Herdr));
+        let (mut provider, mut history) = (Claude, "");
+        let (child, herdr) = (
+            !matches!(turn, Turn::NoThread),
+            !matches!(turn, Turn::Unconfigured),
+        );
         match turn {
             Turn::By(other) => provider = other,
-            Turn::Pane(other) => pane = other,
             Turn::History(other) => history = other,
-            Turn::Reply | Turn::Herdr | Turn::NoThread => {}
+            Turn::Reply | Turn::Unconfigured | Turn::NoThread => {}
         }
         let channel = ChannelId::new(id);
         let _policy = child.then(|| thread_child(id, PARENT));
-        let hosts = || crate::config::session_hosts::force_for_test(Some("node"), &[(id, "node")]);
+        let hosts =
+            || crate::config::session_hosts::force_for_test(Some("node"), &[(PARENT, "node")]);
         let _hosts = herdr.then(hosts);
-        let _pane = pane.map(|liveness| Pane::set(TMUX, liveness));
         let transcript = write_history(root.path(), id, history);
         assert_eq!(claude_thread::launch_policy(id).is_some(), child, "{name}");
         crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;
@@ -130,7 +126,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
             if send == 1 {
                 session = stored();
             }
-            let target = (pane.map(|_| TMUX), None);
+            let target = (Some(TMUX), None);
             let state = prep::Restore {
                 selector_generation: None,
                 session_id: &mut session,
@@ -189,6 +185,8 @@ async fn unverified_thread_cold_resume_starts_fresh() {
             "one notice for the replaced session, none for {name}"
         );
     }
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test]
@@ -238,7 +236,7 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     .execute(&pool)
     .await?;
     let _policy = thread_child(channel.get(), PARENT);
-    let _pane = Pane::set(TMUX, DeadOrAbsent);
+    let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[(PARENT, "node")]);
     crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;
     let (mut session, mut memento, mut reason) = (Some(native.to_owned()), true, "before");
     let target = (Some(TMUX), Some(key.as_str()));

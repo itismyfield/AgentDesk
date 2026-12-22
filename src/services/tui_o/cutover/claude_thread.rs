@@ -432,22 +432,3 @@ pub(super) fn resume_fenced(channel: u64, session: Option<&str>, parent: Option<
         })
     })
 }
-
-pub fn record_restored(destination: &poise::serenity_prelude::GuildChannel, session: &str) {
-    use crate::services::session_host::surface_policy::VerifiedSurface;
-    let parent = VerifiedSurface::checked_parent(destination);
-    let resumed = claude_fold::read_thread_resumes(destination.id.get()).is_ok_and(|entries| {
-        entries
-            .iter()
-            .any(|entry| Some(entry.parent) == parent && entry.tmux == session)
-    });
-    if parent.is_some()
-        && (resumed
-            || tmux_context(destination.id.get(), session)
-                .as_ref()
-                .and_then(BindingContext::claude_thread_writer_parent)
-                == parent)
-    {
-        super::record_thread_child(destination, false);
-    }
-}

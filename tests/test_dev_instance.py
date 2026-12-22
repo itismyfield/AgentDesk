@@ -136,7 +136,11 @@ class InstanceDeclarationTests(unittest.TestCase):
         declared = config()
         self.assertEqual(declared["session_hosts"]["herdr"]["channels"],
                          {selected["channels"][0]: "test-" + self.instance_id})
-        self.assertEqual(declared["runtime"], {"herdr_turn_enabled": True})
+        self.assertEqual(declared["runtime"], {
+            "herdr_turn_enabled": True,
+            "herdr_cancel_enabled": True,
+            "herdr_terminate_enabled": True,
+        })
         for wrong in ("true", [selected["channels"][0]]):
             with self.subTest(wrong=wrong), self.assertRaises(InstanceError):
                 validate_profile({**selected, "features": {**selected["features"], "herdr_claude": wrong}})
@@ -159,8 +163,14 @@ class InstanceDeclarationTests(unittest.TestCase):
                 expected = selected["channels"] if claude else [selected["channels"][1]]
                 self.assertEqual(config["session_hosts"]["herdr"]["channels"],
                                  dict.fromkeys(expected, "test-" + self.instance_id))
-                self.assertEqual(config["runtime"], {"herdr_turn_enabled": True, "herdr_codex_turn_enabled": True}
-                                 if claude else {"herdr_codex_turn_enabled": True})
+                runtime = {
+                    "herdr_codex_turn_enabled": True,
+                    "herdr_cancel_enabled": True,
+                    "herdr_terminate_enabled": True,
+                }
+                if claude:
+                    runtime["herdr_turn_enabled"] = True
+                self.assertEqual(config["runtime"], runtime)
 
     def test_herdr_codex_requires_boolean_and_live_tui_writer_and_turn(self):
         for overrides in ({"herdr_codex": 1}, {"tui_writer": False}, {"tui_turn": False}):

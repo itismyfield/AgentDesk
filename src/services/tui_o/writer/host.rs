@@ -178,6 +178,7 @@ impl ReadinessClaim {
 
     fn record_startup_failure(&self, detail: &str) {
         locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
+        crate::services::tui_o::store::wake_writer(self.channel);
     }
 }
 
@@ -935,6 +936,7 @@ async fn publish(
         let ready = owned && up && !*stop.borrow();
         readiness.set(channel, ready);
         if ready && !was_ready {
+            crate::services::tui_o::store::wake_writer(channel);
             input_ready();
         }
         was_ready = ready;

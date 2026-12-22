@@ -799,8 +799,11 @@ async fn paste_busy(
     }))
 }
 
-/// A front the drive granted and the owner claimed, carried by value to the turn that starts it,
-/// with the drive's answer once that input settled.
+enum StartRefusal {
+    Host(crate::services::turn_host::HerdrRefusal),
+    MissingWorkspace,
+}
+
 pub(in crate::services::discord) struct OwnerTurn {
     mailbox: ChannelMailboxHandle,
     runtime: Option<Shared>,
@@ -811,7 +814,7 @@ pub(in crate::services::discord) struct OwnerTurn {
     /// What the start's headless turn knows of its pane for the late native read.
     late: LateRead,
     pub(super) recovery: super::start_failure::MissingRecovery,
-    refusal: std::sync::Arc<Mutex<Option<crate::services::turn_host::HerdrRefusal>>>,
+    refusal: std::sync::Arc<Mutex<Option<StartRefusal>>>,
 }
 
 /// Whether the start's session id names the pane it writes to, and whether its fresh or snapshot
@@ -841,7 +844,12 @@ impl OwnerTurn {
         &self,
         refusal: crate::services::turn_host::HerdrRefusal,
     ) {
-        *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(refusal);
+        *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(StartRefusal::Host(refusal));
+    }
+
+    pub(in crate::services::discord) fn missing_workspace(&self) {
+        *self.refusal.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(StartRefusal::MissingWorkspace);
     }
 
     pub(in crate::services::discord) fn read_late(&mut self, clear_binding: bool) {
@@ -1149,7 +1157,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     }
     let typed = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut bootstrap = match typed {
-        Some(crate::services::turn_host::HerdrRefusal::OWriterNotReady) => {
+        Some(StartRefusal::Host(crate::services::turn_host::HerdrRefusal::OWriterNotReady)) => {
             bootstrap_probe(
                 Some(&shared),
                 &shared.provider,
@@ -1160,14 +1168,23 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         }
         _ => None,
     };
-    if let Some(refusal) = typed
-        && let Some(kind) =
-            super::start_failure::confirmed_front(&refusal, &shared, channel, origin).await
-    {
+    let confirmed = match typed {
+        Some(StartRefusal::Host(refusal)) => {
+            super::start_failure::confirmed_front(&refusal, &shared, channel, origin)
+                .await
+                .map(|kind| (kind, refusal.reason_code()))
+        }
+        Some(StartRefusal::MissingWorkspace) => Some((
+            super::start_failure::Kind::ThreadSessionMissing,
+            "thread_workspace_missing",
+        )),
+        None => None,
+    };
+    if let Some((kind, reason)) = confirmed {
         if failed
             .commit(
                 kind,
-                refusal.reason_code().to_owned(),
+                reason.to_owned(),
                 Ok(None),
                 Some(shared.clone()),
                 channel,
@@ -1562,6 +1579,7 @@ fn take_owned(
     reply: Reply,
 ) -> Option<Taken> {
     let host = match turn.host {
+        TurnHost::StreamJson => return None,
         TurnHost::Tmux => "tmux",
         TurnHost::Herdr(_) => "herdr",
         TurnHost::Refused(refusal) => return Some(Taken::Done(Err(refusal.to_string().into()))),
