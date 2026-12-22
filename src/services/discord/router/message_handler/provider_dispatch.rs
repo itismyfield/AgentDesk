@@ -765,7 +765,7 @@ mod herdr {
         fn observe_model(&self, selector: &str, answer: &serde_json::Value) {
             if let Some(shared) = self.shared {
                 crate::services::discord::model_catalog::record_current_claude_model_answer(
-                    shared,
+                    &shared.overrides.model_overrides,
                     crate::services::discord::ChannelId::new(self.channel_id),
                     selector,
                     answer,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
+use crate::services::codex_tui::host_input::run_herdr;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 
 #[test]

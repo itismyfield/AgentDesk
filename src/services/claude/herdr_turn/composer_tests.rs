@@ -1234,7 +1234,13 @@ fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
         ),
     );
     let (mut record, unrelated) = bound_target(&rig, &ready.session);
-    assert!(Pending::capture(&ready.session, unrelated).is_none());
+    assert!(
+        Pending::capture(
+            &ready.session,
+            crate::services::claude_tui::host_input::CompactPane(unrelated)
+        )
+        .is_none()
+    );
     record.execution_nonce.clone_from(nonce);
     record.source_ref.execution_nonce.clone_from(nonce);
     record.expected = Some(rig.expected(nonce));
@@ -1252,7 +1258,11 @@ fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
             capture(&pane("✻ Baked for 2s", "/compact")),
         ],
     );
-    let mut pending = Pending::capture(&ready.session, target).unwrap();
+    let mut pending = Pending::capture(
+        &ready.session,
+        crate::services::claude_tui::host_input::CompactPane(target),
+    )
+    .unwrap();
     let mut poll = || {
         with_composer_permit(&ready.session, |permit| {
             pending.poll(permit, |publish| publish())

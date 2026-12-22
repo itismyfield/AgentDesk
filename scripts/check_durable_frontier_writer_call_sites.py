@@ -15,7 +15,7 @@ WHAT IS PINNED. Three stores write the relay's delivery frontier:
 
   store 1  durable delivery record  src/services/discord/outbound/delivery_record.rs
   store 2  completed-turn ledger    src/services/discord/outbound/completed_turn_ledger.rs
-  store 3  in-memory watermark      src/services/discord/outbound/delivery_record/confirmed_end.rs
+  store 3  in-memory watermark      src/services/discord/outbound/delivery_record/frontier.rs
 
 `EXPECTED_CALL_SITES` below names every public write API of stores 1 and 2 that
 reaches a durable write helper, the one private shadow-mirror funnel body they
@@ -299,7 +299,7 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/relay_health/frontier.rs": 1,
     },
     "TmuxRelayCoord::advance_untyped_frontier": {
-        "src/services/discord/outbound/delivery_record/confirmed_end.rs": 1,
+        "src/services/discord/outbound/delivery_record/frontier.rs": 1,
         "src/services/discord/relay_health/frontier.rs": 1,
         "src/services/discord/turn_bridge/terminal_delivery.rs": 1,
     },

@@ -4,7 +4,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_backend::StreamLineState;
 use std::collections::VecDeque;
 
-use super::super::turn_finalizer::{WatcherToolState, process_watcher_lines};
+use super::super::turn_finalizer::transcript_lines::{WatcherToolState, process_watcher_lines};
 use super::task_notification_context;
 
 mod read_source_marks;

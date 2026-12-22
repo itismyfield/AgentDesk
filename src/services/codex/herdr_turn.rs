@@ -37,8 +37,6 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
-#[cfg(test)]
-use crate::services::codex_tui::host_input::run_herdr;
 use crate::services::codex_tui::host_input::{InputRun, PlanRun, legacy_result, run_guarded_herdr};
 use crate::services::codex_tui::input::{
     PROMPT_READY_CANCELLED_ERROR, pane_looks_ready_for_codex_prompt,
@@ -703,28 +701,30 @@ pub fn options_kept_for_test(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<(
 }
 
 #[cfg(all(test, unix))]
-pub(super) fn verified_composer_for_test(
-    target: &HerdrTarget,
-    wait: Duration,
-) -> Result<String, String> {
-    composer_ready(target, None, wait, ".")
-}
+pub(super) mod verified_support {
+    use super::*;
+    pub(in crate::services::codex) fn verified_composer_for_test(
+        target: &HerdrTarget,
+        wait: Duration,
+    ) -> Result<String, String> {
+        composer_ready(target, None, wait, ".")
+    }
 
-#[cfg(all(test, unix))]
-pub(super) fn verified_read_for_test(
-    turn: &CodexHerdrTurn<'_>,
-    target: &HerdrTarget,
-    path: &Path,
-    sender: Sender<StreamMessage>,
-) -> Result<(), String> {
-    read_reply(
-        turn,
-        target,
-        path,
-        0,
-        "81280700-0000-0000-0000-000000000001".into(),
-        sender,
-    )
+    pub(in crate::services::codex) fn verified_read_for_test(
+        turn: &CodexHerdrTurn<'_>,
+        target: &HerdrTarget,
+        path: &Path,
+        sender: Sender<StreamMessage>,
+    ) -> Result<(), String> {
+        read_reply(
+            turn,
+            target,
+            path,
+            0,
+            "81280700-0000-0000-0000-000000000001".into(),
+            sender,
+        )
+    }
 }
 
 /// Whether a run that submitted nothing left the composer as it was: only a refusal or a cancel

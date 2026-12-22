@@ -458,8 +458,8 @@ fn parsed_watcher_outcome(native: &str) -> (WatcherOutcome, String) {
     let mut buffer = native.to_string();
     let mut state = crate::services::session_backend::StreamLineState::new();
     let mut response = "answer".to_string();
-    let mut tools = super::super::turn_finalizer::WatcherToolState::new();
-    super::super::turn_finalizer::process_watcher_lines_for_turn(
+    let mut tools = super::super::turn_finalizer::transcript_lines::WatcherToolState::new();
+    super::super::turn_finalizer::transcript_lines::process_watcher_lines_for_turn(
         &mut buffer,
         &mut state,
         &mut response,

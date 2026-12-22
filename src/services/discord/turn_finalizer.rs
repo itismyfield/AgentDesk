@@ -54,11 +54,7 @@ mod guarded_finish_residue;
 pub mod operator_release;
 pub mod reconcile;
 pub mod terminal_handler;
-pub(in crate::services::discord) mod transcript_lines;
-pub use transcript_lines::{
-    WatcherToolState, process_watcher_lines, process_watcher_lines_for_turn,
-};
-
+pub mod transcript_lines;
 pub use cleanup::SyntheticClaimSnapshot;
 // #3479 r9: completion-signal enum + pure derivation extracted; re-exported so
 // the `completion_signal_state` method and the watcher-backstop re-check below

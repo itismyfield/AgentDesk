@@ -7,7 +7,15 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 
 use super::intent;
-use super::recovery::{self, Restart, Step};
+use super::intent::{Step, cancel_pending};
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::services::discord) enum Restart {
+    Restarted { continues: bool, told: bool },
+    Admitting { told: bool },
+    Kept(String),
+    Unfinished(String),
+}
+
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::codex::herdr_turn::restart_intent::live_source;
 use crate::services::discord::SharedData;
@@ -198,7 +206,7 @@ async fn restart(
             }
         };
     let Some(registry) = shared.health_registry() else {
-        recovery::cancel(shared, channel, &operation).await;
+        cancel_pending(shared, channel, &operation).await;
         return kept("종료 경로를 사용할 수 없습니다".into());
     };
     let request = OperatorTerminate {
@@ -217,7 +225,7 @@ async fn restart(
     .await;
     let Some(Saved(saved)) = saved else {
         // The execution keeps running: its turn owes nothing and the level stays unsaved.
-        recovery::cancel(shared, channel, &operation).await;
+        cancel_pending(shared, channel, &operation).await;
         return kept(format!(
             "기존 실행을 종료하지 못했습니다({})",
             result.outcome().1
@@ -231,7 +239,7 @@ async fn restart(
         };
         return (done, Some(saved));
     }
-    let restart = match recovery::advance(shared, provider, channel, &operation).await {
+    let restart = match Step::advance(shared, provider, channel, &operation).await {
         Step::Admitted { told } => Restart::Restarted {
             continues: true,
             told,

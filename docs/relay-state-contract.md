@@ -318,7 +318,7 @@ the set comparison.
     (`sym:turn_bridge::terminal_delivery::BridgeDeliveryLease::commit_and_advance`);
   - The session-bound sink uses the shared
     `advance_watcher_confirmed_end` implementation
-    (`sym:outbound::delivery_record::confirmed_end::advance_watcher_confirmed_end`).
+    (`sym:outbound::delivery_record::frontier::advance_watcher_confirmed_end`).
 - Invariant: at the end of a single turn there is exactly one writer of
   the confirmed-end watermark for that turn. The owned delivery path must
   show confirmed delivery before either advancement path runs.

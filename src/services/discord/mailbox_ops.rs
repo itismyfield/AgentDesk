@@ -52,6 +52,7 @@ pub async fn record_turn_stop_tombstone(
         channel_id,
         tmux_session_name,
         reason,
+        super::shared_data::provider_native_output_offset_for_stop,
     )
     .await;
 }

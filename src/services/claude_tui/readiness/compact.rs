@@ -2,7 +2,7 @@
 pub(super) mod completion;
 use super::{evidence, source::Source};
 use crate::services::claude_tui::{composer_lock, host_input, input};
-use crate::services::session_host::HerdrTarget;
+use host_input::CompactPane;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,16 +17,16 @@ pub enum Outcome {
 
 pub(crate) struct Pending {
     source: Source,
-    target: HerdrTarget,
+    target: CompactPane,
     file: Option<(u64, u64)>,
     start: Option<chrono::DateTime<chrono::Utc>>,
     finished: bool,
     submitted: Option<super::Reservation>,
 }
 impl Pending {
-    pub(crate) fn capture(session: &str, target: HerdrTarget) -> Option<Self> {
+    pub(crate) fn capture(session: &str, target: CompactPane) -> Option<Self> {
         let source = Source::current(session, None)?;
-        if source.nonce.as_deref() != Some(target.execution_nonce()) {
+        if source.nonce.as_deref() != Some(target.0.execution_nonce()) {
             return None;
         }
         let file = evidence::Stamp::read(&source.path).map(|stamp| stamp.file);
@@ -112,12 +112,14 @@ impl Pending {
         });
         let controls_clear = || {
             self.target
+                .0
                 .capture_checked(-80)
                 .ok()
                 .is_some_and(|capture| !super::idle::focus_modal(&capture))
         };
         let editable =
             self.target
+                .0
                 .capture_checked(-80)
                 .ok()
                 .is_some_and(|capture| {
@@ -139,14 +141,14 @@ impl Pending {
             }
             return Outcome::Pending;
         }
-        let host = host_input::InputTarget::Herdr(self.target.clone());
+        let host = host_input::InputTarget::Herdr(self.target.0.clone());
         let current = || {
             reservation
                 .as_ref()
                 .is_some_and(|reserved| reserved.current())
         };
-        let gate = input::compact::CurrentPane {
-            pane: &self.target,
+        let gate = host_input::CurrentPane {
+            pane: &self.target.0,
             current: &current,
         };
         match host_input::run_plan(
@@ -190,7 +192,7 @@ impl Pending {
 
 pub(crate) fn spawn(
     session: &str,
-    target: HerdrTarget,
+    target: CompactPane,
     poll: impl Fn(&mut Pending) -> Option<Outcome> + Send + Sync + 'static,
 ) -> bool {
     let Some(mut pending) = Pending::capture(session, target) else {
@@ -216,4 +218,13 @@ pub(crate) fn spawn(
         }
     });
     true
+}
+
+pub trait CompactTurnIdentity: Send + Sync + 'static {
+    fn channel_id(&self) -> u64;
+    fn tmux_session_name(&self) -> &str;
+    fn pending_turn_matches(&self) -> Result<bool, String>;
+    fn herdr_target(&self) -> Option<CompactPane> {
+        None
+    }
 }

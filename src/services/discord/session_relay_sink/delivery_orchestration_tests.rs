@@ -410,7 +410,8 @@ async fn native_codex_restart_sink_fixture() {
         let mut unread = source[cursor as usize..].to_string();
         let mut parser_state = crate::services::session_backend::StreamLineState::new();
         let mut response = row.full_response.clone();
-        let mut tools = crate::services::discord::turn_finalizer::WatcherToolState::new();
+        let mut tools =
+            crate::services::discord::turn_finalizer::transcript_lines::WatcherToolState::new();
         tools.set_provider(&ProviderKind::Codex);
         let decoder = crate::services::discord::native_codex::read_native_codex_state(
             path.to_str().unwrap(),
@@ -425,7 +426,7 @@ async fn native_codex_restart_sink_fixture() {
         tools.restore_native_codex(decoder, &mut response);
         let output_offset = unread.rfind("{\"type\":\"response_item\"").unwrap();
         let output = unread.split_off(output_offset);
-        let pending = crate::services::discord::turn_finalizer::process_watcher_lines_for_turn(
+        let pending = crate::services::discord::turn_finalizer::transcript_lines::process_watcher_lines_for_turn(
             &mut unread,
             &mut parser_state,
             &mut response,
@@ -439,7 +440,7 @@ async fn native_codex_restart_sink_fixture() {
         );
         assert!(unread.is_empty());
         unread.push_str(&output);
-        let parsed = crate::services::discord::turn_finalizer::process_watcher_lines_for_turn(
+        let parsed = crate::services::discord::turn_finalizer::transcript_lines::process_watcher_lines_for_turn(
             &mut unread,
             &mut parser_state,
             &mut response,

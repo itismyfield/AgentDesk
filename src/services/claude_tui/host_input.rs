@@ -660,3 +660,33 @@ mod tests {
         assert!(!run(Err(HostError::Timeout)).unsent());
     }
 }
+
+pub struct CompactPane(pub HerdrTarget);
+pub(crate) struct CurrentPane<'a> {
+    pub(crate) pane: &'a HerdrTarget,
+    pub(crate) current: &'a dyn Fn() -> bool,
+}
+
+impl MutationGate for CurrentPane<'_> {
+    fn admit(&self, session: &str) -> Result<(), InputRefusal> {
+        if !(self.current)() {
+            return Err(InputRefusal::IdentityMismatch);
+        }
+        match self.pane.writes() {
+            0 => self.pane.admit(session),
+            written => self.pane.readmit(session, written),
+        }
+    }
+
+    fn readmit(&self, session: &str, _writes: u64) -> Result<(), InputRefusal> {
+        self.admit(session)
+    }
+
+    fn writes(&self) -> u64 {
+        self.pane.writes()
+    }
+
+    fn discard(&self) {
+        self.pane.discard();
+    }
+}

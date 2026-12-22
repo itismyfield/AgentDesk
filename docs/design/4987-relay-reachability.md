@@ -746,7 +746,7 @@ enum ReachabilityUnknownReason {
 | `stall_shadow_verdict` | **폐기** | shadow(관측 전용) 재분류기. 같은 구조 스냅샷을 다시 분류할 뿐이라 §1.5의 결함을 그대로 상속 | `ReachabilityVerdict`가 shadow 자리를 대체. `stall_verdict.rs:250 classify_health_snapshot_lossy` 호출 제거 |
 | `CaptureAssessment.advancing` | **유지 + 역할 명시** | 현재 **방어적으로만** 사용 [확인 `stall_liveness.rs:364-418`] | 그대로 방어적으로만. **경보 생산 금지를 계약에 명문화** — 이걸 경보로 승격시키는 것이 전형적 증상 패치다 |
 | `DeliveredCommit` / `ConfirmedDeliveryReceipt` | **승격** | 이미 정확한 배달 증거인데 dedup에만 쓰임 (§2.2) | **판정 1급 입력**. E1/E2 |
-| `#4081 fingerprint` | **유지, 승격 금지** | 오판 이력 [확인 `turn_identity.rs`] | dedup 권한만. 배달 증거로 쓰지 않음 |
+| `#4081 fingerprint` | **유지, 승격 금지** | 오판 이력 [T3 이전 판정](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_identity.rs#L333) | dedup 권한만. 배달 증거로 쓰지 않음 |
 | `CompletedTurnLedger` | **유지** | inbound 원장. 직교 | 변경 없음 |
 | out-of-band 워치독 | **승격** (§5) | 유일하게 세 형상 전부 검출 | 판정 권위 부여, 단 out-of-band 유지 |
 
@@ -1440,6 +1440,6 @@ range 집합**을 산출해야 하며, 불일치는 CI 실패다.
 |---|---|---|
 | **S7 (미커버 range 재배달)** | **NO-GO (범위 밖)** | 핫파일 접촉 불가피. [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) 경유 시 #4229 W7b 선행 필수(여유 2줄), `session_relay_sink.rs` 경유 시 #3016 직렬 단독. `relay_auto_heal.rs` redrive 재사용 가능성은 **미검증 [추정]**. **검출이 수용 기준이므로 S7 없이 목표 달성** |
 | **의무 원장의 PostgreSQL 승격** | **NO-GO (범위 밖)** | 계약 §Task-32의 canonical durable admission store는 별도 과제. 승격 시 `migrations/postgres/immutable-checksums.json` 등록이 동반 요구사항 (§8.5) |
-| **`#4081 fingerprint`의 배달 증거 승격** | **NO-GO** | 오판 이력 [확인 `turn_identity.rs`]. dedup 권한으로만 유지 (§2.3-3) |
+| **`#4081 fingerprint`의 배달 증거 승격** | **NO-GO** | 오판 이력 [T3 이전 판정](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_identity.rs#L333). dedup 권한으로만 유지 (§2.3-3) |
 | **워치독의 in-band 흡수** | **NO-GO** | #4381의 핵심 성질(릴레이가 죽어도 알림이 도착)이 소멸. 단방향 sidecar 인테이크로 권위만 부여 (§5) |
 | **S1 시점의 임계값 하드코딩** | **NO-GO** | 근거 없는 값. 관측 후 확정 (§3.4, §A6) |

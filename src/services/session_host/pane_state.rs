@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::session_temp_path;
 use super::session_temp_path_read_only;
 use crate::domain::host_observation::HostKind;
 pub use crate::domain::host_observation::HostKindMarker;
@@ -27,6 +25,7 @@ pub fn read_host_kind_marker(session_name: &str) -> HostKindMarker {
 
 #[cfg(test)]
 mod tests {
+    use super::super::session_temp_path;
     use super::*;
 
     fn marker_path(session: &str) -> String {

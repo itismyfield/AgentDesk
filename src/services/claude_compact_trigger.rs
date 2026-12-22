@@ -10,8 +10,7 @@ use crate::services::claude_compact_context::{
 use crate::services::claude_tui::readiness::compact::{self, Outcome};
 use crate::services::provider::ProviderKind;
 
-mod turn_identity;
-pub use turn_identity::CompactTurnIdentity;
+pub use compact::CompactTurnIdentity;
 
 // The key lives in a private child so only test builds can name it outside this module.
 mod pane_key {

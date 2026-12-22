@@ -1,4 +1,3 @@
-use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
 use crate::services::session_host::resolve_session_temp_path;
 use crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns;
 use poise::serenity_prelude::ChannelId;
@@ -123,35 +122,8 @@ fn prune_recent_turn_stops(stops: &mut VecDeque<RecentTurnStop>, now: std::time:
 }
 
 pub fn tmux_output_offset(tmux_session_name: &str) -> Option<u64> {
-    let (output_path, _) =
-        crate::services::discord::turn_stop::tmux_runtime_paths(tmux_session_name);
+    let output_path = crate::services::session_host::session_temp_path(tmux_session_name, "jsonl");
     std::fs::metadata(output_path).ok().map(|meta| meta.len())
-}
-
-fn provider_native_output_offset_for_stop(
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-) -> Option<u64> {
-    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-    use crate::services::discord::inflight::load_inflight_state_read_only;
-
-    let state = load_inflight_state_read_only(&ProviderKind::Codex, channel_id.get())?;
-    let codex = match parse_provider_and_channel_from_tmux_name(tmux_session_name) {
-        Some((kind, _)) => kind == ProviderKind::Codex,
-        None => state.tmux_session_name.as_deref() == Some(tmux_session_name),
-    };
-    if !codex || state.runtime_kind != Some(CodexTui) {
-        return None;
-    }
-
-    let session_id = state.session_id.as_deref()?;
-    let rollout = crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(session_id)?;
-    std::fs::metadata(rollout).ok().map(|meta| meta.len())
-}
-
-fn tmux_output_offset_for_stop(channel_id: ChannelId, tmux_session_name: &str) -> Option<u64> {
-    provider_native_output_offset_for_stop(channel_id, tmux_session_name)
-        .or_else(|| tmux_output_offset(tmux_session_name))
 }
 
 fn tmux_generation_mtime_for_stop(tmux_session_name: Option<&str>) -> Option<i64> {
@@ -189,8 +161,10 @@ fn tmux_generation_mtime_for_stop(tmux_session_name: Option<&str>) -> Option<i64
 fn stop_output_offset_for_tombstone(
     channel_id: ChannelId,
     tmux_session_name: Option<&str>,
+    native_offset: fn(ChannelId, &str) -> Option<u64>,
 ) -> Option<u64> {
-    tmux_session_name.and_then(|name| tmux_output_offset_for_stop(channel_id, name))
+    tmux_session_name
+        .and_then(|name| native_offset(channel_id, name).or_else(|| tmux_output_offset(name)))
 }
 
 /// Why a cancel tombstone has no authoritative wrapper incarnation. The two
@@ -212,9 +186,11 @@ pub async fn record_recent_turn_stop(
     channel_id: ChannelId,
     tmux_session_name: Option<&str>,
     reason: &str,
+    native_offset: fn(ChannelId, &str) -> Option<u64>,
 ) {
     let stop_generation_mtime_ns = tmux_generation_mtime_for_stop(tmux_session_name);
-    let stop_output_offset = stop_output_offset_for_tombstone(channel_id, tmux_session_name);
+    let stop_output_offset =
+        stop_output_offset_for_tombstone(channel_id, tmux_session_name, native_offset);
     if let Some(session) = tmux_session_name
         && stop_generation_mtime_ns.is_none()
     {
@@ -623,7 +599,11 @@ mod recent_turn_stop_range_tests {
         // This is the mutation point — gating the offset on the generation (the
         // pre-#5176 behaviour) puts `None` here and disarms the boundary below.
         assert_eq!(
-            stop_output_offset_for_tombstone(channel_id, Some(tmux_session_name)),
+            stop_output_offset_for_tombstone(
+                channel_id,
+                Some(tmux_session_name),
+                crate::services::discord::shared_data::provider_native_output_offset_for_stop
+            ),
             Some(512),
             "the stop offset is not a fact about the wrapper incarnation"
         );

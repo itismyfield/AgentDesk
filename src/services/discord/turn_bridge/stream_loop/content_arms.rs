@@ -556,7 +556,7 @@ pub(super) async fn handle_stream_content_message(
                                 inflight_state.turn_source,
                                 inflight_state.tmux_session_name.as_deref(),
                             ) && let Some(managed_turn) = crate::services::discord::ManagedCompactTurnIdentity::capture_hosted(
-                                inflight_state, &shared_owned,
+                                inflight_state, shared_owned.pg_pool.as_ref(), &shared_owned.token_hash,
                             ).await {
                                 let _ = crate::services::claude_compact_trigger::observe_active_usage(
                                     managed_turn,

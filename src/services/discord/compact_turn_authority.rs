@@ -50,7 +50,8 @@ impl ManagedCompactTurnIdentity {
 
     pub(super) async fn capture_hosted(
         state: &InflightTurnState,
-        shared: &super::SharedData,
+        pool: Option<&sqlx::PgPool>,
+        token_hash: &str,
     ) -> Option<Self> {
         use crate::db::dispatched_session_canonical_identity::{
             CanonicalSessionIdentity, SessionIdentityKind,
@@ -60,7 +61,7 @@ impl ManagedCompactTurnIdentity {
         };
 
         let mut identity = Self::capture(state)?;
-        let pool = shared.pg_pool.as_ref()?;
+        let pool = pool?;
         let row_id = state.hosted_record_id?;
         let nonce = state.hosted_execution_nonce.as_deref()?;
         let channel = state.channel_id.to_string();
@@ -70,7 +71,7 @@ impl ManagedCompactTurnIdentity {
                 provider: "claude",
                 identity: CanonicalSessionIdentity {
                     kind: SessionIdentityKind::DiscordChannel,
-                    discord_token_hash: &shared.token_hash,
+                    discord_token_hash: token_hash,
                     channel_id: &channel,
                 },
             },
@@ -124,8 +125,10 @@ impl CompactTurnIdentity for ManagedCompactTurnIdentity {
         pending_managed_turn_matches(self)
     }
 
-    fn herdr_target(&self) -> Option<crate::services::session_host::HerdrTarget> {
-        self.target.as_ref().map(|(_, target)| target.clone())
+    fn herdr_target(&self) -> Option<crate::services::claude_tui::host_input::CompactPane> {
+        self.target
+            .as_ref()
+            .map(|(_, target)| crate::services::claude_tui::host_input::CompactPane(target.clone()))
     }
 }
 

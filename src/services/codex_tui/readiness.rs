@@ -10,9 +10,9 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::busy_inject::{NativeEnd, read_latest_turn};
+use crate::domain::host_observation::HostLiveness;
 use crate::services::claude_tui::activity::processes::Descendants;
 use crate::services::claude_tui::hook_server::HookEventKind;
-use crate::services::session_host::HostLiveness;
 use crate::services::tui_prompt_dedupe::binding_context::{self as context, BindingContext};
 
 /// UserPromptSubmit evidence with no readable turn start expires once the rollout has been this

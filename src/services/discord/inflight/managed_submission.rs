@@ -86,13 +86,6 @@ pub(super) fn carry_forward(
     };
 }
 
-impl InflightTurnState {
-    pub(in crate::services::discord) fn has_native_herdr_input(&self) -> bool {
-        matches!(&self.host_locator, Some(super::host_locator::PersistedHostLocator::Known(locator))
-            if locator.host_kind == crate::services::session_host::HostKind::Herdr)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

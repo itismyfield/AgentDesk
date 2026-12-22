@@ -107,9 +107,3 @@ impl Drop for InjectedPresenceGuard {
         injected.remove(&self.key);
     }
 }
-
-#[cfg(unix)]
-#[path = "test_support/fake_tmux_tests.rs"]
-mod fake_tmux;
-#[cfg(unix)]
-pub use fake_tmux::FakeTmux;

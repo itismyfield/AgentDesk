@@ -372,12 +372,12 @@ pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
 }
 
 pub(in crate::services::discord) fn record_current_claude_model_answer(
-    shared: &super::SharedData,
+    models: &dashmap::DashMap<poise::serenity_prelude::ChannelId, String>,
     channel: poise::serenity_prelude::ChannelId,
     selector: &str,
     answer: &serde_json::Value,
 ) {
-    if let Some(current) = shared.overrides.model_overrides.get(&channel)
+    if let Some(current) = models.get(&channel)
         && current.as_str() == selector
     {
         claude::record_claude_model_observation(selector, answer);

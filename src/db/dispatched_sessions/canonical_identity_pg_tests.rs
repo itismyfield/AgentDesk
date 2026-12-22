@@ -2281,9 +2281,7 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
             .await
             .unwrap()
             .unwrap();
-        assert!(
-            crate::services::dispatched_sessions::hosted_cleanup::cleanup_row_deletable(&candidate)
-        );
+        assert!(candidate.record_deletable());
         match change {
             "raw" => set_raw(&pool, &key, Some(wire(&pending(&owner(&channel), "new")))).await,
             "status" => {
@@ -2318,9 +2316,7 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        crate::services::dispatched_sessions::hosted_cleanup::cleanup_row_deletable(&candidate)
-    );
+    assert!(candidate.record_deletable());
     set_raw(&pool, key, Some(wire(&pending(&owner("434"), "new")))).await;
     let result = apply_session_delete_pg(&pool, key, Some(&candidate)).await;
     assert!(result.is_err_and(|error| error.contains("changed after its hosted execution check")));

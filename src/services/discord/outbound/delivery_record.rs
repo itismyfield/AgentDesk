@@ -2291,11 +2291,6 @@ pub mod terminal_long_chunks;
 pub mod utf8_chunk_decoder;
 
 #[cfg(unix)]
-#[path = "delivery_record/confirmed_end.rs"]
-mod confirmed_end;
+pub(in crate::services::discord) use frontier::advance_watcher_confirmed_end_for_generation;
 #[cfg(unix)]
-pub use confirmed_end::{WatcherDeliveryTarget, advance_watcher_confirmed_end};
-#[cfg(unix)]
-pub(in crate::services::discord) use confirmed_end::{
-    advance_watcher_confirmed_end_for_generation, record_watcher_invariant,
-};
+pub use frontier::{WatcherDeliveryTarget, advance_watcher_confirmed_end};

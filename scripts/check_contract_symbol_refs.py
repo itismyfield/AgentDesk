@@ -165,7 +165,7 @@ REFERENCE_SOURCE_MODULES: dict[str, tuple[str, ...]] = {
     "mailbox_finish.rs": ("mailbox_finish",),
     "session_relay_sink.rs": ("session_relay_sink",),
     "formatting.rs": ("formatting",),
-    "outbound/delivery_record/confirmed_end.rs": ("outbound", "delivery_record", "confirmed_end"),
+    "outbound/delivery_record/frontier.rs": ("outbound", "delivery_record", "frontier"),
 }
 
 DEFAULT_REFERENCE_SOURCES: tuple[Path, ...] = tuple(

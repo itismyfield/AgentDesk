@@ -152,7 +152,9 @@ impl Drop for Rig {
 
 #[tokio::test]
 async fn same_tool_hook_is_busy_across_narrow_resize_footer_and_capture_failure() {
-    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _config =
+        crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
     let r = Rig::new();
     r.hook("PreToolUse").await;
     let ports = LivePorts {

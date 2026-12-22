@@ -1,24 +1,8 @@
 //! The gated content write returns before Source and provider completion observation.
 use super::*;
+use crate::services::claude::host_poll_probe;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
-use crate::services::provider::SessionProbe;
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
-
-fn host_poll_probe(runtime_kind: Option<RuntimeHandoffKind>, transcript: &str) -> SessionProbe {
-    let transcript = PathBuf::from(transcript);
-    SessionProbe::new(
-        || true,
-        move || {
-            crate::services::tui_turn_state::jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                runtime_kind,
-                &transcript,
-                None,
-            )
-            .is_some_and(crate::services::tui_turn_state::TuiReadyState::is_ready)
-        },
-    )
-}
 
 mod submitted {
     use super::Attached;

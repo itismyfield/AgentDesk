@@ -63,9 +63,7 @@ where
         let Some(key) = row.session_key.clone() else {
             continue;
         };
-        if !super::cleanup_row_deletable(&row)
-            || !idle_cleanup_session_is_unoccupied(pool, &key).await
-        {
+        if !row.record_deletable() || !idle_cleanup_session_is_unoccupied(pool, &key).await {
             continue;
         }
         if !witness(key.clone()).await {

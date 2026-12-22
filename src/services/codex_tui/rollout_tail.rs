@@ -12,8 +12,6 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-#[cfg(test)]
-use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
 use crate::services::agent_protocol::StreamMessage;
@@ -489,6 +487,7 @@ mod tests {
     use std::collections::HashSet;
     use std::io::Write;
     use std::sync::mpsc;
+    use std::time::SystemTime;
 
     #[test]
     fn codex_liveness_confirmed_death_requires_three_probes() {

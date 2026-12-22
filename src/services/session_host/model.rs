@@ -1,6 +1,6 @@
 use crate::services::session_host::SessionPresence;
 
-pub use crate::domain::host_observation::HostKind;
+pub use crate::domain::host_observation::{HostKind, HostLiveness};
 
 /// Key a host finds a session by. The tmux name doubles as the process-registry
 /// key; a Herdr ref holds only the pane id, its endpoint lives on the host.
@@ -34,22 +34,6 @@ impl<'a> HostSessionRef<'a> {
     }
 }
 
-/// One-to-one with `SessionPresence`; no reverse mapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostPresence {
-    Present,
-    Missing,
-    ProbeFailed,
-}
-
-/// One-to-one with `platform::tmux::PaneLiveness`; no reverse mapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostLiveness {
-    Live,
-    DeadOrAbsent,
-    ProbeError,
-}
-
 impl From<SessionPresence> for HostPresence {
     fn from(value: SessionPresence) -> Self {
         match value {
@@ -57,12 +41,6 @@ impl From<SessionPresence> for HostPresence {
             SessionPresence::Missing => Self::Missing,
             SessionPresence::ProbeFailed => Self::ProbeFailed,
         }
-    }
-}
-
-impl From<bool> for HostLiveness {
-    fn from(live: bool) -> Self {
-        if live { Self::Live } else { Self::DeadOrAbsent }
     }
 }
 

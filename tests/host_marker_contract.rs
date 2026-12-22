@@ -1,4 +1,4 @@
-use adk_runtime::config::TestRuntimeRootGuard;
+use adk_runtime::config;
 use adk_runtime::services::session_host::{
     HostKind, HostKindMarker, HostMutation, HostRefusal, HostSessionRef, host_for,
     read_host_kind_marker, resolve_session_temp_path, session_temp_path_read_only,
@@ -7,7 +7,7 @@ use std::{fs, path::PathBuf};
 
 #[test]
 fn unknown_host_marker_does_not_fall_back_to_a_host() {
-    let root = TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::new();
     let session = "AgentDesk-host-marker-conservation";
     let marker = PathBuf::from(session_temp_path_read_only(session, "host_kind"));
     assert_eq!(read_host_kind_marker(session), HostKindMarker::Absent);
@@ -26,7 +26,7 @@ fn unknown_host_marker_does_not_fall_back_to_a_host() {
 fn readonly_execution_marker_resolution_does_not_create_or_normalize_sessions() {
     use std::os::unix::fs::PermissionsExt;
 
-    let root = TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::new();
     let session = format!("AgentDesk-execution-marker-{}", uuid::Uuid::new_v4());
     let nonce = PathBuf::from(session_temp_path_read_only(&session, "spawn_nonce"));
     let sessions = root.path().join("runtime/sessions");

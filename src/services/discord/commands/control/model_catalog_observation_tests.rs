@@ -62,7 +62,12 @@ fn apply(
         SESSION,
         witness,
     ) {
-        record_current_claude_model_answer(shared, ChannelId::new(CHANNEL), selector, &answer);
+        record_current_claude_model_answer(
+            &shared.overrides.model_overrides,
+            ChannelId::new(CHANNEL),
+            selector,
+            &answer,
+        );
     }
 }
 

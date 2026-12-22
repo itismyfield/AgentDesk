@@ -3,7 +3,6 @@
 pub(super) mod prepared;
 
 use super::*;
-use crate::services::process::shell_escape;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
 #[cfg(unix)]
@@ -149,7 +148,7 @@ pub(crate) fn prepare_claude_herdr_launch(
     }
     Ok(HerdrLaunchCommand {
         cwd: working_dir_path.to_path_buf(),
-        command: format!("bash {}", shell_escape(&path.display().to_string())),
+        command: crate::services::claude_tui::session::launch_script_command(&path),
     })
 }
 

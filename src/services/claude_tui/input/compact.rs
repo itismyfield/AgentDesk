@@ -4,7 +4,7 @@ use super::{
 };
 use crate::services::claude_tui::{
     composer_lock,
-    host_input::{InputRefusal, InputRun, InputTarget, MutationGate, run_plan},
+    host_input::{CurrentPane, InputRefusal, InputRun, InputTarget, run_plan},
     readiness,
 };
 use crate::services::session_host::HerdrTarget;
@@ -95,34 +95,5 @@ fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> 
             };
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-pub(crate) struct CurrentPane<'a> {
-    pub(crate) pane: &'a HerdrTarget,
-    pub(crate) current: &'a dyn Fn() -> bool,
-}
-
-impl MutationGate for CurrentPane<'_> {
-    fn admit(&self, session: &str) -> Result<(), InputRefusal> {
-        if !(self.current)() {
-            return Err(InputRefusal::IdentityMismatch);
-        }
-        match self.pane.writes() {
-            0 => self.pane.admit(session),
-            written => self.pane.readmit(session, written),
-        }
-    }
-
-    fn readmit(&self, session: &str, _writes: u64) -> Result<(), InputRefusal> {
-        self.admit(session)
-    }
-
-    fn writes(&self) -> u64 {
-        self.pane.writes()
-    }
-
-    fn discard(&self) {
-        self.pane.discard();
     }
 }

@@ -959,12 +959,8 @@ impl Effects for LiveEffects {
             return None;
         }
         let channel_id = ChannelId::new(channel);
-        let session = super::activity::unbound::herdr_bound::admitted(
-            &self.shared,
-            &self.provider,
-            channel_id,
-        )
-        .await?;
+        let session =
+            super::activity::admitted_session(&self.shared, &self.provider, channel_id).await?;
         let found = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)?;
         Some((session, found.relay_output_path().to_string()))
     }

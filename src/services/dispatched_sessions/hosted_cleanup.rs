@@ -8,15 +8,12 @@ use crate::db::dispatched_sessions::hosted_execution::{
     load_disconnected_cleanup_rows_pg, load_session_delete_candidate_pg, wait_out_row_lock_pg,
 };
 use crate::db::dispatched_sessions::{DeleteSessionResult, apply_session_delete_pg};
-pub fn cleanup_row_deletable(row: &CleanupRow) -> bool {
-    !row.is_legacy() && row.record_deletable()
-}
 
 pub async fn cleanup_disconnected_sessions_pg(pool: &PgPool) -> Result<u64, String> {
     let judged = load_disconnected_cleanup_rows_pg(pool)
         .await?
         .into_iter()
-        .filter(cleanup_row_deletable)
+        .filter(CleanupRow::record_deletable)
         .collect::<Vec<_>>();
     delete_disconnected_sessions_pg(pool, &judged).await
 }
@@ -47,7 +44,7 @@ async fn judge_session_delete_pg(
 }
 
 fn refuse_kept_row(row: &CleanupRow) -> Result<(), String> {
-    if cleanup_row_deletable(row) {
+    if row.record_deletable() {
         return Ok(());
     }
     Err(format!(

@@ -90,113 +90,12 @@ pub fn pane_looks_ready_for_codex_prompt(pane: &str) -> bool {
     Composer::parse(pane).prompt_ready()
 }
 
-#[cfg(test)]
-const CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(90);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexPaneBusySignal {
     Fresh,
     Idle,
     Expired,
     Unavailable,
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-pub(crate) struct CodexPaneBusySignalTracker {
-    last_marker: Option<String>,
-    last_marker_changed_at: Option<std::time::Instant>,
-    freshness: std::time::Duration,
-}
-
-#[cfg(test)]
-impl Default for CodexPaneBusySignalTracker {
-    fn default() -> Self {
-        Self::with_freshness(CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS)
-    }
-}
-
-#[cfg(test)]
-impl CodexPaneBusySignalTracker {
-    pub(crate) fn with_freshness(freshness: std::time::Duration) -> Self {
-        Self {
-            last_marker: None,
-            last_marker_changed_at: None,
-            freshness,
-        }
-    }
-
-    pub(crate) fn observe_capture_at(
-        &mut self,
-        pane: &str,
-        observed_at: std::time::Instant,
-    ) -> CodexPaneBusySignal {
-        let Some(marker) = Composer::parse(pane).active_marker() else {
-            self.last_marker = None;
-            self.last_marker_changed_at = None;
-            return CodexPaneBusySignal::Idle;
-        };
-        let marker = normalize_codex_active_turn_marker(marker);
-
-        if self.last_marker.as_deref() != Some(marker.as_str()) {
-            self.last_marker = Some(marker);
-            self.last_marker_changed_at = Some(observed_at);
-            return CodexPaneBusySignal::Fresh;
-        }
-
-        if self
-            .last_marker_changed_at
-            .is_some_and(|changed_at| observed_at.duration_since(changed_at) <= self.freshness)
-        {
-            CodexPaneBusySignal::Fresh
-        } else {
-            CodexPaneBusySignal::Expired
-        }
-    }
-}
-
-#[cfg(test)]
-fn normalize_codex_active_turn_marker(marker: &str) -> String {
-    let Some(open_paren) = marker.find('(') else {
-        return marker.to_string();
-    };
-    let elapsed_start = open_paren + 1;
-    let Some(separator_offset) = marker[elapsed_start..].find('•') else {
-        return marker.to_string();
-    };
-    let elapsed_end = elapsed_start + separator_offset;
-    let elapsed = marker[elapsed_start..elapsed_end].trim();
-    if !codex_elapsed_time_component(elapsed) {
-        return marker.to_string();
-    }
-
-    format!(
-        "{}(<elapsed> {}",
-        &marker[..open_paren],
-        &marker[elapsed_end..]
-    )
-}
-
-#[cfg(test)]
-fn codex_elapsed_time_component(candidate: &str) -> bool {
-    let mut rest = candidate;
-    let mut components = 0;
-    for suffix in ['h', 'm', 's'] {
-        let digits = rest.chars().take_while(|ch| ch.is_ascii_digit()).count();
-        if digits == 0 {
-            continue;
-        }
-        let (number, after_number) = rest.split_at(digits);
-        let Some(after_suffix) = after_number.strip_prefix(suffix) else {
-            continue;
-        };
-        if number.parse::<u64>().is_err() {
-            return false;
-        }
-        components += 1;
-        rest = after_suffix.trim_start();
-    }
-    components > 0 && rest.is_empty()
 }
 
 fn prompt_ready_debug_tail(pane: &str) -> String {
@@ -235,6 +134,101 @@ fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS: std::time::Duration =
+        std::time::Duration::from_secs(90);
+
+    #[derive(Debug)]
+    pub(crate) struct CodexPaneBusySignalTracker {
+        last_marker: Option<String>,
+        last_marker_changed_at: Option<std::time::Instant>,
+        freshness: std::time::Duration,
+    }
+
+    impl Default for CodexPaneBusySignalTracker {
+        fn default() -> Self {
+            Self::with_freshness(CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS)
+        }
+    }
+
+    impl CodexPaneBusySignalTracker {
+        pub(crate) fn with_freshness(freshness: std::time::Duration) -> Self {
+            Self {
+                last_marker: None,
+                last_marker_changed_at: None,
+                freshness,
+            }
+        }
+
+        pub(crate) fn observe_capture_at(
+            &mut self,
+            pane: &str,
+            observed_at: std::time::Instant,
+        ) -> CodexPaneBusySignal {
+            let Some(marker) = Composer::parse(pane).active_marker() else {
+                self.last_marker = None;
+                self.last_marker_changed_at = None;
+                return CodexPaneBusySignal::Idle;
+            };
+            let marker = normalize_codex_active_turn_marker(marker);
+
+            if self.last_marker.as_deref() != Some(marker.as_str()) {
+                self.last_marker = Some(marker);
+                self.last_marker_changed_at = Some(observed_at);
+                return CodexPaneBusySignal::Fresh;
+            }
+
+            if self
+                .last_marker_changed_at
+                .is_some_and(|changed_at| observed_at.duration_since(changed_at) <= self.freshness)
+            {
+                CodexPaneBusySignal::Fresh
+            } else {
+                CodexPaneBusySignal::Expired
+            }
+        }
+    }
+
+    fn normalize_codex_active_turn_marker(marker: &str) -> String {
+        let Some(open_paren) = marker.find('(') else {
+            return marker.to_string();
+        };
+        let elapsed_start = open_paren + 1;
+        let Some(separator_offset) = marker[elapsed_start..].find('•') else {
+            return marker.to_string();
+        };
+        let elapsed_end = elapsed_start + separator_offset;
+        let elapsed = marker[elapsed_start..elapsed_end].trim();
+        if !codex_elapsed_time_component(elapsed) {
+            return marker.to_string();
+        }
+
+        format!(
+            "{}(<elapsed> {}",
+            &marker[..open_paren],
+            &marker[elapsed_end..]
+        )
+    }
+
+    fn codex_elapsed_time_component(candidate: &str) -> bool {
+        let mut rest = candidate;
+        let mut components = 0;
+        for suffix in ['h', 'm', 's'] {
+            let digits = rest.chars().take_while(|ch| ch.is_ascii_digit()).count();
+            if digits == 0 {
+                continue;
+            }
+            let (number, after_number) = rest.split_at(digits);
+            let Some(after_suffix) = after_number.strip_prefix(suffix) else {
+                continue;
+            };
+            if number.parse::<u64>().is_err() {
+                return false;
+            }
+            components += 1;
+            rest = after_suffix.trim_start();
+        }
+        components > 0 && rest.is_empty()
+    }
 
     fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
         submission::prompt_readiness_from_ansi_pane(pane).0

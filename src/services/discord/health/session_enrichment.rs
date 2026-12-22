@@ -58,7 +58,7 @@ impl SessionEnrichment {
         #[cfg(unix)]
         let tmux_session = match provider {
             Some(provider) => {
-                crate::services::discord::turn_presence::activity::unbound::herdr_bound::admitted(
+                crate::services::discord::turn_presence::activity::admitted_session(
                     shared, provider, channel,
                 )
                 .await

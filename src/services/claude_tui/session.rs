@@ -785,3 +785,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&files.launch_script_path);
     }
 }
+
+pub(crate) fn launch_script_command(path: &Path) -> String {
+    format!("bash {}", shell_escape(&path.display().to_string()))
+}

@@ -25,8 +25,6 @@ use std::sync::{LazyLock, Mutex};
 
 use crate::services::claude_tui::busy_inject::screen as claude_screen;
 pub use crate::services::claude_tui::busy_inject::screen::CLAUDE_TUI_READINESS_SCAN_LINES;
-#[cfg(test)]
-use crate::services::session_host;
 use crate::services::session_host::{
     CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
     legacy_tmp_session_path, session_temp_path, with_tmux_source_authority,
@@ -1837,6 +1835,7 @@ Claude Code v2.1.141
 #[cfg(test)]
 mod sentinel_tests {
     use super::*;
+    use crate::services::session_host;
 
     /// `true` when `line` is a Claude TUI spinner progress footer: a leading spinner
     /// glyph (the rotating set the TUI cycles through) directly followed by a work

@@ -471,7 +471,7 @@ async fn read_now(
         _ => return unstamped(observed(Activity::Unknown, "provider_unsupported")),
     };
     #[cfg(unix)]
-    let bound = unbound::herdr_bound::admitted(shared, provider, channel).await;
+    let bound = admitted_session(shared, provider, channel).await;
     #[cfg(not(unix))]
     let bound: Option<String> = None;
     #[cfg(unix)]
@@ -1076,3 +1076,36 @@ mod effort_restart_baseline_tests;
 
 #[cfg(all(test, unix))]
 mod claude_activity_tests;
+
+#[cfg(unix)]
+pub async fn admitted_session(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<String> {
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+    };
+    use crate::services::session_host::thread_host::{reattach_route, reattach_route_is_current};
+    let route = reattach_route(channel.get())?;
+    let token_hash = &shared.token_hash;
+    let channel_text = channel.to_string();
+    let identity = CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: token_hash,
+        channel_id: &channel_text,
+    };
+    let key = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity,
+    };
+    let HostedLookup::Found(found) = load_hosted_execution_pg(shared.pg_pool.as_ref()?, key).await
+    else {
+        return None;
+    };
+    reattach_route_is_current(channel.get(), provider, &route).then_some(())?;
+    unbound::herdr_bound::admitted_at(shared, provider, channel, &found, &route.endpoint)
+}

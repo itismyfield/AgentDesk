@@ -219,7 +219,7 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     admit_herdr_execution(&name, "restarted");
     let provider = ProviderKind::Claude;
     let admitted = || {
-        crate::services::discord::turn_presence::activity::unbound::herdr_bound::admitted(
+        crate::services::discord::turn_presence::activity::admitted_session(
             &rig.shared,
             &provider,
             rig.channel,

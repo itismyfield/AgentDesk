@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::intent::{Intent, record, stored};
+use super::intent::{Intent, Step, cancel_pending, record, stored};
 use super::{notice, witness};
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
@@ -56,12 +56,12 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         }
         match super::herdr::ended(shared, provider, channel, nonce).await {
             None => return false,
-            Some(false) => return cancel(shared, channel, &intent.operation).await,
+            Some(false) => return cancel_pending(shared, channel, &intent.operation).await,
             Some(true) => {}
         }
         super::super::control::consume_reflected(shared, provider, channel).await;
     }
-    let step = advance(shared, provider, channel, &intent.operation).await;
+    let step = Step::advance(shared, provider, channel, &intent.operation).await;
     if let Step::Unproven(error) | Step::Refused(error) = step {
         tracing::warn!(channel_id = channel.get(), %error, "owed effort continuation not admitted");
     }
@@ -75,22 +75,6 @@ pub(in crate::services::discord) fn kick(shared: &Arc<SharedData>, channel: Chan
     tokio::spawn(async move { resume_owed(&shared, channel).await });
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum Restart {
-    Restarted { continues: bool, told: bool },
-    Admitting { told: bool },
-    Kept(String),
-    Unfinished(String),
-}
-
-pub(super) enum Step {
-    Admitted { told: bool },
-    Admitting { told: bool },
-    Unproven(String),
-    Cancelled,
-    Refused(String),
-}
-
 pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Option<Intent>, bool) {
     let Some(mailbox) = shared.mailbox_peek(channel) else {
         return (None, false);
@@ -102,69 +86,60 @@ pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Optio
     read.await.unwrap_or((None, false))
 }
 
-pub(super) async fn cancel(shared: &Arc<SharedData>, channel: ChannelId, operation: &str) -> bool {
-    match super::intent::cancel(shared, channel, operation.to_owned()).await {
-        Ok(cancelled) => cancelled,
-        Err(error) => {
-            tracing::warn!(channel_id = channel.get(), %error, "effort intent not cancelled");
-            false
+impl Step {
+    pub(super) async fn advance(
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        operation: &str,
+    ) -> Step {
+        let Some(intent) = stored(shared, channel).await else {
+            return Step::Refused("자동 이어하기 기록이 없습니다".into());
+        };
+        if intent.operation != operation {
+            return Step::Refused("다른 재기동이 자동 이어하기를 맡았습니다".into());
         }
-    }
-}
-
-pub(super) async fn advance(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    operation: &str,
-) -> Step {
-    let Some(intent) = stored(shared, channel).await else {
-        return Step::Refused("자동 이어하기 기록이 없습니다".into());
-    };
-    if intent.operation != operation {
-        return Step::Refused("다른 재기동이 자동 이어하기를 맡았습니다".into());
-    }
-    if intent.cancelled {
-        return Step::Cancelled;
-    }
-    let Some(episode) = intent.interrupted_episode.clone() else {
-        return Step::Refused("중단한 턴이 없습니다".into());
-    };
-    if !intent.ready {
-        if let Some(cut) = &intent.cut {
-            let at = (channel.get(), cut.tmux.clone(), intent.operation.clone());
-            if let Err(error) = end_record(provider, at).await {
-                tracing::warn!(channel_id = channel.get(), %error, "effort restart end unproven");
-                return Step::Unproven(error);
+        if intent.cancelled {
+            return Step::Cancelled;
+        }
+        let Some(episode) = intent.interrupted_episode.clone() else {
+            return Step::Refused("중단한 턴이 없습니다".into());
+        };
+        if !intent.ready {
+            if let Some(cut) = &intent.cut {
+                let at = (channel.get(), cut.tmux.clone(), intent.operation.clone());
+                if let Err(error) = end_record(provider, at).await {
+                    tracing::warn!(channel_id = channel.get(), %error, "effort restart end unproven");
+                    return Step::Unproven(error);
+                }
+            }
+            let request = Request {
+                ready: true,
+                cut: None,
+                ..request_of(&intent)
+            };
+            match record(shared, channel, request).await {
+                Ok(ready) if ready.cancelled => return Step::Cancelled,
+                Ok(_) => {}
+                Err(reason) if reason.contains("cancelled") => return Step::Cancelled,
+                Err(reason) => return Step::Refused(reason),
             }
         }
-        let request = Request {
-            ready: true,
-            cut: None,
-            ..request_of(&intent)
+        let told = match shared.pg_pool.as_ref() {
+            Some(pool) => {
+                let staged = notice::interrupted(pool, provider.as_str(), channel.get(), &episode);
+                staged.await.is_ok()
+            }
+            None => false,
         };
-        match record(shared, channel, request).await {
-            Ok(ready) if ready.cancelled => return Step::Cancelled,
-            Ok(_) => {}
-            Err(reason) if reason.contains("cancelled") => return Step::Cancelled,
-            Err(reason) => return Step::Refused(reason),
+        match admit(shared, provider, channel, &intent).await {
+            Admission::Accepted => Step::Admitted { told },
+            Admission::Pending => Step::Admitting { told },
+            Admission::Rejected(reason) if reason.contains("cancelled") => Step::Cancelled,
+            Admission::Rejected(reason) => Step::Refused(reason),
         }
-    }
-    let told = match shared.pg_pool.as_ref() {
-        Some(pool) => {
-            let staged = notice::interrupted(pool, provider.as_str(), channel.get(), &episode);
-            staged.await.is_ok()
-        }
-        None => false,
-    };
-    match admit(shared, provider, channel, &intent).await {
-        Admission::Accepted => Step::Admitted { told },
-        Admission::Pending => Step::Admitting { told },
-        Admission::Rejected(reason) if reason.contains("cancelled") => Step::Cancelled,
-        Admission::Rejected(reason) => Step::Refused(reason),
     }
 }
-
 fn request_of(intent: &Intent) -> Request {
     Request {
         operation: intent.operation.clone(),

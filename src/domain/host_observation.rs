@@ -30,3 +30,23 @@ pub enum HostKindMarker {
     /// Present but unreadable; never reported as absent.
     ReadFailed(String),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostPresence {
+    Present,
+    Missing,
+    ProbeFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostLiveness {
+    Live,
+    DeadOrAbsent,
+    ProbeError,
+}
+
+impl From<bool> for HostLiveness {
+    fn from(live: bool) -> Self {
+        if live { Self::Live } else { Self::DeadOrAbsent }
+    }
+}

@@ -1,6 +1,5 @@
 //! Read-only termination evidence for a retired execution, separate from live input targets.
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReturnEndRefusal {
@@ -115,10 +114,7 @@ impl RetiredEnd {
         record: &HostedExecution,
         os: Arc<dyn ProcessOs>,
     ) -> Result<Self, ReturnEndRefusal> {
-        if !matches!(
-            HostedRecord::decode(serde_json::to_value(record).ok().as_ref()),
-            HostedRecord::Known(ref known) if known.state == HostedState::Retired
-        ) {
+        if record.state != HostedState::Retired || !record.is_consistent() {
             return Err(ReturnEndRefusal::NotRetired);
         }
         let location = record

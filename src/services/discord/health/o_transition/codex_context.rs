@@ -2,7 +2,7 @@
 use super::codex_census as census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::{
-    SharedData, health::HealthRegistry, turn_presence::activity::unbound::herdr_bound,
+    SharedData, health::HealthRegistry, turn_presence::activity::admitted_session,
 };
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use crate::services::tmux_common as tc;
@@ -72,7 +72,7 @@ pub(super) async fn prepare(
 }
 
 async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepared, Unavailable> {
-    let tmux = herdr_bound::admitted(
+    let tmux = admitted_session(
         &shared,
         &crate::services::provider::ProviderKind::Codex,
         ChannelId::new(channel),

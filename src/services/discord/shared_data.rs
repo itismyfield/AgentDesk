@@ -571,3 +571,26 @@ impl SharedData {
                 })
     }
 }
+
+#[cfg(unix)]
+pub(super) fn provider_native_output_offset_for_stop(
+    channel_id: ChannelId,
+    tmux_session_name: &str,
+) -> Option<u64> {
+    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+    use crate::services::discord::inflight::load_inflight_state_read_only;
+    use crate::services::provider::parse_provider_and_channel_from_tmux_name;
+
+    let state = load_inflight_state_read_only(&ProviderKind::Codex, channel_id.get())?;
+    let codex = match parse_provider_and_channel_from_tmux_name(tmux_session_name) {
+        Some((kind, _)) => kind == ProviderKind::Codex,
+        None => state.tmux_session_name.as_deref() == Some(tmux_session_name),
+    };
+    if !codex || state.runtime_kind != Some(CodexTui) {
+        return None;
+    }
+
+    let session_id = state.session_id.as_deref()?;
+    let rollout = crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(session_id)?;
+    std::fs::metadata(rollout).ok().map(|meta| meta.len())
+}

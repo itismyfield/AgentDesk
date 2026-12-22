@@ -778,7 +778,7 @@ fn first_input_runtime(fx: &Fixture, config: crate::config::Config) -> tokio::ru
 fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
     use crate::services::discord::ChannelId;
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
-    use crate::services::discord::turn_presence::activity::unbound::herdr_bound;
+    use crate::services::discord::turn_presence::activity::admitted_session;
     use crate::services::tui_prompt_dedupe as dedupe;
 
     let fx = Fixture::new("own-clear", None);
@@ -796,7 +796,7 @@ fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
     assert!(!runtime.block_on(first_input_waits(&shared, &provider, channel)));
     let admitted = || {
         fx.rt
-            .block_on(herdr_bound::admitted(&shared, &provider, channel))
+            .block_on(admitted_session(&shared, &provider, channel))
     };
     assert_eq!(admitted().as_deref(), Some(fx.logical()));
     let _entered = fx.rt.enter();

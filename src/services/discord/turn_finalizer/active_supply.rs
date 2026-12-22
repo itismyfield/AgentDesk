@@ -33,7 +33,7 @@ use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason,
     NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
 };
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::HashSet;
 use std::{future::Future, pin::Pin};
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -136,29 +136,6 @@ pub async fn canonical_host(
     .await
 }
 
-enum TmuxExecution {
-    Running(String),
-    Ended,
-    Unknown,
-}
-
-fn observe_tmux(owner: &str) -> TmuxExecution {
-    use crate::services::claude::session_handoff::{EarlierExecution, LegacyTmux, Liveness};
-    use crate::services::tui_prompt_dedupe::binding_context::{
-        SpawnNonceMarker, observe_spawn_nonce_marker,
-    };
-
-    match (
-        observe_spawn_nonce_marker(owner),
-        LegacyTmux(owner).liveness(),
-    ) {
-        (SpawnNonceMarker::Unreadable, _) | (_, Liveness::Unknown(_)) => TmuxExecution::Unknown,
-        (_, Liveness::Ended) => TmuxExecution::Ended,
-        (SpawnNonceMarker::Known(nonce), Liveness::Running) => TmuxExecution::Running(nonce),
-        (SpawnNonceMarker::Absent, Liveness::Running) => TmuxExecution::Unknown,
-    }
-}
-
 pub async fn recover_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -213,32 +190,13 @@ pub async fn recover_ended(
         }
         Some(HostedRecord::Unknown(_)) => return Err("native recovery host unknown".into()),
         _ if clear.is_none() => {
-            let mut sessions = HashMap::new();
-            for (_, group, _) in &candidates {
-                let target = &group.0.attempt.target;
-                if target.host == "tmux"
-                    && let Entry::Vacant(slot) = sessions.entry(target.owner.clone())
-                {
-                    let name = target.owner.clone();
-                    let status = tokio::task::spawn_blocking(move || observe_tmux(&name))
-                        .await
-                        .unwrap_or(TmuxExecution::Unknown);
-                    slot.insert(status);
-                }
-            }
             candidates.retain(|(id, group, _)| {
                 let target = &group.0.attempt.target;
                 if target.host == "herdr" {
                     return true;
                 }
-                match sessions.get(&target.owner) {
-                    Some(TmuxExecution::Running(nonce)) => *nonce != target.execution_nonce,
-                    Some(TmuxExecution::Ended) => true,
-                    Some(TmuxExecution::Unknown) | None => {
-                        deferred.insert(id.clone());
-                        false
-                    }
-                }
+                deferred.insert(id.clone());
+                false
             });
         }
         _ => {}
