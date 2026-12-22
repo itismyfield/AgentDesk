@@ -1,6 +1,6 @@
 "use client";
-// Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
-// Changes: aui- class prefix; coarse-pointer targets at least 44px; max-width containment for phone, tablet and desktop.
+// Adapted from affectUI (https://github.com/flohoeller/affectui @ e610c3ba, updated to c280188a1bd2a30bb2d5cdb1c4429eb5fb1cb6e8), MIT License, Copyright (c) 2026 Florian Höller (adfects). See LICENSE.affectui.
+// Changes: aui- class prefix; coarse-pointer targets at least 44px; max-width containment for phone, tablet and desktop; upstream fix: Escape in an open list closes only that list.
 
 import {
   cloneElement,
@@ -307,9 +307,19 @@ function Layer({
     }
     firstOpen.current = false;
 
+    let listEscape = false;
+    let listTimer = 0;
+    const inOpenList = (t: EventTarget | null) => {
+      const hit = t instanceof Element ? t.closest('[aria-expanded="true"], :popover-open') : null;
+      return !!hit && hit !== el && el.contains(hit);
+    };
     // Escape: the native cancel when modal, a key listener when contained
     const cancel = (e: Event) => {
       e.preventDefault();
+      if (listEscape) {
+        listEscape = false;
+        return;
+      }
       if (!blocked.current) dismiss.current();
     };
     // Closed by the browser itself (a second Escape) – tell the owner; while busy it opens again
@@ -322,6 +332,12 @@ function Layer({
     };
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (inOpenList(e.target)) {
+          listEscape = true;
+          window.clearTimeout(listTimer);
+          listTimer = window.setTimeout(() => (listEscape = false));
+          return;
+        }
         // Keeps a page's own Escape (closing a detail view) from firing as well
         e.stopPropagation();
         if (!modal && !e.defaultPrevented) cancel(e);
@@ -332,6 +348,7 @@ function Layer({
     el.addEventListener("close", closed);
     el.addEventListener("keydown", key);
     return () => {
+      window.clearTimeout(listTimer);
       el.removeEventListener("cancel", cancel);
       el.removeEventListener("close", closed);
       el.removeEventListener("keydown", key);

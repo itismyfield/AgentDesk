@@ -48,21 +48,6 @@ export async function getDispatchedSessions(
   }));
 }
 
-// ── Agent Cron Jobs ──
-
-export type CronJob = import("./generated/dashboardResponses").CronJob;
-export type CronSchedule = CronJob["schedule"];
-export type CronJobState = CronJob["state"];
-
-export async function getAgentCron(agentId: string): Promise<CronJob[]> {
-  const data = await request(
-    `/api/agents/${agentId}/cron`,
-    undefined,
-    "CronJobsResponse",
-  );
-  return data.jobs;
-}
-
 export type AgentDispatchedSession = Omit<DispatchedSession, "connected_at" | "name" | "session_info" | "linked_agent_id" | "avatar_emoji">;
 
 export async function getAgentDispatchedSessions(

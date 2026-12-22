@@ -87,20 +87,6 @@ export interface CatalogFilter {
 
 export const SETTINGS_CATEGORY_QUERY_KEY = "category";
 
-export const ESSENTIAL_SETTING_KEYS = new Set([
-  "language",
-  "theme",
-  "dispatchRateLimitGateEnabled",
-  "dispatchRateLimitGateDangerPct",
-  "context_compact_percent",
-  "health.status",
-  "health.providers",
-]);
-
-export function isEssentialSetting(item: CatalogItem): boolean {
-  return ESSENTIAL_SETTING_KEYS.has(item.key);
-}
-
 // Tab ids from the previous settings page still arrive through bookmarks.
 const LEGACY_PANEL_CATEGORY: Record<string, SettingsCategory> = {
   ai: "usage", providers: "usage",
@@ -282,18 +268,11 @@ const SOURCE_LABELS: Record<string, [string, string]> = {
   "server-default": ["서버 기본값", "server default"],
 };
 
-/** Inspector form: "3 · 코드", or "없음". */
 export function defaultText(item: CatalogItem, tr: Tr): string {
   if (item.baseline === null) return tr("없음", "None");
   const value = formatSettingValue(item.baseline, item, tr);
   const source = item.baselineSource ? SOURCE_LABELS[item.baselineSource] : undefined;
   return source ? `${value} · ${tr(source[0], source[1])}` : value;
-}
-
-/** Row form: "기본 3 · 코드", "기본 없음", or "" for status rows. */
-export function baselineText(item: CatalogItem, tr: Tr): string {
-  if (item.source === "status") return "";
-  return item.baseline === null ? tr("기본 없음", "No default") : tr(`기본 ${defaultText(item, tr)}`, `Default ${defaultText(item, tr)}`);
 }
 
 const APPLY_TEXT: Record<string, [string, string]> = {
@@ -310,10 +289,16 @@ export function applyText(item: CatalogItem, tr: Tr): string {
   return item.source === "status" && !item.applies.startsWith("config") ? "" : text ? tr(text[0], text[1]) : "";
 }
 
-/** The row's apply chip; status rows show their state instead. */
-export function applyChip(item: CatalogItem, tr: Tr): string | null {
-  if (item.applies.startsWith("config")) return tr("설정 파일에서만", "Config file only");
-  return item.source === "status" ? null : tr("바로 적용", "Applies now");
+export function shortDescription(item: CatalogItem): string {
+  return /^.*?[.!?](?=\s|$)/.exec(item.description)?.[0] ?? item.description;
+}
+
+export function rowNote(item: CatalogItem, tr: Tr): string | null {
+  if (item.draft !== null) return tr("저장 전", "Not saved yet");
+  if (!item.overridden) return null;
+  if (item.baseline === null) return tr("기본값과 다름", "Differs from default");
+  const value = formatSettingValue(item.baseline, item, tr);
+  return tr(`기본값과 다름 (${value})`, `Differs from default (${value})`);
 }
 
 /** Why a draft cannot be saved, or null. Every number key is an integer on the server; config numbers may be empty. */

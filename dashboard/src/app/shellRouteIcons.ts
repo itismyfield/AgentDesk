@@ -1,33 +1,17 @@
-import {
-  BarChart3,
-  CalendarClock,
-  GitBranch,
-  Home,
-  Newspaper,
-  ScanText,
-  SlidersHorizontal,
-  Users,
-} from "lucide-react";
-
+import { BarChart3, Bot, Calendar, CalendarClock, CheckCircle2, FolderKanban, Home, Inbox, SlidersHorizontal, Users, type LucideIcon } from "lucide-react";
 import type { AppRouteId } from "./routes";
 
-export function iconForRoute(routeId: AppRouteId) {
-  switch (routeId) {
-    case "home":
-      return Home;
-    case "campaigns":
-      return GitBranch;
-    case "routines":
-      return CalendarClock;
-    case "stats":
-      return BarChart3;
-    case "release-notes":
-      return Newspaper;
-    case "agents":
-      return Users;
-    case "audit":
-      return ScanText;
-    case "settings":
-      return SlidersHorizontal;
-  }
-}
+const ROUTE_ICONS: Record<AppRouteId, LucideIcon> = {
+  home: Home,
+  decisions: Inbox,
+  "my-tasks": CheckCircle2,
+  calendar: Calendar,
+  projects: FolderKanban,
+  agents: Bot,
+  members: Users,
+  routines: CalendarClock,
+  stats: BarChart3,
+  settings: SlidersHorizontal,
+};
+
+export const iconForRoute = (routeId: AppRouteId): LucideIcon => ROUTE_ICONS[routeId];

@@ -246,7 +246,7 @@ export function useOnboardingDraftLifecycle({
   useEffect(() => {
     let cancelled = false;
     const partialApplyMessage = isKo
-      ? "이전 온보딩 적용이 중간에 멈췄습니다. 같은 설정으로 다시 완료를 실행하면 기존 채널을 재사용합니다."
+      ? "지난번 설정이 중간에 멈췄어요. 같은 내용으로 다시 마치면 이미 만든 채널을 이어서 써요."
       : "A previous onboarding apply stopped mid-flight. Re-running completion with the same setup will reuse the existing channels.";
 
     async function loadInitialState() {

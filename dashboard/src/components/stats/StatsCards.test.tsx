@@ -1,4 +1,3 @@
-import { routineDefaults } from "../../../tests/routineDefaults";
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -58,12 +57,11 @@ afterEach(async () => {
 });
 
 describe("DailyTokenCompositionCard", () => {
-  it("renders BreakdownChart by default and switches to MeteringChart via SegmentedControl", async () => {
+  it("renders the daily breakdown chart without a metering switch", async () => {
     await act(async () => {
       root.render(
         <DailyTokenCompositionCard
           t={t}
-          localeTag="ko-KR"
           loading={false}
           failed={false}
           daily={DAILY}
@@ -71,7 +69,6 @@ describe("DailyTokenCompositionCard", () => {
         />,
       );
     });
-    // Flush lazy DailyTokenCompositionChart import under Suspense.
     await act(async () => {
       await import("./DailyTokenCompositionChart");
     });
@@ -86,19 +83,21 @@ describe("DailyTokenCompositionCard", () => {
     expect(
       Array.from(scrollWrap.querySelectorAll(".aui-breakdown-chart-picker > span"), (el) => el.textContent),
     ).toEqual(["집계 방식", "가로축 분류", "누적 구분"]);
-    expect(container.querySelector('[data-testid="stats-daily-compact-total"]')?.textContent).toBe("3.5K · $3.50");
-    expect(container.querySelector(".aui-metering-chart")).toBeNull();
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    expect(container.textContent).not.toContain("미터링");
+    expect(Array.from(scrollWrap.querySelectorAll("tbody th"), (cell) => cell.textContent)).toEqual(["11-23", "11-24"]);
+  });
 
-    const meteringTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) =>
-      tab.textContent?.includes("미터링"),
-    )!;
-    await act(async () => meteringTab.click());
-
-    const metering = container.querySelector<HTMLElement>('[data-testid="stats-daily-token-scroll"] .aui-metering-chart')!;
-    expect(metering).not.toBeNull();
-    expect(metering.textContent).toContain("3.5K");
-    expect(metering.textContent).toContain("$3.50");
-    expect(metering.querySelectorAll(".aui-metering-chart-bar")).toHaveLength(2);
+  it("starts a long range at its first day with tokens", async () => {
+    const quiet = { ...DAILY[0], total_tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost: 0 };
+    await act(async () => {
+      root.render(
+        <DailyTokenCompositionCard t={t} loading={false} failed={false} series={dailySeries(t)}
+          daily={[{ ...quiet, date: "2026-11-21" }, { ...quiet, date: "2026-11-22" }, DAILY[0], { ...quiet, date: "2026-11-24" }]} />,
+      );
+    });
+    await act(async () => { await import("./DailyTokenCompositionChart"); });
+    expect(Array.from(container.querySelectorAll(".aui-breakdown-chart tbody th"), (cell) => cell.textContent)).toEqual(["11-23", "11-24"]);
   });
 
   it("preserves empty and all-zero daily token states", async () => {
@@ -106,7 +105,6 @@ describe("DailyTokenCompositionCard", () => {
       root.render(
         <DailyTokenCompositionCard
           t={t}
-          localeTag="ko-KR"
           loading={false}
           failed={false}
           daily={[]}
@@ -120,7 +118,6 @@ describe("DailyTokenCompositionCard", () => {
       root.render(
         <DailyTokenCompositionCard
           t={t}
-          localeTag="ko-KR"
           loading={false}
           failed={false}
           daily={[{ ...DAILY[0], total_tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 }]}
@@ -137,7 +134,6 @@ describe("DailyTokenCompositionCard", () => {
       root.render(
         <DailyTokenCompositionCard
           t={enT}
-          localeTag="en-US"
           loading={false}
           failed={false}
           daily={DAILY}
@@ -154,84 +150,34 @@ describe("DailyTokenCompositionCard", () => {
 });
 
 describe("StatsSummaryGrid", () => {
-  it("renders StatCard summary facts with TrendChart sparklines when daily.length > 1", async () => {
-    await act(async () => {
-      root.render(
-        <StatsSummaryGrid
-          t={t}
-          numberFormatter={formatter}
-          localeTag="ko-KR"
-          rangeDays={7}
-          summary={SUMMARY}
-          daily={DAILY}
-          loading={false}
-          failed={false}
-          tokenMomentumDelta={null}
-          cacheSavingsDelta={null}
-        />,
-      );
-    });
+  const show = (overrides: Partial<Parameters<typeof StatsSummaryGrid>[0]> = {}) => act(async () =>
+    root.render(
+      <StatsSummaryGrid
+        t={t} numberFormatter={formatter} rangeDays={7} summary={SUMMARY} loading={false} failed={false}
+        tokenMomentumDelta={{ value: "+12%", tone: "up" }} cacheSavingsDelta={{ value: "-19%", tone: "up" }} {...overrides}
+      />,
+    ));
+  const facts = () => Array.from(container.querySelectorAll<HTMLElement>('[data-testid="stats-summary-grid"] > div'), (fact) => fact.textContent);
 
-    const grid = container.querySelector<HTMLElement>('[data-testid="stats-summary-grid"]')!;
-    expect(grid.className).toContain("[&_.aui-kpi-chart-plot-wrap:not(:hover):not(:focus-within)_.aui-kpi-chart-tooltip]:opacity-0!");
-    expect(container.querySelectorAll(".aui-kpi-chart-tooltip").length).toBeGreaterThan(0);
+  it("sums the range up in one row of four facts", async () => {
+    await show();
+    expect(facts()).toEqual([
+      "토큰3.5K앞 절반보다 +12%",
+      "비용$3.50캐시로 $0.800 (19%) 절감",
+      "하루 평균1.8K7일 중 2일 사용",
+      "가장 많이 쓴 날11-242.5K · 평균의 1.4배",
+    ]);
+    await show({ tokenMomentumDelta: null, cacheSavingsDelta: null, summary: { ...SUMMARY, peak_day: null } });
+    expect(facts()[0]).toBe("토큰3.5K7일 합계");
+    expect(facts()[3]).toBe("가장 많이 쓴 날—기록이 없어요");
+  });
 
-    const activeDays = container.querySelector<HTMLElement>('[data-testid="stats-summary-cache-saved"]')!;
-    const peakDay = container.querySelector<HTMLElement>('[data-testid="stats-summary-cache-hit"]')!;
-    expect(activeDays.querySelector(".aui-stat-card")).not.toBeNull();
-    expect(activeDays.textContent).toContain("활성 일수");
-    expect(activeDays.textContent).toContain("2 / 7");
-    expect(activeDays.textContent).toContain("일 평균 1.8K");
-    expect(activeDays.querySelector(".aui-trend-chart[data-spark]")).not.toBeNull();
-
-    expect(peakDay.querySelector(".aui-stat-card")).not.toBeNull();
-    expect(peakDay.textContent).toContain("피크 데이");
-    expect(peakDay.textContent).toContain("11-24");
-    expect(peakDay.textContent).toContain("2.5K");
-    expect(peakDay.querySelector(".aui-trend-chart[data-spark]")).not.toBeNull();
-
-    // Sparklines are omitted when fewer than 2 daily points exist.
-    await act(async () => {
-      root.render(
-        <StatsSummaryGrid
-          t={t}
-          numberFormatter={formatter}
-          localeTag="ko-KR"
-          rangeDays={7}
-          summary={SUMMARY}
-          daily={DAILY.slice(0, 1)}
-          loading={false}
-          failed={false}
-          tokenMomentumDelta={null}
-          cacheSavingsDelta={null}
-        />,
-      );
-    });
-    expect(container.querySelector('[data-testid="stats-summary-cache-saved"] .aui-trend-chart')).toBeNull();
-
-    const { buildScheduledRunsModel } = await import("../dashboard/RoutinesTimelineWidget");
-    const baseRoutine = {
-      status: "enabled",
-      schedule: "0 9 * * *",
-      ...routineDefaults, script_ref: "a.js",
-      last_run_at: null,
-      last_result: null,
-      checkpoint: null,
-      discord_thread_id: null,
-      in_flight_run_id: null,
-      created_at: "2026-05-17T00:00:00Z",
-      updated_at: "2026-05-17T00:00:00Z",
-    };
-    const board = buildScheduledRunsModel(
-      [
-        { ...baseRoutine, id: "r1", name: "morning-1", agent_id: "personal-obiseo", next_due_at: "2026-05-17T09:00:00Z" },
-        { ...baseRoutine, id: "r2", name: "morning-2", agent_id: "personal-yobiseo", next_due_at: "2026-05-17T10:00:00Z" },
-      ],
-      Date.parse("2026-05-17T01:00:00Z"),
-      "ko",
-      t,
-    );
-    expect(board.agents.map((a) => a.name)).toEqual(["원비서", "지비서"]);
-    expect(board.agents[0]?.mark).not.toBe(board.agents[1]?.mark);
+  it("keeps loading, failed and empty ranges distinct", async () => {
+    await show({ summary: null, loading: true });
+    expect(facts()[0]).toBe("토큰—불러오는 중");
+    await show({ summary: null, failed: true });
+    expect(facts()[0]).toBe("토큰—확인할 수 없어요");
+    await show({ summary: null });
+    expect(facts()[0]).toBe("토큰—기록이 없어요");
   });
 });

@@ -7,6 +7,7 @@ import { getCampaigns, updateCampaignNode, type Campaign } from "../../api/campa
 import type { RawEdgeKey, ViewScope } from "./campaignGraphRouting";
 import { campaignViewKey, editorViewScope, groupViewScope } from "./campaignViewStorage";
 import CampaignRelations from "./CampaignRelations";
+import { MemoryRouter } from "react-router";
 import CampaignsPanel from "./CampaignsPanel";
 import { installMemoryStorage, makeCampaignNode } from "./campaignTestFixtures";
 
@@ -86,6 +87,7 @@ it("draws the group graph's saved ties as they were left, even with an old showO
   localStorage.setItem(key, JSON.stringify({ ...stored(), showOriginal: true })); // left by the removed "show original lines" switch
   const writes = vi.spyOn(localStorage, "setItem");
   await render();
+  await click(button("Graph"));
   expect(pathOf("A->C")).toEqual(["campaign-group:G1", "campaign-tie:t1", "campaign-group:G2"]);
   expect(tieNodes().map((element) => element.getAttribute("aria-label"))).toEqual(["Cable tie, 2 lines"]);
   for (const name of ["Tie lines", "Show original lines", "Undo", "Clear all ties"]) expect(button(name)).toBeUndefined();
@@ -104,7 +106,7 @@ it("cleans saved group ties as the campaign list arrives: deleted dependencies, 
   const load = (...shown: Campaign[]) => vi.mocked(getCampaigns).mockResolvedValue({ campaigns: shown, live: {} });
   seed(groupScope, [AC, BD]);
   load({ ...campaign, revision: 1, nodes: nodes.map((node) => node.id === "D" ? { ...node, dependencies: [] } : node) });
-  await act(async () => root.render(<CampaignsPanel language="en" />));
+  await act(async () => root.render(<MemoryRouter><CampaignsPanel language="en" /></MemoryRouter>));
   expect([stored().ties.map((tie) => tie.strandOrder), stored().revision]).toEqual([[[AC]], 1]);
   load({ ...campaign, id: "other-campaign" });
   await click(button("Refresh"));
