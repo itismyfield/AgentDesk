@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 
 use crate::db::campaigns::issue_sync::DriftEntry;
 use crate::db::campaigns::priority::{LaunchEntry, StallEntry};
@@ -28,14 +28,6 @@ pub(super) struct CampaignSummaryListResponse {
     pub(super) live: CampaignLive,
     pub(super) issue_drift: BTreeMap<String, Vec<DriftEntry>>,
     pub(super) stale: CampaignStaleResponse,
-    pub(super) limit: i64,
-    pub(super) offset: i64,
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-pub(crate) struct CampaignDigestListResponse {
-    pub(super) campaigns: Vec<Value>,
     pub(super) limit: i64,
     pub(super) offset: i64,
 }
