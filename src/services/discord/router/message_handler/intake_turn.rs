@@ -739,7 +739,7 @@ pub(super) async fn handle_text_message(
         .await;
         // A confirmed turn-mode channel shows its turn through O and typing, never a spinner.
         #[cfg(unix)]
-        let recorded_candidate = owner.is_none().then(|| {
+        let mut recorded_candidate = owner.is_none().then(|| {
             agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id), agy_dispatch)
         }).flatten();
         #[cfg(unix)]
@@ -956,10 +956,24 @@ pub(super) async fn handle_text_message(
         // Prepend pending file uploads
         let memory_injection_plan =
             build_memory_injection_plan(&provider, session_id.is_some(), dispatch_profile);
+        #[cfg(unix)]
+        let agy_resume = match recorded_candidate.as_mut() {
+            Some(candidate)
+                if !expired_provider_session
+                    && !session_was_cleared
+                    && !crate::services::discord::replay_policy::has_continuation()
+                    && session_retry_context.is_none() =>
+            {
+                candidate.prompt_selector(shared, adk_session_key.as_deref()).await
+            }
+            _ => None,
+        };
+        #[cfg(not(unix))]
+        let agy_resume: Option<String> = None;
         let channel_recent_context = load_channel_recent_context(
             shared.pg_pool.as_ref(),
             channel_id,
-            session_id.as_deref(),
+            agy_resume.as_deref().or(session_id.as_deref()),
             expired_provider_session,
             session_was_cleared,
             // #4658: intake (live user) turns are never scheduled-snapshot turns.
@@ -967,7 +981,7 @@ pub(super) async fn handle_text_message(
             dispatch_profile,
             None,
             session_retry_context.as_ref(),
-            false,
+            agy_resume.is_some(),
         )
         .await;
         let selected_strategy = super::turn_context::panel_strategy(
