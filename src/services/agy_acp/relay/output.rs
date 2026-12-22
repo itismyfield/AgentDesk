@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Entry, Record};
+use crate::domain::tool_summary::tool_key;
 use crate::services::agy_acp::{
     model::ModelOptions,
     protocol::{ToolCall, first_text, native_command_with_exit},
@@ -66,6 +67,10 @@ pub struct Tool {
     pub path: Option<String>,
     pub query: Option<String>,
     pub url: Option<String>,
+    pub mcp_server: Option<String>,
+    pub mcp_tool: Option<String>,
+    pub task_action: Option<String>,
+    pub steps_only: bool,
 }
 
 impl Tool {
@@ -85,17 +90,31 @@ impl Tool {
         self.cwd = native.cwd.or(self.cwd.take());
         let input = |keys: &[&str]| first_text(&[(call.raw_input, keys)]).map(wire::bounded);
         self.title = call.title.map(wire::bounded).or(self.title.take());
-        if let Some(name) = update["name"].as_str() {
-            self.name = Some(wire::bounded(name));
-        }
+        let named = update["name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty());
+        let ids = ["edit_file", "call_mcp_tool", "manage_task", "update_steps"];
+        let title = call.title.map(tool_key);
+        self.name = named
+            .map(wire::bounded)
+            .or(self.name.take())
+            .or_else(|| title.filter(|name| ids.contains(&name.as_str())));
         let paths = [
             "AbsolutePath",
             "TargetFile",
             "SearchPath",
             "path",
             "file_path",
+            "Path",
         ];
         self.path = input(&paths).or(self.path.take());
+        self.mcp_server = input(&["ServerName"]).or(self.mcp_server.take());
+        self.mcp_tool = input(&["ToolName"]).or(self.mcp_tool.take());
+        self.task_action = input(&["Action"]).or(self.task_action.take());
+        self.steps_only |= call
+            .raw_input
+            .as_object()
+            .is_some_and(|raw| raw.len() == 1 && raw.get("steps").is_some_and(Value::is_array));
         self.query = input(&["Query", "Pattern", "query", "pattern"]).or(self.query.take());
         self.url = input(&["Url", "url"]).or(self.url.take());
         if let Ok(locations) = Vec::deserialize(&update["locations"]) {
@@ -103,24 +122,24 @@ impl Tool {
         }
     }
 
-    fn card(&self) -> String {
-        let name = match self.name.as_deref().filter(|name| !name.trim().is_empty()) {
-            Some(name) => name,
-            None => match self.kind.as_deref() {
-                Some("execute") => "Bash",
-                Some("read") => "Read",
-                Some("edit") => "Edit",
-                Some("write") => "Write",
-                Some("search") => "Grep",
-                Some("fetch") => "WebFetch",
-                _ => "",
-            },
-        };
-        let location = match self.locations.as_slice() {
-            [location] => Some(location),
+    fn card_name(&self) -> Option<&str> {
+        self.name.as_deref().or(match self.kind.as_deref() {
+            Some("execute") => Some("Bash"),
+            Some("read") => Some("Read"),
+            Some("edit") => Some("Edit"),
+            Some("write") => Some("Write"),
+            Some("search") => Some("Grep"),
+            Some("fetch") => Some("WebFetch"),
             _ => None,
-        };
+        })
+    }
+
+    fn card(&self, name: &str) -> String {
+        let location = self.locations.first().filter(|_| self.locations.len() == 1);
         let input = json!({
+            "ServerName": self.mcp_server,
+            "ToolName": self.mcp_tool,
+            "Action": self.task_action,
             "command": self.command,
             "path": self.path.as_deref().or_else(|| location.map(|item| item.path.as_str())),
             "offset": location
@@ -200,7 +219,19 @@ impl TurnOutput {
                     }
                     render_activity_thought(&block)
                 }
-                Activity::Tool(id) => self.tools.get(id).map(Tool::card).into_iter().collect(),
+                Activity::Tool(id) => {
+                    let Some(tool) = self.tools.get(id) else {
+                        continue;
+                    };
+                    match tool.card_name() {
+                        _ if tool.name.is_none() && tool.steps_only => continue,
+                        Some(name) if tool_key(name) == "update_steps" => continue,
+                        None if !finished && tool.title.as_deref().is_none_or(str::is_empty) => {
+                            break;
+                        }
+                        name => vec![tool.card(name.unwrap_or_default())],
+                    }
+                }
             };
             rendered.extend(payloads.into_iter().enumerate().map(|(piece, payload)| {
                 RenderedActivity {

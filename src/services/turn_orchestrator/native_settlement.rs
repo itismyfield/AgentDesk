@@ -445,7 +445,9 @@ impl ChannelSettlement {
                     || grant
                         .source
                         .validate_stored_identity(
-                            &serde_json::to_value(&live.key).map_err(|_| Refusal::ForeignSource)?,
+                            &serde_json::to_value(&live.key)
+                                .map_err(|_| Refusal::ForeignSource)?
+                                .into(),
                         )
                         .is_err()
                 {
@@ -474,7 +476,9 @@ impl ChannelSettlement {
                     .ok_or(Refusal::ForeignSource)?;
                 source
                     .validate_stored_identity(
-                        &serde_json::to_value(&live.key).map_err(|_| Refusal::ForeignSource)?,
+                        &serde_json::to_value(&live.key)
+                            .map_err(|_| Refusal::ForeignSource)?
+                            .into(),
                     )
                     .map_err(|_| Refusal::ForeignSource)?;
                 if Some(handle.owner) != live.channel

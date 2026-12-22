@@ -101,10 +101,10 @@ pub(in crate::services::discord) fn native_activation_custody<E: From<String>>(
                     .owning_episode
                     .as_ref()
                     .map(|e| e.user_message_id)
-                    .or_else(|| ticket.key["identity"]["primary"].as_u64())
+                    .or_else(|| ticket.key.primary())
                     .ok_or_else(|| refuse("native custody identity missing"))?;
                 let key = episode_key(provider, [ticket.channel_id, message], None);
-                if ticket.key["attempt"]["provider"] != provider.as_str()
+                if ticket.key.provider() != Some(provider.as_str())
                     || episode.file_name().to_str()
                         != Some(sha(key.to_string().as_bytes()).as_str())
                 {

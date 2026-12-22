@@ -689,12 +689,45 @@ fn build_shared_prompt_profile_for_test(
 const TOOL_TEMPLATE: &str = "prompts/tool-output-efficiency.md";
 
 #[test]
+fn tool_output_efficiency_echo_is_filtered_after_template_edits() {
+    use super::super::response_sanitizer::sanitize_hidden_context;
+
+    let root = runtime_with_tool_output_template();
+    let config = crate::runtime_layout::config_dir(root.path()).join("tool-output-efficiency.md");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    for (replacement, expected) in [
+        (None, "[Tool Output Efficiency]"),
+        (
+            Some("[다른 효율 규칙]\n새 문구"),
+            "[다른 효율 규칙]\n새 문구",
+        ),
+    ] {
+        if let Some(text) = replacement {
+            std::fs::write(&config, text).unwrap();
+        }
+        let prompt = build_prompt_with_optional_manifest_for().system_prompt;
+        let (_, tail) = prompt.split_once("</adk:base>\n\n").unwrap();
+        let (block, _) = tail.split_once("\n\n<adk:compression>").unwrap();
+        assert!(block.contains(expected), "{block}");
+        assert_eq!(
+            sanitize_hidden_context(&format!("{block}\n\n실제 답변")),
+            "실제 답변"
+        );
+        let quoted = format!("```text\n{block}\n```");
+        assert_eq!(sanitize_hidden_context(&quoted), quoted);
+    }
+}
+
+#[test]
 fn tool_output_efficiency_reads_runtime_template() {
     use std::fs;
 
     let root = runtime_with_tool_output_template();
     let template = fs::read_to_string(root.path().join(TOOL_TEMPLATE)).unwrap();
-    let section = template.trim_end();
+    let framed =
+        |body: &str| format!("<adk:tool-output-efficiency>\n{body}\n</adk:tool-output-efficiency>");
+    let section = framed(template.trim_end());
+    let section = section.as_str();
     let config = crate::runtime_layout::config_dir(root.path()).join("tool-output-efficiency.md");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let foreground = PromptProfiles::foreground(DispatchProfile::Full);
@@ -754,11 +787,12 @@ fn tool_output_efficiency_reads_runtime_template() {
 
     let updated = "[Tool Output Efficiency]\n출력 범위를 먼저 정한다.";
     fs::write(&config, updated).unwrap();
+    let updated = framed(updated);
     for ((prompt, manifest), (before, _)) in snapshots().iter().zip(&original) {
-        assert_eq!(prompt, &before.replace(section, updated));
+        assert_eq!(prompt, &before.replace(section, &updated));
         assert_eq!(
             manifest.layers[1].content_sha256,
-            prompt_manifest_content_sha256(updated)
+            prompt_manifest_content_sha256(&updated)
         );
     }
 

@@ -89,19 +89,3 @@ export {
   removeProviderAuthProfile,
   setProviderAuthPrimaryProfile,
 } from "./providers";
-
-// ── Error type guard ──
-// #2050 P2 finding 9 — defer to the real ApiRequestError class. The previous
-// guard tested for a `code` field the thrown Error never had, so it was dead
-// code. Now treats `instanceof ApiRequestError` *or* any error-like with a
-// `string` code as a match (the latter for HMR-boundary safety).
-import { ApiRequestError as ApiRequestErrorClass } from "./client";
-export function isApiRequestError(e: unknown): e is ApiRequestErrorClass {
-  if (e instanceof ApiRequestErrorClass) return true;
-  return (
-    typeof e === "object" &&
-    e !== null &&
-    "code" in e &&
-    typeof (e as { code: unknown }).code === "string"
-  );
-}
