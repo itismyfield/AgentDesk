@@ -1,11 +1,9 @@
-use std::collections::VecDeque;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::watch;
 
 use crate::domain::message_split::{DISCORD_MSG_LIMIT, discord_message_units};
 use crate::services::tui_o::shadow::THINKING_LABEL;
@@ -216,72 +214,14 @@ pub(super) async fn translate_thought(endpoint: Url, source: &str) -> Option<Str
     validate_translation(source, text)
 }
 
-struct Request {
-    endpoint: Url,
-    source: String,
-    outcome: watch::Receiver<Option<Option<String>>>,
-}
-
-const MAX_REQUESTS: usize = 64;
-
-static REQUESTS: Mutex<VecDeque<Request>> = Mutex::new(VecDeque::new());
-
-fn requests() -> MutexGuard<'static, VecDeque<Request>> {
-    REQUESTS.lock().unwrap_or_else(|err| err.into_inner())
-}
-
-fn request(endpoint: &Url, source: String) -> watch::Receiver<Option<Option<String>>> {
-    let mut requests = requests();
-    requests.retain(|request| match &*request.outcome.borrow() {
-        Some(outcome) => outcome.is_some(),
-        None => request.outcome.has_changed().is_ok(),
-    });
-    if let Some(request) = requests
-        .iter()
-        .find(|request| request.endpoint == *endpoint && request.source == source)
-    {
-        return request.outcome.clone();
-    }
-    if requests.len() == MAX_REQUESTS {
-        requests.pop_front();
-    }
-    let (done, outcome) = watch::channel(None);
-    requests.push_back(Request {
-        endpoint: endpoint.clone(),
-        source: source.clone(),
-        outcome: outcome.clone(),
-    });
-    let endpoint = endpoint.clone();
-    tokio::spawn(async move {
-        done.send_replace(Some(translate_thought(endpoint, &source).await));
-    });
-    outcome
-}
-
-pub(super) fn finished<'a>(
-    sources: impl Iterator<Item = (usize, usize, &'a str)>,
-) -> Vec<ThoughtPiece> {
-    let Some(endpoint) = configured_endpoint() else {
-        return Vec::new();
-    };
-    let requests = requests();
-    sources
-        .filter_map(|(ordinal, piece, source)| {
-            let request = requests
-                .iter()
-                .find(|request| request.endpoint == endpoint && request.source == source)?;
-            let translated = request.outcome.borrow().clone().flatten()?;
-            Some((ordinal, piece, translated))
-        })
-        .collect()
-}
+type Outcome = (usize, usize, Option<String>);
 
 pub(super) struct Translations {
-    tx: tokio::sync::mpsc::UnboundedSender<ThoughtPiece>,
-    rx: tokio::sync::mpsc::UnboundedReceiver<ThoughtPiece>,
+    tx: tokio::sync::mpsc::UnboundedSender<Outcome>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<Outcome>,
     jobs: tokio::task::JoinSet<()>,
     requested: std::collections::HashSet<(usize, usize)>,
-    buffered: Option<ThoughtPiece>,
+    buffered: Option<Outcome>,
 }
 
 impl Translations {
@@ -309,12 +249,10 @@ impl Translations {
                 continue;
             }
             let tx = self.tx.clone();
-            let mut outcome = request(&endpoint, source);
+            let endpoint = endpoint.clone();
             self.jobs.spawn(async move {
-                let result = outcome.wait_for(Option::is_some).await;
-                if let Some(result) = result.ok().and_then(|outcome| outcome.clone().flatten()) {
-                    let _ = tx.send((ordinal, piece, result));
-                }
+                let result = translate_thought(endpoint, &source).await;
+                let _ = tx.send((ordinal, piece, result));
             });
         }
     }
@@ -328,7 +266,15 @@ impl Translations {
     }
 
     pub(super) fn next_ready(&mut self) -> Option<ThoughtPiece> {
-        self.buffered.take().or_else(|| self.rx.try_recv().ok())
+        while let Some((ordinal, piece, result)) =
+            self.buffered.take().or_else(|| self.rx.try_recv().ok())
+        {
+            self.requested.remove(&(ordinal, piece));
+            if let Some(text) = result {
+                return Some((ordinal, piece, text));
+            }
+        }
+        None
     }
 }
 
@@ -435,7 +381,7 @@ pub(super) mod tests {
             crate::test_support::wait::WAIT_CAP,
         )
         .await;
-        assert_eq!(requests.buffered.take(), Some((0, 0, KOREAN.to_owned())));
+        assert_eq!(requests.next_ready(), Some((0, 0, KOREAN.to_owned())));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         server.abort();
     }

@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::plan::{DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE};
-use super::translate::{ThoughtPiece, Translations, finished};
+use super::translate::{ThoughtPiece, Translations};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,
@@ -168,12 +168,7 @@ impl<'a> LiveReplay<'a> {
         translations: &mut Translations,
     ) -> Result<bool, Error> {
         let mut changed = false;
-        let waiting = self.cards().iter();
-        let waiting = waiting.filter(|card| card.translated_payload.is_none());
-        let mut earlier =
-            finished(waiting.map(|card| (card.ordinal, card.piece, card.payload.as_str())));
-        while let Some((ordinal, piece, text)) = translations.next_ready().or_else(|| earlier.pop())
-        {
+        while let Some((ordinal, piece, text)) = translations.next_ready() {
             match self.apply_translation(ordinal, piece, text) {
                 Ok(applied) => changed |= applied,
                 Err(Error::Authority) => return Err(Error::Authority),
