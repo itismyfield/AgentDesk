@@ -4,6 +4,7 @@
 #[cfg(unix)]
 pub mod busy;
 mod first_input;
+mod input_hold;
 mod replacement;
 pub use replacement::ChangedOptions;
 use replacement::TurnSettings;
@@ -33,7 +34,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude::herdr_turn::{
-    HoldRelease, composer, gate, hold, launched, load, not_held, release_hold,
+    HoldRelease, composer, gate, launched, load, not_held, release_hold,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
@@ -174,10 +175,18 @@ pub fn execute_planned(
     crate::services::provider::herdr_before_start::observed_execution(
         turn.cancel.as_deref(),
         || {
+            let bound;
+            let mut turn = turn.clone();
+            if let Some(HostedRecord::Known(record)) = turn.row
+                && matches!(record.state, HostedState::Bound | HostedState::Pending)
+                && let Some(record) = input_hold::admit_next(&turn, &runtime, ports, record)?
+            {
+                bound = HostedRecord::Known(record);
+                turn.row = Some(&bound);
+            }
             let settings = TurnSettings::new(&turn);
             let (nonce, lineage) = match turn.row {
                 Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
-                    not_held(&record.execution_nonce)?;
                     let target = gate(record)?;
                     ports.confirm_bound(&turn.owner, record, &target)?;
                     let plan = plan_prompt_submit(turn.prompt)?;
@@ -192,7 +201,6 @@ pub fn execute_planned(
                     (nonce, Lineage::Replaced { previous_nonce })
                 }
                 Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
-                    not_held(&record.execution_nonce)?;
                     settings.kept(&record.execution_nonce)?;
                     let nonce = pending_launch(&turn, &runtime, ports, record, settings)?;
                     (nonce, Lineage::Pending)
@@ -871,7 +879,14 @@ fn followup(
                             .len();
                         start.store(at, Ordering::SeqCst);
                         let at = (path.as_path(), at);
-                        followup_write(&logical, &nonce, cancel.as_deref(), at, &target, &plan)
+                        followup_write(
+                            &logical,
+                            &nonce,
+                            cancel.as_deref(),
+                            at,
+                            &target,
+                            (&frame, &plan),
+                        )
                     })?;
                     match written {
                         true => Ok(()),
@@ -889,8 +904,15 @@ fn followup(
                     .len();
                 before.store(at, Ordering::SeqCst);
                 let at = (path.as_path(), at);
-                followup_write(logical, nonce, turn.cancel.as_deref(), at, target, &plan)
-                    .map_err(SubmissionError::into_legacy)
+                followup_write(
+                    logical,
+                    nonce,
+                    turn.cancel.as_deref(),
+                    at,
+                    target,
+                    (turn.prompt, &plan),
+                )
+                .map_err(SubmissionError::into_legacy)
             })?;
             if !written {
                 return Ok(());
@@ -921,12 +943,14 @@ fn followup_write(
     cancel: Option<&CancelToken>,
     (path, before): (&std::path::Path, u64),
     target: &HerdrTarget,
-    plan: &[crate::services::codex_tui::input::TuiInputAction],
+    (prompt, plan): (&str, &[crate::services::codex_tui::input::TuiInputAction]),
 ) -> Result<bool, SubmissionError> {
+    let epoch = checked_epoch()?;
+    input_hold::record(logical, nonce, prompt, Some((path, before)))?;
     write_guarded(
         (logical, nonce),
         cancel,
-        checked_epoch()?,
+        epoch,
         target,
         plan,
         Some((path, before)),
@@ -941,11 +965,6 @@ fn write_guarded(
     start: Option<(&Path, u64)>,
 ) -> Result<bool, SubmissionError> {
     let followup = start.is_some();
-    hold(nonce).inspect_err(|_| {
-        if crate::services::claude_tui::owner_input::active() {
-            crate::services::claude_tui::owner_input::vetoed("hold_unavailable");
-        }
-    })?;
     #[cfg(any(test, feature = "test-support"))]
     crate::services::provider::herdr_before_start::test_input_boundary(cancel);
     let mut denied = false;

@@ -107,6 +107,7 @@ mod router;
 mod runtime_bootstrap;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
+mod user_pairing;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::routine_gateway_for_test;
 #[cfg(all(test, unix))]

@@ -526,6 +526,7 @@ pub(crate) async fn recover_prompt(
     prompt: &output::RecordedPrompt,
     cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
+    observer: &mut impl RecordedObserver,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let mut update = authority.0.subscribe();
     if update.borrow().epoch() != Some(authority.1) || prompt.terminal.is_some() {
@@ -534,7 +535,7 @@ pub(crate) async fn recover_prompt(
     tokio::select! {
         biased;
         _ = update.changed() => Err("agy recovery controller authority changed".into()),
-        result = tokio::time::timeout(Duration::from_secs(10), reattach_prompt(relay, prompt, cancel, authority)) => {
+        result = tokio::time::timeout(Duration::from_secs(10), reattach_prompt(relay, prompt, cancel, authority, observer)) => {
             result.unwrap_or(Ok(None))
         }
     }
@@ -547,6 +548,7 @@ async fn reattach_prompt(
     prompt: &output::RecordedPrompt,
     cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
+    observer: &mut impl RecordedObserver,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let (dir, header, key) = relay;
     if prompt.ownership() != (key, header.execution_nonce)
@@ -590,12 +592,30 @@ async fn reattach_prompt(
                 cancel.cloned(),
             )
         });
+        driver.read_prompt(relay).await?;
         loop {
-            if driver
-                .next_prompt(relay, seat.as_ref())
-                .await?
-                .is_some_and(|prompt| prompt.terminal.is_some())
+            if let Some(current) = driver
+                .prompt_reader
+                .as_ref()
+                .and_then(output::PromptReader::prompt)
+                .filter(|prompt| prompt.terminal.is_none())
             {
+                observer.observed(current).await?;
+            }
+            let ended = {
+                let next = driver.next_prompt(relay, seat.as_ref());
+                tokio::pin!(next);
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = next.as_mut() => {
+                            break result?.is_some_and(|prompt| prompt.terminal.is_some());
+                        }
+                        () = observer.background_ready() => observer.flush_background().await?,
+                    }
+                }
+            };
+            if ended {
                 return Ok(driver
                     .prompt_reader
                     .take()
@@ -1897,9 +1917,15 @@ done"#,
         let done = await_within(
             async {
                 loop {
-                    if let Some(done) = recover_prompt(source, &open, Some(&cancel), (&gate, epoch))
-                        .await
-                        .unwrap()
+                    if let Some(done) = recover_prompt(
+                        source,
+                        &open,
+                        Some(&cancel),
+                        (&gate, epoch),
+                        &mut Observation::default(),
+                    )
+                    .await
+                    .unwrap()
                     {
                         break done;
                     }
@@ -2017,7 +2043,7 @@ done"#, [trace.to_string_lossy().into_owned()]);
             };
             assert!(prompt.terminal.is_none());
             let finished = loop {
-                if let Some(prompt) = recover_prompt((dir, header, key), &prompt, None, (&gate, gateway)).await.unwrap() {
+                if let Some(prompt) = recover_prompt((dir, header, key), &prompt, None, (&gate, gateway), &mut Observation::default()).await.unwrap() {
                     break prompt;
                 }
                 tokio::task::yield_now().await;

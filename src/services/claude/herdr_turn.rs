@@ -576,7 +576,7 @@ fn legacy_not_held(nonce: &str) -> Result<(), String> {
     }
 }
 
-/// Recorded and synced before the first write, so even a crash mid-send leaves it.
+#[cfg(any(test, feature = "test-support"))]
 pub fn hold(nonce: &str) -> Result<PathBuf, String> {
     use std::io::Write;
     let path = hold_path(nonce)?;

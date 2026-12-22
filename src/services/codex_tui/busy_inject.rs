@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::services::claude_tui::busy_inject::frame;
 use crate::services::claude_tui::owner_input;
+pub(crate) use rollout::user_input;
 pub use rollout::{
     NativeEnd, TurnVerdict, read_latest_turn, read_native_end, read_turn, read_turn_detail,
     submitted,

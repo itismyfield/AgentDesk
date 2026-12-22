@@ -47,15 +47,13 @@ fn native() -> &'static str {
     NATIVE.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
 const READY: &str = "────────────────────────────────────────────────────────────\n❯\u{a0}\n────────────────────────────────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)";
-const OVERLAY: &str =
-    "Effort\n  low    medium    high    xhigh    max\n←/→ to adjust · Enter to confirm";
-/// Claude Code 2.1.319's effort selector as the pane showed it: a slider and hints share the rows.
-const OVERLAY_2_1_319: &str = "   Effort
+const SELECTOR_2_1_355: &str = "  Effort
                              Faster                             Smarter
-                             ──────────▲───────────────────────────────      Ultracode  off
-                             low     medium     high     xhigh      max      Tab to toggle
-                                           The default effort for this model
-   ←/→ to adjust · Enter to confirm · s for this session only · Esc to cancel";
+                             ────────────────────▲─────────────────────      Ultracode  off
+                             low     medium     high     xhigh      max      tab to toggle
+  ←/→ to adjust · s to use this session only · enter to save · esc to cancel";
+const CONFIRMATION: &str = "Change effort level?\n❯ Yes\n  No\nEnter to confirm · Esc to cancel";
+const NEXT_STEP: &str = "같은 명령을 다시 실행해 주세요.";
 
 fn screen(text: &str) -> Value {
     json!({"type":"pane_read", "read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":text,"revision":1,"truncated":false}})
@@ -134,7 +132,7 @@ impl Fixture {
             .bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(native()).bind(serde_json::to_value(&bound).unwrap()).execute(&pool).await.unwrap();
         rig.answer("pane.get", json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/work","foreground_cwd":"/work"}}));
         rig.answer("pane.read", screen(READY));
-        rig.answer_after_send("pane.read", screen(OVERLAY));
+        rig.answer_after_send("pane.read", screen(READY));
         let record = statusline::record_path(&statusline::record_dir(), native());
         let _ = std::fs::remove_file(&record);
         Self {
@@ -147,13 +145,17 @@ impl Fixture {
     }
 
     async fn command(&self) -> String {
+        self.command_level("high").await
+    }
+
+    async fn command_level(&self, level: &str) -> String {
         await_within(
             effort_save_notice(
                 &self.shared,
                 "test-token",
                 ChannelId::new(CHANNEL),
                 &ProviderKind::Claude,
-                "high",
+                level,
             ),
             WAIT_CAP,
         )
@@ -162,18 +164,14 @@ impl Fixture {
 
     fn record_on_confirm(&self, rig: &HerdrRig, value: Value) {
         let path = self.record.clone();
-        let mut enters = 0;
         rig.on_send(move |params| {
             if params["keys"] == json!(["enter"]) {
-                enters += 1;
-                if enters == 2 {
-                    let mut value = value.clone();
-                    if value["written_at"] == "fresh" {
-                        value["written_at"] = json!(now());
-                    }
-                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    std::fs::write(&path, value.to_string()).unwrap();
+                let mut value = value.clone();
+                if value["written_at"] == "fresh" {
+                    value["written_at"] = json!(now());
                 }
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, value.to_string()).unwrap();
             }
         });
     }
@@ -183,6 +181,20 @@ impl Fixture {
         self.shared.pg_pool.as_ref().unwrap().close().await;
         self.db.drop().await;
     }
+}
+
+fn typed(sends: &[Value]) -> Vec<&str> {
+    sends
+        .iter()
+        .map(|p| {
+            if p["text"].is_string() {
+                &p["text"]
+            } else {
+                &p["keys"][0]
+            }
+        })
+        .map(|v| v.as_str().unwrap())
+        .collect()
 }
 
 fn now() -> f64 {
@@ -264,7 +276,8 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
     runtime(&rig).block_on(async {
         let fx = Fixture::new(&rig).await;
         {
-            let _e2e = crate::services::discord::e2e_control::TestControlGuard::set(true, [CHANNEL]);
+            let _e2e =
+                crate::services::discord::e2e_control::TestControlGuard::set(true, [CHANNEL]);
             assert!(fx.command().await.contains("E2E"));
             assert!(rig.sends().is_empty());
         }
@@ -288,27 +301,14 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
         );
         let sends = rig.sends();
         assert!(sends.iter().all(|p| p["pane_id"] == PANE));
-        let navigation: Vec<&str> = sends[2..]
-            .iter()
-            .flat_map(|p| p["keys"].as_array().unwrap())
-            .map(|k| k.as_str().unwrap())
-            .collect();
-        assert_eq!(
-            navigation,
-            ["left", "left", "left", "left", "right", "right", "enter"]
-        );
-        assert_eq!(sends[0]["text"], "/effort");
-        assert_eq!(sends[1]["keys"], json!(["enter"]));
-        assert_eq!(sends.last().unwrap()["keys"], json!(["enter"]));
-        assert!(sends.iter().any(|p| {
-            p["keys"]
-                .as_array()
-                .is_some_and(|k| k.contains(&json!("left")))
-        }));
+        assert_eq!(typed(&sends), ["/effort high", "enter"]);
         let settings = fx.shared.settings.read().await;
         assert!(settings.channel_relaunch_pending.is_empty());
         assert_eq!(
-            settings.channel_effort_levels.get(&CHANNEL.to_string()).map(String::as_str),
+            settings
+                .channel_effort_levels
+                .get(&CHANNEL.to_string())
+                .map(String::as_str),
             Some("high"),
             "the channel's settings name the level its live pane runs"
         );
@@ -319,24 +319,54 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
                 .session_reset_pending
                 .contains(&ChannelId::new(CHANNEL))
         );
-        rig.answer("pane.read", screen(READY));
-        rig.answer_after_send("pane.read", screen("  Effort   low ─ medium ─ [high] ─ xhigh ─ max\n  ←/→ to adjust · Enter to confirm · Esc to cancel"));
-        fx.record_on_confirm(&rig, json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}}));
-        assert!(fx.command().await.contains("적용했습니다"), "decorated known layout");
-        rig.answer("pane.read", screen(READY));
-        rig.answer_after_send("pane.read", screen(OVERLAY_2_1_319));
-        fx.record_on_confirm(&rig, json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}}));
-        let notice = fx.command().await;
-        assert!(notice.contains("적용했습니다"), "Claude Code 2.1.319 layout: {notice}");
         std::fs::remove_file(&fx.record).unwrap();
         rig.on_send(|_| {});
         rig.answer("pane.read", screen(READY));
-        rig.answer_after_send("pane.read", screen(OVERLAY));
         let without_receipt = short_wait(fx.command()).await;
         assert!(
             !without_receipt.contains("적용했습니다"),
             "ACK is not application: {without_receipt}"
         );
+        fx.finish().await;
+    });
+}
+
+#[test]
+fn herdr_effort_applies_by_value_whatever_the_pane_shows_pg() {
+    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _env = settings_env();
+    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
+    let _hosting = hosting();
+    let rig = HerdrRig::start();
+    runtime(&rig, Arc::new(AtomicUsize::new(0))).block_on(async {
+        let fx = Fixture::new(&rig).await;
+        let reworded = "  Effort\n  max · xhigh · high · medium · low\n  ← → adjust · enter saves";
+        for (level, shown) in [
+            ("high", SELECTOR_2_1_355),
+            ("low", reworded),
+            ("medium", READY),
+            ("xhigh", SELECTOR_2_1_355),
+            ("max", reworded),
+        ] {
+            let _ = std::fs::remove_file(&fx.record);
+            rig.answer("pane.read", screen(READY));
+            rig.answer_after_send("pane.read", screen(shown));
+            fx.record_on_confirm(
+                &rig,
+                json!({"session_id":native(),"written_at":"fresh","effort":{"level":level}}),
+            );
+            let sent = rig.sends().len();
+            let notice = short_wait(fx.command_level(level)).await;
+            assert!(
+                notice.contains(&format!("effort를 `{level}`로 적용했습니다")),
+                "{level}: {notice}"
+            );
+            let command = format!("/effort {level}");
+            assert_eq!(typed(&rig.sends()[sent..]), [command.as_str(), "enter"]);
+        }
         fx.finish().await;
     });
 }
@@ -366,9 +396,11 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
             let notice = short_wait(fx.command()).await;
             assert!(!notice.contains("적용했습니다"), "{notice}");
             assert!(notice.contains("적용 미확인"), "{notice}");
-            assert!(
-                rig.sends().len() >= 3,
-                "the command reached the pane: {notice}"
+            assert!(notice.ends_with(NEXT_STEP), "{notice}");
+            assert_eq!(
+                typed(&rig.sends()),
+                ["/effort high", "enter"],
+                "an idle composer gets no Escape: {notice}"
             );
             fx.finish().await;
         });
@@ -614,8 +646,8 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                     2,
                     "one native /fast and Enter: {sends:?}"
                 );
-                assert_eq!(sends[sent]["text"], "/fast");
-                assert_eq!(sends[sent + 1]["keys"], json!(["enter"]));
+                let command = if enabled { "/fast off" } else { "/fast on" };
+                assert_eq!(typed(&sends[sent..]), [command, "enter"]);
                 assert!(sends[sent..].iter().all(|p| p["pane_id"] == PANE));
             }
             // Direct settings callers use the same runtime pane and also stop before reset storage.
@@ -669,22 +701,17 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
     });
 }
 
-/// Claude Code 2.1.319's `/fast` overlay, which applies only on Space and then Enter.
-fn fast_overlay(state: &str) -> Value {
-    screen(&format!(
-        "↯ Fast mode\nHigh-speed mode for Opus 5.5. Draws from usage credits at a higher rate. Separate rate limits apply.\n  Fast mode  {state}  $8/$40 per Mtok\nLearn more: https://code.claude.com/docs/en/fast-mode\nSpace to toggle · Enter to confirm · Esc to cancel"
-    ))
-}
+const FAST_PICKER: &str = "↯ Fast mode\n  Fast mode  OFF  $8/$40 per Mtok\nSpace to toggle · Enter to confirm · Esc to cancel";
 
 #[test]
-fn herdr_fast_overlay_toggles_only_from_its_shown_state_and_closes_on_failure_pg() {
+fn herdr_fast_applies_by_value_and_closes_an_unexpected_dialog_pg() {
     with_fast_rig(|rig, rt| {
         rt.block_on(async {
             let fx = Fixture::new(rig).await;
             for (shown, confirms, expected) in [
-                ("OFF", true, &["/fast", "enter", " ", "enter"][..]),
-                ("OFF", false, &["/fast", "enter", " ", "enter", "esc"][..]),
-                ("ON", false, &["/fast", "enter", "esc"][..]),
+                (FAST_PICKER, true, &["/fast on", "enter"][..]),
+                (FAST_PICKER, false, &["/fast on", "enter", "esc"][..]),
+                (READY, false, &["/fast on", "enter"][..]),
             ] {
                 let _ = std::fs::remove_file(&fx.record);
                 fx.shared
@@ -694,13 +721,11 @@ fn herdr_fast_overlay_toggles_only_from_its_shown_state_and_closes_on_failure_pg
                     .channel_fast_modes
                     .insert(CHANNEL.to_string(), false);
                 rig.answer("pane.read", screen(READY));
-                rig.answer_after_send("pane.read", fast_overlay(shown));
+                rig.answer_after_send("pane.read", screen(shown));
                 rig.answer_after_key("esc", "pane.read", screen(READY));
-                let (path, mut toggled) = (fx.record.clone(), false);
-                // Only an Enter after Space applies; the opening Enter just shows the overlay.
+                let path = fx.record.clone();
                 rig.on_send(move |p| {
-                    toggled |= p["text"] == " ";
-                    if confirms && toggled && p["keys"] == json!(["enter"]) {
+                    if confirms && p["keys"] == json!(["enter"]) {
                         let fresh =
                             json!({"session_id":native(),"written_at":now(),"fast_mode":true});
                         std::fs::write(&path, fresh.to_string()).unwrap();
@@ -721,21 +746,13 @@ fn herdr_fast_overlay_toggles_only_from_its_shown_state_and_closes_on_failure_pg
                         .await
                     })
                     .await;
-                let sends: Vec<String> = rig.sends()[sent..]
-                    .iter()
-                    .map(|p| {
-                        p["text"]
-                            .as_str()
-                            .unwrap_or_else(|| p["keys"][0].as_str().unwrap())
-                            .to_string()
-                    })
-                    .collect();
-                assert_eq!(sends, expected, "{shown}: {notice}");
+                assert_eq!(typed(&rig.sends()[sent..]), expected, "{shown}: {notice}");
                 assert_eq!(
                     notice.contains("fast mode를 `true`로 적용했습니다"),
                     confirms,
                     "{shown}: {notice}"
                 );
+                assert_eq!(notice.ends_with(NEXT_STEP), !confirms, "{shown}: {notice}");
                 fx.assert_fast_preserved(rig, CHANNEL, confirms).await;
             }
             fx.finish().await;
@@ -762,7 +779,6 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
             &fx.logical,
             &crate::config::runtime_root().unwrap().join("not-created.jsonl"),
         );
-        // Normal submission must leave a ready composer; only /effort opens the overlay.
         rig.answer_after_send("pane.read", screen(READY));
         let submitted = Arc::new(std::sync::Mutex::new((String::new(), Vec::<String>::new())));
         let seen = submitted.clone();
@@ -801,7 +817,7 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
         let done_rx = std::sync::Mutex::new(done_rx);
         let target = session_host::herdr_endpoints().target(&fx.bound).unwrap();
         let _actions = crate::services::claude_tui::host_input::watch_actions(target, move |action| {
-            if matches!(action, crate::services::claude_tui::input::TuiInputAction::Literal(text) if text == "/effort") {
+            if matches!(action, crate::services::claude_tui::input::TuiInputAction::Literal(text) if text == "/effort high") {
                 literal_tx.send(()).unwrap();
                 recv_within(&done_rx.lock().unwrap(), WAIT_CAP);
             }
@@ -889,10 +905,10 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
         release_tx.send(()).unwrap();
         await_within(normal, WAIT_CAP).await.unwrap().unwrap();
         let notice = await_within(command, WAIT_CAP).await.unwrap();
-        assert!(notice.contains("overlay"), "{notice}");
+        assert!(notice.contains("적용 미확인"), "{notice}");
         assert_eq!(
             submitted.lock().unwrap().1,
-            [prompt, "/effort"],
+            [prompt, "/effort high"],
             "first-input Paste/Enter and effort Literal/Enter must stay separate"
         );
         fx.finish().await;
@@ -910,7 +926,7 @@ fn long_history(text: &str) -> Value {
 }
 
 #[test]
-fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
+fn herdr_effort_on_long_history_names_read_failure_and_closes_dialog_pg() {
     let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -931,14 +947,11 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
         );
         assert!(rig.sends().is_empty());
         rig.answer("pane.read", long_history(READY));
-        rig.answer_after_send(
-            "pane.read",
-            long_history("Effort\nlow medium high max\n←/→ to adjust · Enter to confirm"),
-        );
+        rig.answer_after_send("pane.read", long_history(CONFIRMATION));
         rig.answer_after_key("esc", "pane.read", long_history(READY));
         let notice = short_wait(fx.command()).await;
         assert!(
-            notice.contains("배치 미확인") && !notice.contains("선택창"),
+            notice.ends_with(NEXT_STEP) && !notice.contains("남았을 수"),
             "{notice}"
         );
         assert_eq!(

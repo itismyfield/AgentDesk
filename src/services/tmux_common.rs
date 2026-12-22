@@ -405,26 +405,6 @@ pub(crate) fn tmux_capture_indicates_generic_ready_banner(capture: &str) -> bool
         .any(|l| l.contains(CLAUDE_TUI_READY_BANNER))
 }
 
-/// Detect whether the interactive Claude TUI `/effort` slider overlay is still
-/// open in the captured pane.
-///
-/// Claude Code 2.1.x renders `/effort` as a *horizontal slider*, not a
-/// box-drawing radio list: the open overlay carries BOTH an `Effort` heading
-/// and a `←/→ to adjust` (left/right arrow) instructional footer. When the
-/// overlay is dismissed (Enter confirms the selection) both disappear and the
-/// pane returns to the normal composer chrome.
-///
-/// We require BOTH signals to co-occur in the recent capture so that stale
-/// scrollback — e.g. a prior conversation or code snippet that merely mentions
-/// `←/→ to adjust` or the word "effort" — cannot be mistaken for a live
-/// overlay. Requiring the pair is the load-bearing guard against false
-/// "selector still open" failures.
-///
-/// An overlay a person opened locally is a modal no machine key may be sent into.
-pub fn tmux_capture_indicates_claude_tui_selector_open(capture: &str) -> bool {
-    claude_screen::controls(capture).selector
-}
-
 /// Format a tmux session name as an exact-match target.
 ///
 /// tmux `-t` flags perform prefix matching by default: `-t foo` matches
@@ -1766,7 +1746,7 @@ Claude Code v2.1.141
 
   ←/→ to adjust · Enter to confirm · Esc to cancel";
 
-        assert!(tmux_capture_indicates_claude_tui_selector_open(pane));
+        assert!(claude_screen::controls(pane).selector);
     }
 
     #[test]
@@ -1775,7 +1755,7 @@ Claude Code v2.1.141
   Effort
   ← / → to adjust   Enter to confirm";
 
-        assert!(tmux_capture_indicates_claude_tui_selector_open(pane));
+        assert!(claude_screen::controls(pane).selector);
     }
 
     #[test]
@@ -1789,7 +1769,7 @@ Claude Code v2.1.141
 ❯
   ⏵⏵ bypass permissions on";
 
-        assert!(!tmux_capture_indicates_claude_tui_selector_open(pane));
+        assert!(!claude_screen::controls(pane).selector);
     }
 
     #[test]
@@ -1803,7 +1783,7 @@ Claude Code v2.1.141
 ❯
   ⏵⏵ bypass permissions on";
 
-        assert!(!tmux_capture_indicates_claude_tui_selector_open(pane));
+        assert!(!claude_screen::controls(pane).selector);
     }
 
     #[test]
@@ -1815,7 +1795,7 @@ Claude Code v2.1.141
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on";
 
-        assert!(!tmux_capture_indicates_claude_tui_selector_open(pane));
+        assert!(!claude_screen::controls(pane).selector);
     }
 
     #[test]
@@ -1828,7 +1808,7 @@ Claude Code v2.1.141
 ❯ adjust the layout margins
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done";
 
-        assert!(!tmux_capture_indicates_claude_tui_selector_open(pane));
+        assert!(!claude_screen::controls(pane).selector);
     }
 }
 

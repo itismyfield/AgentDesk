@@ -2300,6 +2300,21 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for name in ("Install Rust toolchain", "Setup sccache", "Ensure swap for the lib test build"):
             self.assertEqual({k: v for k, v in steps[name].items() if k != "if"}, {k: v for k, v in pr_steps[name].items() if k != "if"})
 
+    def test_linux_compiles_never_use_per_crate_gha_even_on_archive_miss(self) -> None:
+        for path in (PR_WORKFLOW, MAIN_WORKFLOW, FAKE_WORKFLOW, LINUX_WARM_WORKFLOW):
+            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_id, job in workflow["jobs"].items():
+                if not any(step.get("uses") == "./.github/actions/sccache-or-nothing" for step in job.get("steps", [])):
+                    continue
+                env = {**workflow["env"], **job.get("env", {})}
+                if job.get("strategy", {}).get("matrix", {}).get("os") == ["windows-latest"]:
+                    self.assertEqual(env.get("SCCACHE_GHA_ENABLED"), "true")
+                    continue
+                for step in job.get("steps", []):
+                    effective = {**env, **step.get("env", {})}
+                    self.assertFalse(effective.get("SCCACHE_GHA_ENABLED"),
+                                     (path.name, job_id, step.get("name")))
+
     def test_windows_cross_check_avoids_per_crate_gha_reads(self) -> None:
         cross_check = "scripts/ci/windows_cross_check.py"
         self.assertIn(f'"$PYTHON" {cross_check}', registry_text(REPO_ROOT))

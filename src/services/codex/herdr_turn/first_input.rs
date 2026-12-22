@@ -9,6 +9,7 @@ mod submitted {
     pub struct Submitted {
         pub(super) target: HerdrTarget,
         pub(super) logged: tokio::sync::watch::Receiver<u64>,
+        pub(super) hold_id: String,
     }
 }
 #[cfg(not(any(test, feature = "test-support")))]
@@ -163,10 +164,15 @@ fn write(
     })?;
     crate::services::tui_prompt_dedupe::register_provider_session("codex", logical, logical);
     crate::services::tui_prompt_dedupe::register_codex_herdr_placeholder(logical, channel);
+    let hold_id = input_hold::record(logical, nonce, prompt, None)?;
     if !write_guarded((logical, nonce), cancel, epoch, &target, &plan, None)? {
         return Ok(None);
     }
-    Ok(Some(Submitted { target, logged }))
+    Ok(Some(Submitted {
+        target,
+        logged,
+        hold_id,
+    }))
 }
 
 fn wait_for_source(
@@ -202,7 +208,11 @@ pub(super) fn observe(
     submitted: Submitted,
 ) -> Result<(), String> {
     let logical = turn.owner.logical_key.as_str();
-    let Submitted { target, mut logged } = submitted;
+    let Submitted {
+        target,
+        mut logged,
+        hold_id,
+    } = submitted;
     let source = wait_for_source(turn, runtime, nonce, &mut logged, SOURCE_WAIT)?;
     let context =
         crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)?;
@@ -241,7 +251,7 @@ pub(super) fn observe(
         submitted_at: None,
     };
     record_turn_start(turn.cancel.as_deref(), start)?;
-    warn_release(logical, release_hold(nonce));
+    input_hold::release_own(logical, nonce, &hold_id);
     read_reply(
         turn,
         &target,
