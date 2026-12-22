@@ -4,6 +4,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 
+use futures::future::BoxFuture;
+
 use super::super::new_retry_state;
 use super::*;
 use crate::services::discord::outbound::completed_turn_ledger;
@@ -104,153 +106,164 @@ impl StrictApi {
     }
 }
 
-#[async_trait::async_trait]
 impl CatchUpDiscordApi for StrictApi {
-    async fn current_user_id(&self) -> Result<Option<u64>, String> {
-        let before = self.before_scan.lock().unwrap().take();
-        if let Some(before) = before {
-            before.await;
-        }
-        Ok(Some(CURRENT_BOT_ID))
+    fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
+        Box::pin(async move {
+            let before = self.before_scan.lock().unwrap().take();
+            if let Some(before) = before {
+                before.await;
+            }
+            Ok(Some(CURRENT_BOT_ID))
+        })
     }
 
-    async fn resolve_runtime_channel_binding_status(
-        &self,
-        provider: &ProviderKind,
+    fn resolve_runtime_channel_binding_status<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
-    ) -> RuntimeChannelBindingStatus {
-        if let Some(http) = &self.binding_http {
-            return discord::resolve_runtime_channel_binding_status(http, provider, channel_id)
-                .await;
-        }
-        if self.unowned {
-            RuntimeChannelBindingStatus::Unowned
-        } else {
-            RuntimeChannelBindingStatus::Owned
-        }
+    ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
+        Box::pin(async move {
+            if let Some(http) = &self.binding_http {
+                return discord::resolve_runtime_channel_binding_status(http, provider, channel_id)
+                    .await;
+            }
+            if self.unowned {
+                RuntimeChannelBindingStatus::Unowned
+            } else {
+                RuntimeChannelBindingStatus::Owned
+            }
+        })
     }
 
-    async fn fetch_messages(
+    fn fetch_messages(
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> Result<Vec<serenity::Message>, String> {
-        if request.cursor.is_none() {
-            let before_recent = self.before_recent.lock().unwrap().take();
-            if let Some(before_recent) = before_recent {
-                before_recent.await;
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+        Box::pin(async move {
+            if request.cursor.is_none() {
+                let before_recent = self.before_recent.lock().unwrap().take();
+                if let Some(before_recent) = before_recent {
+                    before_recent.await;
+                }
             }
-        }
-        if let Some((recent_only, error)) = &self.fetch_failure
-            && (!recent_only || request.cursor.is_none())
-        {
-            return Err(error.clone());
-        }
-        let mut fetches = self.fetches.lock().unwrap();
-        let call = fetches.len();
-        let mut visible: Vec<serenity::Message> = (self.channels.get(&channel_id))
-            .into_iter()
-            .flatten()
-            .filter(|(_, from)| call >= *from)
-            .map(|(message, _)| message.clone())
-            .collect();
-        // Discord pages are newest-first; `after` selects the oldest ids past
-        // the cursor, `before` and no cursor the newest ids below it.
-        visible.sort_by_key(|message| std::cmp::Reverse(message.id.get()));
-        // Serenity's `GetMessages::limit` clamps to 100.
-        let limit = usize::from(request.limit.min(100));
-        let page: Vec<serenity::Message> = match request.cursor {
-            Some(CatchUpFetchCursor::After(after)) => {
-                let mut past: Vec<_> = visible.into_iter().filter(|m| m.id.get() > after).collect();
-                let skip = past.len().saturating_sub(limit);
-                past.drain(..skip);
-                past
+            if let Some((recent_only, error)) = &self.fetch_failure
+                && (!recent_only || request.cursor.is_none())
+            {
+                return Err(error.clone());
             }
-            Some(CatchUpFetchCursor::Before(before)) => (visible.into_iter())
-                .filter(|m| m.id.get() < before)
-                .take(limit)
-                .collect(),
-            None => visible.into_iter().take(limit).collect(),
-        };
-        fetches.push(FetchRecord {
-            channel_id,
-            request,
-            returned: page.iter().map(|message| message.id.get()).collect(),
-        });
-        Ok(page)
+            let mut fetches = self.fetches.lock().unwrap();
+            let call = fetches.len();
+            let mut visible: Vec<serenity::Message> = (self.channels.get(&channel_id))
+                .into_iter()
+                .flatten()
+                .filter(|(_, from)| call >= *from)
+                .map(|(message, _)| message.clone())
+                .collect();
+            // Discord pages are newest-first; `after` selects the oldest ids past
+            // the cursor, `before` and no cursor the newest ids below it.
+            visible.sort_by_key(|message| std::cmp::Reverse(message.id.get()));
+            // Serenity's `GetMessages::limit` clamps to 100.
+            let limit = usize::from(request.limit.min(100));
+            let page: Vec<serenity::Message> = match request.cursor {
+                Some(CatchUpFetchCursor::After(after)) => {
+                    let mut past: Vec<_> =
+                        visible.into_iter().filter(|m| m.id.get() > after).collect();
+                    let skip = past.len().saturating_sub(limit);
+                    past.drain(..skip);
+                    past
+                }
+                Some(CatchUpFetchCursor::Before(before)) => (visible.into_iter())
+                    .filter(|m| m.id.get() < before)
+                    .take(limit)
+                    .collect(),
+                None => visible.into_iter().take(limit).collect(),
+            };
+            fetches.push(FetchRecord {
+                channel_id,
+                request,
+                returned: page.iter().map(|message| message.id.get()).collect(),
+            });
+            Ok(page)
+        })
     }
 
-    async fn cleanup_recovered_catch_up_hourglass(
-        &self,
-        _shared: &Arc<SharedData>,
-        _channel_id: ChannelId,
-        _message_id: MessageId,
-    ) {
+    fn cleanup_recovered_catch_up_hourglass<'a>(
+        &'a self,
+        _shared: &'a Arc<SharedData>,
+        channel_id: ChannelId,
+        message_id: MessageId,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let _ = (channel_id, message_id);
+        })
     }
 
-    async fn enqueue_intervention(
-        &self,
-        shared: &Arc<SharedData>,
-        provider: &ProviderKind,
+    fn enqueue_intervention<'a>(
+        &'a self,
+        shared: &'a Arc<SharedData>,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
         intervention: Intervention,
         observed: ClaimObservation,
-    ) -> MailboxEnqueueOutcome {
-        let message_id = intervention.message_id;
-        let enqueue = |intervention| {
-            let observed = Some(observed);
-            observed_enqueue(shared, provider, channel_id, intervention, observed)
-        };
-        let hook =
-            (self.hooks.lock().unwrap().get_mut(&message_id.get())).and_then(VecDeque::pop_front);
-        let outcome = match hook {
-            Some(Hook::Defer) => MailboxEnqueueOutcome {
-                enqueued: false,
-                merged: false,
-                refusal_reason: Some(EnqueueRefusalReason::ActorUnreachable),
-                persistence_error: None,
-                owner_pending: false,
-            },
-            Some(Hook::PreQueue) => {
-                queue(shared, provider, channel_id, message_id).await;
-                enqueue(intervention).await
-            }
-            Some(Hook::AbsorbInto(primary)) => {
-                let absorbed = [message_id];
-                absorbed_active_tests::absorb_and_claim(
-                    shared, provider, channel_id, &absorbed, primary,
-                )
-                .await;
-                enqueue(intervention).await
-            }
-            Some(Hook::AbsorbAndEnd { primary, delivered }) => {
-                let end = claim_cas_tests::absorb_and_end;
-                end(shared, provider, channel_id, message_id, primary, delivered).await;
-                enqueue(intervention).await
-            }
-            Some(Hook::AbsorbAndDeliverEpisode(primary)) => {
-                let nonce = absorbed_active_tests::absorb_and_claim(
-                    shared,
-                    provider,
-                    channel_id,
-                    &[message_id],
-                    primary,
-                )
-                .await;
-                completed_turn_ledger::append_completed_episode(
-                    provider,
-                    channel_id.get(),
-                    primary.get(),
-                    Some(&nonce),
-                );
-                discord::mailbox_finish_turn(shared, provider, channel_id).await;
-                enqueue(intervention).await
-            }
-            None => enqueue(intervention).await,
-        };
-        let record = (message_id.get(), outcome.enqueued, outcome.refusal_reason);
-        self.enqueues.lock().unwrap().push(record);
-        outcome
+    ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
+        Box::pin(async move {
+            let message_id = intervention.message_id;
+            let enqueue = |intervention| {
+                let observed = Some(observed);
+                observed_enqueue(shared, provider, channel_id, intervention, observed)
+            };
+            let hook = (self.hooks.lock().unwrap().get_mut(&message_id.get()))
+                .and_then(VecDeque::pop_front);
+            let outcome = match hook {
+                Some(Hook::Defer) => MailboxEnqueueOutcome {
+                    enqueued: false,
+                    merged: false,
+                    refusal_reason: Some(EnqueueRefusalReason::ActorUnreachable),
+                    persistence_error: None,
+                    owner_pending: false,
+                },
+                Some(Hook::PreQueue) => {
+                    queue(shared, provider, channel_id, message_id).await;
+                    enqueue(intervention).await
+                }
+                Some(Hook::AbsorbInto(primary)) => {
+                    let absorbed = [message_id];
+                    absorbed_active_tests::absorb_and_claim(
+                        shared, provider, channel_id, &absorbed, primary,
+                    )
+                    .await;
+                    enqueue(intervention).await
+                }
+                Some(Hook::AbsorbAndEnd { primary, delivered }) => {
+                    let end = claim_cas_tests::absorb_and_end;
+                    end(shared, provider, channel_id, message_id, primary, delivered).await;
+                    enqueue(intervention).await
+                }
+                Some(Hook::AbsorbAndDeliverEpisode(primary)) => {
+                    let nonce = absorbed_active_tests::absorb_and_claim(
+                        shared,
+                        provider,
+                        channel_id,
+                        &[message_id],
+                        primary,
+                    )
+                    .await;
+                    completed_turn_ledger::append_completed_episode(
+                        provider,
+                        channel_id.get(),
+                        primary.get(),
+                        Some(&nonce),
+                    );
+                    discord::mailbox_finish_turn(shared, provider, channel_id).await;
+                    enqueue(intervention).await
+                }
+                None => enqueue(intervention).await,
+            };
+            let record = (message_id.get(), outcome.enqueued, outcome.refusal_reason);
+            self.enqueues.lock().unwrap().push(record);
+            outcome
+        })
     }
 }
 
@@ -642,106 +655,119 @@ pub(super) mod exhausted_recovery_tests {
         }
     }
 
-    #[async_trait::async_trait]
     impl CatchUpDiscordApi for RecordingApi {
-        async fn current_user_id(&self) -> Result<Option<u64>, String> {
-            if let Some(barrier) = &self.entry_barrier {
-                barrier.wait().await;
-            }
-            self.strict.current_user_id().await
+        fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
+            Box::pin(async move {
+                if let Some(barrier) = &self.entry_barrier {
+                    barrier.wait().await;
+                }
+                self.strict.current_user_id().await
+            })
         }
 
-        async fn resolve_runtime_channel_binding_status(
-            &self,
-            provider: &ProviderKind,
+        fn resolve_runtime_channel_binding_status<'a>(
+            &'a self,
+            provider: &'a ProviderKind,
             channel_id: ChannelId,
-        ) -> RuntimeChannelBindingStatus {
-            if self
-                .first_binding_unknown
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                return RuntimeChannelBindingStatus::Unknown;
-            }
-            self.strict
-                .resolve_runtime_channel_binding_status(provider, channel_id)
-                .await
+        ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
+            Box::pin(async move {
+                if self
+                    .first_binding_unknown
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return RuntimeChannelBindingStatus::Unknown;
+                }
+                self.strict
+                    .resolve_runtime_channel_binding_status(provider, channel_id)
+                    .await
+            })
         }
 
-        async fn utility_bot_user_ids(
-            &self,
-            shared: &SharedData,
-        ) -> (UtilityBotUserIdResolution, UtilityBotUserIdResolution) {
-            if let Some(ids) = self.utility_ids {
-                ids
-            } else {
-                self.strict.utility_bot_user_ids(shared).await
-            }
+        fn utility_bot_user_ids<'a>(
+            &'a self,
+            shared: &'a SharedData,
+        ) -> BoxFuture<'a, (UtilityBotUserIdResolution, UtilityBotUserIdResolution)> {
+            Box::pin(async move {
+                if let Some(ids) = self.utility_ids {
+                    ids
+                } else {
+                    self.strict.utility_bot_user_ids(shared).await
+                }
+            })
         }
 
-        async fn fetch_messages(
+        fn fetch_messages(
             &self,
             channel_id: ChannelId,
             request: CatchUpFetchRequest,
-        ) -> Result<Vec<serenity::Message>, String> {
-            if self
-                .fail_after_cursor
-                .is_some_and(|cursor| request.cursor == Some(CatchUpFetchCursor::After(cursor)))
-            {
-                self.failed_fetches.lock().unwrap().push(request);
-                return Err("temporary held-gap fetch failure".to_owned());
-            }
-            if let Some((call, entered)) = &self.blocked_fetch
-                && self.strict.fetch_log().len() == *call
-            {
-                entered.notify_one();
-                std::future::pending::<()>().await;
-            }
-            self.strict.fetch_messages(channel_id, request).await
+        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+            Box::pin(async move {
+                if self
+                    .fail_after_cursor
+                    .is_some_and(|cursor| request.cursor == Some(CatchUpFetchCursor::After(cursor)))
+                {
+                    self.failed_fetches.lock().unwrap().push(request);
+                    return Err("temporary held-gap fetch failure".to_owned());
+                }
+                if let Some((call, entered)) = &self.blocked_fetch
+                    && self.strict.fetch_log().len() == *call
+                {
+                    entered.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                self.strict.fetch_messages(channel_id, request).await
+            })
         }
 
-        async fn cleanup_recovered_catch_up_hourglass(
-            &self,
-            shared: &Arc<SharedData>,
+        fn cleanup_recovered_catch_up_hourglass<'a>(
+            &'a self,
+            shared: &'a Arc<SharedData>,
             channel_id: ChannelId,
             message_id: MessageId,
-        ) {
-            self.strict
-                .cleanup_recovered_catch_up_hourglass(shared, channel_id, message_id)
-                .await;
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.strict
+                    .cleanup_recovered_catch_up_hourglass(shared, channel_id, message_id)
+                    .await;
+            })
         }
 
-        async fn enqueue_intervention(
-            &self,
-            shared: &Arc<SharedData>,
-            provider: &ProviderKind,
+        fn enqueue_intervention<'a>(
+            &'a self,
+            shared: &'a Arc<SharedData>,
+            provider: &'a ProviderKind,
             channel_id: ChannelId,
             intervention: Intervention,
             observed: ClaimObservation,
-        ) -> MailboxEnqueueOutcome {
-            let message_id = intervention.message_id.get();
-            let outcome = self
-                .strict
-                .enqueue_intervention(shared, provider, channel_id, intervention, observed)
-                .await;
-            self.outcomes.lock().unwrap().push((
-                message_id,
-                outcome.enqueued,
-                outcome.persistence_error.is_some(),
-            ));
-            outcome
+        ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
+            Box::pin(async move {
+                let message_id = intervention.message_id.get();
+                let outcome = self
+                    .strict
+                    .enqueue_intervention(shared, provider, channel_id, intervention, observed)
+                    .await;
+                self.outcomes.lock().unwrap().push((
+                    message_id,
+                    outcome.enqueued,
+                    outcome.persistence_error.is_some(),
+                ));
+                outcome
+            })
         }
 
-        async fn record_too_old_dead_letter(
-            &self,
-            pool: Option<&sqlx::PgPool>,
+        fn record_too_old_dead_letter<'a>(
+            &'a self,
+            pool: Option<&'a sqlx::PgPool>,
             record: crate::db::relay_dead_letter::RelayDeadLetterRecord,
-        ) -> Option<crate::db::relay_dead_letter::TooOldRecordOutcome> {
-            self.dead_letters.lock().unwrap().push(record.clone());
-            if pool.is_some() {
-                crate::db::relay_dead_letter::record_too_old(pool, record).await
-            } else {
-                Some(crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted)
-            }
+        ) -> BoxFuture<'a, Option<crate::db::relay_dead_letter::TooOldRecordOutcome>> {
+            Box::pin(async move {
+                self.dead_letters.lock().unwrap().push(record.clone());
+                if pool.is_some() {
+                    crate::db::relay_dead_letter::record_too_old(pool, record).await
+                } else {
+                    Some(crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted)
+                }
+            })
         }
     }
 
