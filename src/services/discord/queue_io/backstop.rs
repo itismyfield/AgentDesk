@@ -445,7 +445,7 @@ async fn run_single_slow_idle_queue_backstop(
     if backlog_units == 0 || idle_queue_snapshot_blocked_by_live_turn(&snapshot) {
         // No idle start is due. The queued-only lane may still paste; it never reclaims an anchor.
         match queued_reach(shared, provider, channel_id, &snapshot) {
-            QueuedReach::Ready => {
+            QueuedReach::Ready(_) => {
                 if timed_out {
                     let queue_len = snapshot.intervention_queue.len();
                     tracing::info!(

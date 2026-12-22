@@ -8,7 +8,7 @@ use crate::services::turn_orchestrator::prefix::{self, Prefix};
 pub enum QueuedReach {
     NoCandidate,
     Wait,
-    Ready,
+    Ready(MessageId),
 }
 
 /// The holds every automatic lane keeps: recovery, a terminal cleanup retry and a pending
@@ -36,15 +36,15 @@ pub fn queued_reach(
     let class = |item: &Intervention| input_class(provider, channel_id, item);
     let queue = &snapshot.intervention_queue;
     match prefix::select(queue, class) {
-        Prefix::Ready { at } if prefix::eligible(&queue[at]) => QueuedReach::Ready,
+        Prefix::Ready { at } if prefix::eligible(&queue[at]) => {
+            QueuedReach::Ready(queue[at].message_id)
+        }
         Prefix::Unavailable => QueuedReach::Wait,
         // The actor refuses an untypable first ready input; the idle start takes it later.
         Prefix::Ready { .. } | Prefix::None => QueuedReach::NoCandidate,
     }
 }
 
-/// The queued-only lane of an entry point whose own idle rule said no: paste the first ready
-/// input if one stands, then leave the slow backstop to watch whatever remains.
 pub(in crate::services::discord) async fn run_queued_lane(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -52,11 +52,7 @@ pub(in crate::services::discord) async fn run_queued_lane(
     snapshot: &ChannelMailboxSnapshot,
     reason: &'static str,
 ) {
-    let reach = queued_reach(shared, provider, channel_id, snapshot);
-    if reach == QueuedReach::Ready {
+    if let QueuedReach::Ready(_) = queued_reach(shared, provider, channel_id, snapshot) {
         kick_queued_only_channel_if_context_available(shared, provider, channel_id, reason).await;
-    }
-    if reach != QueuedReach::NoCandidate {
-        arm_slow_idle_queue_backstop_if_queue_nonempty(shared, provider, channel_id, reason).await;
     }
 }

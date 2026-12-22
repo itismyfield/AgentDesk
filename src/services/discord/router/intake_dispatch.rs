@@ -28,7 +28,7 @@ mod admission;
 pub(in crate::services::discord::router) use admission::turn_mode_uploads;
 pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
-mod boot_custody;
+pub(in crate::services::discord::router) mod boot_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) mod boot_probe;
 #[cfg(any(test, feature = "test-support"))]

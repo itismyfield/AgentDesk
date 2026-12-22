@@ -87,6 +87,30 @@ async fn kickoff_queue_channel_inner(
         }
         Err(error) => {
             tracing::warn!(%channel_id, %error, "queue route unavailable, preserving input");
+            let snapshot = mailbox_snapshot(shared, channel_id).await;
+            let input = match lane {
+                KickoffLane::Idle => snapshot.pending_user_dispatch.or_else(|| {
+                    snapshot
+                        .intervention_queue
+                        .first()
+                        .map(|item| item.message_id)
+                }),
+                KickoffLane::QueuedOnly(_) => {
+                    use queue_io::auto_queue_eligibility::{QueuedReach, queued_reach};
+                    match queued_reach(shared, provider, channel_id, &snapshot) {
+                        QueuedReach::Ready(input) => Some(input),
+                        QueuedReach::Wait | QueuedReach::NoCandidate => None,
+                    }
+                }
+            };
+            if let Some(input) = input {
+                (shared.router_ports.watch_queued_parent)(
+                    shared,
+                    deps.http,
+                    provider.clone(),
+                    (channel_id, input),
+                );
+            }
             return IdleQueueKickoffChannelOutcome::default();
         }
     };
@@ -341,7 +365,7 @@ pub async fn kickoff_idle_queues_with_deps(
         }
         use queue_io::auto_queue_eligibility::{QueuedReach, queued_reach};
         let reason = "full_reconcile_queued_head";
-        if queued_reach(shared, provider, channel_id, &snapshot) == QueuedReach::Ready {
+        if let QueuedReach::Ready(_) = queued_reach(shared, provider, channel_id, &snapshot) {
             channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)));
         }
     }
