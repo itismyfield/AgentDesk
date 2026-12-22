@@ -143,6 +143,8 @@ async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
 
 #[cfg(unix)]
 mod forum {
+    mod dashboard_tests;
+
     use std::sync::{Arc, Mutex};
 
     use axum::extract::{Path, Query, State};
@@ -169,6 +171,7 @@ mod forum {
     const CHILD: u64 = 8_211_400_002;
     const FORUM: u64 = 711;
     const OWNER: u64 = 100;
+    const DM: u64 = 909;
     const CAPABILITY: &str = "owner-hash";
 
     #[derive(Default)]
@@ -186,6 +189,10 @@ mod forum {
         posts: usize,
         lose_post: bool,
         refuse_moderation: bool,
+        dms: Vec<Value>,
+        refuse_dm: bool,
+        callbacks: usize,
+        edits: Vec<Value>,
     }
 
     type Mock = Arc<Mutex<Forum>>;
@@ -337,6 +344,31 @@ mod forum {
         Json(json!({"threads": threads, "members": [], "has_more": false}))
     }
 
+    async fn open_dm(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
+        if mock.lock().unwrap().refuse_dm {
+            return refused(StatusCode::FORBIDDEN);
+        }
+        let recipient = body["recipient_id"].to_string();
+        assert_eq!(recipient.trim_matches('"'), OWNER.to_string());
+        let recipient = message_json(1, OWNER, "")["author"].clone();
+        Json(json!({"id": DM.to_string(), "type": 1, "recipients": [recipient]})).into_response()
+    }
+
+    async fn send_dm(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        mock.lock().unwrap().dms.push(body);
+        Json(message_json(1, discord_mock::BOT_ID, ""))
+    }
+
+    async fn acknowledge(State(mock): State<Mock>) -> StatusCode {
+        mock.lock().unwrap().callbacks += 1;
+        StatusCode::NO_CONTENT
+    }
+
+    async fn edit_answer(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        mock.lock().unwrap().edits.push(body);
+        Json(message_json(1, discord_mock::BOT_ID, ""))
+    }
+
     struct Rig {
         db: TestPostgresDb,
         pool: PgPool,
@@ -369,6 +401,16 @@ mod forum {
                     }),
                 )
                 .route("/api/v10/guilds/{g}/threads/active", get(threads))
+                .route("/api/v10/users/@me/channels", post(open_dm))
+                .route(&format!("/api/v10/channels/{DM}/messages"), post(send_dm))
+                .route(
+                    "/api/v10/interactions/{id}/{token}/callback",
+                    post(acknowledge),
+                )
+                .route(
+                    "/api/v10/webhooks/{app}/{token}/messages/@original",
+                    axum::routing::patch(edit_answer),
+                )
                 .route(
                     "/api/v10/channels/{id}/threads/archived/public",
                     get(async || Json(json!({"threads": [], "members": [], "has_more": false}))),
