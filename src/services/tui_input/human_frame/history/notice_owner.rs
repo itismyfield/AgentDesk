@@ -460,7 +460,7 @@ type Blocked = Vec<(String, &'static str)>;
 #[derive(Serialize)]
 struct Registration {
     namespace: String,
-    key: serde_json::Value,
+    key: v2::Key,
     frame_hash: String,
     class_hash: String,
     source: Option<v2::Source>,
@@ -515,7 +515,7 @@ struct Execution {
 struct Original {
     entry: Entry,
     namespace: String,
-    key: serde_json::Value,
+    key: v2::Key,
 }
 
 impl Original {
@@ -573,17 +573,17 @@ fn candidates(
                 Candidate::Keyless(entry)
             });
         };
-        let attempt = &r.key["attempt"];
-        if attempt["provider"] != "claude" || attempt["target"]["owner"] != origin.logical_session {
+        if r.key.provider() != Some("claude")
+            || r.key.owner() != Some(origin.logical_session.as_str())
+        {
             return entry
                 .as_ref()
                 .map(|e| Candidate::Mismatch(e.class_hash.clone()));
         }
-        let target = &attempt["target"];
         let execution = Execution {
-            nonce: target["execution_nonce"].as_str().map(str::to_owned),
-            root: target["root"].as_str().map(str::to_owned),
-            tmux: target["host"] == "tmux",
+            nonce: r.key.execution_nonce().map(str::to_owned),
+            root: r.key.root().map(str::to_owned),
+            tmux: r.key.host() == Some("tmux"),
             frame: r.class_hash.to_owned(),
         };
         let bound = entry.as_ref().map(|entry| Bound {
@@ -696,51 +696,41 @@ fn historical_match(
         .as_ref()
         .ok_or("registration source missing")?;
     let key = &registration.key;
-    let expected = &key["attempt"]["source"];
-    let path_matches = |path: &serde_json::Value| {
-        bound
-            .transcript
-            .to_str()
-            .is_some_and(|bound| path.as_str() == Some(bound))
-    };
-    let expectation = match expected["kind"].as_str() {
-        Some("existing") => {
-            expected["session_id"] == bound.session_id
-                && path_matches(&expected["transcript"])
-                && expected["file"].as_array().is_some_and(|file| {
-                    file.len() == 2
-                        && file
-                            .iter()
-                            .zip(bound.file)
-                            .all(|(a, b)| a.as_u64() == Some(b))
-                })
-                && expected["offset"].as_u64() == Some(bound.offset)
+    let path_matches = |path: &str| bound.transcript.to_str() == Some(path);
+    let expectation = key.expected().is_some_and(|expected| match expected {
+        v2::Expected::Existing {
+            session_id,
+            transcript,
+            file,
+            offset,
+        } => {
+            session_id == bound.session_id
+                && path_matches(transcript)
+                && file == bound.file
+                && offset == bound.offset
         }
-        Some("pre_source") => {
-            (expected["expected_session_id"].is_null()
-                || expected["expected_session_id"] == bound.session_id)
-                && (expected["expected_transcript"].is_null()
-                    || path_matches(&expected["expected_transcript"]))
-                && (expected["binding_watermark"].is_null()
-                    || expected["binding_watermark"]
-                        .as_str()
-                        .is_some_and(|wanted| bound.binding_watermark.as_deref() == Some(wanted)))
+        v2::Expected::PreSource {
+            session_id,
+            transcript,
+            binding_watermark,
+        } => {
+            session_id.is_none_or(|wanted| wanted == bound.session_id)
+                && transcript.is_none_or(path_matches)
+                && binding_watermark
+                    .is_none_or(|wanted| bound.binding_watermark.as_deref() == Some(wanted))
         }
-        _ => false,
-    };
+    });
     Ok(bound.provider == "claude"
-        && bound.target == key["attempt"]["target"]
+        && key.targets(&bound.target)
         && bound.session_id == source.session_id
         && bound.transcript == source.path
         && bound.file == [source.dev, source.ino]
         && bound.offset == entry.offset
-        && key["attempt"]["nonce"].as_str() == Some(entry.id.as_str())
+        && key.nonce() == Some(entry.id.as_str())
         && registration.class_hash == entry.class_hash
         && registration.frame_hash == entry.hash
         && !registration.namespace.is_empty()
-        && key["identity"]["sources"]
-            .as_array()
-            .is_some_and(|s| !s.is_empty())
+        && !key.messages().is_empty()
         && expectation)
 }
 

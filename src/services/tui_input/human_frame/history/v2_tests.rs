@@ -467,6 +467,7 @@ fn v3_fixture(path: &Path) -> Snapshot {
         let text = super::super::super::idle("ann", "7", &format!("synthetic prompt {id}"));
         let frame = Frame::new("ann", &text);
         let source = source(&key, path);
+        let key = Key::from(key);
         let mut entry = frame.bind(&key, &source);
         entry.events.push(Event {
             key: format!("event-{id}"),
@@ -562,8 +563,23 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
             snapshot.planned.len(),
             snapshot.passive.len(),
         );
+        let mut key_nodes = std::collections::BTreeMap::new();
+        for registration in collision::candidates(&snapshot).filter_map(|candidate| candidate.0) {
+            let key = &registration.key;
+            let kind = match key.expected() {
+                Some(Expected::Existing { .. }) => "existing",
+                Some(Expected::PreSource { .. }) => "pre_source",
+                None => "unknown",
+            };
+            let (before, after) = key.json_node_counts();
+            let totals = key_nodes.entry(kind).or_insert([0usize; 4]);
+            totals[0] += 1;
+            totals[1] += usize::from(after == 0);
+            totals[2] += before;
+            totals[3] += after;
+        }
         println!(
-            "DECODE_PEAK raw={} peak={peak} counts={counts:?}",
+            "DECODE_PEAK raw={} peak={peak} counts={counts:?} keys_total_typed_nodes_before_after={key_nodes:?}",
             raw.len()
         );
         assert_eq!(
@@ -720,7 +736,8 @@ fn history_v2_open_native_settlement_outlives_its_deleted_transcript() {
     let disk = Registry::at(path.clone()).json().unwrap();
     assert_eq!(disk["live"][0]["registration"]["key"], later, "{disk}");
     assert_eq!(
-        disk["passive"][0]["registration"]["key"], f.ticket.key,
+        disk["passive"][0]["registration"]["key"],
+        f.ticket.key.to_value(),
         "{disk}"
     );
     assert_eq!(native::boot_records(&path, "claude").unwrap().len(), 1);
@@ -800,6 +817,7 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
         let mut src = source(&k, &transcript);
         src.provider = provider.into();
         let frame = Frame::new("private-author", &format!("private prompt {id}"));
+        let k = Key::from(k);
         let mut entry = frame.bind(&k, &src);
         if id % 2 == 1 {
             entry.events.push(Event {
@@ -917,12 +935,12 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
             );
             if let Some(source) = &r.source {
                 assert!(source.transcript.as_os_str().is_empty() && source.file == [0, 0]);
-                assert_eq!(r.key["attempt"]["source"]["transcript"], "");
+                assert_eq!(r.key.to_value()["attempt"]["source"]["transcript"], "");
                 assert!(source.validate(&r.key).is_err());
             }
             if let Some(e) = &p.entry {
-                assert_eq!(r.key["attempt"]["nonce"], e.id);
-                assert_eq!(r.key["attempt"]["target"]["owner"], e.session);
+                assert_eq!(r.key.nonce(), Some(e.id.as_str()));
+                assert_eq!(r.key.owner(), Some(e.session.as_str()));
             }
         }
     }

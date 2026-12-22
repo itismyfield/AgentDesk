@@ -671,7 +671,7 @@ impl ActivationRoot {
             }
             confirm_legacy_file(runtime, &path)?;
             let transfer = candidate(channel).and_then(|(reg, ordinal)| {
-                let key = serde_json::from_value(reg.ticket.key.clone()).ok()?;
+                let key = serde_json::from_value(reg.ticket.key.to_value()).ok()?;
                 let followers = queue.legacy_followers(&key)?;
                 let inherited =
                     super::ChannelSettlement::inherit_keyed(&reg, &key, &followers, ordinal)?;

@@ -430,6 +430,188 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     );
 }
 
+fn named_tool(id: &str, name: &str, raw_input: Value) -> Value {
+    update(
+        json!({"sessionUpdate":"tool_call","toolCallId":id,"name":name,
+        "title":"private display title","kind":"other","status":"in_progress","rawInput":raw_input}),
+    )
+}
+
+#[test]
+fn agy_card_edit_file_shows_only_the_safe_target_path() {
+    use crate::domain::tool_summary::safe_tool_summary;
+
+    for (name, input) in [
+        ("edit_file", r#"{"Path":"/work/src/lib.rs"}"#),
+        ("edit_file", r#"{"file_path":"/work/src/lib.rs"}"#),
+        ("read_file", r#"{"Path":"/work/src/lib.rs"}"#),
+    ] {
+        assert_eq!(
+            safe_tool_summary(name, input, None).as_deref(),
+            Some("…/src/lib.rs")
+        );
+    }
+    let mut log = Recording::new();
+    let turn = log.append(&[
+        prompt(1),
+        named_tool("source", "edit_file", json!({"Path":"/work/src/lib.rs","Target":"private before","Replacement":"private after"})),
+        named_tool("private", "edit_file", json!({"Path":"/work/.ssh/id_rsa"})),
+        done(1),
+    ]);
+    let cards = turn.render_activity(true);
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].payload, "-# ▸ Edit  …/src/lib.rs  ?");
+    assert_eq!(cards[1].payload, "-# ▸ Edit  [비공개 파일]  ?");
+}
+
+#[test]
+fn agy_normalized_step_updates_never_publish_cards() {
+    let mut log = Recording::new();
+    let turn = log.append(&[
+        prompt(1),
+        named_tool("plan", " functions.Update_Steps ", json!({})),
+        update(json!({"sessionUpdate":"tool_call","toolCallId":"title","title":"functions.UPDATE_STEPS","kind":"other"})),
+        named_tool("edit", "edit_file", json!({"Path":"next.rs"})),
+    ]);
+    for finished in [false, true] {
+        let cards = turn.render_activity(finished);
+        assert_eq!(
+            cards
+                .iter()
+                .map(|card| card.payload.as_str())
+                .collect::<Vec<_>>(),
+            ["-# ▸ Edit  next.rs  ?"]
+        );
+    }
+}
+
+#[test]
+fn agy_card_update_steps_stays_hidden_without_consuming_another_tool() {
+    let mut log = Recording::new();
+    let turn = log.append(&[
+        prompt(1),
+        named_tool("plan", "update_steps", json!({"steps":[{"title":"private","status":"pending"}]})),
+        update(json!({"sessionUpdate":"tool_call","toolCallId":"late","kind":"other","status":"pending"})),
+    ]);
+    assert!(turn.has_open_tool());
+    assert!(turn.render_activity(false).is_empty());
+    let turn = log.append(&[
+        update(json!({"sessionUpdate":"tool_call_update","toolCallId":"late","name":"update_steps","status":"in_progress"})),
+        named_tool("visible", "edit_file", json!({"Path":"next.rs"})),
+        update(json!({"sessionUpdate":"tool_call_update","toolCallId":"plan","name":"","status":"completed"})),
+        update(json!({"sessionUpdate":"tool_call_update","toolCallId":"late","status":"failed"})),
+        chunk("agent_message_chunk", "answer"),
+    ]);
+    let live = turn.render_activity(false);
+    assert!(turn.has_open_tool());
+    assert_eq!(live.len(), 1);
+    assert_eq!(
+        (live[0].ordinal, live[0].payload.as_str()),
+        (2, "-# ▸ Edit  next.rs  ?")
+    );
+    let turn = log.append(&[
+        update(
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"visible","status":"completed"}),
+        ),
+        done(1),
+    ]);
+    assert!(!turn.has_open_tool());
+    assert_eq!(turn.body, "answer");
+    let sealed = turn.render_activity(true);
+    assert_eq!(sealed.len(), 1);
+    assert_eq!(
+        (sealed[0].ordinal, sealed[0].payload.as_str()),
+        (2, "-# ▸ Edit  next.rs  ✓")
+    );
+}
+
+#[test]
+fn agy_card_only_known_titles_can_supply_a_missing_tool_name() {
+    let mut log = Recording::new();
+    let call = |id: &str, title: &str| {
+        update(json!({
+            "sessionUpdate":"tool_call","toolCallId":id,"title":title,"kind":"other","rawInput":{"Action":"status"}
+        }))
+    };
+    let turn = log.append(&[
+        prompt(1),
+        call("plan", "update_steps"),
+        call("task", "manage_task"),
+        call("other", "private display title"),
+        update(json!({"sessionUpdate":"tool_call","toolCallId":"delayed","title":"Updating","kind":"other","rawInput":{"steps":[]}})),
+        update(json!({"sessionUpdate":"tool_call_update","toolCallId":"plan","title":"different title","status":"completed"})),
+    ]);
+    let cards = turn.render_activity(false);
+    assert_eq!(cards.len(), 2);
+    assert_eq!(
+        (cards[0].ordinal, cards[0].payload.as_str()),
+        (1, r"-# ▸ manage\_task  status  ?")
+    );
+    assert_eq!(
+        (cards[1].ordinal, cards[1].payload.as_str()),
+        (2, "-# ▸ Tool  ?")
+    );
+}
+
+#[test]
+fn agy_card_call_mcp_tool_merges_only_the_two_masked_identifiers() {
+    let mut log = Recording::new();
+    let secret = ["gh", "p_CardFixture"].concat();
+    let turn = log.append(&[
+        prompt(1),
+        named_tool(
+            "call",
+            "call_mcp_tool",
+            json!({"ServerName":"docs","Arguments":{"ToolName":"private nested tool"}}),
+        ),
+        update(
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"call","status":"completed",
+            "rawInput":{"ToolName":"list_files"},"rawOutput":{"text":"private output"}}),
+        ),
+        named_tool(
+            "masked",
+            "call_mcp_tool",
+            json!({"ServerName":secret,"ToolName":"read","Arguments":{}}),
+        ),
+        named_tool(
+            "malformed",
+            "call_mcp_tool",
+            json!({"ServerName":"docs","ToolName":["private value"]}),
+        ),
+        done(1),
+    ]);
+    let cards = turn.render_activity(true);
+    assert_eq!(cards.len(), 3);
+    assert_eq!(cards[0].payload, r"-# ▸ MCP  docs · list\_files  ✓");
+    assert!(!cards[1].payload.contains("CardFixture"));
+    assert_eq!(cards[2].payload, "-# ▸ MCP  ?");
+}
+
+#[test]
+fn agy_card_manage_task_displays_the_action_not_the_task_or_its_input() {
+    for (action, detail) in [
+        ("list", "  list"),
+        ("kill", "  kill"),
+        ("status", "  status"),
+        ("send_input", r"  send\_input"),
+        ("unexpected private text", ""),
+    ] {
+        let mut log = Recording::new();
+        let turn = log.append(&[
+            prompt(1),
+            named_tool(
+                "task",
+                "manage_task",
+                json!({"Action":action,"TaskId":"private id","Input":"private stdin"}),
+            ),
+            done(1),
+        ]);
+        let cards = turn.render_activity(true);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].payload, format!(r"-# ▸ manage\_task{detail}  ?"));
+    }
+}
+
 #[test]
 fn acp_activity_keeps_thinking_label_inside_utf16_limit() {
     let mut log = Recording::new();

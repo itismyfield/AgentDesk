@@ -128,14 +128,6 @@ pub(crate) async fn drain_message_outbox_once(
     .await
 }
 
-pub(super) async fn fence_delivery(
-    pool: &PgPool,
-    row: &super::PendingMessageOutboxRow,
-) -> Result<crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome, sqlx::Error> {
-    use crate::services::message_outbox_circuit_authority::fence_claimed_delivery;
-    fence_claimed_delivery(pool, row.id, &row.claim_owner, row.claimed_at).await
-}
-
 impl super::PendingMessageOutboxRow {
     pub(super) fn delivery_ids(&self) -> (String, String) {
         let reason = self

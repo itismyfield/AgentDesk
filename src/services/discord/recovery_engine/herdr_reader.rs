@@ -813,14 +813,14 @@ pub async fn first_input_hold(
     if !scope.route_current() {
         return route_unknown(channel.get()).then_some(FirstInputHold::Reconnect);
     }
-    let held = match transition {
-        Some(held) => Arc::clone(held),
-        None => {
-            let Ok(held) = shared.transition_locks().lock(channel).try_lock_owned() else {
-                return Some(FirstInputHold::Reconnect);
-            };
-            Arc::new(held)
-        }
+    let free = || shared.transition_locks().lock(channel).try_lock_owned();
+    let held = transition.cloned().or_else(|| free().ok().map(Arc::new));
+    let Some(held) = held else {
+        let Ok(held) = shared.transition_locks().acquire(channel).await else {
+            return Some(FirstInputHold::Reconnect);
+        };
+        let held = Arc::new(held);
+        return Box::pin(first_input_hold(shared, provider, channel, Some(&held))).await;
     };
     if SessionTransitionLease::borrow(shared.as_ref(), channel, &held).is_err() {
         return Some(FirstInputHold::Reconnect);

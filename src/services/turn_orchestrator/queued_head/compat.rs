@@ -66,7 +66,7 @@ impl SnapshotV2 {
                 names(&handoff.original) || handoff.spender.as_ref().is_some_and(names)
             })
             || self.source_bindings.iter().any(|binding| {
-                serde_json::from_value::<QueueIdentity>(binding.ticket.key["identity"].clone())
+                serde_json::from_value::<QueueIdentity>(binding.ticket.key.identity())
                     .map_or(true, |identity| names(&identity))
             })
     }

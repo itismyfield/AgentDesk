@@ -37,7 +37,7 @@ impl Intent {
                 source.provider == "claude"
                     && !source.session_id.is_empty()
                     && source.file != [0, 0]
-                    && source.target == ticket.key["attempt"]["target"]
+                    && ticket.key.targets(&source.target)
             })
             && ticket.owning_episode.is_some()
             && self.row.as_ref().is_none_or(|row| self.owns_row(row))
@@ -50,6 +50,6 @@ impl Intent {
                 || self.disposition == Disposition::OperatorReleased)
             && outcome.disposition == self.disposition
             && outcome.range.is_none()
-            && outcome.extra.get("control_proof") == serde_json::to_value(self).ok().as_ref()
+            && outcome.extra.get("control_proof") == serde_json::to_value(self).ok()
     }
 }
