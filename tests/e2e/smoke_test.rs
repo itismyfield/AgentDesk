@@ -315,8 +315,27 @@ fn next_channel_id() -> String {
 }
 
 pub(super) fn get_free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("failed to bind for port");
-    listener.local_addr().unwrap().port()
+    const START: usize = 20000;
+    const COUNT: usize = 32000 - START;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    for _ in 0..COUNT {
+        let port = (START + NEXT.fetch_add(1, Ordering::Relaxed) % COUNT) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free smoke test port in 20000..32000")
+}
+
+#[test]
+fn get_free_port_returns_distinct_non_ephemeral_ports() {
+    let mut ports = std::collections::HashSet::new();
+    for _ in 0..32 {
+        let port = get_free_port();
+        assert!((20000..32000).contains(&port), "unexpected port {port}");
+        assert!(ports.insert(port), "reused port {port}");
+    }
 }
 
 fn read_child_pipe(pipe: &mut Option<impl Read>) -> String {
@@ -2024,12 +2043,24 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_replay_incident_20261220_native_receipt_settles_pg() {
+        replay_native_receipt("incident9969", 0).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_replay_delayed_session_start_pg() {
+        replay_native_receipt("delayed9969", 1000).await;
+    }
+
+    async fn replay_native_receipt(name: &str, delay_ms: u64) {
         await_within(
             async {
                 let bundle = include_str!(
                     "../fixtures/e2e_replay/incident_20261220_2343_native_receipt.json"
                 );
-                let (t, inputs) = Scenario::replay_bundle("claude", "incident9969", bundle).await;
+                let mut playback: Value = serde_json::from_str(bundle).unwrap();
+                playback["startup"][0]["delay_ms"] = json!(delay_ms);
+                let (t, inputs) =
+                    Scenario::replay_bundle("claude", name, &playback.to_string()).await;
                 t.visible("out1-9969").await;
                 t.assert_observed_binding(bundle);
                 t.completed(&inputs[0]).await;

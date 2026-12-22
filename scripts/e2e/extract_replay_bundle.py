@@ -10,7 +10,6 @@ import sys
 from pathlib import Path
 
 SCHEMA = "agentdesk.e2e_replay.v1"
-DISCORD_EPOCH_MS = 1420070400000
 IDLE_CAP_MS = 2000
 HOOKS = {"session_start": "SessionStart", "user_prompt_submit": "UserPromptSubmit", "stop": "Stop"}
 TEXT_KEYS = {"text", "content", "prompt", "message", "last_assistant_message", "thinking", "answer",
@@ -125,14 +124,22 @@ def binding_rows(path, channel, since, until):
 
 
 def discord_inputs(path, channel, since, until):
-    ids = set()
+    inputs = {}
+    intake = re.compile(r"\bintake_stage\s+msg_id=(\d+)\s+stage=hourglass\b")
+    source = re.compile(rf"\bchannel_id={channel}\b")
     for line in Path(path).read_text().splitlines():
-        found = re.search(r"\bmsg_id=(\d+)", line)
-        if found and re.search(rf"\bchannel(?:_id)?={channel}\b", line):
-            ids.add(int(found.group(1)))
-    created = sorted(dt.datetime.fromtimestamp(((message >> 22) + DISCORD_EPOCH_MS) / 1000, dt.timezone.utc)
-                     for message in ids)
-    return [moment for moment in created if since <= moment <= until]
+        found = intake.search(line)
+        if found and source.search(line):
+            recorded = instant(line.split(maxsplit=1)[0])
+            if since <= recorded <= until:
+                inputs.setdefault(found.group(1), recorded)
+    return sorted(inputs.values())
+
+
+def issue_tag(text):
+    if not re.fullmatch(r"\d{4,}", text):
+        raise argparse.ArgumentTypeError("expected at least four digits")
+    return text
 
 
 def bundle(args):
@@ -204,7 +211,7 @@ def main(argv=None):
     parser.add_argument("--transcript", required=True)
     parser.add_argument("--dcserver-log", required=True)
     parser.add_argument("--incident", required=True)
-    parser.add_argument("--tag", required=True, type=lambda text: re.fullmatch(r"\d{4}", text).group())
+    parser.add_argument("--tag", required=True, type=issue_tag)
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     result = bundle(args)
