@@ -643,3 +643,38 @@ Codex는 마지막 턴 종료만으로 재기동 전 입력의 완료를 확정�
 스레드에서는 해당 스레드에 답과 완료 반응이 남아야 한다. 시험 YAML에 스레드 ID를 Herdr 채널로 등록한다. 새 스레드가 부모의 호스트를 자동으로 상속하는지는 다루지 않는다.
 시험 또는 빌드에 실패하면 PR 필수 검사도 실패한다.
 Herdr 사용자 기본 엔드포인트의 동의 시험은 실제 서버의 설정 미리보기와 시험 DB 원본을 연결해 기존 Pending 상태로 시작한다. 새 입력의 동의 카드 발급은 b0fbd8e5d2에서 제거됐다.
+
+### #9969 입력·릴레이·세션 사고와 재현 증거
+
+대상은 2026-11-24~12-23(KST)이다. 공개 이슈 본문의 사용자 제보·사용자 보고·운영 사고·운영 재현·실사용 사고·실운영 표식과 #9969의 지목 사례를 대조했다. 같은 사건의 목표 이슈와 재생 이슈는 한 행이다. 저장소에 사고 전용 라벨은 없다. 아래 11건은 확인한 표본이며 기간의 모든 채팅이나 모든 이슈가 아니다. 실패한 시험을 실제로 실행한 기록, 단위 시험만 실패한 기록, 앞으로 실행할 E2E를 구별한다. 새 시험의 존재는 RED 증거가 아니다.
+
+| 시점(KST)·사건 | 재생·가짜 E2E 또는 코드 경로 | RED 근거와 범위 |
+| --- | --- | --- |
+| 11-25 #8399 재시작 뒤 세션 확인 실패 | `fake_discord_claude_session_start_timeout_recovers_inputs_pg`, `fake_discord_herdr_pending_child_recovers_inputs_pg` | #8419·#8424·#8446 수리. 두 시험은 재진입과 후속 입력을 검사한다. 운영의 연속 재시작 전체를 재생한 RED는 확인하지 못했다. |
+| 12-04 #8666 완료 반응 반복 | `fake_discord_background_parent_accepts_next_input_without_backstop_pg`의 첫 원문 ✅ 추가·제거 이력 | 과거 tmux RED `8b21bb2d7b` → `2de6126674`. 현행 Herdr의 관측은 같은 증상이지 옛 호스트 재현은 아니다. |
+| 12-05 #8688 모델 저장 뒤 매 턴 적용 거절 | `fake_discord_herdr_model_save_does_not_refuse_three_followups_pg`: /model → 선택 → 저장 뒤 세 후속 답과 거절 안내 0회 | 단위 RED `5799e0e8b2` → `131f273f6d`. 새 시험은 명령·컴포넌트·프로바이더 입력까지 연결한다. E2E RED는 별도 검증 대상이다. |
+| 12-05 #8691 백그라운드 Task 부모 뒤 다음 입력 보류 | `fake_discord_background_parent_accepts_next_input_without_backstop_pg`: Task·비동기 결과·부모 종료, Stop 훅 없이 2초 안에 B 입력 | 옛 단위 RED `abf8625381`은 이번 E2E RED가 아니다. 풀에서 현 main의 #8691 수리만 되돌린 제품을 `FAKE_E2E_AGENTDESK`로 지정한 뒤, 같은 시험을 수리한 제품으로 재실행한다. |
+| 12-08 #8800 새 기록 없으면 도구 카드가 늦음 | `replayed_three_minute_tool_posts_by_three_seconds_without_another_record` | 재생 RED `8ce49589bf` → GREEN `12ebbccc3b`. 판정점은 두 번째 이벤트가 아니라 첫 도구 행부터 3초다. |
+| 12-10 #8905 Herdr의 오래된 턴이 입력을 붙잡음 | `fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg`와 stale-turn 판정 단위 시험 | `7a2ba7a881` → `885867f9f0`. E2E가 재시작 후 입력 복구를 다루지만 stale 영수증 경계 변이에 대한 E2E RED와 같지는 않다. |
+| 12-14 #9284 새 세션 뒤 유휴 입력까지 대기 | `fake_discord_idle_thread_after_new_session_claude_pg` | HTTP new_session 직후 유휴 입력 실패 대본 `f0796b5874`. 다른 공급자·모든 대기 원인이 재현된다는 뜻은 아니다. |
+| 12-16 #9432 턴 종료 뒤에도 처리 중 표시 잔류 | `fake_discord_first_input_after_writer_boot_pg`: 재시작 뒤 끝난 입력의 ✅ 및 보이는 레거시 처리 중 문구 0건 | 단위 RED `357438cfb3` → `fb0517e0a5`. 화면 최종 상태와 별도로 `captured_episode_retires_its_native_placeholder_after_a_progress_save`가 기존 표시의 제거를 검사한다. |
+| 12-20 #9884 공급자가 연 턴에 합류할 수 없음 | `fake_discord_background_9884_three_inputs_pg`, `fake_discord_background_9884_idle_after_modal_wake_pg` | 재현 대본 `8096d8b1b3`. 백그라운드 **완료 알림 턴 도중**의 입력이다. #8691 부모 종료 직후 입력과 합치지 않는다. |
+| 12-20 #9054·#9969 Pending → Bound 뒤 native 영수증 불일치 | `fake_discord_replay_incident_20261220_native_receipt_settles_pg` | 풀 `i9969-fx-red3`: `4aaa33f621`에서 첫 ✅·뒤 입력 미도달 → `5282d2531c` 수리. PR #10080. |
+| 12-21 #9985 직접 TUI 턴에 합류한 원문이 ➕에 머묾 | `fake_discord_ownerless_tui_turn_completes_the_joined_message_pg`: 직접 입력, Discord 합류 영수증, ➕ → ✅만 남음 | 이슈의 단위 RED `red-9985-r5`와 수리 `ffcef84b3`. 알림으로 열린 #9884의 턴이 아닌 평문 TUI 경로는 별도 E2E다. |
+
+분모 11건 중 감사에서 **같은 재생의 수리 전 실패·수리 후 통과**까지 확인한 하한은 2건(#8800, #9969)이다. 단위 RED, 재현 대본 추가, 새 head의 미실행 시험을 그 수에 보태지 않는다. 사고 전수와 100% 재현율은 미확정이다. #8322·#8323은 기간 전의 별도 기준(#8332, `2b5e8f6ce8` → `f55bd28bfe`), #8587은 지연·중복 주입·신규 스레드의 공통 시험 기준이므로 분모에서 제외했다.
+
+12-20 비교는 프로세스·DB·증거 디렉터리가 다른 두 실행에서 바인딩의 전이/원인/훅, 실제 프로바이더 영수증의 입력 순서, Discord POST/PATCH·원본 답글 대상·반응 PUT/DELETE 순서를 수집한다. 독립 실행마다 다른 메시지 ID는 등장 순서로, 푸터의 벽시계 값은 종류로 치환한다. 본문·순서·동일 메시지 수정·반응 추가/삭제는 비교에 남는다. #8691의 2초는 부모 마지막 transcript 행과 Discord 입력 B **발송** 사이이고, B의 프로바이더 **수신**까지는 기존 10초 상한을 쓴다. 40초 backstop을 기다려 통과시키지 않는다.
+
+`person_origin_queue_replays_the_tlc_path`는 `PersonOriginQueue.cfg`에서 TLC가 만든 여섯 상태의 실제 간선을 따라간다. Rust 소유자에 입력 접수, 사람 우선 배치, 예약·전달·정산을 실행하고 매 상태의 대기 순서, 슬롯에 붙은 영수증, 전달 순서와 기계 단독 턴 수를 비교한다. 고정 경로는 아래 명령으로 재생성한다. 모델/설정을 바꾸면 이 경로와 Rust 대응을 함께 검토한다.
+
+```sh
+model=docs/statecharts/input-single-path
+work=$(mktemp -d)
+java -cp "$TLA2TOOLS_JAR" tlc2.TLC -workers 1 -fp 0 -metadir "$work/states" \
+  -dump dot,actionlabels "$work/trace.dot" -config "$model/PersonOriginQueue.cfg" "$model/PersonOriginQueue.tla" &&
+  python3 scripts/e2e/person_origin_trace.py < "$work/trace.dot" > "$work/trace.json" &&
+  cmp "$work/trace.json" "$model/PersonOriginQueue.trace.json"
+```
+
+`PersonOriginQueueSplitBinds.cfg`는 첫 Promote에서 `AtomicBinds`가 깨지는 음성 대조다. 다른 모델을 한꺼번에 시작할 필요는 없다.
