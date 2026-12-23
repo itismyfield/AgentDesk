@@ -620,9 +620,11 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
                     turn.write_second().await;
                 }
                 turn.proceed();
-                let mut shown = turn.port.messages.lock().unwrap();
-                shown.retain(|message| message.id != id(999));
-                drop(shown);
+                turn.port
+                    .messages
+                    .lock()
+                    .unwrap()
+                    .retain(|message| message.id != id(999));
                 turn.settle().await;
                 assert!(Arc::try_unwrap(owner).is_ok());
             } else {
