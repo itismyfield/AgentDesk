@@ -86,7 +86,9 @@ async fn seed_row_with(
 }
 
 fn hosted_record(rig: &Rig, name: &str, case: Case, nonce: &str) -> HostedExecution {
-    let endpoint = crate::config::session_hosts::herdr_endpoint(rig.channel.get()).unwrap();
+    let endpoint = crate::services::session_host::thread_host::reattach_route(rig.channel.get())
+        .unwrap()
+        .endpoint;
     let owner = HostedOwner {
         provider: "claude".into(),
         discord_token_hash: rig.shared.token_hash.clone(),
@@ -554,30 +556,26 @@ async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
 
 struct RoutineThread {
     rig: Rig,
-    _hosts: Option<crate::config::session_hosts::ForcedSessionHosts>,
+    _hosts: crate::config::session_hosts::ForcedSessionHosts,
+    _relation: crate::services::session_host::surface_policy::ForcedRelation,
     _rest: crate::services::discord::shared_state::test_rest::Guard,
 }
 
-async fn routine_thread(id: u64, herdr_parent: bool, run: Option<&str>) -> RoutineThread {
+async fn routine_thread(id: u64, run: Option<&str>) -> RoutineThread {
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
     let rig = Rig::new_on(make, id, false, false).await;
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     let parent = id + 1_000;
-    let hosts = herdr_parent.then(|| {
-        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")])
-    });
+    let hosts =
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+    let relation = force_relation_for_test(id, Relation::Child { parent });
     unname(&rig, parent);
     let routine = ProviderKind::Claude.build_tmux_session_name(&format!("routine-probe-{id}"));
     rig.history(&routine);
-    ended_markers(&routine);
     let canonical = ProviderKind::Claude.build_tmux_session_name(&format!("s1e-cc-t{id}"));
-    let key = seed_legacy(&rig, &canonical).await;
+    seed_legacy(&rig, &canonical).await;
     let pool = rig.shared.pg_pool.as_ref().unwrap();
-    sqlx::query("UPDATE sessions SET status = 'idle' WHERE session_key = $1")
-        .bind(&key)
-        .execute(pool)
-        .await
-        .unwrap();
     if let Some(status) = run {
         sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('r', 'r.js', 'r')")
             .execute(pool)
@@ -603,23 +601,21 @@ async fn routine_thread(id: u64, herdr_parent: bool, run: Option<&str>) -> Routi
     RoutineThread {
         rig,
         _hosts: hosts,
+        _relation: relation,
         _rest: rest,
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_routine_thread_with_only_history_and_idle_canonical_row_drains_pg() {
+async fn restarted_routine_thread_with_only_history_and_disconnected_canonical_row_drains_pg() {
     let provider = ProviderKind::Claude;
     let mut results = Vec::new();
-    for (id, herdr_parent, run) in [
-        (71_340_500, true, Some("succeeded")),
-        (71_340_501, false, None),
-    ] {
-        let thread = routine_thread(id, herdr_parent, run).await;
+    for (id, run) in [(71_340_500, Some("succeeded")), (71_340_501, None)] {
+        let thread = routine_thread(id, run).await;
         let rig = &thread.rig;
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         let boot = tick(rig).await;
-        let (reason, taken) = settle_and_take(rig, herdr_parent).await;
+        let (reason, taken) = settle_and_take(rig, run).await;
         let notice = NoticeProbe::new(id);
         let now = tokio::time::Instant::now();
         let grace = std::time::Duration::from_secs(61);
@@ -633,7 +629,7 @@ async fn restarted_routine_thread_with_only_history_and_idle_canonical_row_drain
             .tick(reading_now(&rig.shared, &provider, rig.channel).await, now)
             .await;
         results.push((
-            herdr_parent,
+            run,
             (boot.activity, boot.reason),
             (reason, taken, notice.notice_count()),
         ));
@@ -642,14 +638,17 @@ async fn restarted_routine_thread_with_only_history_and_idle_canonical_row_drain
     let settled = ("no_session", true, 0);
     assert_eq!(
         results,
-        [(true, drained, settled), (false, drained, settled)]
+        [
+            (Some("succeeded"), drained, settled),
+            (None, drained, settled)
+        ]
     );
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_routine_thread_holds_while_a_run_or_its_canonical_row_may_run_pg() {
     let id = 71_340_510;
-    let thread = routine_thread(id, true, Some("running")).await;
+    let thread = routine_thread(id, Some("running")).await;
     let rig = &thread.rig;
     let pool = rig.shared.pg_pool.as_ref().unwrap();
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
@@ -683,7 +682,7 @@ async fn restarted_routine_thread_holds_while_a_run_or_its_canonical_row_may_run
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_routine_thread_with_unread_routine_owner_stays_unknown_pg() {
     let id = 71_340_521;
-    let thread = routine_thread(id, true, Some("succeeded")).await;
+    let thread = routine_thread(id, Some("succeeded")).await;
     let rig = &thread.rig;
     sqlx::query("ALTER TABLE routine_runs RENAME COLUMN run_spec TO hidden_run_spec")
         .execute(rig.shared.pg_pool.as_ref().unwrap())

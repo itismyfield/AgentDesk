@@ -218,19 +218,18 @@ async fn pristine_thread(
     parent: u64,
     child: u64,
 ) -> (fixture_tests::Rig, Config, Initialized, serde_json::Value) {
-    pristine_thread_for(parent, child, &ProviderKind::Claude, true).await
+    pristine_thread_for(parent, child, &ProviderKind::Claude).await
 }
 
 async fn pristine_thread_for(
     parent: u64,
     child: u64,
     provider: &ProviderKind,
-    hosted: bool,
 ) -> (fixture_tests::Rig, Config, Initialized, serde_json::Value) {
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
     use serde_json::json;
 
-    let rig = fixture_tests::Rig::new(parent, hosted, false).await;
+    let rig = fixture_tests::Rig::new(parent, true, false).await;
     let config = serde_json::from_value(json!({
         "server": {},
         "agents": [{"id":"fixture","name":"Fixture","channels":{
@@ -505,7 +504,7 @@ async fn pristine_codex_child_is_idle_but_legacy_canonical_row_holds_pg() {
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
     let (parent, child) = (69_185_427, 69_185_428);
     let provider = ProviderKind::Codex;
-    let (rig, mut config, init, _) = pristine_thread_for(parent, child, &provider, false).await;
+    let (rig, mut config, init, _) = pristine_thread_for(parent, child, &provider).await;
     let boot = thread_boot(&config);
     boot.record_child_fixture(&init);
     let _boot = force_boot(boot);
@@ -565,6 +564,10 @@ async fn pristine_codex_child_is_idle_but_legacy_canonical_row_holds_pg() {
     .execute(pool)
     .await
     .unwrap();
+    assert!(matches!(
+        thread_host::parent_policy(child),
+        PolicyHost::Herdr { via_parent: Some(id), .. } if id == parent
+    ));
     let watch = rig.watch();
     let (ended, ended_stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;
     let ended_publication = ended_stamp.publish(&watch, || ()).await;
@@ -582,14 +585,17 @@ async fn pristine_codex_child_is_idle_but_legacy_canonical_row_holds_pg() {
         .unwrap();
     let idle = observed(Activity::Idle, "no_session");
     assert_eq!(pristine, idle);
-    assert_eq!(ended.activity, Activity::Unknown);
-    assert_eq!(ended_publication, None);
+    assert_eq!(
+        ended_stamp.notice.hold_leaf,
+        Some("hosted_active_or_unknown")
+    );
+    assert_eq!(ended_publication, Some(()));
     assert_eq!(saved_publication, None);
     assert_eq!(active_publication, None);
     let unresolved = observed(Activity::Unknown, "session_identity_unresolved");
     assert_eq!(
-        (with_saved, with_pending, active),
-        (unresolved, unresolved, unresolved),
+        (with_saved, with_pending, ended, active),
+        (unresolved, unresolved, unresolved, unresolved),
     );
 }
 

@@ -208,10 +208,9 @@ impl Stamp {
                 })
                 || guard.key.is_some()
                 || (guard.generation, guard.revision) != (self.generation, self.revision)
-                || self
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|s| *s.files.seq_watch.borrow() != s.files.seq)
+                || self.snapshot.as_ref().is_some_and(|s| {
+                    !s.policy_current() || *s.files.seq_watch.borrow() != s.files.seq
+                })
             {
                 return Ok(None);
             }

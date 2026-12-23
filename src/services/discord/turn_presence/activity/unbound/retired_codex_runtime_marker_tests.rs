@@ -265,3 +265,79 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
         "retired cleanup must not touch the Herdr pane"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker_is_gone_pg() {
+    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+
+    let id = 69_186_902;
+    let parent = id + 10_000;
+    let mut fixture = RetiredCodex::new(id).await;
+    let rig = &mut fixture.rig;
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+    let _relation = force_relation_for_test(id, Relation::Child { parent });
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
+    remember_thread_parent_for_tests(rig.channel, ChannelId::new(parent));
+    rig.shared.core.lock().await.sessions.remove(&rig.channel);
+    let binding =
+        serde_json::from_value(serde_json::json!({"id":parent.to_string(), "runtime":"tui"}))
+            .unwrap();
+    rig.config.agents[0].channels = crate::config::AgentChannels::new().with("codex", binding);
+    rig.config.session_hosts =
+        crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+    crate::config_live_reload::install(rig.config.clone());
+    std::fs::write(
+        crate::runtime_layout::config_file_path(rig.root.path()),
+        serde_yaml::to_string(&rig.config).unwrap(),
+    )
+    .unwrap();
+    sqlx::query("UPDATE sessions SET status = 'disconnected' WHERE session_key = $1")
+        .bind(&fixture.key)
+        .execute(rig.shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    let provider = ProviderKind::Codex;
+    let input = queued_input();
+    rig.shared
+        .mailbox(rig.channel)
+        .replace_queue(
+            vec![input.clone()],
+            crate::services::discord::queue_persistence_context(
+                &rig.shared,
+                &provider,
+                rig.channel,
+            ),
+        )
+        .await;
+    let take = || {
+        crate::services::discord::mailbox_take_next_automatic_intervention(
+            &rig.shared,
+            &provider,
+            rig.channel,
+        )
+    };
+    assert_eq!(
+        activity_now(&rig.shared, &provider, rig.channel)
+            .await
+            .activity,
+        Activity::Unknown
+    );
+    assert!(take().await.intervention.is_none());
+    std::fs::remove_file(marker_path(
+        &fixture.execution.owner.logical_key,
+        tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
+    ))
+    .unwrap();
+    let ready = reading_now(&rig.shared, &provider, rig.channel).await;
+    assert_eq!(
+        (ready.observed.activity, ready.observed.reason),
+        (Activity::Idle, "no_session")
+    );
+    assert_eq!(ready.publish_if_current(|| ()).await, Some(()));
+    let taken = take().await;
+    assert!(taken.dispatch_lease.is_some());
+    assert_eq!(taken.intervention.unwrap().message_id, input.message_id);
+}

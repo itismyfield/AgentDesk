@@ -65,17 +65,20 @@ impl Files {
     }
 }
 
+pub(super) fn logical_name(provider: &ProviderKind, label: &str) -> bool {
+    label
+        .strip_prefix(&provider.build_tmux_session_name(""))
+        .is_some_and(|basis| !basis.is_empty() && provider.build_tmux_session_name(basis) == label)
+}
+
 impl Snapshot {
     fn historical_scope(&self, candidates: &Candidates, absent: Scope, registration: u64) -> Scope {
         if !registered_tui(&self.config, registration, &self.provider) {
             return Scope::Hold("historical_scope_unresolved");
         }
-        let prefix = self.provider.build_tmux_session_name("");
         for candidate in &candidates.names {
             let label = &candidate.name;
-            if !label.strip_prefix(&prefix).is_some_and(|basis| {
-                !basis.is_empty() && self.provider.build_tmux_session_name(basis) == *label
-            }) {
+            if !logical_name(&self.provider, label) {
                 return Scope::Hold("historical_scope_unresolved");
             }
             let Some(trace) = self.files.traces.get(label) else {
@@ -232,6 +235,7 @@ impl Snapshot {
         host_scope(HostReads {
             channel: self.channel.get(),
             registration,
+            policy_host: &self.policy_host,
             provider: &self.provider,
             token_hash: &shared.token_hash,
             name,
