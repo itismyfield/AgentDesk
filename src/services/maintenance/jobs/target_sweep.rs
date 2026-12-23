@@ -60,8 +60,13 @@ pub async fn run(config: Config) -> Result<()> {
     );
     Ok(())
 }
+
 pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
     let timeout = Duration::from_secs(if cfg!(test) { 1 } else { 300 });
+    collect_and_sweep_within(config, timeout).await
+}
+
+async fn collect_and_sweep_within(config: Config, timeout: Duration) -> Result<SweepReport> {
     let deadline = tokio::time::Instant::now() + timeout;
     let target_dir = config.workspace_root.join("target");
     let disk_threshold_bytes = config.disk_threshold_bytes;
@@ -319,6 +324,14 @@ mod tests {
 
     #[cfg(unix)]
     async fn with_fake_cargo_sweep(script: &str, check: impl FnOnce(Result<SweepReport>)) {
+        run_with_fake_cargo_sweep(script, async |config| {
+            check(collect_and_sweep(config).await)
+        })
+        .await;
+    }
+
+    #[cfg(unix)]
+    async fn run_with_fake_cargo_sweep(script: &str, run: impl AsyncFnOnce(Config)) {
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
         use std::os::unix::fs::PermissionsExt;
 
@@ -327,18 +340,16 @@ mod tests {
         let name = thread.name().expect("named libtest worker");
         let workspace_root = std::env::current_dir().unwrap();
         if workspace_root.join(FIXTURE_MARKER).is_file() {
-            check(
-                await_within(
-                    collect_and_sweep(Config {
-                        workspace_root,
-                        sweep_time_days: 30,
-                        disk_threshold_bytes: DISK_THRESHOLD_BYTES,
-                        dry_run: false,
-                    }),
-                    WAIT_CAP,
-                )
-                .await,
-            );
+            await_within(
+                run(Config {
+                    workspace_root,
+                    sweep_time_days: 30,
+                    disk_threshold_bytes: DISK_THRESHOLD_BYTES,
+                    dry_run: false,
+                }),
+                WAIT_CAP,
+            )
+            .await;
             return;
         }
 
@@ -364,18 +375,70 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn target_sweep_timeout_reaps_cargo_before_returning() {
-        use crate::services::process::{ProcessGroupProbe, process_group_probe, process_is_alive};
+    const HUNG_SWEEP: &str = "/bin/sleep 60 &\necho $$ $! > sweep.pids\nwait";
 
-        let start = Instant::now();
-        with_fake_cargo_sweep("echo $$ > cargo.pid\nexec /bin/sleep 5", |result| {
-            let pid = std::fs::read_to_string("cargo.pid").unwrap();
-            let pid = pid.trim().parse().unwrap();
-            assert_eq!(process_group_probe(pid), ProcessGroupProbe::Gone);
-            assert!(!process_is_alive(pid));
-            assert!(start.elapsed() < std::time::Duration::from_secs(5));
-            assert!(result.unwrap_err().to_string().contains("timed out"));
+    #[cfg(unix)]
+    async fn hung_sweep_pids() -> [u32; 2] {
+        use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+
+        poll_within(
+            async || {
+                let pids = std::fs::read_to_string("sweep.pids").unwrap_or_default();
+                let pids: Vec<u32> = pids
+                    .split_whitespace()
+                    .filter_map(|pid| pid.parse().ok())
+                    .collect();
+                <[u32; 2]>::try_from(pids).map_err(|pids| format!("sweep pids {pids:?}"))
+            },
+            WAIT_CAP,
+            "fake sweep start",
+        )
+        .await
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    async fn assert_sweep_processes_end(pids: [u32; 2]) {
+        use crate::services::process::process_is_alive;
+        use adk_test_support::test_support::wait::poll_within;
+
+        poll_within(
+            async || match pids.map(process_is_alive) {
+                [false, false] => Ok(()),
+                alive => Err(format!("cargo and cargo-sweep alive: {alive:?}")),
+            },
+            Duration::from_secs(15),
+            "sweep process cleanup",
+        )
+        .await
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_sweep_timeout_ends_cargo_and_its_child() {
+        run_with_fake_cargo_sweep(HUNG_SWEEP, async |config| {
+            let error = collect_and_sweep_within(config, Duration::from_secs(3))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("timed out"), "{error}");
+            assert_sweep_processes_end(hung_sweep_pids().await).await;
+        })
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_target_sweep_leaves_no_child_running() {
+        run_with_fake_cargo_sweep(HUNG_SWEEP, async |config| {
+            let pids = tokio::select! {
+                result = collect_and_sweep_within(config, Duration::from_secs(3)) => {
+                    panic!("sweep ended before cancellation: {result:?}")
+                }
+                pids = hung_sweep_pids() => pids,
+            };
+            assert_sweep_processes_end(pids).await;
         })
         .await;
     }
