@@ -1,6 +1,6 @@
 use crate::services::discord::formatting::{owner_error_response, provider_error_detail};
 use crate::services::turn_summary_line::{
-    PROVIDER_FAILURE_SUMMARY, codex_quota_code, quota_summary,
+    PROVIDER_FAILURE_SUMMARY, explicit_account_limit, quota_summary,
 };
 use chrono::{DateTime, Utc};
 
@@ -24,7 +24,7 @@ pub(super) fn provider_error_presentation(
         || combined.contains("context window")
         || combined.contains("token limit");
     let detail = provider_error_detail(message, stderr);
-    if prompt_too_long && !codex_quota_code(provider_name, &combined) {
+    if prompt_too_long && !explicit_account_limit(provider_name, &combined) {
         return ProviderErrorPresentation::PromptTooLong(
             super::super::super::response_delivery::prompt_too_long_guidance(&detail),
         );
@@ -193,11 +193,14 @@ mod tests {
 
         for (raw, limited) in [
             ("API Error: 429 rate_limit_error: your organization's rate limit was exceeded", true),
-            ("API Error: quota_exceeded", true),
+            ("API Error: quota_exceeded: account token limit reached", true),
+            ("Usage limit lookup timed out: retry deadline exceeded", false),
+            ("You haven't reached your usage limit; the server is busy", false),
+            ("Could not fetch usage limits: service unavailable", false),
             ("HTTP 429 Too Many Requests", false),
             ("API connection timed out", false),
         ] {
-            let row = serde_json::json!({"type":"result","is_error":true,"errors":[raw]});
+            let row = serde_json::json!({"type":"result","is_error":true,"errors":[],"result":raw});
             let Some(StreamMessage::Error { message, stderr, .. }) =
                 parse_stream_message_with_state(&row, &StreamLineState::new()) else { panic!("expected error") };
             let ProviderErrorPresentation::Failure(notice) =
