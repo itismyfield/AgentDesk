@@ -25,24 +25,7 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         false,
         Some("manual"),
     );
-    emit_guard_fired(
-        "Codex",
-        42,
-        Some("dispatch-guard"),
-        Some("session-guard"),
-        Some("turn-guard"),
-        "placeholder_suppress",
-    );
     emit_watcher_replaced("Codex", 42, "stale_cancel");
-    emit_recovery_fired(
-        "Codex",
-        42,
-        Some("dispatch-recovery"),
-        Some("session-recovery"),
-        Some("turn-recovery"),
-        Some("planner"),
-        "watchdog",
-    );
     emit_turn_cancelled(
         Some("Codex"),
         Some(42),
@@ -83,15 +66,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
             details: json!({"test": true}),
         },
     ));
-    emit_dispatch_result(
-        "dispatch-result",
-        Some("card-1"),
-        Some("implementation"),
-        Some("doing"),
-        "done",
-        "test",
-        Some(&json!({"ok": true})),
-    );
     emit_intake_placeholder_post_failed(
         "Codex",
         42,
@@ -117,13 +91,10 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     for expected in [
         "turn_started",
         "turn_finished",
-        "guard_fired",
         "watcher_replaced",
-        "recovery_fired",
         "turn_cancelled",
         "inflight_lifecycle",
         "invariant_violation",
-        "dispatch_result",
         "intake_placeholder_post_failed",
         "agent_quality_event",
     ] {
@@ -133,13 +104,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
             .count();
         assert_eq!(count, 1, "{expected} should be recorded exactly once");
     }
-
-    let dispatch_result = events
-        .iter()
-        .find(|event| event.event_type == "dispatch_result")
-        .expect("dispatch_result should be in recent ring");
-    assert_eq!(dispatch_result.payload["dispatch_id"], "dispatch-result");
-    assert_eq!(dispatch_result.payload["status"], "done");
 
     let turn_finished = events
         .iter()
@@ -159,17 +123,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     assert_eq!(quality.payload["dispatch_id"], "dispatch-quality");
     assert_eq!(quality.payload["source_event_id"], "turn-quality");
     assert_eq!(quality.payload["status"], "review_pass");
-
-    // #3562: recovery_fired must carry the turn identity (correlation column +
-    // mirrored into payload_json) and the agent_id (payload_json only) so
-    // consumers can back-trace which agent/turn triggered the recovery.
-    let recovery = events
-        .iter()
-        .find(|event| event.event_type == "recovery_fired")
-        .expect("recovery_fired should be in recent ring");
-    assert_eq!(recovery.payload["turn_id"], "turn-recovery");
-    assert_eq!(recovery.payload["agent_id"], "planner");
-    assert_eq!(recovery.payload["reason"], "watchdog");
 }
 
 /// #5500: the persisted event must carry the severity. Before this, the

@@ -13,8 +13,6 @@ pub mod confirm;
 mod deferred;
 pub mod deliver;
 mod diagnostics;
-#[cfg(unix)]
-pub mod ended_body;
 pub mod host;
 pub mod input_facts;
 pub mod input_notices;
@@ -37,7 +35,6 @@ mod stale_notice;
 pub use replay::ReplaySummary;
 pub mod resume;
 pub mod rotation;
-pub mod round_trip;
 pub(crate) mod suspension;
 mod tool_cards;
 #[cfg(unix)]
@@ -323,6 +320,8 @@ pub enum WriterAlarm {
     },
     TooManyReaders {
         count: usize,
+        open: usize,
+        uncertain: usize,
     },
     /// Replaced, fully read sources still hold enough readers to require retention attention.
     ReaderRetentionStalled {

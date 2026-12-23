@@ -1,0 +1,18 @@
+[
+  "table:projects",
+  "table:project_pipeline_revisions",
+  "table:project_items",
+  "table:project_item_deps",
+  "table:stage_runs",
+  "table:project_events",
+  "table:artifacts",
+  "column:decision_requests.stage_run_id",
+  "index:project_items_one_closer",
+  "index:stage_runs_one_open",
+  "index:stage_runs_one_open_triage",
+  "index:stage_runs_one_result",
+  "index:stage_runs_held",
+  "index:decision_requests_stage_run",
+  "function:adk_notify_project_engine",
+  "trigger:project_events:adk_project_event_wakeup"
+]

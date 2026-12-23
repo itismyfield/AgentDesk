@@ -267,7 +267,7 @@ impl Request<'_> {
             .await
             .map_err(|error| {
                 tracing::warn!(channel_id = self.channel.get(), %error, "agy recorded handoff refused before start");
-                HeadlessTurnStartError::Conflict(error)
+                HeadlessTurnStartError::Conflict(error.to_string())
             })?;
         Ok(Some((recorded, host)))
     }

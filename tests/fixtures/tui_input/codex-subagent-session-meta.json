@@ -4,7 +4,7 @@
   "payload": {
     "id": "01a0be14-8543-7b53-b3ac-4f1aabc1b19b",
     "timestamp": "2026-09-20T09:10:11.034Z",
-    "cwd": "/Users/itismyfield/.adk/release/workspaces/agentdesk",
+    "cwd": "/Users/example/.adk/release/workspaces/agentdesk",
     "originator": "codex-tui",
     "cli_version": "0.155.1",
     "source": {

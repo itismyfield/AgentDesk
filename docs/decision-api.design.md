@@ -10,9 +10,9 @@
 
 - [#8127 본문·DoD](https://github.com/itismyfield/AgentDesk/issues/8127). 조회 시 댓글 0건. 겹침 2건/새 주제 2건의 실측은 출발점이며, DoD의 각 10건 이상 검증을 대신하지 않는다.
 - #7438 [공급자 교체](https://github.com/itismyfield/AgentDesk/issues/7438#issuecomment-6816873785), [SDK 실측](https://github.com/itismyfield/AgentDesk/issues/7438#issuecomment-6817024281), [키 없음](https://github.com/itismyfield/AgentDesk/issues/7438#issuecomment-6818122058). 11-12 댓글 4건 중 판정 관련 3건을 대조했다. 실측 942ms·209 입력 토큰은 댓글의 관측값이다.
-- S2b r8: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i7438/b2r/b2-design-r8.md:1082`의 §6.14, 특히 호출 `:1174`, 안전선 `:1142`, 폴백 `:1223`, 끔 `:1255`, 확정 답 `:1535`. r2에서 읽은 r8 바이트 SHA256은 `7775691e86b1bde48e4250546ce9baa6c7f34e19bd7ddd588e2a2a0854672f98`이다. 리뷰의 1257은 이 바이트에서 빈 줄이므로 행 이름과 해시를 함께 고정한다.
+- S2b r8: `/Users/example/.adk/release/lane-runs/hl-20260925/i7438/b2r/b2-design-r8.md:1082`의 §6.14, 특히 호출 `:1174`, 안전선 `:1142`, 폴백 `:1223`, 끔 `:1255`, 확정 답 `:1535`. r2에서 읽은 r8 바이트 SHA256은 `7775691e86b1bde48e4250546ce9baa6c7f34e19bd7ddd588e2a2a0854672f98`이다. 리뷰의 1257은 이 바이트에서 빈 줄이므로 행 이름과 해시를 함께 고정한다.
 - #8117 r2b 입력은 commit `067808b903ef3ba10df403e599baa4101d831c23`의 [루틴 설계 고정 blob](https://github.com/itismyfield/AgentDesk/blob/067808b903ef3ba10df403e599baa4101d831c23/docs/routines/execution-modes.design.md), 「선택적 루틴 사전 판정」 281~299행이다. 문서 SHA256 `90cd2a498344869ba736cf21d17e42bdbb8122c918ad7749f09d891c67902ad3`. 이동한 다른 레인 worktree HEAD나 로컬 ref 이름 대신 이 blob을 정본으로 쓴다. 그 설계 파일은 수정하지 않았다.
-- 전역 `~/ObsidianVault/RemoteVault/99_Skills/gemini-decision/SKILL.md`와 `scripts/decide.py`. CLI SHA256 `c79c4de19573d062034813742c3264edea0b2a356f0a8fbbf4df99fd4be57063`. REST 주소·질문 직렬화·결과 의미는 이 구현과 맞춘다. 서버는 Python CLI나 SDK subprocess를 실행하지 않는다.
+- 전역 `~/example-vault/99_Skills/gemini-decision/SKILL.md`와 `scripts/decide.py`. CLI SHA256 `c79c4de19573d062034813742c3264edea0b2a356f0a8fbbf4df99fd4be57063`. REST 주소·질문 직렬화·결과 의미는 이 구현과 맞춘다. 서버는 Python CLI나 SDK subprocess를 실행하지 않는다.
 
 ## 1. 공통 접점
 

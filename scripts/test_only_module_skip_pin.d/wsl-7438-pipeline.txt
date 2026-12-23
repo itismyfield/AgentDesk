@@ -1,0 +1,4 @@
+resolver | src/domain/pipeline/tests/definition.rs
+resolver | src/domain/pipeline/tests/mod.rs
+resolver | src/domain/pipeline/tests/rules.rs
+resolver | src/domain/pipeline/tests/simulation.rs

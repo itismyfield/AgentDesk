@@ -65,5 +65,5 @@ Evidence under the lane logs directory:
 Official command:
 
 ```text
-python3 scripts/ci/statecharts_tlc.py --java /opt/homebrew/opt/openjdk/bin/java --jar /Users/itismyfield/.local/share/tla2tools/tla2tools-1.7.4.jar
+python3 scripts/ci/statecharts_tlc.py --java /opt/homebrew/opt/openjdk/bin/java --jar /Users/example/.local/share/tla2tools/tla2tools-1.7.4.jar
 ```

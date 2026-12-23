@@ -101,3 +101,40 @@ fn rejected_shell_does_not_label_assignment_subcommands() {
         assert_eq!(super::safe_tool_summary("run_command", &input, None), None);
     }
 }
+
+#[test]
+fn long_prefixed_paths_stay_visible() {
+    for path in [
+        "~/work/agentdesk/src/services/discord/mod.rs",
+        "/opt/work/agentdesk/src/services/discord/mod.rs",
+        "…/discord-live-events/tool-summary-accuracy.rs",
+    ] {
+        for row in [format!("└ Read {path}"), format!("└ Read '{path}' 1")] {
+            assert_eq!(super::safe_section(&row), Some(row));
+        }
+        let input = serde_json::json!({"command":format!("cat {path}")}).to_string();
+        let shown = super::safe_tool_summary("Bash", &input, None).unwrap();
+        assert_eq!(shown, format!("cat {}", path.replace('~', "\\~")));
+        assert_eq!(super::safe_section(&shown), Some(shown));
+    }
+}
+
+#[test]
+fn secrets_with_slashes_stay_masked() {
+    let known = |prefix: &str| format!("{prefix}Mn2pQr5tEXAMPLE7");
+    for row in [
+        "/opt/work/Ab3dEf6hIj9lMn2pQr5tUv8xYz1bCd4f/mod.rs".to_string(),
+        "Ab3dEf6hIj9l/Mn2pQr5t/Uv8xYz1bCd4f".into(),
+        "--out=/Ab3dEf6hIj9l/Mn2pQr5t/Uv8xYz1bCd4f".into(),
+        "/Ab3dEf6hIj9l/Mn2pQr5t/Uv8xYz1bCd4f==".into(),
+        format!("/opt/work/{}/src/mod.rs", known("sk-")),
+        format!("~/work/{}/src/mod.rs", known("ghp_")),
+        format!("…/agentdesk/cache_{}/src", known("ASIA")),
+    ] {
+        let shown = super::safe_section(&format!("└ Read {row}")).unwrap();
+        assert!(
+            shown.contains("***") && !shown.contains("Mn2pQr5t"),
+            "{shown}"
+        );
+    }
+}

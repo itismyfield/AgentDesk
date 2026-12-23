@@ -17,9 +17,9 @@ pub(super) fn run<'a>(
             result
         });
     }
-    let (queued_drain, queued) = match submission.origin {
-        IntakeOrigin::QueuedDrain(route) => (true, route),
-        _ => (false, None),
+    let (queued_at, queued) = match submission.origin {
+        IntakeOrigin::QueuedDrain((at, route)) => (Some(at), route),
+        _ => (None, None),
     };
     let discord_message = matches!(
         submission.origin,
@@ -27,7 +27,7 @@ pub(super) fn run<'a>(
     )
     .then_some(submission.request.user_msg_id)
     .or_else(|| {
-        (queued_drain
+        (queued_at.is_some()
             && submission.provider == ProviderKind::Antigravity
             && crate::services::tui_input::input_key::is_discord_key(
                 submission.request.user_msg_id.get(),
@@ -38,7 +38,7 @@ pub(super) fn run<'a>(
         deps,
         submission.request,
         preserve_on_cancel,
-        (queued_drain, queued, submission.owner),
+        (queued_at, queued, submission.owner),
         submission.preloaded_uploads,
         discord_message,
     ))
