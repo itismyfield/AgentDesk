@@ -295,7 +295,7 @@ async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
     let (fixture, pool) = preferred_node_pg().await;
     let provider = ProviderKind::Claude;
     let mut observed = Vec::new();
-    for (n, age) in [240, 310].into_iter().enumerate() {
+    for (n, age) in [86_340, 86_410].into_iter().enumerate() {
         let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         authorize(&shared).await;
         super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
