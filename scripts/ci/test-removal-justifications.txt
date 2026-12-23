@@ -716,7 +716,7 @@ adk-runtime services::agent_recovery::tests::test_008_fallback_equals_primary_or
 adk-runtime services::agent_recovery::tests::test_009_dual_processing_fails | removed | i10202-unused-features-delete-mm-2-mm-fx (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::agent_recovery::tests::test_010_owner_healthy_without_fallback_inflight_restores_from_wal | removed | i10202-unused-features-delete-mm-2-mm-fx (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::agent_recovery::wakeup::tests::wake_before_sleep_is_retained_and_provider_scoped | removed | i10202-unused-features-delete-mm-2-mm-fx (landing train): test removed by the item, justification row restored at assembly
-adk-runtime services::agy_acp::lifecycle_tests::* | removed | #8339: Retired the 17 direct-child actor cases. All eight recorded transport cases retain their bodies under services::agy_acp::relay::lifecycle_tests::recorded_relay.
+adk-runtime services::agy_acp::lifecycle_tests::* | removed | #8339: Retired the 17 direct-child actor cases. All nine recorded transport cases retain their bodies under services::agy_acp::relay::lifecycle_tests::recorded_relay.
 adk-runtime services::agy_acp::protocol::tests::agy_native_command_terminal_output | removed | #8339: The direct stream-event adapter is gone; the recorded card decoder owns native command updates.
 adk-runtime services::agy_acp::protocol::tests::native_questions_read_their_choices_and_answer_with_an_option_id | removed | #10161: 제품 호출 0인 함수 삭제에 따른 전용 시험
 adk-runtime services::agy_acp::session_files::tests::a_meta_sidecar_decides_ownership_by_its_exact_cwd | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험

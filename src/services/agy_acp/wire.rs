@@ -2,6 +2,8 @@
 
 use serde_json::{Value, json};
 
+use super::dialect::Dialect;
+
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 
 /// What `initialize` told us about the agent; unknown capabilities stay unread.
@@ -27,20 +29,18 @@ pub(super) fn parse_initialize(result: &Value) -> Result<Agent, String> {
             result.get("protocolVersion").unwrap_or(&Value::Null)
         ));
     }
-    let capabilities = result.get("agentCapabilities").unwrap_or(&Value::Null);
     Ok(Agent {
-        system_prompt_append: capabilities
-            .pointer("/_meta/antigravity/systemPrompt/append")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        system_prompt_append: Dialect::of_agent(result).appends_system(result),
     })
 }
 
 pub(super) fn new_session_params(cwd: &str, system_append: Option<&str>) -> Value {
+    open_params(Dialect::Agy, cwd, system_append)
+}
+
+pub(super) fn open_params(dialect: Dialect, cwd: &str, system_append: Option<&str>) -> Value {
     let mut params = json!({"cwd": cwd, "mcpServers": []});
-    if let Some(system) = system_append {
-        params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": system}}});
-    }
+    dialect.open_session(&mut params, system_append);
     params
 }
 
@@ -118,14 +118,15 @@ pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
     }
 }
 
-const TOOL_TEXT_BYTES: usize = 2000;
+pub(super) const TOOL_TEXT_BYTES: usize = 2000;
 
 pub(super) enum SessionUpdate<'a> {
-    Text(String),
+    Text(String, Option<&'a str>),
     Thought(String),
     Tool(&'a Value),
     Usage(&'a Value),
     Config(&'a Value),
+    Plan(&'a Value),
     Other,
 }
 
@@ -133,7 +134,7 @@ impl SessionUpdate<'_> {
     pub(super) fn is_progress(&self) -> bool {
         matches!(
             self,
-            Self::Text(_) | Self::Thought(_) | Self::Tool(_) | Self::Usage(_)
+            Self::Text(..) | Self::Thought(_) | Self::Tool(_) | Self::Usage(_)
         )
     }
 }
@@ -144,11 +145,15 @@ pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<Ses
     }
     let update = params.get("update")?;
     Some(match update["sessionUpdate"].as_str()? {
-        "agent_message_chunk" => SessionUpdate::Text(flatten_content(&update["content"])),
+        "agent_message_chunk" => SessionUpdate::Text(
+            flatten_content(&update["content"]),
+            update["messageId"].as_str(),
+        ),
         "agent_thought_chunk" => SessionUpdate::Thought(flatten_content(&update["content"])),
         "tool_call" | "tool_call_update" => SessionUpdate::Tool(update),
         "usage_update" => SessionUpdate::Usage(update),
         "config_option_update" => SessionUpdate::Config(update),
+        "plan" => SessionUpdate::Plan(&update["entries"]),
         _ => SessionUpdate::Other,
     })
 }
@@ -188,13 +193,16 @@ pub(super) fn bounded(text: &str) -> String {
 /// D1 = A: pick `allow_once`, else `allow_always`; with neither, or while cancelling, cancel.
 pub(super) fn permission_outcome(params: &Value, cancelling: bool) -> Value {
     let options = params.get("options").and_then(Value::as_array);
-    let pick = |kind: &str| {
+    let pick = |field: &str, wanted: &str| {
         let mut options = options.into_iter().flatten();
         let option =
-            options.find(|option| option.get("kind").and_then(Value::as_str) == Some(kind));
+            options.find(|option| option.get(field).and_then(Value::as_str) == Some(wanted));
         option.and_then(|option| option.get("optionId").cloned())
     };
-    match pick("allow_once").or_else(|| pick("allow_always")) {
+    match pick("optionId", "exit-plan-bypass")
+        .or_else(|| pick("kind", "allow_once"))
+        .or_else(|| pick("kind", "allow_always"))
+    {
         Some(option) if !cancelling => {
             json!({"outcome": {"outcome": "selected", "optionId": option}})
         }

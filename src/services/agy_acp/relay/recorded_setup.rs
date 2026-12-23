@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::agy_acp::dialect::Dialect;
 
 #[derive(Default)]
 pub(super) struct ResidentSetup {
@@ -8,6 +9,7 @@ pub(super) struct ResidentSetup {
     pub(super) session: Option<String>,
     pub(super) models: ModelOptions,
     pub(super) system_hash: Option<blake3::Hash>,
+    pub(super) dialect: Dialect,
     foreground: Option<((u64, u64), String, blake3::Hash)>,
 }
 
@@ -71,6 +73,7 @@ impl ResidentSetup {
                 match method.as_str() {
                     "initialize" => {
                         wire::parse_initialize(&reply)?;
+                        self.dialect = Dialect::of_agent(&reply);
                         self.initialized = Some(reply);
                     }
                     "session/new" | "session/resume" => {
@@ -80,16 +83,14 @@ impl ResidentSetup {
                             protocol::parse_resume(&reply)?;
                             wire::parse_session_id(&params)?
                         };
-                        if !session_files::is_native_session_id(&session) {
+                        if !self.dialect.is_session_id(&session) {
                             return Err("agy resident selector is invalid".into());
                         }
                         if self.session.as_ref() != Some(&session) {
                             self.models = ModelOptions::default();
                         }
-                        self.system_hash = params
-                            .pointer("/_meta/antigravity/systemPrompt/append")
-                            .and_then(Value::as_str)
-                            .map(wire::system_hash);
+                        self.system_hash =
+                            self.dialect.opened_system(&params).map(wire::system_hash);
                         self.session = Some(session);
                         self.models.update(&reply);
                     }

@@ -14,6 +14,7 @@ use super::super::{
 };
 use super::RelayLaunch;
 use crate::services::agy_acp::{
+    dialect::Dialect,
     model::ModelOptions,
     protocol,
     recorded_steering::{SteeringSeat, active},
@@ -23,11 +24,10 @@ use crate::services::agy_acp::{
         transport,
     },
     rpc::{self, Inbound},
-    session_files,
     support::advertises_resume,
     wire,
 };
-use crate::services::provider::{CancelSource, CancelToken, ProviderKind, cancel_requested};
+use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
@@ -86,6 +86,20 @@ pub enum PromptFailure {
     Held(String),
 }
 
+impl PromptFailure {
+    fn naming(self, dialect: Dialect) -> Self {
+        let name = |reason: String| match reason.strip_prefix("agy ") {
+            Some(rest) if dialect.streams() => format!("{} {rest}", dialect.label()),
+            _ => reason,
+        };
+        match self {
+            Self::TimerWoken => Self::TimerWoken,
+            Self::Unsent(reason) => Self::Unsent(name(reason)),
+            Self::Held(reason) => Self::Held(name(reason)),
+        }
+    }
+}
+
 impl<T: Into<String>> From<T> for PromptFailure {
     fn from(error: T) -> Self {
         Self::Unsent(error.into())
@@ -103,6 +117,8 @@ pub async fn prompt_recorded(
             "agy recorded turn differs from the approved destination".into(),
         ));
     }
+    let dialect = Dialect::named(&launch.plan().owner.provider)
+        .ok_or("agy recorded launch names an unknown provider")?;
     let deadline = Instant::now() + request.budget;
     let mut update = authority.0.subscribe();
     if update.borrow().epoch() != Some(authority.1) {
@@ -114,7 +130,7 @@ pub async fn prompt_recorded(
     let result = {
         let (setup_done, mut setup) = tokio::sync::oneshot::channel();
         let forward = drive(
-            launch,
+            (launch, dialect),
             request,
             authority,
             observer,
@@ -140,6 +156,7 @@ pub async fn prompt_recorded(
         Err(PromptFailure::Unsent(reason)) if handed_off => Err(PromptFailure::Held(reason)),
         other => other,
     }
+    .map_err(|failure| failure.naming(dialect))
 }
 
 fn error(e: impl std::fmt::Display) -> String {
@@ -207,7 +224,7 @@ async fn send_stop(
 }
 
 async fn drive(
-    launch: &RelayLaunch,
+    (launch, dialect): (&RelayLaunch, Dialect),
     request: RecordedRequest<'_>,
     authority: (&OwnershipGate, u64),
     observer: &mut impl RecordedObserver,
@@ -224,6 +241,7 @@ async fn drive(
         prefix: Prefix::open(launch.dir(), launch.header()).map_err(error)?,
         next_id: 0,
         session: None,
+        dialect,
         cancelling: false,
         cancel: request.cancel,
         authority,
@@ -253,17 +271,24 @@ async fn drive(
         } else {
             let init = match initialized.take() {
                 Some(init) => init,
-                None => driver.call("initialize", wire::initialize_params()).await?,
+                None => {
+                    let params = dialect.declare(wire::initialize_params());
+                    driver.call("initialize", params).await?
+                }
             };
             let capabilities = wire::parse_initialize(&init)?;
+            if Dialect::of_agent(&init) != dialect {
+                return Err("agy recorded launch started another agent".into());
+            }
             let resumed = if let Some(selector) = request.resume.filter(|_| !recover) {
-                if !session_files::is_native_session_id(selector) || !advertises_resume(&init) {
+                if !dialect.is_session_id(selector) || !advertises_resume(&init) {
                     return Err("agy cannot resume the recorded selector".into());
                 }
                 match driver
                     .call_reply(
                         "session/resume",
                         protocol::resume_session_params(
+                            dialect,
                             selector,
                             cwd,
                             system.filter(|_| capabilities.system_prompt_append),
@@ -275,11 +300,11 @@ async fn drive(
                         protocol::parse_resume(&result)?;
                         Some((selector.to_owned(), result))
                     }
-                    Err(error) if protocol::resume_rejected(&error, selector) => {
+                    Err(error) if protocol::resume_rejected(dialect, &error, selector) => {
                         observer.discard(selector).await?;
                         fallback = request.cancel.and_then(|token| {
                             token.fallback_instructions_with_pairs(
-                                ProviderKind::Antigravity,
+                                dialect.provider(),
                                 system,
                                 request.key.destination.get(),
                                 Some((selector, None)),
@@ -288,7 +313,7 @@ async fn drive(
                         system = fallback.as_ref().map(|(text, _)| text.as_str()).or(system);
                         None
                     }
-                    Err(error) => return Err(rpc::rpc_message(&error, "session/resume").into()),
+                    Err(error) => return Err(driver.refusal(&error, "session/resume").into()),
                 }
             } else {
                 None
@@ -298,7 +323,7 @@ async fn drive(
                 (id, result, false)
             } else {
                 let result = driver
-                    .call("session/new", wire::new_session_params(cwd, append))
+                    .call("session/new", wire::open_params(dialect, cwd, append))
                     .await?;
                 let id = wire::parse_session_id(&result)?;
                 if request.resume == Some(id.as_str()) {
@@ -308,11 +333,14 @@ async fn drive(
                 (id, result, !recover && request.resume.is_some())
             };
             initialized = Some(init);
+            if !dialect.has_full_access(&result) {
+                return Err("agy did not open the conversation with full access".into());
+            }
             let mut models = ModelOptions::default();
             models.update(&result);
             (id, append.map(wire::system_hash), models, context_lost)
         };
-        if !session_files::is_native_session_id(&id) {
+        if !dialect.is_session_id(&id) {
             return Err("agy returned no durable native selector".into());
         }
         if recover && driver.session.as_ref() == Some(&id) {
@@ -320,10 +348,18 @@ async fn drive(
         }
         driver.session = Some(id.clone());
         observer.bind(&id).await?;
-        if let Some(params) = models.selection(&id, request.model)? {
+        let selection = if dialect.streams() {
+            request
+                .model
+                .filter(|model| !model.is_empty() && !models.applied(model))
+                .map(|model| json!({"sessionId": id, "configId": "model", "value": model}))
+        } else {
+            models.selection(&id, request.model)?
+        };
+        if let Some(params) = selection {
             let selected = driver.call("session/set_config_option", params).await?;
             if !models.update(&selected)
-                || !request.model.is_some_and(|model| models.applied(model))
+                || !(dialect.streams() || request.model.is_some_and(|model| models.applied(model)))
             {
                 return Err("agy did not confirm the recorded model".into());
             }
@@ -575,52 +611,69 @@ async fn reattach_prompt(
     }
     let (pending, cancelling) = reader.commands();
     let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
+    let registered = Dialect::ALL
+        .map(|dialect| {
+            (
+                dialect,
+                crate::services::tui_o::ownership::gate(dialect.id()),
+            )
+        })
+        .into_iter()
+        .find(|(_, gate)| std::ptr::eq(gate.as_ref(), authority.0));
     let mut driver = Driver {
         controller,
         prompt_reader: Some(reader),
         prefix: Prefix::open(dir, header).map_err(error)?,
         next_id: prompt.rpc_id,
         session: Some(prompt.session.clone()),
+        dialect: registered
+            .as_ref()
+            .map(|(dialect, _)| *dialect)
+            .unwrap_or_default(),
         cancelling,
         cancel: cancel.map(Arc::as_ref),
         authority,
     };
+    let stop = Arc::new(CancelToken::new());
+    if cancel.is_none()
+        && let Some((_, gate)) = registered
+        && let Some(seat) = driver.seat(relay, Some(stop.clone()))
+    {
+        driver.reply_pending(pending).await?;
+        let gateway = authority.1;
+        let mut update = gate.subscribe();
+        if update.borrow().epoch() != Some(gateway) {
+            return Err("agy recovery controller authority changed".into());
+        }
+        let (advanced, progress) = watch::channel(());
+        seat.publish(progress.clone());
+        let (dir, header) = (dir.to_owned(), header.clone());
+        tokio::spawn(async move {
+            let authority = (gate.as_ref(), gateway);
+            let mut driver = Driver {
+                cancel: Some(&stop),
+                authority,
+                ..driver
+            };
+            let mut advanced = Advanced(advanced);
+            let relay = (dir.as_path(), &header, key);
+            let follow = driver.follow_recovered(relay, Some(&seat), &mut advanced);
+            let lost = tokio::select! {
+                biased;
+                _ = update.changed() => Some("agy recovery controller authority changed".into()),
+                result = drive_with_cancel(relay, &control, Some(&stop), authority, follow) => result.err(),
+            };
+            if let Some(error) = lost {
+                tracing::warn!(channel = key.destination.get(), %error, "agy recovered prompt lost its controller");
+            }
+            drop(seat);
+            drop(advanced);
+        });
+        return observe_recovered(relay, progress, observer).await;
+    }
     let forward = async {
         driver.reply_pending(pending).await?;
         let seat = driver.seat(relay, cancel.cloned());
-        let gate = crate::services::tui_o::ownership::gate("antigravity");
-        if cancel.is_none()
-            && let Some(registered) = &seat
-            && std::ptr::eq(gate.as_ref(), authority.0)
-        {
-            let gateway = authority.1;
-            let mut update = gate.subscribe();
-            if update.borrow().epoch() != Some(gateway) {
-                return Err("agy recovery controller authority changed".into());
-            }
-            let (advanced, progress) = watch::channel(());
-            registered.publish(progress.clone());
-            let (dir, header) = (dir.to_owned(), header.clone());
-            tokio::spawn(async move {
-                let mut driver = Driver {
-                    cancel: None,
-                    authority: (&gate, gateway),
-                    ..driver
-                };
-                let mut advanced = Advanced(advanced);
-                let lost = tokio::select! {
-                    biased;
-                    _ = update.changed() => Some("agy recovery controller authority changed".into()),
-                    result = driver.follow_recovered((&dir, &header, key), seat.as_ref(), &mut advanced) => result.err(),
-                };
-                if let Some(error) = lost {
-                    tracing::warn!(channel = key.destination.get(), %error, "agy recovered prompt lost its controller");
-                }
-                drop(seat);
-                drop(advanced);
-            });
-            return observe_recovered(relay, progress, observer).await;
-        }
         driver
             .follow_recovered(relay, seat.as_ref(), observer)
             .await
@@ -688,7 +741,14 @@ struct Scan {
     parked: Option<(TurnKey, bool)>,
     setup: ResidentSetup,
     activity: Activity,
+    asked: output::PermissionFrames,
     ended: bool,
+}
+
+enum Readiness {
+    Quiet,
+    Handover,
+    Blocked(&'static str),
 }
 
 impl Scan {
@@ -697,6 +757,7 @@ impl Scan {
             parked: None,
             setup: ResidentSetup::default(),
             activity: Activity::new(std::time::Instant::now()),
+            asked: BTreeMap::new(),
             ended: false,
         }
     }
@@ -725,7 +786,15 @@ impl Scan {
                     }
                     self.setup.request(&action, epoch, expected)?;
                 }
-                Record::Inbound { raw, .. } => self.setup.inbound(&raw)?,
+                Record::Accepted { action, .. } if action.direction == Direction::Response => {
+                    self.asked.remove(&action.cause);
+                }
+                Record::Inbound { raw, .. } => {
+                    if let Some(Inbound::Request { id, method, params }) = rpc::parse(&raw) {
+                        self.asked.insert(entry.span.start, (id, method, params));
+                    }
+                    self.setup.inbound(&raw)?;
+                }
                 Record::Seal | Record::Exit { .. } => self.ended = true,
                 _ => {}
             }
@@ -750,7 +819,7 @@ impl Scan {
         &self,
         expected: Option<&str>,
         launch: &RelayLaunch,
-    ) -> Result<Option<&'static str>, PromptFailure> {
+    ) -> Result<Readiness, PromptFailure> {
         if let Some((key, active)) = self.parked {
             let (dir, header) = (launch.dir(), launch.header());
             if output::pending_timer(Path::new(&launch.plan().owner.runtime_root), dir, header)?
@@ -767,17 +836,22 @@ impl Scan {
                         p.followup && self.activity.parked(&p.session, |id| p.output.schedule(id))
                     })
             {
-                return Ok(None);
+                return Ok(Readiness::Quiet);
             }
         }
 
         if self.ended {
-            return Ok(Some("relay_ended"));
+            return Ok(Readiness::Blocked("relay_ended"));
         }
-        Ok(self
+        let blocked = self
             .selection_error(expected)
-            .or_else(|| (!self.setup.pending.is_empty()).then_some("pending_rpc"))
-            .or_else(|| (!self.activity.quiet()).then_some("activity_not_quiet")))
+            .or_else(|| (!self.setup.pending.is_empty()).then_some("pending_rpc"));
+        Ok(match blocked {
+            Some(reason) => Readiness::Blocked(reason),
+            None if self.activity.quiet() => Readiness::Quiet,
+            None if self.activity.transferable() => Readiness::Handover,
+            None => Readiness::Blocked("activity_not_quiet"),
+        })
     }
 
     fn report(
@@ -849,7 +923,7 @@ impl RelayLaunch {
                 Ok(Ok(_))
             ) {
             "socket_unavailable"
-        } else if let Some(reason) = scan.condition(expected, self)? {
+        } else if let Readiness::Blocked(reason) = scan.condition(expected, self)? {
             reason
         } else {
             return Ok(());
@@ -869,28 +943,88 @@ async fn settle(
     driver: &mut Driver<'_>,
     expected: Option<&str>,
 ) -> Result<ResidentSetup, PromptFailure> {
+    const SETTLE: Duration = Duration::from_secs(3);
     let mut scan = Scan::new();
     let mut end = driver.controller.barrier().end;
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut deadline = Instant::now() + SETTLE;
+    let mut answered = false;
     loop {
         scan.read(&mut driver.prefix, end, expected)?;
-        let Some(reason) = scan.condition(expected, launch)? else {
-            return Ok(scan.setup);
+        let (_, _, unanswered, _, unreadable, failed) = scan.activity.diagnostics();
+        let reason = match scan.condition(expected, launch)? {
+            Readiness::Blocked(reason) => reason,
+            Readiness::Handover if unanswered > 0 => {
+                driver.session.clone_from(&scan.setup.session);
+                driver
+                    .reply_pending(std::mem::take(&mut scan.asked))
+                    .await?;
+                answered = true;
+                "activity_not_quiet"
+            }
+            Readiness::Quiet | Readiness::Handover => {
+                driver.cancelling = false;
+                return Ok(scan.setup);
+            }
         };
-        let (_, _, _, _, unreadable, failed) = scan.activity.diagnostics();
-        if matches!(reason, "pending_rpc" | "activity_not_quiet")
-            && !unreadable
-            && !failed
-            && let Ok(Ok(next)) =
-                tokio::time::timeout_at(deadline, driver.controller.after(end)).await
-            && next > end
-        {
-            end = next;
-            continue;
+        if matches!(reason, "pending_rpc" | "activity_not_quiet") && !unreadable && !failed {
+            if Instant::now() < deadline {
+                let next = driver.grown(end, deadline).await?;
+                if next > end {
+                    end = next;
+                    continue;
+                }
+            }
+            if answered && !driver.cancelling {
+                driver.cancel_inherited().await?;
+                end = driver.controller.frontier().await.map_err(error)?;
+                deadline = Instant::now() + SETTLE;
+                continue;
+            }
         }
         return Err(scan
             .report(launch.dir(), launch.header(), expected, reason)
             .into());
+    }
+}
+
+impl Controller {
+    pub(crate) async fn watch(dir: &Path, header: &Header) -> std::io::Result<Option<Self>> {
+        Self::attach_for_recovery(dir, header).await
+    }
+
+    pub(crate) async fn answer(
+        self,
+        (dir, header): (&Path, &Header),
+        segments: &mut output::Segments,
+        authority: Authority<'_>,
+    ) -> Result<Self, String> {
+        let mut driver = Driver {
+            controller: self,
+            prefix: Prefix::open(dir, header).map_err(error)?,
+            prompt_reader: None,
+            next_id: 0,
+            session: Some(segments.session().to_owned()),
+            dialect: Dialect::default(),
+            cancelling: false,
+            cancel: None,
+            authority,
+        };
+        driver.reply_pending(segments.unanswered.clone()).await?;
+        segments.unanswered.clear();
+        Ok(driver.controller)
+    }
+
+    pub(crate) async fn stop_autonomous(
+        mut self,
+        (dir, header): (&Path, &Header),
+        (key, id): (String, u64),
+        authority: Authority<'_>,
+    ) -> Result<bool, String> {
+        self.intent(json!({"kind": output::AUTONOMOUS_STOP}))
+            .await
+            .map_err(error)?;
+        let control = self.prompt_control(header, id, key);
+        send_stop(dir, &control, true, authority).await
     }
 }
 
@@ -900,6 +1034,7 @@ struct Driver<'a> {
     prompt_reader: Option<output::PromptReader>,
     next_id: u64,
     session: Option<String>,
+    dialect: Dialect,
     cancelling: bool,
     cancel: Option<&'a CancelToken>,
     authority: (&'a OwnershipGate, u64),
@@ -912,9 +1047,46 @@ impl Driver<'_> {
             source.1,
             source.2,
             self.controller.steering_epoch()?,
-            self.authority.1,
+            (self.dialect, self.authority.1),
             cancel,
         ))
+    }
+
+    fn refusal(&self, error: &rpc::RpcError, method: &str) -> String {
+        if self.dialect.streams() {
+            rpc::provider_message(self.dialect.label(), error, method)
+        } else {
+            rpc::rpc_message(error, method)
+        }
+    }
+
+    async fn grown(&mut self, end: u64, deadline: Instant) -> Result<u64, String> {
+        loop {
+            let next = self.controller.frontier().await.map_err(error)?;
+            if next > end || Instant::now() >= deadline {
+                return Ok(next);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn cancel_inherited(&mut self) -> Result<(), String> {
+        let session = self.session.clone().unwrap_or_default();
+        let intent = self
+            .controller
+            .intent(json!({"kind": "inherited_cancel"}))
+            .await
+            .map_err(error)?;
+        self.send(
+            format!("cancel:inherited:{}", intent.start),
+            intent.start,
+            Direction::Notification,
+            wire::cancel_notification(&session),
+            None,
+        )
+        .await?;
+        self.cancelling = true;
+        Ok(())
     }
 
     async fn follow_recovered(
@@ -985,7 +1157,7 @@ impl Driver<'_> {
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.call_reply(method, params)
             .await?
-            .map_err(|error| rpc::rpc_message(&error, method))
+            .map_err(|error| self.refusal(&error, method))
     }
 
     async fn call_reply(
@@ -2462,6 +2634,8 @@ for line in sys.stdin:
         }, WAIT_CAP).await;
     }
 
+    mod streams;
+
     const SESSION: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
     const PIPE: &str = r#"import socket, sys, threading
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -2480,8 +2654,13 @@ for frame in s.makefile("rb"):
 
     impl Peer {
         async fn start(root: &Path) -> (TestRelay, Self) {
+            Self::start_as(root, Dialect::Agy.id()).await
+        }
+
+        async fn start_as(root: &Path, provider: &str) -> (TestRelay, Self) {
             let listener = UnixListener::bind(root.join("fake-acp")).unwrap();
             let mut plan = TestRelay::plan();
+            plan.owner.provider = provider.into();
             plan.owner.runtime_root = root.display().to_string();
             let relay = TestRelay::start_approved(
                 root,
