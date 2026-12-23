@@ -215,6 +215,10 @@ mod tests {
         .await;
         let requests = mock.requests();
         assert_eq!(requests.len(), 4);
+        let reply: serde_json::Value = serde_json::from_slice(&requests[1].1).unwrap();
+        assert_eq!(reply["message_reference"]["message_id"], "8001");
+        assert_eq!(reply["message_reference"]["fail_if_not_exists"], false);
+        assert!(reply["nonce"].is_null());
         let plain: serde_json::Value = serde_json::from_slice(&requests[2].1).unwrap();
         assert_eq!(plain["nonce"], "plain-nonce");
         assert_eq!(plain["enforce_nonce"], true);
