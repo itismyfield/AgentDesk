@@ -258,7 +258,7 @@ class SweepReuse(Fixture):
         self.changed = ""
 
     def prepare_sweep(self, workers=12):
-        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1",
+        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": str(self.run["run_attempt"]),
                                           "ADK_CI_PR_WORKERS": str(workers)}):
             self.plan_data = self.plan_ok([f"m::t{i}" for i in range(workers)], workers=12,
                                           mode="all-once", pr_scope=True)
@@ -287,7 +287,8 @@ class SweepReuse(Fixture):
         github = {
             f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
             "actions/runs/7": self.run,
-            "actions/runs/7/attempts/1/jobs?per_page=100": {"total_count": len(self.jobs), "jobs": self.jobs},
+            f"actions/runs/7/attempts/{self.run['run_attempt']}/jobs?per_page=100": {
+                "total_count": len(self.jobs), "jobs": self.jobs},
             f"git/commits/{SHA}": {"sha": SHA, "tree": {"sha": self.TREE},
                                   "parents": [{"sha": self.BASE}, {"sha": self.HEAD}]},
             f"git/commits/{self.BASE}": {"sha": self.BASE, "tree": {"sha": self.base_tree}},
@@ -323,7 +324,7 @@ class SweepReuse(Fixture):
             self.sweep.main(mode)
         return self.output.read_text()
 
-    def test_pr_reuse_requires_first_attempt_full_evidence_from_the_matching_base(self):
+    def test_pr_reuse_requires_full_evidence_from_the_matching_base(self):
         self.prepare_sweep()
         self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
         self.assertEqual(self.invoke("pr", bundle=self.bundle(pr_number=11)), "mode=sweep\n", self.out.getvalue())
@@ -331,7 +332,7 @@ class SweepReuse(Fixture):
             ("partial script proof", self.bundle(script_checks="partial"), None, None),
             ("non-lib failed", None, self.jobs[3], {"conclusion": "failure"}),
             ("publication skipped", None, self.audit_job["steps"][1], {"conclusion": "skipped"}),
-            ("rerun", None, self.run, {"run_attempt": 2}),
+            ("invalid attempt", None, self.run, {"run_attempt": 0}),
             ("fork", None, self.run, {"head_repository": {"full_name": "fork/repo"}}),
         )
         for label, bundle, target, patch in cases:
@@ -340,6 +341,28 @@ class SweepReuse(Fixture):
                     self.assertEqual(self.invoke("pr", bundle=bundle), "", self.out.getvalue())
         self.base_tree = "4" * 40
         self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+
+    def test_main_reuses_complete_pr_rerun(self):
+        self.run["run_attempt"] = 2
+        self.prepare_sweep()
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+
+    def test_main_rejects_partial_pr_rerun(self):
+        self.run["run_attempt"] = 3
+        self.prepare_sweep()
+        for missing in ("Rust tests (worker 0)", "CI required"):
+            with self.subTest(missing=missing), mock.patch.object(
+                    self, "jobs", [job for job in self.jobs if job["name"] != missing]):
+                self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+                self.assertIn("required sweep jobs did not all succeed", self.out.getvalue())
+        for step in self.audit_job["steps"]:
+            remaining = [item for item in self.audit_job["steps"] if item != step]
+            with self.subTest(missing=step["name"]), mock.patch.dict(self.audit_job, steps=remaining):
+                self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+                self.assertIn("Actions did not report a successful audit and publication receipt", self.out.getvalue())
+        self.run["run_attempt"] = 4
+        self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+        self.assertIn("worker evidence came from another attempt", self.out.getvalue())
 
     def test_pr_reuses_a_complete_twenty_worker_sweep(self):
         self.prepare_sweep(workers=20)
