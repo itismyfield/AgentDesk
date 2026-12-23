@@ -102,7 +102,7 @@ class GateReviewWiring(unittest.TestCase):
 
     def test_audit_shard_runs_severity_harness_regressions(self):
         source = registry_text(ROOT).splitlines()
-        start = source.index('if run_check contracts2 "Maintainability audit tests"; then') + 1
+        start = source.index('if run_check contracts "Maintainability audit tests"; then') + 1
         body = "\n".join(source[start:source.index("fi", start)])
         self.write("tests/__init__.py", "")
         self.write("tests/test_audit_maintainability.py", """import unittest

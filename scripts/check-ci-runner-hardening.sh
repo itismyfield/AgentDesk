@@ -37,12 +37,12 @@ early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
 verify_helper_hash scripts/ci/actions_supply_chain.rb 4b92249ff433d818b55f3b3211cba1f3ba679ec8d653371ccf09da70f38feb9a || exit 1
-verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a26161fc8cc1c99a59e5a3f470ca207c85c4ff3c0bc2203 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py b64e0df8b83a56e5fd8c15cb8b0a471b9ef3ef395d34554a27fb426df1098a98 || exit 1
-verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
+verify_helper_hash scripts/ci/generated_artifact_steps.rb 66dc5c7c693903f15b6a039d8948cb63262568a7042c53eb913da94aaa2eba85 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb f195524e28ebbb870a692704fc3764de541622fbfac7bfab7414a97926fe0f7f || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 10eddeff199fa93222e2f63d8a9dd5e19fa692bb78131ecbbe7f493e38b25049 || exit 1
+verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb fa3a642ca49fd36c2441e8b9835e210e5579396f450e520dddeb3d092403fca3 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 8c4a63cf7c6e80ad7b221241c593bf5ef4dddeb575a3438842920ecb3cbcead6 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -606,7 +606,7 @@ unless execution_contract(script_check_execution, expected_script_check_executio
   exit 1
 end
 evidence_upload = {"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => true, "timeout-minutes" => 10, "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}
-evidence_steps = Array(jobs.dig("scripts_census", "steps")).select { |step| step.is_a?(Hash) && step["name"] == "Upload giant-file progress evidence" }
+evidence_steps = Array(jobs.dig("scripts_guards", "steps")).select { |step| step.is_a?(Hash) && step["name"] == "Upload giant-file progress evidence" }
 unless evidence_steps == [evidence_upload]
   warn "#{path}: giant-file progress evidence upload must remain exact and unconditional"
   exit 1
@@ -615,7 +615,7 @@ end
 PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   next if job_id == "scripts"
 
-  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, jobs, upload_action)
+  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, upload_action)
   unless raw_jobs.is_a?(Hash) && raw_jobs[job_id] == expected_raw_shard_job
     warn "#{path}: Script checks shard job #{job_id} must retain the exact fixed job surface (raw YAML scalars; checkout/setup/install/run inventory, action refs, timeout-minutes #{shard_timeout}, !cancelled(), no permissions/env/defaults/continue-on-error)"
     exit 1
@@ -690,10 +690,8 @@ end
 
 # Test results travel only as the plan artifact and per-attempt worker artifacts the audit reads.
 expected_uploads = {
-  "scripts_census" => [evidence_upload],
-  "scripts_contracts" => GeneratedArtifactSteps.uploads("pr", upload_action),
-  "scripts_contracts2" => GeneratedArtifactSteps.tail("contracts2", "pr", upload_action),
-  "scripts_e2e" => GeneratedArtifactSteps.tail("e2e", "pr", upload_action),
+  "scripts_guards" => [evidence_upload, *GeneratedArtifactSteps.tail("guards", "pr", upload_action)],
+  "scripts_contracts" => GeneratedArtifactSteps.tail("contracts", "pr", upload_action),
   "test_evidence" => [{"name" => "Upload PR scope observation", "if" => "${{ !cancelled() }}", "uses" => upload_action, "with" => {"name" => "nextest-pr-scope-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/scope-observation.json", "if-no-files-found" => "error", "retention-days" => 14}},
     PrNextestWiring.proof_upload(upload_action)],
   "rust_build" => [{"name" => "Upload nextest plan", "uses" => upload_action, "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0}}, {"name" => "Upload nextest plan metadata", "uses" => upload_action, "with" => {"name" => "nextest-plan-meta", "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest/universe.json\n", "if-no-files-found" => "error", "retention-days" => 1}}],
@@ -939,7 +937,7 @@ memory_specs = PrNextestWiring.memory_steps(memory_json, upload_action)
 pr_jobs = cached_yaml(pr_path).fetch("jobs", {})
 nightly_jobs = cached_yaml(nightly_path).fetch("jobs", {})
 errors = []
-depths = {"rust_build" => 2, "rust_tests" => nil, "test_inventory" => nil, "test_evidence" => nil, "lint" => 2, "test_non_lib" => 2}.merge(PrNextestWiring::SCRIPT_JOBS.transform_values { |s| %w[guards contracts contracts2 e2e].include?(s) ? 0 : 2 })
+depths = {"rust_build" => 2, "rust_tests" => nil, "test_inventory" => nil, "test_evidence" => nil, "lint" => 2, "test_non_lib" => 2}.merge(PrNextestWiring::SCRIPT_JOBS.transform_values { |s| %w[guards contracts].include?(s) ? 0 : 2 })
 checkout_pairs = depths.transform_values { |depth| PrNextestWiring.checkout_pair(checkout_action, depth) }
 [[main_path, main_jobs, checkout_pairs], [pr_path, pr_jobs, checkout_pairs.slice("test_non_lib")]].each do |path, jobs, pairs|
   pairs.each do |job_id, pair|
@@ -1161,7 +1159,7 @@ if action
   end
 end
 
-{pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts scripts_windows]}.each do |path, bounded|
+{pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts]}.each do |path, bounded|
   jobs = cached_yaml(path).fetch("jobs", {})
   bounded.each do |job_id|
     name = job_id == "scripts" ? "Setup sccache for lib inventory" : "Setup sccache"

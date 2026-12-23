@@ -488,7 +488,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         blocks = [block for block in sections[1:]
                   if '"TUI O activation and retired panel boot wiring' in block.splitlines()[0]]
         self.assertEqual(len(blocks), 1)
-        self.assertIn("run_check census ", blocks[0].splitlines()[0])
+        self.assertIn("run_check guards ", blocks[0].splitlines()[0])
         calls = [line.strip() for line in blocks[0].split("\nfi", 1)[0].splitlines()[1:]
                  if line.startswith('"$PYTHON"')]
         self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_retired_panel_boot_wiring'), 1)
@@ -655,7 +655,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
 
     def test_maintenance_gate_reuses_inventory_refreshed_earlier_in_the_same_run(self) -> None:
         (refresh,), (gate,) = (
-            [path for path in check_files(ROOT) if f'if run_check census "{title}' in path.read_text()]
+            [path for path in check_files(ROOT) if f'if run_check guards "{title}' in path.read_text()]
             for title in ("Generate inventory docs", "Agent maintenance freshness gate")
         )
         with tempfile.TemporaryDirectory(prefix="maintenance-inventory-reuse-") as directory:
@@ -695,7 +695,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                     else:
                         (checks / refresh.name).unlink(missing_ok=True)
                     done = subprocess.run([BASH, str(runner)], cwd=root,
-                                          env=self.env(PYTHON=str(python), SCRIPT_CHECK_SHARD="census",
+                                          env=self.env(PYTHON=str(python), SCRIPT_CHECK_SHARD="guards",
                                                        BASH_ENV="/dev/null", GFP_FAIL=fail),
                                           capture_output=True, text=True, timeout=60)
                     self.assertEqual(done.returncode, status, done.stdout + done.stderr)

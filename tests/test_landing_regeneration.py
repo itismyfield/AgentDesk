@@ -908,7 +908,7 @@ class LandingRequiredCI(unittest.TestCase):
 
     def setUp(self) -> None:
         self.jobs = deepcopy(self.source_jobs)
-        self.steps = self.jobs["scripts_e2e"]["steps"]
+        self.steps = self.jobs["scripts_guards"]["steps"]
         self.gate = next(step for step in self.steps if step.get("name") == "Run script checks")
         self.block = ROOT / "scripts/ci/checks.d/0980-generated-documentation.sh"
 
@@ -927,20 +927,20 @@ class LandingRequiredCI(unittest.TestCase):
             first.gate["env"]["SCRIPT_CHECK_SHARD"] = "changed"
             second.setUp()
         self.assertEqual(parse.call_count, 1)
-        self.assertEqual(second.gate["env"]["SCRIPT_CHECK_SHARD"], "e2e")
+        self.assertEqual(second.gate["env"]["SCRIPT_CHECK_SHARD"], "guards")
         self.assertEqual(Fixture.source_jobs, self.jobs)
 
     def test_head_check_and_diff_upload_are_required_and_unconditional(self) -> None:
-        self.assertIn("scripts_e2e", self.jobs["required_contexts"]["needs"])
-        job = self.jobs["scripts_e2e"]
+        self.assertIn("scripts_guards", self.jobs["required_contexts"]["needs"])
+        job = self.jobs["scripts_guards"]
         self.assertNotIn("continue-on-error", job)
         gate = self.gate
         self.assertNotIn("if", gate)
         self.assertNotIn("continue-on-error", gate)
         self.assertEqual(gate["run"], "./scripts/ci-script-checks.sh")
-        self.assertEqual(gate["env"]["SCRIPT_CHECK_SHARD"], "e2e")
+        self.assertEqual(gate["env"]["SCRIPT_CHECK_SHARD"], "guards")
         block = self.block.read_text()
-        self.assertIn('if run_check e2e "Check generated documentation at PR head"; then', block)
+        self.assertIn('if run_check guards "Check generated documentation at PR head"; then', block)
         self.assertIn('git worktree add --detach "$worktree" "$GFP_HEAD_SHA"', block)
         self.assertEqual(gate["env"]["GFP_HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
         self.assertIn('"$PYTHON" scripts/landing/regen_after_merge.py --check --pr-head', block)
