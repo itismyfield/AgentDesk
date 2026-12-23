@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 38
-- Commands including nested subcommands: 77
+- Top-level commands: 39
+- Commands including nested subcommands: 81
 
 ## Global options
 
@@ -101,6 +101,10 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
 | [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the recipient under the request |  |
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
+| [`agentdesk project`](#agentdesk-project) |  |  |
+| [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
+| [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
+| [`agentdesk project ask`](#agentdesk-project-ask) | Ask the operator before a stage starts |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
 
@@ -926,6 +930,43 @@ Usage: `agentdesk decision close <REQUEST> <CONCLUSION>`
 |---|---|---|---|
 | `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
 | `<CONCLUSION>` | `String` |  |  |
+
+## `agentdesk project`
+
+Usage: `agentdesk project <COMMAND>`
+
+Subcommands:
+
+- `run` — Read or submit one run
+- `artifact` — Store a file a run made
+- `ask` — Ask the operator before a stage starts
+
+### `agentdesk project run`
+
+Read or submit one run
+
+Usage: `agentdesk project run`
+
+### `agentdesk project artifact`
+
+Store a file a run made
+
+Usage: `agentdesk project artifact`
+
+### `agentdesk project ask`
+
+Ask the operator before a stage starts
+
+Usage: `agentdesk project ask [OPTIONS] <PROJECT> <ITEM> <FILE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--stage <STAGE>` (required) | `String` |  |  |
+| `--key <KEY>` | `String` | `` | Element key of a repeated stage |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `<FILE>` | `String` |  | JSON path or - for stdin: {question, options: [{key, label}]} |
 
 ## `agentdesk o`
 

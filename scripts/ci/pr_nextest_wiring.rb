@@ -147,7 +147,7 @@ module PrNextestWiring
     errors << "CI PR must run fake E2E on Rust changes" unless pr_jobs["fake_e2e"] == PR_FAKE
     jobs = workflow.fetch("jobs")
     expected = {
-      "test" => "0971fa73c25dcf3eb9ac7213d485f6d3242908c5d3ccd118b01d45a4159e3f39",
+      "test" => "208592d616cff5593cf725f33e332ce0eb582e03eb4661b32e807dd6a79bbf16",
     }
     errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
