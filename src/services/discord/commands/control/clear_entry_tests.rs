@@ -2094,27 +2094,55 @@ async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
     rig.finish().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn host_policy_clear_refuses_foreign_canonical_execution_pg() {
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedState,
-        test_support::{owner, record},
-    };
-    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
-    let (channel, _) = rig.channel(103, Fault::Clean).await;
+async fn hold_execution_on_foreign_node(
+    rig: &Rig,
+    channel: ChannelId,
+    state: crate::db::dispatched_sessions::hosted_execution::HostedState,
+) {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
     let key = rig.key(channel).await;
     let mut owner = owner(&channel.to_string());
     owner.discord_token_hash = rig.shared().token_hash.clone();
     owner.logical_key = key.rsplit_once(':').unwrap().1.into();
     owner.owner_node = "held-foreign-owner".into();
-    let mut execution = record(&owner, "held-foreign-execution", HostedState::Bound);
+    let mut execution = record(&owner, "held-foreign-execution", state);
     execution.location.as_mut().unwrap().execution_node = owner.owner_node.clone();
     sqlx::query("UPDATE sessions SET identity_kind='discord_channel', discord_token_hash=$2, channel_id=$3, hosted_execution=$4 WHERE session_key=$1")
         .bind(&key).bind(&owner.discord_token_hash).bind(channel.to_string())
         .bind(serde_json::to_value(execution).unwrap()).execute(&rig.pool).await.unwrap();
     sqlx::query("INSERT INTO worker_nodes (instance_id, status, last_heartbeat_at) VALUES ($1, 'online', NOW())")
         .bind(&owner.owner_node).execute(&rig.pool).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn clear_ignores_retired_execution_of_an_online_former_node_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let (channel, _) = rig.channel(105, Fault::Clean).await;
+    hold_execution_on_foreign_node(&rig, channel, HostedState::Retired).await;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some(&local),
+        &[(channel.get(), local.as_str())],
+    );
+    let _relation = force_relation_for_test(channel.get(), Relation::NotChild);
+    let replies = rig.clear(Entry::Text, channel).await;
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert!(replies[0].contains(SESSION_CLEARED_RESPONSE), "{replies:?}");
+    let queue = rig.shared().mailbox(channel).snapshot().await;
+    assert!(queue.intervention_queue.is_empty());
+    assert_eq!(rig.stored_selector(channel).await, None);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn host_policy_clear_refuses_foreign_canonical_execution_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let (channel, _) = rig.channel(103, Fault::Clean).await;
+    hold_execution_on_foreign_node(&rig, channel, HostedState::Bound).await;
     let mailbox = rig.shared().mailbox(channel);
     let before = mailbox.snapshot().await;
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
