@@ -211,6 +211,7 @@ fn display_ttl_is_measured_from_execution_not_the_last_hit() {
 
 #[test]
 fn concurrent_ticks_share_one_complete_display() {
+    use crate::test_support::wait::{WAIT_CAP, join_within};
     use std::sync::{Arc, Barrier};
 
     const TICKS: usize = 6;
@@ -227,7 +228,7 @@ fn concurrent_ticks_share_one_complete_display() {
         })
         .collect();
     for handle in handles {
-        let output = handle.join().unwrap();
+        let output = join_within(handle, WAIT_CAP);
         assert_eq!(output.stdout, b"x\x00\xff");
         assert_eq!(output.status.code(), Some(7));
     }
