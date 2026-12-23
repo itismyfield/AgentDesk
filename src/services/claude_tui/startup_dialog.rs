@@ -350,6 +350,13 @@ mod tests {
         }
     }
 
+    fn displayed(pane: &str) -> String {
+        match detect_claude_startup_dialog(pane) {
+            Some(ClaudeStartupDialog::WorkspaceTrust { workspace }) => workspace,
+            other => panic!("expected a trust dialog: {other:?}"),
+        }
+    }
+
     #[test]
     fn narrow_trust_captures_use_the_displayed_repository_not_the_worktree() {
         let repository = "/private/tmp/claude-501/s/158628696381/scratchpad/mainrepo01";
@@ -426,18 +433,17 @@ mod tests {
                     "wt-claude-adk-20260708",
                     "other-home/wt-claude-adk-20260708",
                 );
-            let dialog = detect_claude_startup_dialog(&local).unwrap();
             assert!(TrustMenu::read(&local).is_some());
-            assert_eq!(
-                plan_startup_dialog_response_with_home(&dialog, Some(&other_home)),
-                StartupDialogPlan::FailUntrustedWorkspace {
-                    workspace: local_repository.clone(),
-                }
-            );
-            assert_eq!(
-                plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)),
-                StartupDialogPlan::ConfirmWorkspaceTrust
-            );
+            let shown = displayed(&local);
+            assert_eq!(shown, local_repository);
+            assert!(!workspace_trust_auto_accept_allowed(
+                &shown,
+                Some(&other_home)
+            ));
+            assert!(workspace_trust_auto_accept_allowed(
+                &shown,
+                Some(&scratchpad)
+            ));
             let (workspace, origin) = local.split_once(" │ Opened from").unwrap();
             let (_, footer) = origin.split_once("\n\n").unwrap();
             for ambiguous in [
@@ -445,10 +451,9 @@ mod tests {
                 format!("{workspace} │ Opened from\n\n{footer}"),
                 format!("{workspace} │ Opened from\n │ Opened from{origin}"),
             ] {
-                let dialog = detect_claude_startup_dialog(&ambiguous).unwrap();
-                assert!(matches!(
-                    plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)),
-                    StartupDialogPlan::FailUntrustedWorkspace { .. }
+                assert!(!workspace_trust_auto_accept_allowed(
+                    &displayed(&ambiguous),
+                    Some(&scratchpad)
                 ));
                 assert!(TrustMenu::read(&ambiguous).is_none());
             }
