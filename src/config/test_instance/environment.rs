@@ -1092,7 +1092,10 @@ impl CodexLogin {
         }
         if !slots::codex_logged_in(&self.login_home)
             || !slots::codex_logged_in(&self.codex_home)
-            || !self.login_home.ancestors().nth(4)
+            || !self
+                .login_home
+                .ancestors()
+                .nth(4)
                 .is_some_and(|home| slots::codex_executable(&self.cli, home))
         {
             return Err(rejected("codex_login.metadata"));

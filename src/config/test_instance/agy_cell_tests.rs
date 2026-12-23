@@ -247,7 +247,10 @@ fn codex_slot_declaration_rejects_mismatched_metadata_and_receipt() {
         (host.join("other").join(release), false),
         (host.join(".codex/tmp/codex"), false),
         (host.join(release).with_file_name("codex-wrapper"), false),
-        (host.join(".codex/packages/standalone/releases/.cache/bin/codex"), false),
+        (
+            host.join(".codex/packages/standalone/releases/.cache/bin/codex"),
+            false,
+        ),
     ] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::copy(&cli, &path).unwrap();
