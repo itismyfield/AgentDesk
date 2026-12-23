@@ -10,6 +10,7 @@ use crate::services::discord::turn_stop::judged_stop::CommandStop;
 use crate::services::discord::turn_stop::stop_host::StopTarget;
 use crate::services::discord::turn_stop::stop_host::tests::Fixture;
 use crate::services::provider::ProviderKind;
+use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
 use crate::services::tui_prompt_dedupe::{self as dedupe};
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -65,6 +66,7 @@ fn herdr_delivery_sends_once_for_both_providers() {
 fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .on_thread_start(|| HERDR_CANCEL_OVERRIDE.set(Some(true)))
         .build()
         .unwrap();
     let fx = Fixture::new();
