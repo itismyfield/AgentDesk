@@ -9,6 +9,9 @@ use super::effect::{self, Clock, Completion, Leaf, PreparedPayload, parse};
 use super::refusal::Failure;
 use super::target::TargetKey;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use crate::services::turn_orchestrator::queued_head::v2_types::{
+    self, AttemptIdentity, AttemptRef,
+};
 
 type Lane = tokio::sync::Mutex<()>;
 
@@ -63,8 +66,8 @@ async fn submit_with_attribution(
 ) -> Result<Completion, Failure> {
     let lane = lane(TargetKey::of(&prepared.attempt)?);
     let _writer = lane.lock().await;
-    reserve(mailbox, claim, prepared, attribution).await?;
-    effect::run_with_owner(mailbox, clock, leaf, owner).await
+    let key = reserve(mailbox, claim, prepared, attribution).await?;
+    effect::run_with_owner(mailbox, clock, leaf, owner, Some(key)).await
 }
 
 async fn reserve(
@@ -72,7 +75,7 @@ async fn reserve(
     claim: Option<FrontClaim>,
     prepared: PreparedPayload,
     attribution: serde_json::Value,
-) -> Result<(), Failure> {
+) -> Result<AttemptRef, Failure> {
     let PreparedPayload {
         frame,
         sources: _,
@@ -88,23 +91,28 @@ async fn reserve(
     mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            let (attempt, payload) = (parse(attempt)?, parse(payload)?);
+            let attempt: AttemptIdentity = parse(attempt)?;
+            let payload: v2_types::PreparedPayload = parse(payload)?;
+            let front = (claim.as_ref().map(|claim| &claim.front().1))
+                .or_else(|| owner.snapshot.items.first());
+            if payload.attribution.get("native_intent").is_some()
+                && let Some(front) = front
+            {
+                payload.native_episode(front.message_id)?;
+            }
+            let nonce = attempt.nonce.clone();
             let reserved = match claim {
                 Some(claim) => {
                     owner.reserve_claimed((claim.front(), claim.number()), attempt, payload)
                 }
                 None => owner.reserve_typed(attempt, payload),
             };
-            if let Err(refusal) = reserved {
-                return Ok(Err(refusal));
-            }
-            if owner.json()?["head_injection"]["payload"]["attribution"]
-                .get("native_intent")
-                .is_some()
+            if reserved.is_err()
+                && let Err(error) = owner.release_unconfirmed(&nonce)
             {
-                owner.native_intent()?;
+                tracing::warn!(%error, "an unconfirmed reservation stays at the queue front");
             }
-            Ok(Ok(()))
+            Ok(reserved)
         })
         .await
         .map_err(Failure::before_key)?

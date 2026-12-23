@@ -141,9 +141,7 @@ impl Owner {
 
     /// The waiting depth: committed items less the front an attempt already carries.
     pub(crate) fn waiting(&self) -> usize {
-        let head = self.snapshot.head_injection.as_ref();
-        let carried = head.map_or(0, |head| head.members().count());
-        self.snapshot.items.len().saturating_sub(carried)
+        (self.snapshot.items.len()).saturating_sub(control::attempted(self))
     }
 }
 
@@ -157,6 +155,11 @@ impl ChannelMailboxState {
     pub(crate) fn v2_queue(&self) -> Option<(usize, bool)> {
         let owner = self.queued_head.v2.as_ref()?;
         Some((self.v2_len()?, owner.snapshot.holds_input()))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn v2_front(&self) -> Option<FrontState> {
+        self.queued_head.v2.as_ref()?.front_state()
     }
 
     /// The depth a checked purge may report: the waiting items while the owner's last save is
