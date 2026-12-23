@@ -3,6 +3,7 @@ use crate::services::discord::commands::control::codex_clear_relaunch_tests::{
     assert_case_child, selected_case,
 };
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+use crate::services::provider::ProviderKind;
 use crate::services::session_host;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,6 +13,7 @@ enum Selector {
     Successor,
     Unproven,
     Child,
+    AgyChild,
     ParentGone,
     ParentRetired,
 }
@@ -22,7 +24,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
     }
     let is_child = matches!(
         selector,
-        Selector::Child | Selector::ParentGone | Selector::ParentRetired
+        Selector::Child | Selector::AgyChild | Selector::ParentGone | Selector::ParentRetired
     );
     let rig = herdr::P11TerminationRig::boot(if is_child { channel + 1 } else { channel });
     rig.thread_installer()();
@@ -34,14 +36,25 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
     runtime.block_on(async {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let hash = "discord_6772d0000000a0d3";
-        let logical = "AgentDesk-claude-e07";
-        let key = format!("claude/{hash}/{}:{logical}", herdr::NODE);
+        let provider = if selector == Selector::AgyChild { ProviderKind::Antigravity } else { ProviderKind::Claude };
+        let logical_name = provider.build_tmux_session_name("e07");
+        let logical = logical_name.as_str();
+        let name = provider.as_str();
+        let key = format!("{name}/{hash}/{}:{logical}", herdr::NODE);
         let binding = json!({"host":"herdr","endpoint":herdr::NODE,"owner":logical,
             "root":session_host::current_tmux_owner_marker(),"execution_nonce":herdr::EXECUTION});
-        let fx = Fixture::on_executor(channel, "claude", Some(binding), herdr::NODE).await;
+        let fx = Fixture::on_executor(channel, name, Some(binding), herdr::NODE).await;
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
-        Arc::get_mut(&mut shared).unwrap().token_hash = hash.into();
-        let _switches = rig.bind(&fx.pool, hash, &key, herdr::HostedState::Bound).await;
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.token_hash = hash.into();
+        data.provider = provider.clone();
+        let _switches = if selector == Selector::AgyChild {
+            use session_host::herdr_for_test::pane_probe::test_support::context_for;
+            let context = context_for(name, herdr::EXECUTION);
+            rig.bind_as(&fx.pool, (hash, &key), herdr::HostedState::Bound, name, &context).await
+        } else {
+            rig.bind(&fx.pool, hash, &key, herdr::HostedState::Bound).await
+        };
         if is_child {
             child_clear(&rig, &shared, channel, &key, logical, selector).await;
             fx.pool.close().await;
@@ -143,14 +156,13 @@ async fn child_clear(
     selector: Selector,
 ) {
     use super::super::super::{ClearReport, HerdrEnd, end_herdr};
-    use crate::services::provider::ProviderKind;
     use session_host::surface_policy::{Relation, force_relation_for_test};
 
     async fn clear(shared: &Arc<SharedData>, channel: u64, key: &str) -> HerdrEnd {
         let mut report = ClearReport::default();
         let result = end_herdr(
             shared,
-            &ProviderKind::Claude,
+            &shared.provider,
             (channel, Some(key)),
             &mut None,
             &mut report,
@@ -166,14 +178,18 @@ async fn child_clear(
     let parent = channel + 1;
     let relation = force_relation_for_test(channel, Relation::Child { parent });
     let hash = &shared.token_hash;
-    let parent_key = format!("claude/{hash}/{}:AgentDesk-claude-parent", herdr::NODE);
-    let mut child = rig.record_as((hash, key), herdr::HostedState::Bound, "claude");
+    let provider = shared.provider.as_str();
+    let parent_key = format!(
+        "{provider}/{hash}/{}:AgentDesk-{provider}-parent",
+        herdr::NODE
+    );
+    let mut child = rig.record_as((hash, key), herdr::HostedState::Bound, provider);
     child.owner.channel_id = channel.to_string();
     child.source_ref.channel = channel.to_string();
     let pane = child.location.as_ref().unwrap().pane_id.clone();
-    sqlx::query("UPDATE sessions SET channel_id=$1, hosted_execution=$2, claude_session_id='child-id' WHERE session_key=$3")
+    sqlx::query("UPDATE sessions SET channel_id=$1, hosted_execution=$2, claude_session_id='child-id', raw_provider_session_id='child-id' WHERE session_key=$3")
         .bind(channel.to_string()).bind(json!(child)).bind(key).execute(pool).await.unwrap();
-    let mut owner = rig.record_as((hash, &parent_key), herdr::HostedState::Bound, "claude");
+    let mut owner = rig.record_as((hash, &parent_key), herdr::HostedState::Bound, provider);
     if selector == Selector::ParentRetired {
         owner.state = herdr::HostedState::Retired;
     }
@@ -182,8 +198,8 @@ async fn child_clear(
     owner.source_ref.execution_nonce = other.into();
     owner.expected.as_mut().unwrap().binding_nonce = other.into();
     owner.location.as_mut().unwrap().pane_id = "w1-parent".into();
-    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution, claude_session_id) VALUES ($1,'claude','idle','discord_channel',$2,$3,$4,'parent-id')")
-        .bind(&parent_key).bind(hash).bind(parent.to_string()).bind(json!(owner)).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution, claude_session_id, raw_provider_session_id) VALUES ($1,$5,'idle','discord_channel',$2,$3,$4,'parent-id','parent-id')")
+        .bind(&parent_key).bind(hash).bind(parent.to_string()).bind(json!(owner)).bind(provider).execute(pool).await.unwrap();
     rig.show_child_tab(logical, other, true);
     assert_eq!(clear(shared, channel, key).await, HerdrEnd::Unconfirmed);
     rig.show_child_tab(logical, herdr::EXECUTION, true);
@@ -191,10 +207,16 @@ async fn child_clear(
         clear(shared, channel, &parent_key).await,
         HerdrEnd::Unconfirmed
     );
-    for wrong in ["w1-parent", "w1-sibling"] {
-        child.location.as_mut().unwrap().pane_id = wrong.into();
+    for field in ["parent", "sibling", "token", "endpoint"] {
+        let mut wrong = child.clone();
+        match field {
+            "parent" => wrong.location.as_mut().unwrap().pane_id = "w1-parent".into(),
+            "sibling" => wrong.location.as_mut().unwrap().pane_id = "w1-sibling".into(),
+            "token" => wrong.owner.discord_token_hash = "other-bot".into(),
+            _ => wrong.location.as_mut().unwrap().endpoint_config_key = "other-endpoint".into(),
+        }
         sqlx::query("UPDATE sessions SET hosted_execution=$1 WHERE session_key=$2")
-            .bind(json!(child))
+            .bind(json!(wrong))
             .bind(key)
             .execute(pool)
             .await
@@ -202,20 +224,29 @@ async fn child_clear(
         assert_eq!(clear(shared, channel, key).await, HerdrEnd::Unconfirmed);
     }
     assert!(rig.writes().is_empty());
-    child.location.as_mut().unwrap().pane_id.clone_from(&pane);
     sqlx::query("UPDATE sessions SET hosted_execution=$1 WHERE session_key=$2")
         .bind(json!(child))
         .bind(key)
         .execute(pool)
         .await
         .unwrap();
-    rig.show_child_tab(logical, herdr::EXECUTION, selector == Selector::Child);
+    rig.show_child_tab(
+        logical,
+        herdr::EXECUTION,
+        matches!(selector, Selector::Child | Selector::AgyChild),
+    );
+    if selector == Selector::AgyChild {
+        assert!(
+            crate::services::discord::herdr_terminate::root_replaced::local(shared, &child)
+                .is_err()
+        );
+    }
     assert_eq!(clear(shared, channel, key).await, HerdrEnd::Ended);
     assert_eq!(
         herdr::row(pool, key).await,
         Some((herdr::HostedState::Retired, herdr::EXECUTION.into()))
     );
-    sqlx::query("UPDATE sessions SET claude_session_id='interrupted' WHERE session_key=$1")
+    sqlx::query("UPDATE sessions SET claude_session_id='interrupted', raw_provider_session_id='interrupted' WHERE session_key=$1")
         .bind(key)
         .execute(pool)
         .await
@@ -240,7 +271,7 @@ async fn child_clear(
     assert_eq!(clear(shared, channel, key).await, HerdrEnd::Unconfirmed);
     let selector = |key: &str| {
         sqlx::query_scalar::<_, Option<String>>(
-            "SELECT claude_session_id FROM sessions WHERE session_key=$1",
+            "SELECT CASE WHEN provider='antigravity' THEN raw_provider_session_id ELSE claude_session_id END FROM sessions WHERE session_key=$1",
         )
         .bind(key.to_owned())
         .fetch_one(pool)
@@ -249,18 +280,22 @@ async fn child_clear(
     let id = ChannelId::new(channel);
     let mut guard = Some(shared.session_transition_locks.acquire(id).await.unwrap());
     let mut resumed = ClearReport::default();
-    assert!(
-        crate::services::discord::commands::control::herdr_recovery::clear(
-            shared,
-            &ProviderKind::Claude,
-            id,
-            &mut guard,
-            &mut resumed,
-            None,
-        )
-        .await
-    );
-    assert!(resumed.conversation_reset && !resumed.end_unconfirmed);
+    let recovery = crate::services::discord::commands::control::herdr_recovery::clear(
+        shared,
+        &shared.provider,
+        id,
+        &mut guard,
+        &mut resumed,
+        None,
+    )
+    .await;
+    assert_eq!(recovery, shared.provider == ProviderKind::Claude);
+    if recovery {
+        assert!(resumed.conversation_reset && !resumed.end_unconfirmed);
+    } else {
+        drop(guard);
+        assert_eq!(clear(shared, channel, key).await, HerdrEnd::Ended);
+    }
     assert!(selector(key).await.unwrap().is_none());
     assert_eq!(
         selector(&parent_key).await.unwrap().as_deref(),
@@ -270,7 +305,10 @@ async fn child_clear(
         rig.writes(),
         vec![(herdr::SINGLE_PANE_TERMINATION.to_owned(), pane)]
     );
-    let missing = format!("claude/{hash}/{}:AgentDesk-claude-missing", herdr::NODE);
+    let missing = format!(
+        "{provider}/{hash}/{}:AgentDesk-{provider}-missing",
+        herdr::NODE
+    );
     assert_eq!(
         clear(shared, channel, &missing).await,
         HerdrEnd::NoExecution
@@ -285,6 +323,10 @@ fn owner_cleanup_herdr_postlude_archives_before_fresh_pg() {
         "::owner_cleanup_herdr_postlude_archives_before_fresh_pg"
     );
     let cases = [
+        (
+            "agy_clear_ends_only_its_exact_child_pg",
+            (73369324, false, Selector::AgyChild),
+        ),
         (
             "clear_child_without_parent_pane_pg",
             (73369321, false, Selector::ParentGone),

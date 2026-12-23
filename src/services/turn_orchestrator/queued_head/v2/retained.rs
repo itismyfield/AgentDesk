@@ -668,14 +668,16 @@ impl Owner {
                 )
             }) == Disposition::SkipAndWarn
         };
+        let reason = format!("known_not_sent: {reason}");
         if permanent {
-            next.owe_attempt(&input, TerminalOutcome::Failed, super::origin::now_ms());
+            let now = super::origin::now_ms();
+            next.owe_attempt_with_reason(&input, TerminalOutcome::Failed, now, Some(&reason));
         }
         let members: Vec<PendingQueueItem> = input.members().cloned().collect();
         next.retained_inputs.push(RetainedInput {
             input,
             reason: RetainedReason::Rejected {
-                reason: format!("known_not_sent: {reason}"),
+                reason,
                 start_failure: None,
             },
             disposition: Some(RetainedDisposition::KnownNotSent),
@@ -737,7 +739,12 @@ impl Owner {
         let known = matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent));
         let input = entry.input.clone();
         if known && !permanently_refused(entry) {
-            next.owe_attempt(&input, TerminalOutcome::Failed, super::origin::now_ms());
+            let reason = match &entry.reason {
+                RetainedReason::Rejected { reason, .. } => Some(reason.clone()),
+                _ => None,
+            };
+            let now = super::origin::now_ms();
+            next.owe_attempt_with_reason(&input, TerminalOutcome::Failed, now, reason.as_deref());
         }
         if known {
             // A told proven-unsent continuation is never resubmitted either: its barrier closes.
