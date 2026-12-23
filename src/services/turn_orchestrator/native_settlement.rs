@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::services::tui_input::input_key::is_synthetic_headless_message_id_raw;
 use control::NativeControls;
 pub use control::{
     ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult, ClearHostTarget, ClearPermit,
@@ -150,6 +151,12 @@ struct InputRecord {
     delivered: Option<AttemptId>,
 }
 
+impl InputRecord {
+    fn sent(&self) -> bool {
+        self.may_have_sent || self.delivered.is_some()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Format4 {
     revision: u64,
@@ -178,11 +185,18 @@ struct Format4 {
 
 impl Format4 {
     fn restore(self) -> Result<State, StoreError> {
+        let mut input_fence = self.input_fence;
+        if is_synthetic_headless_message_id_raw(input_fence) {
+            let mut newest_first = self.inputs.keys().rev().copied();
+            input_fence = newest_first
+                .find(|&input| !is_synthetic_headless_message_id_raw(input))
+                .unwrap_or(0);
+        }
         let mut state = State {
             revision: self.revision,
             attempts: self.attempts,
             inputs: self.inputs,
-            input_fence: self.input_fence,
+            input_fence,
             rows: self.rows,
             floor: self.floor,
             migration_drain: self.migration_drain,
@@ -686,10 +700,7 @@ impl ChannelSettlement {
         let Some(record) = self.committed.inputs.get(&input) else {
             return false;
         };
-        record.not_sent
-            && !record.may_have_sent
-            && record.delivered.is_none()
-            && record.no_key == record.planned
+        record.not_sent && !record.sent() && record.no_key == record.planned
     }
 
     pub fn provenance(&self, source: &SourceId, kind: ReceiptKind, row: u64) -> Provenance {

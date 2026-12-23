@@ -1181,7 +1181,10 @@ mod work_dispatch {
             host_teardown_gate::test_support::channel_key,
             krx_session_host_test_host::herdr_termination_rig as herdr,
             queue_dispatch::persistence_context,
-            turn_finalizer::native_effects::{NativeEffectPorts, capture_evidence},
+            turn_finalizer::{
+                cleanup::{begin_reaction_cleanup_recording, take_reaction_cleanup_records},
+                native_effects::{NativeEffectPorts, capture_evidence},
+            },
         };
         use crate::services::tui_input::human_frame::history::v2::Registry;
         use crate::services::turn_orchestrator::{PendingQueueItem, native_settlement as owner};
@@ -1377,6 +1380,7 @@ mod work_dispatch {
             None
         };
         let end_check = (!executed).then(|| rig.pause_end_check());
+        begin_reaction_cleanup_recording();
         let clear = tokio::spawn({
             let shared = shared.clone();
             async move {
@@ -1452,6 +1456,8 @@ mod work_dispatch {
             let progress = state.settlement().clear_fence().unwrap();
             assert!(progress.cancelled());
             assert!(!progress.confirmed());
+            assert!(take_reaction_cleanup_records().is_empty());
+            begin_reaction_cleanup_recording();
             assert!(
                 state
                     .record_exact_receipt(
@@ -1471,6 +1477,12 @@ mod work_dispatch {
         let report = await_within(clear, WAIT_CAP).await.unwrap();
         assert!(report.confirmed(), "{report:?}");
         assert!(report.stopped_turn(), "{report:?}");
+        let reactions: Vec<_> = take_reaction_cleanup_records()
+            .iter()
+            .map(|record| (record.message_id, record.emoji, record.add))
+            .collect();
+        let cleared = [(key.user_msg_id, '⏳', false)];
+        assert_eq!(reactions, &cleared[usize::from(executed)..]);
         assert_eq!(report.discarded_count(), Some(1));
         assert_eq!(rig.writes(), exact_close);
         assert_eq!(

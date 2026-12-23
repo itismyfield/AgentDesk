@@ -77,10 +77,16 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     if reset_provider_state {
         let key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
         let finish = crate::services::discord::adk_session::finish_provider_reset;
-        if let Some(key) = key
-            && let Err(error) = finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await
-        {
-            tracing::warn!(%error, "session reset write failed");
+        if let Some(key) = key {
+            match finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await {
+                Ok(previous) => shared.archive_replaced_session(
+                    provider,
+                    channel_id,
+                    (previous.as_deref(), None),
+                    Some(http),
+                ),
+                Err(error) => tracing::warn!(%error, "session reset write failed"),
+            }
         }
     }
 

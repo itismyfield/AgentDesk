@@ -49,7 +49,7 @@ pub(crate) fn node_capabilities(config: &crate::config::Config) -> Value {
     capabilities
 }
 
-pub(crate) fn worker_api_base_url_from_capabilities(capabilities: &Value) -> Option<String> {
+pub fn worker_api_base_url_from_capabilities(capabilities: &Value) -> Option<String> {
     capabilities
         .get("agentdesk_api")
         .and_then(|metadata| {
