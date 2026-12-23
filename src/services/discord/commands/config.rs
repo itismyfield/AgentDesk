@@ -152,10 +152,14 @@ pub(super) async fn fallback_channel_name(
         ));
     }
 
-    super::super::session_runtime::resolve_channel_name(http, channel_id)
+    channel_id
+        .to_channel(http)
         .await
         .ok()
-        .flatten()
+        .and_then(|channel| match channel {
+            serenity::Channel::Guild(guild_channel) => Some(guild_channel.name),
+            _ => None,
+        })
 }
 
 pub(in crate::services::discord) async fn channel_fast_mode_setting(
