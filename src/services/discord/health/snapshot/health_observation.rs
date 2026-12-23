@@ -228,50 +228,23 @@ pub(super) async fn channel_entries<'s>(
             ));
         }
         let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
-        let queue_depth = snapshot.queue_depth();
         let mailbox_active_user_msg_id =
             redaction::visible_serenity_message_id(snapshot.active_user_message_id);
         // Resolved before `relay_thread_proof` is folded into the relay
         // health snapshot below; the coordinate LOOKUP it feeds is
         // detail-only and stays behind the payload gate (#5736).
         let counterpart_channel_id = relay_thread_proof.counterpart_channel_id(channel.get());
-        let active_turn = relay_active_turn(snapshot);
-        let mut relay_health = build_relay_health_snapshot(RelayHealthBuildInput {
-            provider: entry.name.clone(),
-            channel_id: channel.get(),
-            mailbox_has_cancel_token,
-            mailbox_active_user_msg_id,
-            mailbox_turn_started_at_ms: snapshot
-                .turn_started_at
-                .map(|started_at| started_at.timestamp_millis()),
-            queue_depth,
-            queue_parked: include_mailbox_details
-                && provider_kind.as_ref().is_some_and(|provider| {
-                    discord::queue_dispatch::only_parked_inputs(
-                        &entry.shared,
-                        provider,
-                        channel,
-                        snapshot,
-                    )
-                }),
-            watcher_attached: session.attached,
-            watcher_attached_stale: session.watcher_attached_stale,
-            watcher_owner_channel_id: session.watcher_owner_channel_id,
-            tmux_session: session.tmux_session.clone(),
-            tmux_alive: None,
-            delivery_active: session.bridge_active,
-            watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel.get())
-                && !session.watcher_attached_stale,
-            last_relay_ts_ms: session.last_relay_ts_ms,
-            last_relay_offset: session.last_relay_offset,
-            last_capture_offset: session.last_capture_offset,
-            unread_bytes: session.unread_bytes,
-            desynced: session.desynced,
-            thread_proof: relay_thread_proof,
-            active_turn,
-            last_outbound_activity_ms: (session.last_relay_ts_ms > 0)
-                .then_some(session.last_relay_ts_ms),
-        });
+        let mut relay_health = channel_relay_health(
+            &entry.name,
+            channel,
+            snapshot,
+            &session,
+            include_mailbox_details && provider_kind.as_ref().is_some_and(|provider| {
+                discord::queue_dispatch::only_parked_inputs(&entry.shared, provider, channel, snapshot)
+            }),
+            (session.tmux_session.clone(), None),
+            relay_thread_proof,
+        );
         #[cfg(unix)]
         let relay_verdict = super::relay_probe::ChannelRelayVerdict::compose(
             super::relay_probe::ChannelVerdictInput {
@@ -342,17 +315,55 @@ pub(super) async fn channel_entries<'s>(
                     super::super::mailbox::residual_occupancy(&entry.shared, channel, &snapshot),
                 ),
                 watcher_attached: session.attached,
-                tmux_present: false,
-                process_present: false,
                 #[cfg(unix)]
                 reachability,
                 frontier_provenance,
                 relay_stall_state,
-                tail_observation: session.tail_observation,
                 relay_health,
             });
         }
     }
+}
+
+pub(super) fn channel_relay_health(
+    provider_name: &str,
+    channel: ChannelId,
+    snapshot: &ChannelMailboxSnapshot,
+    session: &SessionEnrichment,
+    queue_parked: bool,
+    host: (Option<String>, Option<bool>),
+    relay_thread_proof: RelayThreadProofSnapshot,
+) -> crate::services::discord::relay_health::RelayHealthSnapshot {
+    build_relay_health_snapshot(RelayHealthBuildInput {
+        provider: provider_name.to_string(),
+        channel_id: channel.get(),
+        mailbox_has_cancel_token: snapshot.cancel_token.is_some(),
+        mailbox_active_user_msg_id: redaction::visible_serenity_message_id(
+            snapshot.active_user_message_id,
+        ),
+        mailbox_turn_started_at_ms: snapshot
+            .turn_started_at
+            .map(|started_at| started_at.timestamp_millis()),
+        queue_depth: snapshot.queue_depth(),
+        queue_parked,
+        watcher_attached: session.attached,
+        watcher_attached_stale: session.watcher_attached_stale,
+        watcher_owner_channel_id: session.watcher_owner_channel_id,
+        tmux_session: host.0,
+        tmux_alive: host.1,
+        delivery_active: session.bridge_active,
+        watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel.get())
+            && !session.watcher_attached_stale,
+        last_relay_ts_ms: session.last_relay_ts_ms,
+        last_relay_offset: session.last_relay_offset,
+        last_capture_offset: session.last_capture_offset,
+        unread_bytes: session.unread_bytes,
+        desynced: session.desynced,
+        thread_proof: relay_thread_proof,
+        active_turn: relay_active_turn(snapshot),
+        last_outbound_activity_ms: (session.last_relay_ts_ms > 0)
+            .then_some(session.last_relay_ts_ms),
+    })
 }
 
 /// A fresh read of `channel`'s actor ending by `deadline`; a channel with no actor reads idle.

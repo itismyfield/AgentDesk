@@ -1,7 +1,7 @@
 //! Effect-free human delivery preparation with execution deferred until admission.
 
 use super::{
-    DeliveryPorts, HealthRegistry, HumanInputRequest, InjectMode, LivePorts, agy_input,
+    DeliveryLog, DeliveryPorts, HealthRegistry, HumanInputRequest, InjectMode, LivePorts, agy_input,
     authorize_on_shared, deliver_with_ports, inject, resolve_direct_channel_shared,
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
@@ -217,16 +217,7 @@ impl HealthRegistry {
     ) -> impl std::future::Future<Output = Result<HumanInputDelivery, HumanInputError>> + Send + 'static
     {
         Box::pin(async move {
-            let channel_id = ports.request.channel_id.get();
-            let provider = ports.request.provider.clone();
-            let source = ports.request.source.clone();
-            let origin_id = ports
-                .request
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.pointer("/human_input/origin_id"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
+            let log = DeliveryLog::new(&ports.request);
             #[cfg(unix)]
             let steered = if ports.reply.is_none() {
                 Self::offer_recorded_human_steering(&ports.shared, &ports.request).await
@@ -243,31 +234,7 @@ impl HealthRegistry {
                 .inject_observed
                 .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (outcome, turn_id, reason) = match &result {
-                Ok(HumanInputDelivery::Started { turn_id }) => {
-                    ("started", Some(turn_id.clone()), None)
-                }
-                Ok(HumanInputDelivery::Queued {
-                    turn_id, reason, ..
-                }) => ("queued", Some(turn_id.clone()), Some(reason.clone())),
-                Ok(HumanInputDelivery::Injected { turn_id }) => ("injected", turn_id.clone(), None),
-                Ok(HumanInputDelivery::Unconfirmed { turn_id, detail }) => {
-                    ("unconfirmed", turn_id.clone(), Some(detail.clone()))
-                }
-                Err(error) => ("refused", None, Some(error.kind().to_string())),
-            };
-            tracing::info!(
-                channel_id,
-                provider = provider.as_str(),
-                source = source.as_str(),
-                origin_id = origin_id.as_deref(),
-                turn_id = turn_id.as_deref(),
-                outcome,
-                reason = reason.as_deref(),
-                inject_veto = inject.veto,
-                inject_attempted = inject.attempted,
-                "human_input_delivery"
-            );
+            log.record(&result, inject);
             result
         })
     }

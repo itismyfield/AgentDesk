@@ -96,7 +96,6 @@ pub(crate) async fn stop_judged_provider_channel(
         stop,
         reason,
         cleanup_policy,
-        None,
     );
     Some(stop.await)
 }
@@ -123,9 +122,7 @@ pub(crate) async fn stop_channel_runtime(
             return host_guard_preserved(shared, channel_id).await;
         }
     }
-    let policy = cleanup_policy;
-    let run = super::stop_judged_channel_runtime;
-    run(shared, provider, channel_id, stop, reason, policy, approved).await
+    super::stop_judged_channel_runtime(shared, provider, channel_id, stop, reason, cleanup_policy).await
 }
 
 /// The result of a stop the host guard kept before its first write.

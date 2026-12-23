@@ -106,23 +106,16 @@ impl ChannelRelayVerdict {
         } else {
             ExecutorWitness::Unwitnessed
         };
-        // The row's output path is only a divergence operand. The verdict never tails it.
-        let operands = relay_verdict_probe_operands(
+        let probe = relay_verdict_probe(
+            provider_kind,
+            channel,
+            session,
             executor_witness,
             relay_health,
             registry.started_at_unix(),
         );
-        let (verdict, output_evidence) = observe_relay_health(RelayVerdictProbe {
-            provider: provider_kind,
-            channel_id: channel.get(),
-            row_output_path: None,
-            registry_output_path: session.watcher_output_path.as_deref(),
-            pane_idle_confirmed: operands.pane_idle_confirmed,
-            placeholder_present: operands.placeholder_present,
-            executor: operands.executor,
-            now_epoch_ms: operands.now_epoch_ms,
-            process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
-        });
+        let now_epoch_ms = probe.now_epoch_ms;
+        let (verdict, output_evidence) = observe_relay_health(probe);
         let legacy = observes_legacy_relay(channel, provider_kind, owner_unrecorded, || {
             use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
 
@@ -152,7 +145,7 @@ impl ChannelRelayVerdict {
         let idle = operational_relay
             && locally_idle
             && outbound_quiet_long_enough(
-                operands.now_epoch_ms,
+                now_epoch_ms,
                 relay_health.last_outbound_activity_ms,
             )
             && idle_relay_evidence(
@@ -246,22 +239,14 @@ async fn idle_relay_evidence(
     )
 }
 
-pub(super) struct RelayVerdictProbeOperands {
-    pub(super) pane_idle_confirmed: bool,
-    pub(super) placeholder_present: bool,
-    /// #5942: three-valued execution-owner witness for the ledger TTL. Derived
-    /// from the SAME observation `pane_idle_confirmed` is, so the two cannot
-    /// disagree about whether a session was seen.
-    pub(super) executor: ExecutorWitness,
-    pub(super) now_epoch_ms: u64,
-    pub(super) process_started_at_epoch_ms: u64,
-}
-
-pub(super) fn relay_verdict_probe_operands(
+pub(super) fn relay_verdict_probe<'a>(
+    provider: Option<&'a ProviderKind>,
+    channel: ChannelId,
+    session: &'a SessionEnrichment,
     executor: ExecutorWitness,
     relay_health: &RelayHealthSnapshot,
     process_started_at_unix: i64,
-) -> RelayVerdictProbeOperands {
+) -> RelayVerdictProbe<'a> {
     // #5942 r3 (P1-B): `Present` ONLY. `pane_idle_confirmed` is 4987 §-1.4's
     // second incarnation-alive witness, so widening this to "not Absent" would
     // let `Unwitnessed` — "we could not check" — satisfy the alive gate and
@@ -269,7 +254,10 @@ pub(super) fn relay_verdict_probe_operands(
     // it the root defect of the predecessor design. Pinned by
     // `an_unwitnessed_executor_never_confirms_the_pane_idle_witness`.
     let pane_alive = matches!(executor, ExecutorWitness::Present);
-    RelayVerdictProbeOperands {
+    RelayVerdictProbe {
+        provider,
+        channel_id: channel.get(),
+        registry_output_path: session.watcher_output_path.as_deref(),
         pane_idle_confirmed: pane_alive
             && matches!(relay_health.active_turn, RelayActiveTurn::None)
             && relay_health.idle_witness_tail_is_not_waiting(),

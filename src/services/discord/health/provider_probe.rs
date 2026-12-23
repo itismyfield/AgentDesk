@@ -24,7 +24,7 @@ pub(super) struct ProviderHealthSnapshot {
     #[cfg_attr(test, ts(skip))]
     runtime_role: ProviderRuntimeRole,
     connected: bool,
-    active_turns: usize,
+    pub(super) active_turns: usize,
     runtime_state_complete: bool,
     queue_depth: usize,
     sessions: usize,

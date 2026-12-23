@@ -246,7 +246,7 @@ async fn reset_releases_watcher_and_starts_one_provider_turn_pg() {
         channel_id: Some(rig.channel),
         tmux_name: bound,
     };
-    let stopped = force_kill_turn(Some(&registry), &target, "receipt reset", "receipt_test").await;
+    let stopped = force_kill_turn(Some(registry.as_ref()), &target, "receipt reset", "receipt_test").await;
     assert_eq!(stopped.lifecycle_path, "runtime-fallback", "{stopped:?}");
     assert_eq!(stopped.mailbox_foreground_free, Some(true));
     assert!(

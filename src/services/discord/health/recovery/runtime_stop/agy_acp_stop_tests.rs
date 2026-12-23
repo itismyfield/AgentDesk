@@ -82,7 +82,7 @@ fn a_force_kill_ends_the_acp_child_at_once_and_a_preserving_stop_keeps_it() {
             let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
             let preserving = async {
                 if preserve {
-                    stop(Some(&fx.registry), &target, "acp preserve").await;
+                    stop(Some(fx.registry.as_ref()), &target, "acp preserve").await;
                 }
             };
             let killing = async {
@@ -93,7 +93,7 @@ fn a_force_kill_ends_the_acp_child_at_once_and_a_preserving_stop_keeps_it() {
                 };
                 await_within(asked, WAIT_CAP).await;
                 if force {
-                    let kill = force_kill_turn(Some(&fx.registry), &target, "acp force", "acp");
+                    let kill = force_kill_turn(Some(fx.registry.as_ref()), &target, "acp force", "acp");
                     assert!(!kill.await.host_guard_kept(), "{mode}: the force-kill ran");
                 }
             };

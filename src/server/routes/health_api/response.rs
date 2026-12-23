@@ -141,15 +141,6 @@ async fn assemble(
         if let Some(lookups) = &late.sessions {
             health_diagnostics::enrich_mailbox_sessions(&mut json, lookups).await;
         }
-        if let Some(mailboxes) = json["mailboxes"].as_array_mut() {
-            for mailbox in mailboxes
-                .iter_mut()
-                .filter_map(serde_json::Value::as_object_mut)
-            {
-                mailbox.remove("tmux_present");
-                mailbox.remove("process_present");
-            }
-        }
         degraded_reasons = json["degraded_reasons"]
             .as_array()
             .cloned()

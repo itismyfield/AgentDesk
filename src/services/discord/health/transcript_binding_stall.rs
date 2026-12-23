@@ -56,14 +56,6 @@ pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
     with_stall_log(|log| log.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now()))
 }
 
-/// The O side of an O-owned channel's verdict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) struct OTurn {
-    pub witness: OWitness,
-    /// The mailbox holds an active turn; the Legacy inflight row is not consulted.
-    pub turn_open: bool,
-}
-
 /// Evidence for the cross-check, captured by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(in crate::services::discord) struct TranscriptBindingStallView {
@@ -101,7 +93,7 @@ pub(in crate::services::discord) struct TranscriptBindingStallView {
     /// have waited that long, whatever an older transcript's mtime says.
     pub turn_age_secs: Option<u64>,
     /// Set when O posts this channel's body; the verdict is then O's, not the transcript's.
-    pub o: Option<OTurn>,
+    pub o: Option<OWitness>,
 }
 
 enum_labels!(
@@ -164,7 +156,7 @@ pub(in crate::services::discord) fn classify_transcript_binding_stall(
         return TranscriptBindingStall::None;
     }
     if let Some(o) = view.o {
-        return classify_o_turn(o, view.turn_age_secs, view.bound_transcript_idle_secs);
+        return classify_o_turn(o, view.turn_open, view.turn_age_secs, view.bound_transcript_idle_secs);
     }
     if !view.relay_attached {
         return TranscriptBindingStall::None;
@@ -202,16 +194,17 @@ pub(in crate::services::discord) fn classify_transcript_binding_stall(
 
 /// An O-owned channel: only an open mailbox turn is owed anything, and O's ledger is the progress.
 fn classify_o_turn(
-    o: OTurn,
+    witness: OWitness,
+    turn_open: bool,
     turn_age_secs: Option<u64>,
     transcript_idle_secs: Option<u64>,
 ) -> TranscriptBindingStall {
     let threshold = BOUND_TRANSCRIPT_FROZEN_ALERT_SECS;
-    if !o.turn_open || turn_age_secs.is_none_or(|age| age < threshold) {
+    if !turn_open || turn_age_secs.is_none_or(|age| age < threshold) {
         return TranscriptBindingStall::None;
     }
     let turn_age = turn_age_secs.unwrap_or_default();
-    match o.witness {
+    match witness {
         OWitness::Unwitnessed => TranscriptBindingStall::OUnwitnessed,
         OWitness::Seen { still_secs, .. } if still_secs < threshold => TranscriptBindingStall::None,
         OWitness::Seen { debt: 1.., .. } => TranscriptBindingStall::ODeliveryStalled,
@@ -234,11 +227,7 @@ fn classify_o_turn(
 pub(crate) fn o_verdict_for_tests(channel: u64, turn_age_secs: u64) -> &'static str {
     let position = crate::services::tui_o::writer::progress::read(channel);
     let witness = o_witness::witness_for_tests(channel, position, tokio::time::Instant::now());
-    let turn = OTurn {
-        witness,
-        turn_open: true,
-    };
-    classify_o_turn(turn, Some(turn_age_secs), Some(u64::MAX)).as_str()
+    classify_o_turn(witness, true, Some(turn_age_secs), Some(u64::MAX)).as_str()
 }
 
 /// #4408 phase-2 (I1): resolve the transcript path / provider session the relay
@@ -335,10 +324,6 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         (Some(bound), Some(adopted)) if !bound.is_empty() => bound != adopted,
         _ => false,
     };
-    let o = o_witness::observe(turn.channel_id).map(|witness| OTurn {
-        witness,
-        turn_open: turn.turn_open,
-    });
     let stall = classify_transcript_binding_stall(TranscriptBindingStallView {
         relay_attached: turn.relay_attached,
         // Unknown liveness must not alert: an unprobed pane is not evidence that
@@ -351,7 +336,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         }),
         binding_session_is_superseded,
         turn_age_secs: turn.turn_age_secs,
-        o,
+        o: o_witness::observe(turn.channel_id),
     });
     let key = format!(
         "{provider_name}\u{1f}{}\u{1f}{}\u{1f}{}",

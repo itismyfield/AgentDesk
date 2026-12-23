@@ -34,12 +34,9 @@ pub(super) async fn provider_runtimes_named(
     entries: &tokio::sync::Mutex<Vec<ProviderEntry>>,
     provider: &ProviderKind,
 ) -> Vec<Arc<SharedData>> {
-    entries
-        .lock()
-        .await
-        .iter()
-        .filter(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
-        .map(|entry| entry.shared.clone())
+    let entries = entries.lock().await;
+    super::runtime_resolve::named_entries(&entries, provider.as_str())
+        .map(|(_, entry)| entry.shared.clone())
         .collect()
 }
 
@@ -229,12 +226,14 @@ impl StaleSweepPort<AxisBSite> for HealthRegistry {
         &'a self,
         session_key: &'a str,
         provider_name: &'a str,
+        channel_id: Option<&'a str>,
         site: AxisBSite,
     ) -> BoxFuture<'a, bool> {
         Box::pin(super::stale_sweep::automatic_stale_sweep_warrants(
             self,
             session_key,
             provider_name,
+            channel_id,
             site,
         ))
     }

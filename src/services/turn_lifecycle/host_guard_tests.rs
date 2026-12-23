@@ -34,7 +34,7 @@ async fn force_kill_stops_a_turn_only_after_the_host_guard_admits_it_pg() {
             channel_id: Some(channel),
             tmux_name: name.clone(),
         };
-        let result = force_kill_turn(Some(&registry), &target, "p4a host guard", "p4a").await;
+        let result = force_kill_turn(Some(registry.as_ref()), &target, "p4a host guard", "p4a").await;
         let admitted = matches!(stored, Stored::Legacy | Stored::Missing);
         assert_eq!(
             result.lifecycle_path != HOST_GUARD_KEPT_PATH,
@@ -70,12 +70,12 @@ async fn force_kill_leaves_a_runtime_that_moved_on_after_its_verdict_pg() {
         channel_id: Some(channel),
         tmux_name: name.to_string(),
     };
-    let verdict = force_kill_verdict(Some(&registry), &target, None).await;
+    let verdict = force_kill_verdict(Some(registry.as_ref()), &target, None).await;
     assert!(!verdict.kept(), "the legacy session is admitted");
     let moved = "AgentDesk-claude-p4r-moved-b";
     crate::services::discord::register_resume_watcher_for_tests(&shared, channel, moved);
     let before = runtime_state(&shared, channel).await;
-    let kill = force_kill_turn_with_verdict(Some(&registry), verdict, "moved on", "p4r");
+    let kill = force_kill_turn_with_verdict(Some(registry.as_ref()), verdict, "moved on", "p4r");
     assert_eq!(kill.await.lifecycle_path, HOST_GUARD_KEPT_PATH);
     assert_eq!(runtime_state(&shared, channel).await, before);
     assert!(turn_kept(&shared, channel, &token).await);
@@ -111,13 +111,13 @@ fn force_kill_follows_its_verdict_when_the_marker_changes_after_it_pg() {
                 channel_id: Some(channel),
                 tmux_name: name.to_string(),
             };
-            let verdict = force_kill_verdict(Some(&registry), &target, None).await;
+            let verdict = force_kill_verdict(Some(registry.as_ref()), &target, None).await;
             assert!(!verdict.kept(), "the legacy session is admitted");
             let marker = session_host::session_temp_path(name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             let kills = tmux_kill_dispatches_for_test();
-            let kill = force_kill_turn_with_verdict(Some(&registry), verdict, "marker", "p4r");
+            let kill = force_kill_turn_with_verdict(Some(registry.as_ref()), verdict, "marker", "p4r");
             assert!(!kill.await.host_guard_kept());
             let dispatched = tmux_kill_dispatches_for_test() - kills;
             assert_eq!(

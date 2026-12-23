@@ -107,7 +107,7 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
                 tmux_name: String::new(),
             };
             let kill = crate::services::turn_lifecycle::force_kill_turn;
-            let result = kill(Some(&registry), &target, "stop_wake", "stop_wake_force").await;
+            let result = kill(Some(registry.as_ref()), &target, "stop_wake", "stop_wake_force").await;
             assert!(
                 !result.host_guard_kept(),
                 "{case:?}: the judged turn was stopped"

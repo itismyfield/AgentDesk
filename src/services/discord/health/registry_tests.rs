@@ -4,40 +4,16 @@ use std::path::Path;
 #[tokio::test]
 async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
     let registry = HealthRegistry::new();
-    let runtime = registry.utility_bot(UtilityBotRole::Command);
-    let old_http = Arc::new(serenity::Http::new("Bot old-token"));
-    let new_http = Arc::new(serenity::Http::new("Bot new-token"));
-
-    *runtime.http.lock().await = Some(old_http.clone());
-    let old_generation = runtime.token_generation.load(Ordering::SeqCst);
-    assert!(
-        HealthRegistry::cache_utility_bot_user_id_if_current(
-            &runtime.http,
-            &runtime.user_id,
-            &runtime.token_generation,
-            old_generation,
-            &old_http,
-            11,
-        )
-        .await
-    );
-    assert_eq!(*runtime.user_id.lock().await, Some((11, old_generation)));
-
-    runtime.token_generation.fetch_add(1, Ordering::SeqCst);
-    *runtime.http.lock().await = Some(new_http);
-    *runtime.user_id.lock().await = None;
-    assert!(
-        !HealthRegistry::cache_utility_bot_user_id_if_current(
-            &runtime.http,
-            &runtime.user_id,
-            &runtime.token_generation,
-            old_generation,
-            &old_http,
-            22,
-        )
-        .await
-    );
-    assert_eq!(*runtime.user_id.lock().await, None);
+    let role = UtilityBotRole::Command;
+    let runtime = registry.utility_bot(role);
+    assert_eq!(registry.utility_bot_user_id_resolution(role).await, UtilityBotUserIdResolution::Unconfigured);
+    runtime.install(Arc::new(serenity::Http::new("Bot old-token"))).await;
+    let old = runtime.client.lock().await.clone();
+    runtime.install(Arc::new(serenity::Http::new("Bot new-token"))).await;
+    old.user_id.set(11).unwrap();
+    assert!(runtime.client.lock().await.user_id.get().is_none());
+    registry.set_utility_bot_user_id_for_tests(role, 22).await;
+    assert_eq!(registry.utility_bot_user_id(role).await, Some(22));
 }
 
 #[cfg(unix)]
