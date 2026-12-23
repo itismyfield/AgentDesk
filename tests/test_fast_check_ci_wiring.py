@@ -409,6 +409,18 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "shared-key": "cargo-target-debug0-v1",
             "save-if": False,
         })
+        built = next(i for i, step in enumerate(steps) if step.get("run") == "bash scripts/ci/prepare-fake-e2e.sh")
+        upload = steps[built + 1]
+        self.assertTrue(pinned_action(upload.get("uses"), "actions/upload-artifact"))
+        for event, uploads in (("pull_request", True), ("push", False)):
+            self.assertEqual(eval_step_if(upload["if"], {"github.event_name": event}), uploads)
+        self.assertEqual(upload["with"], {
+            "name": "fake-e2e-agentdesk",
+            "path": "${{ runner.temp }}/fake-e2e-bin/agentdesk",
+            "if-no-files-found": "error",
+            "retention-days": 1,
+            "overwrite": True,
+        })
         prev_cache = next(step for step in steps if step.get("id") == "prev_bin_cache")
         self.assertTrue(pinned_action(prev_cache.get("uses"), "actions/cache"))
         self.assertEqual(prev_cache["with"], {
