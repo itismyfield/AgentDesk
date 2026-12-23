@@ -918,14 +918,11 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
                     if (fixture.writers_after_e1 is not None and injected.exists()
                             and "E-1" in injected.read_text().splitlines()):
                         writers = fixture.writers_after_e1
-                    self.reply({"status": "healthy", "degraded_reasons": [],
-                        "fully_recovered": True, "herdr": {
-                            "admission": "open", "restart_required": False,
-                            "endpoints": {"local": {"local": True}},
-                            "configured_channels": ["222", "333"], "input_holds": 0,
-                            "reconnect": {"channels": 0, "published": 0, "withheld": 0,
-                                          "unknown": 0, "pending": 0}},
-                        "providers": [
+                    reconnect = dict.fromkeys(("channels", "published", "withheld", "unknown", "pending"), 0)
+                    herdr = {"admission": "open", "restart_required": False, "endpoints": {"local": {"local": True}},
+                             "configured_channels": ["222", "333"], "input_holds": 0, "reconnect": reconnect}
+                    self.reply({"status": "healthy", "degraded_reasons": [], "fully_recovered": True,
+                        "herdr": herdr, "providers": [
                         {"name": "claude", "runtime_role": "gateway", "connected": True}],
                         "tui_o_writer_readiness": writers, "mailboxes": [
                         {"provider": provider, "channel_id": channel,
