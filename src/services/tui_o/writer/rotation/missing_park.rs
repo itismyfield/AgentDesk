@@ -83,7 +83,7 @@ impl<B: BindingEvents> Sources<B> {
         let derive = &mut replay.costs.derive;
         replay.costs.spool_calls += 1;
         let route = (self.channel, self.provider);
-        let mut visit = |frame, identity_version, ledger: &LedgerState| {
+        let mut visit = |frame, identity_version, ledger: &LedgerState, skipped_suffix: bool| {
             let SpoolFrame::Record(record) = frame else {
                 return;
             };
@@ -120,6 +120,9 @@ impl<B: BindingEvents> Sources<B> {
                     &record,
                     (identity_version, bindings),
                 );
+                if skipped_suffix {
+                    deriver.close_turn(source.0);
+                }
                 if (prior_holes != holes.as_ref().map(Vec::len)
                     || holes
                         .as_ref()
@@ -144,7 +147,9 @@ impl<B: BindingEvents> Sources<B> {
                 &mut visit,
             ),
             None => store
-                .for_each_frame_with_ledger(source.0, &mut visit)
+                .for_each_frame_with_ledger(source.0, |frame, version, ledger| {
+                    visit(frame, version, ledger, false)
+                })
                 .map(|()| false),
         })
         .map_err(halted("spool replay"))?;
@@ -242,6 +247,38 @@ impl<B: BindingEvents> Sources<B> {
             }
         }
         Ok(())
+    }
+
+    pub(in crate::services::tui_o::writer) fn certify_ended(
+        &self,
+        store: &mut ChannelStore,
+        source: &SourceId,
+    ) -> Result<usize, WriterAlarm> {
+        let ended = store.cursor(source).is_some_and(|cursor| cursor.retired);
+        let retained = store.retained_segments(source);
+        if !ended || retained == 0 {
+            return Ok(0);
+        }
+        let ledger = store.ledger();
+        let notices = ledger.input_notices();
+        let unpublished = notices.evidence.iter().any(|(id, notice)| {
+            id.0 == *source
+                && !notices.unresolved.contains_key(id)
+                && !notices.terminal(ledger, id, notice)
+        });
+        if unpublished {
+            return Ok(retained);
+        }
+        if let Some(scope) = self.replay_scope(source, self.replay_projection, Some(store)) {
+            store
+                .backfill_replay(source, scope, &[])
+                .map_err(halted("settled replay"))?;
+        }
+        let certified = self
+            .rotation
+            .link(source)
+            .is_none_or(|link| link.parent.is_none() || self.retired_fork_certified(store, link));
+        Ok(usize::from(!certified))
     }
 
     pub(super) fn park_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(

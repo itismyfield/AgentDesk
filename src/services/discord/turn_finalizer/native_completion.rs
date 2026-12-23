@@ -18,7 +18,7 @@ use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use crate::services::tui_o::{
-    shadow::{ShadowProvider, capture::MAX_PARTIAL_BYTES},
+    shadow::{IDENTITY_VERSION, ShadowProvider, capture::MAX_PARTIAL_BYTES},
     writer::pieces::UnitDeriver,
 };
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
@@ -31,7 +31,7 @@ use std::{
 };
 use tracing::Instrument;
 
-use super::native_terminal::stamp as capture_stamp;
+use super::native_terminal::{stamp as capture_stamp, still_holds};
 
 #[path = "writer_completion.rs"]
 mod writer_completion;
@@ -192,11 +192,14 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
             {
                 return Ok(None);
             }
-            let refused = deriver.classifier_target(&value) == Some(member);
+            let refused = deriver
+                .classifier_target(&value, IDENTITY_VERSION)
+                .as_deref()
+                == Some(member);
             if refusal == Some([offset, next])
                 || (refusal.is_none() && offset >= member_end && refused)
             {
-                if capture_stamp(source, reader.get_ref().get_ref())? != stamp {
+                if !still_holds(source, reader.get_ref().get_ref(), &stamp)? {
                     return Err("native classifier source changed".into());
                 }
                 return Ok(refused.then(|| format!("{member}#safety_classifier")));
@@ -393,7 +396,7 @@ impl CompletionPayload {
             return Err("native completion range is not in the source".into());
         }
         let payload = read_run(evidence, source, &file)?;
-        if capture_stamp(source, &file)? != stamp {
+        if !still_holds(source, &file, &stamp)? {
             return Err("native completion source changed during capture".into());
         }
         Ok(payload)

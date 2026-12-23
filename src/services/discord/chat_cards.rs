@@ -10,7 +10,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use super::{
     Data, Error, SharedData,
-    http::{dispatch_channel_edit, send_channel_payload},
+    http::{dispatch_channel_card, dispatch_channel_edit},
     session_runtime,
     shared_state::health_ports::RuntimeHealth,
 };
@@ -79,7 +79,7 @@ async fn publish(
     let token = uuid::Uuid::new_v4().simple().to_string();
     let mut ids = Vec::new();
     let send = async |body: Value| {
-        send_channel_payload(http, id, &body)
+        dispatch_channel_card(http, id, &body)
             .await
             .map_err(|_| Code::BAD_GATEWAY)
     };

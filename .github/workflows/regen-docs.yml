@@ -3,8 +3,7 @@ name: Regen inventory docs
 on:
   workflow_dispatch:
   schedule:
-    # Monday 01:00 UTC (10:00 KST). Surfaces accumulated docs drift weekly.
-    - cron: "0 1 * * 1"
+    - cron: "0 19 * * *"
 
 concurrency:
   group: regen-docs-main
@@ -33,22 +32,34 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+      - name: Ensure PyYAML is available
+        run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --disable-pip-version-check --break-system-packages pyyaml
+
       - name: Generate inventory docs
         run: |
-          python3 scripts/generate_inventory_docs.py --review-docs-only
-          python3 scripts/generate_env_reference.py
-          python3 scripts/generate_cli_reference.py
+          PYTHONPATH=scripts/landing python3 - <<'PY'
+          import os
+          import subprocess
+          import sys
+          from regen_after_merge import COMMANDS, OUTPUTS
+
+          for command in COMMANDS:
+              subprocess.run([sys.executable, *command], check=True)
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print("REGEN_OUTPUTS=" + " ".join(OUTPUTS), file=env)
+          PY
 
       - name: Detect tracked-doc drift
         id: drift
         shell: bash
         run: |
           set -euo pipefail
+          read -ra outputs <<< "${REGEN_OUTPUTS:?}"
           drift_status=0
-          git diff --quiet -- ARCHITECTURE.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md || drift_status=$?
+          git diff --quiet -- "${outputs[@]}" || drift_status=$?
           if [ "$drift_status" -eq 0 ]; then
             echo "has_drift=false" >> "$GITHUB_OUTPUT"
-            echo "Tracked inventory docs are up to date."
+            echo "Tracked inventory docs and baselines are up to date."
           elif [ "$drift_status" -eq 1 ]; then
             echo "has_drift=true" >> "$GITHUB_OUTPUT"
           else
@@ -74,12 +85,13 @@ jobs:
           fi
 
           git checkout -b "$branch"
-          git add ARCHITECTURE.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md
-          git commit -m "chore: regenerate inventory docs"
+          read -ra outputs <<< "${REGEN_OUTPUTS:?}"
+          git add -- "${outputs[@]}"
+          git commit -m "chore: regenerate inventory docs and prune baselines"
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin "$branch"
 
           gh pr create \
             --base main \
             --head "$branch" \
-            --title "chore: weekly inventory docs regen (${short_sha})" \
-            --body "Automated weekly maintenance PR. Inventory drift detected against main HEAD [\`${short_sha}\`](${SERVER_URL}/${REPOSITORY}/commit/${BASE_SHA}). Review and merge when convenient. No auto-merge — drift in generated inventory is informational only."
+            --title "chore: daily inventory docs and baseline refresh (${short_sha})" \
+            --body "Automated daily maintenance PR. Generated docs or baseline drift detected against main HEAD [\`${short_sha}\`](${SERVER_URL}/${REPOSITORY}/commit/${BASE_SHA}). Review and merge when convenient. No auto-merge."

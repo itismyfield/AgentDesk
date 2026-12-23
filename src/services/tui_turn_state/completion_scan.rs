@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::agent_protocol::claude_record::LocalCommand;
 
 /// Widened re-scan ceiling for when the default 64KB tail lacks a terminator
 /// (#3030); bounds the one-time widen so hot call sites never read a multi-MB file.
@@ -77,7 +78,7 @@ fn scan_strict_terminator_idle_with_strictness(
         // A read error cannot prove the turn has ended → conservative Busy.
         return false;
     };
-    match scan_strict_terminator(provider, &window.lines, strictness, herdr_abort) {
+    match scan_strict_terminator(provider, &window, strictness, herdr_abort) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
         StrictTerminatorScan::Busy => return false,
         // Inconclusive over the whole file stays Busy; otherwise widen once (#3030).
@@ -91,7 +92,7 @@ fn scan_strict_terminator_idle_with_strictness(
     let Ok(wide) = read_recent_jsonl_window(path, TURN_STATE_MAX_TAIL_BYTES) else {
         return false;
     };
-    match scan_strict_terminator(provider, &wide.lines, strictness, herdr_abort) {
+    match scan_strict_terminator(provider, &wide, strictness, herdr_abort) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
         // Still no terminator at the 1MB ceiling: stay Busy, not idle-by-default.
         StrictTerminatorScan::Busy
@@ -126,10 +127,13 @@ enum StrictTerminatorScan {
 /// reports `Idle` on plausible in-flight evidence — false-idle is worse (#3030).
 fn scan_strict_terminator(
     provider: &ProviderKind,
-    lines: &[String],
+    window: &JsonlTailWindow,
     strictness: TerminatorStrictness,
     herdr_abort: bool,
 ) -> StrictTerminatorScan {
+    let lines = &window.lines;
+    let mut local_output = None;
+    let mut skipped_local = false;
     let mut allow_torn_trailing_skip = true;
     for (rev_index, line) in lines.iter().rev().enumerate() {
         let trimmed = line.trim();
@@ -164,7 +168,22 @@ fn scan_strict_terminator(
         }
         let claude = (*provider == ProviderKind::Claude).then(|| ClaudeRecord::new(&json));
         if let Some(row) = claude {
-            match claude_classifier_ends_turn(row, &lines[..lines.len() - rev_index - 1]) {
+            let earlier = &lines[..lines.len() - rev_index - 1];
+            if strictness == TerminatorStrictness::DrainReadiness && !row.sidechain {
+                if let Some(output) = local_output.take() {
+                    let mut command = LocalCommand::default();
+                    command.observe(&json, false);
+                    if command.observe(&output, false) {
+                        skipped_local = true;
+                        continue;
+                    }
+                }
+                if LocalCommand::output(&json) {
+                    local_output = Some(json);
+                    continue;
+                }
+            }
+            match claude_classifier_ends_turn(row, earlier) {
                 Some(true) => return StrictTerminatorScan::ClassifierStopped,
                 None => return StrictTerminatorScan::ClassifierNeedsPrompt,
                 Some(false) => {}
@@ -178,6 +197,9 @@ fn scan_strict_terminator(
         match classified {
             Some(TuiTurnState::Idle) => match strictness {
                 // Lenient: any Idle-class envelope proves at-rest.
+                TerminatorStrictness::DrainReadiness if skipped_local => {
+                    return StrictTerminatorScan::ClassifierStopped;
+                }
                 TerminatorStrictness::DrainReadiness => return StrictTerminatorScan::Idle,
                 TerminatorStrictness::RelayInactivity if *provider == ProviderKind::Codex => {
                     return match json["type"].as_str() {
@@ -207,13 +229,20 @@ fn scan_strict_terminator(
             Some(TuiTurnState::Unknown) | None => continue,
         }
     }
+    if skipped_local || local_output.is_some() {
+        return if window.window_covers_file {
+            StrictTerminatorScan::ClassifierStopped
+        } else {
+            StrictTerminatorScan::ClassifierNeedsPrompt
+        };
+    }
     StrictTerminatorScan::Inconclusive
 }
 
 pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool> {
     match scan_strict_terminator(
         &ProviderKind::Claude,
-        &window.lines,
+        window,
         TerminatorStrictness::DrainReadiness,
         false,
     ) {
@@ -224,22 +253,15 @@ pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool
 }
 
 impl TuiTurnState {
-    pub(crate) fn claude_classifier_target<'a>(
-        row: &'a Value,
-        session: Option<&str>,
-    ) -> Option<&'a str> {
-        ClaudeRecord::new(row).classifier_target(session)
-    }
-
     pub(crate) fn claude_prompt_id(row: &Value) -> Option<&str> {
         ClaudeRecord::new(row).prompt_id()
     }
 }
 
 fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Option<bool> {
-    let Some(target) = row.classifier_target(None) else {
+    if !row.refusal() {
         return Some(false);
-    };
+    }
     for line in earlier.iter().rev().filter(|line| !line.trim().is_empty()) {
         let Ok(prior) = serde_json::from_str::<Value>(line) else {
             return Some(false);
@@ -248,16 +270,11 @@ fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Opt
         if prior.sidechain {
             continue;
         }
-        if prior.turn_end() {
+        if prior.turn_end() || (row.api_refusal() && prior.refusal()) {
             return Some(false);
         }
         if let Some(prompt) = prior.prompt_id() {
-            return Some(
-                prompt == target
-                    && row
-                        .classifier_target(prior.raw["sessionId"].as_str())
-                        .is_some(),
-            );
+            return Some(row.refuses(prompt, prior.session_id()));
         }
     }
     None
@@ -343,6 +360,25 @@ pub(super) fn is_interactive_mode_housekeeping_type(type_str: &str) -> bool {
 mod tests {
     use super::*;
     use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
+
+    #[test]
+    fn local_pair_walks_past_sidechain_and_requires_the_prior_boundary() {
+        let pair = include_str!("../../../tests/fixtures/claude_letter_local_command.jsonl");
+        let (prompt, output) = pair.split_once('\n').unwrap();
+        let mut window = JsonlTailWindow {
+            lines: vec![
+                prompt.into(),
+                r#"{"type":"assistant","isSidechain":true}"#.into(),
+                output.into(),
+            ],
+            window_covers_file: false,
+        };
+        assert_eq!(claude_classifier_stopped(&window), None);
+        window.lines.insert(0, r#"{"type":"result"}"#.into());
+        assert_eq!(claude_classifier_stopped(&window), Some(true));
+        window.lines[0] = r#"{"type":"user","message":{"content":"real"}}"#.into();
+        assert_eq!(claude_classifier_stopped(&window), Some(false));
+    }
 
     fn ends(provider: ProviderKind, lines: &[serde_json::Value]) -> bool {
         scan(provider, lines, true)

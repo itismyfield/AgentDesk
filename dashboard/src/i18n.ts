@@ -5,7 +5,6 @@ import { readLocalStorageValue } from "./lib/useLocalStorage";
 
 export type UiLanguage = "ko" | "en" | "ja" | "zh";
 export const LANGUAGE_STORAGE_KEY = STORAGE_KEYS.language;
-export const LANGUAGE_USER_SET_STORAGE_KEY = STORAGE_KEYS.languageUserSet;
 
 export type LangText = {
   ko: string;

@@ -1,4 +1,5 @@
 use chrono::{DateTime, TimeZone, Utc};
+use futures::future::BoxFuture;
 
 use super::super::super::clock::{CatchUpClock, SystemClock};
 use super::*;
@@ -116,66 +117,73 @@ fn message_channel(api: &StrictApi) -> ChannelId {
     *api.channels.keys().next().unwrap()
 }
 
-#[async_trait::async_trait]
 impl CatchUpDiscordApi for AgeApi {
-    async fn current_user_id(&self) -> Result<Option<u64>, String> {
-        self.strict.current_user_id().await
+    fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
+        Box::pin(async move { self.strict.current_user_id().await })
     }
 
-    async fn resolve_runtime_channel_binding_status(
-        &self,
-        provider: &ProviderKind,
+    fn resolve_runtime_channel_binding_status<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
-    ) -> RuntimeChannelBindingStatus {
-        self.strict
-            .resolve_runtime_channel_binding_status(provider, channel_id)
-            .await
+    ) -> BoxFuture<'a, RuntimeChannelBindingStatus> {
+        Box::pin(async move {
+            self.strict
+                .resolve_runtime_channel_binding_status(provider, channel_id)
+                .await
+        })
     }
 
-    async fn fetch_messages(
+    fn fetch_messages(
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> Result<Vec<serenity::Message>, String> {
-        let before = self.pending();
-        let advance = if request == CatchUpFetchRequest::new(20) {
-            self.phase2_advance_secs.lock().unwrap().take()
-        } else {
-            None
-        };
-        if let Some(secs) = advance {
-            self.clock.advance(secs);
-        }
-        self.fetches.lock().unwrap().push(AgeFetchRecord {
-            request,
-            before,
-            clock: self.clock.pair(),
-        });
-        self.strict.fetch_messages(channel_id, request).await
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+        Box::pin(async move {
+            let before = self.pending();
+            let advance = if request == CatchUpFetchRequest::new(20) {
+                self.phase2_advance_secs.lock().unwrap().take()
+            } else {
+                None
+            };
+            if let Some(secs) = advance {
+                self.clock.advance(secs);
+            }
+            self.fetches.lock().unwrap().push(AgeFetchRecord {
+                request,
+                before,
+                clock: self.clock.pair(),
+            });
+            self.strict.fetch_messages(channel_id, request).await
+        })
     }
 
-    async fn cleanup_recovered_catch_up_hourglass(
-        &self,
-        shared: &Arc<SharedData>,
+    fn cleanup_recovered_catch_up_hourglass<'a>(
+        &'a self,
+        shared: &'a Arc<SharedData>,
         channel_id: ChannelId,
         message_id: MessageId,
-    ) {
-        self.strict
-            .cleanup_recovered_catch_up_hourglass(shared, channel_id, message_id)
-            .await;
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.strict
+                .cleanup_recovered_catch_up_hourglass(shared, channel_id, message_id)
+                .await;
+        })
     }
 
-    async fn enqueue_intervention(
-        &self,
-        shared: &Arc<SharedData>,
-        provider: &ProviderKind,
+    fn enqueue_intervention<'a>(
+        &'a self,
+        shared: &'a Arc<SharedData>,
+        provider: &'a ProviderKind,
         channel_id: ChannelId,
         intervention: Intervention,
         observed: ClaimObservation,
-    ) -> MailboxEnqueueOutcome {
-        self.strict
-            .enqueue_intervention(shared, provider, channel_id, intervention, observed)
-            .await
+    ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
+        Box::pin(async move {
+            self.strict
+                .enqueue_intervention(shared, provider, channel_id, intervention, observed)
+                .await
+        })
     }
 }
 

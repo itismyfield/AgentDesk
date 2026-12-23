@@ -96,17 +96,6 @@ class MessageOutboxInsertAuditTests(unittest.TestCase):
                 )
             self.assertEqual(audit(root), [])
 
-    def test_circuit_authority_fixture_is_allowed(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            path = root / "src/services/message_outbox_circuit_authority_tests.rs"
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                'sqlx::query("INSERT INTO message_outbox (target) VALUES ($1)");',
-                encoding="utf-8",
-            )
-            self.assertEqual(audit(root), [])
-
     def test_only_outbox_candidates_reach_insert_regex(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

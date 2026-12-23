@@ -142,9 +142,6 @@ pub mod services {
     pub mod imsg_reply;
     pub mod issue_announcements;
     pub mod maintenance;
-    pub mod message_outbox_circuit_authority;
-    #[cfg(test)]
-    mod message_outbox_circuit_authority_tests;
     pub mod onboarding;
     #[allow(dead_code)]
     pub mod operator_connectors;

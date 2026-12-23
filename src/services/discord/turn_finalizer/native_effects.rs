@@ -24,6 +24,7 @@ use crate::services::discord::{
     inflight::{self, InflightEpisodePin, InflightTurnState, PersistedHostLocator},
     receipt_settle,
     runtime_store::durable_publish::{FlushStatus, flush_chain_before_publish},
+    safety_refusal_card,
     turn_view_reconciler::TurnViewTarget,
 };
 use crate::services::tui_input::human_frame::history::v2::native::{
@@ -76,7 +77,7 @@ pub fn capture_evidence(
     if evidence.namespace != attempt.namespace
         || attribution.key.attempt.nonce != attempt.key
         || evidence.ticket.channel_id == 0
-        || serde_json::from_value(evidence.ticket.key.clone())
+        || serde_json::from_value(evidence.ticket.key.to_value())
             .ok()
             .as_ref()
             != Some(&attribution.key)
@@ -268,12 +269,14 @@ pub(super) async fn pin_classifier_view(
     let ticket: crate::services::tui_input::human_frame::history::v2::native::Ticket =
         serde_json::from_value(proof["evidence"]["ticket"].clone())
             .map_err(|error| error.to_string())?;
-    let input = ticket.key["identity"]["primary"]
-        .as_u64()
+    let input = ticket
+        .key
+        .primary()
         .filter(|input| *input != 0)
         .ok_or("native classifier original missing")?;
-    let queued = ticket.key["identity"]["queued_generation"]
-        .as_u64()
+    let queued = ticket
+        .key
+        .queued_generation()
         .ok_or("native classifier queue generation missing")?;
     let pending = ticket
         .owning_episode
@@ -483,6 +486,13 @@ impl<'a> NativeEffectPorts<'a> {
                 claim.step(),
                 EffectStep::TerminalReceipt | EffectStep::ObserveAck
             );
+            if !ended
+                && can_receive
+                && claim.outcome().disposition == Disposition::Executed
+                && let Some(retire) = safety_refusal_card::reset(channel_id, None)
+            {
+                retire.await;
+            }
             let drain = {
                 let mut state = channel.lock().await;
                 state
@@ -562,7 +572,12 @@ impl<'a> NativeEffectPorts<'a> {
                 return Ok(Confirm::Done);
             }
             Step::CloseRefusal => {
-                self.close_refusal(claim).await?;
+                let notice_key = self.close_refusal(claim).await?;
+                safety_refusal_card::refused(
+                    claim.channel(),
+                    notice_key,
+                    self.shared.serenity_http_or_token_fallback(),
+                );
                 return Ok(Confirm::Done);
             }
             Step::TerminalReceipt | Step::Projection | Step::ReleaseLease => {}
@@ -718,7 +733,7 @@ impl<'a> NativeEffectPorts<'a> {
         .map_err(|error| error.to_string())
     }
 
-    async fn close_refusal(&self, claim: &EffectClaim) -> Result<(), String> {
+    async fn close_refusal<'c>(&self, claim: &'c EffectClaim) -> Result<&'c str, String> {
         let EffectReason::ClassifierRefused { notice_key } = &claim.capture().reason else {
             return Err("native classifier result not verified".into());
         };
@@ -734,13 +749,16 @@ impl<'a> NativeEffectPorts<'a> {
             return Err("native classifier result changed".into());
         }
         let Some(view) = proof.classifier_view else {
-            return Ok(());
+            return Ok(notice_key);
         };
-        if proof.evidence.ticket.key["identity"]["primary"].as_u64() != Some(claim.ticket().input) {
+        if proof.evidence.ticket.key.primary() != Some(claim.ticket().input) {
             return Err("native classifier original changed".into());
         }
-        let queued = proof.evidence.ticket.key["identity"]["queued_generation"]
-            .as_u64()
+        let queued = proof
+            .evidence
+            .ticket
+            .key
+            .queued_generation()
             .ok_or("native classifier queue generation missing")?;
         let pending = claim.episode().map_or(queued, |episode| episode.generation);
         let target = TurnViewTarget::intake_user_message(
@@ -750,7 +768,8 @@ impl<'a> NativeEffectPorts<'a> {
         self.shared
             .turn_view_reconciler
             .close_classifier_view(self.shared, target, (pending, queued), view)
-            .await
+            .await?;
+        Ok(notice_key)
     }
 }
 
@@ -766,7 +785,7 @@ fn claim_proof(claim: &EffectClaim) -> Result<CapturedProof, String> {
     if proof.evidence.namespace != claim.attempt().namespace
         || ticket.channel_id != claim.channel()
         || ticket.owning_episode.as_ref() != claim.episode()
-        || ticket.key["attempt"]["nonce"].as_str() != Some(claim.attempt().key.as_str())
+        || ticket.key.nonce() != Some(claim.attempt().key.as_str())
         || ticket
             .source
             .as_ref()
@@ -1146,7 +1165,7 @@ fn completion_context(
         serde_json::from_value(context[name].clone()).map_err(|error| format!("{name}: {error}"))
     }
     let episode = claim.episode().ok_or("missing native episode")?;
-    let context = episode
+    let context = &episode
         .extra
         .get("execution")
         .ok_or("missing native context")?;

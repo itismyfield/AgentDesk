@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useCallback, useId, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "../../kit/free/button-clean";
 import type { AgentMonitorLabels } from "../../kit/pro/agent-monitor";
@@ -9,14 +9,14 @@ import { useNow } from "../../lib/useNow";
 import type { Agent } from "../../types";
 import AgentPersona, { type PersonaState } from "../AgentPersona";
 import {
-  Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, KeyValue, KitCard, RowButton, RowLink, SectionCard, StatusDot, cn,
+Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, KeyValue, KitCard, RowButton, RowLink, SectionCard, StatusDot, cn,
 } from "../common/KitPrimitives";
 import { formatClock } from "../dashboard/routineModel";
 import {
-  AGENT_STATES, CAMPAIGNS_PATH, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, entryPromptCacheChip, monitorView,
-  systemNeedsAttention, todoHeaderLink, todoStatus, unlinkedMonitorView,
-  type HomeAgent, type HomeAgentState, type HomeHealth, type HomeMementoStatus, type HomeTone, type HomeTurn, type MonitorView,
-  type SourceState, type TodoItem, type Tr, type TriageAlert,
+AGENT_STATES, CAMPAIGNS_PATH, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, entryPromptCacheChip, monitorView,
+systemNeedsAttention, todoHeaderLink, todoStatus, unlinkedMonitorView,
+type HomeAgent, type HomeAgentState, type HomeHealth, type HomeMementoStatus, type HomeTone, type HomeTurn, type MonitorView,
+type SourceState, type TodoItem, type Tr, type TriageAlert,
 } from "./homeModel";
 import { loadHealthDetailOnDemand, loadHomeHealth, loadHomeMemento, useAgentTurns, usePolled, type Loaded } from "./useHomeData";
 
@@ -33,18 +33,6 @@ const BUTTON_STYLE = {
   "--aui-button-clean-shadow": "inset 0 0 0 1px var(--line)",
   "--aui-button-clean-shadow-hover": "inset 0 0 0 1px var(--fg-faint)",
 } as CSSProperties;
-
-function TodoAction({ tr }: { tr: Tr }) {
-  const reasonId = useId();
-  return (
-    <span className="flex shrink-0 flex-col items-end gap-1 py-2 pr-4">
-      <Button size="lg" disabled aria-describedby={reasonId}>{tr("승인", "Approve")}</Button>
-      <Cap id={reasonId}>{approvalNote(tr)}</Cap>
-    </span>
-  );
-}
-
-const approvalNote = (tr: Tr) => tr("결정 포럼에서 승인해요", "Approve in the Decision forum");
 
 function HealthReasonList({ reasons, tr, loading }: { reasons: string[]; tr: Tr; loading: boolean }) {
   if (loading) {
@@ -74,8 +62,8 @@ export function HomeTodoCard({
   items,
   alerts = [],
   agents,
+  decisions,
   campaigns,
-  isMobile,
   tr,
   onReconcileSession,
   busySessionKeys,
@@ -84,8 +72,8 @@ export function HomeTodoCard({
   items: TodoItem[];
   alerts?: TriageAlert[];
   agents: Agent[];
+  decisions: SourceState;
   campaigns: SourceState;
-  isMobile: boolean;
   tr: Tr;
   onReconcileSession?: (sessionKey: string) => Promise<void> | void;
   busySessionKeys?: ReadonlySet<string>;
@@ -99,7 +87,7 @@ export function HomeTodoCard({
 
   const total = alerts.length + items.length;
   const hidden = Math.max(0, items.length - TODO_ROWS);
-  const status = todoStatus(total, [campaigns]);
+  const status = todoStatus(total, [decisions, campaigns]);
   const headerLink = todoHeaderLink(items, alerts, tr);
 
   const toggleHealthReasons = useCallback(async (fallbackReasons: string[]) => {
@@ -215,16 +203,14 @@ export function HomeTodoCard({
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm leading-5 font-medium" title={item.title}>{item.title}</span>
                         <Cap className="mt-0.5 block truncate">{item.detail}</Cap>
-                        {isMobile ? <Cap className="mt-0.5 block truncate">{approvalNote(tr)}</Cap> : null}
                       </span>
                       {assignee ? (
                         <span aria-hidden className="hidden sm:inline-flex">
                           <AgentPersona agent={assignee} size={24} />
                         </span>
                       ) : null}
-                      {isMobile ? <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)]" /> : null}
+                      <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)]" />
                     </RowLink>
-                    {!isMobile ? <TodoAction tr={tr} /> : null}
                   </li>
                 );
               })}
@@ -232,9 +218,10 @@ export function HomeTodoCard({
           ) : null}
           {hidden > 0 ? (
             <div className="border-t border-[var(--line-soft)] px-3 py-3 sm:px-4">
-              <HeaderLink to={CAMPAIGNS_PATH}>{tr(`${hidden}건 더 보기`, `${hidden} more`)}</HeaderLink>
+              <HeaderLink to="/decisions">{tr(`${hidden}건 더 보기`, `${hidden} more`)}</HeaderLink>
             </div>
           ) : null}
+          {decisions === "failed" ? <CardNote>{tr("결정을 읽지 못했어요. 결정 화면에서 다시 시도해 주세요.", "Decisions did not load. Try again on the Decisions page.")}</CardNote> : null}
           {campaigns === "failed" ? <CardNote>{tr("프로젝트 요약을 읽지 못해 할 일 일부는 확인 불가예요.", "Project summaries did not load, so some to-dos are unknown.")}</CardNote> : null}
         </>
       )}

@@ -92,6 +92,14 @@ describe("home to-dos", () => {
     expect(items[0]).toMatchObject({ title: "#812 착지 대상", agentId: "ada", tone: "warn", to: "/projects?mode=legacy&campaign=ledger-1&node=n1" });
   });
 
+  it("lists open decisions first and links each to its detail", () => {
+    const decisions = [{ request_id: "d-1", title: "링크 미리보기를 끌까요?", created_at: "2026-12-22T00:00:00Z", agent_id: "ada" }];
+    const legacy = [{ ...ledger("ledger-1", "active"), pending_approvals: [{ id: "n1", title: "착지 대상", assignee: null, issue_url: null, updated_at: null }] }] as unknown as HomeLegacySummary[];
+    const items = buildTodoItems({ decisions, legacy, tr, isKo: true });
+    expect(items.map((item) => item.kind)).toEqual(["decide", "approve"]);
+    expect(items[0]).toMatchObject({ title: "링크 미리보기를 끌까요?", to: "/decisions?id=d-1", agentId: "ada", chip: "결정" });
+  });
+
   it("strips duplicate leading issue prefixes on ledger campaign approval items", () => {
     const legacy = [{
       ...ledger("ledger-dup", "active", { blocked: 1 }),
@@ -108,7 +116,7 @@ describe("home to-dos", () => {
     expect(items.map((item) => [item.key, item.title])).toEqual([
       ["legacy:ledger-dup:n-8299", "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행"],
     ]);
-    expect(todoHeaderLink(items, [], tr)).toEqual({ to: "/projects", label: "프로젝트에서 보기" });
+    expect(todoHeaderLink(items, [], tr)).toEqual({ to: "/decisions", label: "결정에서 보기" });
   });
 
   it("surfaces stalled linked agents in triage alerts, aggregates health reasons, and resolves dynamic header links", () => {
@@ -142,7 +150,7 @@ describe("home to-dos", () => {
     expect(todoHeaderLink([], alerts, tr)).toEqual({ to: "/settings?category=connections", label: "연결 상태 보기" });
     expect(todoHeaderLink([], [{ ...alerts[0], kind: "quota", to: "/stats" }], tr)).toEqual({ to: "/stats", label: "통계에서 보기" });
     expect(todoHeaderLink([{ key: "legacy:1:n1", kind: "approve", tone: "warn", chip: "승인 대기", title: "#8299 agy", detail: "d", to: "/projects?mode=legacy&campaign=1&node=n1", agentId: null }], alerts, tr))
-      .toEqual({ to: "/projects", label: "프로젝트에서 보기" });
+      .toEqual({ to: "/decisions", label: "결정에서 보기" });
   });
 
   it("shows the empty state only once every source answered", () => {

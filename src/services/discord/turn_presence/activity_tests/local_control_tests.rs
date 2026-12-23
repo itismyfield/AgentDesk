@@ -108,3 +108,47 @@ fn an_assistant_after_fast_echo_immediately_makes_the_turn_busy() {
         assert_eq!(probe.settle(), (Activity::Busy, "open"));
     }
 }
+
+#[test]
+fn remote_letter_and_standalone_local_command_stay_idle() {
+    let transcript =
+        include_str!("../../../../../tests/fixtures/claude_letter_local_command.jsonl");
+    for rows in [transcript, transcript.split_once('\n').unwrap().1] {
+        let root = tempfile::tempdir().unwrap();
+        let native = "010fc561-79d3-414b-86db-2c86b8acb843";
+        let path = root.path().join(format!("{native}.jsonl"));
+        std::fs::write(&path, rows).unwrap();
+        let source = source_id_for(native, &path).unwrap();
+        let provider = ShadowProvider::Claude;
+        let probe = Probe::new(provider, vec![bound(1, SESSION, &source, provider)]);
+        let initial = probe.settle();
+        probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+        assert_eq!(
+            [initial, probe.ask_presence()],
+            [(Activity::Idle, "closed"); 2]
+        );
+        write(&path, &[prompt("next")]);
+        assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    }
+}
+
+#[test]
+fn local_command_cannot_close_a_prompt_or_running_tool() {
+    let local = json!({"type":"system","subtype":"local_command","parentUuid":"a"});
+    let slash = json!({"type":"user","uuid":"a","message":{"content":"/letter"}});
+    let tool = json!({"type":"assistant","uuid":"tool","apiBlockIndex":0,"message":{
+        "id":"answer","role":"assistant","content":[{"type":"tool_use","name":"Bash","id":"call","input":{}}]
+    }});
+    for rows in [
+        vec![prompt("a")],
+        vec![user("b".into(), "/letter".into(), false)],
+        vec![slash.clone(), tool],
+        vec![prompt("real"), slash],
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (probe, path) = claude(root.path(), &rows);
+        assert_eq!(probe.settle(), (Activity::Busy, "open"));
+        write(&path, std::slice::from_ref(&local));
+        assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    }
+}

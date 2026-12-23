@@ -209,15 +209,7 @@ pub fn commit_live_direct_resume_fallback(
                 }) {
                     return false;
                 }
-                let unresolved = TuiRuntimeBinding {
-                    runtime_kind: RuntimeHandoffKind::CodexTui,
-                    output_path: String::new(),
-                    relay_output_path: None,
-                    input_fifo_path: None,
-                    session_id: None,
-                    last_offset: 0,
-                    relay_last_offset: None,
-                };
+                let unresolved = TuiRuntimeBinding::codex("", None, 0, (None, None));
                 if dedupe::codex_verified_publication_allowed(authority, &unresolved) {
                     return claim_watcher();
                 }

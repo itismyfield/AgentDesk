@@ -8,11 +8,11 @@ pub mod busy;
 pub use busy::{BusyOperation, BusyOutcome};
 
 use super::input::{
-    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, PROMPT_READY_CANCELLED_ERROR,
-    PromptReadinessKind, TuiInputAction, literal_action_needs_post_settle,
-    prompt_marker_confirms_prompt_ready, prompt_readiness_snapshot_from_capture,
+    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, PromptReadinessKind, TuiInputAction,
+    literal_action_needs_post_settle, prompt_marker_confirms_prompt_ready,
+    prompt_readiness_snapshot_from_capture,
 };
-use super::startup_dialog::detect_claude_startup_dialog;
+use super::startup_dialog::{TrustMenu, detect_claude_startup_dialog};
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::provider::session_probe::SessionLiveness;
@@ -481,34 +481,61 @@ impl InputRun {
         }
     }
 
-    pub fn into_legacy(self) -> Result<(), String> {
-        self.into_legacy_for(PROMPT_READY_CANCELLED_ERROR, |_, refusal| {
-            refused_message(refusal)
-        })
-    }
-    pub(crate) fn into_legacy_for(
-        self,
-        cancel: &str,
-        refused: impl FnOnce(&Self, InputRefusal) -> String,
-    ) -> Result<(), String> {
+    pub(crate) fn gate_refusal(&self) -> Option<&InputRefusal> {
         match self {
-            Self::Applied => Ok(()),
-            Self::Cancelled { .. } => Err(cancel.to_string()),
-            Self::Indeterminate {
-                cause: StopCause::Send(error),
-                ..
-            } => Err(error),
-            Self::Refused(refusal)
+            Self::Refused(reason)
             | Self::Indeterminate {
-                cause: StopCause::Refused(refusal),
+                cause: StopCause::Refused(reason),
                 ..
-            } => Err(refused(&self, refusal)),
+            } => Some(reason),
+            _ => None,
         }
+    }
+
+    pub fn into_legacy(self) -> Result<(), String> {
+        LegacyInput::Claude.result(self)
     }
 }
 
-fn refused_message(refusal: InputRefusal) -> String {
-    format!("claude tui input refused before mutation: {refusal:?}")
+#[derive(Clone, Copy)]
+pub(crate) enum LegacyInput {
+    Claude,
+    Codex,
+}
+
+impl LegacyInput {
+    pub(crate) const fn cancelled(self) -> &'static str {
+        match self {
+            Self::Claude => "claude tui prompt readiness wait cancelled",
+            Self::Codex => "codex tui prompt readiness wait cancelled",
+        }
+    }
+
+    pub(crate) fn refusal(self, run: &InputRun) -> String {
+        let (provider, detail): (_, &dyn std::fmt::Debug) = match (self, run.gate_refusal()) {
+            (Self::Claude, Some(reason)) => ("claude", reason),
+            (Self::Claude, None) => ("claude", run),
+            (Self::Codex, _) => ("codex", run),
+        };
+        let stage = if matches!((self, run), (Self::Codex, InputRun::Indeterminate { .. })) {
+            "held after mutation"
+        } else {
+            "refused before mutation"
+        };
+        format!("{provider} tui input {stage}: {detail:?}")
+    }
+
+    pub(crate) fn result(self, run: InputRun) -> Result<(), String> {
+        match run {
+            InputRun::Applied => Ok(()),
+            InputRun::Cancelled { .. } => Err(self.cancelled().into()),
+            InputRun::Indeterminate {
+                cause: StopCause::Send(error),
+                ..
+            } => Err(error),
+            InputRun::Refused(_) | InputRun::Indeterminate { .. } => Err(self.refusal(&run)),
+        }
+    }
 }
 
 pub fn run_plan(
@@ -550,6 +577,117 @@ impl TuiInputAction {
             Self::Right => Step::Key(HostKey::Right),
             Self::Backspace(count) => Step::Backspace(*count),
         }
+    }
+}
+
+pub(super) fn confirm_selection(
+    menu: &TrustMenu<'_>,
+    read: impl Fn() -> Option<String>,
+    send: impl Fn(HostKey) -> Result<bool, String>,
+    settle: std::time::Duration,
+) -> Result<bool, String> {
+    let changed = || "Claude workspace trust menu or pane changed before confirmation".to_owned();
+    let shown = read().ok_or_else(changed)?;
+    if TrustMenu::read(&shown).as_ref() != Some(menu) {
+        return Err(changed());
+    }
+    let direction = match menu.selection_order() {
+        std::cmp::Ordering::Less => Some(HostKey::Down),
+        std::cmp::Ordering::Greater => Some(HostKey::Up),
+        std::cmp::Ordering::Equal => None,
+    };
+    if let Some(direction) = direction {
+        if !send(direction)? {
+            return Ok(false);
+        }
+        std::thread::sleep(settle);
+        let shown = read().ok_or_else(changed)?;
+        let shown = TrustMenu::read(&shown).ok_or_else(changed)?;
+        if &shown == menu {
+            return Ok(false);
+        }
+        if !menu.confirmed_by(&shown) {
+            return Err(changed());
+        }
+    }
+    send(HostKey::Enter)
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct HerdrTrust {
+    original: Option<super::startup_dialog::ClaudeStartupDialog>,
+    attempts: usize,
+    confirmed: bool,
+}
+
+#[cfg(unix)]
+impl HerdrTrust {
+    pub(crate) fn finished(&self) -> bool {
+        self.confirmed || self.attempts >= super::startup_dialog::MAX_DISMISSALS
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        target: &HerdrTarget,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), String> {
+        use crate::services::claude_tui::startup_dialog::{
+            ClaudeStartupDialog, StartupDialogPlan, plan_startup_dialog_response,
+        };
+        let Some(capture) = target.capture(-80) else {
+            return Ok(());
+        };
+        let Some(dialog @ ClaudeStartupDialog::WorkspaceTrust { .. }) =
+            detect_claude_startup_dialog(&capture)
+        else {
+            return Ok(());
+        };
+        if plan_startup_dialog_response(&dialog) != StartupDialogPlan::ConfirmWorkspaceTrust {
+            return Err("Claude refused workspace trust outside the operator home".into());
+        }
+        let Some(menu) = TrustMenu::read(&capture) else {
+            return Ok(());
+        };
+        if self.original.get_or_insert_with(|| dialog.clone()) != &dialog {
+            return Err("Claude workspace changed during trust confirmation".into());
+        }
+        let read = || {
+            target
+                .capture(-80)
+                .filter(|shown| detect_claude_startup_dialog(shown).as_ref() == Some(&dialog))
+        };
+        self.attempts += 1;
+        self.confirmed = confirm_selection(
+            &menu,
+            read,
+            |key| herdr_trust_key(target, key, cancel),
+            super::startup_dialog::SETTLE,
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn herdr_trust_key(
+    target: &HerdrTarget,
+    key: HostKey,
+    cancel: Option<&CancelToken>,
+) -> Result<bool, String> {
+    match writer(
+        target.pane_id(),
+        target,
+        AuthorizedHostTarget::herdr(target),
+        cancel,
+        Protocol::Claude {
+            post_paste_settle: POST_PASTE_BUFFER_SETTLE,
+        },
+    )
+    .apply(Step::Key(key))
+    {
+        Ok(()) => Ok(true),
+        Err(InputRun::Refused(refusal)) if transient_pane_gap(refusal) => Ok(false),
+        Err(run) => Err(format!("Claude trust key failed: {run:?}")),
     }
 }
 
@@ -878,7 +1016,7 @@ mod tests {
         );
         assert_eq!(
             stopped.into_legacy(),
-            Err(PROMPT_READY_CANCELLED_ERROR.to_string())
+            Err(super::super::input::PROMPT_READY_CANCELLED_ERROR.to_string())
         );
     }
 }

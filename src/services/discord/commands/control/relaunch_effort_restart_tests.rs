@@ -403,3 +403,37 @@ async fn a_second_effort_keeps_the_one_waiting_continuation_pg() {
 
 #[path = "relaunch_effort_recovery_tests.rs"]
 mod recovery_tests;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rowless_effort_restart_admits_one_continuation_pg() {
+    if !api_child(concat!(
+        module_path!(),
+        "::rowless_effort_restart_admits_one_continuation_pg"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fx = Fixture::new(49, RuntimeHandoffKind::ClaudeTui).await;
+    ingress::ADOPTS
+        .scope(true, async {
+            fx.open_transcript();
+            fx.waiting_user(101).await;
+            test_turn::start_without_inflight(
+                &fx.shared,
+                ProviderKind::Claude,
+                fx.channel,
+                9_001,
+                OLD_TURN,
+            )
+            .await;
+            fx.tmux.take_calls();
+            let said = fx.effort_now("high").await;
+            assert!(said.contains("지금 다시 시작"), "{said}");
+            assert!(called(&fx.tmux.take_calls(), "kill-session"));
+            assert!(test_turn::active(&fx.shared, fx.channel).await.is_none());
+            assert_eq!(test_turn::inflight(fx.channel), None);
+            assert_eq!(continuations(&fx.owner().await), 1);
+        })
+        .await;
+    tc::cleanup_session_temp_files(&fx.name);
+}

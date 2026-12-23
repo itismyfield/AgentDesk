@@ -323,6 +323,11 @@ pub(crate) enum ConfigAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Check that a config file loads, without applying it or opening the database
+    Validate {
+        /// Config file to check
+        path: std::path::PathBuf,
+    },
     /// Sync runtime MCP servers into provider config files
     SyncMcp,
 }

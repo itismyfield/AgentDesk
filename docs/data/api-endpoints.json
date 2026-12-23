@@ -5998,7 +5998,7 @@
   },
   {
     "category": "agents",
-    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The owner's first valid choice (button, number or option name) is stored and delivered to the requesting agent's current session once; any other owner message in the thread is delivered as an opinion. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
@@ -6108,6 +6108,12 @@
         "required": true,
         "type": "string"
       },
+      "recipient": {
+        "description": "Discord user ID the post mentions and takes answers from; must be the owner or in the posting bot's allowed_user_ids. Omitted: the owner",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "record_only": {
         "description": "true: record the choice and opinions for GET only and never send them to a session",
         "location": "body",
@@ -6131,7 +6137,7 @@
   },
   {
     "category": "agents",
-    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_option is the one-based number of the choice and delivery its input state; opinions lists each admitted opinion's state without its text; a record_only request has no delivery, and each of its opinions carries its text instead. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, recipient when one was named, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_option is the one-based number of the choice and delivery its input state; opinions lists each admitted opinion's state without its text; a record_only request has no delivery, and each of its opinions carries its text instead. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "path": {
@@ -6216,7 +6222,7 @@
   },
   {
     "category": "agents",
-    "description": "Post the requester's text in the Decision thread and mention the owner. It never changes the request: an open request still takes a choice and a closed one stays closed, archived and locked. 202 with created true when stored for posting, 200 with created false when the same key already carried the same text, 409 idempotency_conflict when the key carried another text, 409 decision_not_published before the post is confirmed, 422 for an empty or too long body. A post whose outcome is unknown is looked up and never posted again. The caller must present the capability the request was asked under, otherwise 403 not_request_owner. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Post the requester's text in the Decision thread and mention the request's recipient (the owner by default). It never changes the request: an open request still takes a choice and a closed one stays closed, archived and locked. 202 with created true when stored for posting, 200 with created false when the same key already carried the same text, 409 idempotency_conflict when the key carried another text, 409 decision_not_published before the post is confirmed, 422 for an empty or too long body. A post whose outcome is unknown is looked up and never posted again. The caller must present the capability the request was asked under, otherwise 403 not_request_owner. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "header": {
@@ -6347,6 +6353,143 @@
       }
     },
     "path": "/api/decisions/{id}/close"
+  },
+  {
+    "category": "ops",
+    "description": "Whether this browser is a connected owner device: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
+    "method": "GET",
+    "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Ask the owner to connect this browser. 201 {pairing} sets the HttpOnly adk_pairing cookie (10 minutes) and the bot sends discord.owner_id one DM with the same two-digit display_code and the buttons 이 기기 연결 and 거절. Nothing is typed anywhere. A browser whose request is still waiting gets 200 with the same pairing and no second DM; after dm_state failed a new request is made. pairing is {pairing_id, display_code, state, dm_state, expires_at}: state is pending, approved, rejected, expired or consumed, and dm_state is pending, sent or failed. A request lives 5 minutes and an approval 5 more. Requires an Origin that matches Host (403 origin_mismatch). 429 pairing_rate_limited with Retry-After after 3 new requests in 10 minutes; 503 owner_not_configured. The body is {}.",
+    "method": "POST",
+    "path": "/api/user-session/pairings",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Read the pairing this browser opened. Rejected and expired requests still answer 200 with their state. A missing or different adk_pairing cookie and an unknown id all answer 403 pairing_browser_mismatch.",
+    "method": "GET",
+    "params": {
+      "pairing_id": {
+        "description": "Pairing id from POST /api/user-session/pairings",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/user-session/pairings/{pairing_id}",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Exchange an approved pairing for a 90-day session. Only the browser holding the adk_pairing cookie may do it, and only once: concurrent calls issue one session. 200 answers like GET /api/user-session, sets the HttpOnly adk_user_session cookie and clears adk_pairing. Requires an Origin that matches Host (403 origin_mismatch). 403 pairing_browser_mismatch, pairing_rejected or owner_required (the owner changed); 409 pairing_pending or pairing_already_used; 410 pairing_expired; 503 owner_not_configured.",
+    "method": "POST",
+    "params": {
+      "pairing_id": {
+        "description": "Approved pairing id",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Disconnect this device: the session in the adk_user_session cookie is revoked and the cookie cleared. Answers {revoked: true} also without a session. Requires an Origin that matches Host (403 origin_mismatch).",
+    "method": "DELETE",
+    "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "agents",
+    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed or null), options, selection ({ordinal, label, selected_at, selected_by, source} or null; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
+    "method": "GET",
+    "params": {
+      "status": {
+        "description": "open (default), selecting, closed or all",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "limit": {
+        "description": "1 to 200, default 50",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "cursor": {
+        "description": "next_cursor of the previous page, for the same status",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision-inbox"
+  },
+  {
+    "category": "agents",
+    "description": "One decision as {decision}: the list item plus opinions, an array of {event_id, source, created_at, text, delivery}. text is kept only for record_only requests and is null otherwise. Supports ETag with If-None-Match. 404 decision_not_found.",
+    "method": "GET",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}"
+  },
+  {
+    "category": "agents",
+    "description": "Record the owner's choice. The dashboard and Discord share one record and the first choice wins. 201 {recorded: true, lifecycle, selection}; 200 with recorded false when the same option was already chosen; 409 already_selected with context.selection when another option was; 409 decision_closed or decision_not_published. Requires a connected owner device: 403 user_session_required (the server token or X-Agent-Id alone is not enough) or owner_required; 400 actor_ambiguous when both a session and a registered X-Agent-Id are sent. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 422 option_not_found.",
+    "method": "POST",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "option_ordinal": {
+        "description": "One-based option number",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}/selection"
+  },
+  {
+    "category": "agents",
+    "description": "Send an opinion outside the options as the owner. 201 {recorded: true, event_id}; 200 with recorded false for the same key and text; 409 idempotency_conflict for the same key with another text; 409 already_selected, decision_closed or decision_not_published. The caller rules are those of the selection route. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 422 opinion_length.",
+    "method": "POST",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "text": {
+        "description": "1 to 1800 UTF-16 units",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "idempotency_key": {
+        "description": "UUID of this opinion; repeat it when retrying",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}/opinions"
   },
   {
     "category": "agents",
