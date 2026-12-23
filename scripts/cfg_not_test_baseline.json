@@ -42,7 +42,6 @@
   "src/services/session_host/herdr/policy/permit.rs": 2,
   "src/services/tui_o/channel_policy/adoption.rs": 5,
   "src/services/tui_o/cutover.rs": 1,
-  "src/services/tui_o/exact_episode.rs": 1,
   "src/services/tui_o/ownership/execution.rs": 2,
   "src/services/tui_o/repost/admission.rs": 4,
   "src/services/tui_o/repost/evidence.rs": 5,

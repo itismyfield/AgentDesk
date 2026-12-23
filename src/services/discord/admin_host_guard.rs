@@ -144,16 +144,6 @@ pub(super) async fn managed_reset_refusal(
     None
 }
 
-pub(super) async fn turn_release_refusal(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Option<String> {
-    super::host_defer_gate::nameless_channel_deferred(shared, provider, channel_id.get())
-        .await
-        .then(|| "the channel's current execution is unverified".into())
-}
-
 #[cfg(all(test, unix))]
 #[path = "admin_host_guard_tests.rs"]
 pub(crate) mod tests;
@@ -162,8 +152,3 @@ pub(crate) mod tests;
 #[cfg(unix)]
 #[path = "admin_host_guard_verified_reset_tests.rs"]
 pub(crate) mod verified_reset_tests;
-
-#[cfg(all(test, unix))]
-pub(crate) use tests::{
-    before_verified_clear_recheck_for_tests, run_before_verified_clear_recheck_for_tests,
-};

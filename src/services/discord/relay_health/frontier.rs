@@ -34,14 +34,6 @@ impl SharedData {
         self.tmux_relay_coord(channel_id).frontier_token()
     }
 
-    pub fn relay_frontier_token_is_current(
-        &self,
-        channel_id: ChannelId,
-        token: RelayFrontierToken,
-    ) -> bool {
-        self.relay_frontier_token(channel_id) == token
-    }
-
     /// Admission for a delivery whose authority is the source **incarnation**,
     /// not a whole frontier snapshot.
     ///

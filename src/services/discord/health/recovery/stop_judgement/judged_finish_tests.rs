@@ -13,7 +13,7 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::recovery::{
-    HardStopRuntimeResult, RuntimeTurnStopResult, TOKEN_SUPERSEDED_PATH, runtime_stop,
+    HardStopRuntimeResult, RuntimeTurnStopResult, TOKEN_SUPERSEDED_PATH,
     stop_result::FINISH_UNOBSERVED_PATH, stop_runtime_turn_preserving_watcher,
 };
 use crate::services::discord::{self as discord, SharedData, inflight};
@@ -202,8 +202,11 @@ pub(crate) async fn force_kill(
     registry: &HealthRegistry,
     channel: ChannelId,
 ) -> RuntimeTurnStopResult {
-    let kill = runtime_stop::force_kill_provider_channel_runtime;
-    kill(registry, claude().as_str(), channel, "rs13", "rs13_force")
+    let judged = super::judge_provider_channel_stop(registry, claude().as_str(), channel).await;
+    let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession {
+        termination_reason_code: Some("rs13_force"),
+    };
+    super::stop_judged_provider_channel(judged, "rs13", policy)
         .await
         .expect("the channel's runtime")
 }

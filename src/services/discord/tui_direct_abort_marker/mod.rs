@@ -562,24 +562,6 @@ pub(super) fn decide_marker_disposition(
     MarkerDisposition::DeliverFailureWarn
 }
 
-/// Does a live same-channel inflight defer the sweep's `⚠` fallback for this
-/// marker? A NAME-BEARING row defers on a tmux-session-name match (the
-/// long-prior-turn hold). A NAME-LESS row defers ONLY when it IS the recorded
-/// foreign prior turn (codex r1 finding 2: the old `is_none_or(..)` treated
-/// EVERY name-less same-channel row as "could be the prior owner", letting an
-/// unrelated/stale inflight hold the marker; the hard cap bounds even a match).
-pub(super) fn inflight_defers_sweep(
-    marker: &AbortedAnchorMarker,
-    inflight_tmux_session_name: Option<&str>,
-    inflight_user_msg_id: u64,
-    inflight_started_at: &str,
-) -> bool {
-    match inflight_tmux_session_name {
-        Some(name) => name == marker.tmux_session_name,
-        None => marker.matches_foreign_identity(inflight_user_msg_id, inflight_started_at),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Reaction applier (boxed-fn injection, `ClaimFn`/`AbortCleanupFn` convention)
 // ---------------------------------------------------------------------------
@@ -828,36 +810,6 @@ mod tests {
         );
         assert_eq!(raced.foreign_user_msg_id, None);
         assert_eq!(raced.foreign_started_at, None);
-    }
-
-    /// codex r1 finding 2 (RED ③ — pure): a NAME-LESS same-channel inflight
-    /// defers the sweep ONLY when it IS the recorded foreign turn. RED
-    /// pre-fix: `is_none_or(..)` held for EVERY name-less row, so an
-    /// unrelated/stale inflight kept the marker `KeepWaiting` indefinitely
-    /// (orphaned ⏳). Name-bearing rows keep the session-name hold.
-    #[test]
-    fn nameless_inflight_defers_sweep_only_on_foreign_identity_match() {
-        let m = marker("claude", 1, 12, 5_000);
-        let (cid, cstart) = committed(&m);
-        // Name-bearing rows: session-name match decides (unchanged).
-        assert!(inflight_defers_sweep(&m, Some("tmux-1"), 0, ""));
-        assert!(!inflight_defers_sweep(&m, Some("tmux-other"), cid, &cstart));
-        // Name-less rows: positive identity match only.
-        assert!(inflight_defers_sweep(&m, None, cid, &cstart));
-        assert!(
-            !inflight_defers_sweep(&m, None, cid + 1, &cstart),
-            "an unrelated name-less inflight must not hold the marker (RED ③)"
-        );
-        assert!(!inflight_defers_sweep(&m, None, cid, "1999-01-01 00:00:00"));
-        let legacy = AbortedAnchorMarker {
-            foreign_user_msg_id: None,
-            foreign_started_at: None,
-            ..m
-        };
-        assert!(
-            !inflight_defers_sweep(&legacy, None, cid, &cstart),
-            "an identity-absent marker gains no name-less hold"
-        );
     }
 
     /// codex r1 finding 2 (hard cap): past `TTL × ABORT_MARKER_HARD_CAP_TTL_MULTIPLIER`

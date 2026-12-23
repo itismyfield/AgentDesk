@@ -11,10 +11,7 @@ use sqlx::PgPool;
 
 use super::identity::{IDENTITY_VERSION, PieceKey, SPLIT_VERSION, payload_sha256, piece_of};
 use super::o_piece_attempts::AttemptResult;
-use super::o_piece_delivery::{
-    self, AdmitOutcome, AdmittedBy, Failure, LedgerError, NewDelivery, Receipt, ReceiptMethod,
-    ReceiptOutcome,
-};
+use super::o_piece_delivery::{self, AdmitOutcome, AdmittedBy, Failure, LedgerError, NewDelivery};
 use super::provenance::{ProvenanceEntry, ProvenanceLog};
 use crate::services::tui_o::shadow::UnitKey;
 use crate::services::tui_o::store::ledger::{PieceOutcome, PieceRecord};
@@ -370,21 +367,5 @@ impl<'a> Admitter<'a> {
             Ok(keys) => AdmittedKeys::Known(keys.into_iter().collect()),
             Err(error) => AdmittedKeys::Unreadable(error.to_string()),
         }
-    }
-
-    /// Records a durable local `Posted` of an admitted piece as its receipt.
-    pub(crate) async fn promote_posted(
-        &self,
-        key: &PieceKey,
-        message_id: u64,
-    ) -> Result<ReceiptOutcome, LedgerError> {
-        let receipt = Receipt {
-            key: key.clone(),
-            message_id,
-            author_id: self.sender_id,
-            slot: None,
-            method: ReceiptMethod::LocalPosted,
-        };
-        o_piece_delivery::record_receipt(self.pool, &receipt).await
     }
 }
