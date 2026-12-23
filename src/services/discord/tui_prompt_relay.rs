@@ -56,9 +56,6 @@ pub(in crate::services::discord) mod rehydration;
 #[cfg(unix)]
 use self::rehydration::codex_tui_rehydrated_binding_from_rollout_path;
 
-#[cfg(test)]
-#[path = "tui_prompt_relay/claude_idle_tail_host_tests.rs"]
-pub(in crate::services::discord) mod bridge_gateway;
 #[cfg(unix)]
 pub(in crate::services::discord) mod herdr_source;
 #[cfg(unix)]
@@ -71,9 +68,9 @@ mod codex_idle_rollout;
 #[cfg(unix)]
 use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 mod relay_ownership;
+use self::relay_ownership::RelayEmissionKind;
 #[cfg(unix)]
 use self::relay_ownership::resolved_codex_idle_relay_binding;
-use self::relay_ownership::{RelayEmissionKind, clear_observed_external_turn_lease_if_current};
 
 pub(in crate::services::discord) mod synthetic_start;
 #[cfg(unix)]
@@ -227,7 +224,7 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         &prompt,
         channel_id,
         &relay_prompt_decision,
-        task_notification,
+        task_notification.as_ref(),
     )
     .await;
 }

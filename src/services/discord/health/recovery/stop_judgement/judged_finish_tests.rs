@@ -344,7 +344,9 @@ fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
                     .enqueue_fixture(&front)
                     .map_err(|e| format!("{e:?}"))?;
                 let attempt = serde_json::from_value(attempt).map_err(|e| e.to_string())?;
-                owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone())))?;
+                let key =
+                    owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone())))?;
+                drop(owner.arm(&key, u64::MAX - 60_000)?);
                 owner
                     .enqueue_fixture(&waiting)
                     .map_err(|e| format!("{e:?}"))

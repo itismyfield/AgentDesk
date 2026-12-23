@@ -13,7 +13,7 @@ use tokio::time::{Instant, sleep_until};
 use super::hold_once;
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::logging::observation::Change;
-use crate::services::turn_orchestrator::queued_head::v2::DriveBlock;
+use crate::services::turn_orchestrator::queued_head::v2_types::DriveBlock;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 
@@ -523,6 +523,19 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                     }
                 }
             }
+        }
+        if !is_held
+            && let Err(error) = &result
+            && error.proof().no_key()
+        {
+            let front = judged.clone();
+            let kept = drive.mailbox.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                Ok(!owner.front_outstanding()
+                    && owner.hold_front(&front).is_ok()
+                    && owner.take_held(message))
+            });
+            is_held = kept.await.unwrap_or(false);
         }
         tracing::info!(
             channel_id = drive.channel,

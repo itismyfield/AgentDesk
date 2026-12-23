@@ -1,7 +1,6 @@
 //! A Herdr Claude pane's source is registered under its logical key, through the binding log's
 //! append-before-publish path, only for an admitted execution; a refusal withholds hook switches.
 //! A Codex pane's source is the one its own hook published; an attach or restart only confirms it.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -10,13 +9,11 @@ use sqlx::PgPool;
 
 use super::super::recovery_engine::host_reconcile::{HostReconcile, reconcile_hosted};
 use super::launch_script::claude_tui_rehydrated_binding;
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedCasOutcome, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
-    HostedState, bind_published_source_pg, load_hosted_execution_pg,
+    HostedCasOutcome, HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
+    bind_published_source_pg,
 };
+use crate::services::claude::herdr_turn::load;
 use crate::services::session_host::{ServerWitness, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::pane_registration::{
     register_claude_pane_under_source_authority,
@@ -55,32 +52,22 @@ impl HerdrExecutionReader for Recorded<'_> {
     }
 }
 
-async fn load(pool: &PgPool, owner: &HostedOwner) -> HostedLookup {
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: &owner.discord_token_hash,
-        channel_id: &owner.channel_id,
-    };
-    let provider = &owner.provider;
-    load_hosted_execution_pg(pool, HostedLookupKey::Canonical { provider, identity }).await
-}
-
 /// The verdict, the row's execution nonce and the agent session Herdr reported for its pane.
 async fn reconcile(
     pool: &PgPool,
     owner: &HostedOwner,
     reader: &dyn HerdrExecutionReader,
-) -> (HostReconcile, Option<String>, Option<String>, HostedLookup) {
+) -> (HostReconcile, Option<String>, Option<String>) {
     let lookup = load(pool, owner).await;
     let (verdict, agent, _) = witnessed(&lookup, reader);
-    let nonce = match &lookup {
-        HostedLookup::Found(found) => match &found.record {
-            HostedRecord::Known(record) => Some(record.execution_nonce.clone()),
+    let nonce = match lookup {
+        HostedLookup::Found(found) => match found.record {
+            HostedRecord::Known(record) => Some(record.execution_nonce),
             _ => None,
         },
         _ => None,
     };
-    (verdict, nonce, agent, lookup)
+    (verdict, nonce, agent)
 }
 
 fn witnessed(
@@ -100,14 +87,10 @@ fn witnessed(
     )
 }
 
-/// The pane's logged records in order; refusal audits do not move the pane.
-fn pane_records(channel: u64, logical: &str) -> Vec<BindingEvent> {
-    let events = binding_events::binding_events_since(channel, 0).unwrap_or_default();
-    let moved = |event: &BindingEvent| !matches!(event.new, BindingTarget::Rejected { .. });
-    let pane = events
-        .into_iter()
-        .filter(|event| event.tmux_session == logical);
-    pane.filter(moved).collect()
+fn pane_record(channel: u64, logical: &str) -> Option<BindingEvent> {
+    binding_events::latest_logged_read(channel, logical)
+        .ok()
+        .flatten()
 }
 
 /// The source `event` names when execution `nonce` logged it.
@@ -124,19 +107,12 @@ fn source_of(event: &BindingEvent, nonce: &str) -> Option<SourceId> {
 /// The pane's latest logged source when execution `nonce` logged it; a later Pending or another
 /// execution's record leaves none.
 fn nonce_baseline(channel: u64, logical: &str, nonce: &str) -> Option<SourceId> {
-    source_of(pane_records(channel, logical).last()?, nonce)
+    source_of(&pane_record(channel, logical)?, nonce)
 }
 
 /// Whether execution `nonce`'s own clear Pending awaits its next prompt; no Herdr pane is off unix.
 fn awaits_own_clear(channel: u64, logical: &str, nonce: &str) -> bool {
-    #[cfg(unix)]
-    let awaits = crate::services::claude::herdr_turn::awaited_clear(channel, logical, nonce);
-    #[cfg(not(unix))]
-    let awaits = {
-        let _ = (channel, logical, nonce);
-        None::<()>
-    };
-    awaits.is_some()
+    crate::services::claude::herdr_turn::awaited_clear(channel, logical, nonce).is_some()
 }
 
 fn live_is(live: &TuiRuntimeBinding, source: &SourceId) -> bool {
@@ -160,7 +136,7 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
     reader: &dyn HerdrExecutionReader,
 ) -> HerdrSourceAttach {
     let logical = owner.logical_key.as_str();
-    let (verdict, row_nonce, agent, _) = reconcile(pool, owner, reader).await;
+    let (verdict, row_nonce, agent) = reconcile(pool, owner, reader).await;
     match verdict {
         HostReconcile::NotHosted => return HerdrSourceAttach::NotHerdr,
         HostReconcile::Pending(HerdrExecutionMatch::Match)
@@ -247,7 +223,7 @@ pub(in crate::services::discord) async fn attach_launched_codex_herdr_source(
     reader: &dyn HerdrExecutionReader,
 ) -> HerdrSourceAttach {
     let logical = owner.logical_key.as_str();
-    let (verdict, row_nonce, agent, _) = reconcile(pool, owner, reader).await;
+    let (verdict, row_nonce, agent) = reconcile(pool, owner, reader).await;
     let bound = match verdict {
         HostReconcile::NotHosted => return HerdrSourceAttach::NotHerdr,
         _ if row_nonce.as_deref() != Some(nonce) => None,
@@ -357,18 +333,11 @@ async fn bound_after_admit(
 /// The binding a restart restores for a Codex source, read from its rollout's current end; no
 /// Herdr pane runs off unix.
 fn codex_restored_binding(logical: &str, source: &SourceId) -> Option<TuiRuntimeBinding> {
-    #[cfg(unix)]
-    let binding = super::rehydration::codex_tui_rehydrated_binding_from_rollout_path(
+    super::rehydration::codex_tui_rehydrated_binding_from_rollout_path(
         logical,
         &source.path,
         Some(source.session_id.clone()),
-    );
-    #[cfg(not(unix))]
-    let binding = {
-        let _ = (logical, source);
-        None
-    };
-    binding
+    )
 }
 
 /// Re-attaches a Bound execution after a restart: only a confirmed match restores the source the
@@ -389,7 +358,7 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
     let logical = owner.logical_key.as_str();
     let observed = HostedLookup::Found(found.clone());
     let nonce = stored.execution_nonce.as_str();
-    let baseline = pane_records(channel, logical).pop();
+    let baseline = pane_record(channel, logical);
     let (verdict, agent, peer) = witnessed(&observed, reader);
     if !verdict.admits_reconnect() {
         withhold_herdr_execution(logical, Some(nonce));
@@ -426,7 +395,7 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
         if !reader.reconnect_scope_is_current()
             || session_host::execution_closing(nonce)
             || dedupe::herdr_listing(logical).is_some_and(|(current, _)| current != nonce)
-            || pane_records(channel, logical).last() != baseline.as_ref()
+            || pane_record(channel, logical) != baseline
         {
             return HerdrSourceAttach::NotPublished;
         }

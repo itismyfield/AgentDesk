@@ -12,20 +12,9 @@ pub(in crate::services::discord) fn spawn_claude_idle_transcript_relay(shared: A
             loop {
                 super::source_tick::claude_rehydrate_source_phase(&shared, &mut next_rehydrate)
                     .await;
-                let mut candidates = Vec::new();
-                for phase in CLAUDE_IDLE_TICK_PHASES {
-                    match phase {
-                        ClaudeIdleTickPhase::SettleSessionRotations => {
-                            settle_claude_session_rotations(&shared).await;
-                        }
-                        ClaudeIdleTickPhase::Source => {
-                            candidates = super::source_tick::claude_source_phase(&shared).await;
-                        }
-                        ClaudeIdleTickPhase::Input => {
-                            relay_claude_inputs(&shared, std::mem::take(&mut candidates)).await;
-                        }
-                    }
-                }
+                settle_claude_session_rotations(&shared).await;
+                let candidates = super::source_tick::claude_source_phase(&shared).await;
+                relay_claude_inputs(&shared, candidates).await;
 
                 tokio::time::sleep(CODEX_IDLE_ROLLOUT_POLL_INTERVAL).await;
             }
@@ -37,22 +26,6 @@ pub(in crate::services::discord) fn spawn_claude_idle_transcript_relay(shared: A
         )),
     );
 }
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClaudeIdleTickPhase {
-    /// Drain/settle whatever a Claude session rotation left behind.
-    SettleSessionRotations,
-    Source,
-    Input,
-}
-
-#[cfg(unix)]
-pub(super) const CLAUDE_IDLE_TICK_PHASES: [ClaudeIdleTickPhase; 3] = [
-    ClaudeIdleTickPhase::SettleSessionRotations,
-    ClaudeIdleTickPhase::Source,
-    ClaudeIdleTickPhase::Input,
-];
-
 #[cfg(unix)]
 async fn relay_claude_inputs(
     shared: &Arc<SharedData>,
@@ -268,18 +241,6 @@ async fn relay_claude_inputs(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_idle_tick_settles_session_rotations_before_relaying_bindings() {
-        assert_eq!(
-            CLAUDE_IDLE_TICK_PHASES,
-            [
-                ClaudeIdleTickPhase::SettleSessionRotations,
-                ClaudeIdleTickPhase::Source,
-                ClaudeIdleTickPhase::Input,
-            ],
-        );
-    }
 
     #[test]
     fn plain_tmux_names_cannot_claim_a_rehydrated_claude_channel() {

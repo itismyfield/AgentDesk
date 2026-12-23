@@ -5,7 +5,11 @@ use crate::services::discord::turn_bridge::stream_tick::{
     provider_output_guard_test_support::CapturingGateway,
     runtime,
 };
-use crate::services::discord::{SharedData, gateway::TurnGateway, inflight::InflightTurnState};
+use crate::services::discord::{
+    SharedData,
+    gateway::{DiscordGateway, TurnGateway},
+    inflight::InflightTurnState,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{BodyClaim, test_override};
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -157,11 +161,12 @@ async fn failed_rollover_records_the_freeze_and_restored_body_but_not_the_anchor
     ])
     .await;
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let gateway =
-        crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway(
-            Arc::new(observation::client(&mock)),
-            shared.clone(),
-        );
+    let gateway = Arc::new(DiscordGateway::new(
+        Arc::new(observation::client(&mock)),
+        shared.clone(),
+        ProviderKind::Claude,
+        None,
+    ));
     drive(
         shared,
         &ProviderKind::Claude,

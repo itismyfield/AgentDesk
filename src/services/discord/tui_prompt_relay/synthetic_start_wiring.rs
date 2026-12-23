@@ -78,7 +78,7 @@ pub(super) async fn post_passive_prompt_notice(
     prompt: &ObservedTuiPrompt,
     channel: ChannelId,
     decision: &RelayObservedPromptInjectionDecision,
-    observation: task_notification_prompt::TaskPromptObservation,
+    event: Option<&super::super::task_notification_delivery::TaskCardEvent>,
 ) {
     let status_only = matches!(
         decision.injected_class,
@@ -94,19 +94,19 @@ pub(super) async fn post_passive_prompt_notice(
         );
     }
     let lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
-    let Some(gate) = task_notification_prompt::resolve_gate(
+    let Some(notify_http) = task_notification_prompt::resolve_gate(
         shared,
         prompt,
         channel,
         decision.injected_class,
         &lease,
-        observation,
+        event,
     )
     .await
     else {
         return;
     };
-    if status_only || gate.card_anchor.is_some() {
+    if status_only {
         return;
     }
     if injected_prompt_suppresses_user_turn_lifecycle(
@@ -114,7 +114,7 @@ pub(super) async fn post_passive_prompt_notice(
         decision.slash_command_kind.as_deref(),
     ) {
         post_suppressed_injection_note(
-            &gate.notify_http,
+            &notify_http,
             channel,
             prompt,
             decision.injected_class,
@@ -140,7 +140,7 @@ pub(super) async fn post_passive_prompt_notice(
         None => super::scheduled_prompt::direct_prompt_notice(prompt).await,
     };
     let posted = super::super::http::dispatch_channel_message(
-        &gate.notify_http,
+        &notify_http,
         channel,
         serenity::CreateMessage::new().content(content),
     )
@@ -217,17 +217,12 @@ pub(super) async fn post_steer_echo(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
 ) {
-    let Some(registry) = crate::services::discord::health::registry_for(shared) else {
+    let Some(result) =
+        task_notification_prompt::channel_provider_http(shared, &prompt.provider, channel_id).await
+    else {
         return;
     };
-    let provider = ProviderKind::from_str_or_unsupported(&prompt.provider);
-    let http = match super::super::session_notice::provider_http(
-        registry.as_ref(),
-        &provider,
-        channel_id,
-    )
-    .await
-    {
+    let http = match result {
         Ok(http) => http,
         Err(error) => {
             tracing::warn!(channel_id = channel_id.get(), %error, "steer echo: channel provider unavailable");

@@ -20,6 +20,8 @@ use super::super::{HealthRegistry, ProviderEntry};
 use super::{
     DiscordHealthSnapshot, HealthStatus, relay_active_turn, trace_relay_health_classification,
 };
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::hold_once;
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
@@ -328,6 +330,8 @@ pub(super) async fn channel_entries<'s>(
                 has_cancel_token: mailbox_has_cancel_token,
                 // The owner's queue, as a cancel's `queued_remaining` counts it.
                 queue_depth: snapshot.queue_depth(),
+                #[cfg(unix)]
+                front_wait: hold_once::front_wait(snapshot, channel.get()),
                 queue_holds_input: queue_holds_input(
                     held.as_ref().and_then(Option::as_ref),
                     channel,
