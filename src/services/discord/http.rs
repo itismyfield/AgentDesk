@@ -373,9 +373,10 @@ pub async fn dispatch_channel_card(
     channel_id: ChannelId,
     card: &impl serde::Serialize,
 ) -> serenity::Result<Message> {
+    let payload = without_link_previews(card)?;
     super::outbound::raw_output::request(
         channel_id,
-        http.send_message(channel_id, Vec::new(), card),
+        http.send_message(channel_id, Vec::new(), &payload),
     )
     .await
 }
@@ -388,18 +389,23 @@ fn text_flags(payload: &serde_json::Value) -> Option<serenity::MessageFlags> {
     })
 }
 
+fn without_link_previews(message: impl serde::Serialize) -> serenity::Result<serde_json::Value> {
+    let mut payload = serde_json::to_value(message)?;
+    if (payload["content"].is_string() || payload["flags"].is_number())
+        && let Some(flags) = text_flags(&payload)
+    {
+        payload["flags"] = flags.bits().into();
+    }
+    Ok(payload)
+}
+
 pub async fn dispatch_channel_edit(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
     edit: impl serde::Serialize,
 ) -> serenity::Result<Message> {
-    let mut payload = serde_json::to_value(edit)?;
-    if (payload["content"].is_string() || payload["flags"].is_number())
-        && let Some(flags) = text_flags(&payload)
-    {
-        payload["flags"] = flags.bits().into();
-    }
+    let payload = without_link_previews(edit)?;
     if let Some(content) = payload["content"].as_str() {
         let len = content.chars().count();
         if len > DISCORD_CONTENT_HARD_CAP_UNITS {
