@@ -441,8 +441,6 @@ async fn thread_rest(
     (reads, guard)
 }
 
-// A Herdr Legacy row, a local nameless history and a thread registered only through a parent no
-// cache knows yet all drain at boot without a notice.
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_channel_with_only_archived_session_evidence_keeps_queue_held_pg() {
     let provider = ProviderKind::Claude;

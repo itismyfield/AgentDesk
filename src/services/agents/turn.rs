@@ -11,7 +11,7 @@ use std::time::Instant;
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedObservation, HostedRecord, HostedState,
+    HostedExecution, HostedObservation, HostedState,
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
 use crate::services::session_activity::SessionActivityResolver;
