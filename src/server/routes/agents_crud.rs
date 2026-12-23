@@ -593,7 +593,7 @@ pub(super) async fn list_sessions(
             }
         };
     let local_instance_id = state.cluster_instance_id.as_deref();
-    let sessions: Vec<_> = rows
+    let mut sessions: Vec<_> = rows
         .iter()
         .map(|row| {
             let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
