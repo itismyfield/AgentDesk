@@ -62,7 +62,7 @@ pub(crate) async fn routine_hook(
         &id,
         &placement,
         &headers,
-        Some((&token, body.clone())),
+        super::handlers::ForwardRun::Hook(&token, body.clone()),
     )
     .await?
     {

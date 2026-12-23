@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::discord_audit::{Event, record_intent, stage};
 use crate::db::dispatched_sessions::termination as termination_db;
 use crate::services::cluster::node_registry::force_kill::{LegacyPermit, changed};
 use crate::services::queue::CancelRegistry;
@@ -27,12 +28,14 @@ pub(super) struct ForceKillTermination {
     pub(super) detail: String,
 }
 
+type AuditOutcome = Option<&'static str>;
+
 #[cfg(unix)]
 async fn herdr_reply<R: CancelRegistry + 'static>(
     state: &AppState<R>,
     prepared: &Prepared<'_>,
     reason: &str,
-) -> Option<Reply> {
+) -> Option<(Reply, AuditOutcome)> {
     use super::herdr_kill::{HERDR_TERMINATE, HerdrKill, herdr_force_kill};
     let request = HerdrKill {
         hosted: prepared.hosted.as_ref(),
@@ -43,6 +46,10 @@ async fn herdr_reply<R: CancelRegistry + 'static>(
         pool: prepared.pool,
     };
     let outcome = herdr_force_kill(state, request, reason).await?;
+    let audited = match outcome.result {
+        "disabled" | "refused" | "gate_refused" | "not_sent" | "confirmation_required" => None,
+        result => Some(result),
+    };
     let termination = ForceKillTermination {
         result: outcome.result,
         detail: outcome.detail,
@@ -70,7 +77,7 @@ async fn herdr_reply<R: CancelRegistry + 'static>(
             }),
         ),
     };
-    Some((status, Json(body)))
+    Some(((status, Json(body)), audited))
 }
 
 /// What the session read and the forward fence settled for a force-kill run on this node.
@@ -95,8 +102,9 @@ pub async fn force_kill_cli<R: CancelRegistry + 'static>(
     headers: &HeaderMap,
     key: &str,
     permit: LegacyPermit,
+    caller: session_forwarding::AuditCaller,
 ) -> Reply {
-    run(state, headers, key, permit.options(), Some(&permit)).await
+    run(state, headers, key, permit.options(), Some(&permit), caller).await
 }
 
 pub(super) async fn run<R: CancelRegistry + 'static>(
@@ -105,15 +113,62 @@ pub(super) async fn run<R: CancelRegistry + 'static>(
     session_key: &str,
     options: &ForceKillOptions,
     permit: Option<&LegacyPermit>,
+    caller: session_forwarding::AuditCaller,
 ) -> Reply {
     let reason = options
         .reason
         .as_deref()
         .unwrap_or("force-kill API invoked");
-    let prepared = match prepare(state, headers, session_key, reason, permit).await {
+    let prepared = match prepare(state, headers, session_key, reason, permit, caller).await {
         Ok(prepared) => prepared,
         Err(reply) => return reply,
     };
+    let target = prepared.session_key.clone();
+    let mut detail = json!({"session_key":target});
+    if let Some(channel) = &prepared.runtime_channel_id {
+        detail["channel_id"] = json!(channel);
+    }
+    let pool = prepared.pool;
+    let actor = caller.actor(&mut detail);
+    detail["outcome"] = json!("attempted");
+    let key = format!("force_kill:{}", uuid::Uuid::new_v4());
+    let event = |detail| Event {
+        key: &key,
+        entity_type: "session",
+        entity_id: &target,
+        action: "force_kill",
+        actor,
+        detail,
+    };
+    let intent = match record_intent(pool, event(detail.clone())).await {
+        Ok(intent) => intent,
+        Err(error) => {
+            tracing::error!(%error, "could not persist force-kill audit intent");
+            return error_reply(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "could not persist force-kill audit intent; nothing was terminated",
+            );
+        }
+    };
+    let (reply, outcome) = execute_local(state, prepared, reason).await;
+    if let Some(outcome) = outcome {
+        detail["outcome"] = json!(outcome);
+        if let Err(error) = stage(pool, event(detail)).await {
+            tracing::error!(%error, "force-kill audit left to its recorded intent");
+            return reply;
+        }
+    }
+    if let Err(error) = intent.retire().await {
+        tracing::warn!(%error, "could not retire force-kill audit intent");
+    }
+    reply
+}
+
+async fn execute_local<R: CancelRegistry + 'static>(
+    state: &AppState<R>,
+    prepared: Prepared<'_>,
+    reason: &str,
+) -> (Reply, AuditOutcome) {
     #[cfg(unix)]
     if let Some(reply) = herdr_reply(state, &prepared, reason).await {
         return reply;
@@ -127,6 +182,7 @@ async fn prepare<'a, R>(
     session_key: &'a str,
     reason: &str,
     permit: Option<&LegacyPermit>,
+    caller: session_forwarding::AuditCaller,
 ) -> Result<Prepared<'a>, Reply> {
     if tmux_name_from_session_key(session_key).is_none() {
         return Err(malformed_session_key());
@@ -150,13 +206,18 @@ async fn prepare<'a, R>(
         let local = forward_context.cluster_instance_id.as_deref();
         session_forwarding::enforce_receiver_fence(headers, owner, local)?;
         permit
-            .route(&forward_context, &record.execution, pool)
+            .route(&forward_context, &record.execution, pool, caller)
             .await?;
     } else if let ForwardResolution::Forward(target) =
         resolve_forwarded_session(&forward_context, headers, owner, pool).await?
     {
-        let forwarded =
-            session_forwarding::forward_force_kill(&forward_context, &target, &session_key, reason);
+        let forwarded = session_forwarding::forward_force_kill(
+            &forward_context,
+            &target,
+            &session_key,
+            reason,
+            caller,
+        );
         return Err(forwarded.await);
     }
 
@@ -186,7 +247,7 @@ async fn legacy_force_kill<R: CancelRegistry>(
     state: &AppState<R>,
     prepared: Prepared<'_>,
     reason: &str,
-) -> Reply {
+) -> (Reply, AuditOutcome) {
     let Prepared {
         session_key,
         tmux_name,
@@ -221,12 +282,12 @@ async fn legacy_force_kill<R: CancelRegistry>(
     .await;
     let lock = if let Some((execution, hosted)) = &execution {
         if !verdict.bind_execution(execution) {
-            return changed();
+            return (changed(), None);
         }
         #[cfg(all(any(test, feature = "test-support"), unix))]
         super::herdr_probe_tests::run_before_selection_probe().await;
         let Some(lock) = execution.lock(pool, hosted.as_ref()).await else {
-            return changed();
+            return (changed(), None);
         };
         Some(lock)
     } else {
@@ -243,7 +304,7 @@ async fn legacy_force_kill<R: CancelRegistry>(
     if lifecycle.host_guard_kept() {
         let (error, unsupported) = ("session host is not legacy tmux", "session_host_not_tmux");
         let body = json!({"error": error, "unsupported": unsupported, "session_key": session_key});
-        return (StatusCode::CONFLICT, Json(body));
+        return ((StatusCode::CONFLICT, Json(body)), None);
     }
 
     // 1. Kill tmux session (or confirm the runtime path already stopped it).
@@ -251,13 +312,17 @@ async fn legacy_force_kill<R: CancelRegistry>(
 
     // 2. Clear persistent inflight state by matching tmux_session_name/channel_id.
     let inflight_cleared = lifecycle.inflight_cleared;
+    let applied = (tmux_killed || inflight_cleared).then_some("incomplete");
 
     if let (Some(lock), Some((execution, _))) = (lock, execution) {
         if lock.disconnect(&execution).await.is_err() {
-            return changed();
+            return (changed(), applied);
         }
     } else if let Err(error) = termination_db::disconnect_session_pg(pool, session_key).await {
-        return error_reply(StatusCode::INTERNAL_SERVER_ERROR, error);
+        return (
+            error_reply(StatusCode::INTERNAL_SERVER_ERROR, error),
+            applied,
+        );
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::warn!(
@@ -283,15 +348,18 @@ async fn legacy_force_kill<R: CancelRegistry>(
     }
 
     (
-        StatusCode::OK,
-        Json(json!(ForceKillResponse {
-            ok: true,
-            tmux_killed,
-            inflight_cleared,
-            lifecycle_path: lifecycle.lifecycle_path,
-            queued_remaining: lifecycle.queue_depth,
-            queue_preserved: lifecycle.queue_preserved,
-            termination: None,
-        })),
+        (
+            StatusCode::OK,
+            Json(json!(ForceKillResponse {
+                ok: true,
+                tmux_killed,
+                inflight_cleared,
+                lifecycle_path: lifecycle.lifecycle_path,
+                queued_remaining: lifecycle.queue_depth,
+                queue_preserved: lifecycle.queue_preserved,
+                termination: None,
+            })),
+        ),
+        Some("completed"),
     )
 }

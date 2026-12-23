@@ -869,6 +869,9 @@ pub(super) async fn handle_text_message(
         };
         #[cfg(not(unix))]
         let agy_resume: Option<String> = None;
+        let codex_fallback = provider == ProviderKind::Codex
+            && session_id.is_some()
+            && !crate::services::discord::replay_policy::has_continuation();
         let channel_recent_context = load_channel_recent_context(
             shared.pg_pool.as_ref(),
             channel_id,
@@ -880,7 +883,7 @@ pub(super) async fn handle_text_message(
             dispatch_profile,
             None,
             session_retry_context.as_ref(),
-            agy_resume.is_some(),
+            codex_fallback || agy_resume.is_some(),
         )
         .await;
         let selected_strategy = super::turn_context::panel_strategy(
