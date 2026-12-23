@@ -247,7 +247,6 @@ class ManifestContract(unittest.TestCase):
         )
         self.assertEqual([lane.name for lane in lanes], [
             "t1-sink-terminal-handoff",
-            "t1-delivery-journal",
             "t5-s4-missing-row-cohort-lifecycle",
             "t5-s4-same-authority-watcher-epoch",
             "t5-s7a-entry-outcome-matrix",

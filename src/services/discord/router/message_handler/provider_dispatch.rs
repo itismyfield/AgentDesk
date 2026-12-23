@@ -314,11 +314,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         TurnHost::NonTerminal | TurnHost::StreamJson => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
         // A Herdr turn never falls back to another driver.
-        TurnHost::Herdr(plan) => {
-            return crate::services::tui_o::exact_submission::dispatch(|| {
-                herdr_turn(&turn, plan, sender)
-            });
-        }
+        TurnHost::Herdr(plan) => return herdr_turn(&turn, plan, sender),
     }
     #[cfg(test)]
     count_dispatch(&COUNTED_FALLBACKS, turn.channel_id)?;
