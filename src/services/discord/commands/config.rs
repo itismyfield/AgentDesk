@@ -152,7 +152,7 @@ pub(super) async fn fallback_channel_name(
         ));
     }
 
-    super::super::resolve_channel_name(http, channel_id)
+    super::super::session_runtime::resolve_channel_name(http, channel_id)
         .await
         .ok()
         .flatten()
