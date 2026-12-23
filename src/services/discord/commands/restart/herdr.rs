@@ -452,11 +452,7 @@ where
 
 struct Rebound(Result<HostedResumeResult, HostedResumeError>);
 
-impl Released for Rebound {
-    fn released(self) -> BoxFuture<'static, Self> {
-        async move { self }.boxed()
-    }
-}
+impl Released for Rebound {}
 
 pub(in crate::services::discord) async fn resume(
     shared: Arc<SharedData>,
@@ -1122,11 +1118,7 @@ impl Applied {
         }
     }
 }
-impl Released for Applied {
-    fn released(self) -> BoxFuture<'static, Self> {
-        Box::pin(async move { self })
-    }
-}
+impl Released for Applied {}
 #[cfg(test)]
 type DisconnectProbe = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
 #[cfg(test)]

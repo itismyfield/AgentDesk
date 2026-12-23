@@ -50,7 +50,7 @@ pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::Nat
                     &shared.provider,
                     channel,
                     true,
-                    (None, None),
+                    None,
                     CLEAR_ACTIONS,
                 )
                 .await;

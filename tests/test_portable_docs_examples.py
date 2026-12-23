@@ -87,7 +87,8 @@ class PortableDocsExamplesTests(unittest.TestCase):
         if replay.returncode:
             hits.update(line.split(": ", 1)[0] for line in replay.stderr.splitlines())
             self.assertTrue(replay.stderr.strip(), "S0 replay scan failed")
-        self.assertFalse(hits, "\n".join(sorted(hits)))
+        if hits:
+            self.fail("Non-anonymous Discord examples or replay paths:\n" + "\n".join(sorted(hits)))
 
     def test_starter_example_config_uses_portable_placeholders(self):
         path = "agentdesk.example.yaml"
