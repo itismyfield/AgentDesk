@@ -1743,9 +1743,61 @@
   },
   {
     "category": "agents",
-    "description": "List recent completed turn transcripts for an agent. Optional model, cost_usd, parent_turn_id, child_turn_ids and event exec_ms, tokens, queued_ms, waiting_ms are omitted without matching evidence.",
+    "description": "List completed turn transcripts for an agent in descending created_at/id order. next_before is an opaque cursor (null at the end). Optional model, cost_usd, parent_turn_id, child_turn_ids and event exec_ms, tokens, queued_ms, waiting_ms are omitted without matching evidence. events=summary returns events=[] with event_summary counts for tools, errors and thinking; the first summary page also lists up to 50 agent-wide channels from the last 90 days, with nullable name and parent_channel_id. ETag and Cache-Control: no-cache support If-None-Match (304). Invalid before or events returns 400 with context.reason=invalid_cursor or invalid_events; missing agent returns 404 agent_not_found.",
     "method": "GET",
+    "params": {
+      "before": {
+        "description": "Opaque next_before cursor from the previous page",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "channel_id": {
+        "description": "Restrict transcripts to this channel",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "events": {
+        "description": "full (default) or summary",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "limit": {
+        "description": "Page size (default 8, clamped to API limits)",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      }
+    },
     "path": "/api/agents/{id}/transcripts"
+  },
+  {
+    "category": "agents",
+    "description": "Get one completed turn transcript owned by this agent, in the full list item shape. Missing agents return 404 agent_not_found; missing or other-agent turns return 404 transcript_not_found (context.reason). ETag and Cache-Control: no-cache support If-None-Match (304).",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "turn_id": {
+        "description": "Completed turn id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/transcripts/{turn_id}"
   },
   {
     "category": "agents",
