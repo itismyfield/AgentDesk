@@ -188,6 +188,39 @@ fn enqueue_keeps_one_custody_across_pending_retries() {
 }
 
 #[test]
+fn idle_cleanup_excludes_only_the_terminating_native_group() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let registry = ChannelMailboxRegistry::default();
+        let (handle, _) = seeded(&registry, 10_184_004, &[]).await;
+        handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let head = owner.snapshot.head_injection.as_ref().unwrap();
+                let mut group = (
+                    AttemptRef {
+                        identity: head.identity.clone(),
+                        attempt: head.attempt.clone().unwrap(),
+                    },
+                    head.members().map(sources::identity).collect::<Vec<_>>(),
+                );
+                owner.retain_native_custody(&group.0, &group.1)?;
+                assert!(owner.holds_only_native_group(&group));
+                assert!(owner.snapshot.holds_input());
+                let original = group.0.attempt.clone();
+                group.0.attempt = attempt(200);
+                assert!(!owner.holds_only_native_group(&group));
+                group.0.attempt = original;
+                owner.enqueue_fixture(&item(200)).map_err(String::from)?;
+                assert!(!owner.holds_only_native_group(&group));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
 fn native_clear_removes_only_the_fenced_archived_cohort() {
     let _root = TestRuntimeRootGuard::new();
     run(async {

@@ -13,7 +13,6 @@ use std::io::{BufRead, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Larger inputs are refused before any pane write.
 pub use crate::services::tui_input::busy_inject::MAX_INPUT_BYTES;
 
 /// Why nothing reached the pane; the caller may queue the input instead.

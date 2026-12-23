@@ -16,7 +16,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::{ActiveTurnKind, Intervention};
+use crate::services::turn_orchestrator::ActiveTurnKind;
 pub(crate) use test_hook::start_without_gateway;
 
 const BORDER: &str = "────────────────────────────────────────────────────────────";

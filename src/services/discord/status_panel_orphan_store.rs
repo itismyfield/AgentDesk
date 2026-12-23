@@ -60,7 +60,59 @@ enum StatusPanelOrphanKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentSource {
+    pub parent: std::path::PathBuf,
+    pub agent: String,
+    pub tool: String,
+    pub offset: u64,
+    pub resumed: bool,
+    pub launched: chrono::DateTime<chrono::Utc>,
+}
+
+impl SubagentSource {
+    pub fn matches_end(&self, tool: Option<&str>, agent: Option<&str>, identified: bool) -> bool {
+        agent.is_none_or(|id| id == self.agent)
+            && match tool {
+                Some(id) => id == self.tool,
+                None => !self.resumed && identified && agent.is_some(),
+            }
+    }
+
+    fn outcome(self) -> Option<&'static str> {
+        use super::subagent_events::{Event, read_events};
+        let mut offset = self.offset;
+        loop {
+            let batch = match read_events(&self.parent, Some(offset), self.launched) {
+                Ok(batch) => batch,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("알 수 없음"),
+                Err(_) => return None,
+            };
+            for event in batch.events {
+                if let Event::End {
+                    tool,
+                    agent,
+                    notice_uuid,
+                    success,
+                    ..
+                } = event
+                    && self.matches_end(tool.as_deref(), agent.as_deref(), notice_uuid.is_some())
+                {
+                    return Some(if success { "완료" } else { "실패" });
+                }
+            }
+            if batch.modified.is_some() || batch.next == batch.start {
+                return (chrono::Utc::now() - self.launched >= chrono::Duration::hours(24))
+                    .then_some("알 수 없음");
+            }
+            offset = batch.next;
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StatusPanelOrphanEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subagent: Option<SubagentSource>,
     id: u64,
     #[serde(default)]
     kind: StatusPanelOrphanKind,
@@ -77,6 +129,7 @@ impl StatusPanelOrphanEntry {
             kind: StatusPanelOrphanKind::Stranded,
             turn_identity: None,
             pending_bind_drain_cycles: 0,
+            subagent: None,
         }
     }
 
@@ -392,11 +445,19 @@ impl super::SharedData {
 
 pub const SUBAGENT_RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
 
+async fn bot_id(http: &serenity::Http, shared: &super::SharedData) -> Option<serenity::UserId> {
+    match shared.http.cached_serenity_ctx.get() {
+        Some(ctx) => Some(ctx.cache.current_user().id),
+        None => http.get_current_user().await.ok().map(|bot| bot.id),
+    }
+}
+
 async fn reclaim_subagent_card(
     http: &Arc<serenity::Http>,
     shared: &Arc<crate::services::discord::SharedData>,
     channel: serenity::ChannelId,
     id: serenity::MessageId,
+    source: Option<SubagentSource>,
 ) -> bool {
     let boot = adk_runtime::services::process_boot::initialize()
         .started_at_ms
@@ -408,11 +469,7 @@ async fn reclaim_subagent_card(
         Ok(msg) => msg,
         Err(error) => return super::http::is_unknown_message(&error),
     };
-    if !http
-        .get_current_user()
-        .await
-        .is_ok_and(|bot| bot.id == msg.author.id)
-    {
+    if bot_id(http, shared).await != Some(msg.author.id) {
         return false;
     }
     if msg.content.lines().next() != Some(SUBAGENT_RUNNING_TITLE) {
@@ -426,24 +483,39 @@ async fn reclaim_subagent_card(
     {
         return false;
     }
-    matches!(
-        super::gateway::edit_outbound_message_classified(
-            http.clone(),
-            shared.clone(),
-            channel,
-            id,
-            &msg.content.replacen("진행 중", "알 수 없음", 1),
-        )
-        .await,
-        Ok(()) | Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_))
+    let target = match source {
+        Some(source) => match tokio::task::spawn_blocking(move || source.outcome()).await {
+            Ok(Some(status)) => status,
+            _ => return false,
+        },
+        None => "알 수 없음",
+    };
+    match super::gateway::edit_outbound_message_classified(
+        http.clone(),
+        shared.clone(),
+        channel,
+        id,
+        &msg.content.replacen("진행 중", target, 1),
     )
+    .await
+    {
+        Ok(()) => true,
+        Err(super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(_)) => true,
+        Err(_) => false,
+    }
 }
 
 /// Track a live status card for restart finalization through the orphan store.
-pub fn record_subagent_card(token_hash: &str, channel: u64, message: u64) {
+pub fn record_subagent_card(
+    token_hash: &str,
+    channel: u64,
+    message: u64,
+    source: Option<SubagentSource>,
+) {
     if let Some(root) = runtime_store::discord_status_panel_orphans_root() {
         let mut entry = StatusPanelOrphanEntry::stranded(message);
         entry.kind = StatusPanelOrphanKind::SubagentCard;
+        entry.subagent = source;
         let _ = upsert_entry_in_root(&root, &ProviderKind::Claude, token_hash, channel, entry);
     }
 }
@@ -688,7 +760,15 @@ async fn drain_with(
     for (channel_id, entry) in pending {
         let panel_msg_id = entry.id;
         if entry.kind == StatusPanelOrphanKind::SubagentCard {
-            if reclaim_subagent_card(http, shared, channel_id.into(), panel_msg_id.into()).await {
+            if reclaim_subagent_card(
+                http,
+                shared,
+                channel_id.into(),
+                panel_msg_id.into(),
+                entry.subagent,
+            )
+            .await
+            {
                 forget_subagent_card(token_hash, channel_id, panel_msg_id);
                 cleared += 1;
             }
@@ -780,12 +860,8 @@ async fn drain_one(
         if provider != &ProviderKind::Claude || token_hash != shared.token_hash {
             return false;
         }
-        let bot = match shared.http.cached_serenity_ctx.get() {
-            Some(ctx) => ctx.cache.current_user().id,
-            None => match http.get_current_user().await {
-                Ok(user) => user.id,
-                Err(_) => return false,
-            },
+        let Some(bot) = bot_id(http, shared).await else {
+            return false;
         };
         let msg = match channel.message(http, message).await {
             Ok(msg) if msg.channel_id == channel && msg.id == message => msg,

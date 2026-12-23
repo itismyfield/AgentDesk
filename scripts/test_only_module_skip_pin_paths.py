@@ -33,7 +33,6 @@ PINNED_RESOLVER_TEST_ONLY_FILES = frozenset(
         "src/services/discord/host_teardown_gate/test_support.rs",
         "src/test_env_panic_probe.rs",
         "src/services/discord/inflight/o_seed_observation.rs",
-        "src/services/discord/inflight/o_seed_observation/terminal_barrier_test.rs",
         "src/services/discord/health/recovery/self_watchdog/policy/tests/mod.rs",
         "src/services/discord/health/recovery/self_watchdog/tests/mod.rs",
         "src/services/hang_forensics/tests/mod.rs",

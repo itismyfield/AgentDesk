@@ -280,8 +280,6 @@ pub async fn for_observation_in_mode(
         .0
 }
 
-/// Whether the session strategy can report a cold resume. This observation grants no launch
-/// authority. The legacy driver keeps its `has-session` answer, including probe failures.
 pub async fn session_start_is_cold(
     pool: &PgPool,
     provider: &ProviderKind,

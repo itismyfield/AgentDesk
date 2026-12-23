@@ -2,6 +2,7 @@ pub(in crate::services::discord) use super::handoff_fixture_test_support::{
     dispatch_process_handoff, runtime_seed,
 };
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::inflight::{GuardedSaveOutcome, save_inflight_state};
 
 #[tokio::test]

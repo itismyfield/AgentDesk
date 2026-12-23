@@ -455,20 +455,6 @@ impl HealthRegistry {
             .map(|entry| entry.shared.clone())
     }
 
-    /// Channel-aware variant of a provider-name lookup.
-    ///
-    /// Once `register` stopped deduping by provider name (multi-bot
-    /// deployments register several runtimes under the same provider),
-    /// the name-only lookup above resolves whichever runtime registered
-    /// first. Recovery/relay paths that are scoped to a single channel
-    /// would then stop, drain, or relay against the *wrong* runtime's
-    /// mailbox/inflight for that channel — the turn looks cut off and
-    /// progress stops updating for the other bot.
-    ///
-    /// This disambiguates by the runtime's allowed/live channel set via
-    /// the same selection logic `resolve_direct_channel_shared` uses. For
-    /// a single registered runtime it returns that runtime regardless of
-    /// channel, so single-bot deployments behave exactly as before.
     pub(crate) async fn shared_for_provider_on_channel(
         &self,
         provider: &ProviderKind,

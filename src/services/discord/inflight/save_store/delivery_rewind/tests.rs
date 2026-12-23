@@ -110,14 +110,19 @@ fn terminal_reset_preserves_matching_bridge_authority() {
 
 #[test]
 fn rewind_observes_owner_after_lock_contention() {
-    use crate::services::discord::inflight::store::boot_observation::Probe;
+    use crate::services::discord::inflight::store::boot_observation::{LockAttempts, registry};
+    use std::sync::Arc;
     use std::sync::mpsc::{self, TryRecvError};
     use std::time::{Duration, Instant};
 
     let f = Fixture::new(RelayOwnerKind::Watcher);
     f.seed(&f.row);
     let lock = lock_inflight_state_path(&f.path).unwrap();
-    let probe = Probe::new(f.root.clone());
+    let attempts = Arc::<LockAttempts>::default();
+    registry()
+        .lock()
+        .unwrap()
+        .insert(f.root.clone(), attempts.clone());
     let root = f.root.clone();
     let desired = f.desired();
     let expected_owner = StreamRelayAuthority::from_state(&f.row);
@@ -134,7 +139,7 @@ fn rewind_observes_owner_after_lock_contention() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let observed = loop {
-        if probe.locks(&f.path) == 1 {
+        if attempts.lock().unwrap().get(&f.path) == Some(&1) {
             break true;
         }
         if Instant::now() >= deadline {

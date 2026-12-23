@@ -432,6 +432,7 @@ pub(in crate::services::discord) async fn note_footer_suppressed_for_tui_mirror(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn push_unfinished_subagent(channel_id: ChannelId) -> Arc<SharedData> {
         let shared = super::super::make_shared_data_for_tests();

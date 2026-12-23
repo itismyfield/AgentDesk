@@ -389,10 +389,10 @@ mod work_dispatch {
 
     const T2_CHANNEL: u64 = 1_430_000_000_008_691_000;
 
-    pub(super) fn queued_t2_clear_children(path: &str) {
+    pub(super) fn queued_t2_clear_children(path: &str, variants: std::ops::Range<u64>) {
         use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
         let mut failures = Vec::new();
-        for variant in 0..13 {
+        for variant in variants {
             let home = tempfile::tempdir().unwrap();
             let output = herdr::child_command(path, T2_CHANNEL + variant, home.path())
                 .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
@@ -424,7 +424,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 13).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 17).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -779,7 +779,135 @@ mod work_dispatch {
             }
             return;
         }
-        if executed {
+        if variant >= 13 {
+            use crate::services::discord::commands::ClearCommand;
+            use crate::services::tui_input::human_frame::history::v2::Registry;
+            use crate::services::turn_orchestrator::native_settlement::{ClearAck, ClearEvent};
+            let owner = owners.channel(channel).await.unwrap();
+            let entry = Fixture {
+                ticket: owner.lock().await.native_ticket(&attempt).unwrap(),
+                history: Registry::at(fixture.root.join("injected_frames.json")),
+                input: serde_json::Value::Null,
+            };
+            let (key, actor) = b2b_active(&entry, &shared).await;
+            let mailbox = shared.mailbox(key.channel_id);
+            let http = Arc::new(poise::serenity_prelude::Http::new(""));
+            let clear = async |command: ClearCommand| {
+                command
+                    .run(&http, &shared, &ProviderKind::Claude, key.channel_id, "7")
+                    .await
+                    .unwrap()
+            };
+            let marker = crate::services::session_host::session_temp_path(logical, "host_kind");
+            let hidden = fixture.root.join("hidden-marker");
+            std::fs::rename(&marker, &hidden).unwrap();
+            let failed = clear(ClearCommand::Slash).await;
+            std::fs::rename(&hidden, &marker).unwrap();
+            assert!(!failed.confirmed());
+            assert!(rig.writes().is_empty());
+            assert!(on_disk(channel).is_none());
+            assert!(
+                owner
+                    .lock()
+                    .await
+                    .settlement()
+                    .clear_fence()
+                    .unwrap()
+                    .selector_result()
+                    .is_some()
+            );
+            let current = mailbox.snapshot().await;
+            assert!(current.holds_input());
+            assert!(Arc::ptr_eq(current.cancel_token.as_ref().unwrap(), &actor));
+            if variant != 13 {
+                adk_discord::services::discord::turn_finalizer::active_supply::cancel_captured(
+                    &owner,
+                    &ProviderKind::Claude,
+                    channel,
+                    &attempt,
+                    false,
+                )
+                .await
+                .unwrap();
+                let mut state = owner.lock().await;
+                let permit = state.settlement().clear_permit().unwrap();
+                state
+                    .commit_clear(ClearEvent::Ack(permit, ClearAck::Cancelled))
+                    .await
+                    .unwrap();
+                assert!(!state.settlement().effect_ready(&attempt));
+                drop(state);
+                match variant {
+                    14 => {
+                        let report = clear(ClearCommand::Slash).await;
+                        assert!(report.confirmed(), "{report:?}");
+                    }
+                    _ => {
+                        use crate::services::discord::health::HealthRegistry;
+                        let registry = Arc::new(HealthRegistry::new());
+                        crate::services::discord::host_teardown_gate::test_support::allow_channels(
+                            &shared,
+                            &[channel],
+                        )
+                        .await;
+                        registry.register("claude".into(), shared.clone()).await;
+                        sqlx::query("UPDATE sessions SET status = 'turn_active', last_heartbeat = NOW() WHERE session_key = $1")
+                            .bind(&locator).execute(&fixture.pool).await.unwrap();
+                        let mut config = crate::config::Config::default();
+                        config.server.auth_token = Some("clear-retry".into());
+                        let app = crate::server::routes::cancel_route_test_app(
+                            config,
+                            Some(fixture.pool.clone()),
+                            Some(registry),
+                            herdr::NODE,
+                        );
+                        let (_, _rest) =
+                            crate::services::discord::shared_state::test_rest::recording_mock(
+                                7000, channel,
+                            )
+                            .await;
+                        let (uri, payload) = if variant == 15 {
+                            (
+                                format!("/channels/{channel}/clear"),
+                                json!({"reason":"retry","provider":"claude"}),
+                            )
+                        } else {
+                            (format!("/turns/{channel}/cancel?force=true"), json!({}))
+                        };
+                        let (status, body) = crate::server::routes::cancel_route_test_post(
+                            &app,
+                            &uri,
+                            &[
+                                ("authorization", "Bearer clear-retry"),
+                                ("content-type", "application/json"),
+                            ],
+                            &payload.to_string(),
+                        )
+                        .await;
+                        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+                        if variant == 15 {
+                            assert_eq!(body["cleared"], true, "{body}");
+                        } else {
+                            assert_eq!(body["termination"]["result"], "retired", "{body}");
+                        }
+                    }
+                }
+                assert_eq!(rig.writes().len(), 1);
+                assert!(
+                    owner
+                        .lock()
+                        .await
+                        .settlement()
+                        .clear_fence()
+                        .unwrap()
+                        .confirmed()
+                );
+                let state = mailbox.snapshot().await;
+                assert!(state.cancel_token.is_none() && !state.holds_input());
+                return;
+            }
+        }
+        if executed || variant == 13 {
             use crate::db::session_transcripts::capture_native_transcript_revision;
             use crate::services::tui_input::human_frame::history::v2::Registry;
             use crate::services::turn_orchestrator::native_settlement as settlement;
@@ -844,6 +972,24 @@ mod work_dispatch {
                 .await
                 .unwrap();
             drop(store);
+            if variant == 13 {
+                assert!(
+                    NativeEffectPorts::new(&shared)
+                        .drive(&owner, &attempt)
+                        .await
+                        .unwrap()
+                );
+                let state = shared.mailbox(ChannelId::new(channel)).snapshot().await;
+                assert!(state.cancel_token.is_none() && !state.holds_input());
+                let outcome: String =
+                    sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
+                        .bind(turn(&input))
+                        .fetch_one(&fixture.pool)
+                        .await
+                        .unwrap();
+                assert_eq!(outcome, "completed");
+                return;
+            }
             drop(owner);
             drop(shared);
             let restarted = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 2);
@@ -1857,10 +2003,83 @@ fn native_8148_completion_records_only_its_own_run_once_pg() {
         .build()
         .unwrap()
         .block_on(completion_records_only_its_own_run_once());
-    work_dispatch::queued_t2_clear_children(concat!(
-        module_path!(),
-        "::native_8148_completion_records_only_its_own_run_once_pg"
-    ));
+    work_dispatch::queued_t2_clear_children(
+        concat!(
+            module_path!(),
+            "::native_8148_completion_records_only_its_own_run_once_pg"
+        ),
+        0..13,
+    );
+}
+
+#[test]
+fn failed_clear_keeps_membership_and_allows_stale_turn_recovery_pg() {
+    if !work_dispatch::queued_t2_clear_child() {
+        work_dispatch::queued_t2_clear_children(
+            concat!(
+                module_path!(),
+                "::failed_clear_keeps_membership_and_allows_stale_turn_recovery_pg"
+            ),
+            13..17,
+        );
+    }
+}
+
+#[tokio::test]
+async fn codex_clear_accepts_only_the_captured_pending_pane_binding_pg() {
+    use crate::db::dispatched_sessions::{
+        hosted_execution::{HostedState, test_support as host},
+        rotation_selector::{SelectorClear, capture_selector_pg, clear_selector_pg},
+    };
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut owner = host::owner("1018401");
+    owner.provider = "codex".into();
+    let mut execution = host::record(&owner, "launch", HostedState::Bound);
+    execution.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+    execution.state = HostedState::Pending;
+    host::insert_session(&pool, &execution).await;
+    let row = sqlx::query_scalar("SELECT id FROM sessions WHERE channel_id = $1")
+        .bind(&owner.channel_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let selector = capture_selector_pg(
+        &pool,
+        row,
+        &owner.provider,
+        &owner.discord_token_hash,
+        &owner.channel_id,
+        Some((&execution.execution_nonce, None)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    execution.state = HostedState::Bound;
+    let mut changed = execution.clone();
+    changed.location = Some(host::location("other-pane"));
+    let request = uuid::Uuid::new_v4();
+    for (current, expected) in [
+        (&changed, SelectorClear::Changed),
+        (&execution, SelectorClear::Cleared),
+    ] {
+        sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
+            .bind(row)
+            .bind(host::wire(current))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            clear_selector_pg(&pool, &selector, request).await.unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        clear_selector_pg(&pool, &selector, request).await.unwrap(),
+        SelectorClear::Cleared
+    );
+    pool.close().await;
+    db.drop().await;
 }
 
 async fn completion_records_only_its_own_run_once() {

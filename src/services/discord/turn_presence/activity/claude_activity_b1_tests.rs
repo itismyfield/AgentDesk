@@ -161,7 +161,7 @@ fn feed(r: &Rig, live: &PlaceholderLiveEvents, row: Value) {
     r.append(row.clone());
     live.push_status_events(
         ChannelId::new(r.ctx.channel_id.unwrap()),
-        crate::services::discord::placeholder_live_events::status_events_from_json_for_footer_mode(
+        crate::services::discord::placeholder_live_events::status_events::status_events_from_json_for_footer_mode(
             &row, true,
         ),
     );
@@ -172,7 +172,7 @@ fn notify(r: &Rig, live: &PlaceholderLiveEvents, tool: &str, task: &str) {
     );
     r.append(json!({"type":"user","isMeta":true,"message":{"content":xml}}));
     live.push_status_events(ChannelId::new(r.ctx.channel_id.unwrap()),
-        crate::services::discord::placeholder_live_events::status_events_from_task_notification_xml_for_footer_mode(&xml, true));
+        crate::services::discord::placeholder_live_events::status_events::status_events_from_task_notification_xml_for_footer_mode(&xml, true));
 }
 #[tokio::test]
 async fn bash_task_id_completion_clears_collector_and_footer_without_reopening() {

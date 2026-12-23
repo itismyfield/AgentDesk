@@ -675,26 +675,6 @@ impl TurnViewReconciler {
         TurnViewDelivery::Delivered
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord) async fn note_turn_completed(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: TurnViewOwner,
-        identity: TurnViewIdentity,
-        source: &'static str,
-    ) -> bool {
-        self.note_state(
-            shared,
-            target,
-            owner,
-            identity,
-            TurnViewState::Completed,
-            source,
-        )
-        .await
-    }
-
     pub(in crate::services::discord) async fn note_turn_cleared(
         &self,
         shared: &SharedData,

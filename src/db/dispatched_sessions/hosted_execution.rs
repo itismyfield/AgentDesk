@@ -136,6 +136,15 @@ fn filled(values: &[&str]) -> bool {
 }
 
 impl HostedExecution {
+    pub fn bound_as(&self, current: &Self) -> bool {
+        if self.state != HostedState::Pending || current.state != HostedState::Bound {
+            return false;
+        }
+        let mut bound = self.clone();
+        bound.state = HostedState::Bound;
+        bound == *current
+    }
+
     /// A new incarnation's first record: no pane or process evidence yet.
     pub fn pending(owner: HostedOwner, execution_nonce: String, source_ref: SourceRef) -> Self {
         Self {
@@ -254,6 +263,22 @@ impl HostedObservation {
     /// A pre-hosting row whose session was last reported disconnected.
     pub fn legacy_disconnected(&self) -> bool {
         self.record == HostedRecord::Legacy && self.status.as_deref() == Some("disconnected")
+    }
+
+    pub async fn reread_live_pg(
+        &self,
+        pool: &PgPool,
+        owner: &HostedOwner,
+        execution_nonce: &str,
+    ) -> Option<Self> {
+        let HostedLookup::Found(fresh) =
+            load_hosted_row_pg(pool, self.session_id, None, None).await
+        else {
+            return None;
+        };
+        same_execution(&fresh.record, owner, execution_nonce)
+            .is_ok_and(|current| current.state != HostedState::Retired)
+            .then_some(fresh)
     }
 
     pub async fn provider_session_ids(

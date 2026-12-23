@@ -2,7 +2,6 @@ resolver | src/services/discord/fixtures/herdr_termination_rig_socket.rs
 resolver | src/services/discord/herdr_termination_rig_test_support.rs
 resolver | src/services/discord/host_key_derivation_test_support.rs
 resolver | src/services/discord/host_teardown_fixture_test_host.rs
-resolver | src/services/discord/inflight/herdr_turn_evidence_test_support.rs
 resolver | src/services/discord/outbound/raw_output/test_support.rs
 resolver | src/services/discord/outbound/test_support/o_writer_repost_io.rs
 resolver | src/services/discord/recovery_engine/herdr_server_replaced/test_support.rs

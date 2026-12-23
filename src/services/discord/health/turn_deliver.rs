@@ -16,7 +16,7 @@ mod start_outcome_tests;
 use std::sync::Arc;
 use std::time::Instant;
 
-use async_trait::async_trait;
+use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, UserId};
 
@@ -160,17 +160,16 @@ pub(in crate::services::discord) async fn external_turn_hold(
     }
 }
 
-#[async_trait]
 trait DeliveryPorts: Send + Sync {
-    async fn external_hold(&self) -> Option<ExternalHold>;
-    async fn try_start(&self) -> StartAttempt;
-    async fn mailbox_holder(&self) -> MailboxHolder;
-    async fn enqueue(&self) -> Result<String, String>;
+    fn external_hold(&self) -> BoxFuture<'_, Option<ExternalHold>>;
+    fn try_start(&self) -> BoxFuture<'_, StartAttempt>;
+    fn mailbox_holder(&self) -> BoxFuture<'_, MailboxHolder>;
+    fn enqueue(&self) -> BoxFuture<'_, Result<String, String>>;
     fn inject_mode(&self) -> InjectMode;
-    async fn try_inject(&self) -> InjectAttempt;
+    fn try_inject(&self) -> BoxFuture<'_, InjectAttempt>;
     /// Whether the channel's input owner takes this input; then no pane is written here.
-    async fn owner_takes(&self) -> bool {
-        false
+    fn owner_takes(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move { false })
     }
 }
 
@@ -296,92 +295,101 @@ fn agy_turn_recorded(channel: u64) -> bool {
         || crate::services::tui_o::writer::agy_delivery::custody_open(channel)
 }
 
-#[async_trait]
 impl DeliveryPorts for LivePorts {
-    async fn external_hold(&self) -> Option<ExternalHold> {
-        let request = &self.request;
-        external_turn_hold(&self.shared, &request.provider, request.channel_id).await
+    fn external_hold(&self) -> BoxFuture<'_, Option<ExternalHold>> {
+        Box::pin(async move {
+            let request = &self.request;
+            external_turn_hold(&self.shared, &request.provider, request.channel_id).await
+        })
     }
 
-    async fn try_start(&self) -> StartAttempt {
-        let agy = ADMITTED_DELIVERY.try_with(Clone::clone).ok();
-        // With injection on, human input claims behind input queued or reserved before it.
-        let reservation = match self.inject_mode() {
-            InjectMode::Off => router::reserve_headless_turn(),
-            InjectMode::External | InjectMode::All => {
-                router::reserve_headless_turn().behind_queue()
+    fn try_start(&self) -> BoxFuture<'_, StartAttempt> {
+        Box::pin(async move {
+            let agy = ADMITTED_DELIVERY.try_with(Clone::clone).ok();
+            // With injection on, human input claims behind input queued or reserved before it.
+            let reservation = match self.inject_mode() {
+                InjectMode::Off => router::reserve_headless_turn(),
+                InjectMode::External | InjectMode::All => {
+                    router::reserve_headless_turn().behind_queue()
+                }
+            };
+            let reservation = if agy.is_some() || self.owner_takes().await {
+                reservation.for_input(
+                    self.request.channel_id,
+                    Some(&self.request.source),
+                    self.request.metadata.as_ref(),
+                )
+            } else {
+                reservation
+            };
+            let Some(reply) = self
+                .reply
+                .as_ref()
+                .or_else(|| agy.as_ref().map(|input| input.binding()))
+            else {
+                return self.start_reserved(reservation).await;
+            };
+            let (provider, channel) = (&self.request.provider, self.request.channel_id.get());
+            let episode = episode::turn(provider, channel, reservation.user_msg_id().get());
+            if !reply.bind_episode(&episode, None).await {
+                return StartAttempt::Unavailable(imsg_reply::UNBOUND.to_string());
             }
-        };
-        let reservation = if agy.is_some() || self.owner_takes().await {
-            reservation.for_input(
-                self.request.channel_id,
-                Some(&self.request.source),
-                self.request.metadata.as_ref(),
+            let claim = agy
+                .as_ref()
+                .map(|input| input.for_message(reservation.user_msg_id().get()));
+            match agy_input::with_claim(claim, self.start_reserved(reservation)).await {
+                committed @ (StartAttempt::Started(_) | StartAttempt::Accepted(_)) => committed,
+                _ if !reply.release_episode(&episode).await => {
+                    StartAttempt::Unavailable(imsg_reply::UNBOUND.to_string())
+                }
+                refused => refused,
+            }
+        })
+    }
+
+    fn mailbox_holder(&self) -> BoxFuture<'_, MailboxHolder> {
+        Box::pin(async move {
+            let snapshot =
+                super::super::mailbox_snapshot(&self.shared, self.request.channel_id).await;
+            match snapshot.cancel_token {
+                None => MailboxHolder::Nothing,
+                Some(_) if snapshot.active_turn_kind.is_background() => {
+                    MailboxHolder::BackgroundTurn
+                }
+                Some(_) => MailboxHolder::Turn,
+            }
+        })
+    }
+
+    fn enqueue(&self) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            let request = &self.request;
+            let (intervention, turn_id) = queue_entry(request, self.reply.as_ref());
+            // The GUID names its queue entry before the entry exists.
+            let agy = ADMITTED_DELIVERY.try_with(Clone::clone).ok();
+            if let Some(reply) = self
+                .reply
+                .as_ref()
+                .or_else(|| agy.as_ref().map(|input| input.binding()))
+                && !reply.bind_queued(intervention.message_id.get()).await
+            {
+                return Err(imsg_reply::UNBOUND.to_string());
+            }
+            let outcome = super::super::mailbox_enqueue_intervention(
+                &self.shared,
+                &request.provider,
+                request.channel_id,
+                intervention,
             )
-        } else {
-            reservation
-        };
-        let Some(reply) = self
-            .reply
-            .as_ref()
-            .or_else(|| agy.as_ref().map(|input| input.binding()))
-        else {
-            return self.start_reserved(reservation).await;
-        };
-        // The reserved turn is named before anything can start it; a refused start releases it.
-        let (provider, channel) = (&self.request.provider, self.request.channel_id.get());
-        let episode = episode::turn(provider, channel, reservation.user_msg_id().get());
-        if !reply.bind_episode(&episode, None).await {
-            return StartAttempt::Unavailable(imsg_reply::UNBOUND.to_string());
-        }
-        let claim = agy
-            .as_ref()
-            .map(|input| input.for_message(reservation.user_msg_id().get()));
-        match agy_input::with_claim(claim, self.start_reserved(reservation)).await {
-            committed @ (StartAttempt::Started(_) | StartAttempt::Accepted(_)) => committed,
-            _ if !reply.release_episode(&episode).await => {
-                StartAttempt::Unavailable(imsg_reply::UNBOUND.to_string())
+            .await;
+            if !outcome.enqueued {
+                return Err(outcome
+                    .refusal_reason
+                    .map(|reason| format!("{reason:?}"))
+                    .unwrap_or_else(|| "not_enqueued".to_string()));
             }
-            refused => refused,
-        }
-    }
-
-    async fn mailbox_holder(&self) -> MailboxHolder {
-        let snapshot = super::super::mailbox_snapshot(&self.shared, self.request.channel_id).await;
-        match snapshot.cancel_token {
-            None => MailboxHolder::Nothing,
-            Some(_) if snapshot.active_turn_kind.is_background() => MailboxHolder::BackgroundTurn,
-            Some(_) => MailboxHolder::Turn,
-        }
-    }
-
-    async fn enqueue(&self) -> Result<String, String> {
-        let request = &self.request;
-        let (intervention, turn_id) = queue_entry(request, self.reply.as_ref());
-        // The GUID names its queue entry before the entry exists.
-        let agy = ADMITTED_DELIVERY.try_with(Clone::clone).ok();
-        if let Some(reply) = self
-            .reply
-            .as_ref()
-            .or_else(|| agy.as_ref().map(|input| input.binding()))
-            && !reply.bind_queued(intervention.message_id.get()).await
-        {
-            return Err(imsg_reply::UNBOUND.to_string());
-        }
-        let outcome = super::super::mailbox_enqueue_intervention(
-            &self.shared,
-            &request.provider,
-            request.channel_id,
-            intervention,
-        )
-        .await;
-        if !outcome.enqueued {
-            return Err(outcome
-                .refusal_reason
-                .map(|reason| format!("{reason:?}"))
-                .unwrap_or_else(|| "not_enqueued".to_string()));
-        }
-        Ok(turn_id)
+            Ok(turn_id)
+        })
     }
 
     fn inject_mode(&self) -> InjectMode {
@@ -397,31 +405,38 @@ impl DeliveryPorts for LivePorts {
         inject::mode(self.request.channel_id.get())
     }
 
-    async fn owner_takes(&self) -> bool {
-        let (provider, channel) = (&self.request.provider, self.request.channel_id);
-        super::super::queue_io::input_owner::ingress::adopt(&self.shared, provider, channel).await
-            != Ok(false)
+    fn owner_takes(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let (provider, channel) = (&self.request.provider, self.request.channel_id);
+            super::super::queue_io::input_owner::ingress::adopt(&self.shared, provider, channel)
+                .await
+                != Ok(false)
+        })
     }
 
-    async fn try_inject(&self) -> InjectAttempt {
-        let origin = match &self.reply {
-            Some(reply) => inject::Origin::Obligated(reply.clone()),
-            None => inject::Origin::External,
-        };
-        let attempt = inject::attempt(&self.shared, &self.request, origin).await;
-        let veto = match &attempt {
-            InjectAttempt::NotSent(veto) | InjectAttempt::HandedBack { veto, .. } => Some(*veto),
-            _ => None,
-        };
-        let observed = InjectObservation {
-            attempted: true,
-            veto,
-        };
-        *self
-            .inject_observed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = observed;
-        attempt
+    fn try_inject(&self) -> BoxFuture<'_, InjectAttempt> {
+        Box::pin(async move {
+            let origin = match &self.reply {
+                Some(reply) => inject::Origin::Obligated(reply.clone()),
+                None => inject::Origin::External,
+            };
+            let attempt = inject::attempt(&self.shared, &self.request, origin).await;
+            let veto = match &attempt {
+                InjectAttempt::NotSent(veto) | InjectAttempt::HandedBack { veto, .. } => {
+                    Some(*veto)
+                }
+                _ => None,
+            };
+            let observed = InjectObservation {
+                attempted: true,
+                veto,
+            };
+            *self
+                .inject_observed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = observed;
+            attempt
+        })
     }
 }
 
@@ -749,31 +764,36 @@ mod tests {
         }
     }
 
-    #[async_trait]
     impl DeliveryPorts for FakePorts {
-        async fn external_hold(&self) -> Option<ExternalHold> {
-            None
+        fn external_hold(&self) -> BoxFuture<'_, Option<ExternalHold>> {
+            Box::pin(async move { None })
         }
-        async fn try_start(&self) -> StartAttempt {
-            let next = self.starts.lock().unwrap().pop_front();
-            next.unwrap_or(StartAttempt::Busy)
+        fn try_start(&self) -> BoxFuture<'_, StartAttempt> {
+            Box::pin(async move {
+                let next = self.starts.lock().unwrap().pop_front();
+                next.unwrap_or(StartAttempt::Busy)
+            })
         }
-        async fn mailbox_holder(&self) -> MailboxHolder {
-            self.holder
+        fn mailbox_holder(&self) -> BoxFuture<'_, MailboxHolder> {
+            Box::pin(async move { self.holder })
         }
-        async fn enqueue(&self) -> Result<String, String> {
-            self.enqueues.fetch_add(1, Ordering::SeqCst);
-            Ok("discord:7:900".to_string())
+        fn enqueue(&self) -> BoxFuture<'_, Result<String, String>> {
+            Box::pin(async move {
+                self.enqueues.fetch_add(1, Ordering::SeqCst);
+                Ok("discord:7:900".to_string())
+            })
         }
         fn inject_mode(&self) -> InjectMode {
             self.mode
         }
-        async fn try_inject(&self) -> InjectAttempt {
-            self.injects.fetch_add(1, Ordering::SeqCst);
-            InjectAttempt::Injected { turn_id: None }
+        fn try_inject(&self) -> BoxFuture<'_, InjectAttempt> {
+            Box::pin(async move {
+                self.injects.fetch_add(1, Ordering::SeqCst);
+                InjectAttempt::Injected { turn_id: None }
+            })
         }
-        async fn owner_takes(&self) -> bool {
-            self.owner
+        fn owner_takes(&self) -> BoxFuture<'_, bool> {
+            Box::pin(async move { self.owner })
         }
     }
 

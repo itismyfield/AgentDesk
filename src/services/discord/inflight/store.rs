@@ -224,42 +224,11 @@ pub(super) mod boot_observation {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
 
-    type LockAttempts = Mutex<BTreeMap<PathBuf, usize>>;
+    pub(crate) type LockAttempts = Mutex<BTreeMap<PathBuf, usize>>;
 
-    fn registry() -> &'static Mutex<BTreeMap<PathBuf, Arc<LockAttempts>>> {
+    pub(crate) fn registry() -> &'static Mutex<BTreeMap<PathBuf, Arc<LockAttempts>>> {
         static ROOTS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<LockAttempts>>>> = OnceLock::new();
         ROOTS.get_or_init(Mutex::default)
-    }
-
-    // Root-keyed process state follows custody/reaper work onto blocking threads.
-    pub struct Probe {
-        root: PathBuf,
-        attempts: Arc<LockAttempts>,
-    }
-
-    impl Probe {
-        pub(crate) fn new(root: PathBuf) -> Self {
-            let attempts = Arc::<LockAttempts>::default();
-            assert!(
-                registry()
-                    .lock()
-                    .unwrap()
-                    .insert(root.clone(), attempts.clone())
-                    .is_none()
-            );
-            Self { root, attempts }
-        }
-
-        pub(crate) fn locks(&self, path: &Path) -> usize {
-            let attempts = self.attempts.lock().unwrap();
-            attempts.get(path).copied().unwrap_or_default()
-        }
-    }
-
-    impl Drop for Probe {
-        fn drop(&mut self) {
-            registry().lock().unwrap().remove(&self.root);
-        }
     }
 
     pub(crate) fn lock_attempt(path: &Path) {

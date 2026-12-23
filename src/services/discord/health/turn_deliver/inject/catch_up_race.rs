@@ -1,4 +1,3 @@
-//! What a confirmed queued source leaves behind: its terminal, its cleared markers and its receipt.
 use super::*;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;

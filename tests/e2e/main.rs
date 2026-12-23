@@ -317,7 +317,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
-            if matches!(name, "clear" | "agy-clear") {
+            if name == "active-clear" {
+                config["runtime"]["herdr_cancel_enabled"] = json!(true);
+            }
+            if matches!(name, "clear" | "agy-clear" | "active-clear") {
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
             }
             if matches!(
@@ -1589,18 +1592,19 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             serde_json::from_slice(&fs::read(self.agy_delivery_dir().join(name)).ok()?).ok()
         }
 
-        pub(crate) async fn agy_slash(&self, command: &str, token: &'static str) -> String {
-            assert_eq!(self.provider, "antigravity");
+        pub(crate) async fn slash(&self, command: &str, token: &'static str) -> String {
+            let bot = discord_mock::BOT_ID + u64::from(self.provider == "codex");
             assert_eq!(self.channel, CHANNEL_ID);
             let command_id = match command {
                 "stop" => 98021,
                 "clear" => 98022,
-                _ => panic!("unexpected agy slash command"),
+                _ => panic!("unexpected slash command"),
             };
             let interaction = self.mock.message_id();
-            let replaced = self.mock.agy_slash.lock().unwrap().insert(
+            let replaced = self.mock.slash.lock().unwrap().insert(
                 token,
                 discord_mock::SlashExchange {
+                    bot,
                     interaction,
                     channel: self.channel,
                     deferred: false,
@@ -1611,7 +1615,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             self.mock
                 .dispatch
                 .send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
-                    "id":interaction.to_string(),"application_id":discord_mock::BOT_ID.to_string(),
+                    "id":interaction.to_string(),"application_id":bot.to_string(),
                     "guild_id":GUILD_ID.to_string(),"type":2,"channel_id":self.channel.to_string(),
                     "channel":discord_mock::guild_channel_json(self.channel,"scenario"),
                     "data":{"id":command_id.to_string(),"name":command,"type":1,"options":[]},
@@ -1621,8 +1625,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     "attachment_size_limit":10485760
                 }}))
                 .unwrap();
-            let reply = || self.mock.agy_slash.lock().unwrap()[token].reply.clone();
-            self.until("agy slash reply", || reply().is_some()).await;
+            let reply = || self.mock.slash.lock().unwrap()[token].reply.clone();
+            self.until("slash reply", || reply().is_some()).await;
             reply().unwrap()
         }
 
@@ -1694,6 +1698,104 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 test.channel = THREAD_ID;
             }
             test
+        }
+
+        pub(crate) async fn failed_clear_then_completion() {
+            let t = Self::start("active-clear", json!({
+                "held10184":{"answer":"finished10184","events":["user",{"hook":"UserPromptSubmit"},{"stream":"running10184"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]},
+                "next10184":{"answer":"fresh10184"}
+            })).await;
+            let event = t.send("held10184");
+            t.until("active provider and hourglass", || {
+                t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
+            })
+            .await;
+            assert!(!t.inflight_path().exists());
+            let sessions = t.root.path().join("runtime/sessions");
+            let markers: Vec<_> = fs::read_dir(&sessions)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "host_kind"))
+                .collect();
+            let [marker] = markers.as_slice() else {
+                panic!("{markers:?}")
+            };
+            let hidden = sessions.join("hidden-marker");
+            fs::rename(marker, &hidden).unwrap();
+            let failure = t.slash("clear", "fixture-refused-clear").await;
+            assert!(failure.contains("현재 턴이 계속 실행 중"), "{failure}");
+            t.release();
+            t.visible("finished10184").await;
+            t.upgrade_completed(&event).await;
+            t.expect_idle_queue_hold(false).await;
+            fs::rename(hidden, marker).unwrap();
+            let cleared = t.slash("clear", "fixture-retry-clear").await;
+            assert!(cleared.starts_with("세션을 초기화했어요."), "{cleared}");
+            let next = t.send("next10184");
+            t.visible("fresh10184").await;
+            t.completed(&next).await;
+            t.assert_inputs(&["held10184", "next10184"]);
+        }
+
+        pub(crate) async fn clear_active_turn(provider: &'static str, thread: bool) {
+            let name = if thread { "new-thread" } else { "active-clear" };
+            let t = Self::start_for(
+                provider, name, json!({
+                    "held10184":{"answer":"old10184","events":["user",{"hook":"UserPromptSubmit"},{"stream":"running10184"},{"wait":"release"},"answer",{"hook":"Stop"},"ready"]},
+                    "next10184":{"answer":"fresh10184","events":["user",{"hook":"UserPromptSubmit"},"interrupt","answer",{"hook":"Stop"},"ready"]}
+                })
+            ).await;
+            let sent = std::time::Instant::now();
+            t.send("held10184");
+            t.until("active provider", || {
+                t.evidence.join("streaming.json").is_file()
+            })
+            .await;
+            assert!(!t.inflight_path().try_exists().unwrap());
+            let cleared = "세션을 초기화했어요.";
+            if thread {
+                t.send("!clear");
+                t.visible(cleared).await;
+            } else {
+                if provider == "claude" {
+                    assert!(
+                        sent.elapsed() < Duration::from_secs(5),
+                        "late clear at {:?}",
+                        sent.elapsed()
+                    );
+                }
+                let reply = t.slash("clear", "fixture-active-clear").await;
+                assert!(reply.starts_with(cleared), "{reply}");
+            }
+            let starts = t.receipts("starts");
+            assert_eq!(starts.len(), 1);
+            assert!(
+                !t.snapshot()["panes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|pane| pane["pane_id"] == starts[0]["pane"])
+            );
+            t.send("next10184");
+            t.blocked().await;
+            assert!(!t.inflight_path().try_exists().unwrap());
+            if thread {
+                t.send("!stop");
+            } else {
+                t.slash("stop", "fixture-active-stop").await;
+            }
+            t.until("provider received Escape", || {
+                t.evidence.join("interrupted.json").is_file()
+            })
+            .await;
+            t.visible("fresh10184").await;
+            t.assert_inputs(&["held10184", "next10184"]);
+            let inputs = t.receipts("inputs");
+            assert_eq!(inputs.len(), 2);
+            assert_ne!(inputs[0]["session_id"], inputs[1]["session_id"]);
+            assert_eq!(inputs[1]["seq"], 1);
+            assert_eq!(t.count("old10184"), 0);
+            assert_eq!(t.count("fresh10184"), 1);
         }
 
         pub(crate) async fn clear_after_receipt(provider: &'static str, via_api: bool) {

@@ -55,29 +55,7 @@ pub(super) fn tool_use_id_from_notification(value: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-pub fn notification_is_terminal(status: &str) -> bool {
-    matches!(
-        status.trim().to_ascii_lowercase().as_str(),
-        "completed"
-            | "done"
-            | "finished"
-            | "success"
-            | "failed"
-            | "error"
-            | "aborted"
-            | "killed"
-            | "stopped"
-            | "cancelled"
-            | "canceled"
-    )
-}
-
-pub fn notification_is_error(status: &str) -> bool {
-    matches!(
-        status.trim().to_ascii_lowercase().as_str(),
-        "failed" | "error" | "aborted" | "killed" | "stopped" | "cancelled" | "canceled"
-    )
-}
+pub use super::super::subagent_events::{notification_is_error, notification_is_terminal};
 
 fn clean_tool_use_id(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)

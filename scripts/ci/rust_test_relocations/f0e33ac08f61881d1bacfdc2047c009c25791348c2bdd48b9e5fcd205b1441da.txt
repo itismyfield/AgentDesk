@@ -1,1 +1,0 @@
-adk-runtime src/services/codex/startup_update_tests.rs services::codex::startup_update_tests::managed_project_trust_rejects_escapes_and_external_git_root adk-runtime src/services/codex/tui_session_launch/launch_policy/option_contract_tests.rs services::codex::tui_session_launch::launch_policy::option_contract_tests::managed_project_trust_rejects_escapes_and_external_git_root

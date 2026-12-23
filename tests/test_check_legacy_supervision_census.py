@@ -197,6 +197,9 @@ class SkipPromotionTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(), self.original)
 
 
+INSTALLER_FIXTURE = guard.D + "watchers/lifecycle/installer_fixture_tests.rs"
+
+
 class RemovedRetiredPathTests(unittest.TestCase):
     def inspect(self, source):
         with tempfile.TemporaryDirectory() as temporary:
@@ -207,7 +210,7 @@ class RemovedRetiredPathTests(unittest.TestCase):
     def test_gate_rejects_retired_installer_paths_and_symbols_in_test_sources(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fixture = root / guard.INSTALLER_FIXTURE
+            fixture = root / INSTALLER_FIXTURE
             fixture.parent.mkdir(parents=True)
             fixture.write_text("#[cfg(test)] fn fixture() { restore_retired_o_watchers(); }")
             restored = root / guard.RETIRED_INSTALLER_FILES[1]
@@ -220,12 +223,12 @@ class RemovedRetiredPathTests(unittest.TestCase):
                 ok, report = guard.check(root)
         self.assertFalse(ok)
         self.assertIn(guard.RETIRED_INSTALLER_FILES[1] + ": deleted installer restored", report)
-        self.assertIn(guard.INSTALLER_FIXTURE + ": removed retired symbol restore_retired_o_watchers", report)
+        self.assertIn(INSTALLER_FIXTURE + ": removed retired symbol restore_retired_o_watchers", report)
 
     def test_gate_report_preserves_retired_proof_markers(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            fixture = root / guard.INSTALLER_FIXTURE
+            fixture = root / INSTALLER_FIXTURE
             fixture.parent.mkdir(parents=True)
             fixture.write_text("fn fixture() {}")
             with (
@@ -311,7 +314,6 @@ class DormantCensusTests(unittest.TestCase):
             files = [fixture, consumer]
             with (
                 patch.object(guard.classifier, "_scan_inputs", return_value=(files, frozenset({fixture}))),
-                patch.object(guard, "INSTALLER_FIXTURE", "src/fixture.rs"),
                 patch.dict(guard.PROTECTED, clear=True),
                 patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened,
             ):

@@ -1,4 +1,3 @@
-//! A person or bot message steering a running agy turn.
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::Upload;
 use crate::services::tui_o::writer::agy_delivery::{

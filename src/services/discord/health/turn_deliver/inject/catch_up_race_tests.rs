@@ -101,7 +101,6 @@ fn turn_deliver_inject_settings_share_cached_policy() {
 #[derive(Clone, Default)]
 struct RestState {
     markers: Arc<Mutex<HashSet<String>>>,
-    notices: Arc<AtomicUsize>,
     injected_puts: Arc<AtomicUsize>,
 }
 
@@ -138,7 +137,6 @@ async fn rest(State(state): State<RestState>, request: Request<Body>) -> Respons
         }
         if tail.ends_with("/messages") {
             if method == Method::POST {
-                state.notices.fetch_add(1, Ordering::SeqCst);
                 return axum::Json(json!({"id": "940720200000999", "channel_id": tail.trim_end_matches("/messages"),
                     "author": user, "content": "queue notice", "timestamp": "2026-10-20T11:00:00Z",
                     "edited_timestamp": null, "tts": false, "mention_everyone": false,

@@ -2,9 +2,6 @@ use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
 use crate::services::codex::CodexSourceMode;
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
-use crate::services::discord::router::TurnKind;
-use crate::services::discord::router::message_handler::IntakeRequest;
-use crate::services::discord::router::{IntakeOrigin, IntakeSubmission};
 use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_prompt_dedupe as dedupe;
@@ -12,7 +9,6 @@ use futures::FutureExt;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
 use std::sync::{Mutex, atomic::Ordering};
 
 mod ordinary_restart_tests;

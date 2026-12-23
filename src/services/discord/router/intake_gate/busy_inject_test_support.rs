@@ -1,5 +1,3 @@
-//! Test seam for the Discord injection hook: a per-channel gate.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 

@@ -1,6 +1,11 @@
 use super::common::{
     EVENT_LINE_MAX_CHARS, STATUS_PANEL_MAX_CHARS, STATUS_PANEL_SUBAGENT_LIMIT, truncate_chars,
 };
+use super::status_events::{
+    status_events_from_json_for_footer_mode, status_events_from_task_notification,
+    status_events_from_task_notification_xml_for_footer_mode, status_events_from_tool_use,
+    status_events_from_tool_use_with_id_for_footer_mode,
+};
 use super::*;
 use crate::config::ToolActivityDisplay::Class;
 use crate::services::session_host;
@@ -2043,7 +2048,7 @@ fn status_panel_pairs_subagent_by_tool_use_id_despite_interleaving() {
     );
     events.push_status_events(
         channel_id,
-        status_events_from_tool_result(Some("Read"), false),
+        status_events_from_tool_result_with_id(Some("Read"), false, None),
     );
     // Finally Task A's own delayed result arrives, paired by id "task-a".
     events.push_status_events(
@@ -2695,12 +2700,7 @@ fn status_panel_async_completion_agent_id_e2e_pairs_launch_ack_and_task_notifica
             "canReadOutputFile": true
         }
     });
-    let launch_blocks = launch_ack["message"]["content"]
-        .as_array()
-        .expect("launch ack content blocks");
-    let promotion_events =
-        super::subagent_rollout::async_launch_promote_events(&launch_ack, launch_blocks, 0, false)
-            .expect("async launch ack should promote the slot");
+    let promotion_events = status_events_from_json(&launch_ack);
     assert!(
         promotion_events.iter().any(|event| matches!(
             event,

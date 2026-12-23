@@ -50,8 +50,6 @@ pub(in crate::services::discord) use transition_wake::wake_installed_owner;
 #[cfg(test)]
 pub(super) use turn_start::claim_reserved_headless_turn;
 pub(super) use turn_start::reserve_headless_turn;
-#[cfg(test)]
-pub(crate) use turn_start::try_intake_runtime_transition_after_redirect;
 pub(crate) use turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };

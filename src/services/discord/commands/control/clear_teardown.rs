@@ -24,15 +24,24 @@ mod clear_end_record_tests;
 #[cfg(unix)]
 pub(super) mod resume_fence;
 
-pub(super) async fn finish(channel: u64, mut report: ClearReport) -> anyhow::Result<ClearReport> {
+pub(super) async fn finish(
+    shared: &SharedData,
+    channel: serenity::ChannelId,
+    mut report: ClearReport,
+) -> anyhow::Result<ClearReport> {
     if report.confirmed() {
         let readiness = crate::services::tui_o::writer::host::process_readiness();
         let wait = super::super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
-        match tokio::time::timeout(wait, readiness.clear_blocked(channel)).await {
+        match tokio::time::timeout(wait, readiness.clear_blocked(channel.get())).await {
             Ok(Ok(())) => (),
             Ok(Err(error)) => report.fail("blocked_writer", &error),
             Err(_) => report.fail("blocked_writer", "writer readiness timed out"),
         }
+    }
+    if !report.confirmed()
+        && let Some(mailbox) = shared.mailbox_peek(channel)
+    {
+        report.turn_continues = matches!(mailbox.cancel_token().await, Ok(Some(_)));
     }
     Ok(report)
 }

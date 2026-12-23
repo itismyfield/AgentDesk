@@ -2,9 +2,6 @@ use super::completion_admission::CompletionAdmission;
 use super::*;
 
 impl TurnFinalizer {
-    /// #3018 — register a turn so the ledger knows it exists before any
-    /// terminal can arrive. Idempotent: a second `Start` for a key already in
-    /// the ledger only refreshes the relay owner.
     pub fn register_start(
         &self,
         key: TurnKey,

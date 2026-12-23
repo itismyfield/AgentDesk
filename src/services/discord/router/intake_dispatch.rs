@@ -177,10 +177,10 @@ pub(crate) fn live_checkpoint_waits(
 
 /// Advances the checkpoint before any effect, except that a deferred input advances it only once
 /// the queue holds it. Boxed so the caller's frame stays the size of a plain dispatch.
-pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
-    deps: &'a IntakeDeps<'b>,
+pub(crate) fn dispatch_live_text_intake<'a>(
+    deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
-    checkpoint: impl FnOnce() + Send + 'a,
+    checkpoint: Box<dyn FnOnce() + Send + 'a>,
 ) -> BoxedIntake<'a> {
     Box::pin(async move {
         let admission = admit_text_intake(deps, &submission).await;
@@ -207,10 +207,10 @@ pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
 
 /// The gate's O-only pre-checkpoint path: only the new Hold outcomes defer its checkpoint.
 /// Other admissions keep that gate's existing pre-effect checkpoint policy.
-pub(crate) fn dispatch_o_hold_intake<'a, 'b: 'a>(
-    deps: &'a IntakeDeps<'b>,
+pub(crate) fn dispatch_o_hold_intake<'a>(
+    deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
-    checkpoint: impl FnOnce() + Send + 'a,
+    checkpoint: Box<dyn FnOnce() + Send + 'a>,
 ) -> BoxedIntake<'a> {
     Box::pin(async move {
         let admission = admit_text_intake(deps, &submission).await;
@@ -420,8 +420,8 @@ async fn hold_in_custody(
 }
 
 /// Boxed inside a plain function: a second inline enqueue future would grow the caller's stack frame.
-fn defer_with_all_sources<'a, 'b: 'a>(
-    deps: &'a IntakeDeps<'b>,
+fn defer_with_all_sources<'a>(
+    deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
     Box::pin(defer_live_submission(deps, submission, true))

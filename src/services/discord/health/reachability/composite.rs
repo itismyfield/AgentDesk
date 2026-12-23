@@ -740,9 +740,6 @@ pub(in crate::services::discord) fn apply_relay_verdict_polarity(
     *status = status.worsen(super::super::snapshot::HealthStatus::Degraded);
 }
 
-/// The live 4987 §5.1 switch. Same shape as `execution_identity_mode`: a live
-/// `agentdesk.yaml` edit applies on next read without a restart, and an
-/// unreadable config falls back to the compiled default (`Structural`).
 pub(in crate::services::discord) fn relay_verdict_source() -> RelayVerdictSource {
     #[cfg(test)]
     if let Some(source) = composite_tests::relay_verdict_source_override() {

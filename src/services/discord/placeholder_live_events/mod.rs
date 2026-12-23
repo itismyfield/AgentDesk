@@ -20,7 +20,7 @@ mod recent_events;
 mod session_banner_claim;
 mod session_panel;
 mod slot_rehydration;
-mod status_events;
+pub(super) mod status_events;
 pub mod status_panel;
 pub mod subagent_panel;
 mod subagent_rollout;
@@ -123,16 +123,6 @@ pub(in crate::services::discord) use recent_events::RecentPlaceholderEvent;
 pub use status_events::{
     status_events_from_result, status_events_from_task_notification_with_tool_use_id,
     status_events_from_tool_result_with_id, status_events_from_tool_use_with_id,
-};
-// #3034: the bare (no-id) variants are consumed only by the `tests` submodule
-// (the prod path uses the `_with_id` variants above); a `#[cfg(test)]` re-export
-// keeps them visible to tests without an `unused_imports` warning in the lib
-// build.
-#[cfg(test)]
-pub(in crate::services::discord) use status_events::{
-    status_events_from_json_for_footer_mode, status_events_from_task_notification,
-    status_events_from_task_notification_xml_for_footer_mode, status_events_from_tool_result,
-    status_events_from_tool_use, status_events_from_tool_use_with_id_for_footer_mode,
 };
 
 pub(in crate::services::discord) use recent_events::events_from_json;

@@ -65,13 +65,6 @@ fn poll_at_most<F: Future>(future: &mut Pin<Box<F>>, polls: usize) -> bool {
     false
 }
 
-/// #5191 S1-prep baseline. A replace that is NOT committed preserves the turn
-/// for retry, and `bridge_epilogue_marks_watcher_delivered` therefore refuses to
-/// mark the watcher — the marker stays false end to end.
-///
-/// S1-fix must keep this false: a claim taken before the fork has to be ROLLED
-/// BACK here. If it ever reports true, the watcher is permanently suppressed for
-/// a turn that was never delivered, which is the slice's absolute-line failure.
 #[tokio::test]
 async fn driver_uncommitted_terminal_replace_leaves_the_watcher_unmarked_5191() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
