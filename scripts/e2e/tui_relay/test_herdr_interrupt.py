@@ -62,7 +62,7 @@ class HerdrInterrupt(HerdrCase):
                                provider_image_identity=("expected-native-image",))
         provider, shell = dict(pid=8050, ppid=8060), 8060
         with patch.object(herdr_interrupt, "_herdr_read", side_effect=[
-                {"snapshot": {"protocol": 22, "panes": [{"cwd": "/fixture/workspaces/claude", "pane_id": "p1"}]}},
+                {"snapshot": {"protocol": 22, "panes": [{"cwd": "/fixture/home/workspaces/claude", "pane_id": "p1"}]}},
                 {"process_info": {"shell_pid": shell, "pane_id": "p1", "foreground_processes": [{"pid": 8050}]}}]), \
              patch.object(herdr_interrupt, "_process", return_value=provider), \
              patch.object(herdr_interrupt, "_running_image_identity", return_value=("different-executable",)), \
