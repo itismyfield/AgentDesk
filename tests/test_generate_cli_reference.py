@@ -15,7 +15,6 @@ class NamingTests(unittest.TestCase):
     def test_kebab_case_matches_clap_derivation(self) -> None:
         cases = {
             "SendToAgent": "send-to-agent",
-            "Ismcptool": "ismcptool",
             "DiscordSendmessage": "discord-sendmessage",
             "ReleaseMigratePostgres": "release-migrate-postgres",
             "InputMode": "input-mode",
@@ -137,11 +136,11 @@ class RepositoryTests(unittest.TestCase):
         for required in (
             "send-to-agent",
             "health",
-            "machine-compare",
             "discord thread-create",
         ):
             self.assertIn(required, paths, required)
-        self.assertNotIn("query", paths)
+        for retired in ("query", "activity", "machine-compare", "cherry-merge", "monitoring", "ismcptool", "addmcptool"):
+            self.assertNotIn(retired, paths)
         by_path = {" ".join(command.path): command for command in self.flat}
         for name in ("send", "send-to-agent", "force-kill"):
             self.assertIn("loopback Full server", by_path[name].summary, name)
