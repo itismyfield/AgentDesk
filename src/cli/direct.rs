@@ -150,6 +150,7 @@ fn install_runner_config(path: &std::path::Path, config: &Config) -> Result<(), 
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
     let document = serde_json::json!({
+        "server": {},
         "database": {"enabled":true,"host":config.database.host,"port":config.database.port,"dbname":config.database.dbname},
         "cluster":config.cluster,
     });
