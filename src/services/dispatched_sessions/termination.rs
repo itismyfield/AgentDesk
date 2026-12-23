@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::discord_audit::{Event, record_intent, stage};
 use crate::db::dispatched_sessions::termination as termination_db;
 use crate::services::cluster::node_registry::force_kill::{LegacyPermit, changed};
 use crate::services::queue::CancelRegistry;
@@ -27,12 +28,14 @@ pub(super) struct ForceKillTermination {
     pub(super) detail: String,
 }
 
+type AuditOutcome = Option<&'static str>;
+
 #[cfg(unix)]
 async fn herdr_reply<R: CancelRegistry + 'static>(
     state: &AppState<R>,
     prepared: &Prepared<'_>,
     reason: &str,
-) -> Option<Reply> {
+) -> Option<(Reply, AuditOutcome)> {
     use super::herdr_kill::{HERDR_TERMINATE, HerdrKill, herdr_force_kill};
     let request = HerdrKill {
         hosted: prepared.hosted.as_ref(),
@@ -43,6 +46,10 @@ async fn herdr_reply<R: CancelRegistry + 'static>(
         pool: prepared.pool,
     };
     let outcome = herdr_force_kill(state, request, reason).await?;
+    let audited = match outcome.result {
+        "disabled" | "refused" | "gate_refused" | "not_sent" | "confirmation_required" => None,
+        result => Some(result),
+    };
     let termination = ForceKillTermination {
         result: outcome.result,
         detail: outcome.detail,
@@ -70,7 +77,7 @@ async fn herdr_reply<R: CancelRegistry + 'static>(
             }),
         ),
     };
-    Some((status, Json(body)))
+    Some(((status, Json(body)), audited))
 }
 
 /// What the session read and the forward fence settled for a force-kill run on this node.
@@ -92,8 +99,9 @@ pub async fn force_kill_cli<R: CancelRegistry + 'static>(
     headers: &HeaderMap,
     key: &str,
     permit: LegacyPermit,
+    caller: session_forwarding::AuditCaller,
 ) -> Reply {
-    run(state, headers, key, permit.options(), Some(&permit)).await
+    run(state, headers, key, permit.options(), Some(&permit), caller).await
 }
 
 pub(super) async fn run<R: CancelRegistry + 'static>(
@@ -102,15 +110,63 @@ pub(super) async fn run<R: CancelRegistry + 'static>(
     session_key: &str,
     options: &ForceKillOptions,
     permit: Option<&LegacyPermit>,
+    caller: session_forwarding::AuditCaller,
 ) -> Reply {
     let reason = options
         .reason
         .as_deref()
         .unwrap_or("force-kill API invoked");
-    let prepared = match prepare(state, headers, session_key, reason, permit, true).await {
+    let prepared = prepare(state, headers, session_key, reason, permit, caller, true);
+    let prepared = match prepared.await {
         Ok(prepared) => prepared,
         Err(reply) => return reply,
     };
+    let target = prepared.session_key.clone();
+    let mut detail = json!({"session_key":target});
+    if let Some(channel) = &prepared.runtime_channel_id {
+        detail["channel_id"] = json!(channel);
+    }
+    let pool = prepared.pool;
+    let actor = caller.actor(&mut detail);
+    detail["outcome"] = json!("attempted");
+    let key = format!("force_kill:{}", uuid::Uuid::new_v4());
+    let event = |detail| Event {
+        key: &key,
+        entity_type: "session",
+        entity_id: &target,
+        action: "force_kill",
+        actor,
+        detail,
+    };
+    let intent = match record_intent(pool, event(detail.clone())).await {
+        Ok(intent) => intent,
+        Err(error) => {
+            tracing::error!(%error, "could not persist force-kill audit intent");
+            return error_reply(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "could not persist force-kill audit intent; nothing was terminated",
+            );
+        }
+    };
+    let (reply, outcome) = execute_local(state, prepared, reason).await;
+    if let Some(outcome) = outcome {
+        detail["outcome"] = json!(outcome);
+        if let Err(error) = stage(pool, event(detail)).await {
+            tracing::error!(%error, "force-kill audit left to its recorded intent");
+            return reply;
+        }
+    }
+    if let Err(error) = intent.retire().await {
+        tracing::warn!(%error, "could not retire force-kill audit intent");
+    }
+    reply
+}
+
+async fn execute_local<R: CancelRegistry + 'static>(
+    state: &AppState<R>,
+    prepared: Prepared<'_>,
+    reason: &str,
+) -> (Reply, AuditOutcome) {
     #[cfg(unix)]
     if let Some(reply) = herdr_reply(state, &prepared, reason).await {
         return reply;
@@ -124,6 +180,7 @@ async fn prepare<'a, R>(
     session_key: &'a str,
     reason: &str,
     permit: Option<&LegacyPermit>,
+    caller: session_forwarding::AuditCaller,
     permit_forward: bool,
 ) -> Result<Prepared<'a>, Reply> {
     let requested_key = session_key;
@@ -143,7 +200,7 @@ async fn prepare<'a, R>(
         let local = forward_context.cluster_instance_id.as_deref();
         session_forwarding::enforce_receiver_fence(headers, owner, local)?;
         permit
-            .route(&forward_context, &record.execution, pool)
+            .route(&forward_context, &record.execution, pool, caller)
             .await?;
     } else if let ForwardResolution::Forward(target) =
         resolve_forwarded_session(&forward_context, headers, owner, pool).await?
@@ -151,13 +208,14 @@ async fn prepare<'a, R>(
         if !permit_forward {
             return Err(changed());
         }
-        return Err(session_forwarding::forward_force_kill(
+        let forwarded = session_forwarding::forward_force_kill(
             &forward_context,
             &target,
             &session_key,
             reason,
-        )
-        .await);
+            caller,
+        );
+        return Err(forwarded.await);
     }
 
     let provider = session_provider.as_deref().and_then(ProviderKind::from_str);
@@ -192,7 +250,9 @@ pub async fn stop_agent_process<R: CancelRegistry + 'static>(
     expected_nonce: &str,
     reason: &str,
 ) -> Reply {
-    let prepared = match prepare(state, &HeaderMap::new(), key, reason, None, false).await {
+    let headers = HeaderMap::new();
+    let caller = session_forwarding::AuditCaller::default();
+    let prepared = match prepare(state, &headers, key, reason, None, caller, false).await {
         Ok(prepared) => prepared,
         Err(reply) => return reply,
     };
@@ -203,14 +263,14 @@ pub async fn stop_agent_process<R: CancelRegistry + 'static>(
     {
         return changed();
     }
-    force_kill_process(state, prepared, reason).await
+    force_kill_process(state, prepared, reason).await.0
 }
 
 async fn force_kill_process<R: CancelRegistry>(
     state: &AppState<R>,
     prepared: Prepared<'_>,
     reason: &str,
-) -> Reply {
+) -> (Reply, AuditOutcome) {
     let Prepared {
         session_key,
         provider,
@@ -219,13 +279,10 @@ async fn force_kill_process<R: CancelRegistry>(
         execution,
         ..
     } = prepared;
-    let refused = || {
-        (
-            StatusCode::CONFLICT,
-            Json(
-                json!({"error": "no verified local process execution", "session_key": session_key}),
-            ),
-        )
+    let refused = |outcome: AuditOutcome| {
+        let body =
+            json!({"error": "no verified local process execution", "session_key": session_key});
+        ((StatusCode::CONFLICT, Json(body)), outcome)
     };
     let (Some(provider), Some(channel), Some(execution)) = (
         provider,
@@ -234,7 +291,7 @@ async fn force_kill_process<R: CancelRegistry>(
             .and_then(|id| id.parse::<u64>().ok()),
         execution,
     ) else {
-        return refused();
+        return refused(None);
     };
     let target = TurnLifecycleTarget {
         provider: Some(provider.clone()),
@@ -249,12 +306,12 @@ async fn force_kill_process<R: CancelRegistry>(
     let mut verdict =
         force_kill_verdict(state.health_registry.as_deref(), &target, Some(row)).await;
     if !verdict.bind_execution(&execution) {
-        return refused();
+        return refused(None);
     }
     #[cfg(all(any(test, feature = "test-support"), unix))]
     super::herdr_probe_tests::run_before_selection_probe().await;
     let Some(lock) = execution.lock(pool, None).await else {
-        return changed();
+        return (changed(), None);
     };
     let lifecycle = force_kill_turn_with_verdict(
         state.health_registry.as_deref(),
@@ -263,22 +320,23 @@ async fn force_kill_process<R: CancelRegistry>(
         classify_session_termination_reason(reason),
     )
     .await;
-    if lifecycle.host_guard_kept() || lifecycle.mailbox_foreground_free != Some(true) {
-        return refused();
+    if lifecycle.host_guard_kept() {
+        return refused(None);
+    }
+    if lifecycle.mailbox_foreground_free != Some(true) {
+        return refused(Some("incomplete"));
     }
     if lock.disconnect(&execution).await.is_err() {
-        return changed();
+        return (changed(), Some("incomplete"));
     }
-    (
-        StatusCode::OK,
-        Json(json!(ForceKillResponse {
-            ok: true,
-            tmux_killed: false,
-            inflight_cleared: lifecycle.inflight_cleared,
-            lifecycle_path: lifecycle.lifecycle_path,
-            queued_remaining: lifecycle.queue_depth,
-            queue_preserved: lifecycle.queue_preserved,
-            termination: None,
-        })),
-    )
+    let body = json!(ForceKillResponse {
+        ok: true,
+        tmux_killed: false,
+        inflight_cleared: lifecycle.inflight_cleared,
+        lifecycle_path: lifecycle.lifecycle_path,
+        queued_remaining: lifecycle.queue_depth,
+        queue_preserved: lifecycle.queue_preserved,
+        termination: None,
+    });
+    ((StatusCode::OK, Json(body)), Some("completed"))
 }

@@ -47,12 +47,13 @@ class MarkerIdentity(unittest.TestCase):
                     preserved = copy.deepcopy(original)
                     client = fixtures.LiveShapedDiscord(provider=driver.cell_provider(cell))
                     expected = smoke.expected_markers(fixtures.SCENARIOS, scenario_id, run)
+                    planned = smoke.planned_prompts(fixtures.SCENARIOS, scenario_id, run, cell)
                     accepted = []
                     real_wait = client.wait_for_message
 
                     def wait(channel_id, *, predicate, **kwargs):
                         found, observed = real_wait(channel_id, predicate=predicate, **kwargs)
-                        accepted.extend(marker for marker in expected if found and marker in found["content"])
+                        accepted.extend(marker for marker in planned if found and marker in found["content"])
                         return found, observed
 
                     with patch.object(fixtures, "RUN_ID", run), \
@@ -68,7 +69,7 @@ class MarkerIdentity(unittest.TestCase):
                                       if assertions.is_our_send(m) and marker in m["content"])
                         self.assertIn(marker, prompt["content"])
                         self.assertTrue(any(marker in str(item["spec"]) for item in result["assertions"]))
-                    self.assertEqual(accepted, expected)
+                    self.assertEqual(accepted, planned)
                     report = {"run_id": run, "cell": cell, "channel_id": fixtures.CHANNELS[cell],
                               "coverage_class_violations": [], "scenarios": [result]}
                     outcome = smoke.classify(report=report, scenario_id=scenario_id, cell=cell,

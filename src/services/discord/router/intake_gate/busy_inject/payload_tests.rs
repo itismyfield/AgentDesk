@@ -92,7 +92,8 @@ pub(in crate::services::discord::router) fn acp_child(
     let reply = if answer {
         let update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}});
         let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":execution,"update":update}});
-        let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}});
+        let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","usage":{
+            "inputTokens":20,"cachedReadTokens":3,"cachedWriteTokens":2,"outputTokens":7,"totalTokens":27}}});
         format!("{chunk}\n{done}\n")
     } else {
         String::new()

@@ -540,7 +540,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             ]
             with patch.object(sys, "argv", argv):
                 driver.main()
-        self.assertEqual(armed, [240])
+        self.assertEqual(armed, [300])
 
 
 if __name__ == "__main__":

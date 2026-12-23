@@ -519,3 +519,139 @@ async fn resume_failure_archives_the_replaced_cached_session_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow::Result<()> {
+    use super::{ExpiryTarget, expire_before_resume};
+    use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+    use crate::services::discord::prompt_builder::{DispatchProfile, load_channel_recent_context};
+    use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::ChannelId;
+    use std::time::{Duration, SystemTime};
+
+    let homes = crate::config::pin_runtime_host_for_test();
+    let cwd = homes.root.path().canonicalize()?;
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &cwd);
+    let codex_home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let mut number = 9_845_200;
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        for present in [true, false] {
+            number += 1;
+            let channel = ChannelId::new(number);
+            let channel_text = channel.to_string();
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = match provider {
+                ProviderKind::Claude => {
+                    crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates(
+                        &cwd,
+                        &id,
+                        Some(homes.claude_home.path()),
+                    )
+                    .unwrap()
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                }
+                _ => codex_home
+                    .join("sessions")
+                    .join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl")),
+            };
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}});
+            std::fs::write(&path, format!("{meta}\n"))?;
+            std::fs::File::open(&path)?
+                .set_modified(SystemTime::now() - Duration::from_secs(8 * 86_400))?;
+            let path = path.canonicalize()?;
+            let turn = |turn_id, question, started| PersistSessionTranscript {
+                turn_id,
+                session_key: None,
+                channel_id: Some(&channel_text),
+                agent_id: None,
+                provider: Some(provider.as_str()),
+                dispatch_id: None,
+                user_message: question,
+                assistant_message: "stored answer",
+                events: &[],
+                duration_ms: None,
+                turn_started_at_millis: started,
+            };
+            let (before, after) = (format!("before-{number}"), format!("after-{number}"));
+            assert!(persist_turn_db(Some(&pool), turn(&before, "earlier question", None)).await?);
+            let started = chrono::Utc::now().timestamp_millis();
+            let logical = format!("fixture-severed-{number}");
+            let key =
+                adk_session::build_namespaced_session_key(&shared.token_hash, &provider, &logical);
+            let transition = shared
+                .session_transition_locks
+                .acquire(channel)
+                .await
+                .unwrap();
+            let (mut session, mut memento, mut reason) = (Some(id.clone()), true, "resume");
+            let expired = expire_before_resume(
+                &shared,
+                &provider,
+                channel,
+                ExpiryTarget {
+                    mode: crate::services::turn_host::ExecutionMode::NonTerminal,
+                    cwd: cwd.to_str().unwrap(),
+                    key: Some(&key),
+                    logical: Some(&logical),
+                    transition: &transition,
+                    current: None,
+                    queued: None,
+                },
+                (&mut session, &mut memento, &mut reason),
+            )
+            .await;
+            assert_eq!(expired, Ok(true), "{provider:?}");
+            if !present {
+                std::fs::remove_file(&path)?;
+            }
+            let load = || {
+                load_channel_recent_context(
+                    Some(&pool),
+                    channel,
+                    None,
+                    true,
+                    false,
+                    false,
+                    DispatchProfile::Full,
+                    None,
+                    None::<&()>,
+                    false,
+                )
+            };
+            let first = load().await.unwrap();
+            assert_eq!(
+                first.audit_reason,
+                "context_severed;pairs=1;previous_session=true"
+            );
+            assert!(first.rendered_context.contains("earlier question"));
+            assert!(first.rendered_context.contains(&id));
+            assert_eq!(
+                first.rendered_context.contains(path.to_str().unwrap()),
+                present,
+                "{provider:?}"
+            );
+            assert!(
+                persist_turn_db(
+                    Some(&pool),
+                    turn(&after, "expiring question", Some(started))
+                )
+                .await?,
+                "the turn that found the expiry stays in its channel's history"
+            );
+            let next = load().await.unwrap();
+            assert_eq!(next.pair_count, 2, "{provider:?}");
+            assert!(!next.rendered_context.contains(&id));
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}

@@ -115,10 +115,10 @@ class LiveShapedDiscord:
             self._post(marker, author=self.provider_bot)
             self._post(f"🆕 새 세션 시작\n\n{marker}", author=self.provider_bot)
         elif marker.endswith(":AFTER_CLEAR]") and self.secret:
-            # The restored context lets the new session recall the secret; that is allowed now.
             self._post(f"{marker}\n{self.secret}", author=self.answer_author)
+            self._post(sessions.first_summary(self.after_clear), author=self.provider_bot)
         else:
-            self._post(marker, author=self.answer_author)
+            self._post(sessions.answer(marker, self.secret, self.after_clear), author=self.answer_author)
         return sent
 
     def write_first_prompt(self, prompt):
@@ -293,7 +293,6 @@ class TurnSmokeFromCollectedEvidence(unittest.TestCase):
         self.assertNotIn("body not delivered", detail)
 
     def test_claude_body_withheld_after_clear_fails_with_zero_deliveries(self):
-        # Claude live record: after !clear only the completion chrome reached Discord.
         result = run_live_shaped("E-50", "claude-pipe", after_clear="withhold")
 
         self.assertEqual(result["status"], "fail")
@@ -1466,7 +1465,7 @@ class DriverIntegrationTests(unittest.TestCase):
                 self.assertEqual(set(result["clear_provider_sessions"]), {"before_clear", "after_clear"})
                 checks = [next(iter(row["spec"])) for row in result["assertions"]
                           if "post_scenario_cell_idle" not in row["spec"]]
-                self.assertEqual(checks[-4:], list(clear_fresh_session.ASSERTION_OPS))
+                self.assertEqual(checks[-6:], list(clear_fresh_session.ASSERTION_OPS))
 
     def test_unchanged_native_id_fails_on_each_herdr_cell(self):
         for cell in ("claude-herdr", "codex-herdr"):
@@ -1479,13 +1478,13 @@ class DriverIntegrationTests(unittest.TestCase):
         for behavior, reason in (("resumed_history", "provider session was reused"),
                                  ("no_restore", "lacks the restored prior-conversation block"),
                                  ("restore_without_t1", "lacks the pre-clear turn"),
+                                 *sessions.RESTORE_FAILURES,
                                  ("no_transcript", "expected one Claude transcript")):
             with self.subTest(behavior=behavior):
                 result = self.collect("claude-herdr", behavior)
                 self.assertEqual(result["status"], "fail")
                 self.assertIn(reason, result["reason"])
-                sessions = result["clear_provider_sessions"]
-                self.assertNotEqual(sessions["before_clear"], sessions["after_clear"])
+                self.assertEqual(len({s["session_id"] for s in result["clear_provider_sessions"].values()}), 2)
 
     def test_pipe_run_keeps_original_inputs_without_identity_reads(self):
         with patch.object(LiveShapedDiscord, "session_evidence", side_effect=AssertionError("pipe identity read")):

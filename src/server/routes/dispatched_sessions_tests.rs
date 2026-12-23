@@ -776,6 +776,112 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
         });
 }
 
+#[test]
+fn force_kill_audits_the_resolved_target_and_verified_actor_once_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().build().unwrap();
+    crate::services::provider::cancel_token_cleanup::executor::with_real_pid_kill(|| {
+        runtime.block_on(audited_process_force_kills())
+    });
+}
+
+async fn audited_process_force_kills() {
+    use crate::services::process::reaping::CommandReapExt;
+    use axum::body::Body;
+    use std::process::{Command, Stdio};
+    use tower::ServiceExt;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let (shared, registry) = host_runtime::runtime(&pool).await;
+    let mut state = pg_route_state(pool.clone(), None);
+    state.health_registry = Some(registry);
+    for (index, (authenticated, outcome)) in [
+        (false, "completed"),
+        (true, "completed"),
+        (true, "incomplete"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channel = 864_600_000_000_000_100 + index as u64;
+        let key = format!("fixture:AgentDesk-claude-audit-{index}");
+        let turn = poise::serenity_prelude::ChannelId::new(channel);
+        let token = host::nameless_turn(&shared, turn).await;
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, active_turn_nonce,
+                                   thread_channel_id, last_heartbeat)
+             VALUES ($1, 'claude', 'turn_active', $2, $3, NOW())",
+        )
+        .bind(&key)
+        .bind(token.turn_nonce())
+        .bind(channel.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        if outcome == "incomplete" {
+            sqlx::query("ALTER TABLE sessions ADD CHECK (status <> 'disconnected') NOT VALID")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        Arc::make_mut(&mut state.config).server.auth_token =
+            authenticated.then(|| "fixture-bearer".into());
+        let app =
+            crate::server::routes::compose_api_router(state.clone()).with_state(state.clone());
+        let force_kill = async |target: &str| {
+            let mut request = axum::http::Request::post(format!("/sessions/{target}/force-kill"))
+                .header("content-type", "application/json")
+                .header("X-Agent-Id", "unverified-claim");
+            if authenticated {
+                request = request.header("authorization", "Bearer fixture-bearer");
+            }
+            let body = Body::from(r#"{"reason":"private operator note"}"#);
+            let response = app.clone().oneshot(request.body(body).unwrap());
+            response.await.unwrap().status()
+        };
+        let audits = async || -> Vec<(String, String, String, serde_json::Value)> {
+            sqlx::query_as(
+                "SELECT entity_type, entity_id, actor, detail FROM audit_logs
+                 WHERE action = 'force_kill' ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(force_kill("missing:absent").await, StatusCode::NOT_FOUND);
+        assert_eq!(force_kill(&key).await, StatusCode::CONFLICT);
+        assert!(host::mailbox_turn_active(&shared, turn).await);
+        assert_eq!(audits().await.len(), index, "a refusal is not audited");
+
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn_reaping()
+            .unwrap();
+        token.store_child_pid(child.id());
+        let (expected, stored) = match outcome {
+            "completed" => (StatusCode::OK, "disconnected"),
+            _ => (StatusCode::CONFLICT, "turn_active"),
+        };
+        assert_eq!(force_kill(&key).await, expected, "{outcome}");
+        assert!(!child.wait().unwrap().success(), "{outcome}");
+        assert_eq!(dispatched_row(&pool, &key).await["status"], stored);
+        let mut detail = serde_json::json!({"session_key": key, "channel_id": channel.to_string(), "outcome": outcome});
+        let actor = if authenticated {
+            "api:server-admin"
+        } else {
+            detail["auth_strength"] = serde_json::json!("none");
+            "api:unauthenticated"
+        };
+        let rows = audits().await;
+        assert_eq!(rows.len(), index + 1, "{outcome}");
+        assert_eq!(rows[index], ("session".into(), key, actor.into(), detail));
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn fenced_late_hook_skips_the_status_change_hook_pg() {
     let pg_db = TestPostgresDb::create().await;

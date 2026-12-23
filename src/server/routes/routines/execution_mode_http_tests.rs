@@ -175,6 +175,84 @@ fn conditional_router(state: AppState) -> Router {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn run_now_audits_each_accepted_claim_and_its_verified_actor_pg() {
+    let scripts = tempfile::tempdir().unwrap();
+    std::fs::write(
+        scripts.path().join("daily.js"),
+        "agentdesk.routines.register({name:'daily',tick(){return {action:'complete'};}});",
+    )
+    .unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut state = conditional_state(pool.clone(), scripts.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let (status, _, created) = conditional_request(
+        &conditional_router(state.clone()),
+        "POST",
+        "/api/routines",
+        "100.64.0.1:1",
+        r#"{"script_ref":"daily.js","discord_thread_id":"864600000000000001"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["routine"]["id"].as_str().unwrap();
+    let path = format!("/api/routines/{id}/run-now");
+    let running = store.claim_run_now(id).await.unwrap().unwrap();
+    let (status, _, _) = conditional_request(
+        &conditional_router(state.clone()),
+        "POST",
+        &path,
+        "100.64.0.1:1",
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    store
+        .finish_run(&running.run_id, None, None, None, None)
+        .await
+        .unwrap();
+    for (index, authenticated) in [false, true].into_iter().enumerate() {
+        Arc::make_mut(&mut state.config).server.auth_token =
+            authenticated.then(|| "fixture-bearer".into());
+        let app = conditional_router(state.clone());
+        let mut request = Request::post(&path).header("X-Agent-Id", "unverified-claim");
+        if authenticated {
+            request = request.header(header::AUTHORIZATION, "Bearer fixture-bearer");
+        }
+        let response = app
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let outcome: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 128 * 1024).await.unwrap())
+                .unwrap();
+        let run_id = &outcome["outcome"]["run_id"];
+        let mut detail =
+            json!({"routine_id":id, "run_id":run_id, "channel_id":"864600000000000001"});
+        let actor = if authenticated {
+            "api:server-admin"
+        } else {
+            detail["auth_strength"] = json!("none");
+            "api:unauthenticated"
+        };
+        let rows: Vec<(String, String, String, Value)> = sqlx::query_as("SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action='run_now' ORDER BY id").fetch_all(&pool).await.unwrap();
+        assert_eq!(rows.len(), index + 1);
+        assert_eq!(
+            rows[index],
+            (
+                "channel".into(),
+                "864600000000000001".into(),
+                actor.into(),
+                detail
+            )
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn routine_claim_omits_inactive_placement_and_follows_channel_policy_pg() {
     use crate::services::cluster::intake_router_hook::{
         IntakeRouterDecision, IntakeRoutingMode, ObservedIntakeOutcome, pg_tests::ctx_for_channel,
@@ -1101,6 +1179,8 @@ mod placement {
         let cfg = Arc::make_mut(&mut worker.config);
         cfg.cluster.instance_id = worker.cluster_instance_id.clone();
         cfg.routines.dir = remote.path().into();
+        let local_origin = format!("http://localhost:{}", state.config.server.port);
+        let direct = conditional_router(state.clone());
         let app = conditional_router(state).layer(axum::middleware::map_request(
             |mut request: Request<Body>| async move {
                 if !request.uri().path().contains("/hook/") {
@@ -1142,6 +1222,22 @@ mod placement {
             assert_eq!(outcome["action"], "complete", "{result}");
             if hook {
                 assert_eq!(send().await.2["reason"], "duplicate_delivery");
+            }
+            let audits: Vec<(String, String)> = sqlx::query_as("SELECT actor, entity_id FROM audit_logs WHERE action = 'run_now' AND detail->>'routine_id' = $1").bind(id).fetch_all(&f.pool).await.unwrap();
+            if hook {
+                assert!(audits.is_empty());
+            } else {
+                assert_eq!(audits, vec![("api:server-admin".into(), f.channel.clone())]);
+                let request = Request::post(&path)
+                    .header(header::ORIGIN, local_origin)
+                    .header("x-agentdesk-origin-server-admin", "1")
+                    .extension(ConnectInfo("127.0.0.1:1".parse::<SocketAddr>().unwrap()))
+                    .body(Body::empty())
+                    .unwrap();
+                let response = direct.oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let rows: Vec<String> = sqlx::query_scalar("SELECT actor FROM audit_logs WHERE action='run_now' AND detail->>'routine_id'=$1 ORDER BY id").bind(id).fetch_all(&f.pool).await.unwrap();
+                assert_eq!(rows, ["api:server-admin", "api:unauthenticated"]);
             }
             server.abort();
             lease.unlock().await.unwrap();

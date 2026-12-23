@@ -130,6 +130,10 @@ pub async fn force_kill_session(
     };
     use crate::services::dispatched_sessions;
     use axum::{extract::FromRequest, response::IntoResponse};
+    let caller = crate::api_caller_observability::RequestPrincipal::audit_caller(
+        request.extensions().get(),
+        &headers,
+    );
     let media = headers.get("content-type").and_then(|v| v.to_str().ok());
     if matches!(media, Some(CLI_MEDIA | FORWARD_MEDIA)) {
         let context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
@@ -137,7 +141,7 @@ pub async fn force_kill_session(
             Ok(permit) => permit,
             Err(reply) => return reply.into_response(),
         };
-        return dispatched_sessions::force_kill_cli(&state, &headers, &session_key, permit)
+        return dispatched_sessions::force_kill_cli(&state, &headers, &session_key, permit, caller)
             .await
             .into_response();
     }
@@ -145,7 +149,7 @@ pub async fn force_kill_session(
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
-    dispatched_sessions::force_kill_session(State(state), headers, Path(session_key), body)
+    dispatched_sessions::force_kill_session(State(state), headers, Path(session_key), body, caller)
         .await
         .into_response()
 }

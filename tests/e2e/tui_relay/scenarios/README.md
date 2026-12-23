@@ -271,7 +271,7 @@ To override the defaults, set these variables before deployment:
 | --- | --- | --- |
 | `AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL` | `claude-herdr` | Selects the E-1 relay cell and, for a Claude cell, E-50 (60 seconds per prompt turn). |
 | `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL` | `codex-herdr` | Selects the E-51 cell. An unconfigured cell is skipped. |
-| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S` | 150 | Caps the entire E-51 run, including `!clear`, in seconds. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S` | 200 | Caps the entire E-51 run, including `!clear`, in seconds. |
 | `AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S` | 600 | Bounds the wait for startup recovery in seconds. A timeout records a coverage gap, not a failure. |
 | `AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES` | 500 | Limits the [post-restart log sample](../../../../scripts/e2e/post_deploy_smoke_log.sh) to this many recent lines. |
 | `AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT` | 5 | Triggers a finding at this many fail-closed WARN lines in the sample. |

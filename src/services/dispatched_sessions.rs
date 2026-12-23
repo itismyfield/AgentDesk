@@ -261,8 +261,9 @@ pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'sta
     headers: HeaderMap,
     Path(session_key): Path<String>,
     Json(body): Json<ForceKillOptions>,
+    caller: session_forwarding::AuditCaller,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    termination::run(&state, &headers, &session_key, &body, None).await
+    termination::run(&state, &headers, &session_key, &body, None, caller).await
 }
 
 #[derive(Deserialize)]

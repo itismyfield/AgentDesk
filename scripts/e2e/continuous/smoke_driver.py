@@ -135,10 +135,11 @@ def run(args, config, spawn=subprocess.run):
             host_args += ["--herdr-allowed-degraded-reason", pattern]
     run_id = f"{args.run_id}-{args.scenario}-{harness_cell}"
     markers = smoke.expected_markers(SCENARIOS, args.scenario, run_id)
+    prompts = smoke.planned_prompts(SCENARIOS, args.scenario, run_id, harness_cell)
     remaining, limit = json.loads(args.budget), cell["turn_tokens"]
     # The reservation must hold the whole worst-case plan before the first prompt; each turn is then gated.
-    if (not markers or type(limit) is not int or limit <= 0 or remaining["turns"] < len(markers)
-            or remaining["tokens"] < len(markers) * limit or remaining["time_s"] < cell["deadline_s"]):
+    if (not markers or type(limit) is not int or limit <= 0 or remaining["turns"] < len(prompts)
+            or remaining["tokens"] < len(prompts) * limit or remaining["time_s"] < cell["deadline_s"]):
         return refuse("BUDGET_TOO_SMALL_FOR_SCENARIO")
     relay = [sys.executable, str(REPO / "scripts/e2e/post_deploy_turn_smoke.py"), "preflight", "--failure-json",
              "--base-url", host["base_url"], "--cell", harness_cell, "--channel-id", channel,
@@ -156,7 +157,7 @@ def run(args, config, spawn=subprocess.run):
         write_json(out / "plan.json", {"run_id": run_id, "markers": markers, "channel_id": channel})
     except (OSError, channel_lock.LeaseError):
         return refuse("EVIDENCE_UNWRITABLE")
-    gate = turn_gate.TurnGate(budget.TurnGuard(remaining), provider, markers, limit,
+    gate = turn_gate.TurnGate(budget.TurnGuard(remaining), provider, prompts, limit,
                               lambda: _transcripts(compare, host, provider, channel), cell.get("usage_wait_s", 20))
     driver_rc = _harness(smoke.cell_driver, gate, out / "relay.log", [
         "--base-url", host["base_url"], "--cell", harness_cell, "--channel-id", channel,
