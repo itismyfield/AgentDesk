@@ -7,7 +7,6 @@ pub struct TuiOConfig {
     pub writer: WriterChannelsConfig,
     pub tool_cards: ToolCardsConfig,
     pub turn: crate::services::tui_o::turn_mode::TurnConfig,
-    /// Operator channel for writer alarms; absent keeps them to health and logs.
     pub alert_channel_id: Option<u64>,
 }
 
