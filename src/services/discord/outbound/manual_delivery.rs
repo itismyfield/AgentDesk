@@ -6,6 +6,7 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, CreateMessage};
 use sqlx::PgPool;
 
+use super::transport::parse_channel_id;
 use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
 use crate::domain::bot_role::UtilityBotRole;
 pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
@@ -16,11 +17,11 @@ use crate::services::discord::http::{classify_discord_post_error, dispatch_chann
 use crate::services::discord::outbound::delivery::{
     deliver_outbound as deliver_v3_outbound, first_raw_message_id,
 };
-use crate::services::discord::outbound::message::{DiscordOutboundMessage, OutboundTarget};
+use crate::services::discord::outbound::message::DiscordOutboundMessage;
 use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
 use crate::services::discord::outbound::{
-    DISCORD_HARD_LIMIT_CHARS, DISCORD_SAFE_LIMIT_CHARS, DiscordOutboundClient, OutboundDedupClaim,
-    OutboundDedupReservation, OutboundDedupWait, OutboundDeduper, outbound_fingerprint,
+    DISCORD_HARD_LIMIT_CHARS, DiscordOutboundClient, OutboundDedupClaim, OutboundDedupReservation,
+    OutboundDedupWait, OutboundDeduper, outbound_fingerprint,
 };
 
 #[cfg(test)]
@@ -117,6 +118,15 @@ pub(super) enum ManualDeliveryOutcome {
 }
 
 impl ManualDeliveryOutcome {
+    fn from_post_error(error: DispatchMessagePostError) -> Self {
+        let detail = error.to_string();
+        if error.is_transient() {
+            Self::Failed { detail }
+        } else {
+            Self::Refused { detail }
+        }
+    }
+
     pub(super) fn failure_status(&self) -> &'static str {
         match self {
             Self::Conflict { .. } => "409 Conflict",
@@ -138,15 +148,7 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = target_channel
-            .parse::<u64>()
-            .map(ChannelId::new)
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("invalid discord channel id {target_channel}: {error}"),
-                )
-            })?;
+        let channel_id = parse_channel_id(target_channel)?;
         dispatch_channel_message(
             &self.http,
             channel_id,
@@ -162,24 +164,15 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         target_channel: &str,
         content: &str,
         nonce: &str,
-        enforce_nonce: bool,
     ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = target_channel
-            .parse::<u64>()
-            .map(ChannelId::new)
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("invalid discord channel id {target_channel}: {error}"),
-                )
-            })?;
+        let channel_id = parse_channel_id(target_channel)?;
         crate::services::discord::http::dispatch_channel_message_with_policy(
             &self.http,
             channel_id,
             CreateMessage::new()
                 .content(content)
                 .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
-                .enforce_nonce(enforce_nonce),
+                .enforce_nonce(true),
             self.untrusted_text,
         )
         .await
@@ -231,15 +224,7 @@ impl ManualOutboundClient for SerenityManualOutboundClient {
         summary: Option<&str>,
         nonce: Option<&str>,
     ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = target_channel
-            .parse::<u64>()
-            .map(ChannelId::new)
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("invalid discord channel id {target_channel}: {error}"),
-                )
-            })?;
+        let channel_id = parse_channel_id(target_channel)?;
         let (inline, attachment) = build_long_message_attachment(content, summary);
         let mut message = CreateMessage::new().content(inline).add_file(attachment);
         if let Some(nonce) = nonce {
@@ -288,23 +273,11 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
         )
         .await
     } else {
-        let target = match parse_channel_id_for_manual(channel_id) {
-            Ok(channel) => OutboundTarget::Channel(channel),
-            Err(outcome) => return outcome,
+        let target = match parse_channel_id(channel_id) {
+            Ok(channel) => channel,
+            Err(error) => return ManualDeliveryOutcome::from_post_error(error),
         };
-        deliver_manual_v3_text(
-            client,
-            dedup,
-            target,
-            channel_id,
-            bot,
-            content,
-            summary,
-            delivery_id,
-            create_nonce,
-            content_len > DISCORD_SAFE_LIMIT_CHARS,
-        )
-        .await
+        deliver_manual_v3_text(client, dedup, target, content, summary, create_nonce).await
     };
     finish_manual_delivery(reservation, result)
 }
@@ -381,12 +354,12 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
         id.clone(),
         id,
         content,
-        OutboundTarget::Channel(channel),
+        channel,
         DiscordOutboundPolicy::preserve_inline_content(),
     )
-    .with_create_nonce(nonce, true);
+    .with_create_nonce(nonce);
     let dedup = crate::services::discord::outbound::shared_outbound_deduper();
-    match deliver_v3_outbound(client, dedup, message, None).await {
+    match deliver_v3_outbound(client, dedup, message).await {
         DeliveryResult::Sent { messages, .. } | DeliveryResult::Fallback { messages, .. } => {
             first_raw_message_id(&messages)
         }
@@ -402,54 +375,24 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
     .ok_or_else(|| "Discord accepted the notice without a message receipt".to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
-    target: OutboundTarget,
-    target_label: &str,
-    bot: &str,
+    target: ChannelId,
     content: &str,
     summary: Option<&str>,
-    delivery_id: Option<ManualOutboundDeliveryId<'_>>,
     create_nonce: Option<String>,
-    preserve_inline_content: bool,
 ) -> ManualDeliveryOutcome {
-    let policy = if preserve_inline_content {
-        DiscordOutboundPolicy::preserve_inline_content()
-    } else {
-        DiscordOutboundPolicy::review_notification()
-    }
-    .without_idempotency();
-    let (correlation_id, semantic_event_id) = delivery_id
-        .map(|delivery_id| {
-            // Issue #2363: prefix the v3 correlation_id with the bot
-            // identity so structurally-equal external delivery ids cannot
-            // poison sends across different producer bots. The v3 dedup
-            // key already includes target, but not bot, and external
-            // `/api/discord/send` callers can supply arbitrary
-            // (correlation_id, semantic_event_id) pairs.
-            (
-                format!("bot:{bot}::{}", delivery_id.correlation_id),
-                delivery_id.semantic_event_id.to_string(),
-            )
-        })
-        .unwrap_or_else(|| {
-            (
-                format!("manual:no-idempotency:bot:{bot}:{target_label}"),
-                "manual:no-idempotency".to_string(),
-            )
-        });
-    let mut outbound_msg =
-        DiscordOutboundMessage::new(correlation_id, semantic_event_id, content, target, policy);
+    let policy = DiscordOutboundPolicy::preserve_inline_content().without_idempotency();
+    let mut outbound_msg = DiscordOutboundMessage::new("manual", "manual", content, target, policy);
     if let Some(nonce) = create_nonce {
-        outbound_msg = outbound_msg.with_create_nonce(nonce, true);
+        outbound_msg = outbound_msg.with_create_nonce(nonce);
     }
     if let Some(summary) = summary.map(str::trim).filter(|value| !value.is_empty()) {
         outbound_msg = outbound_msg.with_summary(summary.to_string());
     }
 
-    match deliver_v3_outbound(client, dedup, outbound_msg, None).await {
+    match deliver_v3_outbound(client, dedup, outbound_msg).await {
         DeliveryResult::Sent { messages, .. } => ManualDeliveryOutcome::Sent {
             message_id: first_raw_message_id(&messages).unwrap_or_default(),
             delivery: None,
@@ -463,17 +406,11 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
             delivery: Some(match fallback_used {
                 FallbackUsed::LengthCompacted => "truncated",
                 FallbackUsed::MinimalFallback => "minimal_fallback",
-                FallbackUsed::LengthSplit => "chunked",
-                FallbackUsed::FileAttachment => "summary+txt",
-                FallbackUsed::ParentChannel => "parent_channel",
             }),
         },
         DeliveryResult::Duplicate {
             existing_messages, ..
         } => ManualDeliveryOutcome::Sent {
-            // Issue #2363: surface the prior message id so retry callers
-            // (e.g. announce-bot transcript driver) don't fail on an empty
-            // numeric body when the v3 layer dedupes structurally.
             message_id: first_raw_message_id(&existing_messages).unwrap_or_default(),
             delivery: Some("duplicate"),
         },
@@ -504,15 +441,6 @@ fn finish_manual_delivery(
     result
 }
 
-fn parse_channel_id_for_manual(channel_id: &str) -> Result<ChannelId, ManualDeliveryOutcome> {
-    channel_id
-        .parse::<u64>()
-        .map(ChannelId::new)
-        .map_err(|error| ManualDeliveryOutcome::Failed {
-            detail: format!("invalid discord channel id {channel_id}: {error}"),
-        })
-}
-
 async fn deliver_oversize<C: ManualOutboundClient>(
     client: &C,
     reservation: Option<&OutboundDedupReservation>,
@@ -522,9 +450,6 @@ async fn deliver_oversize<C: ManualOutboundClient>(
     summary: Option<&str>,
     create_nonce: Option<&str>,
 ) -> ManualDeliveryOutcome {
-    let failed = |error: DispatchMessagePostError| ManualDeliveryOutcome::Failed {
-        detail: error.to_string(),
-    };
     if UtilityBotRole::from_alias(bot).is_some_and(UtilityBotRole::uses_attachment_for_oversize) {
         return client
             .post_text_attachment(channel_id, content, summary, create_nonce)
@@ -533,7 +458,7 @@ async fn deliver_oversize<C: ManualOutboundClient>(
                 message_id,
                 delivery: Some("summary+txt"),
             })
-            .unwrap_or_else(failed);
+            .unwrap_or_else(ManualDeliveryOutcome::from_post_error);
     }
     let mut message_id = String::new();
     let confirmed = reservation.map_or(0, |r| r.confirmed);
@@ -545,7 +470,7 @@ async fn deliver_oversize<C: ManualOutboundClient>(
         let posted = if let Some(base_nonce) = create_nonce {
             let nonce = outbound_fingerprint(&[base_nonce, &index.to_string()]);
             client
-                .post_message_with_nonce(channel_id, &chunk, &nonce, true)
+                .post_message_with_nonce(channel_id, &chunk, &nonce)
                 .await
         } else {
             client.post_message(channel_id, &chunk).await
@@ -557,7 +482,7 @@ async fn deliver_oversize<C: ManualOutboundClient>(
                     detail: "missing Discord receipt".into(),
                 };
             }
-            Err(error) => return failed(error),
+            Err(error) => return ManualDeliveryOutcome::from_post_error(error),
         };
         if let Some(reservation) = reservation {
             reservation.confirm_chunk();
@@ -582,11 +507,6 @@ impl SerenityManualOutboundClient {
         dispatch_channel_message(&self.http, channel_id, message)
             .await
             .map(|message| message.id.get().to_string())
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    error.to_string(),
-                )
-            })
+            .map_err(classify_discord_post_error)
     }
 }

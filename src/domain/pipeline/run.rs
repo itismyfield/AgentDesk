@@ -208,6 +208,16 @@ impl Failure {
     }
 }
 
+impl Executor {
+    pub fn tool(&self) -> Option<&String> {
+        match self {
+            Self::Tool(call) => Some(&call.tool),
+            Self::Agent(by) => by.lane.as_ref(),
+            Self::Decision => None,
+        }
+    }
+}
+
 impl Run {
     pub fn at(&self, stage: &str, key: &str) -> bool {
         self.stage_id == stage && self.instance_key == key
@@ -219,6 +229,10 @@ impl Run {
 
     pub fn open(&self) -> bool {
         self.state != State::Settled
+    }
+
+    pub(super) fn fits(&self, digest: &str) -> bool {
+        self.input_digest.is_empty() || self.input_digest == digest
     }
 
     pub fn accepted(&self) -> bool {

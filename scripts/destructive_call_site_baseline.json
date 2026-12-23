@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "b07b6e072aeb0fa5c1ff7d770bef74a2d5e6e9d5",
+  "measured_at_sha": "d1e7cb8f7f9b78cdc9af3b53d1c3c6ca360883a3",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -33,7 +33,6 @@
         "src/services/discord/commands/control/managed_reset.rs": 1,
         "src/services/discord/commands/tmux_recreate.rs": 2,
         "src/services/discord/destructive_cancel_gate/idle_tmux_readiness.rs": 1,
-        "src/services/discord/health/o_transition/codex_census.rs": 1,
         "src/services/discord/router/message_handler/provider_dispatch/owner_input.rs": 1,
         "src/services/discord/router/message_handler/tui_followup.rs": 1,
         "src/services/discord/router/turn_start.rs": 1,
@@ -58,7 +57,6 @@
         "src/cli/doctor/orchestrator/service_manager.rs": 1,
         "src/services/claude/session_handoff/pinned_tmux.rs": 1,
         "src/services/claude_tui/input.rs": 1,
-        "src/services/claude_tui/tui_relay.rs": 3,
         "src/services/tui_input/submission_tmux.rs": 3,
         "src/services/tui_input/submission_tmux/guarded.rs": 4
       }
@@ -71,7 +69,6 @@
     "watcher_cancel": {
       "files": {
         "src/services/discord/health/recovery.rs": 1,
-        "src/services/discord/health/relay_state.rs": 1,
         "src/services/discord/inflight/destructive_commit.rs": 1,
         "src/services/discord/runtime_bootstrap/gateway_lease.rs": 1,
         "src/services/discord/task_supervisor/watcher_completion_tests.rs": 1,
@@ -149,7 +146,6 @@
         "src/server/routes/agents_setup.rs": 2,
         "src/server/worker_recovery.rs": 1,
         "src/services/agy_acp/child.rs": 1,
-        "src/services/agy_acp/session_files.rs": 2,
         "src/services/claude.rs": 1,
         "src/services/claude/herdr_turn.rs": 1,
         "src/services/claude/tui_session_launch.rs": 2,
@@ -189,7 +185,6 @@
         "src/services/discord/watchers/lifecycle/restore.rs": 1,
         "src/services/git/worktree_cleanup.rs": 1,
         "src/services/herdr_launch/runtime_marker.rs": 1,
-        "src/services/maintenance/jobs/hang_dump_cleanup.rs": 1,
         "src/services/memory/memento_writer_guard.rs": 1,
         "src/services/onboarding/mod.rs": 2,
         "src/services/session_host/herdr/policy/durable.rs": 1,
@@ -258,13 +253,12 @@
         "src/services/discord/footer_view_reconciler/mod.rs": 7,
         "src/services/discord/formatting/replace_long_message.rs": 1,
         "src/services/discord/formatting/restart_marker.rs": 1,
-        "src/services/discord/gateway.rs": 2,
         "src/services/discord/gateway/headless_exact.rs": 1,
-        "src/services/discord/gateway/outbound_messages.rs": 3,
+        "src/services/discord/gateway/outbound_messages.rs": 2,
         "src/services/discord/http.rs": 2,
         "src/services/discord/monitoring_status.rs": 2,
         "src/services/discord/outbound/delivery.rs": 1,
-        "src/services/discord/outbound/transport.rs": 2,
+        "src/services/discord/outbound/transport.rs": 4,
         "src/services/discord/outbound/turn_output_controller/transport.rs": 1,
         "src/services/discord/placeholder_controller.rs": 1,
         "src/services/discord/placeholder_controller/queued_card_gate.rs": 1,

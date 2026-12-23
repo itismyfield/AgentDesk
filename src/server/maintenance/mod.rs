@@ -198,6 +198,13 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             },
         ),
         job(
+            "storage.project_files",
+            DAY,
+            80,
+            WorkerLocal,
+            crate::services::project_engine::retention::sweep,
+        ),
+        job(
             "campaign.land_node_prune",
             HOUR,
             0,
@@ -744,6 +751,7 @@ mod registry_membership_tests {
                 "storage.frame_evidence_prune",
                 "tui_o_nightly_replay",
                 "rate_limit.codex_footer_quota",
+                "storage.project_files",
             ]
         );
     }
