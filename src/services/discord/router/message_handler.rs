@@ -247,7 +247,7 @@ pub(super) async fn finish_admitted_local(
     request: IntakeRequest,
     preserve_on_cancel: bool,
     queued: (
-        bool,
+        Option<std::time::Instant>,
         Option<crate::services::turn_orchestrator::QueuedRoute>,
         Option<OwnerTurn>,
     ),
