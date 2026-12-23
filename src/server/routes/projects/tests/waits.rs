@@ -159,7 +159,7 @@ async fn an_immediate_stop_ends_turns_and_lanes_and_closes_their_sessions_pg() {
     later["check_after_s"] = json!(3600);
     let rests = |runs: &Value| !runs[0]["check_after"].is_null();
     let told = |runs: &Value| runs[0]["evidence"]["cancel"] == true;
-    for id in ["thread", "resting", "called"] {
+    for id in ["thread", "resting", "busy"] {
         let (path, lane) = (format!("/projects/{id}"), format!("lane-{id}"));
         let hold = format!("{lane}.hold");
         if id != "thread" {
@@ -175,7 +175,7 @@ async fn an_immediate_stop_ends_turns_and_lanes_and_closes_their_sessions_pg() {
         }
         let stop = json!({"mode": "immediate", "reason": "점검"});
         world.site.done("POST", &format!("{path}/stop"), stop).await;
-        if id == "called" {
+        if id == "busy" {
             world.until("/project-runs", "runs", told).await;
             world.lift(&hold);
         }
