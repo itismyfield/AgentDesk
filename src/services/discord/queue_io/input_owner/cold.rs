@@ -4,7 +4,7 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxHandle,
     native_settlement::{AttemptId, StoreError},
     queued_head::v2::BeforeEffect,
-    queued_head::v2_types::AttemptSource,
+    queued_head::v2_types::{AttemptRef, AttemptSource},
 };
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ pub async fn v2_cold_observed<O: Send + 'static>(
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), String> {
-    observe(mailbox, now, clock, effect, None)
+    observe(mailbox, (now, clock), effect, None, None)
         .await
         .map_err(|failure| match failure {
             ColdFailure::BeforeLeaf(refusal) => refusal.into(),
@@ -44,18 +44,22 @@ pub(super) enum ColdFailure {
 
 pub(super) async fn observe<O: Send + 'static>(
     mailbox: &ChannelMailboxHandle,
-    now: u64,
-    clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
+    (now, clock): (u64, std::sync::Arc<dyn Fn() -> u64 + Send + Sync>),
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
     native_owner: Option<NativeOwner>,
+    reserved: Option<&AttemptRef>,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), ColdFailure> {
     use crate::services::claude_tui::owner_input;
     use std::sync::Mutex;
     let channel_owner = native_owner.is_some();
+    let reserved = reserved.cloned();
     let (key, original, frame, ledger, channel) = mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             let key = owner.active_attempt()?;
+            if reserved.is_some_and(|reserved| reserved != key) {
+                return Err("another attempt holds the queue front".into());
+            }
             if !matches!(key.attempt.provider.as_str(), "claude" | "codex")
                 || !matches!(key.attempt.target.host.as_str(), "tmux" | "herdr")
             {

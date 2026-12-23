@@ -15,7 +15,7 @@ use super::turn_summary::TurnSummaryRun;
 use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::session_host::adopted::parent_of;
 use crate::services::tui_o::shadow::identity::{
-    RecordFact, UnitContent, classify_with_version, codex_announced_body,
+    RecordFact, UnitContent, classify_with_version, codex_announced_body, codex_async_key,
 };
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
@@ -119,6 +119,7 @@ pub struct UnitDeriver {
     child: bool,
     classifier_prompts: HashMap<Option<SourceId>, OpenPrompts>,
     user_uploads: UserUploads,
+    started_bodies: HashSet<UnitKey>,
     owed_coords: Option<HashMap<OwedCoordKey, Option<SettledCoord>>>,
 }
 
@@ -151,6 +152,7 @@ impl UnitDeriver {
             child: false,
             classifier_prompts: HashMap::new(),
             user_uploads: UserUploads::default(),
+            started_bodies: HashSet::new(),
             owed_coords: None,
         }
     }
@@ -169,6 +171,13 @@ impl UnitDeriver {
             cards.restore(ledger);
         }
         self
+    }
+
+    pub(super) fn restore_started_bodies(
+        &mut self,
+        ledger: &crate::services::tui_o::store::ledger::LedgerState,
+    ) {
+        self.started_bodies = ledger.started_bodies(codex_async_key);
     }
 
     pub fn with_turn_summary(mut self, inputs: SummaryInputs) -> Self {
@@ -812,7 +821,8 @@ impl UnitDeriver {
         let identity_version = match projection {
             UnitProjection::Record(version) | UnitProjection::PhysicalEnd(version) => version,
         };
-        let normal = matches!(projection, UnitProjection::Record(_));
+        let normal = matches!(projection, UnitProjection::Record(_))
+            && !matches!(content, UnitContent::PayloadIfStarted(_));
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
             && unit_key.native_key.contains('#')
@@ -883,6 +893,11 @@ impl UnitDeriver {
             (UnitPlan::Excluded(reason), _, _) => Some(reason),
             (_, UnitKind::Body, UnitContent::Payload(text)) if is_no_reply_only(text) => {
                 Some("no_reply")
+            }
+            (_, _, UnitContent::PayloadIfStarted(_))
+                if !self.started_bodies.contains(&unit_key) =>
+            {
+                Some("pre_v14_codex_async_message")
             }
             _ => None,
         };

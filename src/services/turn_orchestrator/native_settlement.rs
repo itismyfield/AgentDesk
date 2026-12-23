@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(unix)]
+use super::queued_head::v2_types::ReplayEvidence;
+use super::queued_head::{QueueIdentity, v2_types::AttemptRef};
 use crate::services::tui_input::input_key::is_synthetic_headless_message_id_raw;
 use control::NativeControls;
 pub use control::{
@@ -120,6 +123,8 @@ pub enum SettlementEvent {
     Clear(ClearEvent),
     NativeControl(NativeControlEvent),
     CompactDrain,
+    #[cfg(unix)]
+    SweepReplays(ReplayEvidence),
 }
 
 #[cfg(unix)]
@@ -650,6 +655,16 @@ impl ChannelSettlement {
             SettlementEvent::Effect(event) => self.apply_effect(&mut next, event)?,
             SettlementEvent::Clear(event) => self.apply_clear(&mut next, event)?,
             SettlementEvent::NativeControl(event) => self.apply_native_control(&mut next, event)?,
+            #[cfg(unix)]
+            SettlementEvent::SweepReplays(evidence) => {
+                let draining = next.migration_drain.is_some();
+                let State {
+                    inputs, controls, ..
+                } = &mut next;
+                controls.sweep(&evidence, draining, |input| {
+                    is_synthetic_headless_message_id_raw(*input) && !inputs.contains_key(input)
+                })
+            }
             SettlementEvent::CompactDrain => {
                 next.migration_drain.is_some()
                     && next
@@ -964,6 +979,25 @@ impl State {
     fn live_mut(&mut self, id: &AttemptId) -> Option<&mut Attribution> {
         let attribution = self.attempts.get_mut(id)?.attribution.as_mut()?;
         attribution.channel.is_some().then_some(attribution)
+    }
+
+    fn replays<'a>(
+        &'a self,
+        key: &'a AttemptRef,
+        followers: &'a [QueueIdentity],
+    ) -> impl Iterator<Item = (u64, Refusal)> + 'a {
+        let members = std::iter::once(&key.identity).chain(followers);
+        let originals = members.flat_map(|m| m.sources.iter().map(|s| s.message_id));
+        originals.filter_map(|input| {
+            let refusal = match self.check_floor(input) {
+                Err(refusal) => refusal,
+                Ok(()) if self.inputs.get(&input).is_some_and(InputRecord::sent) => {
+                    Refusal::KeyAlreadyIssued
+                }
+                Ok(()) => return None,
+            };
+            Some((input, refusal))
+        })
     }
 
     fn check_floor(&self, input: u64) -> Result<(), Refusal> {
