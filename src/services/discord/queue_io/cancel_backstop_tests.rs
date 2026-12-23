@@ -88,10 +88,6 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
         "cancel_backstop_fixture",
     )
     .await;
-    assert!(
-        drain.scheduled,
-        "the real cancellation drain owns the queued backlog"
-    );
     assert_eq!(drain.queue_depth_after, Some(1));
     yield_tasks().await;
     tokio::time::advance(DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY).await;

@@ -1764,7 +1764,7 @@ async fn assert_row_keyed_force_kill_order(pool: &sqlx::PgPool) {
         session_key: &key,
         stored_provider: Some("claude"),
     };
-    let result = force_kill_turn_for_row::<Arc<HealthRegistry>>(
+    let result = force_kill_turn_for_row::<HealthRegistry>(
         None,
         &target,
         row,

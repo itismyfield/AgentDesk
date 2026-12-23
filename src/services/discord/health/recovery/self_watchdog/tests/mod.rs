@@ -268,7 +268,7 @@ fn runtime_stall_exits_three_times_before_external_observation_limit() {
     let (exit_tx, exit_rx) = mpsc::channel();
     let (probe_tx, probe_rx) = mpsc::channel();
     threads.0.push(std::thread::spawn(move || {
-        driver::run(
+        driver::run_with_clock(
             &policy,
             WatchdogMode::Enforce,
             WatchdogState::new(started),
@@ -293,6 +293,7 @@ fn runtime_stall_exits_three_times_before_external_observation_limit() {
                     exit_tx.send((reason, Instant::now())).unwrap();
                 },
             },
+            driver::SystemClock,
         );
     }));
     for _ in 0..4 {
@@ -465,7 +466,7 @@ fn observe_mode_keeps_actual_probes_without_dump_exit_or_post_deadline_spin() {
         let mut samples = Vec::new();
         // Stop only the test observer; production observe mode has no shutdown side effect.
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            driver::run(
+            driver::run_with_clock(
                 &policy,
                 WatchdogMode::Observe,
                 WatchdogState::new(started),
@@ -500,6 +501,7 @@ fn observe_mode_keeps_actual_probes_without_dump_exit_or_post_deadline_spin() {
                         exit_calls.2.fetch_add(1, Ordering::Relaxed);
                     },
                 },
+                driver::SystemClock,
             );
         }));
         let sentinel = stopped.is_err_and(|panic| panic.is::<ObservationComplete>());
