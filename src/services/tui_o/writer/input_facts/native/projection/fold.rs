@@ -255,12 +255,19 @@ pub(super) fn reduce(
                         opened_members.push(owner);
                     }
                 }
-                Edge::Closed { range, aborted, .. } => {
-                    last_boundary = range.1;
-                    if let Some(closing) = run.take() {
+                Edge::Closed {
+                    range,
+                    aborted,
+                    partial_refusal,
+                } => {
+                    if let Some(closing) = &run {
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
-                                && owned.run == closing
+                                && &owned.run == closing
+                                && results[i].is_none()
+                                && partial_refusal
+                                    .as_ref()
+                                    .is_none_or(|target| owned.row.as_ref() == Some(target))
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
@@ -275,6 +282,10 @@ pub(super) fn reduce(
                                 ));
                             }
                         }
+                    }
+                    if partial_refusal.is_none() {
+                        last_boundary = range.1;
+                        run = None;
                     }
                 }
             }
