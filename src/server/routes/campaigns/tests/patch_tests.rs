@@ -1742,7 +1742,6 @@ fn gate(id: &str, required: &[&str], satisfied: &[&str], awaiting_human: bool) -
            "awaiting_human": awaiting_human})
 }
 
-/// Completed, but its dependents must not start yet.
 fn unsettled(id: &str, field: &str, value: &str) -> Value {
     let mut node = node(id, "completed");
     node[field] = json!(value);
