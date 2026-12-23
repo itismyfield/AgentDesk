@@ -122,6 +122,57 @@ async fn manual_delivery_reports_missing_access_as_a_permanent_refusal() {
 }
 
 #[tokio::test]
+async fn oversize_manual_delivery_distinguishes_discord_refusal_from_retry() {
+    let content = "x".repeat(2001);
+    let channel = CHANNEL_ID.to_string();
+    let target = format!("channel:{CHANNEL_ID}");
+    for (code, status) in [(403, "422 Unprocessable Entity"), (503, "500 Internal Server Error")] {
+        let api = await_within(
+            MockDiscord::start_with(Arc::new(move |_, _| {
+                Some((code, serde_json::json!({"code":50001,"message":"test send rejection"})))
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        let client = production_manual_outbound_client(api.http.clone());
+        for bot in ["announce", "notify"] {
+            let (actual, body) = await_within(
+                send_resolved_manual_message(
+                    &client,
+                    &OutboundDeduper::new(),
+                    super::ResolvedManualMessage {
+                        channel_id_raw: CHANNEL_ID,
+                        target: &target,
+                        pg_pool: None,
+                        record_transcript: false,
+                        transcript_source_label: None,
+                        notification: super::ManualNotification {
+                            channel_id: &channel,
+                            content: &content,
+                            source: "routine-runtime",
+                            bot,
+                            summary: None,
+                            delivery_id: None,
+                            headless_nonce_enabled: false,
+                            attachment: None,
+                        },
+                    },
+                ),
+                WAIT_CAP,
+            )
+            .await;
+            assert_eq!(actual, status, "{bot}: {body}");
+            assert!(body.contains("test send rejection"), "{body}");
+        }
+        let requests = api.requests_for(CHANNEL_ID);
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("name=\"payload_json\""));
+        assert!(!requests[1].contains("name=\"payload_json\""));
+        assert!(api.successful_requests_for(CHANNEL_ID).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces() {
     let state = WireState::default();
     let payloads = state.payloads.clone();

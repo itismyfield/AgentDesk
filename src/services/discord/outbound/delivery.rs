@@ -971,6 +971,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compact_delivery_keeps_body_after_short_heading_and_prefers_late_newline() {
+        for (heading, keep_body) in [
+            ("경보🙂".to_owned(), true),
+            ("가".repeat(650), true),
+            ("가".repeat(950), false),
+        ] {
+            let client = MockClient::default();
+            let body = format!("{heading}\n{}", "b".repeat(2000));
+            let message = DiscordOutboundMessage::new(
+                "review",
+                "notify",
+                body,
+                OutboundTarget::Channel(ChannelId::new(123)),
+                DiscordOutboundPolicy::review_notification(),
+            );
+            let result = deliver_outbound(&client, &OutboundDeduper::new(), message, None).await;
+            assert!(matches!(result, DeliveryResult::Fallback { fallback_used: FallbackUsed::LengthCompacted, .. }));
+            let posts = client.posts();
+            assert_eq!(posts.len(), 1);
+            let content = &posts[0].1;
+            assert!(content.starts_with(&heading));
+            assert!(content.ends_with("\n\n[… truncated]"));
+            if keep_body {
+                assert!(content.contains("\nbbbbb"));
+                assert_eq!(discord_message_units(content), 1900);
+            } else {
+                assert_eq!(content, &format!("{heading}\n\n[… truncated]"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn v3_referenced_send_preserves_reference_and_dedupes() {
         let client = MockClient::default();
         let dedup = OutboundDeduper::new();
