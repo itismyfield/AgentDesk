@@ -42,13 +42,16 @@ with (p / "calls.jsonl").open("a") as out:
 sources = {
     "repos/offline/repo/actions/runs/7/attempts/1": "attempt.json",
     "repos/offline/repo/actions/runs/7/attempts/1/jobs?per_page=100": "jobs.json",
+    "repos/offline/repo/check-runs/812/annotations?per_page=100": "annotations.json",
     "repos/offline/repo/actions/jobs/901/logs": "job.log",
     "repos/offline/repo/actions/jobs/902/logs": "worker.log",
     "repos/offline/repo/actions/runs/7": "latest.json",
     "repos/offline/repo/pulls/42": "pull.json",
     "repos/offline/repo/actions/runs/7/artifacts?per_page=100": "artifacts.json",
 }
-if a[:1] == ["api"] and len(a) == 2 and a[1] in sources:
+if a[:1] == ["api"] and a[1] in sources:
+    if a[1].endswith("/logs") and "--allow-escape-sequences" not in a:
+        raise SystemExit(1)
     source = p / sources[a[1]]
     if not source.exists(): raise SystemExit(1)
     print(source.read_text(), end="")
@@ -63,7 +66,7 @@ else:
     def write(self, name, value):
         (self.directory / name).write_text(value if isinstance(value, str) else json.dumps(value))
 
-    def run_classifier(self, *, dry_run=True, attempt=1, timeout_minutes="45"):
+    def run_classifier(self, *, dry_run=True, attempt=1):
         for name, value in (("attempt.json", self.attempt), ("latest.json", self.latest),
                             ("pull.json", self.pull), ("job.log", self.log),
                             ("jobs.json", dict(total_count=len(self.jobs), jobs=self.jobs))):
@@ -72,7 +75,7 @@ else:
         env = {**os.environ, "PATH": str(self.directory) + os.pathsep + os.environ["PATH"],
                "FIXTURES": str(self.directory), "GITHUB_REPOSITORY": "offline/repo",
                "RUN_ID": "7", "RUN_ATTEMPT": str(attempt), "RERUN_DRY_RUN": str(int(dry_run)),
-               "GITHUB_STEP_SUMMARY": str(summary), "GUARDS_TIMEOUT_MINUTES": timeout_minutes}
+               "GITHUB_STEP_SUMMARY": str(summary)}
         result = subprocess.run(["bash", str(SCRIPT)], cwd=ROOT, env=env,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -81,38 +84,11 @@ else:
         self.calls = [json.loads(line) for line in (self.directory / "calls.jsonl").read_text().splitlines()] if (self.directory / "calls.jsonl").exists() else []
         return result.stdout
 
-    def assert_manual_timeout(self, **kwargs):
-        output = self.run_classifier(dry_run=False, **kwargs)
-        self.assertIn("decision=no-op:unknown", output)
-        self.assertIn("`suspected-job-timeout:manual-retry`", self.summary)
-        self.assertFalse((self.directory / "rerun").exists())
-        self.assertEqual(self.calls, [
-            ["api", "repos/offline/repo/actions/runs/7/attempts/1"],
-            ["api", "repos/offline/repo/actions/runs/7/attempts/1/jobs?per_page=100"],
-            ["api", "repos/offline/repo/actions/jobs/901/logs"]])
-
-    def test_observed_cancelled_guard_is_suspected_timeout_for_manual_retry(self):
-        self.assert_manual_timeout()
-
-    def test_cancelled_census_uses_shared_timeout_and_never_retries(self):
-        self.job["name"] = "Script checks runner (census)"
-        self.assert_manual_timeout()
-
-    def test_cancelled_run_reaches_the_timeout_classifier(self):
+    def test_cancelled_run_without_timeout_evidence_never_retries(self):
         self.attempt["conclusion"] = self.latest["conclusion"] = "cancelled"
-        self.assert_manual_timeout()
-
-    def test_timeout_boundary_is_inclusive_and_never_retries(self):
-        self.job["completed_at"] = "2026-11-08T06:07:18Z"
-        self.assert_manual_timeout()
-
-    def test_manual_cancel_before_timeout_is_not_labelled_timeout(self):
-        self.job["completed_at"] = "2026-11-08T06:07:17Z"
-        self.assertNotIn("suspected-job-timeout", self.run_classifier() + self.summary)
+        self.assertIn("decision=no-op:unknown", self.run_classifier(dry_run=False))
         self.assertFalse((self.directory / "rerun").exists())
-
-    def test_manual_cancel_after_timeout_is_still_never_retried(self):
-        self.assert_manual_timeout()
+        self.assertIn(["api", "repos/offline/repo/actions/jobs/901/logs", "--allow-escape-sequences"], self.calls)
 
     def test_unittest_failure_before_summary_vetoes_timeout(self):
         self.log = "2026-11-08T06:00:00Z FAIL: test_guard (tests.example.Guard.test_guard)\n" + CANCEL
@@ -173,7 +149,8 @@ except KeyboardInterrupt:
             "", "2026-11-08T06:00:00Z ",
             "Script checks runner (guards)\tRun script checks\t2026-11-08T06:00:00.0000000Z ",
         ) for line in progress.splitlines()) + CANCEL
-        self.assert_manual_timeout()
+        self.job["conclusion"] = "timed_out"
+        self.assertIn("decision=would-rerun:infra", self.run_classifier())
 
     def test_passing_compact_progress_does_not_veto_timeout(self):
         self.assert_progress_is_not_a_failure("....")
@@ -213,7 +190,7 @@ except KeyboardInterrupt:
         self.write("worker.log", CANCEL)
         self.assertIn("decision=no-op:unknown", self.run_classifier())
 
-    def test_suspected_timeout_blocks_retry_even_with_failed_worker(self):
+    def test_unconfirmed_cancellation_blocks_retry_even_with_failed_worker(self):
         self.jobs.append(dict(id=902, name="Rust tests (worker 0)", conclusion="failure"))
         self.write("worker.log", "The runner has received a shutdown signal.\n")
         self.write("artifacts.json", dict(total_count=0, artifacts=[]))
@@ -224,80 +201,68 @@ except KeyboardInterrupt:
         self.job["conclusion"] = "failure"
         self.assertNotIn("decision=would-rerun", self.run_classifier())
 
-    def test_missing_or_invalid_timestamps_are_not_labelled_timeout(self):
-        for started, completed in ((None, "2026-11-08T06:07:29Z"), ("bad", "bad"),
-                                   ("2026-11-08T06:07:29Z", "2026-11-08T05:22:18Z")):
-            with self.subTest(started=started, completed=completed):
-                self.job.update(started_at=started, completed_at=completed)
-                self.assertNotIn("suspected-job-timeout", self.run_classifier() + self.summary)
-
-    def test_missing_or_invalid_timeout_is_closed(self):
-        for minutes in ("", "0", "-1", "abc", "45.5"):
-            with self.subTest(minutes=minutes):
-                self.assertNotIn("suspected-job-timeout", self.run_classifier(timeout_minutes=minutes) + self.summary)
-
-    def test_caller_timeout_controls_diagnostic_threshold(self):
-        self.assertNotIn("suspected-job-timeout", self.run_classifier(timeout_minutes="60") + self.summary)
-
-    def test_missing_or_unsuitable_steps_are_not_labelled_timeout(self):
-        for steps in (None, [], [dict(name="Run script checks", status="completed", conclusion="success")],
-                      [dict(name="Run script checks", status="completed", conclusion="failure")]):
-            with self.subTest(steps=steps):
-                self.job["steps"] = steps
-                self.assertNotIn("suspected-job-timeout", self.run_classifier() + self.summary)
-
-    def test_failed_step_blocks_timeout_diagnosis_without_log_failure(self):
-        self.job["steps"][1]["conclusion"] = "failure"
-        self.assertNotIn("suspected-job-timeout", self.run_classifier() + self.summary)
-
-    def test_in_progress_job_is_not_labelled_timeout(self):
-        self.job["status"] = "in_progress"
-        self.assertNotIn("suspected-job-timeout", self.run_classifier() + self.summary)
-
-    def test_missing_cancellation_log_is_not_labelled_timeout(self):
-        self.log = TIMEOUT + "\n"
-        self.assertNotIn("suspected-job-timeout", self.run_classifier() + self.summary)
-
     def test_duplicate_timeout_guard_rows_are_closed(self):
         self.jobs.append(dict(self.job))
         self.assertIn("decision=no-op:unknown", self.run_classifier())
-        self.assertNotIn("suspected-job-timeout", self.summary)
+
+    def test_cancelled_windows_retry_requires_timeout_annotation(self):
+        self.job.update(name="Script checks runner (windows)",
+                        check_run_url="https://api.github.com/repos/offline/repo/check-runs/812")
+        self.write("annotations.json", [dict(annotation_level="failure", message="The operation was canceled.")])
+        self.assertIn("decision=no-op:unknown", self.run_classifier())
+        self.write("annotations.json", [dict(annotation_level="failure", message=TIMEOUT.replace("45m", "12m"))])
+        self.assertIn("decision=rerun-requested:infra", self.run_classifier(dry_run=False))
+        self.log += "FAILED (failures=1)\n"
+        self.assertIn("decision=no-op:regression", self.run_classifier())
+
+    def test_timed_out_windows_job_retries_once(self):
+        self.attempt["conclusion"] = self.latest["conclusion"] = "timed_out"
+        self.job.update(name="Script checks runner (windows)", conclusion="timed_out")
+        self.assertIn("decision=rerun-requested:infra", self.run_classifier(dry_run=False))
+        self.assertIn("decision=no-op:attempt-cap", self.run_classifier(attempt=2))
+        self.assertEqual(sum(call[:2] == ["run", "rerun"] for call in self.calls), 1)
+
+    def test_timeout_retry_is_blocked_by_an_independent_failure(self):
+        self.job.update(name="Script checks runner (windows)", conclusion="timed_out")
+        other = dict(id=902, name="Script checks runner (guards)", conclusion="failure")
+        self.jobs.append(other)
+        self.write("worker.log", "FAILED_CHECKS: Postgres migration checksum guard\n")
+        self.assertIn("decision=no-op:independent-failure", self.run_classifier(dry_run=False))
+        self.assertFalse((self.directory / "rerun").exists())
+        other["name"] = "CI required"
+        self.write("worker.log", "Script checks: scripts_windows: failure\n")
+        self.assertIn("decision=would-rerun:infra", self.run_classifier())
+
+    def test_explicit_timeout_retries_unless_regression(self):
+        self.log = "The job exceeded the maximum execution time of 45 minutes.\n"
+        self.assertIn("decision=would-rerun:infra", self.run_classifier())
+        self.log += "FAILED (failures=1)\n"
+        self.assertIn("decision=no-op:regression", self.run_classifier())
 
     def test_second_attempt_never_retries(self):
         self.assertIn("decision=no-op:attempt-cap", self.run_classifier(attempt=2))
         self.assertEqual(self.calls, [])
 
-    def test_new_attempt_cannot_make_suspected_timeout_retryable(self):
+    def test_confirmed_timeout_requires_current_attempt_and_pr_head(self):
+        self.job["conclusion"] = "timed_out"
         self.latest["run_attempt"] = 2
-        self.assert_manual_timeout()
-
-    def test_in_progress_attempt_cannot_make_suspected_timeout_retryable(self):
-        self.latest["status"] = "in_progress"
-        self.assert_manual_timeout()
-
-    def test_new_pr_head_cannot_make_suspected_timeout_retryable(self):
+        self.assertIn("decision=no-op:stale-attempt", self.run_classifier(dry_run=False))
+        self.latest["run_attempt"] = 1
         self.pull["head"]["sha"] = "b" * 40
-        self.assert_manual_timeout()
+        self.assertIn("decision=no-op:stale-head", self.run_classifier(dry_run=False))
+        self.assertFalse((self.directory / "rerun").exists())
 
-    def test_caller_timeout_matches_guard_job_timeout(self):
-        retry = yaml.safe_load((ROOT / ".github/workflows/ci-pr-infra-retry.yml").read_text())
-        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
-        step = next(step for step in retry["jobs"]["retry"]["steps"]
-                    if step.get("run") == "./scripts/ci/infra-failure-rerun.sh")
-        for job_id in ("scripts_guards", "scripts_census"):
-            self.assertEqual(int(step["env"]["GUARDS_TIMEOUT_MINUTES"]), jobs[job_id]["timeout-minutes"])
-
-    def test_workflow_allows_only_failed_or_cancelled_initial_runs(self):
+    def test_workflow_allows_only_retryable_initial_runs(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci-pr-infra-retry.yml").read_text())
         self.assertNotIn("checks", workflow["permissions"])
-        self.assertNotIn("checks", workflow["jobs"]["retry"]["permissions"])
+        self.assertEqual(workflow["jobs"]["retry"]["permissions"]["checks"], "read")
         condition = workflow["jobs"]["retry"]["if"]
-        for conclusion in ("failure", "cancelled", "success", "skipped"):
+        for conclusion in ("failure", "cancelled", "timed_out", "success", "skipped"):
             for attempt in (1, 2):
                 expression = condition.replace("github.event.workflow_run.conclusion", repr(conclusion))
                 expression = expression.replace("github.event.workflow_run.run_attempt", str(attempt))
                 actual = eval(expression.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
-                self.assertEqual(actual, conclusion in ("failure", "cancelled") and attempt == 1)
+                self.assertEqual(actual, conclusion in ("failure", "cancelled", "timed_out") and attempt == 1)
 
 
 class QuietFixtureCleanup(unittest.TestCase):
