@@ -720,7 +720,6 @@ def cmd_audit(args):
 
 def source_losses(path, legacy_binary):
     """Read binary-qualified source losses, presence and verified relocations."""
-    platforms = PLATFORMS
     try:
         doc = json.loads(Path(path).read_text())
         if not isinstance(doc, dict):
@@ -729,28 +728,24 @@ def source_losses(path, legacy_binary):
         if not isinstance(source, dict):
             raise PlanError("binary-qualified source losses must be an object")
         legacy = legacy_binary if source is doc else None
-        removed = {p: _test_ids(source["removed"][p], legacy) for p in platforms}
-        new_ignored = {p: _test_ids(source["runnable_to_ignored"][p], legacy) for p in platforms}
+        removed = {p: _test_ids(source["removed"][p], legacy) for p in PLATFORMS}
+        new_ignored = {p: _test_ids(source["runnable_to_ignored"][p], legacy) for p in PLATFORMS}
         presence = source.get("present_tests")
         present = None
         if presence is not None:
             if source is doc:
                 # Old reports may lack native presence or separately lack Linux presence.
                 try:
-                    present = {p: _test_ids(presence[p], legacy) for p in platforms if p != "linux"}
+                    present = {p: _test_ids(presence[p], legacy) for p in PLATFORMS if p != "linux"}
+                    present["linux"] = _test_ids(presence["linux"], legacy)
                 except (KeyError, TypeError, PlanError):
                     pass
-                if present is not None:
-                    try:
-                        present["linux"] = _test_ids(presence["linux"], legacy)
-                    except (KeyError, TypeError, PlanError):
-                        pass
             else:
-                present = {p: _test_ids(presence[p]) for p in platforms}
+                present = {p: _test_ids(presence[p]) for p in PLATFORMS}
         moves = doc.get("relocated", {})
-        if not isinstance(moves, dict) or set(moves) - set(platforms):
+        if not isinstance(moves, dict) or set(moves) - set(PLATFORMS):
             raise PlanError("invalid source relocation platforms")
-        relocated = {p: {} for p in platforms}
+        relocated = {p: {} for p in PLATFORMS}
         for platform, rows in moves.items():
             if not isinstance(rows, list):
                 raise PlanError("expected a list of source relocations")
