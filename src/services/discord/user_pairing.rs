@@ -1,3 +1,5 @@
+use crate::services::discord::text_reply;
+
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
@@ -129,9 +131,7 @@ pub(super) async fn component(
             "시간이 지난 요청이에요. 대시보드에서 다시 연결해 주세요."
         }
     };
-    let edit = discord::EditInteractionResponse::new()
-        .content(answer)
-        .components(Vec::new());
+    let edit = text_reply::edit().content(answer).components(Vec::new());
     click.edit_response(ctx, edit).await?;
     Ok(true)
 }

@@ -26,7 +26,7 @@ fn multipart(
     filename: String,
 ) -> Result<Multipart, serde_json::Error> {
     let metadata = serenity::CreateAttachment::bytes(Vec::new(), filename.clone());
-    let message = serenity::CreateMessage::new()
+    let message = crate::services::discord::http::text_message()
         .content(caption)
         .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
         .add_file(metadata);

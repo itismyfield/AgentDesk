@@ -348,7 +348,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
             channel_id,
             channel_id.send_message(
                 &self.http,
-                serenity::CreateMessage::new()
+                crate::services::discord::http::text_message()
                     .content(content)
                     .allowed_mentions(
                         crate::services::message_outbox::mentions::relay_allowed_mentions(),
@@ -380,7 +380,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
             channel_id,
             channel_id.send_message(
                 &self.http,
-                serenity::CreateMessage::new()
+                crate::services::discord::http::text_message()
                     .reference_message(
                         serenity::MessageReference::from((
                             reference_channel_id,
@@ -464,6 +464,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
                 &self.http,
                 message_id,
                 serenity::EditMessage::new()
+                    .suppress_embeds(true)
                     .content(content)
                     .allowed_mentions(
                         crate::services::message_outbox::mentions::relay_allowed_mentions(),
