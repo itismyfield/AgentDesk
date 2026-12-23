@@ -115,7 +115,12 @@ def tick(config_path, now=None, run_request=None, clock=None):
     now = clock() if now is None else now
     if config.get("enabled") is not True:
         return release_host.switched_off(config, now)
-    cell = instance.load_config(config["agy_cell_config"])
+    cell = instance.load_config(config.get("agy_cell_config", config_path))
+    try:
+        instance.validate_target(cell, config)
+    except (ValueError, OSError, TypeError, channel_lock.LeaseError):
+        failure = {"status": "FAIL", "transmissions": 0, "reasons": {"configuration": ["invalid agy cell target"]}}
+        return {"status": "REJECTED", "deploy": instance.drain(cell, lambda _: failure, now=now)}
     base = safe_absolute(Path.home() / ".adk/dev/instances")
 
     def deploy_run(request):
