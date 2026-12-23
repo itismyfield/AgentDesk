@@ -549,6 +549,7 @@ fn delivery_result(completed: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::services::discord::inflight;
+    use crate::services::tui_o::writer::agy_delivery::custody_open;
 
     #[test]
     fn recorded_handoff_does_not_report_held_delivery_as_complete() {
