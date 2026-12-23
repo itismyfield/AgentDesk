@@ -1,12 +1,27 @@
-use std::sync::{LazyLock, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
+use super::{LiveTransport, Piece, Plan, Post, Replay, Transport, hash_echo};
+use crate::services::tui_o::store::agy_delivery::{Stage, TurnKey};
+use futures::FutureExt;
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::domain::message_split::{DISCORD_MSG_LIMIT, discord_message_units};
 use crate::services::tui_o::shadow::THINKING_LABEL;
+
+type OpenTurn = (TurnKey, uuid::Uuid);
+type TurnTranslations = Arc<tokio::sync::Mutex<Translations>>;
+type Turns = HashMap<OpenTurn, TurnTranslations>;
+static TURNS: LazyLock<Mutex<Turns>> = LazyLock::new(Default::default);
+
+fn turns() -> MutexGuard<'static, Turns> {
+    TURNS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub(super) type ThoughtPiece = (usize, usize, String);
 
@@ -19,27 +34,20 @@ static CLIENT: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| {
         .build()
 });
 
-struct WarnState {
-    last: Instant,
-    suppressed: u64,
-}
-
-static WARN: Mutex<Option<WarnState>> = Mutex::new(None);
+static WARN: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
 
 fn warn_failure(reason: &'static str) {
     let mut warning = WARN.lock().unwrap_or_else(|err| err.into_inner());
-    if let Some(state) = warning.as_mut()
-        && state.last.elapsed() < Duration::from_secs(300)
+    if let Some((last, count)) = warning.as_mut()
+        && last.elapsed() < Duration::from_secs(300)
     {
-        state.suppressed = state.suppressed.saturating_add(1);
+        *count = count.saturating_add(1);
         tracing::debug!(reason, "agy thinking translation unavailable");
         return;
     }
-    let suppressed = warning.as_ref().map_or(0, |state| state.suppressed);
-    *warning = Some(WarnState {
-        last: Instant::now(),
-        suppressed: 0,
-    });
+    let suppressed = warning
+        .replace((Instant::now(), 0))
+        .map_or(0, |(_, count)| count);
     tracing::warn!(reason, suppressed, "agy thinking translation unavailable");
 }
 
@@ -214,67 +222,152 @@ pub(super) async fn translate_thought(endpoint: Url, source: &str) -> Option<Str
     validate_translation(source, text)
 }
 
-type Outcome = (usize, usize, Option<String>);
+pub trait LatePort: LiveTransport + Send + 'static {
+    fn late_port(&self) -> Self;
+}
 
+impl<P: LiveTransport + Clone + Send + 'static> LatePort for P {
+    fn late_port(&self) -> Self {
+        self.clone()
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Translations {
-    tx: tokio::sync::mpsc::UnboundedSender<Outcome>,
-    rx: tokio::sync::mpsc::UnboundedReceiver<Outcome>,
-    jobs: tokio::task::JoinSet<()>,
-    requested: std::collections::HashSet<(usize, usize)>,
-    buffered: Option<Outcome>,
+    jobs: tokio::task::JoinSet<(usize, usize, String, Option<String>)>,
+    requested: HashSet<(usize, usize)>,
+    buffered: Option<(ThoughtPiece, String)>,
 }
 
 impl Translations {
-    pub(super) fn new() -> Self {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        Self {
-            tx,
-            rx,
-            jobs: tokio::task::JoinSet::new(),
-            requested: Default::default(),
-            buffered: None,
-        }
-    }
-
     pub(super) fn start(&mut self, candidates: Vec<ThoughtPiece>) {
-        if candidates.is_empty() {
-            return;
-        }
-        let Some(endpoint) = configured_endpoint() else {
+        let Some(endpoint) = candidates.first().and_then(|_| configured_endpoint()) else {
             return;
         };
-        while self.jobs.try_join_next().is_some() {}
         for (ordinal, piece, source) in candidates {
-            if !self.requested.insert((ordinal, piece)) || !needs_translation(&source) {
+            if !needs_translation(&source) || !self.requested.insert((ordinal, piece)) {
                 continue;
             }
-            let tx = self.tx.clone();
             let endpoint = endpoint.clone();
             self.jobs.spawn(async move {
-                let result = translate_thought(endpoint, &source).await;
-                let _ = tx.send((ordinal, piece, result));
+                let text = translate_thought(endpoint, &source).await;
+                (ordinal, piece, source, text)
             });
         }
     }
 
-    pub(super) async fn ready(&mut self) {
-        self.buffered = self.rx.recv().await;
-    }
-
-    pub(super) fn abort(&mut self) {
-        self.jobs.abort_all();
-    }
-
-    pub(super) fn next_ready(&mut self) -> Option<ThoughtPiece> {
-        while let Some((ordinal, piece, result)) =
-            self.buffered.take().or_else(|| self.rx.try_recv().ok())
-        {
-            self.requested.remove(&(ordinal, piece));
-            if let Some(text) = result {
-                return Some((ordinal, piece, text));
+    async fn next(&mut self) -> Option<(ThoughtPiece, String)> {
+        if self.buffered.is_some() {
+            return self.buffered.take();
+        }
+        while let Some(outcome) = self.jobs.join_next().await {
+            if let Ok((ordinal, piece, source, text)) = outcome {
+                if let Some(text) = text {
+                    return Some(((ordinal, piece, source), text));
+                }
+                self.requested.remove(&(ordinal, piece));
             }
         }
         None
+    }
+
+    pub(super) async fn ready(&mut self) {
+        self.buffered = match self.next().await {
+            None => std::future::pending().await,
+            value => value,
+        };
+    }
+
+    pub(super) fn of(turn: OpenTurn) -> TurnTranslations {
+        turns().entry(turn).or_default().clone()
+    }
+    pub(super) fn take(turn: OpenTurn) -> Option<TurnTranslations> {
+        turns().remove(&turn)
+    }
+    pub(super) fn park(self, turn: OpenTurn, plan: &Plan) {
+        if plan.done_body().is_some() && !self.requested.is_empty() {
+            turns().insert(turn, Arc::new(self.into()));
+        }
+    }
+
+    pub(super) fn next_ready(&mut self) -> Option<ThoughtPiece> {
+        let ((ordinal, piece, _), text) = self.next().now_or_never()??;
+        self.requested.remove(&(ordinal, piece));
+        Some((ordinal, piece, text))
+    }
+
+    pub(super) fn finish(replay: &Replay<'_>, port: &impl LatePort) {
+        let state = replay.journal.state();
+        let turn = replay.lease.key;
+        let Some(live) = &state.live else { return };
+        let Some(owner) = Self::take((turn, live.execution_nonce)) else {
+            return;
+        };
+        let pending = owner.try_lock().ok().map(|work| work.requested.clone());
+        if state.ended != Some(Stage::Complete)
+            || replay.plan.done_body().is_none()
+            || pending.as_ref().is_some_and(HashSet::is_empty)
+        {
+            return;
+        }
+        let channel = turn.destination.get();
+        let identity = Sha256::new()
+            .chain_update(b"agy-live-v1")
+            .chain_update(channel.to_be_bytes())
+            .chain_update(turn.id.get().to_be_bytes())
+            .chain_update(turn.nonce.as_bytes());
+        let (verify, epoch) = (replay.gate.subscribe(), replay.epoch);
+        let mut changed = verify.clone();
+        let (port, origin) = (port.late_port(), live.origin.clone());
+        let Some(bot) = Transport::bot(&port) else {
+            return;
+        };
+        let receipts: HashMap<_, _> = live
+            .cards
+            .iter()
+            .filter_map(|c| {
+                let key = (c.ordinal, c.piece);
+                let known = pending.as_ref().is_none_or(|p| p.contains(&key));
+                let r = c
+                    .receipt
+                    .as_ref()
+                    .filter(|r| r.bot == bot && c.translated_payload.is_none() && known)?;
+                Some((
+                    (key.0, key.1, c.payload.clone()),
+                    (r.message, c.body_offset),
+                ))
+            })
+            .collect();
+        let edit_last = async move {
+            let mut work = std::mem::take(&mut *owner.lock().await);
+            drop(owner);
+            while let Some((slot, text)) = work.next().await {
+                let Some(&(id, offset)) = receipts.get(&slot) else {
+                    continue;
+                };
+                let read = bounded(port.activity(channel, id)).await;
+                if let Ok(Some(e)) = read
+                    && (e.id, e.channel, e.bot) == (id, channel, bot.get())
+                    && hash_echo(&e.content) == hash_echo(&slot.2)
+                    && verify.borrow().epoch() == Some(epoch)
+                {
+                    let key = identity
+                        .clone()
+                        .chain_update((slot.0 as u64).to_be_bytes())
+                        .chain_update((slot.1 as u64).to_be_bytes());
+                    let piece = |s| Piece::new(key.clone(), offset..offset, s, origin.as_ref());
+                    let (before, after) = (piece(slot.2), piece(text));
+                    let request = port.edit_activity(channel, id, &before, &after);
+                    if !matches!(tokio::time::timeout(POST_TIMEOUT, request).await, Ok(Post::Created(ack)) if ack == id)
+                    {
+                        warn_failure("late edit");
+                    }
+                }
+            }
+        };
+        tokio::spawn(async move {
+            tokio::select! { biased; _ = changed.wait_for(|owner| owner.epoch() != Some(epoch)) => {}, () = edit_last => {} }
+        });
     }
 }
 
@@ -360,7 +453,7 @@ pub(super) mod tests {
         let _guard = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
-        let mut requests = Translations::new();
+        let mut requests = Translations::default();
         for raw in [None, Some("  ".to_owned())] {
             let mut config = crate::config::Config::default();
             config.agy_acp.thinking_translate_endpoint = raw;
