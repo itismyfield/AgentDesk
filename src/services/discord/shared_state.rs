@@ -611,7 +611,6 @@ pub enum RestartWork {
     History,
     Queue,
     Dispatch,
-    Consent,
     Owner,
 }
 

@@ -1,5 +1,7 @@
 use super::*;
-use crate::config::session_hosts::EndpointMode;
+use crate::services::herdr_launch::policy::{
+    LaunchGrantStore, PermitFuture, UserDefaultCreateRequest,
+};
 use crate::services::herdr_launch::test_support::{
     launch_with_operator_preparation, load_channel_row,
 };
@@ -26,14 +28,23 @@ use tokio::sync::broadcast;
 
 struct CodexHost(FakeHost);
 impl HerdrLaunchHost for CodexHost {
-    fn mode(&self, e: &HerdrLaunchEndpoint) -> EndpointMode {
-        self.0.mode(e)
+    fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
+        self.0.create_permit(endpoint)
     }
-    fn restore_resume(&self, e: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.0.restore_resume(e)
+    fn grants(&self) -> &dyn LaunchGrantStore {
+        self.0.grants()
     }
-    fn create(&self, r: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.0.create(r)
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        self.0.current_witness(endpoint)
+    }
+    fn remember_grant(
+        &self,
+        grant: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
+    ) {
+        self.0.remember_grant(grant)
+    }
+    fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
+        self.0.create_user_default(request)
     }
     fn launch_evidence(&self, p: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         self.0.launch_evidence(p).map(|mut e| {
@@ -655,22 +666,20 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         drift,
         ResumeDrift::AfterPendingTarget | ResumeDrift::AfterPendingOwner
     ) {
-        let calls = AtomicUsize::new(0);
         let (pool, binding, log) = (pool.clone(), binding.clone(), log.clone());
-        host.on_restore = Box::new(move || {
-            if calls.fetch_add(1, Ordering::SeqCst) != 1 {
-                return;
-            }
-            let raw = run(stored(&pool)).unwrap();
-            assert_eq!(raw["state"], "pending");
-            assert_ne!(raw["execution_nonce"], N0);
-            if matches!(drift, ResumeDrift::AfterPendingTarget) {
-                let mut next = binding.clone();
-                next["seq"] = 2.into();
-                std::fs::write(&log, format!("{binding}\n{next}\n")).unwrap();
-            } else {
-                run(replace_hosted_owner(&pool));
-            }
+        host.on_grant = Box::new(move || {
+            tokio::task::block_in_place(|| {
+                let raw = run(stored(&pool)).unwrap();
+                assert_eq!(raw["state"], "pending");
+                assert_ne!(raw["execution_nonce"], N0);
+                if matches!(drift, ResumeDrift::AfterPendingTarget) {
+                    let mut next = binding.clone();
+                    next["seq"] = 2.into();
+                    std::fs::write(&log, format!("{binding}\n{next}\n")).unwrap();
+                } else {
+                    run(replace_hosted_owner(&pool));
+                }
+            })
         });
     }
     let host = Arc::new(host);
@@ -1024,18 +1033,24 @@ struct RebootDelivery {
 }
 
 impl HerdrLaunchHost for RebootDelivery {
-    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> EndpointMode {
-        self.host.mode(endpoint)
+    fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
+        self.host.create_permit(endpoint)
     }
-
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.host.restore_resume(endpoint)
+    fn grants(&self) -> &dyn LaunchGrantStore {
+        self.host.grants()
     }
-
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.host.create(request)
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        self.host.current_witness(endpoint)
     }
-
+    fn remember_grant(
+        &self,
+        grant: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
+    ) {
+        self.host.remember_grant(grant)
+    }
+    fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
+        self.host.create_user_default(request)
+    }
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         use crate::services::claude_tui::transcript_tail::claude_transcript_path;
         use crate::services::tui_prompt_dedupe::binding_context::context_path;

@@ -806,7 +806,7 @@ fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg(
         "agents":[{"id":"receipt","name":"Receipt","provider":"claude",
             "channels":{"claude":{"id":CHANNEL.to_string(),"name":LABEL,"runtime":"tui"}}}],
         "cluster":{"instance_id":NODE},"runtime":{"herdr_turn_enabled":true},
-        "session_hosts":{"herdr":{"endpoints":{(KEY):{"execution_node":NODE,"socket_path":rig.socket(),
+        "session_hosts":{"herdr":{"endpoints":{(KEY):{"mode": "user_default", "execution_node":NODE,"socket_path":rig.socket(),
             "herdr_home":"/adk/herdr","herdr_session":SESSION}},"channels":{(CHANNEL.to_string()):KEY}}},
         "tui_o":{"writer":{"channels":[CHANNEL]},"turn":{"all_owned":false}}
     })).unwrap();

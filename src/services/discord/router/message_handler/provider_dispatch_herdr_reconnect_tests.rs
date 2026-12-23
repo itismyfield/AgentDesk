@@ -16,7 +16,7 @@ fn restart_hosts(fx: &Fixture, channel: u64) -> crate::config::Config {
         "agents": [{"id":"strategy", "name":"Strategy", "channels": {
             "claude": {"id": channel.to_string(), "runtime":"tui"}}}],
         "session_hosts": {"herdr": {
-            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
+            "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": fx.rig.socket(),
                 "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
             "channels": {(channel.to_string()): KEY}}}
     }))

@@ -138,7 +138,7 @@ pub(crate) fn action(reason: &str) -> Option<&'static str> {
     Some(match reason {
         "eligible" | "not_needed_present" | "started" => return None,
         "config_resume_not_off" => {
-            "The execution user's herdr config does not set `session.resume_agents_on_restore = false`, so AgentDesk will not start a server (a restore could resume previous agents). Without a running server no consent card can be offered. Set it to false in that config (the next input or `!herdr consent retry` then starts the server), or start `herdr` yourself so the consent card can be offered."
+            "The execution user's herdr config does not set `session.resume_agents_on_restore = false`, so AgentDesk will not start a server (a restore could resume previous agents). Set it to false in that config and retry."
         }
         "presence_unknown" => {
             "Whether a server is running could not be ruled out (an unclear socket, or a herdr process that selects it); see `presence`. AgentDesk starts nothing until that clears."

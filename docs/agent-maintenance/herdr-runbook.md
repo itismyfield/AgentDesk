@@ -2,6 +2,8 @@
 
 기준 커밋: `b3006723b4f0cd9d850b9a479f2f1f3a8b582166`.
 
+현재 실행 설정과 사용자 기본 서버의 실제 운영 절차는 [herdr-user-default.md](herdr-user-default.md)를 우선한다. 아래 전용 모드·관리 설정 자동 보장 설명은 과거 기록이며 실행 절차로 사용하지 않는다.
+
 이 문서의 모든 `경로:줄` 좌표는 위 커밋을 가리킨다. `경로` (`심볼`) 형식 참조와 (삭제됨) 표기는 현재 main 기준이다. 코드 동작과 운영 정책을 구분한다. `[O-U-n]`은 추가 확인이 필요한 항목이며, §8.2의 방법과 완료 증거를 충족하기 전에는 완료로 기록하지 않는다.
 
 문서 작성은 지정 커밋의 정적 검토로만 수행했다. 파일·브랜치를 변경하지 않았고 cargo·시험·네트워크를 사용하지 않았다. `agentdesk.yaml`, `launchd.env`, 런타임 디렉터리의 값도 읽거나 기록하지 않았다. 아래 운영 명령과 검증 절차는 실행하지 않았다.
@@ -124,7 +126,7 @@ AgentDesk가 이 노드의 `legacy_dedicated` endpoint가 선언한 `<herdr_home
 
 #### 2.1.2 사용자 기본(user_default) endpoint
 
-사용자 개인 Herdr 서버의 config는 위 자동 보장의 대상이 아니다. 자동 writer는 개인 Herdr 설정을 바꾸지 않는다. 개인 설정 변경은 owner 동의 흐름으로만 하고, 적용 시점은 다음 서버 시작이다. 절차는 [herdr-user-default.md](herdr-user-default.md)를 따른다. doctor의 launchd job 점검도 전용 endpoint만 본다.
+사용자 개인 Herdr 서버의 config는 위 자동 보장의 대상이 아니다. 자동 writer는 개인 Herdr 설정을 바꾸지 않는다. 개인 설정은 실행 사용자가 직접 변경한다. 실제 권한과 적용 시점은 사용자 기본 서버의 proof 확인을 따른다. 절차는 [herdr-user-default.md](herdr-user-default.md)를 따른다.
 
 ### 2.2 AgentDesk·O·프로젝트·provider 환경
 

@@ -192,7 +192,7 @@ fn check_bound_herdr_output(owner_case: OutputOwnerCase) {
         config.session_hosts.herdr.endpoints.insert(
             KEY.into(),
             EndpointConfig {
-                mode: EndpointMode::LegacyDedicated,
+                mode: EndpointMode::UserDefault,
                 execution_node: NODE.into(),
                 socket_path: rig.socket().to_owned(),
                 herdr_home: rig.socket().parent().unwrap().to_owned(),

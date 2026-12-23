@@ -2776,12 +2776,12 @@ mod pending {
     };
     use crate::services::herdr_launch::unplaced::{ChannelPane, QUIET};
     use crate::services::herdr_launch::{
-        EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint,
-        HerdrLaunchHost, OwnerPort, workspace_marker,
+        EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
+        workspace_marker,
     };
     use crate::services::session_host::{
         EvidenceGap, HerdrEndpoint, HerdrRegistry, HostKind, HostRecover, HostRecovery,
-        RestoreResume, RestoreUnverified, ServerWitness, SocketHerdrReader,
+        RestoreUnverified, ServerWitness, SocketHerdrReader,
         herdr_for_test::{
             contract::{HerdrOutcome, HerdrTransport, ServerHello, Witnessed, WriteAdmission},
             model::{HERDR_PROTOCOL, HerdrCall, HerdrRequest, HerdrResult},
@@ -2803,6 +2803,7 @@ mod pending {
     use uuid::Uuid;
 
     struct Host {
+        fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
         first: HerdrCreateOutcome,
         revoke_during_bind: Option<Arc<OwnershipGate>>,
         creates: AtomicUsize,
@@ -2810,17 +2811,25 @@ mod pending {
     }
 
     impl HerdrLaunchHost for Host {
-        fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-            crate::config::session_hosts::EndpointMode::LegacyDedicated
+        fn create_permit<'a>(
+            &'a self,
+            endpoint: &'a HerdrLaunchEndpoint,
+        ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+            crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+        }
+        fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+            Ok(crate::services::herdr_launch::policy::fixture::witness(
+                endpoint, 1,
+            ))
+        }
+        fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+            &self.fixture_grants
         }
 
-        fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-            RestoreResume::Off {
-                witness: ServerWitness::for_test(1),
-            }
-        }
-
-        fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+        fn create_user_default(
+            &self,
+            _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+        ) -> HerdrCreateOutcome {
             if self.creates.fetch_add(1, SeqCst) == 0 {
                 return self.first.clone();
             }
@@ -3607,12 +3616,7 @@ IFS= read -r stop
             .enable_all()
             .on_thread_start(move || {
                 let registry = HerdrRegistry::with_transport(configured.clone(), fake.clone())
-                    .with_reads((
-                        |transport, _| RestoreResume::Off {
-                            witness: transport.server_witness().unwrap(),
-                        },
-                        fake.clone(),
-                    ));
+                    .with_reads((Ok(fake.witness.clone()), fake.clone()));
                 std::mem::forget(force_for_test(registry));
             })
             .build()
@@ -3654,7 +3658,7 @@ IFS= read -r stop
                     .execute(&pool).await.unwrap();
                 let gate = Arc::new(OwnershipGate::default());
                 let epoch = gate.acquired();
-                let host = Arc::new(Host { first: create, revoke_during_bind: stale.then(|| gate.clone()),
+                let host = Arc::new(Host { fixture_grants: Default::default(), first: create, revoke_during_bind: stale.then(|| gate.clone()),
                     creates: AtomicUsize::new(0), reads: AtomicUsize::new(0) });
                 if index>=5 {
                     Box::pin(successor_input(&pool,&root,&owner,&endpoint,host,&placed,index)).await;

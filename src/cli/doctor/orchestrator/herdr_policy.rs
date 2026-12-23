@@ -34,14 +34,7 @@ pub(super) fn build_core_checks(cfg: &config::Config, snapshot: &HealthSnapshot)
 }
 
 fn user_default_check(cfg: &config::Config, snapshot: &HealthSnapshot) -> Option<Check> {
-    use crate::config::session_hosts::EndpointMode;
-    if !cfg
-        .session_hosts
-        .herdr
-        .endpoints
-        .values()
-        .any(|e| e.mode == EndpointMode::UserDefault)
-    {
+    if cfg.session_hosts.herdr.endpoints.is_empty() {
         return None;
     }
     let health = snapshot.body.as_ref().and_then(|body| body.get("herdr"));
@@ -57,20 +50,14 @@ fn user_default_check(cfg: &config::Config, snapshot: &HealthSnapshot) -> Option
                 .get("restart_required")
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
-            && cfg
-                .session_hosts
-                .herdr
-                .endpoints
-                .iter()
-                .filter(|(_, e)| e.mode == EndpointMode::UserDefault)
-                .all(|(key, _)| {
-                    view.get("endpoints")
-                        .and_then(|v| v.get(key))
-                        .and_then(|v| v.get("policy"))
-                        .and_then(|v| v.get("next_restart_ready"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-                })
+            && cfg.session_hosts.herdr.endpoints.keys().all(|key| {
+                view.get("endpoints")
+                    .and_then(|v| v.get(key))
+                    .and_then(|v| v.get("policy"))
+                    .and_then(|v| v.get("next_restart_ready"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            })
     });
     let detail = format!(
         "UserDefault last observed fresh readiness={ready}; startup proof is independent. {}",

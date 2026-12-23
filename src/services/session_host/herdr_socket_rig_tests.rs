@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::herdr::contract::{HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed};
 use super::herdr::model::HerdrEndpoint;
 pub use super::herdr::model::{HerdrCall, HerdrRequest};
-use super::herdr::observe::{RestoreResume, RestoreUnverified};
+use super::herdr::observe::RestoreUnverified;
 use super::herdr::pane_probe::ProcessOs;
 use super::herdr::pane_probe::test_support::{FakeOs, context, env_naming};
 use super::herdr::provenance::{ProcessStart, StartIdentity};
@@ -212,12 +212,6 @@ fn reply(request: &Value, answers: &Answers) -> Value {
 }
 
 /// E7 reads `Off` for whatever server a fresh connection reaches.
-fn off_where_dialled(transport: &dyn HerdrTransport, _: &HerdrEndpoint) -> RestoreResume {
-    match transport.server_witness() {
-        Ok(witness) => RestoreResume::Off { witness },
-        Err(why) => RestoreResume::Unverified(why),
-    }
-}
 
 impl HerdrRig {
     pub fn start() -> Self {
@@ -354,16 +348,18 @@ impl HerdrRig {
         let (path, servers, os) = (self.path.clone(), self.servers.clone(), self.os.clone());
         let (on_reply, on_witness) = (self.on_reply.clone(), self.on_witness.clone());
         move || {
-            let endpoint = |socket: &Path| {
-                HerdrEndpoint::new(&node, &key, socket, &session)
-                    .and_then(|endpoint| endpoint.with_herdr_home(Path::new("/adk/herdr")))
-                    .unwrap()
-            };
+            let endpoint =
+                |socket: &Path| HerdrEndpoint::new(&node, &key, socket, &session).unwrap();
             let config = HerdrSocketConfig {
                 io_timeout: Duration::from_millis(500),
                 read_deadline: Duration::from_millis(500),
                 retry_backoff: Duration::from_millis(50),
                 max_frame_bytes: MAX_FRAME_BYTES,
+            };
+            let witness = ServerWitness {
+                socket: path.clone(),
+                pid: servers.lock().unwrap()[0],
+                start: start(1_000).identity,
             };
             let servers = servers.clone();
             let socket = HerdrSocketTransport::new(&endpoint(&path), config, LineJsonFraming)
@@ -384,7 +380,7 @@ impl HerdrRig {
                 )),
             );
             let os: Arc<dyn ProcessOs> = os.clone();
-            registry.with_reads((off_where_dialled, os))
+            registry.with_reads((Ok(witness), os))
         }
     }
 
@@ -651,19 +647,6 @@ impl NativeHerdrRig {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
-    pub fn prove_native_off(&self) {
-        let endpoint = HerdrEndpoint::new("test-node", "native", &self.socket(), SESSION)
-            .unwrap()
-            .with_herdr_home(&self.home())
-            .unwrap();
-        let transport =
-            HerdrSocketTransport::new(&endpoint, HerdrSocketConfig::default(), LineJsonFraming);
-        let reading = super::herdr::observe::read_restore_resume(&transport, &endpoint);
-        assert!(
-            matches!(&reading, RestoreResume::Off { witness } if witness.pid == self.child.id()),
-            "{reading:?}"
-        );
-    }
 }
 
 impl Drop for NativeHerdrRig {
@@ -812,7 +795,7 @@ impl HerdrRig {
         herdr_registry::force_for_test(
             HerdrRegistry::with_transport(endpoint, transport)
                 .with_launch_host(host)
-                .with_reads((off_where_dialled, os)),
+                .with_reads((Err(super::herdr::policy::Unverified::Identity), os)),
         )
     }
 
@@ -832,10 +815,7 @@ impl HerdrRig {
             self.os.clone(),
         );
         move || {
-            let endpoint = HerdrEndpoint::new(&node, &key, &socket, &session)
-                .unwrap()
-                .with_herdr_home(Path::new("/adk/herdr"))
-                .unwrap();
+            let endpoint = HerdrEndpoint::new(&node, &key, &socket, &session).unwrap();
             let host = super::SocketHerdrLaunchHost::socket_rig_for_test(
                 endpoint,
                 Box::new(SharedRigOs(os.clone())),

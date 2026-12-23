@@ -312,3 +312,5 @@ fetch/read-only ref 및 merged PR head 조사는 이번 레그에서 갱신했�
 - 모델/9 cfg/view/chart/report, Current/D1Public/Proposed 분리, 기존6+신규1 invariant 및 PROPERTY2; WSL SC_RUN=mac-needed. 모든 결과/상태 수는 새 실행 전 N/A.
 - remote-refs.txt/pr-heads.json/overlap-audit.json: 새 fetch 뒤 겹침. 전수표의 기존 source SHA 불변, 생산 코드 diff0.
 - non-test compiler probe/PG/cargo/clippy/source-scan/static prepush 실행0(PLAN). 환경과 실제 파일/cap/push/read-back 증거는 r2 보고서에 남긴다.
+
+<!-- doc-path-refs: removed src/config/session_hosts/migration/consent_holds.rs src/db/intake_outbox/consent_handoff.rs src/db/intake_outbox/consent_handoff_tests.rs src/db/intake_outbox/consent_projection.rs src/domain/intake_consent.rs src/domain/intake_consent/decision.rs src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/custody.rs src/services/discord/router/herdr_consent/return_input.rs src/services/discord/router/herdr_consent/startup.rs src/services/session_host/herdr/policy/consent.rs src/services/session_host/herdr/policy/consent/engine.rs src/services/session_host/herdr/policy/consent/settlement.rs src/services/session_host/herdr/policy/consent/workflow.rs -->

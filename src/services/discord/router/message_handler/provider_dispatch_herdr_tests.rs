@@ -24,12 +24,12 @@ use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, claude, uuid};
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
 use crate::services::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::session_host::{
-    self, EvidenceGap, PaneProvider, PaneReading, RestoreResume, ServerWitness, herdr_endpoints,
+    self, EvidenceGap, PaneProvider, PaneReading, ServerWitness, herdr_endpoints,
 };
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::turn_host::force_switch_for_test;
@@ -41,6 +41,7 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
 #[derive(Default)]
 struct Launcher {
+    fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     creates: AtomicUsize,
     nonces: Mutex<Vec<String>>,
     /// The provider is not confirmed: the launch keeps its pane Pending without evidence.
@@ -55,14 +56,19 @@ struct Launcher {
 type PaneRead = (String, HostedLocation, std::sync::mpsc::Sender<PaneReading>);
 
 impl HerdrLaunchHost for Launcher {
-    fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-        crate::config::session_hosts::EndpointMode::LegacyDedicated
+    fn create_permit<'a>(
+        &'a self,
+        endpoint: &'a HerdrLaunchEndpoint,
+    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
     }
-
-    fn restore_resume(&self, _endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        RestoreResume::Off {
-            witness: ServerWitness::for_test(1),
-        }
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        Ok(crate::services::herdr_launch::policy::fixture::witness(
+            endpoint, 1,
+        ))
+    }
+    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+        &self.fixture_grants
     }
 
     fn unplaced_witness(&self, _: &HerdrLaunchEndpoint, _: &str) -> Result<ServerWitness, String> {
@@ -78,7 +84,10 @@ impl HerdrLaunchHost for Launcher {
         Ok(Vec::new())
     }
 
-    fn create(&self, _request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn create_user_default(
+        &self,
+        _request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+    ) -> HerdrCreateOutcome {
         self.creates.fetch_add(1, Ordering::SeqCst);
         if let Some(failed) = self.create_fails.lock().unwrap().take() {
             return failed;

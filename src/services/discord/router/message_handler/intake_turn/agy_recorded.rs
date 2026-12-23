@@ -860,27 +860,6 @@ mod tests {
     struct AbsentHost(Arc<std::sync::atomic::AtomicBool>);
 
     impl crate::services::herdr_launch::HerdrLaunchHost for AbsentHost {
-        fn mode(
-            &self,
-            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
-        ) -> crate::config::session_hosts::EndpointMode {
-            crate::config::session_hosts::EndpointMode::UserDefault
-        }
-
-        fn restore_resume(
-            &self,
-            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
-        ) -> crate::services::session_host::RestoreResume {
-            panic!("boot never changes the endpoint")
-        }
-
-        fn create(
-            &self,
-            _: &crate::services::herdr_launch::HerdrCreateRequest,
-        ) -> crate::services::herdr_launch::HerdrCreateOutcome {
-            panic!("boot never creates a pane")
-        }
-
         fn launch_evidence(
             &self,
             _: &crate::services::herdr_launch::EvidenceProbe,
@@ -977,8 +956,7 @@ mod tests {
         let _hosts = crate::config::session_hosts::force_for_test(
             Some("agy-fixture"),
             &[(logical, "agy-fixture")],
-        )
-        .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+        );
         assert!(recorded_endpoint(channel.get(), logical).is_some());
         let config = serde_json::from_value(json!({
             "server": {},

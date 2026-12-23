@@ -594,7 +594,6 @@ mod policy_tests {
 
     impl PolicyCase {
         fn new(tag: &str) -> Self {
-            let mode = crate::config::session_hosts::EndpointMode::UserDefault;
             let case = Case::launched(tag);
             let intake = IntakeGate::configure(&case);
             let mut config = (*crate::config_live_reload::current().unwrap()).clone();
@@ -605,7 +604,6 @@ mod policy_tests {
                 .values_mut()
                 .next()
                 .unwrap();
-            configured.mode = mode;
             configured.socket_path = case.fx.rig.socket().into();
             let hosts = crate::config::session_hosts::force_config_for_test(&config);
             let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
@@ -615,8 +613,7 @@ mod policy_tests {
                 &configured.socket_path,
                 &configured.herdr_session,
             )
-            .unwrap()
-            .with_mode_for_test(mode);
+            .unwrap();
             let HostedRecord::Known(mut record) = case.fx.record() else {
                 panic!("launched N1")
             };

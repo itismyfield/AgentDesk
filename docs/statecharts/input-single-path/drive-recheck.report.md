@@ -130,3 +130,5 @@ stateDiagram-v2
 범주 ⑥ 기존 E-68. 대상은 전용 tmux Claude 스레드다. 기준 빌드에서 `KNOWN_GAP #8323`은 MARK 응답 미도착을 뜻한다. 수정 빌드는 `UNEXPECTED_PASS`와 함께 동일 실행의 INPUT 전사 입력 1건 및 MARK Discord 답변 1건을 확인해야 한다. `scripts/e2e/tui_relay/source_compare.py --api-base "$E2E_BASE_URL" --channel-id "$E2E_THREAD_CHANNEL_ID" --after-id "$E2E_BEFORE_ID" --marker-regex "\\[E2E:E68:(${E2E_RUN_ID}:INPUT|MARK:${E2E_RUN_ID})\\]"` 결과의 INPUT `native_user_count`와 MARK `relay_body_count`를 각각 사용한다. 독립 마커의 통합 verdict는 이 검사의 판정에 쓰지 않는다. 레그에서는 기존 E-68 판정 계약의 테스트를 실행했다. 두 빌드를 대조할 격리 실기 대상의 실행 결과와 건수는 미측정이다.
 
 <!-- doc-path-refs: removed src/services/routines/agent_executor/owner_input.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/custody.rs -->

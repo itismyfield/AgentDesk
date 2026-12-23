@@ -12,7 +12,7 @@ use crate::services::agy_acp::relay::launch::{CreateView, RelayLaunch};
 use crate::services::herdr_launch::HerdrPlacement;
 use crate::services::herdr_launch::clear_epoch::EffectPermit;
 use crate::services::herdr_launch::policy::UserDefaultCreateRequest;
-use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchHost};
+use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrLaunchHost};
 
 const KIND_MISMATCH: &str = "host create target kind mismatch";
 
@@ -34,7 +34,6 @@ pub(super) struct TmuxCreate<'a> {
 pub(super) enum Request<'a> {
     #[cfg(unix)]
     Tmux(TmuxCreate<'a>),
-    Herdr(&'a dyn HerdrLaunchHost, &'a HerdrCreateRequest),
     HerdrUserDefault(&'a dyn HerdrLaunchHost, &'a UserDefaultCreateRequest),
     /// A recorded relay's create, admitted against its plan before the inner create is sent.
     #[cfg(unix)]
@@ -49,18 +48,10 @@ impl<'a> HostCreate<'a> {
     #[cfg(any(test, feature = "test-support"))]
     pub fn herdr_for_test(
         host: &'a dyn HerdrLaunchHost,
-        request: &'a HerdrCreateRequest,
+        request: &'a UserDefaultCreateRequest,
         _held: &'a EffectPermit,
     ) -> Self {
-        Self::herdr(host, request, _held)
-    }
-
-    pub(crate) fn herdr(
-        host: &'a dyn HerdrLaunchHost,
-        request: &'a HerdrCreateRequest,
-        _held: &'a EffectPermit,
-    ) -> Self {
-        Self(Request::Herdr(host, request))
+        Self::herdr_user_default(host, request, _held)
     }
 
     pub(crate) fn herdr_user_default(
@@ -193,9 +184,6 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
         (HostKind::Tmux, Request::Tmux(request)) => {
             CreateOutcome::output(request.session, super::tmux_host::create(&request))
         }
-        (HostKind::Herdr, Request::Herdr(host, request)) => {
-            CreateOutcome::herdr(host.create(request))
-        }
         (HostKind::Herdr, Request::HerdrUserDefault(host, request)) => {
             CreateOutcome::herdr(host.create_user_default(request))
         }
@@ -204,9 +192,9 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
             Ok(()) => create(kind, HostCreate(*inner)),
             Err(detail) => CreateOutcome::herdr(HerdrCreateOutcome::NotSent(detail)),
         },
-        (_, Request::Herdr(..) | Request::HerdrUserDefault(..)) => CreateOutcome::mismatch(
-            Evidence::Herdr(HerdrCreateOutcome::NotSent(KIND_MISMATCH.into())),
-        ),
+        (_, Request::HerdrUserDefault(..)) => CreateOutcome::mismatch(Evidence::Herdr(
+            HerdrCreateOutcome::NotSent(KIND_MISMATCH.into()),
+        )),
         #[cfg(unix)]
         _ => CreateOutcome::mismatch(Evidence::Output(Err(KIND_MISMATCH.into()))),
     };
@@ -220,16 +208,6 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
 #[cfg(unix)]
 fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> Result<(), String> {
     let view = match inner {
-        Request::Herdr(_, request) if request.placement == HerdrPlacement::Workspace => {
-            CreateView {
-                endpoint: &request.endpoint,
-                label: &request.label,
-                nonce: &request.nonce,
-                cwd: &request.cwd,
-                command: &request.command,
-                witness: &request.restore_off_witness,
-            }
-        }
         Request::HerdrUserDefault(_, request) if request.placement == HerdrPlacement::Workspace => {
             CreateView {
                 endpoint: &request.endpoint,
@@ -258,21 +236,24 @@ mod tests {
     };
     use crate::services::herdr_launch::{EvidenceProbe, HerdrLaunchEndpoint, clear_epoch};
     use crate::services::session_host::{
-        EvidenceGap, InteractiveSessionHost, RestoreResume, ServerWitness, TmuxHost, host_for,
+        EvidenceGap, InteractiveSessionHost, ServerWitness, TmuxHost, host_for,
     };
 
-    struct Replying(HerdrCreateOutcome, Mutex<Vec<(HerdrCreateRequest, bool)>>);
+    fn fixture_permit(
+        endpoint: &HerdrLaunchEndpoint,
+        pid: u32,
+    ) -> crate::services::session_host::policy::permit::CreatePermit {
+        let witness = crate::services::herdr_launch::policy::fixture::witness(endpoint, pid);
+        crate::services::session_host::policy::permit::create_for_test(endpoint.clone(), witness)
+    }
+
+    struct Replying(
+        HerdrCreateOutcome,
+        Mutex<Vec<(UserDefaultCreateRequest, bool)>>,
+    );
 
     impl HerdrLaunchHost for Replying {
-        fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-            crate::config::session_hosts::EndpointMode::LegacyDedicated
-        }
-        fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-            RestoreResume::Off {
-                witness: ServerWitness::for_test(1),
-            }
-        }
-        fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+        fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
             let seen = (request.clone(), create_in_effect());
             self.1.lock().unwrap().push(seen);
             self.0.clone()
@@ -293,19 +274,20 @@ mod tests {
             .unwrap()
             .begin_effect()
             .unwrap();
-        let request = HerdrCreateRequest {
+        let endpoint = HerdrLaunchEndpoint {
+            execution_node: "test-node".into(),
+            config_key: "herdr.default".into(),
+            socket_addr: "/adk/herdr.sock".into(),
+            herdr_session: "agentdesk".into(),
+        };
+        let request = UserDefaultCreateRequest {
             placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
-            endpoint: HerdrLaunchEndpoint {
-                execution_node: "test-node".into(),
-                config_key: "herdr.default".into(),
-                socket_addr: "/adk/herdr.sock".into(),
-                herdr_session: "agentdesk".into(),
-            },
+            endpoint: endpoint.clone(),
             label: "AgentDesk-claude-hosted".into(),
             nonce: "0123456789abcdef0123456789abcdef".into(),
             cwd: "/tmp".into(),
             command: "bash launch.sh".into(),
-            restore_off_witness: ServerWitness::for_test(1),
+            permit: fixture_permit(&endpoint, 1),
         };
         let pane = |pane_id: &str| HerdrCreateOutcome::Created {
             pane_id: pane_id.into(),
@@ -331,7 +313,7 @@ mod tests {
         for (reply, creation) in cases {
             let host = Replying(reply.clone(), Mutex::default());
             let herdr = host_for(HostKind::Herdr);
-            let outcome = herdr.create(HostCreate::herdr(&host, &request, &permit));
+            let outcome = herdr.create(HostCreate::herdr_user_default(&host, &request, &permit));
             assert_eq!(outcome.creation, creation, "{reply:?}");
             assert_eq!(outcome.into_herdr(), reply);
             assert_eq!(
@@ -340,7 +322,7 @@ mod tests {
                 "{reply:?}"
             );
 
-            let other = TmuxHost.create(HostCreate::herdr(&host, &request, &permit));
+            let other = TmuxHost.create(HostCreate::herdr_user_default(&host, &request, &permit));
             assert_eq!(other.creation, HostCreation::NotSent(KIND_MISMATCH.into()));
             assert_eq!(
                 other.into_herdr(),
@@ -393,39 +375,39 @@ mod tests {
         ) -> RelayLaunch {
             let plan = RecordedStdio {
                 logical_channel: owner.channel_id.parse().unwrap(),
-                endpoint,
+                endpoint: endpoint.clone(),
                 owner,
                 identity,
                 execution_nonce: uuid::Uuid::new_v4(),
-                witness: ServerWitness::for_test(1),
+                witness: crate::services::herdr_launch::policy::fixture::witness(&endpoint, 1),
             };
             let provider = fake_launch(dir, "pane");
             let entry = Path::new("/adk/bin/agentdesk");
             RelayLaunch::prepare(&dir.join("relays"), plan, &provider, "cfg".into(), entry).unwrap()
         }
 
-        fn request(relay: &RelayLaunch) -> HerdrCreateRequest {
-            HerdrCreateRequest {
+        fn request(relay: &RelayLaunch) -> UserDefaultCreateRequest {
+            UserDefaultCreateRequest {
                 placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
                 endpoint: endpoint(),
                 label: owner(CHANNEL).logical_key,
                 nonce: relay.plan().nonce(),
                 cwd: relay.cwd().into(),
                 command: relay.command().into(),
-                restore_off_witness: ServerWitness::for_test(1),
+                permit: fixture_permit(&endpoint(), 1),
             }
         }
 
         fn create(
             on: &dyn InteractiveSessionHost,
             host: &dyn HerdrLaunchHost,
-            request: &HerdrCreateRequest,
+            request: &UserDefaultCreateRequest,
             relay: &RelayLaunch,
         ) -> HostCreation {
             let launching = clear_epoch::Launching::for_launch(&owner(CHANNEL)).unwrap();
             let checked = launching.scope().check_epoch().unwrap();
             let permit = checked.begin_effect().unwrap();
-            let create = HostCreate::herdr(host, request, &permit).recorded(relay);
+            let create = HostCreate::herdr_user_default(host, request, &permit).recorded(relay);
             on.create(create).creation
         }
 
@@ -584,19 +566,19 @@ mod tests {
             };
             let host = Replying(reply, Mutex::default());
             let planned = request(&relay);
-            let other_server = HerdrCreateRequest {
-                restore_off_witness: ServerWitness::for_test(2),
+            let other_server = UserDefaultCreateRequest {
+                permit: fixture_permit(&planned.endpoint, 2),
                 ..planned.clone()
             };
-            let other_owner = HerdrCreateRequest {
+            let other_owner = UserDefaultCreateRequest {
                 label: "AgentDesk-claude-other".into(),
                 ..planned.clone()
             };
-            let other_execution = HerdrCreateRequest {
+            let other_execution = UserDefaultCreateRequest {
                 nonce: uuid::Uuid::new_v4().simple().to_string(),
                 ..planned.clone()
             };
-            let other_placement = HerdrCreateRequest {
+            let other_placement = UserDefaultCreateRequest {
                 placement: HerdrPlacement::ParentTab {
                     workspace_id: "w1".into(),
                     parent: crate::services::herdr_launch::policy::ParentExecutionIdentity {

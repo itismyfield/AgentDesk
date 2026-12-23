@@ -677,10 +677,6 @@ async fn clear_channel_session_state_with_audit(
     }
     report.absorb(&cleared);
     #[cfg(unix)]
-    report
-        .settle_consents(shared, provider, channel_id, &cleared)
-        .await;
-    #[cfg(unix)]
     clear_teardown::resume_fence::set_channel(
         http,
         shared,
