@@ -14,12 +14,12 @@ use serde_json::{Value, json};
 use serenity::{ChannelId, ChannelType, MessageId};
 use tokio::sync::Mutex;
 
-use super::a2ui::DiscordMessage;
 use super::placeholder_live_events::render_subagent_done_summary;
 use super::session_runtime::timed_channel_read;
 use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::claude_tui::activity::{ChildCompletion, child_description};
+use adk_discord::services::discord::a2ui::DiscordMessage;
 use adk_discord::services::discord::subagent_events::{Batch, Event, read_events};
 
 pub(super) const CONNECT: &str = "adk:bg:connect";
@@ -907,8 +907,13 @@ mod tests {
             let body: Value = serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
             let status = ["진행 중", "완료"][index % 2];
             let title = if index < 2 { "Skill audit" } else { LABEL };
-            let text = body["components"][0]["components"][0]["content"].as_str().unwrap();
-            assert!(text.starts_with(&format!("**{title}**\n-# {LABEL} · {status} · ")), "{text}");
+            let text = body["components"][0]["components"][0]["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                text.starts_with(&format!("**{title}**\n-# {LABEL} · {status} · ")),
+                "{text}"
+            );
         }
     }
 }
