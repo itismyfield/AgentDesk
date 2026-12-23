@@ -52,7 +52,9 @@ async fn resolve_session_key_for_clear(
 
     // Retry once across transient Discord lookup failures so selector cleanup still lands.
     for attempt in 0..2 {
-        if let Some(channel_name) = super::config::fallback_channel_name(http, channel_id).await {
+        if let Some(channel_name) =
+            super::super::session_runtime::fallback_channel_name(http, channel_id).await
+        {
             return Some(build_fallback_session_key_for_clear(
                 &shared.token_hash,
                 provider,
