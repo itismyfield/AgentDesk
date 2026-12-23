@@ -136,25 +136,12 @@ mod tests {
                 && !source.contains("fn resolve_bot_token("),
             "discord/agentdesk_config.rs must use the shared bot token resolver without a local copy"
         );
-        for (path, source) in [
-            (
-                "discord/settings.rs",
-                include_str!("services/discord/settings.rs"),
-            ),
-            (
-                "discord_config_audit.rs",
-                include_str!("services/discord_config_audit.rs"),
-            ),
-        ] {
-            assert!(
-                !source.contains("fn resolved_config_bot_name("),
-                "{path} must not define a local bot name resolver"
-            );
-            assert!(
-                source.contains("use adk_runtime::credential::resolved_config_bot_name;"),
-                "{path} must import the shared bot name resolver"
-            );
-        }
+        let source = include_str!("services/discord/settings.rs");
+        assert!(
+            source.contains("use adk_runtime::credential::resolved_config_bot_name;")
+                && !source.contains("fn resolved_config_bot_name("),
+            "discord/settings.rs must use the shared bot name resolver without a local copy"
+        );
 
         let temp = TempDir::new().expect("create credential test root");
         let _guard = crate::config::set_agentdesk_root_for_test(temp.path());

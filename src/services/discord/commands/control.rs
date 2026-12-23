@@ -36,9 +36,8 @@ mod relaunch_confirm;
 mod relaunch_tests;
 
 use super::config::{
-    clear_codex_goals_reset_pending_for_channel, clear_fast_mode_reset_pending_for_provider,
-    fast_mode_reset_entry_matches_provider, fast_mode_reset_pending_for_provider,
-    fast_mode_reset_pending_key, sync_session_reset_pending,
+    clear_fast_mode_reset_pending_for_provider, fast_mode_reset_entry_matches_provider,
+    fast_mode_reset_pending_for_provider, fast_mode_reset_pending_key, sync_session_reset_pending,
 };
 
 const SETTINGS_CHANGE: &str = "세션 설정 변경";
@@ -64,15 +63,13 @@ enum PendingAction {
 fn pending_session_reset_plan(
     provider: &ProviderKind,
     fast_mode_reset_pending: bool,
-    codex_goals_reset_pending: bool,
     model_reset_pending: bool,
     relaunch_pending: bool,
     claude_tui_pane: Option<relaunch::PaneState>,
 ) -> Option<PendingSessionResetPlan> {
     use relaunch::PaneState;
     // A reset another pending flag asks for covers a relaunch as well.
-    let reset_asked = codex_goals_reset_pending || model_reset_pending;
-    let action = match claude_tui_pane.filter(|_| !reset_asked) {
+    let action = match claude_tui_pane.filter(|_| !model_reset_pending) {
         Some(PaneState::ClaudeTuiLive) => PendingAction::Relaunch,
         Some(PaneState::None) => PendingAction::ConsumeOnly,
         Some(PaneState::Unknown) => return None,
@@ -86,13 +83,6 @@ fn pending_session_reset_plan(
             },
             recreate_tmux: matches!(provider, ProviderKind::Claude | ProviderKind::Codex),
             action,
-        });
-    }
-    if codex_goals_reset_pending {
-        return Some(PendingSessionResetPlan {
-            reset_source: "codex goals reset pending",
-            recreate_tmux: matches!(provider, ProviderKind::Codex),
-            action: PendingAction::Reset,
         });
     }
     if model_reset_pending || relaunch_pending {
@@ -219,21 +209,13 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
 ) -> Option<ManagedReset> {
     let fast_mode_reset_pending =
         fast_mode_reset_pending_for_provider(shared, fast_mode_channel_id, provider);
-    let codex_goals_reset_pending = matches!(provider, ProviderKind::Codex)
-        && shared
-            .overrides
-            .codex_goals_session_reset_pending
-            .contains(&fast_mode_channel_id);
     let model_reset_pending = shared
         .overrides
         .model_session_reset_pending
         .contains(&channel_id);
     let relaunch_pending =
         matches!(provider, ProviderKind::Claude) && relaunch_pending_for(shared, channel_id).await;
-    let pending = fast_mode_reset_pending
-        || codex_goals_reset_pending
-        || model_reset_pending
-        || relaunch_pending;
+    let pending = fast_mode_reset_pending || model_reset_pending || relaunch_pending;
     let (applies, herdr) =
         super::config::pending_relaunch(shared, provider, channel_id, pending).await;
     if herdr {
@@ -252,7 +234,6 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
     let Some(plan) = pending_session_reset_plan(
         provider,
         fast_mode_reset_pending,
-        codex_goals_reset_pending,
         model_reset_pending,
         relaunch_pending,
         claude_tui_pane,
@@ -354,10 +335,6 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         clear_fast_mode_reset_pending_for_provider(shared, fast_mode_channel_id, provider);
         persist_fast_mode_reset_marker(shared, fast_mode_channel_id, provider, false).await;
     }
-    if codex_goals_reset_pending {
-        clear_codex_goals_reset_pending_for_channel(shared, fast_mode_channel_id);
-        persist_codex_goals_reset_marker(shared, fast_mode_channel_id, false).await;
-    }
     if model_reset_pending {
         shared
             .overrides
@@ -383,7 +360,6 @@ async fn defer_herdr_settings(
 ) -> bool {
     let mut settings = shared.settings.write().await;
     let channel_key = channel_id.to_string();
-    let feature_key = feature_channel_id.to_string();
     let relaunch =
         *provider == ProviderKind::Claude && settings.channel_relaunch_pending.remove(&channel_key);
     let model = shared
@@ -403,21 +379,15 @@ async fn defer_herdr_settings(
         .channel_fast_mode_reset_pending
         .retain(|entry| !is_fast_marker(entry));
     let stored_fast = stored_fast != settings.channel_fast_mode_reset_pending.len();
-    let goals = *provider == ProviderKind::Codex
-        && clear_codex_goals_reset_pending_for_channel(shared, feature_channel_id);
-    let stored_goals = *provider == ProviderKind::Codex
-        && settings
-            .channel_codex_goals_reset_pending
-            .remove(&feature_key);
     sync_session_reset_pending(shared, channel_id);
     if feature_channel_id != channel_id {
         sync_session_reset_pending(shared, feature_channel_id);
     }
-    let stored = relaunch || stored_fast || stored_goals;
+    let stored = relaunch || stored_fast;
     if let Some(token) = shared.http.cached_bot_token.get().filter(|_| stored) {
         save_bot_settings(token, &settings);
     }
-    stored || model || fast || goals
+    stored || model || fast
 }
 
 /// Restarts a live local Claude TUI launched with a fast setting other than the channel's, on its
@@ -498,8 +468,7 @@ pub(super) async fn consume_reflected(
     let key = channel_id.get().to_string();
     let mut removed = settings.channel_relaunch_pending.remove(&key);
     // The launch reads fast mode from the channel's own setting, else from its thread parent's.
-    let own = settings.channel_fast_modes.contains_key(&key)
-        || settings.channel_codex_goals.contains_key(&key);
+    let own = settings.channel_fast_modes.contains_key(&key);
     let parent = feature_settings_parent(channel_id).filter(|_| !own);
     let fast_channel = parent.unwrap_or(channel_id);
     let fast = clear_fast_mode_reset_pending_for_provider(shared, fast_channel, provider);
@@ -513,11 +482,7 @@ pub(super) async fn consume_reflected(
         .overrides
         .model_session_reset_pending
         .remove(&channel_id);
-    // Codex goals are a launch option too: the ended TUI's next launch reads them as well.
-    let goals = *provider == ProviderKind::Codex
-        && clear_codex_goals_reset_pending_for_channel(shared, channel_id);
-    removed |= goals && settings.channel_codex_goals_reset_pending.remove(&key);
-    if fast || goals || model.is_some() || removed {
+    if fast || model.is_some() || removed {
         sync_session_reset_pending(shared, channel_id);
         sync_session_reset_pending(shared, fast_channel);
     }
@@ -795,7 +760,7 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
         &forward_context,
         &axum::http::HeaderMap::new(),
         &channel_id.get().to_string(),
-        false,
+        &serde_json::json!({"force": false}),
     )
     .await
     {
@@ -1051,29 +1016,6 @@ async fn persist_fast_mode_reset_marker(
         settings
             .channel_fast_mode_reset_pending
             .remove(&provider_key);
-    }
-    save_bot_settings(token, &settings);
-}
-
-async fn persist_codex_goals_reset_marker(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    pending: bool,
-) {
-    let Some(token) = shared.http.cached_bot_token.get() else {
-        return;
-    };
-
-    let channel_key = channel_id.get().to_string();
-    let mut settings = shared.settings.write().await;
-    if pending {
-        settings
-            .channel_codex_goals_reset_pending
-            .insert(channel_key);
-    } else {
-        settings
-            .channel_codex_goals_reset_pending
-            .remove(&channel_key);
     }
     save_bot_settings(token, &settings);
 }

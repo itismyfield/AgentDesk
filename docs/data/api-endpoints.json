@@ -1348,13 +1348,13 @@
       },
       "delegation": {
         "default": false,
-        "description": "Delegation: returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
+        "description": "Delegation: returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in requester_channel_id or the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
         "location": "body",
         "required": false,
         "type": "boolean"
       },
       "expect_reply": {
-        "description": "Reply-expectation contract appended to the prompt: true → 회신 필수, false → 회신 불필요, omitted → no contract",
+        "description": "Reply-expectation contract appended to the prompt: true → 회신 필수, false → 회신 불필요, omitted → no contract. A delegation sets it from report_by: worker_direct → true, otherwise false; an explicit true with server_card or secretary is 400 expect_reply_conflicts_with_report_by.",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -1371,11 +1371,40 @@
         "required": true,
         "type": "string"
       },
+      "interrupt_policy": {
+        "default": "next_turn",
+        "description": "next_turn waits for the running turn to end; same_turn may join it.",
+        "enum": [
+          "next_turn",
+          "same_turn"
+        ],
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "message_kind": {
+        "description": "Marks the prompt with its message kind; omitted → no mark",
+        "enum": [
+          "request",
+          "proposal",
+          "user_decision",
+          "reply"
+        ],
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "metadata": {
         "description": "Optional trigger metadata injected into the turn context",
         "location": "body",
         "required": false,
         "type": "object"
+      },
+      "next_check_at": {
+        "description": "Delegation only. Future RFC 3339 time; if the delegation has not ended by then a turn is started once in the requester channel, or one notice is posted there if it cannot start. 400 next_check_at_invalid.",
+        "location": "body",
+        "required": false,
+        "type": "string"
       },
       "origin_id": {
         "description": "Accepted-input id the execution's receipt names, as on turn/start. A delegation rejects an ID already assigned to a different requester or worker.",
@@ -1402,8 +1431,32 @@
         "required": true,
         "type": "string"
       },
+      "report_by": {
+        "default": "server_card",
+        "description": "Delegation only. Who reports the result details: server_card (the result card carries them), secretary (a turn is started once in the requester channel; if it cannot start, the card carries the details) or worker_direct (the worker reports; a run that did not succeed falls back to the card). The result card itself is always staged once.",
+        "enum": [
+          "server_card",
+          "secretary",
+          "worker_direct"
+        ],
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "requester_channel_id": {
+        "description": "Delegation only. Channel or thread of the requester that receives the cards, notices and wakes instead of its primary channel. Must resolve to from_agent_id. 400 delegation_required.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "source": {
         "description": "Optional trigger source label",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "supersedes_origin_id": {
+        "description": "Delegation only. Origin of the delegation this one replaces. The start is refused unless that execution is confirmed ended: 404 superseded_delegation_not_found, 403 superseded_requester_mismatch, 409 superseded_delegation_not_stopped or superseded_stop_unconfirmed, 503 superseded_stop_unconfirmed. An unconfirmed stop is announced once in the requester channel.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -1416,6 +1469,124 @@
     "description": "List skills for agent",
     "method": "GET",
     "path": "/api/agents/{id}/skills"
+  },
+  {
+    "category": "agents",
+    "description": "Time an agent spent in each state over a rolling window, with a 60s cache and ETag. window_end is the start of the current minute. Overlapping turns count once and the states are exclusive in the order tool_calls, working, waiting_human, idle, so the four states plus unknown_ms equal window_ms. tool_calls_ms covers only tool calls with a recorded execution time; other calls stay in working_ms and are counted in coverage.tool_untimed_count. waiting_human_ms is an open Decision until its selection or close, excluding record-only Decisions and time covered by turns. idle_ms is recorded session time outside the other states; unknown_ms has no record. Coverage counts describe the turns and Decisions that overlap the window. 404 when the agent does not exist, 400 for another window.",
+    "example": {
+      "request": {
+        "path": {
+          "id": "project-agentdesk"
+        },
+        "query": {
+          "window": "24h"
+        }
+      },
+      "response": {
+        "agent_id": "project-agentdesk",
+        "as_of": "2026-12-03T10:30:12Z",
+        "coverage": {
+          "decisions_count": 1,
+          "tool_timed_count": 2,
+          "tool_untimed_count": 140,
+          "turns_count": 18
+        },
+        "idle_ms": 30600000,
+        "source": "turns+session_transcripts+decision_requests+sessions",
+        "timezone": "Asia/Seoul",
+        "tool_calls_ms": 1200000,
+        "unknown_ms": 36000000,
+        "waiting_human_ms": 3600000,
+        "window": "24h",
+        "window_end": "2026-12-03T10:30:00Z",
+        "window_ms": 86400000,
+        "window_start": "2026-12-02T10:30:00Z",
+        "working_ms": 15000000
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "window": {
+        "description": "24h (default) or 7d",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/time-split"
+  },
+  {
+    "category": "agents",
+    "description": "Daily call counts of the agent's 20 most used tools or skills over Asia/Seoul days, with a 60s cache and ETag. dates runs oldest to today and every daily array matches it, with 0 for days without calls. tool counts tool_use events of stored transcripts on the day the transcript was stored; skill counts recorded skill usage. 404 when the agent does not exist, 400 for another kind.",
+    "example": {
+      "request": {
+        "path": {
+          "id": "project-agentdesk"
+        },
+        "query": {
+          "days": "3",
+          "kind": "tool"
+        }
+      },
+      "response": {
+        "agent_id": "project-agentdesk",
+        "as_of": "2026-12-03T10:30:12Z",
+        "dates": [
+          "2026-12-01",
+          "2026-12-02",
+          "2026-12-03"
+        ],
+        "days": 3,
+        "kind": "tool",
+        "series": [
+          {
+            "daily": [
+              41,
+              0,
+              12
+            ],
+            "name": "Bash",
+            "today_calls": 12,
+            "total_calls": 53
+          }
+        ],
+        "source": "session_transcripts.events_json",
+        "timezone": "Asia/Seoul"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "days": {
+        "default": 14,
+        "description": "Number of days including today, clamped to 1-90",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "kind": {
+        "description": "tool (default) or skill",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/tool-activity"
   },
   {
     "category": "agents",
@@ -1793,7 +1964,7 @@
   },
   {
     "category": "agents",
-    "description": "Report which execution consumed an accepted input and how that execution ended (contract input-result-v1). The answer comes only from owner records: the input owner's queue file (consumption=accepted, execution_id null), the running execution's inflight row on any of the agent's bound channels (terminal null), then the committed receipt in turns or turns_archive (the receipt wins). consumption=consumed does not prove the model read a cancelled input. Terminal outcome (string completed, cancelled, failed or empty) and confirmed_at (RFC 3339 string) report receipt facts. Terminal final_answer_text (string), final_answer_source (string) and final_answer_boundary (object) are all null unless a completed receipt has a verified final answer. The transcript must match the receipt's turn_id, the destination channel encoded in that turn_id (the receipt channel_id for a non-Discord turn_id) and provider and must not name a different agent. Prefer live over archive; do not fall back through a mismatched live row or choose among duplicate archive rows. Sources: agy_terminal_result and claude_terminal_result use a single valid non-blank Result; codex_terminal_message uses the final Assistant verified by the single successful Result. The boundary object contains turn_id (string), result_event_index (zero-based integer) and, for Codex only, assistant_event_index (zero-based integer). A no-reply marker, error, absent or ambiguous evidence never supplies an answer. Terminal status (string success, partial, failed or cancelled) is distinct from receipt outcome. Failed and cancelled receipts win; completed gives success even with no verified answer, and empty gives partial. A verified worker declaration may report partial, failed or cancelled; blocked or unresolved work is partial absent explicit failure or cancellation. summary is a string or null (declared summary, or the verified plain final answer); artifacts is an array of strings or objects and unresolved_items is an array of strings (both default to []). blocked is a worker-declared boolean or null (the worker status blocked also sets it true); next_human_action is a worker-declared string or null. Failed and cancelled receipts do not recover unstored details. Origins are accepted from any source (turn/start origin_id, turn/deliver origin_id with delivery=started). 404 origin_not_found when no owner record names the input (a delivery status alone is not one), 404 agent_not_found, 503 input_result_unavailable when a required owner record cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
+    "description": "Report which execution consumed an accepted input and how that execution ended (contract input-result-v1). The answer comes only from owner records: the input owner's queue file (consumption=accepted, execution_id null), the running execution's inflight row on any of the agent's bound channels or the recorded channel of its delegation (terminal null), then the committed receipt in turns or turns_archive (the receipt wins). consumption=consumed does not prove the model read a cancelled input. Terminal outcome (string completed, cancelled, failed or empty) and confirmed_at (RFC 3339 string) report receipt facts. Terminal final_answer_text (string), final_answer_source (string) and final_answer_boundary (object) are all null unless a completed receipt has a verified final answer. The transcript must match the receipt's turn_id, the destination channel encoded in that turn_id (the receipt channel_id for a non-Discord turn_id) and provider and must not name a different agent. Prefer live over archive; do not fall back through a mismatched live row or choose among duplicate archive rows. Sources: agy_terminal_result and claude_terminal_result use a single valid non-blank Result; codex_terminal_message uses the final Assistant verified by the single successful Result. The boundary object contains turn_id (string), result_event_index (zero-based integer) and, for Codex only, assistant_event_index (zero-based integer). A no-reply marker, error, absent or ambiguous evidence never supplies an answer. Terminal status (string success, partial, failed or cancelled) is distinct from receipt outcome. Failed and cancelled receipts win; completed gives success only with a verified answer; completed without one and empty give partial. answer_absence_reason (string or null) says why there is no answer: not_completed, record_missing, record_mismatch, result_missing, result_ambiguous, result_unverified or no_reply. A verified worker declaration may report partial, failed or cancelled; blocked or unresolved work is partial absent explicit failure or cancellation. summary is a string or null (declared summary, or the verified plain final answer); artifacts is an array of strings or objects and unresolved_items is an array of strings (both default to []). blocked is a worker-declared boolean or null (the worker status blocked also sets it true); next_human_action is a worker-declared string or null. attempted_methods is an array of strings (default []). Failed, cancelled and empty receipts keep the fields of the last structured declaration the worker left in that turn, never plain text. Origins are accepted from any source (turn/start origin_id, turn/deliver origin_id with delivery=started). 404 origin_not_found when no owner record names the input (a delivery status alone is not one), 404 agent_not_found, 503 input_result_unavailable when a required owner record cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
     "error_example": {
       "request": {
         "path": {
@@ -1829,7 +2000,9 @@
         "ok": true,
         "origin_id": "p:0/ABCD-1234",
         "terminal": {
+          "answer_absence_reason": null,
           "artifacts": [],
+          "attempted_methods": [],
           "blocked": null,
           "confirmed_at": "2026-10-28T01:02:03+00:00",
           "final_answer_boundary": {
@@ -3679,12 +3852,30 @@
         "required": true,
         "type": "string"
       },
+      "delegation_origin_id": {
+        "description": "Delegation stop fence. Sent with requester_agent_id, limits the cancel to that delegation: a waiting input is removed from its queue (turn_status cancelled_before_start), a running one is stopped only while it is still the channel's active turn. A partial fence is 400 delegation_stop_fence_incomplete; force is 400 delegation_stop_cannot_force.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "expected_execution_id": {
+        "description": "Delegation stop fence. The execution_id input-result reported; omit it for a delegation still waiting. 409 delegation_execution_changed or delegation_already_ended when the state moved on.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "force": {
         "default": false,
         "description": "false (default): drain mailbox and request the preserve path (live tmux session + tool subprocesses kept alive on a best-effort basis; `tmux_killed=true` in the response indicates the session died as a side effect). true: SIGKILL the tmux session and child PID tree; in-flight cargo/claude subprocesses are terminated.",
         "location": "query",
         "required": false,
         "type": "boolean"
+      },
+      "requester_agent_id": {
+        "description": "Delegation stop fence. Must be the agent that requested the delegation; otherwise 403 delegation_requester_mismatch.",
+        "location": "body",
+        "required": false,
+        "type": "string"
       }
     },
     "path": "/api/turns/{channel_id}/cancel"
@@ -4586,17 +4777,24 @@
   },
   {
     "category": "ops",
-    "description": "List current channel snapshots and migration states for all providers (codex, claude).",
+    "description": "List the public provider catalog.",
     "example": {
       "request": null,
       "response": {
-        "generated_at": "2026-01-01T00:00:00Z",
-        "migrations": [],
-        "providers": [
+        "catalog": [
           {
-            "candidate": null,
-            "current": null,
-            "provider": "codex"
+            "binary_name": "claude",
+            "channel_suffix": "-cc",
+            "context_window_tokens": 1000000,
+            "display_name": "Claude",
+            "execution_surface": "claude",
+            "id": "claude",
+            "supports_restricted_tool_policy": true,
+            "supports_resume": true,
+            "supports_structured_output": true,
+            "supports_tool_stream": true,
+            "supports_tui_hosting": true,
+            "system_prompt_transport": "native"
           }
         ]
       },

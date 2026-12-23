@@ -4,12 +4,12 @@ use crate::services::discord::queue_io::waiting_inputs::{
     WaitingInput, adopt_waiting_queue, loaded_waiting_inputs,
 };
 use crate::services::discord::queue_io::{
-    CancelledInput, cancel_queued_primary_message_with_audit, mailbox_cancel_all_waiting,
+    CancelledInput, cancel_queued_with_audit, mailbox_cancel_all_waiting,
 };
 use crate::services::turn_orchestrator::{
-    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
+    QueuedCancelTarget, load_channel_pending_dispatch_marker_checked,
+    load_channel_pending_queue_checked,
 };
-use poise::serenity_prelude::MessageId;
 
 /// No queue file on disk and no mailbox in memory: the runtime has nothing for the channel.
 fn nothing_kept(shared: &SharedData, channel_id: ChannelId) -> bool {
@@ -152,7 +152,7 @@ impl HealthRegistry {
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
-        target: Option<MessageId>,
+        target: Option<QueuedCancelTarget>,
     ) -> Result<WaitingCancelReport, WaitingInputsError> {
         let clear_all = target.is_none();
         let runtime = self
@@ -168,9 +168,9 @@ impl HealthRegistry {
         let kind = shared.provider.clone();
         let mut report = WaitingCancelReport::default();
         match target {
-            Some(id) => {
+            Some(target) => {
                 let (result, audit_missing) =
-                    cancel_queued_primary_message_with_audit(&shared, &kind, channel_id, id).await;
+                    cancel_queued_with_audit(&shared, &kind, channel_id, target).await;
                 report.audit_missing = audit_missing.iter().map(u64::to_string).collect();
                 report.error = result.persistence_error;
                 report.removed = (result.removed.into_iter())

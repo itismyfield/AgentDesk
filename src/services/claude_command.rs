@@ -7,7 +7,6 @@
 //! command assembled outside this module.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
 use std::process::Command;
 
 use crate::services::platform::BinaryResolution;
@@ -65,12 +64,8 @@ impl ClaudeBinary {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_fixture_path(program: &str) -> Self {
-        Self::from_cli_boundary(program)
-    }
-
-    fn from_cli_boundary(program: impl AsRef<OsStr>) -> Self {
         Self {
-            program: program.as_ref().to_os_string(),
+            program: program.into(),
         }
     }
 
@@ -85,10 +80,6 @@ impl ClaudeBinary {
         output.push_str(&crate::services::process::shell_escape(
             self.program.to_string_lossy().as_ref(),
         ));
-    }
-
-    pub(crate) fn augment_exec_path(&self, command: &mut Command) {
-        crate::services::platform::augment_exec_path(command, Path::new(&self.program));
     }
 }
 
@@ -124,13 +115,11 @@ impl ClaudeCommandBuilder {
     /// Shared construction path for every builder flavour.
     fn build(
         program: impl AsRef<OsStr>,
-        resolution: Option<&BinaryResolution>,
+        resolution: &BinaryResolution,
         purpose: ExecutionPurpose,
     ) -> Self {
         let mut command = Command::new(program);
-        if let Some(resolution) = resolution {
-            crate::services::platform::apply_binary_resolution(&mut command, resolution);
-        }
+        crate::services::platform::apply_binary_resolution(&mut command, resolution);
         Self { command, purpose }
     }
 
@@ -142,11 +131,11 @@ impl ClaudeCommandBuilder {
     /// Build a command that launches the Claude binary directly. Applies the
     /// binary-resolution PATH by construction.
     pub(crate) fn for_simple(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), Some(resolution), ExecutionPurpose::Simple)
+        Self::build(binary.program(), resolution, ExecutionPurpose::Simple)
     }
 
     pub fn for_agents(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), Some(resolution), ExecutionPurpose::Agents)
+        Self::build(binary.program(), resolution, ExecutionPurpose::Agents)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -155,12 +144,12 @@ impl ClaudeCommandBuilder {
     }
 
     pub(crate) fn for_legacy(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), Some(resolution), ExecutionPurpose::Legacy)
+        Self::build(binary.program(), resolution, ExecutionPurpose::Legacy)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_future_for_test(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), Some(resolution), ExecutionPurpose::Future)
+        Self::build(binary.program(), resolution, ExecutionPurpose::Future)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -178,26 +167,7 @@ impl ClaudeCommandBuilder {
         binary: &ClaudeBinary,
         resolution: &BinaryResolution,
     ) -> Self {
-        Self::build(
-            binary.program(),
-            Some(resolution),
-            ExecutionPurpose::VersionProbe,
-        )
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_version_smoke_for_test(program: &str, canonical_path: &str) -> Self {
-        Self::for_version_smoke(program, canonical_path)
-    }
-
-    /// Build the native Claude version-smoke probe. This uses the CLI boundary
-    /// string only after the provider discriminator selected `claude`.
-    pub(crate) fn for_version_smoke(program: &str, canonical_path: &str) -> Self {
-        let binary = ClaudeBinary::from_cli_boundary(program);
-        let canonical = ClaudeBinary::from_cli_boundary(canonical_path);
-        let mut builder = Self::build(binary.program(), None, ExecutionPurpose::VersionProbe);
-        canonical.augment_exec_path(builder.command_mut());
-        builder
+        Self::build(binary.program(), resolution, ExecutionPurpose::VersionProbe)
     }
 
     /// Mutable access to the wrapped command for site-specific configuration

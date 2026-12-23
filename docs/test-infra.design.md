@@ -522,6 +522,7 @@ M1 착지와 r2 문서 제출을 막는 결정은 없다. 선택은 아래 두 �
 설계 파일 커밋은 이 결정들의 승인이나 #8120/#8123/#8124의 구현 완료를 뜻하지 않는다.
 
 <!-- doc-path-refs: proposed tests/e2e/tui_relay/discord_observer.rs docs/statecharts/test-instance-lease/ -->
+<!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
 
 ## 6. PR 가짜 Discord와 실제 Herdr 시험 (#9379)
 

@@ -44,7 +44,6 @@ pub(super) async fn run_stream_loop(
         ctx.cancel_token.turn_nonce(),
     )
     .await;
-    let recovery_lease = ctx.capture_recovery_lease();
     let context_compact_lower_bound_tokens = ctx.compact_lower_bound_tokens().await;
     let (shared_owned, gateway) = (ctx.shared_owned, ctx.gateway);
     let (channel_id, provider) = (ctx.channel_id, ctx.provider);
@@ -354,7 +353,6 @@ pub(super) async fn run_stream_loop(
                                     channel_id,
                                     provider: &provider,
                                     cancel_token: &cancel_token,
-                                    recovery_lease: recovery_lease.as_ref(),
                                     expected_identity: &stream_tick_expected_identity,
                                     watcher_owns_assistant_relay,
                                     watcher_relay_available_for_turn,
