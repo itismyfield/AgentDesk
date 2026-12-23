@@ -112,7 +112,6 @@ impl Fixture {
                         None,
                         None,
                         0,
-                        None,
                     ),
                     ProviderKind::Codex => crate::services::codex::execute_command_streaming(
                         "fixture prompt",

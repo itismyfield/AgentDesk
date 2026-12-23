@@ -33,7 +33,6 @@ pub(in crate::services::discord) use context::IntakeDeps;
 
 pub(super) async fn handle_text_message(
     deps: &IntakeDeps<'_>,
-    preserve_on_cancel: bool,
     request: IntakeRequest,
     (queued_at, queued, owner): (
         Option<std::time::Instant>,
@@ -72,13 +71,12 @@ pub(super) async fn handle_text_message(
             has_reply_boundary,
             dm_hint,
             turn_kind,
-            preserve_on_cancel: _,
+            preserve_on_cancel,
         } = request;
         let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
         let reply_context = retry_prompt_context.requeue();
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
-        let original_channel_id = channel_id;
         let channel_lookup = channel_id.to_channel(http).await.ok();
         if super::super::super::resolve_is_dm_channel(
             dm_hint,
@@ -153,11 +151,11 @@ pub(super) async fn handle_text_message(
         let mut pending_uploads = preloaded_uploads;
         let taken = if !pre_admission_control::may_complete_locally(user_text) {
             let (taken_uploads, cleared) =
-                pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
+                pre_admission_control::take_channel_input_state(shared, channel_id).await;
             let count = taken_uploads.len();
             pending_uploads.splice(0..0, taken_uploads);
             #[cfg(any(test, feature = "test-support"))]
-            super::super::intake_dispatch::after_upload_take(original_channel_id).await;
+            super::super::intake_dispatch::after_upload_take(channel_id).await;
             Some((count, cleared))
         } else {
             None
@@ -382,24 +380,21 @@ pub(super) async fn handle_text_message(
         let add_turn_pending = !super::super::super::is_internal_message_id(user_msg_id);
 
         let route = adk_thread::resolve(shared, channel_id, queued);
-        let channel_id = route.target;
         let final_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
         let Some(resolved_role_binding) = adk_thread::turn_binding(
             deps, route, final_thread_parent.as_ref(),
-            (original_channel_id, &mut pending_uploads, taken),
+            (&mut pending_uploads, taken),
         ).await else {
             return pre_admission_control::handled_locally(owner).await;
         };
         let Some(intake_runtime_transition) = runtime_transition::acquire_after_redirect_or_requeue(
             (http, shared, token, &provider),
-            (channel_id, original_channel_id),
+            channel_id,
             (turn_kind, request_owner, user_msg_id, user_text),
             (&reply_context, has_reply_boundary, merge_consecutive),
             &mut pending_uploads,
             (
                 reply_to_user_message,
-                &None,
-                None,
                 preserve_on_cancel,
                 (_queued_drain, route),
             ),
@@ -502,8 +497,7 @@ pub(super) async fn handle_text_message(
             pre_admission_control::resolve(
                 (http, shared, &provider, !pending_uploads.is_empty()),
                 (channel_id, user_msg_id),
-                (user_text, None),
-                (false, false),
+                user_text,
             )
             .await
         else {
@@ -514,12 +508,12 @@ pub(super) async fn handle_text_message(
             taken
         } else {
             let (taken_uploads, cleared) =
-                pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
+                pre_admission_control::take_channel_input_state(shared, channel_id).await;
             let count = taken_uploads.len();
             pending_uploads.splice(0..0, taken_uploads);
             (count, cleared)
         };
-        let session_was_cleared = intake_runtime_transition.session_was_cleared(taken_cleared);
+        let session_was_cleared = taken_cleared;
         super::input_payload::restore_session(
             shared, &provider, channel_id,
             super::input_payload::SessionRestore {
@@ -554,7 +548,7 @@ pub(super) async fn handle_text_message(
                     #[cfg(unix)]
                     if let Some(owner) = owner {
                         pending_uploads.truncate(taken_upload_count);
-                        host_refusal::restore_expiry_uploads(shared, original_channel_id, pending_uploads).await;
+                        host_refusal::restore_expiry_uploads(shared, channel_id, pending_uploads).await;
                         drop(intake_runtime_transition);
                         owner.defer_expiry(reason).await;
                         return Ok(IntakeExecution::Executed);
@@ -564,10 +558,10 @@ pub(super) async fn handle_text_message(
                     let _ = (reason, taken_upload_count);
                     super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads)?;
                     return race_loss::handle_race_loss_enqueue(
-                        http, shared, token, &provider, channel_id, original_channel_id,
+                        http, shared, token, &provider, channel_id, channel_id,
                         turn_kind, request_owner, user_msg_id, user_text, &reply_context,
                         has_reply_boundary, merge_consecutive, &pending_uploads, reply_to_user_message,
-                        &None, None, preserve_on_cancel, race_loss::QueuedIntakeCause::ExpiryDeferred,
+                        preserve_on_cancel, race_loss::QueuedIntakeCause::ExpiryDeferred,
                         route,
                     ).await.map(|_| IntakeExecution::Executed);
                 }
@@ -701,7 +695,7 @@ pub(super) async fn handle_text_message(
                 token,
                 &provider,
                 channel_id,
-                original_channel_id,
+                channel_id,
                 turn_kind,
                 request_owner,
                 user_msg_id,
@@ -711,8 +705,6 @@ pub(super) async fn handle_text_message(
                 merge_consecutive,
                 &pending_uploads,
                 reply_to_user_message,
-                &None,
-                None,
                 preserve_on_cancel,
                 race_loss::QueuedIntakeCause::RaceLoss,
                 route,
@@ -721,7 +713,7 @@ pub(super) async fn handle_text_message(
         }
         Box::pin(async move {
         let _turn_start_attempt = if add_turn_pending {
-            tv_start_current_with_attempt(shared, http, original_channel_id, user_msg_id, "intake_start")
+            tv_start_current_with_attempt(shared, http, channel_id, user_msg_id, "intake_start")
                 .await
                 .attempt()
         } else {
@@ -760,20 +752,8 @@ pub(super) async fn handle_text_message(
                 }
             }
             None
-        } else if let Some(existing) = queued_placeholder_handoff {
-            // #3480: the queued `📬 대기 중` card is now BURIED under what the active
-            // turn streamed while this message waited; reusing it as the live anchor
-            // edits that buried card (looks like a relay drop / huge 2000-char gaps).
-            // Instead POST a FRESH bottom anchor like the clean-start branch below
-            // (same reply-target gating), then DELETE the stale card. The old code's
-            // `ensure_active` visual morph is obsolete once deleted, but on SUCCESS we
-            // must still `detach_by_message` its controller row (seeded Queued by
-            // intake_gate's `ensure_queued`): `remove_queued_placeholder` clears only
-            // the `queued_placeholders` map and `Queued` rows are excluded from
-            // `evict_terminal_entries`, so skipping detach leaks one controller row
-            // per dequeue — the same drop+detach invariant gateway.rs/mod.rs uphold.
-            // Streaming owns the fresh id, so the fresh anchor needs no seeding.
-            match send_intake_placeholder(
+        } else {
+            let fresh_msg_id = match send_intake_placeholder(
                 http.clone(),
                 shared.clone(),
                 channel_id,
@@ -788,11 +768,20 @@ pub(super) async fn handle_text_message(
             )
             .await
             {
-                Ok(fresh_msg_id) => {
-                    // Fresh anchor is live; tear down the buried queued card. Delete
-                    // failure is NON-fatal — never abort the turn over a lingering card.
-                    // The buried card may still stand for other waiting entries, so it is
-                    // torn down (with its detach) only on a gate release; hint = dequeued head.
+                Ok(message) => message,
+                Err(error) => {
+                    let owner = super::super::super::resolve_discord_bot_provider(token);
+                    let kicked = release_mailbox_after_placeholder_post_failure(shared, &owner, channel_id).await;
+                    let stage = if queued_placeholder_handoff.is_some() { "dequeue_after_mailbox_slot" } else { "intake_after_mailbox_slot" };
+                    let recovery = if kicked { "mailbox_released_kickoff_rescheduled" } else { "mailbox_released_kickoff_skipped" };
+                    tracing::warn!(%channel_id, %error, ?queued_placeholder_handoff, kicked, stage, "placeholder POST failed; released mailbox slot");
+                    crate::services::observability::emit_intake_placeholder_post_failed(
+                        provider.as_str(), channel_id.get(), Some(user_msg_id.get()), stage, recovery, &error.to_string(),
+                    );
+                    return Err::<IntakeExecution, Error>(error.into());
+                }
+            };
+            if let Some(existing) = queued_placeholder_handoff {
                     let stale_disposition = match queued_card_gate::release_or_rekey(
                         shared,
                         channel_id,
@@ -826,100 +815,8 @@ pub(super) async fn handle_text_message(
                         existing,
                         stale_disposition
                     );
-                    Some(fresh_msg_id)
-                }
-                Err(error) => {
-                    // Mirror the clean-start branch: release the mailbox slot so the
-                    // channel is not stuck at `current_msg_id == 0`. KEEP `existing`
-                    // (the queued card) visible as a fallback since the fresh POST failed.
-                    let bot_owner_provider = super::super::super::resolve_discord_bot_provider(token);
-                    let kicked = release_mailbox_after_placeholder_post_failure(
-                        shared,
-                        &bot_owner_provider,
-                        channel_id,
-                    )
-                    .await;
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::warn!(
-                        "  [{ts}] ⚠ DEQUEUE: fresh anchor POST failed after mailbox slot acquired (channel {}, stale {}, error={}); released mailbox slot, kept stale card, kickoff_scheduled={}",
-                        channel_id,
-                        existing,
-                        error,
-                        kicked
-                    );
-                    let recovery = if kicked {
-                        "mailbox_released_kickoff_rescheduled"
-                    } else {
-                        "mailbox_released_kickoff_skipped"
-                    };
-                    crate::services::observability::emit_intake_placeholder_post_failed(
-                        provider.as_str(),
-                        channel_id.get(),
-                        Some(user_msg_id.get()),
-                        "dequeue_after_mailbox_slot",
-                        recovery,
-                        &error.to_string(),
-                    );
-                    return Err::<IntakeExecution, Error>(error.into());
-                }
             }
-        } else {
-            // Active turn started cleanly — POST a fresh placeholder. On POST failure
-            // we MUST release the mailbox slot we just acquired or the channel stalls
-            // at `current_msg_id == 0` until the cancel token times out (codex P1).
-            match send_intake_placeholder(
-                http.clone(),
-                shared.clone(),
-                channel_id,
-                if reply_to_user_message
-                    && !super::super::super::is_internal_message_id(user_msg_id)
-                {
-                    Some((channel_id, user_msg_id))
-                } else {
-                    None
-                },
-                // #3082 P2-3: this turn POSTs its OWN fresh placeholder (not a queued
-                // "📬" notice) and is the one answering, so it must NOT gate behind a
-                // multi-chunk answer flush — that would self-deadlock the active card.
-                false,
-            )
-            .await
-            {
-                Ok(msg_id) => Some(msg_id),
-                Err(error) => {
-                    let bot_owner_provider = super::super::super::resolve_discord_bot_provider(token);
-                    let kicked = release_mailbox_after_placeholder_post_failure(
-                        shared,
-                        &bot_owner_provider,
-                        channel_id,
-                    )
-                    .await;
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::warn!(
-                        "  [{ts}] ⚠ INTAKE: placeholder POST failed after mailbox slot acquired (channel {}, error={}); released mailbox slot, kickoff_scheduled={}",
-                        channel_id,
-                        error,
-                        kicked
-                    );
-                    // #1984 (codex C — observation): the mailbox slot is
-                    // released; whether a follow-up kickoff was scheduled
-                    // determines if the user message can still progress.
-                    let recovery = if kicked {
-                        "mailbox_released_kickoff_rescheduled"
-                    } else {
-                        "mailbox_released_kickoff_skipped"
-                    };
-                    crate::services::observability::emit_intake_placeholder_post_failed(
-                        provider.as_str(),
-                        channel_id.get(),
-                        Some(user_msg_id.get()),
-                        "intake_after_mailbox_slot",
-                        recovery,
-                        &error.to_string(),
-                    );
-                    return Err::<IntakeExecution, Error>(error.into());
-                }
-            }
+            Some(fresh_msg_id)
         };
         let start_placeholder = start_placeholder::StartPlaceholder {
             channel_id,
@@ -935,9 +832,8 @@ pub(super) async fn handle_text_message(
             intake_latency.mark_placeholder_posted();
         }
         crate::services::discord::increment_global_active(shared, "intake_after_mailbox_slot");
-        shared
-            .turn_start_times
-            .insert(channel_id, std::time::Instant::now());
+        let claim_started = std::time::Instant::now();
+        shared.turn_start_times.insert(channel_id, claim_started);
         log_session_strategy_diagnostic(
             channel_id,
             &provider,
@@ -987,11 +883,19 @@ pub(super) async fn handle_text_message(
             session_id.clone(), session_strategy_reason,
             channel_recent_context.as_ref(), session_retry_context.as_ref(),
         );
-        let materialized_uploads = super::input_payload::prepare_uploads(
-            &pending_uploads,
-            shared.pg_pool.as_ref(),
-        )
-        .await?;
+        let materialized_uploads = match super::input_payload::prepare_uploads(&pending_uploads, shared.pg_pool.as_ref()).await {
+            Ok(uploads) => uploads,
+            Err(error) => {
+                if crate::services::discord::mailbox_finish::unwind_unstarted_turn(shared, channel_id, &cancel_token).await {
+                    shared.turn_start_times.remove_if(&channel_id, |_, at| *at == claim_started);
+                }
+                crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
+                    shared, http, channel_id, user_msg_id, _turn_start_attempt, "attachment_prepare_failed",
+                ).await;
+                start_placeholder.discard_refused(http, shared, user_msg_id, "attachment_prepare_failed").await;
+                return Err(error.into());
+            }
+        };
         let context_prompt = TurnContext {
             provider: &provider,
             session_id: session_id.as_deref(),
@@ -1190,7 +1094,7 @@ pub(super) async fn handle_text_message(
         let discard_refused = async |reason| {
             if recorded_selected {
                 crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
-                    shared, http, original_channel_id, user_msg_id, _turn_start_attempt, reason,
+                    shared, http, channel_id, user_msg_id, _turn_start_attempt, reason,
                 ).await;
             }
             start_placeholder.discard_refused(http, shared, user_msg_id, reason).await;
@@ -1417,7 +1321,6 @@ pub(super) async fn handle_text_message(
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
-                                dispatch_type: None,
                                 force_fresh: expired_provider_session,
                             },
                             replay_start,

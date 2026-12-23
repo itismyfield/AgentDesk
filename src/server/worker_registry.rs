@@ -710,10 +710,6 @@ mod leader_takeover_tests {
         db.drop().await;
     }
 
-    /// A leftover retired `cluster.session_bound_relay_enabled` key loads, and the
-    /// session-bound relay supervisor still starts whatever its value.
-    #[cfg(unix)]
-
     #[tokio::test]
     async fn policy_tick_thread_captures_the_process_health_registry() {
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());

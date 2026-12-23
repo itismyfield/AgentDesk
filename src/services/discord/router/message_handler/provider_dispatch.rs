@@ -77,8 +77,45 @@ pub(super) struct StreamingTurn<'a> {
     pub compact_percent: Option<u64>,
     pub compact_lower_bound_tokens: u64,
     pub compact_token_limit: Option<u64>,
-    pub dispatch_type: Option<&'a str>,
     pub force_fresh: bool,
+}
+
+#[cfg(all(test, unix))]
+impl<'a> StreamingTurn<'a> {
+    fn test_fixture(
+        pool: Option<&'a sqlx::PgPool>,
+        provider: &'a ProviderKind,
+        host: &'a TurnHost,
+        channel: u64,
+        pane: Option<&'a str>,
+        prompt: &'a str,
+    ) -> Self {
+        Self {
+            native_context: None,
+            pool,
+            registration_origin: None,
+            agy_foreground: None,
+            shared: None,
+            provider,
+            prompt,
+            session_id: None,
+            working_dir: "/tmp",
+            system_prompt: None,
+            allowed_tools: &[],
+            cancel: Arc::new(CancelToken::new()),
+            tmux_session_name: pane,
+            session_key: None,
+            host,
+            channel_id: channel,
+            model: None,
+            native_fast_mode: None,
+            effort: None,
+            compact_percent: None,
+            compact_lower_bound_tokens: 0,
+            compact_token_limit: None,
+            force_fresh: false,
+        }
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -351,7 +388,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             turn.effort,
             turn.compact_percent,
             turn.compact_lower_bound_tokens,
-            turn.dispatch_type,
         ),
         Some(ProviderExecutionAdapter::Codex) => {
             codex::execute_command_streaming_request(codex::CommandStreamingRequest {

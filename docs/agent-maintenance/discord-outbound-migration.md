@@ -328,7 +328,7 @@ interaction tokens or ephemeral visibility.
 | `src/services/discord/commands/control.rs` (`cmd_stop`, `cmd_cancel_queued`, `cmd_clear`) | `/stop`, `/cancel-queued`, `/clear` ACK | excluded |
 | `src/services/discord/commands/config.rs` (`cmd_allowall`) | `/allowall` ACK | excluded |
 | `src/services/discord/commands/model_picker.rs:60, 132` | `/model` picker | excluded |
-| `src/services/discord/router/intake_gate.rs:960, 1071` | "duplicate-queue" + "drain-pending" notices | candidate — these are bot notifications, not interaction tokens. Triage: **low priority**, very short fixed strings, no length risk. |
+| `src/services/discord/router/enqueue_loss.rs` (`notify_if_lost`) | lost-input notice for refused busy and drain enqueues | candidate — these are bot notifications, not interaction tokens. Triage: **low priority**, very short fixed strings, no length risk. |
 
 Total commands-bucket: **61 callsites**, all explicitly excluded.
 

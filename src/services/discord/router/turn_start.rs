@@ -76,9 +76,6 @@ pub(super) fn discord_turn_id(channel_id: ChannelId, user_msg_id: MessageId) -> 
     crate::db::turns::discord_turn_id(channel_id.get(), user_msg_id.get())
 }
 
-#[cfg(test)]
-pub(super) const HEADLESS_TURN_MESSAGE_ID_BASE: u64 = 9_100_000_000_000_000_000;
-#[cfg(not(test))]
 const HEADLESS_TURN_MESSAGE_ID_BASE: u64 = 9_100_000_000_000_000_000;
 const HEADLESS_TURN_MESSAGE_ID_EPOCH_MILLIS: u64 = 1_700_000_000_000;
 const HEADLESS_TURN_MESSAGE_IDS_PER_MILLI: u64 = 1_024;
@@ -108,17 +105,7 @@ fn current_unix_millis() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
-pub(super) fn headless_turn_message_id_seed(now_millis: u64, process_id: u32) -> u64 {
-    headless_turn_message_id_seed_impl(now_millis, process_id)
-}
-
-#[cfg(not(test))]
 fn headless_turn_message_id_seed(now_millis: u64, process_id: u32) -> u64 {
-    headless_turn_message_id_seed_impl(now_millis, process_id)
-}
-
-fn headless_turn_message_id_seed_impl(now_millis: u64, process_id: u32) -> u64 {
     let max_elapsed_millis =
         (u64::MAX - HEADLESS_TURN_MESSAGE_ID_BASE - (HEADLESS_TURN_MESSAGE_IDS_PER_MILLI - 1))
             / HEADLESS_TURN_MESSAGE_IDS_PER_MILLI;
@@ -491,15 +478,10 @@ pub(super) async fn refresh_session_strategy_after_pending_reset(
 
 pub(crate) struct IntakeRuntimeTransition {
     pub(crate) state: (Option<String>, bool, String),
-    pub(crate) recovered_fresh: bool,
     _guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl IntakeRuntimeTransition {
-    pub(in crate::services::discord) fn session_was_cleared(&self, taken_cleared: bool) -> bool {
-        taken_cleared || self.recovered_fresh
-    }
-
     /// The held channel lock, lent to a recovery that must not block its own intake.
     pub(in crate::services::discord) fn guard(&self) -> &tokio::sync::OwnedMutexGuard<()> {
         &self._guard
@@ -509,22 +491,6 @@ impl IntakeRuntimeTransition {
         let output = claim.await;
         drop(self);
         output
-    }
-}
-
-async fn intake_runtime_transition_with_guard(
-    shared: &Arc<SharedData>,
-    effective_channel_id: ChannelId,
-    fallback_state: (Option<String>, bool, String),
-    guard: tokio::sync::OwnedMutexGuard<()>,
-) -> IntakeRuntimeTransition {
-    let mut data = shared.core.lock().await;
-    let state = load_session_runtime_state(&mut data.sessions, effective_channel_id)
-        .unwrap_or(fallback_state);
-    IntakeRuntimeTransition {
-        state,
-        recovered_fresh: false,
-        _guard: guard,
     }
 }
 
@@ -538,10 +504,13 @@ pub(crate) async fn try_intake_runtime_transition_after_redirect(
         .lock(effective_channel_id)
         .try_lock_owned()
         .map_err(|_| super::super::session_transition::SessionTransitionBusy)?;
-    Ok(
-        intake_runtime_transition_with_guard(shared, effective_channel_id, fallback_state, guard)
-            .await,
-    )
+    let mut data = shared.core.lock().await;
+    let state = load_session_runtime_state(&mut data.sessions, effective_channel_id)
+        .unwrap_or(fallback_state);
+    Ok(IntakeRuntimeTransition {
+        state,
+        _guard: guard,
+    })
 }
 
 pub(in crate::services::discord) async fn release_mailbox_after_placeholder_post_failure(

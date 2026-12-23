@@ -13,16 +13,7 @@ use crate::services::discord::queue_io::input_owner::refusal::{
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
-#[derive(Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::services::discord) enum Kind {
-    Opaque,
-    ProviderUnsupported,
-    EndpointNotLocal,
-    ExecutorNotWired,
-    HostedHerdrUnconfigured,
-    ThreadSessionMissing,
-}
+pub(in crate::services::discord) use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind as Kind;
 pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<Kind> {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     match refusal {
@@ -290,9 +281,6 @@ impl Failure {
         let members = self.members.clone();
         let decision = mailbox
             .v2_request(move |slot| {
-                let kind =
-                    serde_json::from_value(serde_json::to_value(kind).map_err(|e| e.to_string())?)
-                        .map_err(|e| e.to_string())?;
                 let owner = slot.as_mut().ok_or("missing owner")?;
                 // A reserve owns every result, even when no failed-wrapper row proof can be read.
                 if !owner.owns_claim(&self.front, self.number) {

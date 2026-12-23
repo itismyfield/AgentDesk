@@ -93,10 +93,8 @@ pub(in crate::services::discord) fn thread_inheritance_for_tests(
         role.memory_channel_id(child),
     )
 }
+use self::turn_lifecycle::cleanup_terminal_delivery_marker_after_turn_start;
 pub(in crate::services::discord) use self::turn_lifecycle::mailbox_try_start_turn_with_terminal_marker_cleanup;
-use self::turn_lifecycle::{
-    cleanup_terminal_delivery_marker_after_turn_start, should_add_turn_pending_reaction,
-};
 
 type IntakeClaimContext<'a> = (Option<&'a str>, &'a ProviderKind, LaunchState<'a>);
 
@@ -241,7 +239,6 @@ pub(in crate::services::discord) use self::tui_followup::set_hosted_tui_promote_
 pub(super) async fn finish_admitted_local(
     deps: &IntakeDeps<'_>,
     request: IntakeRequest,
-    preserve_on_cancel: bool,
     queued: (
         Option<std::time::Instant>,
         Option<crate::services::turn_orchestrator::QueuedRoute>,
@@ -252,7 +249,6 @@ pub(super) async fn finish_admitted_local(
 ) -> Result<IntakeExecution, Error> {
     intake_turn::handle_text_message(
         deps,
-        preserve_on_cancel,
         request,
         queued,
         preloaded_uploads,

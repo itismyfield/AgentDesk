@@ -573,31 +573,16 @@ mod pre_key_row {
             let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
             let host = TurnHost::NonTerminal;
             let turn = StreamingTurn {
-                #[cfg(unix)]
-                native_context: None,
-                pool: None,
-                registration_origin: None,
-                agy_foreground: None,
                 shared: Some(&shared),
-                provider: &ProviderKind::Claude,
-                prompt: "our input",
-                session_id: None,
-                working_dir: "/tmp",
-                system_prompt: None,
-                allowed_tools: &[],
                 cancel: token.clone(),
-                tmux_session_name: None,
-                session_key: None,
-                host: &host,
-                channel_id: channel.get(),
-                model: None,
-                native_fast_mode: None,
-                effort: None,
-                compact_percent: None,
-                compact_lower_bound_tokens: 0,
-                compact_token_limit: None,
-                dispatch_type: None,
-                force_fresh: false,
+                ..StreamingTurn::test_fixture(
+                    None,
+                    &ProviderKind::Claude,
+                    &host,
+                    channel.get(),
+                    None,
+                    "our input",
+                )
             };
             let failure = failure
                 .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)), None)

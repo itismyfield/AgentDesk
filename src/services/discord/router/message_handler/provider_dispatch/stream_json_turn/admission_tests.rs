@@ -53,31 +53,18 @@ fn human_turn(workdir: &std::path::Path) -> StreamingTurn<'_> {
     )
     .unwrap();
     StreamingTurn {
-        #[cfg(unix)]
-        native_context: None,
-        pool: None,
         registration_origin: Some(false),
         agy_foreground: Some(input),
-        shared: None,
-        provider: &ProviderKind::Antigravity,
-        prompt: "hello",
-        session_id: None,
         working_dir: workdir.to_str().unwrap(),
-        system_prompt: None,
-        allowed_tools: &[],
         cancel,
-        tmux_session_name: None,
-        session_key: None,
-        host: &TurnHost::NonTerminal,
-        channel_id: DESTINATION,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        dispatch_type: None,
-        force_fresh: false,
+        ..StreamingTurn::test_fixture(
+            None,
+            &ProviderKind::Antigravity,
+            &TurnHost::NonTerminal,
+            DESTINATION,
+            None,
+            "hello",
+        )
     }
 }
 
