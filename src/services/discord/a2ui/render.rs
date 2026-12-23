@@ -21,7 +21,7 @@ static IMAGE_URL: LazyLock<Regex> = LazyLock::new(|| {
 
 #[derive(Debug, Serialize)]
 pub struct DiscordMessage {
-    flags: u16,
+    flags: u64,
     allowed_mentions: Value,
     components: [Value; 1],
 }
@@ -29,7 +29,7 @@ pub struct DiscordMessage {
 impl DiscordMessage {
     pub fn container(components: Vec<Value>, allowed_mentions: Value) -> Self {
         Self {
-            flags: 1 << 15,
+            flags: (1 << 15) | crate::services::discord::http::NO_LINK_PREVIEWS.bits(),
             allowed_mentions,
             components: [json!({"type": 17, "components": components})],
         }

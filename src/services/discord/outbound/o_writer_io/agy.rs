@@ -286,6 +286,10 @@ pub mod projection {
     }
 
     impl Projection for AgyProjection {
+        fn usage_pool(&self) -> Option<&sqlx::PgPool> {
+            self.0.pg_pool.as_ref()
+        }
+
         fn recorded_prompt_ended(&self, lease: TurnLease) {
             self.0.signal_recorded_prompt_ended(lease.key);
         }
