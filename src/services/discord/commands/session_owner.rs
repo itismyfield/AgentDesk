@@ -48,7 +48,7 @@ async fn reject_foreign_session(
         CanonicalSessionIdentity, SessionIdentityKind,
     };
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+        HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
     use crate::services::session_host::host_decision::HostDecision;
     let herdr_local =
@@ -70,6 +70,7 @@ async fn reject_foreign_session(
     };
     if let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await
         && let HostedRecord::Known(execution) = row.record
+        && execution.state != HostedState::Retired
     {
         execution_nodes.push(execution.owner.owner_node);
         execution_nodes.extend(execution.location.map(|location| location.execution_node));
