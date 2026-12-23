@@ -69,6 +69,18 @@ class DecisionAsk(unittest.TestCase):
         sent = self.asked(dict(REQUEST, recipient="102"))
         self.assertEqual(sent.get("recipient"), "102")
 
+    def test_multi_pick_items_need_only_their_effect(self):
+        options = [{"label": f"후보 {n}", "effect": f"효과 {n}", "recommended": n == 2} for n in range(25)]
+        sent = self.asked(dict(REQUEST, multiple=True, options=options))
+        self.assertIs(sent["multiple"], True)
+        for option, source in zip(sent["options"], options, strict=True):
+            self.assertEqual(option, {"label": source["label"], "detail": f"- 고르면: {source['effect']}",
+                                      "recommended": source["recommended"]})
+        for flag, count in ((True, 26), (False, 6)):
+            listed = [dict(REQUEST["options"][0], label=f"안{n}", key=f"k{n}") for n in range(count)]
+            with self.subTest(multiple=flag, count=count):
+                self.asked(dict(REQUEST, multiple=flag, options=listed), reject=("DECISION_OPTION_COUNT",))
+
     def test_images_reach_cli_unchanged(self):
         images = [{"file": "current.png", "place": "context"},
                   {"file": "preview.png", "caption": "시안", "place": "option:part"}]

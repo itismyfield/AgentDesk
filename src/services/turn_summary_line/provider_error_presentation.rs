@@ -9,7 +9,17 @@ mod quota_reset;
 
 pub const PROVIDER_FAILURE_SUMMARY: &str = "provider가 응답을 완료하지 못했어요.";
 
-pub fn codex_quota_code(provider: &str, diagnostic: &str) -> bool {
+pub(super) const ACCOUNT_LIMIT_ACTION: &str =
+    "한도가 재설정된 뒤 다시 시도하거나, 사용 가능한 다른 계정으로 전환해 주세요.";
+
+pub fn explicit_account_limit(provider: &str, diagnostic: &str) -> bool {
+    if provider == ProviderKind::Claude.display_name() {
+        return has_account_quota_marker(diagnostic);
+    }
+    codex_account_limit(provider, diagnostic)
+}
+
+fn codex_account_limit(provider: &str, diagnostic: &str) -> bool {
     provider == ProviderKind::Codex.display_name()
         && diagnostic
             .split(|value: char| !(value.is_ascii_alphanumeric() || value == '_'))
@@ -23,8 +33,9 @@ pub fn quota_summary(
     observed: Option<DateTime<Utc>>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> Option<String> {
-    let combined = format!("{message} {code}").to_lowercase();
-    if !codex_quota_code(provider, &combined) && !has_account_quota_marker(&combined) {
+    let combined = format!("{message} {code}");
+    let claude = provider == ProviderKind::Claude.display_name();
+    if !has_account_quota_marker(&combined) && !codex_account_limit(provider, &combined) {
         return None;
     }
     let mut summary =
@@ -36,6 +47,9 @@ pub fn quota_summary(
     if let Some(reset) = reset {
         let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
         let _ = write!(summary, "\n재설정 시각은 {reset}입니다.");
+    }
+    if claude {
+        let _ = write!(summary, "\n{ACCOUNT_LIMIT_ACTION}");
     }
     Some(summary)
 }

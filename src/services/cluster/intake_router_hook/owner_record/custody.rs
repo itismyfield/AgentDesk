@@ -101,17 +101,8 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
         }
     }
     let key = format!("routing:{}", receipt.id);
-    let AdmissionOutcome::Inserted { outbox_id } = insert_admission_savepoint(
-        &mut tx,
-        p,
-        AdmissionKind::Held,
-        "",
-        0,
-        &p.target_instance_id,
-        &key,
-        1,
-    )
-    .await?
+    let AdmissionOutcome::Inserted { outbox_id } =
+        insert_admission_savepoint(&mut tx, p, &p.target_instance_id, &key, 1).await?
     else {
         return Err(invalid("input already has another admission"));
     };
@@ -206,7 +197,7 @@ pub async fn promote(
             new_generation
         }
         Some(old) if old.status == "active" && old.owner_instance_id == target => old.generation,
-        _ => match acquire_owner_in_tx(&mut tx, &id, target, |_| true).await? {
+        _ => match acquire_owner_in_tx(&mut tx, &id, target).await? {
             AcquireOutcome::AcquiredLocal { generation } => generation,
             _ => return Ok(false),
         },
