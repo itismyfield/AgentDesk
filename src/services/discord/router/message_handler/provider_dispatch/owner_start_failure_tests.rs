@@ -441,7 +441,7 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
     .await
     .unwrap();
     assert_eq!(
-        drain(&pool, &mailbox, "claude", channel.get())
+        drain(&pool, &mailbox, "claude", channel.get(), None)
             .await
             .unwrap(),
         0
