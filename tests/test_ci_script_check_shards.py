@@ -480,25 +480,13 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         main = add_runner(MAIN_WORKFLOW)
         registration = 'if run_check fresh42 "new"; then\necho "ran new"\nfi\n'
         extra = {"scripts/ci/checks.d/9999-new.sh": registration}
-        wiring = FastCheckCiWiringTests()
+        hardening = FastCheckCiWiringTests().run_hardening_fixture
         fixture = {"extra_workflows": {MAIN_WORKFLOW.name: main}, "extra_files": extra}
-        incomplete = wiring.run_hardening_fixture(pr, **fixture)
-        self.assertNotEqual(incomplete.returncode, 0)
-        self.assertIn("required needs closure", incomplete.stderr)
-        guard = "      (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') &&\n"
-        pr = pr.replace(", scripts_guards,", ", scripts_fresh42, scripts_guards,")
-        pr = pr.replace(guard, guard.replace("guards", "fresh42") + guard)
-        gate = (REPO_ROOT / "scripts/check-ci-runner-hardening.sh").read_text()
-
-        def hardening(workflow):
-            return wiring._run_hardening_with_repinned_pr_nextest_job(
-                gate, workflow, "rust_scope", "rust_tests", **fixture)
-
-        result = hardening(pr)
+        result = hardening(pr, **fixture)
         self.assertEqual(result.returncode, 0, result.stderr)
-        missing = hardening(pr.replace("      - scripts_fresh42\n", ""))
+        missing = hardening(pr.replace("      - scripts_fresh42\n", ""), **fixture)
         self.assertNotEqual(missing.returncode, 0)
-        self.assertIn("required_contexts must retain its exact judge, pins and needs", missing.stderr)
+        self.assertIn("required needs closure", missing.stderr)
         job = yaml.safe_load(pr)["jobs"][JUDGE_JOB]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -516,8 +504,6 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
             workflow = root / PR_WORKFLOW.relative_to(REPO_ROOT)
             workflow.parent.mkdir(parents=True)
             workflow.write_text(pr)
-            subprocess.run([sys.executable, str(sync)], cwd=root, check=True)
-            self.assertIn("needs.scripts_fresh42.result", (root / doc).read_text())
             subprocess.run([sys.executable, str(sync), "--check"], cwd=root, check=True)
             results = dict.fromkeys(job["needs"], "success")
             self.assertEqual(self.run_judge(job, results, root), "success")

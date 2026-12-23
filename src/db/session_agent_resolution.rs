@@ -178,7 +178,6 @@ pub struct SessionAgentEvidence<'a> {
     pub session_key: Option<&'a str>,
     pub session_name: Option<&'a str>,
     pub thread_channel_id: Option<&'a str>,
-    pub dispatch_id: Option<&'a str>,
     pub channel_id: Option<&'a str>,
     /// Numeric parent channel of a thread session, as the runtime confirmed it.
     pub parent_channel_id: Option<&'a str>,
@@ -190,7 +189,6 @@ pub(super) async fn resolve_agent_id_for_session_pg(
     session_key: Option<&str>,
     session_name: Option<&str>,
     thread_channel_id: Option<&str>,
-    dispatch_id: Option<&str>,
     channel_id: Option<&str>,
 ) -> Option<String> {
     let evidence = SessionAgentEvidence {
@@ -198,7 +196,6 @@ pub(super) async fn resolve_agent_id_for_session_pg(
         session_key,
         session_name,
         thread_channel_id,
-        dispatch_id,
         channel_id,
         parent_channel_id: None,
     };
@@ -214,7 +211,6 @@ pub async fn resolve_session_agent_pg(
         session_key,
         session_name,
         thread_channel_id,
-        dispatch_id: _,
         channel_id,
         parent_channel_id,
     } = evidence;
