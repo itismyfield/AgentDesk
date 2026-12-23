@@ -128,7 +128,6 @@ impl Fixture {
                         None,
                         None,
                         None,
-                        None,
                     ),
                     _ => unreachable!(),
                 },
