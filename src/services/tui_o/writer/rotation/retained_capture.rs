@@ -17,7 +17,11 @@ impl<B: BindingEvents> Sources<B> {
                 .is_some()
     }
 
-    pub(super) fn lineage_needs_file(&self, store: &ChannelStore, parent: &SourceId) -> bool {
+    pub(super) fn needs_file(&self, store: &ChannelStore, parent: &SourceId) -> bool {
+        #[cfg(unix)]
+        if self.owes_ticketless(parent) {
+            return true;
+        }
         self.native.is_some()
             && store.has_partial_spool(parent)
             && self.rotation.links.iter().any(|(key, link)| {
