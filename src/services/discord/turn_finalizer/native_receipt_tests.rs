@@ -1230,18 +1230,15 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     assert_eq!(probe::owner_wakes(channel), baseline);
     assert!(rig.sends().is_empty());
     let mut events = discord::turn_completion_events::subscribe_turn_completion_events(&shared);
-    let (ending, disposition) = if refused {
+    let ending = if refused {
         let mut notice = user("note", "<task-notification>done</task-notification>");
         notice["origin"] = json!({"kind":"task-notification"});
         let stop = refusal("next-turn");
         let reply = answer("task-answer", "task answer");
-        (
-            format!("{notice}\n{stop}\n{reply}\n{CLOSE}"),
-            ResultKind::Cancelled,
-        )
+        format!("{notice}\n{stop}\n{reply}\n{CLOSE}")
     } else {
         let answered = answer("next-answer", "the next answer");
-        (format!("{answered}\n{CLOSE}"), ResultKind::Executed)
+        format!("{answered}\n{CLOSE}")
     };
     writeln!(transcript, "{ending}").unwrap();
     if refused {
@@ -1255,7 +1252,24 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
         );
     }
     native_poll(&mut capture, &shared).await;
-    retired(&owner, &next, disposition).await;
+    if refused {
+        let mut visible = std::collections::BTreeSet::new();
+        for op in shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target.message_id.get() == message)
+        {
+            if op.add {
+                visible.insert(op.emoji);
+            } else {
+                visible.remove(&op.emoji);
+            }
+        }
+        assert!(visible.is_empty(), "refused input still marked {visible:?}");
+    } else {
+        retired(&owner, &next, ResultKind::Executed).await;
+    }
 
     tokio::time::timeout(WAIT_CAP, entered)
         .await
