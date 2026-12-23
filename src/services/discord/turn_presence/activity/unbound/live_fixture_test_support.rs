@@ -131,7 +131,12 @@ impl Rig {
             Some(serde_json::to_value(execution).unwrap()),
         )
         .await;
-
+        sqlx::query("UPDATE sessions SET provider = $1 WHERE session_key = $2")
+            .bind(provider.as_str())
+            .bind(&key)
+            .execute(self.pool())
+            .await
+            .unwrap();
         crate::services::tui_prompt_dedupe::admit_herdr_execution(name, nonce);
     }
     async fn seed_retired(&self) {

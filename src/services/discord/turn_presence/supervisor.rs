@@ -328,7 +328,6 @@ pub trait Effects: Send + Sync + 'static {
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
     async fn notice(&self, channel: u64, text: String) -> Result<(), String>;
-    /// The tmux session and transcript a busy inject would pick, by the same candidate order.
     async fn inject_target(&self, session: &str) -> Option<(String, String)>;
 }
 

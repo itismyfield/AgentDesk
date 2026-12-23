@@ -9,11 +9,11 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
-use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
 use crate::services::session_activity::SessionActivityResolver;
 
 const TURN_CAPTURE_TAIL_LINES: usize = 60;
@@ -128,11 +128,11 @@ impl AgentTurnSessionRow {
             thread_channel_id: row.try_get("thread_channel_id")?,
             runtime_channel_id: row.try_get("runtime_channel_id")?,
             host_unsupported: match HostedLookup::from_session_row(row) {
-                HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => {
-                    Some("execution identity unverified".into())
-                }
-                _ => None,
-            },
+                HostedLookup::Found(found) => matches!(found.record, HostedRecord::Unknown(_)),
+                HostedLookup::Missing => false,
+                HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => true,
+            }
+            .then(|| "execution identity unverified".into()),
             #[cfg(unix)]
             herdr_stop: AgentHerdrStop::from_row(row, agent_id)?,
         })
