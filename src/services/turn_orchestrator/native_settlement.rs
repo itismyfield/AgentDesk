@@ -13,10 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
-use super::queued_head::{
-    QueueIdentity,
-    v2_types::{AttemptRef, ReplayEvidence},
-};
+use super::queued_head::v2_types::ReplayEvidence;
+use super::queued_head::{QueueIdentity, v2_types::AttemptRef};
 use crate::services::tui_input::input_key::is_synthetic_headless_message_id_raw;
 use control::NativeControls;
 pub use control::{
@@ -983,7 +981,6 @@ impl State {
         attribution.channel.is_some().then_some(attribution)
     }
 
-    #[cfg(unix)]
     fn replays<'a>(
         &'a self,
         key: &'a AttemptRef,

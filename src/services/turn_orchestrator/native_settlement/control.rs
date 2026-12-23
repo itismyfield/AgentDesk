@@ -227,7 +227,6 @@ impl ChannelSettlement {
         self.committed.clear.as_ref()
     }
 
-    #[cfg(unix)]
     pub(super) fn unconfirmed_clear(&self) -> Option<&ClearProgress> {
         self.clear_fence().filter(|clear| !clear.confirmed())
     }
