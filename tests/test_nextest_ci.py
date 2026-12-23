@@ -1411,7 +1411,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
-                    "scripts/ci/pg_self_exec.py", "scripts/ci/nextest_base_config.py", "scripts/ci/nextest_base_rerun.py",
+                    "scripts/ci/pg_self_exec.py", "scripts/ci/nextest_base_config.py",
                     "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)

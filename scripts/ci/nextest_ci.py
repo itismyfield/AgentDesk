@@ -29,7 +29,6 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nextest_archives  # noqa: E402
 import nextest_required  # noqa: E402
-import nextest_base_rerun
 import pr_nextest  # noqa: E402
 from nextest_removal import (  # noqa: E402
     PLATFORMS, PlanError, check_id as _check_id, judge_justifications, load_justifications, row_text, warn_stale,
@@ -623,6 +622,7 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None, base_sha=None
     row["seconds"] = round(row["seconds"], 3)
     row["total_attempt_seconds"] = round(row["total_attempt_seconds"], 3)
     if base_sha and "pr_scope" in plan:
+        import nextest_base_rerun
         nextest_base_rerun.adjudicate(_SELF, plan["identity"], base_sha, wdir, meta, problems, cases, row)
     return problems, cases, row
 
@@ -670,7 +670,9 @@ def render_summary(verdict, limit=50):
     lines += [f"| {r['index']} | {r['planned']} | {r['executed']} | {r['exit_code']} | {r['seconds']} "
               f"| {r['total_attempt_seconds']} |"
               for r in verdict["workers"]]
-    lines += nextest_base_rerun.summary(verdict["workers"])
+    if any(r.get("base_rerun") for r in verdict["workers"]):
+        import nextest_base_rerun
+        lines += ["", *nextest_base_rerun.summary(verdict["workers"])]
     if verdict["retry_pass"]:
         lines += ["", "### FLAKY: passed only on retry", "", "| test | attempts | seconds | all attempts | issue | expires |",
                   "|---|---|---|---|---|---|"]

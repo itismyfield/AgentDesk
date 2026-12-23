@@ -8,7 +8,6 @@ import sys
 import tempfile
 
 from nextest_archives import plan_archives
-from nextest_base_config import base_config
 from nextest_removal import PlanError
 
 
@@ -88,6 +87,7 @@ def download(repo, sha, temp):
 
 def run(index):
     import nextest_ci as ci
+    from nextest_base_config import base_config
 
     work = Path(os.environ["RUNNER_TEMP"]).resolve()
     record = work / "nextest-result"
