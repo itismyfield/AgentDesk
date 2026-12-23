@@ -32,37 +32,43 @@ async fn native_8148_b1_invalid_primary_is_not_sent_and_boot_keeps_the_original(
         admit(&mailbox, &item, AdmissionTicket::new()).await,
         Admission::Accepted(_)
     ));
-    let prepared = PreparedPayload {
+    let prepared = || PreparedPayload {
         frame: "original".into(),
         sources: vec![id.to_string()],
         attempt: json!({"nonce":"invalid-primary", "provider":"claude",
             "target":{"host":"herdr", "owner":"invalid-primary", "root":"/fixture", "execution_nonce":"birth"},
             "source":{"kind":"pre_source", "expected_session_id":null, "expected_transcript":null, "binding_watermark":null}}),
     };
-    let intent = Intent::Primary(Episode {
-        user_message_id: id + 1,
-        turn_nonce: "foreign".into(),
-        generation: 1,
-        extra: Default::default(),
-    });
     let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let result = pump::submit_native_front(
-        &mailbox,
-        None,
-        prepared,
-        intent,
-        Arc::new(|| 10_000),
-        Box::new(move |_| {
-            sent.send(()).unwrap();
-            Ok(Completion::Submitted)
-        }),
-    )
-    .await;
-    assert!(
-        matches!(result,Err(ref error) if error.proof().no_key()),
-        "{result:?}"
-    );
-    assert!(received.try_recv().is_err(), "the first-key leaf never ran");
+    for (primary, nonce, generation) in [(id + 1, "foreign", 1), (id, "", 1), (id, "turn", 0)] {
+        let intent = Intent::Primary(Episode {
+            user_message_id: primary,
+            turn_nonce: nonce.into(),
+            generation,
+            extra: Default::default(),
+        });
+        let sent = sent.clone();
+        let result = pump::submit_native_front(
+            &mailbox,
+            None,
+            prepared(),
+            intent,
+            Arc::new(|| 10_000),
+            Box::new(move |_| {
+                sent.send(()).unwrap();
+                Ok(Completion::Submitted)
+            }),
+        )
+        .await;
+        assert!(
+            matches!(result,Err(ref error) if error.proof().no_key()),
+            "{result:?}"
+        );
+        assert!(received.try_recv().is_err(), "the first-key leaf never ran");
+        let reserved =
+            mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().active_attempt().is_ok()));
+        assert!(!reserved.await.unwrap(), "{nonce} {generation}");
+    }
     let next = ChannelMailboxRegistry::default();
     let restored = next.handle(ChannelId::new(814814));
     restored
