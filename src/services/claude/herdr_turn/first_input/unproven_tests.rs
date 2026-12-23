@@ -302,11 +302,11 @@ fn owner_outcome(cases: &[(Case, u64)]) {
                     let pool = db.connect_and_migrate().await;
                     let namespace = snapshot["namespace"].as_str().unwrap();
                     let first =
-                        retained_notice::enqueue(&pool, "claude", channel, namespace, entry)
+                        retained_notice::enqueue(&pool, "claude", channel, namespace, entry, None)
                             .await
                             .unwrap();
                     let repeated =
-                        retained_notice::enqueue(&pool, "claude", channel, namespace, entry)
+                        retained_notice::enqueue(&pool, "claude", channel, namespace, entry, None)
                             .await
                             .unwrap();
                     assert_eq!(
