@@ -168,9 +168,7 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         }
         "monitoring" => "Channel monitoring status entries and rendered status updates.",
         "onboarding" => "Initial setup, provider validation, and prompt generation.",
-        "provider-cli" => {
-            "Provider CLI safe migration: channel registry, upgrade orchestration, and operator promote/rollback."
-        }
+        "provider-cli" => "Public provider catalog.",
         "claude-accounts" => {
             "Claude account usage listing (cswap) and operator-initiated global auth switch."
         }

@@ -16,7 +16,6 @@ A missing or unreadable artifact fails the audit.
 import argparse
 import datetime
 import hashlib
-import heapq
 import json
 import math
 import os
@@ -238,35 +237,42 @@ def weights_for(universe, timings):
                      "fallback_seconds": fallback}
 
 
-def lpt(weights, workers, serial=frozenset(), test_threads=4):
-    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
+def lpt(weights, workers, serial=(), test_threads=4):
+    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index.
+
+    `serial` holds one ID set per max-threads = 1 group. The groups run side by side on a worker, so each is
+    balanced on its own load, with the worker total as tie-break; the remaining tests then level the totals.
+    """
     if not 1 <= workers <= MAX_WORKERS:
         raise PlanError(f"workers must be between 1 and {MAX_WORKERS}, got {workers}")
     if workers > len(weights):
         raise PlanError(f"{workers} workers but only {len(weights)} tests; every worker needs a test")
     if type(test_threads) is not int or test_threads < 1:
         raise PlanError(f"test_threads must be a positive integer, got {test_threads!r}")
-    heap = [(0.0, 0, i) for i in range(workers)]
     buckets = [[] for _ in range(workers)]
-    serial_loads = [0.0] * workers
-    parallel_loads = [0.0] * workers
-    max_parallel = [0.0] * workers
-    for test_id in sorted(weights, key=lambda t: (t not in serial, -weights[t], t)):
-        load, count, index = heapq.heappop(heap)
-        weight = weights[test_id]
-        buckets[index].append(test_id)
-        if test_id in serial:
-            serial_loads[index] += weight
-        else:
-            parallel_loads[index] += weight
-            if weight > max_parallel[index]:
-                max_parallel[index] = weight
-        heapq.heappush(heap, (load + weight, count + 1, index))
-    loads = [
-        max(serial_loads[i], max_parallel[i], (serial_loads[i] + parallel_loads[i]) / test_threads)
-        for i in range(workers)
-    ]
-    return [sorted(b) for b in buckets], loads
+    totals = [0.0] * workers
+    longest = [0.0] * workers
+
+    def assign(ids, balance_total):
+        loads = [0.0] * workers
+        heaviest = [0.0] * workers
+        for test_id in sorted(ids, key=lambda t: (-weights[t], t)):
+            index = min(range(workers), key=lambda i: (0.0 if balance_total else loads[i], totals[i],
+                                                       len(buckets[i]), i))
+            weight = weights[test_id]
+            buckets[index].append(test_id)
+            loads[index] += weight
+            totals[index] += weight
+            heaviest[index] = max(heaviest[index], weight)
+        for i, seconds in enumerate(heaviest if balance_total else loads):
+            longest[i] = max(longest[i], seconds)
+
+    remaining = set(weights)
+    for group in serial:
+        assign(remaining & group, balance_total=False)
+        remaining -= group
+    assign(remaining, balance_total=True)
+    return [sorted(b) for b in buckets], [max(longest[i], totals[i] / test_threads) for i in range(workers)]
 
 
 def load_policy(path, scope, today, universe, ignored):
@@ -548,7 +554,7 @@ def _reported_cases(path):
         yield (binary_id, case.get("name")), *classify(case, retry_children), *case_seconds(case, retry_children)
 
 
-def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
+def audit_worker(plan, index, wdir, policy_ids, run_attempts=None, base_sha=None):
     """Problems, executed-case details and summary row for one planned worker."""
     problems, planned = [], {tuple(t) for t in plan["workers"][index]["tests"]}
     row = {"index": index, "planned": len(planned), "executed": 0, "exit_code": None, "seconds": 0.0,
@@ -621,10 +627,13 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
         bad("extra", "executed but not planned for this worker", test_id)
     row["seconds"] = round(row["seconds"], 3)
     row["total_attempt_seconds"] = round(row["total_attempt_seconds"], 3)
+    if base_sha and "pr_scope" in plan:
+        import nextest_base_rerun
+        nextest_base_rerun.adjudicate(_SELF, plan["identity"], base_sha, wdir, meta, problems, cases, row)
     return problems, cases, row
 
 
-def audit(plan, results, all_cases=None, run_attempts=None):
+def audit(plan, results, all_cases=None, run_attempts=None, base_sha=None):
     policy = {(e["binary_id"], e["test"]): e for e in plan["retry_policy"]}
     mode = retry_mode(plan)
     problems, rows, retry_pass, totals = [], [], [], {"planned": plan["universe_count"], "executed": 0,
@@ -635,7 +644,7 @@ def audit(plan, results, all_cases=None, run_attempts=None):
         problems.append({"worker": None, "kind": "unplanned-artifact", "detail": f"{name} is not in the plan"})
     for worker in plan["workers"]:
         found, cases, row = audit_worker(plan, worker["index"], results / f"worker-{worker['index']}",
-                                         set(policy), run_attempts)
+                                         set(policy), run_attempts, base_sha)
         problems += found
         if all_cases is not None:
             all_cases.extend(cases)
@@ -667,6 +676,9 @@ def render_summary(verdict, limit=50):
     lines += [f"| {r['index']} | {r['planned']} | {r['executed']} | {r['exit_code']} | {r['seconds']} "
               f"| {r['total_attempt_seconds']} |"
               for r in verdict["workers"]]
+    if any(r.get("base_rerun") for r in verdict["workers"]):
+        import nextest_base_rerun
+        lines += ["", *nextest_base_rerun.summary(verdict["workers"])]
     if verdict["retry_pass"]:
         lines += ["", "### FLAKY: passed only on retry", "", "| test | attempts | seconds | all attempts | issue | expires |",
                   "|---|---|---|---|---|---|"]
@@ -690,7 +702,7 @@ def cmd_audit(args):
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
     cases, run_attempts = [], {}
-    verdict = audit(plan, Path(args.results), cases, run_attempts)
+    verdict = audit(plan, Path(args.results), cases, run_attempts, os.environ.get("BASE_SHA") if args.pr_scope_out else None)
     Path(args.json_out).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
     if args.pr_scope_out:
         if "pr_scope" not in plan:
@@ -856,7 +868,7 @@ def cmd_base_diff(args):
 
 
 # The plan and JUnit readers that nextest_required reuses.
-_SELF = argparse.Namespace(load_plan=load_plan, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
+_SELF = argparse.Namespace(load_plan=load_plan, _reported_cases=_reported_cases, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
                            classify=classify, lpt=lpt, audit_worker=audit_worker, load_universe=load_universe,
                            _sha256_file=_sha256_file)
 

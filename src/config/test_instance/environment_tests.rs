@@ -550,10 +550,6 @@ fn review_codex_override_is_never_executed_in_opt_in() {
             root.ancestors().nth(4).unwrap().join("metadata-probe"),
         );
         let fake = std::env::var("AGENTDESK_CODEX_PATH").unwrap();
-        let registry = serde_json::json!({"schema_version":1,"updated_at":"2026-11-16T00:00:00Z","providers":{"codex":{"current":{"path":fake,"canonical_path":fake,"version":"1.2.3","source":"env_override","checked_at":"2026-11-16T00:00:00Z"}}}});
-        let registry: crate::services::provider_cli::registry::ProviderCliRegistry =
-            serde_json::from_value(registry).unwrap();
-        crate::services::provider_cli::registry::save_registry(&root, &registry).unwrap();
         let probe = crate::services::platform::binary_resolver::with_provider_execution_context(
             crate::services::provider_cli::ProviderExecutionContext {
                 provider: "codex".into(),
@@ -683,30 +679,20 @@ fn review_builder_purposes_and_metadata_admission() {
         environment::set_metadata_program_for_tests(home.join("metadata-probe"));
         use crate::services::claude_command::{ClaudeBinary, ClaudeCommandBuilder as B};
         let (binary, resolution) = ClaudeBinary::resolve().unwrap();
-        let cli = home.join(".local/bin/claude");
         let constructors = [
             B::for_simple_for_test(&binary, &resolution),
             B::for_agents(&binary, &resolution),
             B::for_legacy_for_test(&binary, &resolution),
             B::for_future_for_test(&binary, &resolution),
             B::for_resolved_version_probe_for_test(&binary, &resolution),
-            B::for_version_smoke_for_test(cli.to_str().unwrap(), cli.to_str().unwrap()),
         ];
         for (i, mut builder) in constructors.into_iter().enumerate() {
             builder
                 .command_mut()
                 .args(["--fixture", "unchanged"])
                 .env("FIXTURE", "same");
-            let mut baseline = Command::new(if i < 5 {
-                resolution.resolved_path.as_deref().unwrap()
-            } else {
-                cli.to_str().unwrap()
-            });
-            if i < 5 {
-                crate::services::platform::apply_binary_resolution(&mut baseline, &resolution);
-            } else {
-                crate::services::platform::augment_exec_path(&mut baseline, &cli);
-            }
+            let mut baseline = Command::new(resolution.resolved_path.as_deref().unwrap());
+            crate::services::platform::apply_binary_resolution(&mut baseline, &resolution);
             baseline
                 .args(["--fixture", "unchanged"])
                 .env("FIXTURE", "same");

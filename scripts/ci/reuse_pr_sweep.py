@@ -166,10 +166,11 @@ def emit(filename, line):
 def record():
     event = event_data()
     context = {}
+    results = Path(os.environ["RUNNER_TEMP"]) / "nextest-results"
     if "pull_request" in event:
+        require(not any(results.glob("worker-*/base-failed-tests.json")), "PR base exceptions are not reusable sweeps")
         require(os.environ.get("FULL_SCRIPT_CHECKS") == "true", "PR proof requires full script checks")
         context = {"pr": event["number"], "script_checks": "full"}
-    results = Path(os.environ["RUNNER_TEMP"]) / "nextest-results"
     (results / "sweep-context.json").write_text(json.dumps(context) + "\n")
     emit("GITHUB_OUTPUT", f"tree={git('rev-parse', 'HEAD^{tree}')}")
 
