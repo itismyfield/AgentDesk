@@ -512,16 +512,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn drain_and_upgrade(&mut self) {
             self.drain().await;
-            let row: Value =
-                serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
-            assert_eq!(row["restart_mode"], "drain_restart");
-            eprintln!(
-                "upgrade drain_restart thread={} output_path={} hosted_nonce={} native_pin={}",
-                row["thread_id"].is_number(),
-                row["output_path"].is_string(),
-                row["hosted_execution_nonce"].is_string(),
-                row["native_stop_user_pin"].is_object()
-            );
+            assert!(!self.inflight_path().try_exists().unwrap());
             if self.channel == THREAD_ID {
                 let path = self.evidence.join("script.json");
                 let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
