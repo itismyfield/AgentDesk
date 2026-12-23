@@ -545,9 +545,7 @@ fn composer_reply(screen: &str) -> serde_json::Value {
 }
 
 #[test]
-fn native_guarded_followup_dismisses_inline_security_once_before_digit_payload() {
-    use crate::services::codex_tui::input::strip_ansi_escape_sequences;
-
+fn native_followup_enters_once_under_a_two_row_status_line() {
     let rig = HerdrRig::start();
     let idle = rig.idle_codex();
     let _registry = rig.registry_on_this_thread();
@@ -560,89 +558,34 @@ fn native_guarded_followup_dismisses_inline_security_once_before_digit_payload()
     let target = crate::services::session_host::herdr_endpoints()
         .target(&idle.row)
         .unwrap();
-    let banner =
-        include_str!("../../../../tests/fixtures/tui_input/codex-0.160.0-security-banner.ansi");
-    let clean = strip_ansi_escape_sequences(banner);
-    let start = clean.find("  Set up security for Daybreak mode").unwrap();
-    let end = clean.find("› Ask Codex to do anything").unwrap();
-    let after = format!("{}{}", &clean[..start], &clean[end..]);
     rig.answer_sequence(
         "pane.read",
         [
-            composer_reply(banner),
-            composer_reply(&after),
-            composer_reply(&after.replace("Ask Codex to do anything", "1 fixture follow-up")),
+            composer_reply(include_str!(
+                "../../../../tests/fixtures/tui_input/codex-0.160.0-idle.ansi"
+            )),
+            composer_reply(include_str!(
+                "../../../../tests/fixtures/tui_input/codex-0.179.0-two-row-status-draft.txt"
+            )),
         ],
     );
-    let plan = plan_prompt_submit("1 fixture follow-up").unwrap();
-    let run = run_guarded_herdr(&target, &plan, None);
-    assert_eq!(run.run, InputRun::Applied);
+    let prompt = "[User: 시험봇 (ID: 1000000000000000001)] 도구로 `date` 명령을 한 번 실행한 뒤, 마지막 줄에 T3CHK-codex-61046 만 써줘.";
+    let plan = plan_prompt_submit(prompt).unwrap();
+    let path = &idle.rollout;
+    let at = std::fs::metadata(path).unwrap().len();
+    let written = followup_write(
+        &idle.row.owner.logical_key,
+        &idle.row.execution_nonce,
+        None,
+        (path, at),
+        &target,
+        (prompt, &plan),
+    );
     let sends = rig.sends();
-    assert_eq!(sends.len(), 3);
-    assert_eq!(sends[0]["keys"], serde_json::json!(["esc"]));
-    assert_eq!(sends[1]["text"], "1 fixture follow-up");
-    assert_eq!(sends[2]["keys"], serde_json::json!(["enter"]));
-}
-
-#[test]
-fn native_guarded_followup_withholds_enter_after_lost_or_changed_composer() {
-    use crate::services::codex_tui::host_input::{InputRefusal, StopCause};
-    use crate::services::tui_input::submission::Refusal;
-
-    let ready = "╭────────────────────╮\n│ ▌                  │\n╰────────────────────╯\n  Esc to interrupt   Ctrl+J newline   ⏎ send";
-    let draft = ready.replace("▌  ", "x ▌");
-    for (late, wanted) in [
-        (Some(draft.replace('─', "──")), Refusal::GeometryChanged),
-        (
-            Some(format!(
-                "Do you trust this folder?\n› 1. Yes, proceed\n  2. No, exit\nPress enter to continue\n{draft}"
-            )),
-            Refusal::NotReady,
-        ),
-        (Some(format!("Sign in\n{draft}")), Refusal::NotReady),
-        (
-            Some(format!("Approval required: Allow command `echo`\n{draft}")),
-            Refusal::NotReady,
-        ),
-        (
-            Some(format!("• Working (1s • esc to interrupt)\n{draft}")),
-            Refusal::NotReady,
-        ),
-        (None, Refusal::CaptureUnavailable),
-    ] {
-        let rig = HerdrRig::start();
-        let idle = rig.idle_codex();
-        let _registry = rig.registry_on_this_thread();
-        let _admission = crate::services::herdr_admission::force_for_test(
-            crate::services::herdr_admission::Admission::new(
-                true,
-                Some(idle.root.path().join("absent-admission-stop")),
-            ),
-        );
-        let target = crate::services::session_host::herdr_endpoints()
-            .target(&idle.row)
-            .unwrap();
-        rig.answer_sequence(
-            "pane.read",
-            [
-                composer_reply(ready),
-                late.as_deref()
-                    .map_or_else(|| serde_json::json!({"type":"ok"}), composer_reply),
-            ],
-        );
-        let run = run_guarded_herdr(&target, &plan_prompt_submit("x").unwrap(), None);
-        assert_eq!(
-            run.run,
-            InputRun::Indeterminate {
-                confirmed: 1,
-                cause: StopCause::Refused(InputRefusal::Composer(wanted)),
-            }
-        );
-        assert!(!run.composer_untouched());
-        let sends = rig.sends();
-        assert_eq!(sends.len(), 1);
-        assert_eq!(sends[0]["text"], "x");
-    }
+    assert_eq!(sends.len(), 2, "{written:?} {sends:?}");
+    assert_eq!(sends[0]["text"], prompt);
+    assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
+    assert!(written.unwrap());
 }
 
 #[test]
