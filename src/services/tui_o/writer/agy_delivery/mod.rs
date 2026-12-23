@@ -22,8 +22,9 @@ pub use producer::{
 mod recovery;
 #[cfg(unix)]
 pub use recovery::{
-    Unfinished, close_for_clear, custody_open, finish_recorded, finish_unreserved, has_clear_work,
-    idle_clear, idle_scan_complete, record_custody_scan, recover_custody, unfinished,
+    SettledInput, Unfinished, close_for_clear, custody_open, finish_recorded, has_clear_work,
+    idle_clear, idle_scan_complete, record_custody_scan, recover_custody, settled_input,
+    unfinished,
 };
 
 use std::future::{Future, poll_fn};
@@ -315,13 +316,8 @@ impl<'a> Replay<'a> {
                     .await
             }
             Some(Stage::Settle) => {
-                let outcome = self.plan.outcome();
+                let plan = self.plan;
                 let transcript = state.live.as_ref().and_then(|live| live.transcript.clone());
-                let body = self.plan.done_body();
-                let seal = (
-                    &self.plan.stamp().recorded.steered[..],
-                    self.plan.fingerprint,
-                );
                 let live = state
                     .live
                     .as_ref()
@@ -329,14 +325,16 @@ impl<'a> Replay<'a> {
                 let execution = live.as_ref().map(|(execution, _)| *execution);
                 self.project(
                     async {
-                        if let Some((execution, inputs)) = &live {
+                        if plan.last_seq > 0
+                            && let Some((execution, inputs)) = &live
+                        {
                             projection
                                 .confirm_delivery(
                                     lease,
                                     (*execution, inputs, transcript.as_ref()),
-                                    outcome,
-                                    body,
-                                    seal,
+                                    plan.outcome(),
+                                    plan.done_body(),
+                                    (&plan.stamp().recorded.steered[..], plan.fingerprint),
                                 )
                                 .await?;
                         }
