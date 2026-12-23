@@ -919,38 +919,6 @@ impl ChannelStore {
         })
     }
 
-    pub(in crate::services::tui_o) fn retired_holes_settled(
-        &mut self,
-        source: &SourceId,
-        scope: super::ledger::settlement::ReplayScope,
-        mut settled: impl FnMut(&CapturedRecord, u32, &LedgerState) -> bool,
-    ) -> Result<bool, StoreError> {
-        let Some(spool) = self.sources.get(&source_key(source)) else {
-            return Ok(false);
-        };
-        if !spool.cursor.retired
-            || !spool.replay_proof(&self.ledger).is_some_and(|proof| {
-                proof.scope() == scope
-                    && proof.captured_through == spool.cursor.captured_through
-                    && !proof.open_holes.is_empty()
-            })
-        {
-            return Ok(false);
-        }
-        let mut complete = true;
-        let sparse = self.for_each_replay_frame(
-            source,
-            scope,
-            |_, _, _| false,
-            |frame, version, ledger| {
-                complete = complete
-                    && matches!(frame, SpoolFrame::Record(record)
-                    if settled(&record, version, ledger));
-            },
-        )?;
-        Ok(sparse && complete)
-    }
-
     pub(in crate::services::tui_o) fn settled_replay_allows_gc(&self, source: &SourceId) -> bool {
         self.sources.get(&source_key(source)).is_none_or(|spool| {
             spool.replay_proof(&self.ledger).is_none_or(|proof| {
@@ -1254,7 +1222,7 @@ mod tests {
                 &fixture.source,
                 (0, 0, 0),
                 |_, _, _| true,
-                |frame, _, _| first.push(frame.start()),
+                |frame, _, _, _| first.push(frame.start()),
             )
             .unwrap();
         assert_eq!(first, [0, 3, 6]);
@@ -1272,7 +1240,7 @@ mod tests {
                     &fixture.source,
                     (0, 0, 0),
                     |_, _, _| true,
-                    |frame, _, _| {
+                    |frame, _, _, _| {
                         sparse.push(frame.start());
                     }
                 )
@@ -1286,7 +1254,7 @@ mod tests {
                     &fixture.source,
                     (0, 0, 1),
                     |_, _, _| true,
-                    |frame, _, _| changed_policy.push(frame.start()),
+                    |frame, _, _, _| changed_policy.push(frame.start()),
                 )
                 .unwrap()
         );
@@ -1318,7 +1286,7 @@ mod tests {
                     &new,
                     (0, 0, 0),
                     |_, _, _| true,
-                    |frame, _, _| sparse.push(frame.start())
+                    |frame, _, _, _| sparse.push(frame.start())
                 )
                 .unwrap()
         );
@@ -1363,40 +1331,6 @@ mod tests {
         let mut reopened = fixture.open().unwrap();
         reopened.gc_oldest_segment(source).unwrap();
         assert_eq!(reopened.retained_segments(source), 0);
-    }
-
-    #[test]
-    fn retired_holes_require_matching_scope_and_every_record() {
-        let fixture = Fixture::new(b"L1\n", None);
-        let mut channel = fixture.open().unwrap();
-        two_batches(&fixture, &mut channel);
-        let source = &fixture.source;
-        let scope = (1, 0, 1);
-        channel
-            .backfill_replay(source, scope, &[0..3, 3..6])
-            .unwrap();
-        assert!(
-            !channel
-                .retired_holes_settled(source, scope, |_, _, _| true)
-                .unwrap()
-        );
-        channel.set_retired(source, true).unwrap();
-        assert!(
-            !channel
-                .retired_holes_settled(source, (2, 0, 1), |_, _, _| true)
-                .unwrap()
-        );
-        assert!(
-            !channel
-                .retired_holes_settled(source, scope, |row, _, _| row.start == 0)
-                .unwrap()
-        );
-        assert!(
-            channel
-                .retired_holes_settled(source, scope, |_, _, _| true)
-                .unwrap()
-        );
-        assert!(!channel.settled_replay_allows_gc(source));
     }
 
     #[test]
@@ -1472,7 +1406,7 @@ mod tests {
                         &fixture.source,
                         (0, 0, 0),
                         |_, _, _| true,
-                        |frame, _, _| out.push(frame.start()),
+                        |frame, _, _, _| out.push(frame.start()),
                     )
                     .unwrap();
                 (sparse, out)

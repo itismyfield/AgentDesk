@@ -1,17 +1,14 @@
 use super::*;
-use crate::services::tui_o::shadow::{CapturedRecord, UnitKey, identity::classify_with_version};
 use crate::services::tui_o::store::rotation::SettledParkedPrefix;
 use std::collections::btree_map::Entry;
 use std::ops::Range;
 
 use crate::services::tui_o::store::ledger::{
-    LedgerState, PieceOutcome,
-    exclusion_reason::INPUT_NOTICE_MIGRATION_FLOOR,
+    LedgerState,
     settlement::{MAX_HOLES, ReplayScope},
 };
 use crate::services::tui_o::writer::{
-    ReplaySummary, boot::Backfill, input_notices::native_input, owed::acked,
-    replay::independent_hole,
+    ReplaySummary, boot::Backfill, owed::acked, replay::independent_hole,
 };
 
 struct ReplayOwe<'a, O> {
@@ -23,7 +20,12 @@ struct ReplayOwe<'a, O> {
 }
 
 impl<O: Owe> Owe for ReplayOwe<'_, O> {
-    fn owe(&mut self, source: &SourceId, record: &CapturedRecord, derived: Vec<Derived>) {
+    fn owe(
+        &mut self,
+        source: &SourceId,
+        record: &crate::services::tui_o::shadow::CapturedRecord,
+        derived: Vec<Derived>,
+    ) {
         if let Some(holes) = self.holes.as_mut() {
             let ledger = self.ledger;
             let settled = &mut *self.settled;
@@ -52,62 +54,6 @@ impl<O: Owe> Owe for ReplayOwe<'_, O> {
     }
 }
 
-fn posted_or_excluded(ledger: &LedgerState, key: &UnitKey) -> bool {
-    ledger.excluded(key).is_some()
-        || ledger
-            .latest_piece(key, 0)
-            .is_some_and(|(_, piece)| matches!(piece.outcome, Some(PieceOutcome::Posted(_))))
-}
-
-fn settled_notice(
-    channel: u64,
-    source: &SourceId,
-    record: &CapturedRecord,
-    version: u32,
-    ledger: &LedgerState,
-) -> bool {
-    let Ok(row) = serde_json::from_slice(&record.line) else {
-        return false;
-    };
-    let Some(native_key) = native_input(&row).and_then(|input| input.uuid) else {
-        return false;
-    };
-    let provider = ShadowProvider::Claude;
-    if !classify_with_version(provider, &row, version)
-        .iter()
-        .all(|fact| matches!(fact, RecordFact::Prompt(..)))
-    {
-        return false;
-    }
-    let key = UnitKey {
-        channel_id: channel,
-        provider,
-        native_key,
-        kind: UnitKind::InputNotice,
-    };
-    let notices = ledger.input_notices();
-    let id = (source.clone(), record.start, record.end);
-    if notices.unresolved.contains_key(&id) {
-        return false;
-    }
-    match notices.evidence.get(&id) {
-        Some(evidence) => {
-            evidence.unit_key.as_ref() == Some(&key)
-                && evidence.same_record(&record.line)
-                && posted_or_excluded(ledger, &key)
-        }
-        None => {
-            ledger.excluded(&key) == Some(INPUT_NOTICE_MIGRATION_FLOOR)
-                && notices.migration.as_ref().is_some_and(|snapshot| {
-                    snapshot
-                        .sources
-                        .iter()
-                        .any(|entry| entry.source == *source && record.end <= entry.lower)
-                })
-        }
-    }
-}
-
 impl<B: BindingEvents> Sources<B> {
     pub(in crate::services::tui_o::writer::rotation) fn replay_cursor(
         &mut self,
@@ -130,18 +76,6 @@ impl<B: BindingEvents> Sources<B> {
             self.finish_source(store, deriver, owed, source.0, bindings)?;
             return Ok(captured);
         }
-        if self.provider == ShadowProvider::Claude
-            && deriver.input_notices_enabled()
-            && let Some(scope) = scope
-            && store
-                .retired_holes_settled(source.0, scope, |record, version, ledger| {
-                    settled_notice(self.channel, source.0, record, version, ledger)
-                })
-                .map_err(halted("retired notice replay"))?
-        {
-            self.finish_source(store, deriver, owed, source.0, bindings)?;
-            return Ok(true);
-        }
         replay.costs.sources += 1;
         let mut holes = scope.map(|_| Vec::new());
         let (mut captured_any, mut settled) = (false, false);
@@ -149,7 +83,7 @@ impl<B: BindingEvents> Sources<B> {
         let derive = &mut replay.costs.derive;
         replay.costs.spool_calls += 1;
         let route = (self.channel, self.provider);
-        let mut visit = |frame, identity_version, ledger: &LedgerState| {
+        let mut visit = |frame, identity_version, ledger: &LedgerState, skipped_suffix: bool| {
             let SpoolFrame::Record(record) = frame else {
                 return;
             };
@@ -186,6 +120,9 @@ impl<B: BindingEvents> Sources<B> {
                     &record,
                     (identity_version, bindings),
                 );
+                if skipped_suffix {
+                    deriver.close_turn(source.0);
+                }
                 if (prior_holes != holes.as_ref().map(Vec::len)
                     || holes
                         .as_ref()
@@ -210,7 +147,9 @@ impl<B: BindingEvents> Sources<B> {
                 &mut visit,
             ),
             None => store
-                .for_each_frame_with_ledger(source.0, &mut visit)
+                .for_each_frame_with_ledger(source.0, |frame, version, ledger| {
+                    visit(frame, version, ledger, false)
+                })
                 .map(|()| false),
         })
         .map_err(halted("spool replay"))?;
@@ -324,12 +263,8 @@ impl<B: BindingEvents> Sources<B> {
         let notices = ledger.input_notices();
         let unpublished = notices.evidence.iter().any(|(id, notice)| {
             id.0 == *source
-                && (notices.unresolved.contains_key(id)
-                    || (!notices.settled.contains_key(id)
-                        && !notice
-                            .unit_key
-                            .as_ref()
-                            .is_some_and(|key| posted_or_excluded(ledger, key))))
+                && !notices.unresolved.contains_key(id)
+                && !notices.terminal(ledger, id, notice)
         });
         if unpublished {
             return Ok(retained);

@@ -479,7 +479,11 @@ async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open
     halt(stop, task).await;
     assert!(retired(&harness, &a), "[setup] ended");
 
-    assert_eq!(harness.channel().retained_segments(&a), 0, "before late error");
+    assert_eq!(
+        harness.channel().retained_segments(&a),
+        0,
+        "before late error"
+    );
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings);
     polls(3).await;
     append(&a_path, &rows[2]);
@@ -759,4 +763,49 @@ async fn settled_notice_hole_does_not_reopen_a_closed_retired_turn() {
     assert!(resume().owed_for_test().is_empty());
     assert!(harness.port.posts().is_empty());
     drop(guard);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
+    let (harness, path, source, bindings) = started(b"");
+    let prompt = codex_line(
+        serde_json::json!({"type":"user","uuid":"typed","sessionId":"s1",
+        "message":{"role":"user","content":"typed input"}}),
+    );
+    let (mut sources, mut writer, mut deriver, mut owed) =
+        reader_engine(&harness, bindings.clone(), None);
+    append(&path, &prompt);
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let scope = sources
+        .replay_scope(&source, deriver.replay_projection(), Some(writer.store()))
+        .unwrap();
+    let range = 0..prompt.len() as u64;
+    writer
+        .store()
+        .backfill_replay(&source, scope, std::slice::from_ref(&range))
+        .unwrap();
+    assert!(!writer.store().settled_replay_allows_gc(&source));
+    drop((sources, writer, deriver, owed));
+
+    let (mut sources, mut writer, mut deriver, mut owed) = reader_engine(&harness, bindings, None);
+    append(
+        &path,
+        &codex_line(
+            serde_json::json!({"type":"system","subtype":"model_refusal_no_fallback",
+        "uuid":"stop","isSidechain":false,"sessionId":"s1","content":"",
+        "refusedUserMessageUuid":"typed"}),
+        ),
+    );
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    for item in owed {
+        writer.deliver(&item).await;
+    }
+    assert_eq!(
+        harness.port.posts(),
+        ["Claude의 응답이 안전 분류기에 의해 중단되었습니다."]
+    );
 }
