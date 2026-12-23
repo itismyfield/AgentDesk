@@ -444,7 +444,7 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
     let owed = waiting_origin("claude", CHANNEL, origin).unwrap();
     assert!(matches!(owed, Some(Waiting::Owed(ref receipt))
         if receipt.message_id == wake_watch.message_id
-        && receipt.outcome == crate::db::turns::TerminalOutcome::Failed));
+        && receipt.retained_reason.as_deref() == Some("readiness_cap: start_unproven")));
     drain(&pool, &handle, "claude", CHANNEL, None)
         .await
         .unwrap();
