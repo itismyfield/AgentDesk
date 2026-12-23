@@ -110,7 +110,7 @@ export function sessionBucket(s: DispatchedSession, now = Date.now()): SessionSu
   if (state === "closed") return "closed";
   if (state === "working") return isStaleActiveTurn(s, now) ? "stale" : "working";
   if (state === "background") return "background";
-  return isStaleIdleSession(s, now) ? "stale" : "resting";
+  return "resting";
 }
 
 export function sessionSummaryCounts(sessions: DispatchedSession[], tr: Translator, now = Date.now()): string {
