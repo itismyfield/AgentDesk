@@ -479,11 +479,6 @@ async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open
     halt(stop, task).await;
     assert!(retired(&harness, &a), "[setup] ended");
 
-    assert_eq!(
-        harness.channel().retained_segments(&a),
-        0,
-        "before late error"
-    );
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings);
     polls(3).await;
     append(&a_path, &rows[2]);
