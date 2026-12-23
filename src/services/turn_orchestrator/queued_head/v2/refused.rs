@@ -74,7 +74,13 @@ impl Owner {
 impl Owner {
     pub(crate) fn replay_evidence(&mut self, now: u64) -> Result<ReplayEvidence, String> {
         self.recover()?;
-        let mut closed = self.snapshot.closed.clone();
+        Ok(self.snapshot.replay_evidence(now))
+    }
+}
+
+impl SnapshotV2 {
+    pub(super) fn replay_evidence(&self, now: u64) -> ReplayEvidence {
+        let mut closed = self.closed.clone();
         closed.expire(now);
         let ids = |identity: &QueueIdentity| {
             (identity.sources.iter().map(|s| s.message_id)).collect::<Vec<_>>()
@@ -82,11 +88,11 @@ impl Owner {
         let settled: std::collections::BTreeSet<u64> =
             closed.terminals().flat_map(|t| ids(&t.identity)).collect();
         let refused = closed.refusals().flat_map(|r| &r.members);
-        let held = (self.snapshot.held_sources().owed.into_iter())
+        let held = (self.held_sources().owed.into_iter())
             .chain(refused.flat_map(|member| ids(&member.identity)))
             .chain(settled.iter().copied())
             .collect();
-        Ok(ReplayEvidence { held, settled })
+        ReplayEvidence { held, settled }
     }
 }
 

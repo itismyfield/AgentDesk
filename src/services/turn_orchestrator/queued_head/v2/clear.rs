@@ -310,11 +310,11 @@ fn clear_marker(
     provider: &ProviderKind,
     token: &str,
     channel: ChannelId,
-) -> Result<Option<ClearMarker>, String> {
+) -> Result<Option<(ClearMarker, PendingQueueItem)>, String> {
     capture_clear_marker(provider, token, channel).map(|marker| {
-        marker.map(|(item, digest)| ClearMarker {
-            identity: sources::identity(&item),
-            digest,
+        marker.map(|(item, digest)| {
+            let identity = sources::identity(&item);
+            (ClearMarker { identity, digest }, item)
         })
     })
 }
@@ -383,6 +383,7 @@ impl Owner {
                 _ => return Err("native clear cannot discard an unconfirmed retained input".into()),
             }
         }
+        let marker = clear_marker(&persistence.provider, &persistence.token_hash, channel)?;
         Ok((
             NativeQueueClear {
                 originals: self
@@ -394,7 +395,7 @@ impl Owner {
                     .collect(),
                 reservation,
                 retained,
-                marker: clear_marker(&persistence.provider, &persistence.token_hash, channel)?,
+                marker: marker.map(|(marker, _)| marker),
                 unattempted,
             },
             settled,
@@ -429,7 +430,8 @@ impl Owner {
             }
             return clear_exact_marker(provider, token, channel, marker_digest);
         }
-        if clear_marker(provider, token, channel)? != expected.marker {
+        let (marker, marked) = clear_marker(provider, token, channel)?.unzip();
+        if marker != expected.marker {
             return Err("native clear marker superseded before removal".into());
         }
         let mut next = self.snapshot.clone();
@@ -537,6 +539,13 @@ impl Owner {
         }
         for item in &gone {
             next.closed.refuse_replay(item, at);
+        }
+        if let Some(item) = marked {
+            let held = next.replay_evidence(at).held;
+            let identity = sources::identity(&item);
+            if !(identity.sources.iter()).all(|source| held.contains(&source.message_id)) {
+                next.closed.refuse_replay(&item, at);
+            }
         }
         next.handoff_fronts_left();
         next.native_clear = Some((request, digest));
