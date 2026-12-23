@@ -125,6 +125,7 @@ pub struct Sources<B> {
     dirty: bool,
     raised: Vec<WriterAlarm>,
     readers_alarmed: bool,
+    replacement_complete: bool,
     pending_alarmed: Option<u64>,
     /// Set while the binding log cannot be read, so the outage alarms once.
     log_alarmed: bool,
@@ -250,6 +251,7 @@ impl<B: BindingEvents> Sources<B> {
             dirty: false,
             raised: Vec::new(),
             readers_alarmed: false,
+            replacement_complete: false,
             pending_alarmed: None,
             log_alarmed: false,
             names: Names::new(provider),
@@ -334,7 +336,7 @@ impl<B: BindingEvents> Sources<B> {
         let Some(history) = self.read_replacements(writer, through) else {
             return Ok(None);
         };
-        reader_count::project_replacements(&mut rotation, &history, checkpoint);
+        self.replacement_complete = history.project(&mut rotation, checkpoint);
         writer
             .store()
             .commit_binding(&rotation, checkpoint, None, None)
@@ -383,7 +385,7 @@ impl<B: BindingEvents> Sources<B> {
             }
             match current::bound_target(&events, event, &events) {
                 current::BoundTarget::Source(source) => {
-                    self.refresh_binding(writer, event, &mut history)?;
+                    self.refresh_binding(writer, event, &mut history.events)?;
                     self.bind(writer, event, source, &history)?;
                 }
                 current::BoundTarget::Skipped => {
@@ -484,7 +486,7 @@ impl<B: BindingEvents> Sources<B> {
         writer: &mut ChannelWriter<P, L, A>,
         event: &BindingEvent,
         new: &SourceId,
-        history: &[BindingEvent],
+        history: &reader_count::ReplacementHistory,
     ) -> Result<(), WriterAlarm> {
         let BindingRecord::Bound {
             old,
@@ -662,10 +664,10 @@ impl<B: BindingEvents> Sources<B> {
         event: &BindingEvent,
         cursor: Option<Cursor>,
         refined: Option<RefinedLink>,
-        history: &[BindingEvent],
+        history: &reader_count::ReplacementHistory,
     ) -> Result<(), WriterAlarm> {
         let proved = self.prove(event);
-        reader_count::project_replacements(&mut self.rotation, history, event.seq);
+        self.replacement_complete = history.project(&mut self.rotation, event.seq);
         writer
             .store()
             .commit_binding(&self.rotation, event.seq, cursor, refined)

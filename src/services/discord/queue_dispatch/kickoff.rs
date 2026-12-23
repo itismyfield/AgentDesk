@@ -46,6 +46,24 @@ pub(in crate::services::discord) async fn kickoff_queue_channel(
     .await
 }
 
+pub async fn leave_queue_idle(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    snapshot: &ChannelMailboxSnapshot,
+) {
+    if queue_dispatch::only_parked_inputs(shared, provider, channel_id, snapshot) {
+        tracing::info!(
+            channel_id = channel_id.get(),
+            provider = provider.as_str(),
+            queue_depth = snapshot.intervention_queue.len(),
+            "KICKOFF: queued inputs spent their retry budget; they stay queued and will not start automatically"
+        );
+        return;
+    }
+    turn_finalizer::handle_idle_queue_guard_skip(shared, provider, channel_id, snapshot).await;
+}
+
 async fn kickoff_queue_channel_inner(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
@@ -142,8 +160,7 @@ async fn kickoff_queue_channel_inner(
     let fresh_snapshot = mailbox_snapshot(shared, channel_id).await;
     if !idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &fresh_snapshot).await
     {
-        turn_finalizer::handle_idle_queue_guard_skip(shared, provider, channel_id, &fresh_snapshot)
-            .await;
+        leave_queue_idle(shared, provider, channel_id, &fresh_snapshot).await;
         return IdleQueueKickoffChannelOutcome::default();
     }
 

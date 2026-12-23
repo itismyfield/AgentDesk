@@ -107,6 +107,31 @@ pub struct BindingEvent {
 }
 
 impl BindingEvent {
+    pub(super) fn supersedes_pending(&self, pending: &Self) -> bool {
+        if self.seq <= pending.seq
+            || self.tmux_session != pending.tmux_session
+            || self.provider != ShadowProvider::Claude
+        {
+            return false;
+        }
+        let BindingRecord::Bound {
+            old, new, evidence, ..
+        } = &self.record
+        else {
+            return false;
+        };
+        match new {
+            BindingTarget::Pending { .. } => true,
+            BindingTarget::Source(source) => {
+                !evidence.hook_event.is_empty()
+                    && (evidence.reclaims
+                        || old
+                            .as_ref()
+                            .is_none_or(|old| old.session_id != source.session_id))
+            }
+        }
+    }
+
     pub fn resolved_source<'a>(
         &'a self,
         events: &'a [BindingEvent],
