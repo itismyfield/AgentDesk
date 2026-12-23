@@ -35,7 +35,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     load_hosted_execution_pg,
 };
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
-use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
 use crate::services::agent_protocol::{
     NativeTerminalKind, RuntimeHandoff, RuntimeHandoffKind, StreamMessage,
 };
@@ -865,6 +865,7 @@ pub struct HerdrTurnLines {
     /// Output before the prompt or a second prompt before the terminal: another turn's records.
     mixed: bool,
     notification_open: bool,
+    answered: bool,
 }
 
 impl HerdrTurnLines {
@@ -888,6 +889,7 @@ impl HerdrTurnLines {
                 self.stream.turn_ended = false;
                 self.stream.interrupted = false;
                 self.stream.final_result = None;
+                self.notification_open = false;
             }
         } else if self.stream.submitted_prompt.is_none() {
             self.notification_open |= row.is_some_and(ClaudeRecord::native_notification);
@@ -895,6 +897,15 @@ impl HerdrTurnLines {
                 return true;
             }
             self.mixed |= row.is_some_and(ClaudeRecord::root_output);
+        } else if let Some(row) = row.filter(|_| !self.answered) {
+            if row.root_prompt() {
+                self.notification_open = true;
+            } else if row.kind == ClaudeKind::Refusal {
+                self.notification_open = false;
+            } else if (row.root_output() && !row.api_refusal()) || row.kind.reply_close() {
+                self.mixed |= self.notification_open && self.terminal().is_none();
+                self.answered = true;
+            }
         }
         process_claude_transcript_line(line, sender, &mut self.stream)
     }

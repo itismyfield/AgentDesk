@@ -112,6 +112,7 @@ pub(crate) fn analyze_batch(
         if let Some(QueueRecord::Prompt(body)) = classify_queued_record(&record.value)
             && record.value["isMeta"] != true
             && record.value["isCompactSummary"] != true
+            && record.value["origin"]["kind"] != "task-notification"
         {
             for (i, owned) in member.iter().enumerate() {
                 if let Some(owned) = owned
