@@ -745,10 +745,18 @@ mod tests {
     const NODE_A: &str = "mac-mini";
     const NODE_B: &str = "mac-book";
 
+    fn registered(registry: &SessionRegistry, name: &str) -> Option<MatchedChannel> {
+        registry
+            .list_matched()
+            .into_iter()
+            .map(|entry| entry.matched)
+            .find(|matched| matched.expected_session_name == name)
+    }
+
     #[tokio::test]
     async fn idle_tick_skips_directory_and_removes_only_local_sessions() {
         let registry = SessionRegistry::new();
-        let name = |channel: &str| expected_session_name_for(None, &ProviderKind::Claude, channel);
+        let name = |channel: &str| expected_session_name_for(&ProviderKind::Claude, channel);
         for (node, channel) in [(NODE_A, "local"), (NODE_B, "peer")] {
             let sessions = vec![enumerated(&name(channel), "claude")];
             let report = reconcile_tick(Some(node), sessions, &registry, async |names| {
@@ -780,8 +788,8 @@ mod tests {
         })
         .await;
         assert_eq!(loads, 0);
-        assert!(registry.lookup(&session_name).is_none());
-        assert!(registry.lookup(&name("peer")).is_some());
+        assert!(registered(&registry, &session_name).is_none());
+        assert!(registered(&registry, &name("peer")).is_some());
         assert_eq!(idle.changes, [RegistryChange::Removed { session_name }]);
     }
 
@@ -792,8 +800,8 @@ mod tests {
             binding("c-codex", "agent-b", ProviderKind::Codex),
         ]);
         let registry = SessionRegistry::new();
-        let s_claude = expected_session_name_for(None, &ProviderKind::Claude, "c-claude");
-        let s_codex = expected_session_name_for(None, &ProviderKind::Codex, "c-codex");
+        let s_claude = expected_session_name_for(&ProviderKind::Claude, "c-claude");
+        let s_codex = expected_session_name_for(&ProviderKind::Codex, "c-codex");
 
         let enumeration = vec![
             enumerated(&s_claude, "claude"),
@@ -802,7 +810,7 @@ mod tests {
             enumerated("zellij-foo", "zsh"),
             // AgentDesk-named but no binding: ignored.
             enumerated(
-                &expected_session_name_for(None, &ProviderKind::Codex, "no-binding"),
+                &expected_session_name_for(&ProviderKind::Codex, "no-binding"),
                 "codex",
             ),
         ];
@@ -831,7 +839,7 @@ mod tests {
         )]);
         let registry = SessionRegistry::new();
         // Live tmux session string uses the *channel name*, not the snowflake.
-        let live_session = expected_session_name_for(None, &ProviderKind::Claude, channel_name);
+        let live_session = expected_session_name_for(&ProviderKind::Claude, channel_name);
 
         let report = reconcile_from_enumeration(
             Some(NODE_A),
@@ -841,14 +849,13 @@ mod tests {
         );
 
         assert_eq!(report.matched, 1, "named session must match");
-        let entry = registry
-            .lookup(&live_session)
+        let matched = registered(&registry, &live_session)
             .expect("named session must be present in registry");
         assert!(
-            entry.matched.channel_id == "900000000000002465",
+            matched.channel_id == "900000000000002465",
             "binding's channel_id (snowflake) must survive routing intact"
         );
-        assert_eq!(entry.matched.agent_id, "project-agentdesk");
+        assert_eq!(matched.agent_id, "project-agentdesk");
     }
 
     #[test]
@@ -897,7 +904,7 @@ mod tests {
             ProviderKind::Claude,
         )]);
         let registry = SessionRegistry::new();
-        let live_session = expected_session_name_for(None, &ProviderKind::Claude, channel_name);
+        let live_session = expected_session_name_for(&ProviderKind::Claude, channel_name);
 
         // pane_current_command = "2.1.143" (version), pane_pid = 100 → args include ".../claude"
         let report = reconcile_from_enumeration_with_process_args_probe(
@@ -912,7 +919,7 @@ mod tests {
             report.matched, 1,
             "process-args fallback must recover provider when pane_current_command is a version string"
         );
-        assert!(registry.lookup(&live_session).is_some());
+        assert!(registered(&registry, &live_session).is_some());
     }
 
     #[test]
