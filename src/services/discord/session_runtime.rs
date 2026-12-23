@@ -10,6 +10,7 @@ pub mod restore_cwd;
 mod worktree;
 
 use self::channel_routing::choose_restore_channel_name;
+pub(crate) use self::channel_routing::is_actual_thread_kind;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::channel_routing::remember_thread_parent_for_tests;
 pub use self::channel_routing::{

@@ -1639,7 +1639,6 @@ Root growth produces size warnings. Review a split for independent responsibilit
 <!-- BEGIN GENERATED: GIANT PATHS -->
 Measured giant paths (planning metadata remains manual):
 
-- `src/cli/client.rs`
 - `src/cli/dcserver.rs`
 - `src/cli/init.rs`
 - `src/config/test_instance/environment.rs`
@@ -1647,6 +1646,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/db/postgres.rs`
 - `src/domain/tool_summary.rs`
 - `src/receipt.rs`
+- `src/services/agents/delegation.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`
@@ -1662,9 +1662,11 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/router/intake_dispatch/boot_custody.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
+- `src/services/discord/router/message_handler/headless_turn/replay_start.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/runtime_bootstrap/gateway_lease.rs`
+- `src/services/discord/status_panel_orphan_store.rs`
 - `src/services/discord/task_notification_delivery/store/response_fence.rs`
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
@@ -1676,8 +1678,11 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
+- `src/services/session_host/herdr/launch_host.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
+- `src/services/tui_o/store/spool.rs`
+- `src/services/tui_o/writer/agy_delivery/live.rs`
 - `src/services/tui_o/writer/deliver.rs`
 - `src/services/tui_o/writer/host.rs`
 - `src/services/tui_o/writer/pieces.rs`

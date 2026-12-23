@@ -26,6 +26,7 @@ fn record(rig: &HerdrRig) -> HostedExecution {
         runtime_root: "/adk/runtime".into(),
     };
     HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: NONCE.into(),

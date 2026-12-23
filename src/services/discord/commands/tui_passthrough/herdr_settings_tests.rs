@@ -114,6 +114,7 @@ impl Fixture {
         };
         let at = configured_endpoint();
         let bound = HostedExecution {
+            ownership: Default::default(),
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.clone(),
