@@ -46,8 +46,14 @@ pub(crate) enum Terminal {
         body: String,
         sha256: Hash,
         split_version: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        posted: usize,
     },
     Failed,
+}
+
+fn is_zero(bytes: &usize) -> bool {
+    *bytes == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
