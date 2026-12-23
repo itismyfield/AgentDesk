@@ -923,6 +923,7 @@ mod tests {
             "restart-dcserver",
             "discord-sendfile",
             "discord-sendmessage",
+            "discord-sendcard",
             "send",
             "send-to-agent",
             "docs",
