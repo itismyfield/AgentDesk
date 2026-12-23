@@ -484,7 +484,7 @@ def set_field(path: str, key: str, value: object):
 
 def move_row_guard(payload: dict, root: Path) -> None:
     entry(payload, "src/services/discord/session_relay_sink/terminal_handoff.rs")["guards"].remove("mutation_row:M10")
-    entry(payload, "src/services/discord/delivery_journal.rs")["guards"].append("mutation_row:M10")
+    entry(payload, "src/services/discord/session_relay_sink/routing.rs")["guards"].append("mutation_row:M10")
 
 
 def drop_filter_judge(payload: dict, root: Path) -> None:
@@ -620,8 +620,8 @@ class AuthoritySurfaceContract(unittest.TestCase):
             ("new active lane not declared", add_undeclared_lane, "does not declare active lanes ['new-lane']"),
             ("mutation row declaration deleted", drop_entry("src/services/discord/session_relay_sink/terminal_handoff.rs"),
              "declare every condition3 mutation row"),
-            ("named target declaration deleted", drop_entry("src/services/discord/delivery_journal.rs"),
-             "does not declare active lanes ['t1-delivery-journal']"),
+            ("named target declaration deleted", drop_entry("src/services/discord/tui_prompt_relay.rs"),
+             "does not declare active lanes ['relay-e2e-scenario-census']"),
             ("surface section deleted", lambda payload, root: payload.pop("authority_surface"),
              "non-empty authority_surface"),
             ("declared path moved", set_field(rowless, "path", rowless.replace(".rs", "_moved.rs")),
