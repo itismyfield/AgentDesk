@@ -300,11 +300,18 @@ fn a_marker_not_naming_herdr_refuses_every_write() {
     set(Some("herdr"));
     assert_eq!(run(&target, &[TuiInputAction::Escape]), InputRun::Applied);
     assert_eq!(rig.server.sends().len(), 1);
-    set(None);
-    check_external_gate(&rig);
 }
 
-fn check_external_gate(rig: &Rig) {
+#[test]
+fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::external::{
+        AdoptRow, adopt_external_pg, load_external_by_thread_pg,
+    };
+    use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
+    use crate::services::session_host::adopted as registered;
+    const TRANSCRIPT: &str = "/home/operator/.claude/projects/work/s.jsonl";
+    let rig = &rig();
+    std::fs::remove_file(marker_path()).unwrap();
     use crate::db::dispatched_sessions::hosted_execution::HostedOwnership;
     use crate::db::dispatched_sessions::hosted_execution::{AdoptedSource, ExternalAdoption};
     let granted = ServerWitness {
@@ -314,13 +321,13 @@ fn check_external_gate(rig: &Rig) {
     };
     let mut adopted = stored(&rig.server, HostedState::Bound);
     adopted.expected.as_mut().unwrap().provenance = "external_adoption:ppid+env;exec=?".into();
-    adopted.source_ref.initial_source = Some("/work/s.jsonl".into());
+    adopted.source_ref.initial_source = Some(TRANSCRIPT.into());
     adopted.ownership = HostedOwnership::ExternalOwned(ExternalAdoption {
         provider_session_id: "s".into(),
-        transcript_path: "/work/s.jsonl".into(),
+        transcript_path: TRANSCRIPT.into(),
         parent: AdoptedSource {
             session_id: "s".into(),
-            path: "/work/s.jsonl".into(),
+            path: TRANSCRIPT.into(),
             file: (1, 1),
             delivery_start: 0,
             prefix_hash: "hash".into(),
@@ -331,6 +338,28 @@ fn check_external_gate(rig: &Rig) {
         parent_channel_id: "2".into(),
         channel_name: "ops-t1".into(),
         cwd: "/work".into(),
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (db, pool, elsewhere) = runtime.block_on(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate_with_max_connections(4).await;
+        let elsewhere = db.connect_and_migrate_with_max_connections(2).await;
+        let row = AdoptRow {
+            session_key: "claude/hash/mac-mini:adopted",
+            agent_id: None,
+            cwd: "/work",
+            record: &adopted,
+        };
+        adopt_external_pg(&pool, row, || true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(registered::register(adopted.clone()));
+        (db, pool, elsewhere)
     });
     let target = |pid, os: FakeOs| {
         let reads = (
@@ -393,9 +422,35 @@ fn check_external_gate(rig: &Rig) {
             .is_none_or(|call| call["method"] != crate::services::discord::krx_session_host_test_host::herdr_termination_rig::SINGLE_PANE_TERMINATION)
     }));
 
-    let _closing = close_execution_fence(&adopted).unwrap();
+    let closing = close_execution_fence(&adopted).unwrap();
     assert!(matches!(run(&external, &input), InputRun::Refused(_)));
     assert_eq!(rig.server.sends().len(), sent + 3, "no write after closing");
+    closing.reopen();
+    drop(closing);
+
+    herdr(&external).pin(Mutation::Cancel).unwrap();
+    runtime.block_on(async {
+        let row = load_external_by_thread_pg(&elsewhere, "1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            retire_external(&elsewhere, &row, NONCE, "unbound").await,
+            Ok(true)
+        );
+    });
+    let _ = herdr(&external).interrupt();
+    assert_eq!(
+        rig.server.sends().len(),
+        sent + 3,
+        "another node unbound the pane after the key was judged"
+    );
+    registered::forget(NONCE);
+    runtime.block_on(async {
+        pool.close().await;
+        elsewhere.close().await;
+        db.drop().await;
+    });
 }
 
 // With admission stopped no input goes out, yet a cancel key still does, after E7 and the pane.

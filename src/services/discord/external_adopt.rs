@@ -633,3 +633,7 @@ async fn conversation_moved(record: HostedExecution) -> bool {
     .await
     .is_ok_and(|moved| moved == Some(true))
 }
+
+#[cfg(test)]
+#[path = "external_adopt_tests.rs"]
+mod tests;

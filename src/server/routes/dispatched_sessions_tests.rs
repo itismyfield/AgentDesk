@@ -2310,105 +2310,338 @@ fn adopted_record(
     test_support::externally_owned(&record, transcript, sid)
 }
 
-fn check_external_probe(root: &std::path::Path, sid: &str) {
-    use crate::services::claude_tui::transcript_tail::claude_transcript_path;
-    use crate::services::session_host::herdr::external_probe::{ExternalTarget, ProbeRefusal};
-    use crate::services::session_host::herdr_endpoints;
-    use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
-    use crate::services::session_host::herdr_for_test::pane_probe::{
-        ProcessOs,
-        test_support::{FakeOs, NONCE, env_naming},
-    };
-    use crate::services::session_host::herdr_for_test::provenance::ProcessStart;
-    use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE, PROVIDER, SHELL};
-    use serde_json::json;
+const EXTERNAL_NODE: &str = "test-node";
 
-    struct Running(FakeOs, Vec<String>);
-    impl ProcessOs for Running {
-        fn argv(&self, _: u32) -> Result<Vec<String>, RestoreUnverified> {
-            Ok(self.1.clone())
-        }
-        fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
-            self.0.parent(pid)
-        }
-        fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
-            self.0.start(pid)
-        }
-        fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
-            self.0.environ(pid)
-        }
-        fn exec_path(&self, _: u32) -> Option<String> {
-            None
-        }
+struct ExternalPane {
+    rig: session_host::herdr_socket_rig_tests::HerdrRig,
+    _registry: session_host::herdr_registry_for_test::ForcedRegistry,
+}
+
+impl ExternalPane {
+    fn start() -> Self {
+        use crate::services::session_host::herdr_for_test::pane_probe::test_support::FakeOs;
+        let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+        let _registry = rig.registry_as_on_this_thread(
+            EXTERNAL_NODE,
+            "herdr.default",
+            std::path::Path::new("/adk/herdr.sock"),
+            "agentdesk",
+        );
+        rig.use_process_os_for_tests(Arc::new(FakeOs::launched(vec!["HOME=/home/op".into()])));
+        Self { rig, _registry }
     }
 
+    fn runs(
+        &self,
+        mut record: crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    ) -> crate::db::dispatched_sessions::hosted_execution::HostedExecution {
+        use crate::db::dispatched_sessions::hosted_execution::HostedOwnership;
+        use crate::services::session_host::herdr_for_test::contract::ServerWitness;
+        use crate::services::session_host::herdr_for_test::provenance::StartIdentity;
+        let start = StartIdentity::Darwin {
+            seconds: 1_000,
+            micros: 0,
+        };
+        let witness = ServerWitness {
+            socket: self.rig.socket().into(),
+            pid: 7,
+            start,
+        };
+        record.location.as_mut().unwrap().pane_id =
+            session_host::herdr_socket_rig_tests::PANE.into();
+        record.expected = Some(self.rig.expected(&record.execution_nonce));
+        if let HostedOwnership::ExternalOwned(adoption) = &mut record.ownership {
+            adoption.server_identity = witness.identity_text();
+        }
+        record
+    }
+}
+
+struct ExternalProgram {
+    rig: session_host::herdr_socket_rig_tests::HerdrRig,
+    _registry: session_host::herdr_registry_for_test::ForcedRegistry,
+}
+
+struct Running(
+    session_host::herdr_for_test::pane_probe::test_support::FakeOs,
+    Vec<String>,
+);
+
+impl session_host::herdr_for_test::pane_probe::ProcessOs for Running {
+    fn argv(&self, _: u32) -> Result<Vec<String>, session_host::RestoreUnverified> {
+        Ok(self.1.clone())
+    }
+    fn parent(&self, pid: u32) -> Result<u32, session_host::RestoreUnverified> {
+        self.0.parent(pid)
+    }
+    fn start(
+        &self,
+        pid: u32,
+    ) -> Result<
+        session_host::herdr_for_test::provenance::ProcessStart,
+        session_host::RestoreUnverified,
+    > {
+        self.0.start(pid)
+    }
+    fn environ(&self, pid: u32) -> Result<Vec<String>, session_host::RestoreUnverified> {
+        self.0.environ(pid)
+    }
+    fn exec_path(&self, _: u32) -> Option<String> {
+        None
+    }
+}
+
+impl ExternalProgram {
+    fn start() -> Self {
+        use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
+        use serde_json::json;
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        rig.show_panes(&[PANE]);
+        rig.foreground(&[std::process::id()]);
+        rig.answer(
+            "pane.get",
+            json!({"type": "pane_info", "pane": {"pane_id": PANE, "terminal_id": "t1",
+                "workspace_id": "w1", "tab_id": "w1:1", "focused": false,
+                "agent_status": "idle", "revision": 7}}),
+        );
+        Self { rig, _registry }
+    }
+
+    fn run(&self, environ: Result<Vec<String>, session_host::RestoreUnverified>, argv: &[&str]) {
+        use crate::services::session_host::herdr_for_test::pane_probe::{
+            ProcessOs, test_support::FakeOs,
+        };
+        use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
+        let pid = std::process::id();
+        let mut os = FakeOs::launched(Vec::new());
+        os.environ = environ;
+        os.parents.insert(pid, SHELL);
+        let start = os.start(PROVIDER).unwrap();
+        self.rig.use_process_os_for_tests(Arc::new(Running(
+            os.starting(pid, &[start]),
+            argv.iter().map(|arg| (*arg).to_owned()).collect(),
+        )));
+    }
+
+    fn probe(
+        &self,
+        target: session_host::herdr::external_probe::ExternalTarget<'_>,
+    ) -> Result<String, session_host::herdr::external_probe::ProbeRefusal> {
+        session_host::herdr_endpoints()
+            .probe_external(None, target, "probe")
+            .map(|(_, session)| session.provider_session_id)
+    }
+}
+
+#[test]
+fn an_external_claude_is_named_only_by_its_own_process() {
+    use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    use crate::services::session_host::RestoreUnverified;
+    use crate::services::session_host::herdr::external_probe::{ExternalTarget, ProbeRefusal};
+    use crate::services::session_host::herdr_for_test::pane_probe::test_support::{
+        NONCE, env_naming,
+    };
+    use crate::services::session_host::herdr_socket_rig_tests::PANE;
+    use serde_json::json;
+
+    const SID: &str = "82650000-0000-4000-8000-000000000001";
     const OTHER: &str = "82650000-0000-4000-8000-000000000099";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let home = crate::config::runtime_root().unwrap().join("claude-home");
     let pid = std::process::id();
-    let home = root.join("claude-home");
     let cwd = std::env::current_dir().unwrap();
-    for session in [sid, OTHER] {
+    for session in [SID, OTHER] {
         let path = claude_transcript_path(&cwd, session, Some(&home)).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "{}\n").unwrap();
     }
     let active = home.join("sessions").join(format!("{pid}.json"));
     std::fs::create_dir_all(active.parent().unwrap()).unwrap();
-    let record = json!({"pid": pid, "sessionId": sid}).to_string();
-    std::fs::write(&active, &record).unwrap();
+    let record = |started_at: u64| {
+        let record = json!({"pid": pid, "sessionId": SID, "startedAt": started_at});
+        std::fs::write(&active, record.to_string()).unwrap();
+    };
+    record(1_002_500);
 
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
-    rig.show_panes(&[PANE]);
-    rig.foreground(&[pid]);
-    rig.answer(
-        "pane.get",
-        json!({"type": "pane_info", "pane": {"pane_id": PANE, "terminal_id": "t1",
-            "workspace_id": "w1", "tab_id": "w1:1", "focused": false,
-            "agent_status": "idle", "revision": 7}}),
-    );
+    let external = ExternalProgram::start();
     let outside = vec![format!("CLAUDE_CONFIG_DIR={}", home.display())];
-    let run = |environ: Result<Vec<String>, RestoreUnverified>, program: &str| {
-        let mut os = FakeOs::launched(Vec::new());
-        os.environ = environ;
-        os.parents.insert(pid, SHELL);
-        let start = os.start(PROVIDER).unwrap();
-        rig.use_process_os_for_tests(Arc::new(Running(
-            os.starting(pid, &[start]),
-            vec![program.to_owned()],
-        )));
-    };
-    let probe = |target: ExternalTarget<'_>| {
-        herdr_endpoints()
-            .probe_external(None, target, "probe")
-            .map(|(_, session)| session.provider_session_id)
-    };
-    let pane = || probe(ExternalTarget::Pane(PANE));
+    let pane = || external.probe(ExternalTarget::Pane(PANE));
 
-    run(Ok(outside.clone()), "claude");
-    assert_eq!(pane(), Ok(sid.to_owned()));
-    assert_eq!(probe(ExternalTarget::Session(sid)), Ok(sid.to_owned()));
+    external.run(Ok(outside.clone()), &["claude"]);
+    assert_eq!(pane(), Ok(SID.to_owned()));
     assert_eq!(
-        probe(ExternalTarget::Session(OTHER)),
+        external.probe(ExternalTarget::Session(SID)),
+        Ok(SID.to_owned())
+    );
+    assert_eq!(
+        external.probe(ExternalTarget::Session(OTHER)),
         Err(ProbeRefusal::SessionNotUnique),
         "another session of the same directory"
     );
     assert_eq!(
-        probe(ExternalTarget::Pane("w9-9")),
+        external.probe(ExternalTarget::Pane("w9-9")),
         Err(ProbeRefusal::PaneMissing)
+    );
+
+    external.run(Ok(outside.clone()), &["claude", "--session-id", OTHER]);
+    assert_eq!(
+        pane(),
+        Err(ProbeRefusal::TranscriptUnproven),
+        "a record of the pid's earlier process"
+    );
+    external.run(Ok(outside.clone()), &["claude"]);
+    record(900_000);
+    assert_eq!(
+        pane(),
+        Err(ProbeRefusal::TranscriptUnproven),
+        "a record older than the process"
     );
     std::fs::remove_file(&active).unwrap();
     assert_eq!(pane(), Err(ProbeRefusal::TranscriptUnproven));
-    std::fs::write(&active, &record).unwrap();
+    record(1_002_500);
 
-    run(Ok(outside), "agy");
+    external.run(Ok(outside), &["agy"]);
     assert_eq!(pane(), Err(ProbeRefusal::ProviderUnsupported));
-    let context = rig.context(NONCE);
-    run(Ok(env_naming(&context)), "claude");
+    let context = external.rig.context(NONCE);
+    external.run(Ok(env_naming(&context)), &["claude"]);
     assert_eq!(pane(), Err(ProbeRefusal::ManagedPane));
-    run(Err(RestoreUnverified::ProcessUnreadable), "claude");
+    external.run(Err(RestoreUnverified::ProcessUnreadable), &["claude"]);
     assert!(matches!(pane(), Err(ProbeRefusal::ProviderUnverified(_))));
-    assert!(rig.sends().is_empty());
+    assert!(external.rig.sends().is_empty());
 }
+
+#[test]
+fn an_external_codex_child_rollout_is_never_its_parent() {
+    use crate::services::session_host::herdr::external_probe::{ExternalTarget, ProbeRefusal};
+    use crate::services::session_host::herdr_socket_rig_tests::PANE;
+    use serde_json::json;
+
+    const PARENT: &str = "82650000-0000-4000-8000-000000000011";
+    const CHILD: &str = "82650000-0000-4000-8000-000000000012";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let home = std::fs::canonicalize(crate::config::runtime_root().unwrap()).unwrap();
+    let day = home.join("sessions/2026/12/23");
+    std::fs::create_dir_all(&day).unwrap();
+    let open = |sid: &str, parent: Option<&str>| {
+        let path = day.join(format!("rollout-{sid}.jsonl"));
+        let row = json!({"type": "session_meta", "payload": {"id": sid, "cwd": "/work",
+            "parent_thread_id": parent, "source": "cli"}});
+        std::fs::write(&path, format!("{row}\n")).unwrap();
+        std::fs::File::open(path).unwrap()
+    };
+    let external = ExternalProgram::start();
+    external.run(
+        Ok(vec![format!("CODEX_HOME={}", home.display())]),
+        &["codex"],
+    );
+    let pane = || external.probe(ExternalTarget::Pane(PANE));
+
+    let _child = open(CHILD, Some(PARENT));
+    assert_eq!(pane(), Err(ProbeRefusal::TranscriptUnproven));
+    let _parent = open(PARENT, None);
+    assert_eq!(pane(), Ok(PARENT.to_owned()));
+}
+
+#[test]
+fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::external::{AdoptRow, adopt_external_pg};
+    use crate::services::session_host::HerdrMutation;
+    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
+    use crate::services::tui_o::ownership::execution;
+
+    const THREAD: u64 = 826_571;
+    const SID: &str = "82650000-0000-4000-8000-000000000071";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
+    let transcript = root.join("projects/work").join(format!("{SID}.jsonl"));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "{}\n").unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate_with_max_connections(4).await;
+            let external = ExternalPane::start();
+            let record = external.runs(adopted_record(&root, &transcript, (THREAD, SID, NONCE_P)));
+            let row = AdoptRow {
+                session_key: "claude/hash/test-node:permit",
+                agent_id: None,
+                cwd: "/work",
+                record: &record,
+            };
+            adopt_external_pg(&pool, row, || true)
+                .await
+                .unwrap()
+                .unwrap();
+            let read =
+                || execution::read_observation(&pool, "claude", THREAD, EXTERNAL_NODE, || Ok(true));
+
+            assert!(matches!(read().await, Ok(Some(_))));
+            external.rig.serve_as(&[8]);
+            assert!(
+                matches!(read().await, Err(error) if error.temporary),
+                "a replaced server"
+            );
+            external.rig.serve_as(&[7]);
+            assert!(matches!(read().await, Ok(Some(_))));
+
+            let sessions = root.join("sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            let moved = serde_json::json!({"pid": PROVIDER, "startedAt": 1_002_500,
+                "sessionId": "82650000-0000-4000-8000-000000000072"});
+            std::fs::write(sessions.join(format!("{PROVIDER}.json")), moved.to_string()).unwrap();
+            assert!(
+                matches!(read().await, Ok(Some(_))),
+                "its output still drains"
+            );
+            let target = session_host::herdr_endpoints().target(&record).unwrap();
+            assert!(
+                target.pin(HerdrMutation::Cancel).is_err(),
+                "no key reaches another conversation"
+            );
+            pool.close().await;
+            db.drop().await;
+        });
+}
+
+#[tokio::test]
+async fn a_pane_of_a_managed_execution_is_never_adopted_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::external::{
+        AdoptRefusal, AdoptRow, adopt_external_pg,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+
+    const SID: &str = "82650000-0000-4000-8000-000000000081";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
+    let transcript = root.join(format!("projects/work/{SID}.jsonl"));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let owner = test_support::owner("826599");
+    let managed = test_support::record(&owner, "managed-nonce", HostedState::Bound);
+    test_support::insert_session(&pool, &managed).await;
+    let mut record = adopted_record(&root, &transcript, (826_581, SID, NONCE_P));
+    record.location.as_mut().unwrap().endpoint_config_key = "herdr.renamed".into();
+    let row = AdoptRow {
+        session_key: "claude/hash/test-node:rival",
+        agent_id: None,
+        cwd: "/work",
+        record: &record,
+    };
+    assert_eq!(
+        adopt_external_pg(&pool, row, || true).await.unwrap(),
+        Err(AdoptRefusal::SourceBound)
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+const NONCE_P: &str = "82650000000000000000000000000071";
 
 #[test]
 fn adopted_parent_child_output_exactly_once() {
@@ -2426,7 +2659,7 @@ fn adopted_parent_child_output_exactly_once() {
     use crate::services::tui_o::ownership::{OwnershipGate, execution};
     use crate::services::tui_o::shadow::ShadowProvider;
     use crate::services::tui_o::writer::activation::test_hook;
-    use crate::services::tui_o::writer::host::{self, HostParts, Readiness, test_io::TestHost};
+    use crate::services::tui_o::writer::host::{self, HostParts, test_io::TestHost};
     use crate::services::tui_prompt_dedupe::binding_events;
     use serde_json::json;
 
@@ -2439,7 +2672,6 @@ fn adopted_parent_child_output_exactly_once() {
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
-    check_external_probe(&root, SID);
     let events = root.join("binding-log");
     std::fs::create_dir_all(&events).unwrap();
     let transcript = root.join("projects/work").join(format!("{SID}.jsonl"));
@@ -2473,8 +2705,9 @@ fn adopted_parent_child_output_exactly_once() {
         .block_on(async {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
-            let record = adopted_record(&root, &transcript, (THREAD, SID, NONCE));
-            let rival = adopted_record(&root, &transcript, (NEXT, SID, RIVAL_NONCE));
+            let external = ExternalPane::start();
+            let record = external.runs(adopted_record(&root, &transcript, (THREAD, SID, NONCE)));
+            let rival = external.runs(adopted_record(&root, &transcript, (NEXT, SID, RIVAL_NONCE)));
             let adopt = |record: &HostedExecution| {
                 let (pool, record) = (pool.clone(), record.clone());
                 async move {
@@ -2525,7 +2758,7 @@ fn adopted_parent_child_output_exactly_once() {
                     io: io.clone(),
                     runtime_root: Some(root.clone()),
                     gate: gate.clone(),
-                    readiness: Arc::new(Readiness::default()),
+                    readiness: host::process_readiness(),
                 })
             };
             let stop = |hosts: Vec<tokio::task::JoinHandle<()>>| async move {
@@ -2574,6 +2807,12 @@ fn adopted_parent_child_output_exactly_once() {
             say(&late, "after-shared", "child after both");
             wait("child after both").await;
             wait("said by both").await;
+            for round in 0..4 {
+                let (id, text) = (format!("burst-{round}"), format!("last words {round}"));
+                say(&subagents.join(format!("agent-{id}.jsonl")), &id, &text);
+                host::drained(THREAD, Duration::from_secs(20)).await.unwrap();
+                assert_eq!(posted(&text), 1, "{text}: {:?}", io.posts.to(THREAD));
+            }
             stop(hosts).await;
             drop(first);
             assert_eq!(binding_events::binding_events_since(THREAD, 0).unwrap().len(), 1);
