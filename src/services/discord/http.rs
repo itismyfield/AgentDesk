@@ -368,7 +368,7 @@ pub async fn channel_message_value(
 pub async fn dispatch_channel_card(
     http: &serenity::Http,
     channel_id: ChannelId,
-    card: &super::a2ui::DiscordMessage,
+    card: &impl serde::Serialize,
 ) -> serenity::Result<Message> {
     super::outbound::raw_output::request(
         channel_id,

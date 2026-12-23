@@ -1,0 +1,8 @@
+[
+  "!table:a2ui_unit_projection",
+  "!table:discord_a2ui_cards",
+  "!table:a2ui_fallback_parts",
+  "table:discord_chat_cards",
+  "not_null_column:discord_chat_cards.displayed_revision",
+  "not_null_column:discord_chat_cards.delivery_state"
+]

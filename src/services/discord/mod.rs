@@ -21,6 +21,7 @@ pub(crate) mod commands;
 use adk_discord::services::discord::compact_turn_authority;
 #[cfg(unix)]
 pub(crate) use commands::stop::run_herdr_agent_stop;
+pub(crate) mod chat_cards;
 pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
