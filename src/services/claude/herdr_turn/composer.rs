@@ -121,7 +121,7 @@ pub(super) fn run_followup(
         return InputRun::Cancelled { confirmed: 0 };
     }
     use crate::services::claude::herdr_stop_restored;
-    let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
+    let _ = herdr_stop_restored::clear_settled(path, target);
     MODAL_DETAIL.set(None);
     let Some(reservation) = readiness::reserve_followup(session, Some(path)) else {
         return InputRun::Refused(InputRefusal::Unknown);
@@ -143,7 +143,7 @@ pub fn run_ready(
     use crate::services::claude::herdr_stop_restored;
     // A cancelled input reads and sends nothing, this cleanup included.
     if !cancel_requested(cancel) {
-        let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
+        let _ = herdr_stop_restored::clear_settled(path, target);
     }
     when_idle(
         session,

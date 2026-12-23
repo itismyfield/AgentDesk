@@ -243,12 +243,8 @@ impl<'a> AdmissionFence<'a> {
             runtime_root: root.display().to_string(),
         };
         let location_matches = record.location.as_ref().is_some_and(|location| {
-            location.host == "herdr"
-                && location.execution_node == node
-                && endpoint.execution_node == node
-                && location.endpoint_config_key == endpoint.key
-                && Path::new(&location.socket_addr) == endpoint.socket_path
-                && location.named_session == endpoint.herdr_session
+            location.execution_node == node
+                && location.is_at(&endpoint)
                 && !location.pane_id.is_empty()
         });
         if record.state != HostedState::Bound
@@ -274,7 +270,7 @@ impl<'a> AdmissionFence<'a> {
         {
             return Err("synthetic exact and canonical hosted rows differ".into());
         }
-        if !crate::services::tui_prompt_dedupe::hosted_source::execution_current(record).await {
+        if !crate::services::session_host::registry::execution_alive(record).await {
             return Err("synthetic original execution is no longer alive".into());
         }
         // The map guard is a leaf: no database, file or actor await runs while it is held.

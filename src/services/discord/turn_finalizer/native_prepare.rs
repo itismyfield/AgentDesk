@@ -2,6 +2,7 @@
 pub use super::terminal_handler::native_supply::source_binding::BindingRoot;
 pub(in crate::services::discord) use super::terminal_handler::native_supply::source_binding::pin_channel_source;
 use super::*;
+use crate::domain::human_input::native_source::Execution;
 use crate::services::discord::queue_io::input_owner::refusal::NoKey;
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 
@@ -50,7 +51,7 @@ async fn verify_hosted_target(
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
     let target = ticket.key.target();
-    if target["host"] != "herdr" {
+    if !matches!(ticket.key.execution(), Some(Execution::Hosted(_))) {
         return Ok(());
     }
     let pool = shared
@@ -84,7 +85,7 @@ async fn verify_hosted_target(
         || target["owner"] != record.owner.logical_key
         || target["execution_nonce"] != record.execution_nonce
         || target["root"] != at.socket_addr
-        || at.host != "herdr"
+        || target["host"] != at.host
     {
         return Err("native hosted target changed".into());
     }

@@ -2,17 +2,21 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     load_hosted_execution_pg,
 };
+use crate::services::session_host::registry::{CoreExecution, live_reader};
 use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
 use crate::services::{agent_protocol::RuntimeHandoffKind, provider::ProviderKind};
 
 pub(super) fn bound_execution_probe(
     record: &HostedExecution,
-) -> Option<impl Fn() -> bool + Send + use<>> {
+) -> Option<Box<dyn Fn() -> bool + Send>> {
     if record.state != HostedState::Bound {
         return None;
     }
+    if CoreExecution::of(record).is_some() {
+        return live_reader(record);
+    }
     let evidence = herdr_endpoints().view(record).zip(record.expected.clone());
-    Some(move || {
+    Some(Box::new(move || {
         evidence.as_ref().is_some_and(|(view, expected)| {
             matches!(
                 view.read_execution(),
@@ -20,7 +24,7 @@ pub(super) fn bound_execution_probe(
                     if root == expected.root && provider == expected.provider_process
             )
         })
-    })
+    }))
 }
 
 pub(super) async fn verified_session(
@@ -51,7 +55,8 @@ pub(super) async fn verified_session(
         || record.owner.channel_id != channel.to_string()
         || record.owner.provider != provider.as_str()
         || record.owner.discord_token_hash != token_hash
-        || !herdr_endpoints().stale_turn_target_matches(&record, None)
+        || !(CoreExecution::of(&record).is_some()
+            || herdr_endpoints().stale_turn_target_matches(&record, None))
         || !tokio::task::spawn_blocking(bound_execution_probe(&record)?)
             .await
             .ok()?

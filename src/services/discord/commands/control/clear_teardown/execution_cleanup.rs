@@ -27,7 +27,7 @@ where
     let Some(original) = row.routing_cleanup.native.as_ref() else {
         return Response::NeedsOperator;
     };
-    let proven = if original["host"] == "herdr" {
+    let proven = if original["host"] != "process" {
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
         };
@@ -41,7 +41,11 @@ where
             return Response::NeedsOperator;
         };
         match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(owner)).await {
-            HostedLookup::Found(row) if matches!(row.record,HostedRecord::Known(ref known) if known.execution_nonce==nonce) => {
+            HostedLookup::Found(row)
+                if matches!(row.record, HostedRecord::Known(ref known)
+                    if known.execution_nonce == nonce
+                        && known.location.as_ref().is_none_or(|at| original["host"] == at.host)) =>
+            {
                 true
             }
             HostedLookup::Found(_) => return Response::IdentityChanged,
@@ -49,9 +53,6 @@ where
             _ => return Response::NeedsOperator,
         }
     } else {
-        if original["host"] != "process" {
-            return Response::NeedsOperator;
-        }
         match validate_native(row, original) {
             Ok(()) => true,
             Err(Response::IdentityChanged)
@@ -93,7 +94,7 @@ where
     else {
         return Response::NeedsOperator;
     };
-    if native["host"] == "herdr" {
+    if native["host"] != "process" {
         #[cfg(unix)]
         {
             use discord::herdr_terminate::{
@@ -143,9 +144,6 @@ where
         {
             return Response::NeedsOperator;
         }
-    }
-    if native["host"] != "process" {
-        return Response::NeedsOperator;
     }
     if native["root"] != current_tmux_owner_marker() || native["endpoint"] != row.owner_instance_id
     {

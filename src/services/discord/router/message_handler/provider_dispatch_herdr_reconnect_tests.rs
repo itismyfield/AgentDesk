@@ -309,7 +309,11 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         let channel = ChannelId::new(CHANNEL);
         let mut shared = restarted_runtime(&fx);
         Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, channel| {
-            assert!(thread_host::runs_herdr(channel.get()));
+            assert!(
+                thread_host::current_execution_cached(channel.get())
+                    .endpoint()
+                    .is_some()
+            );
             wakes::record_owner_wake(channel);
         };
         let provider = ProviderKind::Claude;
@@ -375,7 +379,7 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         assert_eq!(reconnect_counts().published, 1);
         assert_eq!(
             thread_host::current_execution_cached(CHANNEL),
-            Execution::Herdr(crate::config::session_hosts::herdr_endpoint(parent).unwrap())
+            Execution::Hosted(crate::config::session_hosts::herdr_endpoint(parent).unwrap())
         );
         assert_eq!(herdr_listing(fx.logical()), Some((nonce, true)));
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
@@ -388,9 +392,16 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
             CHANNEL,
             Some(&session_key(&fx.owner)),
         ));
-        assert!(!thread_host::runs_herdr(CHANNEL));
+        assert_eq!(
+            thread_host::current_execution_cached(CHANNEL).endpoint(),
+            None
+        );
         reconnect_restarted_herdr_with_shared(&shared, &provider);
-        assert!(thread_host::runs_herdr(CHANNEL));
+        assert!(
+            thread_host::current_execution_cached(CHANNEL)
+                .endpoint()
+                .is_some()
+        );
         assert_eq!(wakes::owner_wakes(channel), woke + 2);
         assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
         thread_host::record_judged(CHANNEL, &provider, None);

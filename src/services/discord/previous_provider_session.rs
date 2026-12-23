@@ -527,7 +527,7 @@ pub async fn expire_before_resume(
         use crate::services::turn_host::TurnHost;
         let (vacated, row) = match &host {
             TurnHost::NonTerminal | TurnHost::StreamJson => (turn.require_expired().await, None),
-            TurnHost::Herdr(plan) => (
+            TurnHost::Hosted(plan) => (
                 turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
                     .await,
                 plan.row.as_ref(),
@@ -821,13 +821,11 @@ impl ExpiryTurn {
             result?;
             return self.require_expired().await;
         }
-        let proof = retire::prove(row)
+        let proof = crate::services::session_host::registry::prove(row)
             .await
             .map_err(|_| "expired_herdr_end_unverified")?;
         if proof.ended {
-            let target = crate::services::claude::herdr_turn::gate(record)
-                .map_err(|_| "expired_herdr_identity_unverified")?;
-            if herdr_terminate::execution_end(target, record.clone()).await != ExecutionEnd::Ended {
+            if herdr_terminate::execution_end(record.clone()).await != ExecutionEnd::Ended {
                 return Err("expired_herdr_end_unverified");
             }
             if !self.cached_selector_matches().await

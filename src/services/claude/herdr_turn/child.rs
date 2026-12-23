@@ -64,8 +64,7 @@ impl ChildExecution for ChildReservation {
             || record.state != HostedState::Pending
             || physical(&record) != attached.physical
             || record.location.as_ref().is_none_or(|at| {
-                at.host != "herdr"
-                    || at.execution_node != self.endpoint.execution_node
+                at.execution_node != self.endpoint.execution_node
                     || at.endpoint_config_key != self.endpoint.config_key
                     || at.socket_addr != self.endpoint.socket_addr
                     || at.named_session != self.endpoint.herdr_session
@@ -142,7 +141,7 @@ impl ChildExecution for ChildReservation {
     fn is_child(&self) -> bool {
         matches!(
             thread_host::parent_policy(self.channel),
-            thread_host::PolicyHost::Herdr {
+            thread_host::PolicyHost::Hosted {
                 via_parent: Some(_),
                 ..
             }

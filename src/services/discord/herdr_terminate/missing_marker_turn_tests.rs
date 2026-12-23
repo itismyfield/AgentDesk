@@ -236,7 +236,7 @@ fn mm_retire_wakes_held_writer_and_normal_input_delivers_without_deadlock_pg() {
     assert!(!crate::services::tui_o::alarm::health_reasons().contains(&halted));
     assert!(!old.path.exists());
     assert_eq!(retained_bytes(&root, CHANNEL, &old), retained);
-    let TurnHost::Herdr(plan) = case.rt.block_on(turn_host::for_turn(
+    let TurnHost::Hosted(plan) = case.rt.block_on(turn_host::for_turn(
         Some(&case.pool),
         &ProviderKind::Claude,
         CHANNEL,

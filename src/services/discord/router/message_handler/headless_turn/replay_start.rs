@@ -632,7 +632,7 @@ impl Request<'_> {
             host,
             crate::services::discord::inflight::StartEntry::Headless,
         );
-        let presentation = if let TurnHost::Herdr(plan) = host {
+        let presentation = if let TurnHost::Hosted(plan) = host {
             use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
             // A headless reservation names an input, not a Discord response anchor.
             if crate::services::discord::is_synthetic_headless_message_id_raw(

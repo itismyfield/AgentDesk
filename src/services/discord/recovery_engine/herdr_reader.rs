@@ -14,7 +14,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedRecord, HostedState,
-    list_local_herdr_rows_pg, list_local_unplaced_pending_pg, load_hosted_execution_pg,
+    list_local_rows_pg, list_local_unplaced_pending_pg, load_hosted_execution_pg,
 };
 use crate::services::discord::herdr_terminate::root_replaced::{
     self, Recovery, RootReplacedCandidate, missing_marker,
@@ -23,10 +23,11 @@ use crate::services::discord::{
     ChannelId, SharedData,
     session_transition::{SessionTransitionHost, SessionTransitionLease},
 };
+use crate::services::herdr_launch::retire::Scope;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HerdrEndpointId, HerdrExecutionMatch, HerdrExecutionReader, HerdrPaneReading, HerdrUnknown,
-    NoHerdrEndpoint, ServerWitness, SocketHerdrReader, herdr_endpoints,
+    NoHerdrEndpoint, ServerWitness, SocketHerdrReader, herdr_endpoints, registry,
     thread_host::{self, PolicyHost, ReattachRoute},
 };
 use crate::services::tui_prompt_dedupe::{admitted_herdr_source_at, herdr_listing};
@@ -228,10 +229,10 @@ fn reconnect_pass(
     force: bool,
 ) {
     let codex = *provider == ProviderKind::Codex;
-    if codex && !crate::services::turn_host::herdr_turn_switched_on_for(provider) {
-        return;
-    }
-    if herdr_endpoints().is_empty() {
+    let hosts = registry::local_hosts(
+        !codex || crate::services::turn_host::herdr_turn_switched_on_for(provider),
+    );
+    if hosts.is_empty() {
         return;
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -277,9 +278,10 @@ fn reconnect_pass(
         endpoints,
         admitted: Vec::new(),
     };
-    let rows = match runtime.block_on(list_local_herdr_rows_pg(
+    let rows = match runtime.block_on(list_local_rows_pg(
         pool,
         &node,
+        &hosts,
         &["pending", "bound", "retired"],
     )) {
         Ok(rows) => rows,
@@ -586,12 +588,10 @@ impl<'a> RestartScope<'a> {
             && owns_restart_row(self.shared, record)
             && owner.channel_id == self.channel.to_string()
             && owner.owner_node == endpoint.execution_node
-            && record.location.as_ref().is_some_and(|at| {
-                at.execution_node == endpoint.execution_node
-                    && at.endpoint_config_key == endpoint.key
-                    && at.socket_addr == endpoint.socket_path.to_string_lossy()
-                    && at.named_session == endpoint.herdr_session
-            })
+            && record
+                .location
+                .as_ref()
+                .is_some_and(|at| at.is_at(endpoint))
     }
 
     async fn publish(
@@ -643,7 +643,7 @@ pub(in crate::services::discord) fn admission(
 }
 
 struct RestartReader<'a> {
-    reader: &'a (dyn HerdrExecutionReader + Sync),
+    reader: &'a (dyn HerdrExecutionReader + Send + Sync),
     scope: &'a RestartScope<'a>,
     record: &'a HostedExecution,
 }
@@ -708,23 +708,19 @@ async fn reconnect_row(
         }
         #[cfg(any(test, feature = "test-support"))]
         ATTACHES.with(|attaches| attaches.set(attaches.get() + 1));
-        let socket = SocketHerdrReader::of(record);
+        let read = registry::reader_of(record);
         let reader = RestartReader {
-            reader: socket.as_ref().map_or(
-                &NoHerdrEndpoint as &(dyn HerdrExecutionReader + Sync),
-                |reader| reader,
-            ),
+            reader: read.as_deref().unwrap_or(&NoHerdrEndpoint),
             scope: &scope,
             record,
         };
         let attached =
             (shared.router_ports.attach_restarted_herdr_source)(pool, row, id, &reader).await;
         if settle_old && matches!(attached, HerdrSourceAttach::Refused(HostReconcile::Missing)) {
-            use crate::services::herdr_launch::retire::{self, Scope};
-            return match retire::observed(pool, row, Scope::Missing).await {
+            return match registry::retire(pool, row, Scope::Missing).await {
                 Ok(_) => (Reconnect::Retired, None),
                 Err(error) => {
-                    tracing::warn!(?error, "missing herdr execution could not be retired");
+                    tracing::warn!(?error, "missing hosted execution could not be retired");
                     (Reconnect::Withheld, None)
                 }
             };

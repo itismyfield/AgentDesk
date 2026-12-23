@@ -1,6 +1,6 @@
 //! Physical create is independent of the subsequent pane/evidence projection.
 use super::*;
-use crate::services::session_host::{HostCreate, host_for};
+use crate::services::session_host::{HostCreate, create_herdr};
 
 pub(super) struct Created {
     pub witness: ServerWitness,
@@ -55,9 +55,7 @@ pub(super) async fn create(
                 Err(detail) => return HerdrCreateOutcome::NotSent(detail),
             };
             let create = HostCreate::herdr_user_default(host, &request, &permit);
-            host_for(HostKind::Herdr)
-                .create(recorded(create, relay.as_ref()))
-                .into_herdr()
+            create_herdr(recorded(create, relay.as_ref())).into_herdr()
         })
         .await;
         (witness, created, sent_at)
@@ -89,9 +87,7 @@ pub(super) async fn create(
                 Err(detail) => return HerdrCreateOutcome::NotSent(detail),
             };
             let create = HostCreate::herdr(host, &request, &permit);
-            host_for(HostKind::Herdr)
-                .create(recorded(create, relay.as_ref()))
-                .into_herdr()
+            create_herdr(recorded(create, relay.as_ref())).into_herdr()
         })
         .await;
         (witness, created, sent_at)

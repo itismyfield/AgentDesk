@@ -1,9 +1,12 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
 use crate::services::session_host::SessionPresence;
 
 pub use crate::domain::host_observation::{HostKind, HostLiveness, HostPresence};
 
-/// Key a host finds a session by. The tmux name doubles as the process-registry
-/// key; a Herdr ref holds only the pane id, its endpoint lives on the host.
+/// Key a host finds a session by: a process-registry key, a Herdr pane id, a Herdr Core address
+/// or a rex `<session>|<block>` pair. The endpoint lives on the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostSessionRef<'a> {
     pub kind: HostKind,
@@ -24,14 +27,6 @@ impl<'a> HostSessionRef<'a> {
             name: pane_id,
         }
     }
-
-    /// The name for a tmux/process-registry lookup; a Herdr pane id is never one.
-    pub fn legacy_name(self) -> Result<&'a str, HostError> {
-        match self.kind {
-            HostKind::Process => Ok(self.name),
-            HostKind::Herdr => Err(HostError::Unsupported(HostKind::Herdr, "legacy_name")),
-        }
-    }
 }
 
 impl From<SessionPresence> for HostPresence {
@@ -50,12 +45,26 @@ pub enum HostKey {
     Enter,
     Escape,
     CtrlU,
-    CtrlE,
     Left,
     Right,
     Up,
     Down,
     Backspace,
+}
+
+impl HostKey {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Enter => "enter",
+            Self::Escape => "esc",
+            Self::CtrlU => "ctrl+u",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Backspace => "backspace",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,13 +99,144 @@ pub enum HostError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HostCapabilities {
-    pub idle_cleanup: bool,
-    pub send_text: bool,
-    pub send_keys: bool,
-    pub interrupt: bool,
-    pub capture_screen: bool,
-    pub current_working_dir: bool,
-    pub execution_pid: bool,
+    pub create: bool,
+}
+
+/// State a TUI reports about itself through OSC 7501.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Osc7501State {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+}
+
+impl Osc7501State {
+    pub(super) fn from_reported(state: &str) -> Option<Self> {
+        match state {
+            "idle" => Some(Self::Idle),
+            "working" => Some(Self::Working),
+            "done" => Some(Self::Done),
+            "blocked" => Some(Self::Blocked),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Osc7501Record {
+    pub state: Osc7501State,
+    pub turn: Option<u64>,
+}
+
+/// The command a TUI offers through OSC 7577 to reopen its conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Osc7577ResumeRecord {
+    pub argv: Vec<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostOscEvent {
+    Status7501(Osc7501Record),
+    Exited { exit_code: Option<i32> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostStatusObservation {
+    Unsupported,
+    Silent,
+    Reported(Osc7501Record),
+    Exited,
+    Unavailable(HostError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostResumeObservation {
+    Unsupported,
+    NoneReported,
+    Available(Osc7577ResumeRecord),
+    Unavailable(HostError),
+}
+
+/// `started` is the host's own statement that a turn began; `None` is no statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmitAck {
+    pub mutation: HostMutation,
+    pub turn: Option<u64>,
+    pub started: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterruptOutcome {
+    Stopped,
+    Exited,
+    StillWorking,
+    SentUnverified,
+    Refused(HostRefusal),
+    Indeterminate(String),
+}
+
+/// A provider setting a running session may take in place; `Fast(None)` turns it around.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveSetting {
+    Effort(&'static str),
+    Fast(Option<bool>),
+}
+
+pub struct SettingRequest<'a> {
+    pub setting: LiveSetting,
+    pub logical_key: &'a str,
+    /// The provider's own session, whose report written after `asked_at` confirms the value.
+    pub provider_session: &'a str,
+    pub asked_at: SystemTime,
+    /// Refuses once the channel no longer runs the execution this was asked for.
+    pub current: &'a dyn Fn() -> Result<(), String>,
+    pub timeout: Duration,
+}
+
+/// The value the provider reports, and whether this request changed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingApplied {
+    pub setting: LiveSetting,
+    pub changed: bool,
+}
+
+pub struct CreateSpec<'a> {
+    pub host_name: &'a str,
+    pub cwd: &'a Path,
+    pub argv: &'a [String],
+    pub env: &'a [(String, String)],
+    pub idempotency_key: &'a str,
+    pub labels: &'a [(&'a str, String)],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedSession {
+    pub handle: String,
+    pub root_pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateError {
+    NotSent(HostRefusal),
+    Indeterminate(String),
+    Unsupported,
+}
+
+pub struct TerminateRequest<'a> {
+    pub reason: &'a str,
+    pub cleanup_record: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminateOutcome {
+    Closed,
+    AlreadyGone,
+    Refused(HostRefusal),
+    Indeterminate(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

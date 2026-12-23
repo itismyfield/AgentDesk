@@ -176,7 +176,7 @@ impl ThreadTurnRuntime {
                 && intake_route::local_writer_pending(provider, channel, &route)
                 && matches!(
                     session_host::thread_host::parent_policy(channel),
-                    session_host::thread_host::PolicyHost::Herdr { .. }
+                    session_host::thread_host::PolicyHost::Hosted { .. }
                 ))
         {
             return Err("thread_output_unready");
@@ -239,7 +239,7 @@ impl ThreadTurnRuntime {
                 return Ok(ThreadHost::Cold { channel_name });
             }
             #[cfg(unix)]
-            (record, crate::services::turn_host::TurnHost::Herdr(plan))
+            (record, crate::services::turn_host::TurnHost::Hosted(plan))
                 if !plan.bootstrap
                     && plan.child_fresh(channel)
                     && plan
@@ -250,7 +250,7 @@ impl ThreadTurnRuntime {
                 return Ok(ThreadHost::Cold { channel_name });
             }
             #[cfg(unix)]
-            (HostedRecord::Known(row), crate::services::turn_host::TurnHost::Herdr(plan)) => {
+            (HostedRecord::Known(row), crate::services::turn_host::TurnHost::Hosted(plan)) => {
                 let local = crate::config::session_hosts::local_node();
                 let root = crate::config::runtime_root();
                 let ours = row.state == HostedState::Bound
@@ -260,30 +260,20 @@ impl ThreadTurnRuntime {
                     && row.owner.provider == shared.provider.as_str()
                     && root.as_deref() == Some(std::path::Path::new(&row.owner.runtime_root))
                     && local.as_deref() == Some(row.owner.owner_node.as_str())
-                    && row.location.as_ref().is_some_and(|at| {
-                        local.as_deref() == Some(at.execution_node.as_str())
-                            && at.endpoint_config_key == plan.endpoint.config_key
-                            && at.socket_addr == plan.endpoint.socket_addr
-                            && at.named_session == plan.endpoint.herdr_session
-                    });
+                    && local.as_deref() == Some(plan.endpoint.execution_node.as_str())
+                    && plan.places(&row);
+                let switched_on = plan.switched_on(&shared.provider);
                 let same = session_id.is_some()
                     && !plan.bootstrap
                     && plan.row.is_some_and(|observed| {
                         observed.record == HostedRecord::Known(row.clone())
                     });
-                if !ours
-                    || !same
-                    || !crate::services::turn_host::herdr_turn_switched_on_for(&shared.provider)
-                {
+                if !ours || !same || !switched_on {
                     return Err("thread_execution_unverified");
                 }
-                let target = session_host::herdr_endpoints().target(&row);
-                tokio::task::spawn_blocking(move || {
-                    target.is_some_and(|target| target.execution_alive())
-                })
-                .await
-                .unwrap_or(false)
-                .then_some(ThreadHost::Live)
+                session_host::registry::execution_alive(&row)
+                    .await
+                    .then_some(ThreadHost::Live)
             }
             _ => None,
         };

@@ -120,12 +120,13 @@ mod node {
     use super::HerdrCommand;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedObservation, HostedRecord, HostedState, LIVE, ProcessStamp,
-        list_local_herdr_rows_pg,
+        list_local_rows_pg,
     };
     use crate::services::claude::herdr_turn::{HoldRelease, input_holds, release_hold};
-    use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
+    use crate::services::session_host::{HostKind, PaneProvider, PaneReading, herdr_endpoints};
 
-    use crate::services::herdr_launch::retire::{self as ended, RetireRefusal, Retired, Scope};
+    use crate::services::herdr_launch::retire::{RetireRefusal, Retired, Scope};
+    use crate::services::session_host::registry;
 
     pub(super) fn run(command: HerdrCommand) -> Result<(), String> {
         let config = crate::config::load().map_err(|error| format!("load config: {error}"))?;
@@ -204,7 +205,7 @@ mod node {
     /// its recorded root or outlived both recorded processes; then only that execution's hold goes.
     pub(crate) async fn retire(pool: &PgPool, channel: u64) -> Result<Retired, RetireRefusal> {
         let node = local_node()?;
-        let rows = list_local_herdr_rows_pg(pool, &node, LIVE)
+        let rows = list_local_rows_pg(pool, &node, &[HostKind::Herdr], LIVE)
             .await
             .map_err(RetireRefusal::Changed)?;
         let channel = channel.to_string();
@@ -220,7 +221,7 @@ mod node {
                 ));
             }
         };
-        ended::observed(pool, row, Scope::Ended).await
+        registry::retire(pool, row, Scope::Ended).await
     }
 
     /// The channel's execution an earlier retire already wrote Retired, whose hold that retire
@@ -230,7 +231,7 @@ mod node {
         node: &str,
         channel: &str,
     ) -> Result<Retired, RetireRefusal> {
-        let retired = list_local_herdr_rows_pg(pool, node, &["retired"])
+        let retired = list_local_rows_pg(pool, node, &[HostKind::Herdr], &["retired"])
             .await
             .map_err(RetireRefusal::Changed)?;
         let holds = input_holds().unwrap_or_default();
@@ -274,8 +275,8 @@ mod node {
     /// retired rows whose hold is left, and every other hold; no path or input text is shown.
     pub(crate) async fn status(pool: &PgPool) -> Result<Value, String> {
         let node = local_node().map_err(|error| format!("{error:?}"))?;
-        let rows = list_local_herdr_rows_pg(pool, &node, LIVE).await?;
-        let retired = list_local_herdr_rows_pg(pool, &node, &["retired"]).await?;
+        let rows = list_local_rows_pg(pool, &node, &[HostKind::Herdr], LIVE).await?;
+        let retired = list_local_rows_pg(pool, &node, &[HostKind::Herdr], &["retired"]).await?;
         let mut holds = input_holds()?;
         let mut take_hold = |nonce: &str| {
             let held = holds.iter().position(|(held, _)| held == nonce);

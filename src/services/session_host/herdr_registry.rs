@@ -14,7 +14,7 @@ use super::herdr::model::{HerdrCall, HerdrEndpoint};
 use super::herdr::observe::RestoreUnverified;
 use super::herdr::policy::permit::ExistingMutationEvidence;
 use super::herdr_gate::{HerdrPaneView, HerdrTarget, PaneProvider, PaneReading};
-use super::herdr_host::{HerdrHost, UnconfiguredHerdrHost};
+use super::herdr_host::HerdrHost;
 use super::model::{HostError, HostPresence, HostSessionRef};
 use super::traits::InteractiveSessionHost;
 use crate::config::session_hosts::BootSessionHosts;
@@ -292,19 +292,6 @@ impl HerdrRegistry {
         cwd.ok().flatten()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn sole_host_for_test(&self) -> Option<&dyn InteractiveSessionHost> {
-        self.sole_host()
-    }
-
-    /// The one local endpoint's read-only host; none, or several, give no host.
-    pub(crate) fn sole_host(&self) -> Option<&dyn InteractiveSessionHost> {
-        match self.endpoints.as_slice() {
-            [only] => Some(&only.host),
-            _ => None,
-        }
-    }
-
     pub(super) fn idle_cleanup_support(
         &self,
         stored: Option<&HostedExecution>,
@@ -319,9 +306,9 @@ impl HerdrRegistry {
                         .is_some_and(|location| location.execution_node == record.owner.owner_node)
             })
             .and_then(|stored| self.host_for_execution(stored))
-            .map(|host| host as &dyn InteractiveSessionHost)
-            .unwrap_or(&UnconfiguredHerdrHost)
-            .idle_cleanup_support()
+            .filter(|_| cfg!(unix))
+            .map(|_| ())
+            .ok_or("herdr_idle_cleanup_requires_core")
     }
 
     #[cfg(unix)]
@@ -394,17 +381,6 @@ impl HerdrRegistry {
             })
     }
 
-    #[cfg(unix)]
-    pub fn verify_stale_turn_execution(&self, stored: &HostedExecution) -> bool {
-        if !self.stale_turn_target_matches(stored, None) {
-            return false;
-        }
-        let host = self.host_for_execution(stored);
-        let target = self.target_with_evidence(stored, ExistingMutationEvidence::default());
-        host.zip(target)
-            .is_some_and(|(host, target)| host.verify_stale_turn_execution(&target))
-    }
-
     /// Read the stored pane through the registered endpoint that owns its location.
     pub fn execution_presence(&self, stored: &HostedExecution) -> Option<HostPresence> {
         let location = stored.location.as_ref()?;
@@ -416,9 +392,11 @@ impl HerdrRegistry {
     pub fn capture_execution(
         &self,
         stored: &HostedExecution,
-        scroll_back: i32,
+        history_lines: u32,
     ) -> Option<(&'static str, Result<String, HostError>)> {
-        self.read_execution(stored, |host, pane| host.capture_screen(pane, scroll_back))
+        self.read_execution(stored, |host, pane| {
+            host.capture_screen(pane, history_lines)
+        })
     }
 
     fn read_execution<T>(

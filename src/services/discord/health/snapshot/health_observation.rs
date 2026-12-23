@@ -398,7 +398,7 @@ pub(super) async fn relay_thread_proof_for_channel(
                     thread_mailbox.cancel_token.is_some()
                         || matches!(
                             current_execution_cached(thread_channel.get()),
-                            Execution::Herdr(_)
+                            Execution::Hosted(_)
                         )
                 }
                 // An unanswered read proves nothing either way, so it cannot make the proof stale.

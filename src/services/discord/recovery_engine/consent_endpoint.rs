@@ -8,7 +8,7 @@ use crate::services::session_host::thread_host::{
 
 /// This pure guard precedes custom-ID parsing, command policy and every store lookup.
 pub fn endpoint(destination: u64) -> Option<HerdrLaunchEndpoint> {
-    let PolicyHost::Herdr {
+    let PolicyHost::Hosted {
         endpoint,
         via_parent,
     } = parent_policy(destination)
@@ -21,7 +21,8 @@ pub fn endpoint(destination: u64) -> Option<HerdrLaunchEndpoint> {
     let channel = via_parent.unwrap_or(destination);
     session_hosts::with_boot(|boot| {
         let boot = boot?;
-        let mapped = boot.herdr_endpoint(channel)?;
+        let mapped = boot.herdr_endpoint(channel);
+        let mapped = mapped.filter(|mapped| mapped.host == endpoint.host)?;
         let configured = boot.config().herdr.endpoints.get(&mapped.key)?;
         (configured.mode == EndpointMode::UserDefault).then(|| HerdrLaunchEndpoint {
             execution_node: mapped.execution_node.clone(),

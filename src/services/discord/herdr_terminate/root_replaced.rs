@@ -382,16 +382,21 @@ async fn recover_inner(
         use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
         if matches!(
             parent_policy(channel.get()),
-            PolicyHost::Herdr {
+            PolicyHost::Hosted {
                 via_parent: Some(_),
                 ..
             }
         ) {
-            let Some(probe) = herdr_endpoints().retired_probe(record) else {
-                return held("missing retired child endpoint".into());
+            let ended = if CoreExecution::of(record).is_some() {
+                execution_end(record.clone()).await == ExecutionEnd::Ended
+            } else {
+                let Some(probe) = herdr_endpoints().retired_probe(record) else {
+                    return held("missing retired child endpoint".into());
+                };
+                let proof = tokio::task::spawn_blocking(move || probe.observe()).await;
+                matches!(proof, Ok(Ok(proof)) if proof.matches(record))
             };
-            let proof = tokio::task::spawn_blocking(move || probe.observe()).await;
-            if !matches!(proof, Ok(Ok(proof)) if proof.matches(record)) {
+            if !ended {
                 return held("retired child end unconfirmed".into());
             }
         }
@@ -553,12 +558,24 @@ pub async fn close_expired_bound(
         return Err(not_closed);
     }
     let pool = shared.pg_pool.as_ref().ok_or(not_closed)?;
+    let row_held = async { current(pool, row).await.is_ok() && holds.await };
+    if let Some((core, fence)) = CoreExecution::of(record).zip(core_end::fence(record)) {
+        if !terminate_enabled() {
+            return Err("expired_herdr_termination_disabled");
+        }
+        guard_child_close(pool, row).await.map_err(|_| not_closed)?;
+        let unsent = UnsentClose(Some(Arc::new(fence.map_err(|_| not_closed)?)));
+        if !row_held.await || core_end::end(core, unsent).await.is_err() {
+            return Err(not_closed);
+        }
+        let retirement = retire_confirmed(pool, row, record).await;
+        return retirement.map_err(|_| "expired_herdr_retirement_changed");
+    }
     let (authority, target) = CloseAuthority::for_expired_bound(record).ok_or(not_closed)?;
     if !authority.enabled() {
         return Err("expired_herdr_termination_disabled");
     }
     guard_child_close(pool, row).await.map_err(|_| not_closed)?;
-    let row_held = async { current(pool, row).await.is_ok() && holds.await };
     let fence = close_target_execution(record, target, row_held, authority)
         .await
         .map_err(|_| not_closed)?;

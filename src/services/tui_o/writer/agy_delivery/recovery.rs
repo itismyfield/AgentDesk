@@ -198,7 +198,7 @@ pub async fn recover_custody(
                     let quota = if times.is_some()
                         && let Some(pool) = projection.usage_pool()
                         && source.is_some_and(|source| source.default_usage_profile)
-                        && crate::services::discord::runtime_store::usage_footer::enabled(
+                        && crate::services::discord::runtime_store::channel_prefs::usage_footer(
                             Some(pool),
                             channel,
                         )

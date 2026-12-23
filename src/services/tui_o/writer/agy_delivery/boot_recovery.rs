@@ -55,18 +55,14 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
 }
 
 fn recover(record: &HostedExecution) -> Option<crate::services::session_host::HostRecovery> {
-    use crate::services::session_host::{
-        HerdrExecutionReader, HostRecover, NoHerdrEndpoint, SocketHerdrReader, host_for,
-    };
-    let kind = crate::services::session_host::model::HostKind::from_persisted(
-        &record.location.as_ref()?.host,
-    )?;
+    use crate::services::session_host::{HerdrExecutionReader, NoHerdrEndpoint, SocketHerdrReader};
+    record.location.as_ref()?;
     let socket = SocketHerdrReader::of(record);
     let reader: &dyn HerdrExecutionReader = match &socket {
         Some(reader) => reader,
         None => &NoHerdrEndpoint,
     };
-    Some(host_for(kind).recover(HostRecover::herdr(record, reader)))
+    Some(crate::services::session_host::recover(record, reader))
 }
 
 pub struct RecoveryScope<'a> {

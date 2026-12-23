@@ -995,7 +995,7 @@ mod tests {
     async fn agy_footer_shows_collected_gemini_quota_only_when_usage_footer_on_pg() {
         use super::cache_antigravity_usage;
         use crate::db::test_postgres_db::TestPostgresDb;
-        use crate::services::discord::runtime_store::usage_footer;
+        use crate::services::discord::runtime_store::channel_prefs;
         use crate::services::provider::ProviderKind;
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
         use crate::services::tui_o::writer::agy_delivery::footer_quota;
@@ -1021,7 +1021,7 @@ mod tests {
             (false, &default, false),
             (true, &named, false),
         ] {
-            usage_footer::update(Some(&pool), CHANNEL, Some(enabled))
+            channel_prefs::update_usage_footer(Some(&pool), CHANNEL, Some(enabled))
                 .await
                 .unwrap();
             let quota = footer_quota(

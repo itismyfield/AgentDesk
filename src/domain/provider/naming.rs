@@ -27,6 +27,10 @@ pub fn tmux_session_prefix() -> &'static str {
         .map_or(TMUX_SESSION_PREFIX, String::as_str)
 }
 
+pub fn build_hosted_session_name(channel_id: u64) -> String {
+    format!("adk-{channel_id}")
+}
+
 pub fn legacy_thread_parts(name: &str) -> Option<(&str, &str)> {
     let (parent, id) = name.rsplit_once("-t")?;
     if parent.is_empty()

@@ -948,7 +948,7 @@ async fn scenario(role: &str, wake: Wake) {
                 let judged =
                     for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await;
                 if allowed {
-                    assert!(matches!(judged, TurnHost::Herdr(_)), "{judged:?}");
+                    assert!(matches!(judged, TurnHost::Hosted(_)), "{judged:?}");
                 } else {
                     assert!(
                         matches!(judged, TurnHost::Refused(HerdrRefusal::OWriterNotReady)),
@@ -985,7 +985,7 @@ async fn scenario(role: &str, wake: Wake) {
                 expect_missing_route(channel, true).await;
                 std::fs::write(&pending_path, b"").unwrap();
                 expect_missing_route(channel, true).await;
-                let TurnHost::Herdr(plan) =
+                let TurnHost::Hosted(plan) =
                     for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
                 else {
                     panic!("the exact unplaced retired launch must reach the Herdr retry");
@@ -1048,7 +1048,7 @@ async fn scenario(role: &str, wake: Wake) {
                         .any(|cursor| cursor.source == source && !cursor.retired)
                 );
                 expect_missing_route(channel, true).await;
-                let TurnHost::Herdr(plan) =
+                let TurnHost::Hosted(plan) =
                     for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
                 else {
                     panic!("the exact Retired Pending must reach the Herdr launch");

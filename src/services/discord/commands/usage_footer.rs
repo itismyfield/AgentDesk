@@ -1,7 +1,7 @@
 use crate::services::discord::text_reply;
 use poise::CreateReply;
 
-use super::super::{Context, Error, check_auth, runtime_store::usage_footer};
+use super::super::{Context, Error, check_auth, runtime_store::channel_prefs};
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
 pub(in crate::services::discord) enum UsageFooterAction {
@@ -26,7 +26,9 @@ pub(in crate::services::discord) async fn cmd_usage_footer(
     log_command_received!(channel, &user.name, "/usage-footer");
     ctx.defer_ephemeral().await?;
     let requested = action.map(|action| matches!(action, UsageFooterAction::On));
-    let saved = usage_footer::update(ctx.data().shared.pg_pool.as_ref(), channel, requested).await;
+    let saved =
+        channel_prefs::update_usage_footer(ctx.data().shared.pg_pool.as_ref(), channel, requested)
+            .await;
     let notice = match saved {
         Ok(true) => "이 채널의 턴 푸터 쿼터 표시를 켰어요.",
         Ok(false) => "이 채널의 턴 푸터 쿼터 표시를 껐어요.",

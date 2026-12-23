@@ -280,7 +280,7 @@ fn execute_inner(
         .map_err(|refusal| format!("replay start refused: {refusal:?}"))?;
     #[cfg(unix)]
     if let Some(owner) = owner {
-        if *turn.provider == ProviderKind::Claude && matches!(turn.host, TurnHost::Herdr(_)) {
+        if *turn.provider == ProviderKind::Claude && matches!(turn.host, TurnHost::Hosted(_)) {
             let channel = turn.channel_id;
             let claim = (
                 owner.mailbox().clone(),
@@ -324,7 +324,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
     #[cfg(any(test, feature = "test-support"))]
     if matches!(
         turn.host,
-        TurnHost::Herdr(_) | TurnHost::NonTerminal | TurnHost::StreamJson
+        TurnHost::Hosted(_) | TurnHost::NonTerminal | TurnHost::StreamJson
     ) {
         count_dispatch(&COUNTED_DISPATCHES, turn.channel_id)?;
         {
@@ -351,7 +351,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         TurnHost::NonTerminal | TurnHost::StreamJson => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
         // A Herdr turn never falls back to another driver.
-        TurnHost::Herdr(plan) => return herdr_turn(&turn, plan, sender),
+        TurnHost::Hosted(plan) => return herdr_turn(&turn, plan, sender),
     }
     #[cfg(test)]
     count_dispatch(&COUNTED_FALLBACKS, turn.channel_id)?;

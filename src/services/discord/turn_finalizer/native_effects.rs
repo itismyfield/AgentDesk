@@ -1196,7 +1196,7 @@ fn completion_context(
         .execution()
         .ok_or("native execution missing")?
     {
-        Execution::Herdr(nonce) => row.hosted_execution_nonce = Some(nonce.into()),
+        Execution::Hosted(nonce) => row.hosted_execution_nonce = Some(nonce.into()),
         Execution::Tmux { owner, nonce } => {
             row.tmux_session_name = Some(owner.into());
             row.tmux_execution_nonce = Some(nonce.into());
@@ -1243,7 +1243,7 @@ mod tests {
         expected.born_generation = 4;
         assert_eq!(
             expected.native_execution(),
-            Some(Execution::Herdr("own-execution"))
+            Some(Execution::Hosted("own-execution"))
         );
         assert!(same_projection(&expected, &expected));
 

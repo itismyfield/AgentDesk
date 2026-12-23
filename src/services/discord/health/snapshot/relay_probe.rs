@@ -188,7 +188,7 @@ fn observes_legacy_relay(
         return true;
     };
     match thread_host::execution_for(channel.get(), provider) {
-        Execution::Herdr(_) => false,
+        Execution::Hosted(_) => false,
         Execution::Unknown if owner_unrecorded => {
             !matches!(thread_host::herdr_parent(channel.get()), Ok(Some(_)))
         }

@@ -2,6 +2,7 @@
 use super::http_force::Expected;
 use super::*;
 use crate::services::session_host::operation_policy::terminate_enabled;
+use crate::services::session_host::registry;
 
 pub async fn expected_for_restart(
     shared: &Arc<SharedData>,
@@ -77,25 +78,32 @@ pub async fn recover_ended_with_transition(
         .map(ChannelId::new)
         .ok_or_else(|| Refused("unknown channel".into()))?;
     let retired = record.state == HostedState::Retired;
-    let target = if retired {
+    let core = CoreExecution::of(record).is_some();
+    let target = if retired || core {
         None
     } else {
-        let target = herdr_endpoints()
-            .target(record)
-            .ok_or_else(|| Refused("missing launch evidence".into()))?;
-        match execution_end(target.clone(), record.clone()).await {
+        let target = herdr_endpoints().target(record);
+        Some(target.ok_or_else(|| Refused("missing launch evidence".into()))?)
+    };
+    if core || !retired {
+        match execution_end(record.clone()).await {
             ExecutionEnd::Ended => {}
             ExecutionEnd::ProviderAlive => return Err(TerminationResult::ProviderSurvivedClose),
             ExecutionEnd::Unconfirmed => {
-                let read = target.clone();
-                return match tokio::task::spawn_blocking(move || read.execution_confirmed()).await {
-                    Ok(true) => Ok(None),
-                    _ => Err(Indeterminate("restart execution end unconfirmed".into())),
+                let live = match target {
+                    Some(read) => tokio::task::spawn_blocking(move || read.execution_confirmed())
+                        .await
+                        .unwrap_or(false),
+                    None => !retired && registry::execution_alive(record).await,
+                };
+                return if live {
+                    Ok(None)
+                } else {
+                    Err(Indeterminate("restart execution end unconfirmed".into()))
                 };
             }
         }
-        Some(target)
-    };
+    }
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
@@ -123,12 +131,9 @@ pub async fn recover_ended_with_transition(
     {
         return Err(Refused("restart turn changed under transition".into()));
     }
-    let fence = match &target {
-        Some(target) => Arc::new(
-            target
-                .termination_fence()
-                .map_err(|error| Refused(format!("restart fence: {error:?}")))?,
-        ),
+    let shut = target.as_ref().map(HerdrTarget::termination_fence);
+    let fence = match shut.or_else(|| core_end::fence(record)) {
+        Some(shut) => Arc::new(shut.map_err(|error| Refused(format!("restart fence: {error:?}")))?),
         None => {
             let probe = herdr_endpoints()
                 .retired_probe(record)
@@ -154,8 +159,8 @@ pub async fn recover_ended_with_transition(
     if idle_only {
         require_resume_idle(&shared, &provider, channel, &record.execution_nonce).await?;
     }
-    if let Some(target) = target {
-        if execution_end(target, record.clone()).await != ExecutionEnd::Ended {
+    if !retired {
+        if execution_end(record.clone()).await != ExecutionEnd::Ended {
             return Err(Indeterminate("restart end changed under fence".into()));
         }
         if load(pool, &request.session_key).await.as_ref() != Ok(&row)

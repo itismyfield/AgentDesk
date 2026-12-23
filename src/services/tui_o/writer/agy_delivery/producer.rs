@@ -24,7 +24,7 @@ use crate::services::agy_acp::{
     },
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
-use crate::services::discord::runtime_store::usage_footer;
+use crate::services::discord::runtime_store::channel_prefs;
 use crate::services::herdr_launch::{
     self, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost,
     HerdrLaunchOutcome, OwnerPort,
@@ -125,12 +125,11 @@ pub fn can_reattach(
 
 fn resident(execution: &HostedExecution) -> Resident {
     use crate::services::session_host::{
-        HostKind, HostRecover, HostRecovery, SocketHerdrReader, agy_process_ended, host_for,
+        HostRecovery, SocketHerdrReader, agy_process_ended, recover,
     };
-    if SocketHerdrReader::of(execution).is_some_and(|reader| {
-        host_for(HostKind::Herdr).recover(HostRecover::herdr(execution, &reader))
-            == HostRecovery::SameExecution
-    }) {
+    if SocketHerdrReader::of(execution)
+        .is_some_and(|reader| recover(execution, &reader) == HostRecovery::SameExecution)
+    {
         Resident::Same
     } else if agy_process_ended(execution) {
         Resident::Ended
@@ -517,7 +516,7 @@ pub async fn prepare_recorded(
         Some(session_key),
     )
     .await;
-    if !matches!(&approved, TurnHost::Herdr(plan) if plan.row.as_ref() == Some(&current)) {
+    if !matches!(&approved, TurnHost::Hosted(plan) if plan.row.as_ref() == Some(&current)) {
         return Err("agy recorded placement changed before approval".into());
     }
     let reattach = resident_launch.is_some();
@@ -789,7 +788,7 @@ pub async fn footer_quota(
     model: Option<&str>,
     now: DateTime<Utc>,
 ) -> Option<Quota> {
-    if !overlay.is_default() || !usage_footer::enabled(Some(pool), channel).await {
+    if !overlay.is_default() || !channel_prefs::usage_footer(Some(pool), channel).await {
         return None;
     }
     crate::services::turn_summary_line::quota::antigravity::for_prompt(

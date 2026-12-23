@@ -15,7 +15,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
-use crate::domain::human_input::native_source::Ticket;
+use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::native_owners::ChannelOwner;
@@ -191,7 +191,7 @@ pub async fn recover_ended(
         _ if clear.is_none() => {
             candidates.retain(|(id, group, _)| {
                 let target = &group.0.attempt.target;
-                if target.host == "herdr" {
+                if matches!(target.execution(), Some(Execution::Hosted(_))) {
                     return true;
                 }
                 deferred.insert(id.clone());
@@ -328,15 +328,9 @@ pub async fn cancel_captured(
         );
         row.born_generation = episode.generation;
         row.turn_nonce = Some(episode.turn_nonce.clone());
-        let nonce = ticket
-            .key
-            .execution_nonce()
-            .ok_or("native execution missing")?
-            .to_owned();
-        match ticket.key.host() {
-            Some("herdr") => row.hosted_execution_nonce = Some(nonce),
-            Some("tmux") => row.tmux_execution_nonce = Some(nonce),
-            _ => return Err("native execution unknown".into()),
+        match ticket.key.execution().ok_or("native execution unknown")? {
+            Execution::Hosted(nonce) => row.hosted_execution_nonce = Some(nonce.to_owned()),
+            Execution::Tmux { nonce, .. } => row.tmux_execution_nonce = Some(nonce.to_owned()),
         }
         Some(row)
     } else {

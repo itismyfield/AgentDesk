@@ -804,7 +804,7 @@ pub(crate) fn held_input_screen(
         session,
         || {
             use crate::services::claude::herdr_stop_restored as restored;
-            restored::clear_settled(path, &restored::pane(pane));
+            restored::clear_settled(path, pane);
             let ports = hold_resolve::LivePorts {
                 target: pane,
                 notice: None,

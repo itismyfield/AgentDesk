@@ -7,15 +7,13 @@ use crate::services::claude_tui::{
     host_input::{CurrentPane, InputRefusal, InputRun, InputTarget, run_plan},
     readiness,
 };
-use crate::services::session_host::HerdrTarget;
+use crate::services::session_host::{
+    HerdrTarget, HostMutation, HostSessionRef, HostStatusObservation, InteractiveSessionHost,
+    Osc7501State,
+};
 use std::time::{Duration, Instant};
 
 const COMMAND: &str = "/compact";
-
-#[derive(PartialEq, Eq)]
-pub enum Target {
-    Herdr(HerdrTarget),
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -26,15 +24,35 @@ pub enum Outcome {
     Indeterminate(String),
 }
 
-impl Target {
-    /// The channel owner supplies a new observation of the original execution before each key.
-    pub fn send(&self, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+/// Submits the command to a session whose program reports its status, once it is not working. The
+/// channel owner supplies a new observation of the original execution.
+pub fn submit(
+    host: &dyn InteractiveSessionHost,
+    session: HostSessionRef<'_>,
+    current: &dyn Fn() -> bool,
+) -> Outcome {
+    let deadline = Instant::now() + PromptReadinessKind::LocalControl.timeout();
+    loop {
         if !current() {
             return replaced();
         }
-        match self {
-            Self::Herdr(pane) => send_herdr(pane, logical, current),
+        match host.observe_status(session) {
+            HostStatusObservation::Exited => return replaced(),
+            HostStatusObservation::Silent => break,
+            HostStatusObservation::Reported(now)
+                if !matches!(now.state, Osc7501State::Working | Osc7501State::Blocked) =>
+            {
+                break;
+            }
+            _ if Instant::now() >= deadline => return Outcome::TimedOut,
+            _ => std::thread::sleep(Duration::from_millis(500)),
         }
+    }
+    match host.submit_input(session, COMMAND).map(|ack| ack.mutation) {
+        Ok(HostMutation::Confirmed) => Outcome::Sent,
+        Ok(HostMutation::Indeterminate(cause)) => Outcome::Indeterminate(cause),
+        Ok(HostMutation::Refused(why)) => refused(why),
+        Err(error) => refused(error),
     }
 }
 
@@ -57,7 +75,11 @@ fn outcome(run: InputRun) -> Outcome {
     }
 }
 
-fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+/// The channel owner supplies a new observation of the original execution before each key.
+pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+    if !current() {
+        return replaced();
+    }
     let deadline = Instant::now() + PromptReadinessKind::LocalControl.timeout();
     let ready = || {
         pane.capture_checked(-80).ok().is_some_and(|screen| {

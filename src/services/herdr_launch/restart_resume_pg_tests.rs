@@ -1181,9 +1181,13 @@ async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts) {
             assert_eq!(native, original);
             assert_eq!(posted_for_tests(original), 0);
             assert!(delivery.rig.sends().is_empty());
-            retire::observed(turn.pool, &after, retire::Scope::Missing)
-                .await
-                .unwrap();
+            crate::services::session_host::registry::retire(
+                turn.pool,
+                &after,
+                retire::Scope::Missing,
+            )
+            .await
+            .unwrap();
         } else {
             result.unwrap();
             assert_eq!(context.launch_mode, "fresh");

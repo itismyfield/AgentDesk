@@ -1,6 +1,7 @@
 //! Explicit termination of one Herdr execution, by the operator route, a user clear or an HTTP
 //! force cancel, and the close of an execution no row records.
 mod authority;
+mod core_end;
 pub(super) use authority::guard_child_close;
 pub mod http_force;
 mod idle_cleanup;
@@ -36,6 +37,7 @@ use crate::services::turn_orchestrator::{
 use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
+use adk_runtime::services::session_host::registry::CoreExecution;
 use adk_runtime::services::session_host::{HerdrTarget, herdr_endpoints};
 use futures::FutureExt;
 use sqlx::PgPool;
@@ -356,8 +358,18 @@ pub enum ExecutionEnd {
     Unconfirmed,
 }
 
-/// `read_end` for a caller that sent no close.
-pub async fn execution_end(target: HerdrTarget, record: HostedExecution) -> ExecutionEnd {
+/// `read_end` for a caller that sent no close, on whichever host runs `record`.
+pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
+    if let Some(core) = CoreExecution::of(&record) {
+        let gone = tokio::task::spawn_blocking(move || core.gone()).await;
+        return match gone {
+            Ok(true) => ExecutionEnd::Ended,
+            _ => ExecutionEnd::Unconfirmed,
+        };
+    }
+    let Some(target) = herdr_endpoints().target(&record) else {
+        return ExecutionEnd::Unconfirmed;
+    };
     match read_end(target, record).await {
         Ok(_) => ExecutionEnd::Ended,
         Err(TerminationResult::ProviderSurvivedClose) => ExecutionEnd::ProviderAlive,
@@ -818,6 +830,10 @@ async fn terminate_with_scope(
                 retire_confirmed(pool, &row, record).await?;
             }
             CloseTarget::Retired => {}
+            CloseTarget::Core(core) => {
+                core_end::end(core, unsent).await?;
+                retire_confirmed(pool, &row, record).await?;
+            }
             CloseTarget::Recorded(target) => {
                 end_recorded(
                     target,
@@ -896,6 +912,7 @@ async fn terminate_with_scope(
 #[cfg(unix)]
 enum CloseTarget {
     Retired,
+    Core(CoreExecution),
     Recorded(HerdrTarget),
     Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
 }
@@ -938,7 +955,19 @@ impl CloseTarget {
             return Err(Refused("unknown execution".into()));
         };
         let retired = record.state == HostedState::Retired;
-        let (target, fence) = if placed_pending && !retired {
+        let core = CoreExecution::of(record).zip(core_end::fence(record));
+        let (target, fence) = if let Some((core, fence)) = core {
+            if matches!(proof, ExplicitProof::Idle(_)) {
+                return Err(Refused("idle cleanup is unavailable on this host".into()));
+            }
+            let fence = fence.map_err(|error| Refused(format!("{error:?}")))?;
+            let target = if retired {
+                CloseTarget::Retired
+            } else {
+                CloseTarget::Core(core)
+            };
+            (target, Arc::new(fence))
+        } else if placed_pending && !retired {
             if let Some(asked) = never_started {
                 asked.qualify(shared, channel, true).await?;
             }

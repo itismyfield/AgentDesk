@@ -32,7 +32,7 @@ async fn hosted_resume_key(
         channel.get(),
     )
     .await;
-    host.is_herdr().then_some(key)
+    host.endpoint().map(|_| key)
 }
 
 /// Rebind this channel to a previous provider session (empty = auto-select).

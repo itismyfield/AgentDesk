@@ -848,7 +848,7 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
     use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
 
     let pool = PgPool::connect_lazy("postgres://fixture@localhost/unused").unwrap();
-    let host = TurnHost::Herdr(Box::new(HerdrTurnPlan {
+    let host = TurnHost::Hosted(Box::new(HerdrTurnPlan {
         endpoint: HerdrLaunchEndpoint {
             execution_node: NODE.into(),
             config_key: KEY.into(),
@@ -858,7 +858,7 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         row: None,
         bootstrap: false,
     }));
-    let TurnHost::Herdr(plan) = &host else {
+    let TurnHost::Hosted(plan) = &host else {
         unreachable!()
     };
     let owner = HostedOwner {

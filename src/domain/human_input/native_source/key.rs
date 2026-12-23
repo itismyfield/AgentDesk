@@ -1,4 +1,4 @@
-use super::Extra;
+use super::{Execution, Extra};
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
@@ -246,6 +246,10 @@ impl Key {
             |typed| &typed.attempt.target.execution_nonce,
             "/attempt/target/execution_nonce",
         )
+    }
+
+    pub fn execution(&self) -> Option<Execution<'_>> {
+        Execution::target(self.host()?, self.owner(), self.execution_nonce()?)
     }
 
     pub fn primary(&self) -> Option<u64> {

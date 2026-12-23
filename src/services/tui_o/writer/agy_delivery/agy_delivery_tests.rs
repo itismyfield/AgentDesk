@@ -1636,7 +1636,7 @@ async fn recorded_recovery_waits_for_the_live_controller_and_replies_to_its_pend
 
 #[tokio::test]
 async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quota_pg() {
-    use crate::services::discord::runtime_store::usage_footer;
+    use crate::services::discord::runtime_store::channel_prefs;
     use crate::services::turn_summary_line::assert_completed_footer;
     use chrono::{Duration, Local, Utc};
 
@@ -1672,7 +1672,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
         .execute(pool)
         .await
         .unwrap();
-        usage_footer::update(Some(pool), 7, Some(enabled))
+        channel_prefs::update_usage_footer(Some(pool), 7, Some(enabled))
             .await
             .unwrap();
         let started = now - Duration::minutes(8);
@@ -1722,7 +1722,7 @@ async fn recovering_historical_terminal_uses_recorded_eight_seconds_not_restart_
 
 #[tokio::test]
 async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
-    use crate::services::discord::runtime_store::usage_footer;
+    use crate::services::discord::runtime_store::channel_prefs;
     use chrono::{Duration, Utc};
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -1731,7 +1731,7 @@ async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
         ..Default::default()
     };
     let pool = effects.usage_pool.as_ref().unwrap();
-    usage_footer::update(Some(pool), 7, Some(true))
+    channel_prefs::update_usage_footer(Some(pool), 7, Some(true))
         .await
         .unwrap();
     let now = Utc::now();
@@ -3077,8 +3077,8 @@ mod pending {
         HerdrLaunchHost, OwnerPort, workspace_marker,
     };
     use crate::services::session_host::{
-        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostKind, HostRecover, HostRecovery,
-        RestoreResume, RestoreUnverified, ServerWitness, SocketHerdrReader,
+        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostRecovery, RestoreResume, RestoreUnverified,
+        ServerWitness, SocketHerdrReader,
         herdr_for_test::{
             contract::{HerdrOutcome, HerdrTransport, ServerHello, Witnessed, WriteAdmission},
             model::{HERDR_PROTOCOL, HerdrCall, HerdrRequest, HerdrResult},
@@ -3086,7 +3086,7 @@ mod pending {
             provenance::ProcessStart,
         },
         herdr_registry_for_test::force_for_test,
-        host_for,
+        recover,
     };
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_prompt_dedupe::binding_context::context_path;
@@ -4062,7 +4062,7 @@ IFS= read -r stop
                     let read_host = async |record: HostedExecution| {
                         tokio::task::spawn_blocking(move || {
                             let reader = SocketHerdrReader::of(&record).unwrap();
-                            host_for(HostKind::Herdr).recover(HostRecover::herdr(&record, &reader))
+                            recover(&record, &reader)
                         }).await.unwrap()
                     };
                     let closes = placed.closes.load(SeqCst);

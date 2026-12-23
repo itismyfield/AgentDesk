@@ -20,14 +20,14 @@ use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 const CHANNEL: u64 = 7_940_001;
 
 async fn short_wait<F: Future>(command: F) -> F::Output {
-    herdr_settings::COMMAND_WAIT
+    live_settings::COMMAND_WAIT
         .scope(Duration::from_millis(250), command)
         .await
 }
 
 #[tokio::test]
 async fn herdr_settings_wait_is_scoped_to_the_command() {
-    use herdr_settings::command_wait;
+    use live_settings::command_wait;
     let default = Duration::from_secs(45);
     assert_eq!(command_wait(), default);
     short_wait(async {

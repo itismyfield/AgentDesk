@@ -108,6 +108,7 @@ fn is_front(a: &Front, b: &Front) -> bool {
     a.0 == b.0 && same(&a.1, &b.1)
 }
 
+use crate::domain::human_input::native_source::Execution;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 impl ChannelMailboxHandle {
@@ -371,7 +372,7 @@ impl Owner {
         mut payload: PreparedPayload,
     ) -> Result<AttemptRef, BeforeEffect> {
         if let Some(journal) = &next.unfinished_handoff {
-            if attempt.target.host != "herdr"
+            if !matches!(attempt.target.execution(), Some(Execution::Hosted(_)))
                 || attempt.target.owner != journal.logical
                 || !journal.ended
             {

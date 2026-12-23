@@ -280,7 +280,7 @@ async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() 
     let judge = || for_turn(Some(&pool), &ProviderKind::Claude, child, Some(SESSION_KEY));
     assert!(matches!(
         judge().await,
-        TurnHost::Refused(_) | TurnHost::Herdr(_)
+        TurnHost::Refused(_) | TurnHost::Hosted(_)
     ));
     assert_eq!(current_execution_cached(child), Execution::Unknown);
     // A refused judgement forgets the execution; it is not left reading tmux.
@@ -365,7 +365,7 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     assert!(
         matches!(
             first,
-            TurnHost::Herdr(_)
+            TurnHost::Hosted(_)
                 | TurnHost::Refused(
                     HerdrRefusal::OWriterNotReady | HerdrRefusal::AdmissionStopped { .. }
                 )
@@ -374,7 +374,7 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     );
     assert!(matches!(
         current_execution_cached(child),
-        Execution::Herdr(_)
+        Execution::Hosted(_)
     ));
     let _stopped = force_admission(Admission::new(false, None));
     assert!(matches!(
@@ -382,7 +382,7 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
         HerdrRefusal::AdmissionStopped { .. }
     ));
     assert!(
-        matches!(current_execution_cached(child), Execution::Herdr(_)),
+        matches!(current_execution_cached(child), Execution::Hosted(_)),
         "an admission refusal does not end the pane"
     );
     seed_channel(&pool, child, Some(serde_json::json!({"schema": 99}))).await;
@@ -420,7 +420,7 @@ async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
 fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     let _hosts = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
     let endpoint = launch_endpoint(crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap());
-    let planned = TurnHost::Herdr(Box::new(HerdrTurnPlan {
+    let planned = TurnHost::Hosted(Box::new(HerdrTurnPlan {
         endpoint,
         row: None,
         bootstrap: false,
@@ -585,7 +585,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
             assert_eq!(current_execution_cached(channel), prior);
         }
         let host = for_planned_turn(Some(&pool), &plan, &agy, CHANNEL, Some(SESSION_KEY)).await;
-        assert!(matches!(host, TurnHost::Herdr(herdr) if herdr.row.is_some() == legacy));
+        assert!(matches!(host, TurnHost::Hosted(herdr) if herdr.row.is_some() == legacy));
     }
     drop(enabled);
     let child = CHANNEL + 2;

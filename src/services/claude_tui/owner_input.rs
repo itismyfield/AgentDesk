@@ -148,7 +148,7 @@ pub fn first_key_held(reason: &str) {
 }
 
 /// `None` without an owner on this thread; otherwise whether this owner may write `physical`,
-/// holding it for the owner's lifetime. A foreign host or tmux owner fails closed.
+/// holding it for the owner's lifetime. A foreign host's owner fails closed.
 pub(crate) fn hold_content(host: &str, physical: &str, key: &str) -> Option<Result<(), String>> {
     let scope = current()?;
     Some(if scope.target["host"] != host {
@@ -156,7 +156,7 @@ pub(crate) fn hold_content(host: &str, physical: &str, key: &str) -> Option<Resu
             "owner on {} cannot write {key}",
             scope.target["host"]
         ))
-    } else if host != "herdr" || !scope.holds_writer(physical) {
+    } else if !scope.holds_writer(physical) {
         Err(format!(
             "owner writer {:?} cannot write {key}",
             scope.writer()
@@ -166,16 +166,13 @@ pub(crate) fn hold_content(host: &str, physical: &str, key: &str) -> Option<Resu
     })
 }
 
-/// Couples a Herdr owner to the physical writer its launch or binding observed, once; another
+/// Couples an owner to the physical writer its launch or binding observed, once; another
 /// writer later is refused. Without an owner it does nothing.
 #[cfg(unix)]
 pub fn bind_writer(physical: &str) -> Result<(), String> {
     let Some(scope) = current() else {
         return Ok(());
     };
-    if scope.target["host"] != "herdr" {
-        return Err("only a Herdr owner binds a physical writer".into());
-    }
     let mut writer = scope.writer.lock().unwrap_or_else(|e| e.into_inner());
     match writer.as_deref() {
         Some(bound) if bound != physical => Err(format!("writer {bound} cannot become {physical}")),
@@ -437,16 +434,15 @@ impl Scope {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    /// Whether this Herdr owner writes `physical`; an owner its launch bound to no pane takes
+    /// Whether this owner writes `physical`; an owner its launch bound to no pane takes
     /// the pane of its first content write and no other after it.
     fn holds_writer(&self, physical: &str) -> bool {
         let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         writer.get_or_insert_with(|| physical.into()) == physical
     }
     fn ready(&self) -> Result<(), ReadyRefusal> {
-        if self.target["host"] != "herdr" {
-            return Err(ReadyRefusal::Target("owner is not Herdr".into()));
-        }
+        let host = (self.target["host"].as_str())
+            .ok_or_else(|| ReadyRefusal::Target("owner names no host".into()))?;
         let physical = self.writer().unwrap_or_else(|| {
             let (root, owner) = (&self.target["root"], &self.target["owner"]);
             format!(
@@ -455,7 +451,7 @@ impl Scope {
                 owner.as_str().unwrap_or("")
             )
         });
-        (self.pin)(None, format!("herdr:{physical}")).map_err(ReadyRefusal::Lease)
+        (self.pin)(None, format!("{host}:{physical}")).map_err(ReadyRefusal::Lease)
     }
 }
 pub struct NotSentProof {

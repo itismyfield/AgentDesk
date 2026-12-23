@@ -1503,7 +1503,7 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
                 .unwrap(),
             HostedCasOutcome::Written
         );
-        let TurnHost::Herdr(plan) =
+        let TurnHost::Hosted(plan) =
             for_turn(Some(&rig.pool), &ProviderKind::Claude, CHANNEL, Some(&key)).await
         else {
             panic!("fresh child of the live writer parent did not select Herdr");

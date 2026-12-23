@@ -65,7 +65,7 @@ async fn thread_launch_decision_table_pg() {
     let classify = |decision| match decision {
         ThreadLaunch::Unconfigured => Unconfigured,
         ThreadLaunch::Hold(_) => Hold,
-        ThreadLaunch::Herdr {
+        ThreadLaunch::Hosted {
             endpoint: selected,
             kind,
         } => {
@@ -147,7 +147,7 @@ async fn thread_launch_decision_table_pg() {
         let facts = ThreadLaunchFacts::new(channel).with_observation(Some(&key), &row);
         let assert_same_host = async || {
             let actual = match facts.judge(&provider) {
-                ThreadLaunch::Herdr { endpoint, .. } => HostDecision::herdr(endpoint),
+                ThreadLaunch::Hosted { endpoint, .. } => HostDecision::herdr(endpoint),
                 ThreadLaunch::Unconfigured => HostDecision::Unconfigured,
                 ThreadLaunch::Hold(reason) => HostDecision::Hold(reason),
             };
@@ -178,25 +178,20 @@ async fn thread_launch_decision_table_pg() {
         assert_same_host().await;
         let control = host_decision(Some(&pool), Some(TOKEN), Some(&provider), channel).await;
         assert_eq!(
-            control.is_herdr(),
+            matches!(control, HostDecision::Hosted { .. }),
             matches!(want, ChildFresh | Fresh | Bound),
             "{entry}"
         );
         let observed =
             turn_host::for_observation(Some(&pool), &provider, channel, Some(&key)).await;
         assert_eq!(
-            matches!(observed, turn_host::TurnHost::Herdr(_)),
-            control.is_herdr(),
+            matches!(observed, turn_host::TurnHost::Hosted(_)),
+            matches!(control, HostDecision::Hosted { .. }),
             "{entry}"
         );
         assert_eq!(
             admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,
             want == ChildFresh,
-            "{entry}"
-        );
-        assert_eq!(
-            input_runs_herdr(Some(&pool), TOKEN, &provider, channel).await,
-            matches!(want, ChildFresh | Fresh | Bound),
             "{entry}"
         );
         if entry == "Unread" {
@@ -314,7 +309,7 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
     );
     assert!(matches!(
         fresh,
-        ThreadLaunch::Herdr {
+        ThreadLaunch::Hosted {
             kind: HerdrLaunchKind::ChildFresh,
             ..
         }
@@ -323,7 +318,7 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
         .bind(key).bind(&owner.discord_token_hash).bind(child.to_string()).execute(&pool).await.unwrap();
     assert!(matches!(
         decide().await,
-        ThreadLaunch::Herdr {
+        ThreadLaunch::Hosted {
             kind: HerdrLaunchKind::ChildFresh,
             ..
         }
@@ -342,7 +337,7 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
     assert!(
         matches!(
             resume,
-            ThreadLaunch::Herdr {
+            ThreadLaunch::Hosted {
                 kind: HerdrLaunchKind::Fresh,
                 ..
             }

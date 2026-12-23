@@ -3,7 +3,7 @@ use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
 mod compact;
-pub(super) mod herdr_settings;
+pub(super) mod live_settings;
 
 use super::super::{Context, Error, SharedData, check_auth};
 use super::config::{effective_provider_for_channel, fallback_channel_name_for_feature_toggle};
@@ -78,8 +78,8 @@ fn unsupported_notice(provider: &ProviderKind, command: ClaudeSlashPassthrough) 
     )
 }
 
-/// Checks the level against what the channel takes now, then applies it on a live Herdr pane and
-/// records it, or saves it for a local TUI.
+/// Checks the level against what the channel takes now, then has the running session take it, or
+/// saves it for the next one where its host applies nothing in place.
 pub(super) async fn effort_save_notice(
     shared: &std::sync::Arc<SharedData>,
     token: &str,
@@ -95,19 +95,14 @@ pub(super) async fn effort_save_notice(
         Ok(level) => level,
         Err(reason) => return format!("effort를 바꾸지 않았습니다: {reason}"),
     };
-    // A Herdr Codex pane restarts on its own thread; a Herdr Claude pane takes the level in place.
-    let herdr = super::config::herdr_now(shared, provider, channel_id).await;
     #[cfg(unix)]
-    if super::config::herdr_codex(provider, channel_id, herdr) {
+    if matches!(provider, ProviderKind::Codex) {
         let restart = super::effort_restart::herdr_notice;
         return restart(shared, token, channel_id, provider, level).await;
     }
-    if herdr && matches!(provider, ProviderKind::Claude) && level == "ultra" {
-        return match super::config::update_channel_effort(
-            shared, token, channel_id, provider, level,
-        )
-        .await
-        {
+    let save = super::config::update_channel_effort;
+    if level == "ultra" {
+        return match save(shared, token, channel_id, provider, level).await {
             Ok(true) => {
                 "effort를 `ultra`로 저장했습니다. 다음 Claude TUI 기동부터 적용합니다.".into()
             }
@@ -115,22 +110,21 @@ pub(super) async fn effort_save_notice(
             Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
         };
     }
-    if herdr {
-        if let Some(saved) = save_dormant_effort(shared, token, channel_id, level).await {
-            return match saved {
-                Ok(_) => format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다."),
-                Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
-            };
-        }
-        return match herdr_settings::effort(shared, token, channel_id, level).await {
-            Ok(()) => format!("effort를 `{level}`로 적용했습니다."),
-            Err(error) => format!("effort 적용 미확인: {error}"),
-        };
+    let (saved, applies) = match save_dormant_effort(shared, token, channel_id, level).await {
+        Some(saved) => (saved, "다음 글부터 적용됩니다"),
+        None => match live_settings::effort(shared, token, channel_id, level).await {
+            Ok(true) => return format!("effort를 `{level}`로 적용했습니다."),
+            Ok(false) => (
+                save(shared, token, channel_id, provider, level).await,
+                "다음 세션을 시작할 때 적용됩니다",
+            ),
+            Err(error) => return format!("effort 적용 미확인: {error}"),
+        },
+    };
+    match saved {
+        Ok(_) => format!("effort를 `{level}`로 저장했습니다. {applies}."),
+        Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
     }
-    format!(
-        "effort를 바꾸지 않았습니다: {} 채널에 입력 호스트가 설정되지 않았습니다.",
-        provider.display_name()
-    )
 }
 
 async fn save_dormant_effort(
@@ -141,7 +135,7 @@ async fn save_dormant_effort(
 ) -> Option<std::io::Result<bool>> {
     let transition = shared.session_transition_locks.lock(channel);
     let _transition = transition.lock().await;
-    if !herdr_settings::dormant(shared, channel).await {
+    if !live_settings::dormant(shared, channel).await {
         return None;
     }
     let save = super::config::update_channel_effort;
@@ -325,7 +319,7 @@ async fn autocomplete_effort(
     .await
 }
 
-/// /effort <level> — apply live Herdr effort or save it for a local TUI launch.
+/// /effort <level> — apply it to the running session or save it for the next one.
 #[poise::command(slash_command, rename = "effort")]
 pub(in crate::services::discord) async fn cmd_effort(
     ctx: Context<'_>,
@@ -636,7 +630,7 @@ mod host_guard_tests {
 
             // The idle relay uses the turn host's judgment when a Herdr thread has no watcher.
             crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
-            assert!(crate::services::session_host::thread_host::runs_herdr(thread.get()));
+            assert!(crate::services::session_host::thread_host::current_execution_cached(thread.get()).endpoint().is_some());
 
             assert!(rig.sends().is_empty());
             if codex {
@@ -833,4 +827,4 @@ mod host_guard_tests {
 }
 
 #[cfg(test)]
-mod herdr_settings_tests;
+mod live_settings_tests;

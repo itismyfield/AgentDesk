@@ -18,13 +18,23 @@ pub mod herdr {
     pub mod transport;
     pub mod wire;
 }
+#[cfg(unix)]
+mod call_failure;
 mod create;
-pub use create::HostCreate;
 #[cfg(any(test, feature = "test-support"))]
 pub use create::create_in_effect;
+pub use create::{HostCreate, create_herdr};
+#[cfg(all(test, unix))]
+mod contract_tests;
+#[cfg(unix)]
+pub mod event_stream;
+#[cfg(unix)]
+mod herdr_core;
 pub mod herdr_gate;
 pub mod herdr_host;
 pub mod herdr_registry;
+#[cfg(unix)]
+mod herdr_settings;
 pub mod host_decision;
 mod idle_cleanup;
 #[cfg(unix)]
@@ -38,7 +48,6 @@ pub mod herdr_socket_rig_tests;
 pub mod model;
 pub mod operation_policy;
 mod pane_state;
-mod process_host;
 // Only unix keeps a Herdr execution to read again after a restart.
 #[cfg(unix)]
 mod recover;
@@ -49,14 +58,21 @@ pub use recover::{
 #[cfg(unix)]
 pub use recover::{
     HerdrEndpointId, HerdrExecutionMatch, HerdrExecutionReader, HerdrMismatch, HerdrPaneEvidence,
-    HerdrPaneReading, HerdrUnknown, HostRecover, HostRecovery, NoHerdrEndpoint, SocketHerdrReader,
+    HerdrPaneReading, HerdrUnknown, HostRecovery, NoHerdrEndpoint, SocketHerdrReader, recover,
 };
+pub mod registry;
 mod resolve;
+#[cfg(unix)]
+mod rex;
+#[cfg(any(test, feature = "test-support"))]
+pub mod session_core_rig_tests;
 mod session_record;
 mod source_fence;
 mod submit;
-pub(crate) use submit::HERDR_UNSENT;
+pub(crate) use submit::{HERDR_UNSENT, herdr_written};
 mod termination;
+#[cfg(unix)]
+pub(crate) use termination::terminate_herdr;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod traits;
@@ -78,9 +94,9 @@ pub mod herdr_registry_for_test {
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr_host::HerdrHost;
+pub use idle_cleanup::IdleWorkspaceSweep;
 #[cfg(unix)]
 pub use idle_cleanup::agy_process_ended;
-pub use idle_cleanup::{IdleCleanupPreserved, IdleCleanupRequest, IdleWorkspaceSweep};
 
 #[cfg(unix)]
 pub use herdr::autostart;
@@ -111,12 +127,15 @@ pub use herdr::pane_probe::{EvidenceGap, PaneOccupant, START_SLACK};
 #[cfg(unix)]
 pub use herdr::provenance::{StartIdentity, boot_time};
 pub use model::{
-    HostCapabilities, HostError, HostKey, HostKind, HostKindResolution, HostKindSource,
-    HostLiveness, HostMutation, HostPresence, HostRefusal, HostSessionRef, HostedRuntimeLocator,
+    CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
+    HostKindResolution, HostKindSource, HostLiveness, HostMutation, HostOscEvent, HostPresence,
+    HostRefusal, HostResumeObservation, HostSessionRef, HostStatusObservation,
+    HostedRuntimeLocator, InterruptOutcome, LiveSetting, Osc7501Record, Osc7501State,
+    Osc7577ResumeRecord, SettingApplied, SettingRequest, SubmitAck, TerminateOutcome,
+    TerminateRequest,
 };
 pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
-pub(crate) use process_host::ProcessHost;
-pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, host_for, resolve_host_kind};
+pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, resolve_host_kind};
 pub(crate) use source_fence::session_temp_prefix;
 pub use source_fence::{
     CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, agentdesk_temp_dir,
@@ -127,8 +146,8 @@ pub use source_fence::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests};
-pub use submit::{AuthorizedHostTarget, InputSource, SubmitOutcome, SubmitPayload};
-pub use traits::InteractiveSessionHost;
+pub use submit::{AuthorizedHostTarget, InputSource, SubmitPayload};
+pub use traits::{HostOscEventStream, InteractiveSessionHost};
 // Only the keyed teardown gate consumes the resolver and guard so far.
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use {

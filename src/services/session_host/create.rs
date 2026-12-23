@@ -1,6 +1,5 @@
-//! Typed create effect. The launch owner keeps its Pending row, permits and pane projection, and
-//! reads the host's original reply from the outcome. tmux launches exist on unix only.
-use super::HostKind;
+//! Typed Herdr create effect. The launch owner keeps its Pending row, permits and pane projection,
+//! and reads the host's original reply from the outcome.
 #[cfg(unix)]
 use crate::services::agy_acp::relay::launch::{CreateView, RelayLaunch};
 #[cfg(unix)]
@@ -9,7 +8,8 @@ use crate::services::herdr_launch::clear_epoch::EffectPermit;
 use crate::services::herdr_launch::policy::UserDefaultCreateRequest;
 use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchHost};
 
-const KIND_MISMATCH: &str = "host create target kind mismatch";
+#[cfg(unix)]
+const PLACEMENT_MISMATCH: &str = "recorded relay needs its owner's workspace";
 
 pub(super) enum Request<'a> {
     Herdr(&'a dyn HerdrLaunchHost, &'a HerdrCreateRequest),
@@ -19,8 +19,8 @@ pub(super) enum Request<'a> {
     Recorded(&'a RelayLaunch, Box<Request<'a>>),
 }
 
-/// A prepared launch its owner already admitted. Only the tmux adapter builds the tmux forms; a
-/// Herdr form borrows the launch's clear-epoch effect permit, so it is held until the create ends.
+/// A prepared launch its owner already admitted. It borrows the launch's clear-epoch effect
+/// permit, so it is held until the create ends.
 pub struct HostCreate<'a>(pub(super) Request<'a>);
 
 impl<'a> HostCreate<'a> {
@@ -62,19 +62,15 @@ impl<'a> HostCreate<'a> {
 pub(crate) enum HostCreation {
     /// Nothing reached the host.
     NotSent(String),
-    /// The tmux session or Herdr pane the prepared command was started in.
+    /// The Herdr pane the prepared command was started in.
     Created(String),
     /// The host may have acted without a usable confirmation; nothing is resent.
     Indeterminate(String),
 }
 
-enum Evidence {
-    Herdr(HerdrCreateOutcome),
-}
-
 pub struct CreateOutcome {
     pub(crate) creation: HostCreation,
-    evidence: Evidence,
+    reply: HerdrCreateOutcome,
 }
 
 impl CreateOutcome {
@@ -95,17 +91,7 @@ impl CreateOutcome {
                 HostCreation::Indeterminate(format!("pane {pane_id}: {detail}"))
             }
         };
-        Self {
-            creation,
-            evidence: Evidence::Herdr(reply),
-        }
-    }
-
-    fn mismatch(evidence: Evidence) -> Self {
-        Self {
-            creation: HostCreation::NotSent(KIND_MISMATCH.into()),
-            evidence,
-        }
+        Self { creation, reply }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -115,9 +101,7 @@ impl CreateOutcome {
 
     /// Herdr's own reply, including an unconfirmed pane the launch still records.
     pub(crate) fn into_herdr(self) -> HerdrCreateOutcome {
-        match self.evidence {
-            Evidence::Herdr(reply) => reply,
-        }
+        self.reply
     }
 }
 
@@ -130,34 +114,29 @@ pub fn create_in_effect() -> bool {
     IN_PORT.get()
 }
 
-pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
+/// Starts a launch its owner prepared and admitted; the reply is the create's, never a bind.
+pub fn create_herdr(request: HostCreate<'_>) -> CreateOutcome {
     #[cfg(any(test, feature = "test-support"))]
     let entered = IN_PORT.replace(true);
-    let outcome = match (kind, request.0) {
-        (HostKind::Herdr, Request::Herdr(host, request)) => {
-            CreateOutcome::herdr(host.create(request))
-        }
-        (HostKind::Herdr, Request::HerdrUserDefault(host, request)) => {
+    let outcome = match request.0 {
+        Request::Herdr(host, request) => CreateOutcome::herdr(host.create(request)),
+        Request::HerdrUserDefault(host, request) => {
             CreateOutcome::herdr(host.create_user_default(request))
         }
         #[cfg(unix)]
-        (kind, Request::Recorded(relay, inner)) => match admit_recorded(kind, relay, &inner) {
-            Ok(()) => create(kind, HostCreate(*inner)),
+        Request::Recorded(relay, inner) => match admit_recorded(relay, &inner) {
+            Ok(()) => create_herdr(HostCreate(*inner)),
             Err(detail) => CreateOutcome::herdr(HerdrCreateOutcome::NotSent(detail)),
         },
-        (_, Request::Herdr(..) | Request::HerdrUserDefault(..)) => CreateOutcome::mismatch(
-            Evidence::Herdr(HerdrCreateOutcome::NotSent(KIND_MISMATCH.into())),
-        ),
     };
     #[cfg(any(test, feature = "test-support"))]
     IN_PORT.set(entered);
-    tracing::debug!(?kind, creation = ?outcome.creation, "host create effect");
+    tracing::debug!(creation = ?outcome.creation, "Herdr create effect");
     outcome
 }
 
-/// Only a Herdr create carries recorded stdio; tmux and the direct child have no relay pane.
 #[cfg(unix)]
-fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> Result<(), String> {
+fn admit_recorded(relay: &RelayLaunch, inner: &Request<'_>) -> Result<(), String> {
     let view = match inner {
         Request::Herdr(_, request) if request.placement == HerdrPlacement::Workspace => {
             CreateView {
@@ -179,11 +158,8 @@ fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> R
                 witness: request.permit.witness(),
             }
         }
-        _ => return Err(KIND_MISMATCH.into()),
+        _ => return Err(PLACEMENT_MISMATCH.into()),
     };
-    if kind != HostKind::Herdr {
-        return Err(KIND_MISMATCH.into());
-    }
     relay.admit(view)
 }
 
@@ -196,9 +172,7 @@ mod tests {
         ExpectedExecution, test_support::owner,
     };
     use crate::services::herdr_launch::{EvidenceProbe, HerdrLaunchEndpoint, clear_epoch};
-    use crate::services::session_host::{
-        EvidenceGap, InteractiveSessionHost, RestoreResume, ServerWitness, host_for,
-    };
+    use crate::services::session_host::{EvidenceGap, RestoreResume, ServerWitness};
 
     struct Replying(HerdrCreateOutcome, Mutex<Vec<(HerdrCreateRequest, bool)>>);
 
@@ -221,8 +195,8 @@ mod tests {
         }
     }
 
-    // One admitted request reaches the Herdr host once and unchanged, every reply keeps its own
-    // meaning for the launch, and a host of another kind sends nothing.
+    // One admitted request reaches the Herdr host once and unchanged, and every reply keeps its
+    // own meaning for the launch.
     #[test]
     fn herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct() {
         let launching = clear_epoch::Launching::for_launch(&owner("1479671299260000004")).unwrap();
@@ -269,27 +243,13 @@ mod tests {
         ];
         for (reply, creation) in cases {
             let host = Replying(reply.clone(), Mutex::default());
-            let herdr = host_for(HostKind::Herdr);
-            let outcome = herdr.create(HostCreate::herdr(&host, &request, &permit));
+            let outcome = create_herdr(HostCreate::herdr(&host, &request, &permit));
             assert_eq!(outcome.creation, creation, "{reply:?}");
             assert_eq!(outcome.into_herdr(), reply);
             assert_eq!(
                 *host.1.lock().unwrap(),
                 [(request.clone(), true)],
                 "{reply:?}"
-            );
-
-            let other =
-                host_for(HostKind::Process).create(HostCreate::herdr(&host, &request, &permit));
-            assert_eq!(other.creation, HostCreation::NotSent(KIND_MISMATCH.into()));
-            assert_eq!(
-                other.into_herdr(),
-                HerdrCreateOutcome::NotSent(KIND_MISMATCH.into())
-            );
-            assert_eq!(
-                host.1.lock().unwrap().len(),
-                1,
-                "{reply:?}: a process host sent it"
             );
         }
         assert!(!create_in_effect());
@@ -357,7 +317,6 @@ mod tests {
         }
 
         fn create(
-            on: &dyn InteractiveSessionHost,
             host: &dyn HerdrLaunchHost,
             request: &HerdrCreateRequest,
             relay: &RelayLaunch,
@@ -366,7 +325,7 @@ mod tests {
             let checked = launching.scope().check_epoch().unwrap();
             let permit = checked.begin_effect().unwrap();
             let create = HostCreate::herdr(host, request, &permit).recorded(relay);
-            on.create(create).creation
+            create_herdr(create).creation
         }
 
         // The Herdr launch acts only for the owner, row kind and endpoint the relay plan names:
@@ -549,19 +508,16 @@ mod tests {
                 },
                 ..planned.clone()
             };
-            let herdr = host_for(HostKind::Herdr);
             for request in [&other_server, &other_owner, &other_placement] {
-                let created = create(herdr, &host, request, &relay);
+                let created = create(&host, request, &relay);
                 assert!(matches!(created, HostCreation::NotSent(_)), "{request:?}");
             }
             assert_eq!(
-                create(herdr, &host, &other_execution, &relay),
+                create(&host, &other_execution, &relay),
                 HostCreation::NotSent("relay create nonce differs from the plan".into())
             );
-            let process = create(host_for(HostKind::Process), &host, &planned, &relay);
-            assert_eq!(process, HostCreation::NotSent(KIND_MISMATCH.into()));
             assert!(host.1.lock().unwrap().is_empty());
-            let created = create(herdr, &host, &planned, &relay);
+            let created = create(&host, &planned, &relay);
             assert_eq!(created, HostCreation::Created("w1:p1".into()));
             assert_eq!(*host.1.lock().unwrap(), [(planned, true)]);
         }

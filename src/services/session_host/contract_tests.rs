@@ -1,0 +1,383 @@
+//! The contract every session core's adapter keeps; each test runs once per core.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::event_stream::{
+    FIRST_STATUS_WAIT, FirstInput, FirstInputWaits, FirstSubmitOutcome, OscConnection,
+    OscRawConnector, ReconnectingOscStream,
+};
+use super::model::{
+    CreateError, CreateSpec, CreatedSession, HostError, HostKey, HostKind, HostLiveness,
+    HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation, HostSessionRef,
+    HostStatusObservation, InterruptOutcome, Osc7501State, TerminateOutcome, TerminateRequest,
+};
+use super::session_core_rig_tests::FakeCore;
+use super::traits::{HostOscEventStream, InteractiveSessionHost};
+use crate::domain::provider::naming::build_hosted_session_name;
+
+const CHANNEL: u64 = 1_479_671_301_387_059_200;
+const KOREAN: &str = "개발-방";
+const SOON: Duration = Duration::from_secs(5);
+
+fn each(contract: impl Fn(&FakeCore)) {
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        eprintln!("contract on {kind:?}");
+        contract(&FakeCore::start(kind));
+    }
+}
+
+fn argv() -> Vec<String> {
+    ["/bin/sh", "-c", "exec claude --resume 한글"]
+        .map(String::from)
+        .into()
+}
+
+fn with_spec<R>(key: &str, run: impl FnOnce(&CreateSpec<'_>) -> R) -> R {
+    let name = build_hosted_session_name(CHANNEL);
+    let labels = [
+        ("adk_provider", "claude".to_owned()),
+        ("adk_logical", KOREAN.to_owned()),
+    ];
+    run(&CreateSpec {
+        host_name: &name,
+        cwd: Path::new("/work/개발-방"),
+        argv: &argv(),
+        env: &[("AGENTDESK_NOTE".into(), "값".into())],
+        idempotency_key: key,
+        labels: &labels,
+    })
+}
+
+fn open(core: &FakeCore) -> (Arc<dyn InteractiveSessionHost>, CreatedSession) {
+    let host = core.host();
+    let created = with_spec("op-1", |spec| host.create(spec)).unwrap();
+    (host, created)
+}
+
+fn at<'a>(host: &dyn InteractiveSessionHost, created: &'a CreatedSession) -> HostSessionRef<'a> {
+    HostSessionRef {
+        kind: host.kind(),
+        name: &created.handle,
+    }
+}
+
+fn next(stream: &mut Box<dyn HostOscEventStream>) -> Result<Option<HostOscEvent>, HostError> {
+    stream.next_event(Instant::now() + SOON)
+}
+
+fn state(event: Result<Option<HostOscEvent>, HostError>) -> Osc7501State {
+    match event {
+        Ok(Some(HostOscEvent::Status7501(status))) => status.state,
+        other => panic!("expected a status, got {other:?}"),
+    }
+}
+
+#[test]
+fn contract_create_naming_and_korean_channel() {
+    let name = build_hosted_session_name(CHANNEL);
+    assert_eq!(name, "adk-1479671301387059200");
+    assert!(name.len() <= 24 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    each(|core| {
+        let (host, created) = open(core);
+        assert!(host.capabilities().create);
+        assert_eq!(created.root_pid, Some(4_000));
+        assert_eq!(
+            host.execution_pid(at(&*host, &created)),
+            Ok(created.root_pid)
+        );
+        let cwd = host.current_working_dir(at(&*host, &created)).unwrap();
+        assert_eq!(cwd.as_deref(), Some(Path::new("/work/개발-방")));
+        let world = core.world();
+        let [session] = &world.sessions[..] else {
+            panic!("one create opened {} sessions", world.sessions.len());
+        };
+        assert_eq!(
+            (session.name.as_str(), session.key.as_str()),
+            (&*name, "op-1")
+        );
+        assert_eq!(session.argv, serde_json::json!(argv()));
+        assert_eq!(session.env["AGENTDESK_NOTE"], "값");
+        if core.kind() == HostKind::HerdrCore {
+            assert_eq!(session.labels["adk_logical"], KOREAN);
+        }
+    });
+}
+
+#[test]
+fn contract_create_idempotent_recovery() {
+    each(|core| {
+        let host = core.host();
+        let recover = |key| with_spec(key, |spec| host.find_by_idempotency_key(spec));
+        core.world().lose_reply = true;
+        let created = with_spec("op-1", |spec| host.create(spec));
+        assert!(
+            matches!(created, Err(CreateError::Indeterminate(_))),
+            "{created:?}"
+        );
+        let found = recover("op-1").unwrap().expect("the opened session");
+        assert_eq!(recover("op-1").unwrap(), Some(found.clone()));
+        assert_eq!(core.world().sessions.len(), 1);
+
+        let end = TerminateRequest {
+            reason: "test",
+            cleanup_record: true,
+        };
+        host.terminate(at(&*host, &found), &end).unwrap();
+        assert_eq!(recover("op-1"), Ok(None), "a dead session is not recovered");
+        assert_eq!(core.world().sessions.len(), 1);
+    });
+}
+
+#[test]
+fn contract_event_stream_initial_snapshot_and_reconnect() {
+    each(|core| {
+        let (host, created) = open(core);
+        core.world().sessions[0].report("blocked");
+        let mut stream = host.subscribe_osc_events(at(&*host, &created)).unwrap();
+        assert_eq!(state(next(&mut stream)), Osc7501State::Blocked);
+
+        core.world().sessions[0].report("working");
+        assert_eq!(state(next(&mut stream)), Osc7501State::Working);
+        core.world().sessions[0].report("done");
+        core.world().sessions[0].report_task("working");
+        assert_eq!(state(next(&mut stream)), Osc7501State::Done);
+        let quiet = stream.next_event(Instant::now() + Duration::from_millis(700));
+        assert_eq!(quiet, Err(HostError::Timeout), "a turn ends once");
+
+        {
+            let mut world = core.world();
+            world.down = true;
+            world.restarts += 1;
+        }
+        let world = core.shared_world();
+        let restarted = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            let mut world = world.lock().unwrap();
+            world.sessions[0].status = Some("blocked");
+            world.down = false;
+        });
+        assert_eq!(state(next(&mut stream)), Osc7501State::Blocked);
+        restarted.join().unwrap();
+
+        core.world().sessions[0].end(Some(7));
+        let ended = next(&mut stream);
+        let exit_code = Some(7);
+        assert_eq!(ended, Ok(Some(HostOscEvent::Exited { exit_code })));
+        assert_eq!(next(&mut stream), Ok(None));
+    });
+}
+
+#[test]
+fn a_status_rex_reported_before_its_event_stream_began_is_read_again() {
+    let core = FakeCore::start(HostKind::Rex);
+    let (host, created) = open(&core);
+    core.world().missed_status = Some("idle");
+    let mut stream = host.subscribe_osc_events(at(&*host, &created)).unwrap();
+    let seen = stream.next_event(Instant::now() + Duration::from_millis(400));
+    assert_eq!(state(seen), Osc7501State::Idle);
+    let quiet = stream.next_event(Instant::now() + Duration::from_millis(400));
+    assert_eq!(quiet, Err(HostError::Timeout));
+}
+
+#[test]
+fn the_event_stream_fails_only_after_its_last_retry() {
+    struct Unreachable(u32);
+    impl OscRawConnector for Unreachable {
+        fn connect(&mut self) -> Result<OscConnection, HostError> {
+            self.0 += 1;
+            Err(HostError::Transport(format!("attempt {}", self.0)))
+        }
+    }
+    let pauses = vec![Duration::from_millis(1); 3];
+    let mut stream = ReconnectingOscStream::with_backoff(Unreachable(0), pauses);
+    let lost = stream.next_event(Instant::now() + SOON);
+    let Err(HostError::Transport(why)) = lost else {
+        panic!("{lost:?}");
+    };
+    assert!(why.contains("attempt 4"), "{why}");
+}
+
+fn waits(ready: u64, start: u64) -> FirstInputWaits {
+    FirstInputWaits {
+        ready: Duration::from_millis(ready),
+        start: Duration::from_millis(start),
+    }
+}
+
+fn first_input(
+    host: &dyn InteractiveSessionHost,
+    created: &CreatedSession,
+    text: &str,
+    waits: FirstInputWaits,
+) -> FirstSubmitOutcome {
+    let session = at(host, created);
+    let first = FirstInput {
+        host,
+        session,
+        cancelled: &|| false,
+        recorded: &|| false,
+    };
+    first.submit_within(waits, || host.submit_input(session, text))
+}
+
+#[test]
+fn contract_first_input_wait_and_blocked_inject() {
+    const INPUTS: [&str; 4] = ["- 첫째 항목\n--help", "--help", "-S x", "한 줄\n둘째 줄"];
+    each(|core| {
+        core.world()
+            .program(|_| {}, |session| session.report("working"));
+        let (host, created) = open(core);
+        let world = core.shared_world();
+        let ready = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let mut world = world.lock().unwrap();
+            assert!(
+                world.sessions[0].typed.is_empty(),
+                "typed before the TUI was ready"
+            );
+            world.sessions[0].report("blocked");
+        });
+        let begun = Instant::now();
+        let outcome = first_input(&*host, &created, INPUTS[0], waits(10_000, 5_000));
+        assert_eq!(outcome, FirstSubmitOutcome::Started);
+        assert!(
+            begun.elapsed() < Duration::from_secs(8),
+            "waited past the first status"
+        );
+        ready.join().unwrap();
+
+        core.world().sessions[0].report("blocked");
+        for text in &INPUTS[1..] {
+            let ack = host.submit_input(at(&*host, &created), text).unwrap();
+            assert_eq!(ack.mutation, HostMutation::Confirmed, "{text}");
+        }
+        assert_eq!(core.world().sessions[0].typed, INPUTS);
+        assert!(
+            core.world().sessions[0]
+                .keys
+                .iter()
+                .all(|key| key == "enter")
+        );
+    });
+}
+
+#[test]
+fn contract_first_input_15s_timeout_unstarted_not_delivered() {
+    assert_eq!(FIRST_STATUS_WAIT, Duration::from_secs(15));
+    each(|core| {
+        let (host, created) = open(core);
+        let outcome = first_input(&*host, &created, "잃은 입력", waits(200, 700));
+        assert!(
+            matches!(outcome, FirstSubmitOutcome::UnconfirmedNotDelivered(_)),
+            "an input no turn followed is not delivered: {outcome:?}"
+        );
+        assert_eq!(core.world().sessions[0].typed, ["잃은 입력"]);
+
+        core.world().sessions[0].report("idle");
+        let outcome = first_input(&*host, &created, "또 잃은 입력", waits(5_000, 700));
+        assert!(
+            matches!(outcome, FirstSubmitOutcome::UnconfirmedNotDelivered(_)),
+            "an idle report is not a turn: {outcome:?}"
+        );
+    });
+}
+
+#[test]
+fn contract_interrupt_and_terminate_liveness() {
+    each(|core| {
+        let (host, created) = open(core);
+        let session = at(&*host, &created);
+        core.world().sessions[0].report("blocked");
+        assert_eq!(
+            host.interrupt(session, Duration::from_secs(1)),
+            Ok(InterruptOutcome::SentUnverified),
+            "a blocked program that ignored the key did not stop"
+        );
+        let keys = [HostKey::Down, HostKey::Escape, HostKey::Enter];
+        assert_eq!(host.send_keys(session, &keys), Ok(HostMutation::Confirmed));
+        let escape = if host.kind() == HostKind::Rex {
+            "escape"
+        } else {
+            "esc"
+        };
+        assert_eq!(
+            core.world().sessions[0].keys,
+            [escape, "down", escape, "enter"]
+        );
+        assert!(matches!(
+            host.observe_status(session),
+            HostStatusObservation::Reported(status) if status.state == Osc7501State::Blocked
+        ));
+
+        core.world().down = true;
+        assert_eq!(host.liveness(session), HostLiveness::ProbeError);
+        assert_eq!(host.presence(session), HostPresence::ProbeFailed);
+        core.world().down = false;
+        assert_eq!(host.liveness(session), HostLiveness::Live);
+
+        let end = TerminateRequest {
+            reason: "test",
+            cleanup_record: true,
+        };
+        let mut stream = host.subscribe_osc_events(session).unwrap();
+        assert_eq!(state(next(&mut stream)), Osc7501State::Blocked);
+        assert_eq!(host.terminate(session, &end), Ok(TerminateOutcome::Closed));
+        let ended = next(&mut stream);
+        assert!(
+            matches!(ended, Ok(Some(HostOscEvent::Exited { .. }))),
+            "a closed session never says so: {ended:?}"
+        );
+        assert_eq!(host.liveness(session), HostLiveness::DeadOrAbsent);
+        assert_eq!(host.observe_status(session), HostStatusObservation::Exited);
+        let again = host.terminate(session, &end);
+        assert_eq!(again, Ok(TerminateOutcome::AlreadyGone));
+    });
+}
+
+#[test]
+fn contract_post_sigkill_no_shell_fallback() {
+    each(|core| {
+        let (host, created) = open(core);
+        let session = at(&*host, &created);
+        let mut stream = host.subscribe_osc_events(session).unwrap();
+        let silent = stream.next_event(Instant::now() + Duration::from_millis(400));
+        assert_eq!(silent, Err(HostError::Timeout));
+        core.world().sessions[0].end(None);
+        assert!(matches!(
+            next(&mut stream),
+            Ok(Some(HostOscEvent::Exited { .. }))
+        ));
+        assert_eq!(host.liveness(session), HostLiveness::DeadOrAbsent);
+        let ack = host.submit_input(session, "rm -rf /").unwrap();
+        assert_eq!(
+            ack.mutation,
+            HostMutation::Refused(HostRefusal::TargetMissing)
+        );
+        let world = core.world();
+        assert_eq!(
+            world.sessions.len(),
+            1,
+            "no shell takes the dead session's place"
+        );
+        assert!(world.sessions[0].typed.is_empty());
+    });
+}
+
+#[test]
+fn only_a_trusted_chosen_resume_command_is_offered() {
+    let core = FakeCore::start(HostKind::Rex);
+    let (host, created) = open(&core);
+    let offered = host.observe_resume_command(at(&*host, &created));
+    let HostResumeObservation::Available(record) = offered else {
+        panic!("{offered:?}");
+    };
+    assert_eq!(record.argv, ["codex", "resume", "native"]);
+    assert_eq!(record.cwd.as_deref(), Some(Path::new("/work/개발-방")));
+
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let (host, created) = open(&core);
+    let offered = host.observe_resume_command(at(&*host, &created));
+    assert_eq!(offered, HostResumeObservation::Unsupported);
+}

@@ -2,16 +2,18 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{ClaudeSlashPassthrough, CompactAdapter, ProviderKind, SharedData, herdr_settings};
-use crate::services::claude_tui::input::compact::{Outcome, Target};
+use super::{ClaudeSlashPassthrough, CompactAdapter, ProviderKind, SharedData, live_settings};
+use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::services::claude_tui::input::compact::{self, Outcome};
 use crate::services::session_host::host_decision::HostDecision;
+use crate::services::session_host::{herdr_endpoints, registry::CoreExecution};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Approved {
     provider: ProviderKind,
     logical: String,
-    native: Option<String>,
-    target: Target,
+    native: String,
+    record: HostedExecution,
 }
 
 pub(super) async fn prepare(
@@ -22,11 +24,11 @@ pub(super) async fn prepare(
 ) -> Result<Approved, String> {
     let host = super::super::super::admin_host_guard::host_decision_of;
     match host(shared, provider, channel.get()).await {
-        HostDecision::Herdr {
+        HostDecision::Hosted {
             endpoint_key,
             execution_node,
         } => {
-            let (pane, owned_logical, native) = herdr_settings::target_at(
+            let (record, owned_logical, native) = live_settings::target_at(
                 shared,
                 provider,
                 channel,
@@ -39,8 +41,8 @@ pub(super) async fn prepare(
             Ok(Approved {
                 provider: provider.clone(),
                 logical: owned_logical,
-                native: Some(native),
-                target: Target::Herdr(pane),
+                native,
+                record,
             })
         }
         HostDecision::Unconfigured => Err(super::live_session_required_notice(
@@ -61,16 +63,23 @@ impl Approved {
                     .block_on(prepare(&shared, &self.provider, channel, &self.logical))
                     .is_ok_and(|target| target == self)
             };
-            match (CompactAdapter::for_provider(&self.provider), &self.target) {
-                (Some(CompactAdapter::Claude), target) => target.send(&self.logical, &current),
-                (Some(CompactAdapter::Codex), Target::Herdr(pane)) => {
-                    crate::services::codex_tui::input::compact::send(pane, &self.logical, &current)
-                }
-                _ => Outcome::Refused(super::unsupported_notice(
+            let Some(adapter) = CompactAdapter::for_provider(&self.provider) else {
+                return Outcome::Refused(super::unsupported_notice(
                     &self.provider,
                     ClaudeSlashPassthrough::Compact,
-                )),
+                ));
+            };
+            if let Some(core) = CoreExecution::of(&self.record) {
+                return compact::submit(core.host(), core.session(), &current);
             }
+            let Some(pane) = herdr_endpoints().target(&self.record) else {
+                return Outcome::Refused("pane endpoint 미확인".into());
+            };
+            let send = match adapter {
+                CompactAdapter::Claude => compact::send,
+                CompactAdapter::Codex => crate::services::codex_tui::input::compact::send,
+            };
+            send(&pane, &self.logical, &current)
         })
         .await
         .unwrap_or_else(|error| Outcome::Indeterminate(error.to_string()))

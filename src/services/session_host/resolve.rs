@@ -1,10 +1,7 @@
 // Only the keyed teardown gate calls the resolver so far; the rest waits for its consumers.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use super::herdr_host::UnconfiguredHerdrHost;
 use super::model::{HostKind, HostKindResolution, HostKindSource, HostSessionRef};
-use super::process_host::ProcessHost;
-use super::traits::InteractiveSessionHost;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
@@ -321,7 +318,7 @@ fn witnessed_host(evidence: &SessionTargetEvidence) -> TargetHost {
             Some(name) => name,
             None => return TargetHost::Unknown(UnknownHost::MissingTarget(kind)),
         },
-        (HostKind::Herdr, None) => return TargetHost::Unknown(UnknownHost::MissingTarget(kind)),
+        (_, None) => return TargetHost::Unknown(UnknownHost::MissingTarget(kind)),
     };
     TargetHost::Known {
         kind,
@@ -383,20 +380,6 @@ fn legacy_target_host(evidence: &SessionTargetEvidence, session_name: Option<&st
             second: (second.0, TargetSource::Legacy(second.1)),
         },
         _ => TargetHost::Unknown(UnknownHost::NoHostEvidence),
-    }
-}
-
-static PROCESS_HOST: ProcessHost = ProcessHost;
-static UNCONFIGURED_HERDR_HOST: UnconfiguredHerdrHost = UnconfiguredHerdrHost;
-
-/// Herdr gets the boot registry's one local endpoint, read-only since input goes through its
-/// gate; without exactly one it gets the fail-closed host, never a default socket.
-pub fn host_for(kind: HostKind) -> &'static dyn InteractiveSessionHost {
-    match kind {
-        HostKind::Process => &PROCESS_HOST,
-        HostKind::Herdr => super::herdr_registry::registry()
-            .sole_host()
-            .unwrap_or(&UNCONFIGURED_HERDR_HOST),
     }
 }
 

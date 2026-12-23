@@ -1,13 +1,13 @@
 use super::*;
 
-use crate::services::discord::runtime_store::usage_footer;
+use crate::services::discord::runtime_store::channel_prefs;
 use crate::services::tui_o::shadow::UnitKind;
 
 async fn apply_preference(pool: Option<&sqlx::PgPool>, piece: &PieceWork) -> PieceWork {
     let mut piece = piece.clone();
     if piece.unit_key.is_turn_summary()
         && let Some((first_line, _)) = piece.payload.split_once("\n-# ")
-        && !usage_footer::enabled(pool, piece.unit_key.channel_id).await
+        && !channel_prefs::usage_footer(pool, piece.unit_key.channel_id).await
     {
         if let Some(origin) = &mut piece.output_origin {
             origin.retain_payload_prefix(&piece.payload, first_line);

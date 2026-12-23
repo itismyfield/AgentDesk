@@ -93,7 +93,7 @@ impl Registration {
         (until_done, _read): (Option<UntilDone>, Option<bool>),
     ) -> Result<Self, Failure> {
         let herdr = match host {
-            TurnHost::Herdr(plan) => bound_herdr(plan),
+            TurnHost::Hosted(plan) => bound_herdr(plan),
             _ => None,
         };
         // A pane kept after its process exited is no live execution; an unknown answer refuses.
@@ -506,7 +506,7 @@ async fn hand_running(
     let live = match row.as_ref() {
         Some(row) => busy_source::live_source(&provider, &host, &session, row),
         None => match &host {
-            TurnHost::Herdr(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
+            TurnHost::Hosted(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
             _ => return Err(unobserved()),
         },
     };
@@ -1402,16 +1402,15 @@ fn take_owned(
     mut registration: Registration,
     reply: Reply,
 ) -> Option<Taken> {
-    let host = match turn.host {
+    match turn.host {
         TurnHost::NonTerminal | TurnHost::StreamJson => return None,
-        TurnHost::Herdr(_) => "herdr",
+        TurnHost::Hosted(_) => {}
         TurnHost::Refused(refusal) => return Some(Taken::Done(Err(refusal.to_string().into()))),
-    };
+    }
     let route = target::route(
         registration.execution,
         registration.origin,
         turn.provider.as_str(),
-        host,
         registration.phase,
     )?;
     if let Some(wanted) = handed_over(route, turn.provider.as_str()) {
@@ -1547,11 +1546,10 @@ fn created(
             if !pending_attached::admits(&wanted, &lineage, &r.attempt, &target, owner.as_deref()) {
                 return Err(Failure::before_key(format!("lineage_refused: {lineage:?}")));
             }
-            let frame = match (r.attempt["provider"].as_str(), target["host"].as_str()) {
-                (Some("codex"), Some("herdr")) => {
-                    codex_herdr_frame(&frame).map_err(Failure::invalid_prompt)?
-                }
-                _ => frame,
+            let frame = if r.attempt["provider"] == "codex" {
+                codex_herdr_frame(&frame).map_err(Failure::invalid_prompt)?
+            } else {
+                frame
             };
             let mut attempt = r.attempt;
             attempt["target"] = target;

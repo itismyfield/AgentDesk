@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
-use crate::services::session_host::herdr_endpoints;
+use crate::services::session_host::{herdr_endpoints, registry::CoreExecution};
 use sqlx::Row;
 
 pub(super) async fn hosted_cwds(
@@ -40,7 +40,11 @@ pub(super) fn with_sessions(
                 .as_deref()
                 .is_none_or(|local| local == location.execution_node)
         {
-            herdr_endpoints().view(&record)?;
+            match CoreExecution::of(&record) {
+                Some(core) if core.gone() => {}
+                Some(core) => keep(&mut paths, &core.working_dir()?)?,
+                None => drop(herdr_endpoints().view(&record)?),
+            }
         }
         if let Some(cwd) = cwd.filter(|path| !path.is_empty()) {
             keep(&mut paths, Path::new(&cwd))?;

@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::discord::ChannelId;
 use crate::services::provider::ProviderKind;
-use adk_runtime::services::session_host::herdr_endpoints;
+use adk_runtime::services::session_host::{herdr_endpoints, registry::CoreExecution};
 use sqlx::PgPool;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -45,20 +45,14 @@ fn local_owner(
     let node = crate::config::session_hosts::local_node().ok_or("local node unavailable")?;
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
     use adk_runtime::services::session_host::thread_host::{PolicyHost, parent_policy};
-    let PolicyHost::Herdr { endpoint, .. } = parent_policy(channel) else {
+    let PolicyHost::Hosted { endpoint, .. } = parent_policy(channel) else {
         return Err("endpoint unavailable".into());
     };
     if owner.discord_token_hash != token_hash
         || owner.owner_node != node
         || owner.runtime_root != root.display().to_string()
         || record.location.as_ref().is_none_or(|at| {
-            at.host != "herdr"
-                || at.execution_node != node
-                || endpoint.execution_node != node
-                || at.endpoint_config_key != endpoint.key
-                || std::path::Path::new(&at.socket_addr) != endpoint.socket_path
-                || at.named_session != endpoint.herdr_session
-                || at.pane_id.is_empty()
+            at.execution_node != node || !at.is_at(&endpoint) || at.pane_id.is_empty()
         })
     {
         return Err("local owner or endpoint differs".into());
@@ -101,7 +95,7 @@ pub async fn check_child_clear(
         return Err("child execution lacks exact launch evidence".into());
     }
     current(pool, row).await?;
-    if record.state == HostedState::Retired {
+    if record.state == HostedState::Retired || CoreExecution::of(record).is_some() {
         return Ok(());
     }
     let target = herdr_endpoints()

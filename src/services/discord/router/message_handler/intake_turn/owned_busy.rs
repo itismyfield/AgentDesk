@@ -165,7 +165,7 @@ pub(in crate::services::discord::router::message_handler::provider_dispatch) asy
     (channel, session, host): (u64, &str, &TurnHost),
     front: &Front,
 ) -> Result<Option<Registration>, Failure> {
-    if *provider != ProviderKind::Claude || !matches!(host, TurnHost::Herdr(_)) {
+    if *provider != ProviderKind::Claude || !matches!(host, TurnHost::Hosted(_)) {
         return Ok(None);
     }
     let observation = claude_handoff::observe_busy(
@@ -259,7 +259,7 @@ impl OwnerTurn {
             owner.recovery.mark();
         }
         let observation = if fresh || *provider == ProviderKind::Codex {
-            if !matches!(host, TurnHost::Herdr(_)) {
+            if !matches!(host, TurnHost::Hosted(_)) {
                 return Ok((Some(owner), true));
             }
             if let Some(read) = dead_bound::execution_alive(&host)
@@ -274,7 +274,7 @@ impl OwnerTurn {
         };
         let state = observation.state();
         match state {
-            BusyState::Idle if matches!(&host, TurnHost::Herdr(_)) => {
+            BusyState::Idle if matches!(&host, TurnHost::Hosted(_)) => {
                 return Ok((Some(owner.finish_reobservation().await?), false));
             }
             BusyState::Idle => return Ok((Some(owner), false)),
@@ -640,7 +640,7 @@ fn recovery_probe(
     front: &Front,
 ) -> Option<crate::services::claude_tui::host_input::busy::BusyProbe> {
     use crate::services::discord::herdr_terminate::root_replaced::current;
-    let TurnHost::Herdr(plan) = host else {
+    let TurnHost::Hosted(plan) = host else {
         return None;
     };
     let row = plan.row.as_ref()?.clone();

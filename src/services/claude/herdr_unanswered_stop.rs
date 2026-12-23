@@ -730,7 +730,7 @@ mod tests {
         rig.answer("pane.read", json!({"type":"ok"}));
         use crate::services::claude::herdr_stop_restored::{self as restored, Restored};
         assert_eq!(
-            restored::clear_settled(&path, &restored::pane(&target)),
+            restored::clear_settled(&path, &target),
             Some(Restored::Unread)
         );
         assert_eq!(rig.sends().len(), sends, "no Backspace on an unread pane");

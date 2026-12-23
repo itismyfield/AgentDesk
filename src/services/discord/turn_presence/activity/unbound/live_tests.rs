@@ -566,7 +566,7 @@ async fn pristine_codex_child_is_idle_but_legacy_canonical_row_holds_pg() {
     .unwrap();
     assert!(matches!(
         thread_host::parent_policy(child),
-        PolicyHost::Herdr { via_parent: Some(id), .. } if id == parent
+        PolicyHost::Hosted { via_parent: Some(id), .. } if id == parent
     ));
     let watch = rig.watch();
     let (ended, ended_stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;

@@ -25,7 +25,7 @@ pub(super) fn bound_codex_herdr(
     host: &TurnHost,
     session: &str,
 ) -> Option<(String, Option<String>)> {
-    let TurnHost::Herdr(plan) = host else {
+    let TurnHost::Hosted(plan) = host else {
         return None;
     };
     if *provider != ProviderKind::Codex || bound_herdr(plan).is_none() {

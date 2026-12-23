@@ -270,6 +270,7 @@ fn successor(
     }
     let key = row.session_key().map(str::to_owned);
     let plan = crate::services::turn_host::HerdrTurnPlan {
+        host: crate::domain::host_observation::HostKind::Herdr,
         endpoint: turn.endpoint.clone(),
         row: Some(row),
         bootstrap: false,

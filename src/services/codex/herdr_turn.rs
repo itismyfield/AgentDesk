@@ -295,6 +295,7 @@ fn fresh_launch(
         .map(|previous| replacement::retire(turn, runtime, ports, previous, &home))
         .transpose()?;
     let mut plan = crate::services::turn_host::HerdrTurnPlan {
+        host: crate::domain::host_observation::HostKind::Herdr,
         endpoint: turn.endpoint.clone(),
         row: None,
         bootstrap: turn.bootstrap,

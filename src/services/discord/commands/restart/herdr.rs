@@ -26,6 +26,7 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
 };
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::{HostKind, thread_host::begin_switch};
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
@@ -36,6 +37,7 @@ pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
     provider: ProviderKind,
     channel: ChannelId,
     (id, command, requester): (&str, &'static str, &str),
+    switch: Option<HostKind>,
     warn: Warn,
     say: Say,
 ) -> Result<(), super::Error>
@@ -82,7 +84,7 @@ where
         Ok(target) => target,
         Err(response) => {
             restart_gate::remember(&operation, response.clone());
-            report(&provider, channel, (command, requester), "refused");
+            report(&provider, channel, (command, requester, ""), "refused");
             drop(gate);
             return say(response).await;
         }
@@ -91,6 +93,8 @@ where
         warn().await?;
     }
     let requester = requester.to_string();
+    let at = target.as_ref().and_then(|it| it.record.location.as_ref());
+    let host = at.map(|at| at.host.clone()).unwrap_or_default();
     let (answer, answered) = tokio::sync::oneshot::channel::<()>();
     let (result, finished) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
@@ -101,6 +105,7 @@ where
             operation: operation.clone(),
             by: (command, requester.clone()),
             target,
+            switch,
         };
         let (response, failed) = std::panic::AssertUnwindSafe(restart(request))
             .catch_unwind()
@@ -113,7 +118,7 @@ where
         } else {
             "answered"
         };
-        report(&provider, channel, (command, requester.as_str()), outcome);
+        report(&provider, channel, (command, &requester, &host), outcome);
         let _ = result.send(response);
         // A failed restart answers first and withdraws its greeting after: a crash in between
         // leaves the greeting to its permit's refusal, never to a silent end.
@@ -138,14 +143,14 @@ fn busy(held: Option<std::time::Duration>) -> String {
     }
 }
 
-fn report(provider: &ProviderKind, channel: ChannelId, by: (&str, &str), outcome: &str) {
+fn report(provider: &ProviderKind, channel: ChannelId, by: (&str, &str, &str), outcome: &str) {
     tracing::info!(
         event = "discord_restart_triggered",
         channel_id = channel.get(),
         user_name = %by.1,
         command = %by.0,
         provider = provider.as_str(),
-        host = "herdr",
+        host = %by.2,
         outcome,
     );
 }
@@ -157,6 +162,8 @@ struct Request {
     operation: Operation,
     by: (&'static str, String),
     target: Option<Box<Target>>,
+    /// The session core the greeting's launch moves the channel to.
+    switch: Option<HostKind>,
 }
 
 /// The canonical row a restart acts on.
@@ -266,6 +273,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         operation,
         by,
         target,
+        switch,
     } = request;
     let epoch = Arc::new(epoch);
     let mailbox = shared.mailbox(channel);
@@ -343,6 +351,11 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             Applied::Cleared
         }
     });
+    if let Some(host) = switch
+        && let Ok(Applied::Vacant | Applied::Retired | Applied::Ended) = &ended
+    {
+        begin_switch(channel.get(), host);
+    }
     match ended {
         Ok(Applied::Cleared) => {
             if let Some(seed) = seed.take().filter(|_| own) {
@@ -505,8 +518,7 @@ async fn resume_inner(
         return Err(HostedResumeError::ActiveTurn);
     }
     let placed = target.record.location.as_ref().is_some_and(|location| {
-        location.host == "herdr"
-            && location.execution_node == request.execution_node
+        location.execution_node == request.execution_node
             && location.endpoint_config_key == request.endpoint_key
     });
     if target.row.session_id() != request.row_id
@@ -542,10 +554,10 @@ async fn resume_inner(
     let logical = target.record.owner.logical_key.clone();
     let expected_logical = logical.clone();
     let host_clear = tokio::task::spawn_blocking(move || {
-        use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
+        use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
         matches!(
             read_host_kind_marker(&logical),
-            HostKindMarker::Absent | HostKindMarker::Known(HostKind::Herdr)
+            HostKindMarker::Absent | HostKindMarker::Known(_)
         )
     })
     .await

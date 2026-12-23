@@ -354,7 +354,7 @@ impl Host {
                 .unwrap();
             let input = submitted.await.unwrap();
             let writer_reports_end = self.shared.provider == ProviderKind::Claude
-                && matches!(parent_policy(channel.get()), PolicyHost::Herdr { .. });
+                && matches!(parent_policy(channel.get()), PolicyHost::Hosted { .. });
             if let Some(reader) = reader {
                 let token = self
                     .shared

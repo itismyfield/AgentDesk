@@ -88,9 +88,9 @@ pub(super) async fn write_boundary(
     report.attempt("pg_boundary", write).await;
 }
 
-/// Ends a live Herdr execution's provider CLI through the terminate service, otherwise the managed
-/// process and tmux; the clear's transition guard is held until then (terminate takes its own).
-/// Unless the host is tmux, the stored Herdr row is ended first; a held host ends nothing else.
+/// Ends a live hosted execution's provider CLI through the terminate service, otherwise the managed
+/// process; the clear's transition guard is held until then (terminate takes its own).
+/// The stored execution is ended first; a held host ends nothing else.
 pub(super) async fn end_session(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -105,14 +105,17 @@ pub(super) async fn end_session(
 ) {
     let host = crate::services::discord::admin_host_guard::host_decision_of;
     let decision = host(shared, provider, channel_id.get()).await;
-    let herdr = decision.is_herdr();
     #[cfg(unix)]
-    if decision != crate::services::session_host::host_decision::HostDecision::Unconfigured {
+    let configured =
+        decision != crate::services::session_host::host_decision::HostDecision::Unconfigured;
+    let endpoint = decision.endpoint();
+    #[cfg(unix)]
+    if configured {
         use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-        if !herdr
+        if endpoint.is_none()
             && matches!(
                 parent_policy(channel_id.get()),
-                PolicyHost::Herdr {
+                PolicyHost::Hosted {
                     via_parent: Some(_),
                     ..
                 }
@@ -133,8 +136,8 @@ pub(super) async fn end_session(
         )
         .await
         {
-            // A channel's own Herdr endpoint with a legacy row ends its managed session as before.
-            HerdrEnd::NoExecution if herdr => {}
+            // A channel's own endpoint with a legacy row ends its managed session as before.
+            HerdrEnd::NoExecution if endpoint.is_some() => {}
             // Held: a legacy row or none does not confirm tmux either, so nothing is ended.
             HerdrEnd::NoExecution => {
                 report.end_unconfirmed = true;
@@ -151,18 +154,19 @@ pub(super) async fn end_session(
         &mut transition,
         clear_epoch,
     );
-    if !herdr
+    if endpoint.is_none()
         && *provider == ProviderKind::Antigravity
         && let Err(error) = crate::services::agy_acp::invalidate_selector(channel_id.get()).await
     {
         report.fail("agy_resident", &error);
     }
-    let row_end_confirmed = herdr
+    let row_end_confirmed = endpoint.is_some()
         || crate::services::turn_host::ExecutionMode::for_channel(provider, channel_id.get())
             == crate::services::turn_host::ExecutionMode::NonTerminal;
     report.end_unconfirmed |= !row_end_confirmed;
     if let Some(key) = session_key {
-        let close_row = stopped_turn && row_end_confirmed && transition.is_some() && !herdr;
+        let close_row =
+            stopped_turn && row_end_confirmed && transition.is_some() && endpoint.is_none();
         let finish = super::super::super::adk_session::finish_provider_reset;
         report
             .attempt("session_selector", || async {
@@ -302,7 +306,7 @@ pub(super) async fn end_herdr(
         }
     };
     let parent = match parent_policy(channel) {
-        PolicyHost::Herdr { via_parent, .. } => via_parent,
+        PolicyHost::Hosted { via_parent, .. } => via_parent,
         PolicyHost::Unknown(_) => return unconfirmed(report),
         PolicyHost::Unconfigured => None,
     };

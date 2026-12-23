@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{BootSessionHosts, SessionHostsConfig, configured_assignments};
+use crate::domain::host_observation::HostKind;
 
 pub(super) const SCHEMA: u64 = 1;
 
@@ -21,6 +22,16 @@ impl Projection {
         }
         // Approvals store resolved assignments independently of the current roster.
         hosts.herdr.default_endpoint = None;
+        for (host, section) in [
+            (HostKind::HerdrCore, &mut hosts.herdr_core),
+            (HostKind::Rex, &mut hosts.rex),
+        ] {
+            section.default_endpoint = None;
+            let assigned = boot.cores.iter().filter(|(_, core)| core.host == host);
+            section.channels = assigned
+                .map(|(id, core)| (id.to_string(), core.key.clone()))
+                .collect();
+        }
         hosts.tmux_channels.clear();
         hosts.herdr.channels = boot
             .channels
@@ -34,11 +45,11 @@ impl Projection {
     }
 
     pub(super) fn into_hosts(self) -> anyhow::Result<BootSessionHosts> {
+        let assigned = configured_assignments(&self.hosts)?;
         anyhow::ensure!(
-            self.hosts.herdr.default_endpoint.is_none() && self.hosts.tmux_channels.is_empty(),
+            assigned.default.is_none() && self.hosts.tmux_channels.is_empty(),
             "approval snapshot must contain resolved host assignments"
         );
-        let channels = configured_assignments(&self.hosts)?.herdr;
         anyhow::ensure!(
             self.local_node
                 .as_deref()
@@ -47,7 +58,8 @@ impl Projection {
         );
         Ok(BootSessionHosts {
             config: self.hosts,
-            channels,
+            channels: assigned.herdr,
+            cores: assigned.cores,
             local_node: self.local_node.map(|node| node.trim().to_owned()),
         })
     }

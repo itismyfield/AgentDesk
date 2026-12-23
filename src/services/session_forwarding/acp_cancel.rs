@@ -12,7 +12,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{HostedState, http_force::herdr_execution};
+use crate::db::dispatched_sessions::hosted_execution::{HostedState, http_force::placed_execution};
 use crate::services::agy_acp::relay::{CancelExecution, cancel_execution};
 
 const EXECUTION: &str = "x-agentdesk-acp-execution";
@@ -89,7 +89,7 @@ async fn locked_target(
         return Ok(None);
     }
     let identity = ["antigravity", "discord_channel", token, channel].map(|s| Some(s.to_owned()));
-    let record = herdr_execution(Some(raw), &identity)
+    let record = placed_execution(Some(raw), &identity)
         .filter(|record| record.state == HostedState::Bound && record.owner.owner_node == *owner)
         .ok_or_else(missed)?;
     let (log, dir) = record

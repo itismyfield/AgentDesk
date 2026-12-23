@@ -660,7 +660,6 @@ fn migration_file_store_old_schema_decodes_same_hosts_and_new_schema_is_not_corr
     let after = crate::services::session_host::HerdrRegistry::build(&decoded);
     assert!(!before.is_empty());
     assert_eq!(before.is_empty(), after.is_empty());
-    assert_eq!(before.sole_host().is_some(), after.sole_host().is_some());
     let HostedRecord::Known(row) = located(HostedState::Bound) else {
         panic!("fixture must contain a located Bound record");
     };

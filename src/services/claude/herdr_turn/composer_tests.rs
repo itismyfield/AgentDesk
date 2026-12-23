@@ -785,9 +785,8 @@ const WORKSPACE_TRUST: &str = "Quick safety check\nAccessing workspace:\n\n/tmp/
 #[test]
 fn session_paused_screen_holds_the_first_key() {
     use crate::services::claude_tui::busy_inject::Screen;
-    use crate::services::claude_tui::dialog::DialogKind;
+    use crate::services::claude_tui::dialog::{DialogKind, dialog_kind};
     use crate::services::claude_tui::readiness::{self, WaitCause};
-    use crate::services::session_host::HostSessionRef;
     use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
     use serde_json::json;
 
@@ -999,14 +998,7 @@ Sonnet 5.5's safeguards flagged this session.
         assert_eq!(reads.count(), 2, "{name}");
         assert_eq!(captures(), kept, "{name}: kept once while paused");
         rig.answer("pane.read", read("visible", &screen));
-        let registry = herdr_endpoints();
-        let host = registry.sole_host_for_test().unwrap();
-        assert_eq!(
-            host.capture_claude_dialog(HostSessionRef::herdr_pane(PANE))
-                .unwrap(),
-            kind,
-            "{name}"
-        );
+        assert_eq!(dialog_kind(&target.capture(0).unwrap()), kind, "{name}");
         if kind == Some(DialogKind::SessionPaused) {
             use std::os::unix::fs::MetadataExt;
             let meta = std::fs::metadata(&path).unwrap();

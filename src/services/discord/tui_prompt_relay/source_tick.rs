@@ -64,12 +64,16 @@ pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) -> Vec<ClaudeI
             &tmux_session_name,
             RelayEmissionKind::Poll,
         ) else {
-            // A verified Herdr source can exist before its watcher is attached.
+            // A verified hosted source can exist before its watcher is attached.
             if let Some(channel) =
                 crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(
                     &tmux_session_name,
                 )
-                .filter(|channel| crate::services::session_host::thread_host::runs_herdr(*channel))
+                .filter(|channel| {
+                    crate::services::session_host::thread_host::current_execution_cached(*channel)
+                        .endpoint()
+                        .is_some()
+                })
             {
                 super::super::subagent_card::observe(
                     shared,

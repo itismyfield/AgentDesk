@@ -333,10 +333,6 @@ fn boot_entries_select_approved_hosts_pg() {
                 let before = crate::services::session_host::HerdrRegistry::build(&old);
                 let after = crate::services::session_host::HerdrRegistry::build(boot);
                 assert_eq!(before.is_empty(), after.is_empty());
-                assert_eq!(
-                    before.sole_host_for_test().is_some(),
-                    after.sole_host_for_test().is_some()
-                );
                 let mut row = record(&owner("41"), "registry", HostedState::Bound);
                 row.location.as_mut().unwrap().socket_addr =
                     root.join("old.sock").display().to_string();
@@ -356,7 +352,7 @@ fn boot_entries_select_approved_hosts_pg() {
             assert_eq!(health["configured_channels"], serde_json::json!(["41"]));
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 41, vacant).await,
-                TurnHost::Herdr(_)
+                TurnHost::Hosted(_)
             ));
             assert!(matches!(
                 for_observation(Some(&pool), &Codex, 42, vacant).await,
@@ -365,7 +361,7 @@ fn boot_entries_select_approved_hosts_pg() {
             let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 43, vacant).await,
-                TurnHost::Herdr(_)
+                TurnHost::Hosted(_)
             ));
             if entry != "cli" {
                 let Loaded::Known(approved, None) = store.load() else {

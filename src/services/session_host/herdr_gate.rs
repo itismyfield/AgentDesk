@@ -116,8 +116,6 @@ const CANCEL_KEYS: &[&str] = &["esc", "ctrl+c"];
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 
-use super::herdr_host::typed_key_name as herdr_key;
-
 #[derive(Default)]
 struct ExecutionFence {
     state: Mutex<(bool, bool)>, // active permit, closing
@@ -175,6 +173,11 @@ pub fn restore_execution_fence(stored: &HostedExecution) -> bool {
     {
         return false;
     }
+    recorded_fence(location, &stored.execution_nonce);
+    true
+}
+
+fn recorded_fence(location: &HostedLocation, nonce: &str) -> Arc<ExecutionFence> {
     fence_at((
         location.execution_node.clone(),
         location.endpoint_config_key.clone(),
@@ -183,9 +186,26 @@ pub fn restore_execution_fence(stored: &HostedExecution) -> bool {
             .into_owned(),
         location.named_session.clone(),
         location.pane_id.clone(),
-        stored.execution_nonce.clone(),
-    ));
-    true
+        nonce.to_string(),
+    ))
+}
+
+/// Shuts an execution on a session core to further input until its end is confirmed.
+pub fn close_recorded(
+    location: &HostedLocation,
+    nonce: &str,
+) -> Result<TerminationFence, HerdrGateRefusal> {
+    recorded_fence(location, nonce).exclude_termination()
+}
+
+/// Runs one input to an execution on a session core while no close of it can start.
+pub fn admit_recorded<R>(
+    location: &HostedLocation,
+    nonce: &str,
+    input: impl FnOnce() -> R,
+) -> Result<R, HerdrGateRefusal> {
+    let _permit = recorded_fence(location, nonce).acquire(Mutation::Input)?;
+    Ok(input())
 }
 
 impl ExecutionFence {
@@ -649,19 +669,8 @@ impl HerdrTarget {
 
     pub(crate) fn send_keys(&self, keys: &[HostKey]) -> Result<HostMutation, HostError> {
         let pane_id = self.0.pane.clone();
-        let keys = keys.iter().map(|key| herdr_key(*key).to_string()).collect();
+        let keys = keys.iter().map(|key| key.as_str().to_string()).collect();
         self.send_pinned(HerdrRequest::PaneSendKeys { pane_id, keys })
-    }
-
-    #[cfg(unix)]
-    pub fn pinned_key_host(&self) -> impl super::InteractiveSessionHost {
-        use super::{herdr_host::HerdrHost, herdr_registry::Shared};
-
-        HerdrHost::with_pinned_keys(
-            self.0.endpoint.clone(),
-            Shared::new(self.0.transport.clone()),
-            self.clone(),
-        )
     }
 
     /// The stop owner already pinned Cancel; sending Escape consumes that same judgment.

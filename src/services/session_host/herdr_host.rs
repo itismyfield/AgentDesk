@@ -6,14 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(unix)]
 use super::herdr::contract::ServerWitness;
 use super::herdr::contract::{self, HerdrTransport, Witnessed};
-use super::herdr::model::{
-    ControlPlane, ENDPOINT_MISSING, HerdrCall, HerdrEndpoint, HerdrObservation, HerdrRequest,
-};
+use super::herdr::model::{ControlPlane, HerdrCall, HerdrEndpoint, HerdrObservation, HerdrRequest};
 use super::herdr::observe::{self, RestoreUnverified};
-use super::model::{
-    HostCapabilities, HostError, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
-    HostSessionRef,
-};
+use super::model::{HostError, HostKind, HostLiveness, HostPresence, HostSessionRef};
 use super::traits::InteractiveSessionHost;
 
 pub use super::idle_cleanup::{
@@ -25,23 +20,6 @@ pub struct HerdrHost<T: HerdrTransport> {
     endpoint: HerdrEndpoint,
     transport: T,
     next_id: AtomicU64,
-    pinned_key_target: Option<super::HerdrTarget>,
-}
-
-/// Herdr writes the typed Enter key as a carriage return.
-pub(super) fn typed_key_name(key: super::HostKey) -> &'static str {
-    use super::HostKey;
-    match key {
-        HostKey::Enter => "enter",
-        HostKey::Escape => "esc",
-        HostKey::CtrlU => "ctrl+u",
-        HostKey::CtrlE => "ctrl+e",
-        HostKey::Left => "left",
-        HostKey::Right => "right",
-        HostKey::Up => "up",
-        HostKey::Down => "down",
-        HostKey::Backspace => "backspace",
-    }
 }
 
 fn pane_id(session: HostSessionRef<'_>) -> Result<&str, HostError> {
@@ -49,14 +27,6 @@ fn pane_id(session: HostSessionRef<'_>) -> Result<&str, HostError> {
         return Err(HostError::Unsupported(session.kind, "herdr_pane_target"));
     }
     Ok(session.name)
-}
-
-const INPUT_GATED: &str = "herdr_input_goes_through_its_mutation_gate";
-
-fn gated() -> Result<HostMutation, HostError> {
-    Ok(HostMutation::Refused(HostRefusal::Precondition(
-        INPUT_GATED.to_string(),
-    )))
 }
 
 impl<T: HerdrTransport> HerdrHost<T> {
@@ -70,19 +40,6 @@ impl<T: HerdrTransport> HerdrHost<T> {
             endpoint,
             transport,
             next_id: AtomicU64::new(1),
-            pinned_key_target: None,
-        }
-    }
-
-    #[cfg(unix)]
-    pub(super) fn with_pinned_keys(
-        endpoint: HerdrEndpoint,
-        transport: T,
-        target: super::HerdrTarget,
-    ) -> Self {
-        Self {
-            pinned_key_target: Some(target),
-            ..Self::new(endpoint, transport)
         }
     }
 
@@ -143,18 +100,6 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         HostKind::Herdr
     }
 
-    fn capabilities(&self) -> HostCapabilities {
-        HostCapabilities {
-            idle_cleanup: cfg!(unix),
-            send_text: false,
-            send_keys: self.pinned_key_target.is_some(),
-            interrupt: false,
-            capture_screen: true,
-            current_working_dir: true,
-            execution_pid: true,
-        }
-    }
-
     fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
         self.observe_pane(session).0.presence()
     }
@@ -163,33 +108,12 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         self.observe(session).liveness()
     }
 
-    fn send_text(&self, _: HostSessionRef<'_>, _: &str) -> Result<HostMutation, HostError> {
-        gated()
-    }
-
-    fn send_keys(
-        &self,
-        session: HostSessionRef<'_>,
-        keys: &[&str],
-    ) -> Result<HostMutation, HostError> {
-        if let Some(target) = &self.pinned_key_target {
-            if session == HostSessionRef::herdr_pane(target.pane_id()) && keys == ["Escape"] {
-                return target.interrupt();
-            }
-            target.discard_pin();
-        }
-        gated()
-    }
-
-    fn interrupt(&self, _: HostSessionRef<'_>) -> Result<HostMutation, HostError> {
-        gated()
-    }
-
     fn capture_screen(
         &self,
         session: HostSessionRef<'_>,
-        scroll_back: i32,
+        history_lines: u32,
     ) -> Result<String, HostError> {
+        let scroll_back = -i32::try_from(history_lines).unwrap_or(i32::MAX);
         let request = |pane_id: String| contract::capture_request(&pane_id, scroll_back);
         self.exchange(session, request, contract::capture_result)
     }
@@ -205,10 +129,6 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
         let request = |pane_id| HerdrRequest::PaneProcessInfo { pane_id };
         self.exchange(session, request, contract::execution_pid_result)
-    }
-    #[cfg(unix)]
-    fn verify_stale_turn_execution(&self, target: &super::HerdrTarget) -> bool {
-        target.execution_alive()
     }
 }
 
@@ -345,92 +265,6 @@ fn workspace_idle_time(
     (idle > minimum_idle).then_some(idle)
 }
 
-/// What `host_for(Herdr)` returns: no endpoint, so every call fails without I/O.
-pub(crate) struct UnconfiguredHerdrHost;
-
-fn no_endpoint<R>() -> Result<R, HostError> {
-    Err(HostError::Unsupported(HostKind::Herdr, ENDPOINT_MISSING))
-}
-
-impl InteractiveSessionHost for UnconfiguredHerdrHost {
-    fn kind(&self) -> HostKind {
-        HostKind::Herdr
-    }
-
-    fn capabilities(&self) -> HostCapabilities {
-        HostCapabilities::default()
-    }
-
-    fn presence(&self, _session: HostSessionRef<'_>) -> HostPresence {
-        HostPresence::ProbeFailed
-    }
-
-    fn liveness(&self, _session: HostSessionRef<'_>) -> HostLiveness {
-        HostLiveness::ProbeError
-    }
-
-    fn send_text(
-        &self,
-        _session: HostSessionRef<'_>,
-        _text: &str,
-    ) -> Result<HostMutation, HostError> {
-        no_endpoint()
-    }
-
-    fn send_keys(
-        &self,
-        _session: HostSessionRef<'_>,
-        _keys: &[&str],
-    ) -> Result<HostMutation, HostError> {
-        no_endpoint()
-    }
-
-    fn interrupt(&self, _session: HostSessionRef<'_>) -> Result<HostMutation, HostError> {
-        no_endpoint()
-    }
-
-    fn capture_screen(
-        &self,
-        _session: HostSessionRef<'_>,
-        _scroll_back: i32,
-    ) -> Result<String, HostError> {
-        no_endpoint()
-    }
-
-    fn current_working_dir(
-        &self,
-        _session: HostSessionRef<'_>,
-    ) -> Result<Option<PathBuf>, HostError> {
-        no_endpoint()
-    }
-
-    fn execution_pid(&self, _session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        no_endpoint()
-    }
-}
-
 #[cfg(test)]
 #[path = "herdr_host_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[cfg(windows)]
-mod windows_tests {
-    use super::*;
-
-    #[test]
-    fn an_unconfigured_herdr_host_refuses_every_operation() {
-        let host = UnconfiguredHerdrHost;
-        let pane = HostSessionRef::herdr_pane("w1-1");
-        let missing = || HostError::Unsupported(HostKind::Herdr, ENDPOINT_MISSING);
-        assert_eq!(host.capabilities(), HostCapabilities::default());
-        assert_eq!(host.presence(pane), HostPresence::ProbeFailed);
-        assert_eq!(host.liveness(pane), HostLiveness::ProbeError);
-        assert_eq!(host.send_text(pane, "x"), Err(missing()));
-        assert_eq!(host.send_keys(pane, &["C-c"]), Err(missing()));
-        assert_eq!(host.interrupt(pane), Err(missing()));
-        assert_eq!(host.capture_screen(pane, 0), Err(missing()));
-        assert_eq!(host.current_working_dir(pane), Err(missing()));
-        assert_eq!(host.execution_pid(pane), Err(missing()));
-    }
-}

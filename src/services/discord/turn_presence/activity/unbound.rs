@@ -160,11 +160,11 @@ fn registered_endpoint(
     registration: u64,
 ) -> Result<Option<&ChannelEndpoint>, &'static str> {
     match policy {
-        PolicyHost::Herdr {
+        PolicyHost::Hosted {
             via_parent: Some(parent),
             ..
         } if *parent != registration => Err("herdr_owner_mismatch"),
-        PolicyHost::Herdr { endpoint, .. } => Ok(Some(endpoint)),
+        PolicyHost::Hosted { endpoint, .. } => Ok(Some(endpoint)),
         PolicyHost::Unknown(_) => Err("host_unresolved"),
         PolicyHost::Unconfigured => Ok(None),
     }
@@ -321,13 +321,7 @@ fn herdr_record_at(
         && record.state == state
         && record.owner == *owner
         && match (&record.location, &record.expected) {
-            (Some(at), _) => {
-                at.host == "herdr"
-                    && at.execution_node == endpoint.execution_node
-                    && at.endpoint_config_key == endpoint.key
-                    && at.socket_addr == endpoint.socket_path.to_string_lossy()
-                    && at.named_session == endpoint.herdr_session
-            }
+            (Some(at), _) => at.is_at(endpoint),
             // A create proven unsent retires its execution before any pane existed.
             (None, None) => state == HostedState::Retired,
             (None, Some(_)) => false,

@@ -53,8 +53,9 @@ fn check(missing: bool, shell: bool, provider: ProviderKind) {
         let _runtime = runtime.enter();
         reconnect_restarted_herdr_with_shared(&shared, &provider);
     } else if shell {
-        use crate::services::herdr_launch::retire::{self, RetireRefusal, Scope};
-        let result = runtime.block_on(retire::observed(&pool, &row, Scope::Missing));
+        use crate::services::herdr_launch::retire::{RetireRefusal, Scope};
+        use crate::services::session_host::registry;
+        let result = runtime.block_on(registry::retire(&pool, &row, Scope::Missing));
         assert!(
             matches!(
                 result,

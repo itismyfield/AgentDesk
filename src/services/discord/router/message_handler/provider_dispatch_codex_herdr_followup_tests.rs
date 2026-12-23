@@ -519,11 +519,7 @@ fn retire_exited(fx: &Fixture) {
         let HostedRecord::Known(record) = &row.record else {
             panic!("missing execution")
         };
-        let target = session_host::herdr_endpoints().target(record).unwrap();
-        assert_eq!(
-            execution_end(target, record.clone()).await,
-            ExecutionEnd::Ended
-        );
+        assert_eq!(execution_end(record.clone()).await, ExecutionEnd::Ended);
         retire_confirmed(&fx.pool, &row, record).await.unwrap();
     });
 }

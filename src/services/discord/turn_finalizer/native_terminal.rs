@@ -96,15 +96,12 @@ async fn ended(
     if target["execution_nonce"] != record.execution_nonce
         || target["owner"] != record.owner.logical_key
         || target["root"] != at.socket_addr
-        || at.host != "herdr"
+        || target["host"] != at.host
         || record.owner.provider != "claude"
     {
         return Err("native terminal execution superseded".into());
     }
-    let host = crate::services::session_host::herdr_endpoints()
-        .target(&record)
-        .ok_or_else(unconfirmed)?;
-    match execution_end(host, record).await {
+    match execution_end(record).await {
         ExecutionEnd::Ended => Ok(()),
         _ => Err(unconfirmed()),
     }

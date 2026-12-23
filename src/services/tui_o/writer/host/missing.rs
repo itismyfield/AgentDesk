@@ -407,7 +407,7 @@ fn pending_predecessor_needs_retry(
 fn configured_herdr(channel: u64) -> Option<crate::config::session_hosts::ChannelEndpoint> {
     use crate::services::session_host::thread_host::{self, PolicyHost};
     match thread_host::parent_policy(channel) {
-        PolicyHost::Herdr {
+        PolicyHost::Hosted {
             endpoint,
             via_parent: None,
         } => Some(endpoint),

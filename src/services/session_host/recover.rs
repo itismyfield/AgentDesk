@@ -3,7 +3,6 @@
 
 use super::herdr::contract::ServerWitness;
 use super::herdr_gate::{HerdrPaneView, PaneProvider, PaneReading};
-use super::model::HostKind;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, ProcessStamp,
 };
@@ -141,10 +140,10 @@ impl HerdrExecutionReader for SocketHerdrReader {
     }
 }
 
-/// The session's `.host_kind` marker as its reader classified it.
+/// The session's `.host_kind` marker against the host its record names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HerdrMarkerEvidence {
-    Herdr,
+    Recorded,
     OtherHost,
     /// Absent, unreadable or unrecognized.
     Lost,
@@ -238,7 +237,7 @@ pub fn compare_herdr_execution(
     ];
     // A lost marker keeps only a confirmed process replacement on this endpoint and pane.
     let trusted = |kind: &HerdrMismatch| {
-        current.marker == HerdrMarkerEvidence::Herdr || *kind != HerdrMismatch::OtherNonce
+        current.marker == HerdrMarkerEvidence::Recorded || *kind != HerdrMismatch::OtherNonce
     };
     let replaced = checks
         .iter()
@@ -253,18 +252,6 @@ pub fn compare_herdr_execution(
         return Unknown(HerdrUnknown::NotObserved);
     }
     Match
-}
-
-/// A durable execution (owner, location, expected) and the witness reading its endpoint now.
-pub struct HostRecover<'a> {
-    record: &'a HostedExecution,
-    witness: &'a dyn HerdrExecutionReader,
-}
-
-impl<'a> HostRecover<'a> {
-    pub fn herdr(record: &'a HostedExecution, witness: &'a dyn HerdrExecutionReader) -> Self {
-        Self { record, witness }
-    }
 }
 
 /// The stored execution as read now. Only `SameExecution` is that execution; the row's owner
@@ -288,23 +275,20 @@ pub fn recover_in_effect() -> bool {
     IN_PORT.get()
 }
 
-pub(super) fn recover(kind: HostKind, request: HostRecover<'_>) -> HostRecovery {
+/// Reads a durable execution on its stored endpoint again; nothing is created, sent or closed.
+pub fn recover(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> HostRecovery {
     #[cfg(any(test, feature = "test-support"))]
     let entered = IN_PORT.replace(true);
-    let recovery = match kind {
-        HostKind::Herdr => read_herdr(request.record, request.witness),
-        // Only a Herdr execution keeps a stored location to read again.
-        HostKind::Process => HostRecovery::Unknown(HerdrUnknown::ProbeFailed),
-    };
+    let recovery = read_stored(record, witness);
     #[cfg(any(test, feature = "test-support"))]
     IN_PORT.set(entered);
-    tracing::debug!(?kind, ?recovery, "host recover read");
+    tracing::debug!(?recovery, "host recover read");
     recovery
 }
 
 /// The record stays the expectation: nothing observed is stored, and a pane is read only on the
 /// stored endpoint.
-fn read_herdr(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> HostRecovery {
+fn read_stored(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> HostRecovery {
     use HerdrUnknown::{EndpointChanged, NoStoredEvidence, ProbeFailed};
     let (Some(stored), Some(_)) = (&record.location, &record.expected) else {
         return HostRecovery::Unknown(NoStoredEvidence);
@@ -333,7 +317,7 @@ fn read_herdr(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> H
         binding_nonce: evidence.binding_nonce,
         root: evidence.root,
         provider_process: evidence.provider_process,
-        marker: marker_evidence(&record.owner.logical_key),
+        marker: marker_evidence(&record.owner.logical_key, &stored.host),
     };
     match compare_herdr_execution(record, &current) {
         HerdrExecutionMatch::Match => HostRecovery::SameExecution,
@@ -345,9 +329,9 @@ fn read_herdr(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> H
     }
 }
 
-fn marker_evidence(logical_key: &str) -> HerdrMarkerEvidence {
+fn marker_evidence(logical_key: &str, host: &str) -> HerdrMarkerEvidence {
     match read_host_kind_marker(logical_key) {
-        HostKindMarker::Known(HostKind::Herdr) => HerdrMarkerEvidence::Herdr,
+        HostKindMarker::Known(kind) if kind.as_str() == host => HerdrMarkerEvidence::Recorded,
         HostKindMarker::Known(_) => HerdrMarkerEvidence::OtherHost,
         _ => HerdrMarkerEvidence::Lost,
     }

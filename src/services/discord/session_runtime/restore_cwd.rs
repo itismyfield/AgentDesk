@@ -395,13 +395,14 @@ pub(super) async fn restore_hosted_cwd(
     let observed_cwd = ids.cwd.as_deref();
     let expected = serde_json::to_value(record).map_err(|_| ())?;
     let record = record.clone();
-    let endpoints = crate::services::session_host::herdr_endpoints();
+    use crate::services::session_host::{herdr_endpoints, registry::CoreExecution};
+    let endpoints = herdr_endpoints();
     let probe = tokio::task::spawn_blocking(move || {
-        endpoints
-            .working_dir(&record)?
-            .into_os_string()
-            .into_string()
-            .ok()
+        let live = match CoreExecution::of(&record) {
+            Some(core) => core.working_dir(),
+            None => endpoints.working_dir(&record),
+        };
+        live?.into_os_string().into_string().ok()
     });
     let live = before_deadline(deadline, probe)
         .await

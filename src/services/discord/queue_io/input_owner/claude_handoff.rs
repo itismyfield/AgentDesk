@@ -19,7 +19,7 @@ pub fn bound_herdr(
         .as_ref()
         .filter(|_| record.state == HostedState::Bound)?;
     let pane = crate::services::session_host::herdr_endpoints().target(record)?;
-    let target = serde_json::json!({"host":"herdr","owner":record.owner.logical_key,"root":at.socket_addr,"execution_nonce":record.execution_nonce});
+    let target = serde_json::json!({"host":at.host,"owner":record.owner.logical_key,"root":at.socket_addr,"execution_nonce":record.execution_nonce});
     Some((pane, format!("{}#{}", at.socket_addr, at.pane_id), target))
 }
 
@@ -31,7 +31,7 @@ pub fn observe_busy(
     token_hash: &str,
 ) -> BusyObservation {
     let plan = match host {
-        TurnHost::Herdr(plan) => plan,
+        TurnHost::Hosted(plan) => plan,
         // Lifecycle refusals and returns keep the existing driver's recovery policy.
         TurnHost::NonTerminal | TurnHost::StreamJson | TurnHost::Refused(_) => {
             return BusyObservation::only(BusyState::Idle);

@@ -19,8 +19,8 @@ pub(in crate::services::discord::router::message_handler::provider_dispatch) fn 
             let previous = &attempt["target"];
             attempt["provider"] == "codex"
                 && owns
-                && previous["host"] == "herdr"
-                && target["host"] == "herdr"
+                && previous["host"].is_string()
+                && previous["host"] == target["host"]
                 && previous["owner"] == target["owner"]
                 && previous["root"].is_string()
                 && previous["root"] == target["root"]

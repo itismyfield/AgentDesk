@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::host_observation::HostKind;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndpointMode {
@@ -17,6 +19,10 @@ pub enum EndpointMode {
 pub struct SessionHostsConfig {
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub herdr: HerdrSection,
+    #[serde(default, skip_serializing_if = "crate::config::is_default")]
+    pub herdr_core: CoreSection,
+    #[serde(default, skip_serializing_if = "crate::config::is_default")]
+    pub rex: CoreSection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tmux_channels: Vec<String>,
 }
@@ -34,6 +40,48 @@ pub struct HerdrSection {
     pub idle_workspace_minutes: Option<u64>,
 }
 
+/// The session cores of one kind, one for each node that runs it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreSection {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub endpoints: BTreeMap<String, CoreConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreConfig {
+    pub execution_node: String,
+    pub socket_path: PathBuf,
+}
+
+impl SessionHostsConfig {
+    pub(super) fn cores(&self) -> [(HostKind, &CoreSection); 2] {
+        [
+            (HostKind::HerdrCore, &self.herdr_core),
+            (HostKind::Rex, &self.rex),
+        ]
+    }
+
+    pub(super) fn core_endpoints(&self) -> impl Iterator<Item = ChannelEndpoint> {
+        self.cores().into_iter().flat_map(|(host, section)| {
+            let endpoints = section.endpoints.iter();
+            endpoints.map(move |(key, core)| ChannelEndpoint {
+                host,
+                key: key.clone(),
+                execution_node: core.execution_node.trim().to_owned(),
+                socket_path: core.socket_path.clone(),
+                herdr_home: PathBuf::new(),
+                herdr_session: String::new(),
+            })
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointConfig {
@@ -48,8 +96,11 @@ pub struct EndpointConfig {
     pub herdr_session: String,
 }
 
+/// Where a channel's sessions run. A session core has no `herdr_home`, and its `herdr_session` is
+/// the channel's own session name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelEndpoint {
+    pub host: HostKind,
     pub key: String,
     pub execution_node: String,
     pub socket_path: PathBuf,
@@ -61,6 +112,7 @@ pub struct ChannelEndpoint {
 pub struct BootSessionHosts {
     pub(super) config: SessionHostsConfig,
     pub(super) channels: BTreeMap<u64, ChannelEndpoint>,
+    pub(super) cores: BTreeMap<u64, ChannelEndpoint>,
     pub(super) local_node: Option<String>,
 }
 
@@ -121,8 +173,27 @@ pub fn has_herdr_endpoint(channel: u64) -> bool {
     with_boot(|boot| boot.is_some_and(|boot| boot.herdr_endpoint(channel).is_some()))
 }
 
+/// The session core the configuration gives `channel`.
+pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
+    with_boot(|boot| boot.and_then(|boot| boot.cores.get(&channel)).cloned())
+}
+
+/// Every session core this node runs, at most one of each kind.
+pub fn local_cores() -> Vec<ChannelEndpoint> {
+    with_boot(|boot| {
+        let Some((boot, node)) = boot.zip(boot.and_then(BootSessionHosts::local_node)) else {
+            return Vec::new();
+        };
+        let cores = boot.config.core_endpoints();
+        cores.filter(|core| core.execution_node == node).collect()
+    })
+}
+
 pub(crate) fn configured_channel_ids() -> Vec<String> {
-    let ids = |boot: &BootSessionHosts| boot.channels().keys().map(u64::to_string).collect();
+    let ids = |boot: &BootSessionHosts| {
+        let ids = boot.channels.keys().chain(boot.cores.keys());
+        ids.map(u64::to_string).collect()
+    };
     with_boot(|boot| boot.map_or_else(Vec::new, ids))
 }
 

@@ -287,12 +287,13 @@ where
             return Ok(());
         }
         #[cfg(unix)]
-        HostDecision::Herdr { .. } => {
+        HostDecision::Hosted { .. } => {
             return herdr::run(
                 data.shared.clone(),
                 data.provider.clone(),
                 channel_id,
                 (&operation_id.to_string(), command_name, user_name),
+                None,
                 || async {
                     if mailbox_has_active_turn(&data.shared, channel_id).await {
                         say("⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.".into()).await?;
@@ -304,7 +305,7 @@ where
             .await;
         }
         #[cfg(not(unix))]
-        HostDecision::Herdr { .. } => {}
+        HostDecision::Hosted { .. } => {}
         HostDecision::Unconfigured => {}
     }
     let action = resolve_restart_action(&data.shared, channel_id).await;

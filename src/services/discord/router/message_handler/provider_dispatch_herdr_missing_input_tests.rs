@@ -97,7 +97,7 @@ fn idle_case(stop: bool) {
             Some(&key),
         )
         .await;
-        let TurnHost::Herdr(plan) = &host else {
+        let TurnHost::Hosted(plan) = &host else {
             panic!("the actual idle start is admitted on Herdr");
         };
         assert!(

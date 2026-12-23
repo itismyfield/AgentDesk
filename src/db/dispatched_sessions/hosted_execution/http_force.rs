@@ -1,20 +1,16 @@
-//! Row reads and the writes an HTTP force cancel or a user clear of a Herdr execution makes around
+//! Row reads and the writes an HTTP force cancel or a user clear of a hosted execution makes around
 //! the P11 terminate service; each is bound to the row id and execution it was given.
 use super::*;
 
-/// The execution a cancel's selected row records, when it is a Herdr record its row owns.
-pub fn herdr_execution(
+/// The placed execution a cancel's selected row records, when its row owns it.
+pub fn placed_execution(
     raw: Option<&Value>,
     identity: &[Option<String>; 4],
 ) -> Option<HostedExecution> {
     let HostedRecord::Known(record) = HostedRecord::decode(raw) else {
         return None;
     };
-    let herdr = record
-        .location
-        .as_ref()
-        .is_some_and(|l| l.host == HERDR_HOST);
-    (herdr && owner_matches_row(&record.owner, identity)).then_some(record)
+    (record.location.is_some() && owner_matches_row(&record.owner, identity)).then_some(record)
 }
 
 /// The row's active dispatch; a missing row is an error, never an idle one.

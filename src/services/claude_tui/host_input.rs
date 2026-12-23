@@ -764,7 +764,7 @@ mod spy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::session_host::{HostError, HostMutation, SubmitOutcome};
+    use crate::services::session_host::{HostError, HostMutation, herdr_written};
 
     /// Only a refusal or an unsent transport error proves a failed first Herdr write left nothing.
     #[test]
@@ -772,7 +772,7 @@ mod tests {
         use crate::services::session_host::HostRefusal;
         let run = |result| InputRun::Indeterminate {
             confirmed: 0,
-            cause: StopCause::Send(SubmitOutcome::herdr_written(result).unwrap_err()),
+            cause: StopCause::Send(herdr_written(result).unwrap_err()),
         };
         assert!(run(Ok(HostMutation::Refused(HostRefusal::TargetMissing))).unsent());
         assert!(run(Err(HostError::Transport("socket".into()))).unsent());

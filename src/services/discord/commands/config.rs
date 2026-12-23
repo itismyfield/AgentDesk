@@ -326,11 +326,10 @@ pub(super) mod provider_settings;
 #[cfg(test)]
 pub(in crate::services::discord) use effort::channel_model_and_effort;
 pub(in crate::services::discord) use effort::{
-    channel_effort_level, effort_entry_choices, herdr_now, update_channel_effort,
-    validate_effort_entry,
+    channel_effort_level, effort_entry_choices, update_channel_effort, validate_effort_entry,
 };
 pub(in crate::services::discord) use provider_settings::{
-    herdr_codex, update_channel_fast_mode, update_channel_model_override,
+    session_endpoint, update_channel_fast_mode, update_channel_model_override,
 };
 
 pub(in crate::services::discord) fn would_channel_model_override_change(

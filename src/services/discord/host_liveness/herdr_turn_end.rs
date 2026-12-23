@@ -5,7 +5,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
 use crate::services::discord::inflight::save_store::identity_gate::runtime_stamp::herdr_terminal_admission::observed_own_terminal;
 use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
-use crate::services::session_host::herdr_endpoints;
+use crate::services::session_host::{herdr_endpoints, registry::CoreExecution};
 
 pub(in crate::services::discord) async fn confirmed(
     shared: &SharedData,
@@ -77,15 +77,14 @@ pub(in crate::services::discord) async fn confirmed(
 
     // The execution's exit is separate evidence from its transcript or composer.
     match record.state {
-        HostedState::Bound => {
-            let target = herdr_endpoints().target(&record)?;
-            (execution_end(target, record).await == ExecutionEnd::Ended).then_some(())
-        }
-        HostedState::Retired => {
+        HostedState::Retired if CoreExecution::of(&record).is_none() => {
             let probe = herdr_endpoints().retired_probe(&record)?;
             tokio::task::spawn_blocking(move || probe.observe().ok().map(|_| ()))
                 .await
                 .ok()?
+        }
+        HostedState::Bound | HostedState::Retired => {
+            (execution_end(record).await == ExecutionEnd::Ended).then_some(())
         }
         HostedState::Pending => None,
     }

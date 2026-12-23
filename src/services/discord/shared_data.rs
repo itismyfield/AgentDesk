@@ -133,6 +133,13 @@ impl crate::services::tui_prompt_dedupe::hosted_source::AdoptionRuntime for Shar
     fn token_hash(&self) -> &str {
         &self.token_hash
     }
+
+    async fn execution_alive(
+        &self,
+        record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    ) -> bool {
+        crate::services::session_host::registry::execution_alive(record).await
+    }
 }
 
 // Fixtures customize immutable inputs before sharing their sole runtime owner.

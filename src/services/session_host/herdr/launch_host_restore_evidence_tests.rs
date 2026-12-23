@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::herdr_launch::clear_epoch;
-use crate::services::session_host::{HostCreate, HostKind, host_for};
+use crate::services::session_host::{HostCreate, create_herdr};
 
 const RESTORE_OWNER_CHANNEL: &str = "900000000084781001";
 
@@ -50,8 +50,7 @@ pub(super) fn create(
         command: format!("/bin/sh {}", script.display()),
         restore_off_witness: witness,
     };
-    let pane = match host_for(HostKind::Herdr)
-        .create(HostCreate::herdr_for_test(host, &request, &permit))
+    let pane = match create_herdr(HostCreate::herdr_for_test(host, &request, &permit))
         .into_herdr_for_test()
     {
         HerdrCreateOutcome::Created { pane_id } => pane_id,

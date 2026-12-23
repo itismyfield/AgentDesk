@@ -102,7 +102,7 @@ fn b2b_row(f: &Fixture) -> crate::services::discord::inflight::InflightTurnState
     row.turn_nonce = Some(episode.turn_nonce.clone());
     row.born_generation = episode.generation;
     match source.execution().unwrap() {
-        Execution::Herdr(nonce) => row.hosted_execution_nonce = Some(nonce.into()),
+        Execution::Hosted(nonce) => row.hosted_execution_nonce = Some(nonce.into()),
         Execution::Tmux { nonce, .. } => row.tmux_execution_nonce = Some(nonce.into()),
     }
     crate::services::discord::inflight::save_inflight_state(&row).unwrap();

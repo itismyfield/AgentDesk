@@ -19,7 +19,7 @@ pub fn start_launched_turn(
     if state.silent_turn {
         return;
     }
-    let tui = matches!(host, TurnHost::Herdr(_))
+    let tui = matches!(host, TurnHost::Hosted(_))
         && matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
     start(shared, http, provider, state, tui);
 }

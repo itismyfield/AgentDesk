@@ -8,10 +8,12 @@ use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
+use crate::config::session_hosts::boot::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
     resolve_session_row_pg,
 };
+use crate::domain::host_observation::HostKind;
 
 #[path = "hosted_execution/derive.rs"]
 pub mod derive;
@@ -46,7 +48,6 @@ pub fn idle_cleanup_channel_scope() -> String {
 }
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
-const HERDR_HOST: &str = "herdr";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,6 +78,16 @@ pub struct HostedLocation {
     pub socket_addr: String,
     pub named_session: String,
     pub pane_id: String,
+}
+
+impl HostedLocation {
+    pub fn is_at(&self, endpoint: &ChannelEndpoint) -> bool {
+        self.host == endpoint.host.as_str()
+            && self.execution_node == endpoint.execution_node
+            && self.endpoint_config_key == endpoint.key
+            && self.socket_addr == endpoint.socket_path.to_string_lossy()
+            && self.named_session == endpoint.herdr_session
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +156,16 @@ impl HostedExecution {
         bound == *current
     }
 
+    /// An execution that ended on a host other than `host`: its place says nothing about where the
+    /// next one belongs.
+    pub fn ended_on_another_host(&self, host: HostKind) -> bool {
+        self.state == HostedState::Retired
+            && self
+                .location
+                .as_ref()
+                .is_some_and(|at| at.host != host.as_str())
+    }
+
     /// A new incarnation's first record: no pane or process evidence yet.
     pub fn pending(owner: HostedOwner, execution_nonce: String, source_ref: SourceRef) -> Self {
         Self {
@@ -162,7 +183,7 @@ impl HostedExecution {
         let owner = &self.owner;
         let source = &self.source_ref;
         let location_ok = self.location.as_ref().is_none_or(|l| {
-            l.host == HERDR_HOST
+            HostKind::from_persisted(&l.host).is_some_and(HostKind::is_hosted)
                 && filled(&[&l.execution_node, &l.endpoint_config_key, &l.socket_addr])
                 && filled(&[&l.named_session, &l.pane_id])
         });
@@ -427,29 +448,31 @@ impl HostedLookup {
 /// The record states of a live execution.
 pub const LIVE: &[&str] = &["pending", "bound"];
 
-/// Every row whose record places a Herdr execution in one of `states` on `node`; a record that does
-/// not decode, or names another owner than its row, comes back Unknown.
-pub async fn list_local_herdr_rows_pg(
+/// Every row whose record places an execution of one of `hosts` in one of `states` on `node`; a
+/// record that does not decode, or names another owner than its row, comes back Unknown.
+pub async fn list_local_rows_pg(
     pool: &PgPool,
     node: &str,
+    hosts: &[HostKind],
     states: &[&str],
 ) -> Result<Vec<HostedObservation>, String> {
+    let hosts: Vec<&str> = hosts.iter().map(|host| host.as_str()).collect();
     let rows = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
-         WHERE hosted_execution->'location'->>'host' = $1
+         WHERE hosted_execution->'location'->>'host' = ANY($1)
            AND hosted_execution->'location'->>'execution_node' = $2
            AND hosted_execution->>'state' = ANY($3)
          ORDER BY id",
     )
-    .bind(HERDR_HOST)
+    .bind(hosts)
     .bind(node)
     .bind(states)
     .fetch_all(pool)
     .await
-    .map_err(|error| format!("list herdr rows: {error}"))?;
+    .map_err(|error| format!("list hosted rows: {error}"))?;
     let listed = rows.iter().map(observe_listed).collect::<Result<_, _>>();
-    listed.map_err(|error| format!("decode herdr rows: {error}"))
+    listed.map_err(|error| format!("decode hosted rows: {error}"))
 }
 
 /// Every Pending row owned by `node` whose launch recorded no pane yet.

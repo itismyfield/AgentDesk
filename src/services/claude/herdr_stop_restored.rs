@@ -69,23 +69,16 @@ pub fn clear_if_sent(sent: &str, composer: &dyn Composer) -> Restored {
     }
 }
 
-struct Pane<'a>(&'a HerdrTarget);
-
-impl Composer for Pane<'_> {
+impl Composer for HerdrTarget {
     fn capture(&self) -> Option<String> {
-        self.0.capture_ansi(-80)
+        self.capture_ansi(-80)
     }
 
     fn clear(&self, count: usize) -> bool {
         use crate::services::claude_tui::host_input::{InputRun, run_herdr};
         let plan = [crate::services::claude_tui::input::TuiInputAction::Backspace(count)];
-        matches!(run_herdr(self.0, &plan, None), InputRun::Applied)
+        matches!(run_herdr(self, &plan, None), InputRun::Applied)
     }
-}
-
-/// The composer of `target`, for a caller that already holds the composer lock.
-pub(crate) fn pane(target: &HerdrTarget) -> impl Composer + '_ {
-    Pane(target)
 }
 
 /// The input a settled stop left in the composer, as when its cleanup could not read the pane:
@@ -138,13 +131,13 @@ pub fn run(
 
 /// The best-effort cleanup after a delivered stop, off the stop's own thread.
 pub fn spawn(
-    target: HerdrTarget,
+    composer: impl Composer + Send + 'static,
     logical: String,
     transcript: String,
     submitted_at: chrono::DateTime<chrono::Utc>,
 ) {
     let cleanup = move || {
-        let outcome = run(&logical, &transcript, submitted_at, &Pane(&target), PAUSE);
+        let outcome = run(&logical, &transcript, submitted_at, &composer, PAUSE);
         tracing::info!(
             event = "herdr_stop_restored_input",
             logical = %logical,

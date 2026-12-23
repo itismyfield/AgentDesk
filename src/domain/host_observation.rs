@@ -5,6 +5,8 @@ enum_labels!(
     pub enum HostKind {
         Process => "process",
         Herdr => "herdr",
+        HerdrCore => "herdr_core",
+        Rex => "rex",
     }
     /// Name written to disk (inflight locator, `.host_kind` marker).
     pub fn as_str(self) -> &'static str
@@ -16,8 +18,15 @@ impl HostKind {
         match value {
             "process" => Some(Self::Process),
             "herdr" => Some(Self::Herdr),
+            "herdr_core" => Some(Self::HerdrCore),
+            "rex" => Some(Self::Rex),
             _ => None,
         }
+    }
+
+    /// Whether the host records its executions in `sessions.hosted_execution`.
+    pub fn is_hosted(self) -> bool {
+        self != Self::Process
     }
 }
 
