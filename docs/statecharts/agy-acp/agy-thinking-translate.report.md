@@ -14,7 +14,7 @@ translation, hidden card or disabled endpoint does not need a new request.
 |---|---|
 | Normal capture, including terminal | `producer.rs` · `Writer::observed` starts the returned thoughts before testing whether the prompt is terminal. |
 | Restart while open / first snapshot already terminal | `recovery.rs` · `ResumedTurn::observed` and `recover_custody` share `resumed_cards`. Already posted English cards remain eligible even after display is disabled; newly hidden cards do not. |
-| Admit a request / receive a result | `translate.rs` · `Translations::start` applies endpoint, language and in-flight identity checks; `next` validates the result. |
+| Admit a request / receive a result | `translate.rs` · `Translations::start` applies endpoint, language and in-flight identity checks; `translate_thought` validates the response. |
 | Confirm, queue or persist a live edit | `live.rs` · `LiveReplay::queue`, `apply_translation`, `drain_all`. An unconfirmed POST retains its original identity. |
 | Seal and release before translation completes | `recovery.rs` · `finish_recorded` advances the plan to completion before handing off late work. |
 | Late result | `live.rs` · `finish_translations` checks the completed turn and its captured bot/message/channel, English content and owner epoch. Only the matching receipt is edited; the sealed journal and subsequent turn are untouched. |
