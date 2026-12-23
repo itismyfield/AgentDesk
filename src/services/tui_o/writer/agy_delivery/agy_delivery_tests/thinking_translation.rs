@@ -528,6 +528,64 @@ async fn resumed_turn_settles_without_waiting_for_translation_or_reediting() {
 }
 
 #[tokio::test]
+async fn completed_turn_releases_next_input_before_last_thought_translation_edits_its_receipt() {
+    let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+    let answered = Arc::new(Mutex::new(Some(answered)));
+    let _live = translate_with(post(async move |Json(body): Json<Value>| {
+        if body["prompt"].as_str().unwrap().contains(SECOND) {
+            let wait = answered.lock().unwrap().take().unwrap();
+            requested.send(()).unwrap();
+            wait.await.unwrap();
+            Json(json!({"content": SECOND_KO}))
+        } else {
+            Json(json!({"content": KOREAN}))
+        }
+    }))
+    .await;
+    let turn = Resumed::new().await;
+    turn.effects.queued.set(true);
+    let (_, original) = await_within(
+        async {
+            tokio::join!(turn.settle(), async {
+                turn.shows(KOREAN).await;
+                turn.write_second().await;
+                requests.recv().await.unwrap();
+                turn.shows(SECOND).await;
+                let original = messages(&turn.port)[1].0;
+                turn.proceed();
+                original
+            })
+        },
+        WAIT_CAP,
+    )
+    .await;
+    assert_eq!(turn.effects.releases.get(), 1);
+    assert_eq!(turn.effects.claims.get(), 1);
+    let mut expected = messages(&turn.port);
+    assert_eq!(expected[1], (original, format!("{THINKING_LABEL}{SECOND}")));
+    assert_eq!(expected[2].1, "Part one. Part two.");
+    assert!(expected.last().unwrap().1.contains("완료"));
+    let ledger = turn.turn.dir().join("100.json");
+    let sealed = std::fs::read(&ledger).unwrap();
+    assert!(survey(turn.turn.root.path(), 7).unwrap()[0].is_terminal());
+    expected[1].1 = format!("{THINKING_LABEL}{SECOND_KO}");
+    let decoy = Evidence {
+        id: id(2000),
+        channel: 7,
+        bot: 9,
+        content: format!("{THINKING_LABEL}{SECOND}"),
+    };
+    expected.push((decoy.id, decoy.content.clone()));
+    turn.port.messages.lock().unwrap().push(decoy);
+    answer.send(()).expect("normal completion cancelled the last translation");
+    turn.shows(SECOND_KO).await;
+    assert_eq!(messages(&turn.port), expected);
+    assert_eq!(std::fs::read(ledger).unwrap(), sealed);
+    turn.running.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn resumed_turn_keeps_observing_while_translation_edit_is_blocked() {
     let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel::<bool>();
     let _live = translate_with(post(async move |Json(body): Json<Value>| {
