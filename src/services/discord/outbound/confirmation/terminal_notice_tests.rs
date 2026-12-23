@@ -4,8 +4,7 @@ use axum::response::IntoResponse;
 use poise::serenity_prelude::{ChannelId, HttpBuilder};
 use std::sync::{Arc, Mutex};
 
-use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
-use crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway;
+use crate::services::discord::gateway::DiscordGateway;
 use crate::services::discord::turn_end_summary::test_support::row;
 use crate::services::discord::turn_end_summary::{LiveSummary, post_live};
 use crate::services::provider::ProviderKind;
@@ -157,35 +156,18 @@ async fn turn_end_summary_spends_one_physical_post_and_consumes_every_response()
         seen.len() == 1 && seen[0].contains("egress-probe.invalid"),
         "the trap must stand in for the network: {seen:?}"
     );
-    for (index, (direct, reply)) in [false, true]
-        .into_iter()
-        .flat_map(|direct| {
-            [
-                Reply::RateLimited,
-                Reply::MalformedLimit,
-                Reply::GlobalLimit,
-                Reply::ServerError,
-                Reply::InvalidJson,
-                Reply::Redirect,
-            ]
-            .into_iter()
-            .map(move |reply| (direct, reply))
-        })
-        .enumerate()
-    {
+    for (index, reply) in [
+        Reply::RateLimited,
+        Reply::MalformedLimit,
+        Reply::GlobalLimit,
+        Reply::ServerError,
+        Reply::InvalidJson,
+        Reply::Redirect,
+    ].into_iter().enumerate() {
         let channel = 586_700 + index as u64;
         let recorder = Recorder::start(channel, reply).await;
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let gateway: Arc<dyn TurnGateway> = if direct {
-            terminal_notice_test_gateway(recorder.http.clone(), shared)
-        } else {
-            Arc::new(DiscordGateway::new(
-                recorder.http.clone(),
-                shared,
-                ProviderKind::Claude,
-                None,
-            ))
-        };
+        let gateway = DiscordGateway::new(recorder.http.clone(), shared, ProviderKind::Claude, None);
         let summary = LiveSummary::bridge(
             ChannelId::new(channel),
             &row(channel, 1, "strict-terminal-notice"),
@@ -195,20 +177,20 @@ async fn turn_end_summary_spends_one_physical_post_and_consumes_every_response()
         );
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            post_live(gateway.as_ref(), &ProviderKind::Claude, summary.clone()),
+            post_live(&gateway, &ProviderKind::Claude, summary.clone()),
         )
         .await
         .unwrap();
         assert_eq!(
             trap.take(),
             Vec::<String>::new(),
-            "the terminal POST must stay on the loopback recorder for {reply:?} direct={direct}"
+            "the terminal POST must stay on the loopback recorder for {reply:?}"
         );
         let calls = recorder.calls.lock().unwrap().clone();
         assert_eq!(
             calls.len(),
             1,
-            "one physical terminal POST for {reply:?} direct={direct}: {calls:?}"
+            "one physical terminal POST for {reply:?}: {calls:?}"
         );
         assert_eq!(calls[0].0, Method::POST);
         assert_eq!(calls[0].1, format!("/api/v10/channels/{channel}/messages"));
@@ -216,19 +198,19 @@ async fn turn_end_summary_spends_one_physical_post_and_consumes_every_response()
         assert!(calls[0].2.get("nonce").is_none());
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            post_live(gateway.as_ref(), &ProviderKind::Claude, summary),
+            post_live(&gateway, &ProviderKind::Claude, summary),
         )
         .await
         .unwrap();
         assert_eq!(
             recorder.calls.lock().unwrap().len(),
             1,
-            "duplicate producer cannot re-post terminal summary after {reply:?} direct={direct}"
+            "duplicate producer cannot re-post terminal summary after {reply:?}"
         );
         assert_eq!(
             trap.take(),
             Vec::<String>::new(),
-            "no request may leave the loopback recorder for {reply:?} direct={direct}"
+            "no request may leave the loopback recorder for {reply:?}"
         );
     }
     drop(trap);

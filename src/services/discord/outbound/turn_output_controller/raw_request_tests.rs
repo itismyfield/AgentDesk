@@ -161,95 +161,83 @@ async fn output_origin_real_gateway_seventy_paced_chunks_commit_pg() {
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let gateway: Arc<dyn TurnGateway> = Arc::new(DiscordGateway::new(
-        http.clone(),
-        shared.clone(),
-        ProviderKind::Claude,
-        None,
-    ));
-    let bridge =
-        crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway(
-            http,
-            shared.clone(),
-        );
+    let gateway = DiscordGateway::new(http, shared.clone(), ProviderKind::Claude, None);
     let channel = ChannelId::new(7336950);
-    for (kind, gateway) in [("discord", gateway), ("bridge", bridge)] {
-        for chunks in [1, 70] {
-            let body = if chunks == 70 {
-                "x".repeat(139300)
-            } else {
-                "one chunk".into()
-            };
-            assert_eq!(
-                crate::services::discord::formatting::split_message(&body).len(),
-                chunks
-            );
-            let lease = DeliveryLeaseCell::new(channel);
-            let controller = PlaceholderController::default();
-            let advanced = AtomicUsize::new(0);
-            let advance = |_| {
-                advanced.fetch_add(1, Ordering::SeqCst);
-                true
-            };
-            let started = tokio::time::Instant::now();
-            let turn = TurnKey::new(channel, 90001, chunks as u64);
-            let delivery = deliver_turn_output(
-                gateway.as_ref(),
-                TurnOutputCtx {
-                    turn,
-                    lease_key: Some(DeliveryLeaseKey::from(turn)),
-                    owner: RelayOwnerKind::Watcher,
-                    holder: LeaseHolder::Watcher { instance_id: 1 },
-                    lease: &lease,
-                    channel_id: channel,
-                    placeholder_controller: &controller,
-                    placeholder: PlaceholderSlot::None,
-                    body: &body,
-                    send_range: (0, body.len() as u64),
-                    plan: OutputPlan::SendNewChunks {
-                        chunk_count: chunks,
-                        delete_anchor: false,
-                    },
-                    edit_fail_policy: EditFailPlaceholderPolicy::DeleteIfProvenStale,
-                    fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-                    acquire_failure_mode: AcquireFailureMode::Transient,
-                    advance: Some(&advance),
-                    heartbeat: None,
-                    body_claim: None,
+    for chunks in [1, 70] {
+        let body = if chunks == 70 {
+            "x".repeat(139300)
+        } else {
+            "one chunk".into()
+        };
+        assert_eq!(
+            crate::services::discord::formatting::split_message(&body).len(),
+            chunks
+        );
+        let lease = DeliveryLeaseCell::new(channel);
+        let controller = PlaceholderController::default();
+        let advanced = AtomicUsize::new(0);
+        let advance = |_| {
+            advanced.fetch_add(1, Ordering::SeqCst);
+            true
+        };
+        let started = tokio::time::Instant::now();
+        let turn = TurnKey::new(channel, 90001, chunks as u64);
+        let delivery = deliver_turn_output(
+            &gateway,
+            TurnOutputCtx {
+                turn,
+                lease_key: Some(DeliveryLeaseKey::from(turn)),
+                owner: RelayOwnerKind::Watcher,
+                holder: LeaseHolder::Watcher { instance_id: 1 },
+                lease: &lease,
+                channel_id: channel,
+                placeholder_controller: &controller,
+                placeholder: PlaceholderSlot::None,
+                body: &body,
+                send_range: (0, body.len() as u64),
+                plan: OutputPlan::SendNewChunks {
+                    chunk_count: chunks,
+                    delete_anchor: false,
                 },
-            );
-            let outcome = if chunks == 70 {
-                drive_paced_delivery(delivery, &shared, channel, chunks).await
-            } else {
-                delivery.await
-            };
-            eprintln!(
-                "paced case {kind} chunks={chunks} posts={} elapsed={:?} delivered={}",
-                posts.load(Ordering::SeqCst),
-                started.elapsed(),
-                matches!(outcome, DeliveryOutcome::Delivered { .. })
-            );
+                edit_fail_policy: EditFailPlaceholderPolicy::DeleteIfProvenStale,
+                fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
+                acquire_failure_mode: AcquireFailureMode::Transient,
+                advance: Some(&advance),
+                heartbeat: None,
+                body_claim: None,
+            },
+        );
+        let outcome = if chunks == 70 {
+            drive_paced_delivery(delivery, &shared, channel, chunks).await
+        } else {
+            delivery.await
+        };
+        eprintln!(
+            "paced case chunks={chunks} posts={} elapsed={:?} delivered={}",
+            posts.load(Ordering::SeqCst),
+            started.elapsed(),
+            matches!(outcome, DeliveryOutcome::Delivered { .. })
+        );
+        assert!(
+            matches!(outcome, DeliveryOutcome::Delivered { committed_to, .. } if committed_to == body.len() as u64),
+            "all raw chunks must reach terminal commit"
+        );
+        assert_eq!(
+            advanced.load(Ordering::SeqCst),
+            1,
+            "terminal commit must advance once"
+        );
+        if chunks == 70 {
             assert!(
-                matches!(outcome, DeliveryOutcome::Delivered { committed_to, .. } if committed_to == body.len() as u64),
-                "all raw chunks must reach terminal commit"
+                started.elapsed() >= Duration::from_secs(69),
+                "production pacing must run"
             );
-            assert_eq!(
-                advanced.load(Ordering::SeqCst),
-                1,
-                "terminal commit must advance once"
-            );
-            if chunks == 70 {
-                assert!(
-                    started.elapsed() >= Duration::from_secs(69),
-                    "production pacing must run"
-                );
-            }
         }
     }
-    assert_eq!(posts.load(Ordering::SeqCst), 142);
+    assert_eq!(posts.load(Ordering::SeqCst), 71);
     assert_eq!(
         bytes.load(Ordering::SeqCst),
-        2 * (139300 + "one chunk".len())
+        139300 + "one chunk".len()
     );
     task.abort();
 }

@@ -67,9 +67,6 @@ use self::rehydration::{
 #[cfg(all(unix, test))]
 pub(crate) use rehydration::run_codex_rehydrate_pass_for_tests;
 
-#[cfg(test)]
-#[path = "tui_prompt_relay/claude_idle_tail_host_tests.rs"]
-pub(in crate::services::discord) mod bridge_gateway;
 use super::turn_view_reconciler::anchor_completion::{
     DeferredAnchorCompletionDrain, complete_tui_direct_prompt_anchor_lifecycle_if_present,
     decide_deferred_anchor_completion_drain,
@@ -92,7 +89,7 @@ use self::relay_ownership::external_input_relay_owner_for_watchers;
 use self::relay_ownership::resolved_codex_idle_relay_binding;
 use self::relay_ownership::{
     RelayEmissionKind, TuiDirectObservedLeaseEarlyReturnGuard, claim_should_adopt_relay_owner,
-    clear_observed_external_turn_lease_if_current, external_input_relay_binding,
+    external_input_relay_binding,
     external_input_relay_output_path, external_input_relay_start_offset,
     parse_external_input_relay_owner, record_observed_external_turn_lease,
     session_bound_discord_delivery_enabled,
@@ -319,17 +316,16 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
     let injected_class = relay_prompt_decision.injected_class;
     let task_notification =
         task_notification_prompt::observe(shared, &prompt, channel_id, injected_class);
-    let Some(task_notification) = synthetic_start_wiring::post_passive_prompt_notice(
+    if synthetic_start_wiring::post_passive_prompt_notice(
         shared,
         &prompt,
         channel_id,
         &relay_prompt_decision,
-        task_notification,
+        task_notification.as_ref(),
     )
-    .await
-    else {
+    .await {
         return;
-    };
+    }
     let has_consumer = relay_prompt_decision.starts_external_turn_lifecycle()
         && synthetic_start::claim::synthetic_relay_has_consumer(
             shared,
@@ -356,20 +352,18 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             prompt.external_input_lease_generation
         },
     );
-    let Some(task_gate) = task_notification_prompt::resolve_gate(
+    let Some(notify_http) = task_notification_prompt::resolve_gate(
         shared,
         &prompt,
         channel_id,
         injected_class,
         &lease,
-        task_notification,
+        task_notification.as_ref(),
     )
     .await
     else {
         return;
     };
-    let notify_http = task_gate.notify_http;
-    let task_card_anchor = task_gate.card_anchor;
     // #5188 (R3): kind-aware gate — a session-resetting `/clear` joins the
     // passive classes; its inflight was pinned to a transcript about to freeze.
     let suppresses_user_turn_lifecycle = injected_prompt_suppresses_user_turn_lifecycle(
@@ -394,9 +388,6 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         // ⏳ + synthetic inflight like HumanTuiDirect). Its anchor content carries the
         // /loop directive body but never the <command-*> wrapper or Compacted stdout;
         // the #3153 duplicate half was already dropped before the lease record above.
-        // #4055: a `<task-notification>` auto-turn's card was already confirmed
-        // through the durable authority above. This block only attaches the
-        // existing card id to the normal synthetic-turn lifecycle.
         // HumanTuiDirect keeps the raw render; SystemContinuation handled above (#3100).
         let content = if matches!(injected_class, InjectedPromptClass::SlashCommandControl) {
             let kind = relay_prompt_decision
@@ -404,40 +395,33 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
                 .as_deref()
                 .expect("slash command control decisions carry a kind");
             format_slash_command_control_note(&prompt.tmux_session_name, kind, &prompt.prompt)
-        } else if matches!(injected_class, InjectedPromptClass::TaskNotificationEvent) {
-            String::new()
         } else {
             scheduled_prompt::direct_prompt_notice(&prompt).await
         };
-        let notification_anchor_message_id = if let Some(message_id) = task_card_anchor {
-            synthetic_start_wiring::record_prompt_id_after_post(&prompt, None);
-            message_id
-        } else {
-            match super::http::dispatch_channel_message(
-                &notify_http,
-                channel_id,
-                serenity::CreateMessage::new().content(content),
-            )
-            .await
-            {
-                Ok(message) => {
-                    synthetic_start_wiring::record_prompt_id_after_post(&prompt, None);
-                    message.id
-                }
-                Err(error) => {
-                    synthetic_start_wiring::record_prompt_id_after_post(&prompt, Some(&error));
-                    tracing::warn!(
-                        provider = %prompt.provider,
-                        channel_id = channel_id.get(),
-                        turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                        session_key = lease.session_key.as_deref().unwrap_or(""),
-                        relay_owner = lease.relay_owner.as_str(),
-                        runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-                        error = %error,
-                        "failed to send SSH-direct TUI prompt notify"
-                    );
-                    return;
-                }
+        let notification_anchor_message_id = match super::http::dispatch_channel_message(
+            &notify_http,
+            channel_id,
+            serenity::CreateMessage::new().content(content),
+        )
+        .await
+        {
+            Ok(message) => {
+                synthetic_start_wiring::record_prompt_id_after_post(&prompt, None);
+                message.id
+            }
+            Err(error) => {
+                synthetic_start_wiring::record_prompt_id_after_post(&prompt, Some(&error));
+                tracing::warn!(
+                    provider = %prompt.provider,
+                    channel_id = channel_id.get(),
+                    turn_id = lease.turn_id.as_deref().unwrap_or(""),
+                    session_key = lease.session_key.as_deref().unwrap_or(""),
+                    relay_owner = lease.relay_owner.as_str(),
+                    runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
+                    error = %error,
+                    "failed to send SSH-direct TUI prompt notify"
+                );
+                return;
             }
         };
         if !has_consumer {
@@ -485,15 +469,11 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             }
             DeferredAnchorCompletionDrain::NoMarker => {}
         }
-        // #3099: a `<task-notification>` auto-turn earns the same synthetic ownership
-        // as human direct input (its ⏳ cleanup anchors on its own id), so it does NOT
-        // short-circuit here. Only SystemContinuation skips this active-turn block.
         debug_assert!(
             injected_class.is_human_active_turn()
                 || matches!(
                     injected_class,
-                    InjectedPromptClass::TaskNotificationEvent
-                        | InjectedPromptClass::SlashCommandControl
+                    InjectedPromptClass::SlashCommandControl
                 ),
             "passive system injections must not reach active-turn handling",
         );

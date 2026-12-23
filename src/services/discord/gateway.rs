@@ -32,7 +32,7 @@ mod outbound_messages;
 use self::outbound_messages::await_answer_flush_if_queued_notice;
 pub use self::outbound_messages::{
     ClassifiedOutboundEditError, ClassifiedOutboundPostError, edit_intake_placeholder,
-    edit_outbound_message, edit_outbound_message_classified, send_intake_placeholder,
+    edit_outbound_message_classified, send_intake_placeholder,
     send_outbound_message, send_outbound_message_with_nonce_classified,
 };
 use outbound_messages::outbound_delivery_error;
