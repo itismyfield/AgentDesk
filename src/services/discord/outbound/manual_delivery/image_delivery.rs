@@ -29,9 +29,7 @@ pub(super) async fn deliver<C: ManualOutboundClient>(
             message_id,
             delivery: Some("binary_attachment"),
         },
-        Err(error) => ManualDeliveryOutcome::Failed {
-            detail: error.to_string(),
-        },
+        Err(error) => ManualDeliveryOutcome::from_post_error(error),
     }
 }
 
@@ -61,12 +59,7 @@ impl SerenityManualOutboundClient {
         attachment: OutboxAttachment<'_>,
         nonce: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        let channel = parse_channel_id_for_manual(channel).map_err(|_| {
-            DispatchMessagePostError::new(
-                DispatchMessagePostErrorKind::Other,
-                "invalid binary target channel".to_string(),
-            )
-        })?;
+        let channel = parse_channel_id(channel)?;
         // Serenity owns the upload buffer; this copy occurs after the claim transaction.
         let file = serenity::CreateAttachment::bytes(attachment.data.to_vec(), attachment.filename);
         self.post_attachment(

@@ -129,12 +129,8 @@ pub struct HttpOutbound {
     pub discord_api_base: String,
 }
 
-/// The Discord layer's delivery over the process-wide deduper; `Option<String>` is the compact summary.
-pub(crate) type Deliver = fn(
-    HttpOutbound,
-    OutboundIntent,
-    Option<String>,
-) -> Pin<Box<dyn Future<Output = DeliveryResult> + Send>>;
+pub(crate) type Deliver =
+    fn(HttpOutbound, OutboundIntent) -> Pin<Box<dyn Future<Output = DeliveryResult> + Send>>;
 
 pub type Edit = for<'a> fn(
     HttpOutbound,
@@ -170,20 +166,6 @@ impl HttpOutbound {
         }
     }
 
-    /// `summary` is the compact body the policy may fall back to.
-    pub async fn deliver_with_summary(
-        &self,
-        intent: OutboundIntent,
-        summary: Option<String>,
-    ) -> DeliveryResult {
-        match PORT.get() {
-            Some(port) => (port.deliver)(self.clone(), intent, summary).await,
-            None => DeliveryResult::PermanentFailure {
-                reason: "discord http outbound not installed".to_string(),
-            },
-        }
-    }
-
     pub async fn edit_message(
         self,
         channel_id: &str,
@@ -202,6 +184,13 @@ impl HttpOutbound {
 
 impl OutboundDelivery for HttpOutbound {
     fn deliver(&self, intent: OutboundIntent) -> impl Future<Output = DeliveryResult> + Send {
-        self.deliver_with_summary(intent, None)
+        async move {
+            match PORT.get() {
+                Some(port) => (port.deliver)(self.clone(), intent).await,
+                None => DeliveryResult::PermanentFailure {
+                    reason: "discord http outbound not installed".to_string(),
+                },
+            }
+        }
     }
 }
