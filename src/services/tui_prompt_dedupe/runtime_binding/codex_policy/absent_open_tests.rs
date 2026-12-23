@@ -20,6 +20,7 @@ fn readonly_marker_probes_never_create_sessions_or_normalize_its_permissions() {
     assert_eq!(sessions, root.path().join("runtime/sessions"));
     assert_eq!(read_nonce(&tmux), SpawnNonceMarker::Absent);
     assert!(runtime_markers_match(&tmux));
+    assert!(!crate::services::tui_prompt_dedupe::codex_verified_requires_proof(&tmux));
     assert!(!root.path().join("runtime").exists());
 
     fs::create_dir_all(sessions).unwrap();
@@ -31,6 +32,7 @@ fn readonly_marker_probes_never_create_sessions_or_normalize_its_permissions() {
         SpawnNonceMarker::Known("captured".into())
     );
     assert!(runtime_markers_match(&tmux));
+    assert!(!crate::services::tui_prompt_dedupe::codex_verified_requires_proof(&tmux));
     assert_eq!(fs::read(&nonce_path).unwrap(), before);
     assert_eq!(
         fs::metadata(sessions).unwrap().permissions().mode() & 0o777,
