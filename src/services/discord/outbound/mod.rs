@@ -43,14 +43,13 @@ pub mod turn_output_controller; // #3089 A1
 pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
 pub use crate::domain::outbound::port::DiscordOutboundClient;
 pub use crate::domain::outbound::result::{DeliveryResult, DiscordTransportReceipt};
-pub const DISCORD_SAFE_LIMIT_CHARS: usize = 1900;
 pub use message::DiscordOutboundMessage;
 pub use policy::DiscordOutboundPolicy;
 pub use transport::{
     HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation, OutboundDedupWait,
-    OutboundDeduper, outbound_fingerprint, post_serenity_message_with_nonce,
+    OutboundDeduper, outbound_fingerprint,
 };
-pub(super) use transport::{outbound_full_fingerprint, parse_channel_id};
+pub(super) use transport::{SerenityOutboundClient, outbound_full_fingerprint, parse_message_id};
 
 /// Process-wide in-memory outbound deduper shared by every Discord producer.
 ///

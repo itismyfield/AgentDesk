@@ -7,10 +7,9 @@ use super::delivery::{deliver_outbound, first_raw_message_id};
 use super::message::{DiscordOutboundMessage, OutboundReferenceContext};
 use super::policy::DiscordOutboundPolicy;
 use super::shared_outbound_deduper;
-use super::transport::outbound_fingerprint;
+use super::transport::{SerenityOutboundClient, outbound_fingerprint, parse_message_id};
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
-use crate::services::discord::gateway::{SerenityOutboundClient, parse_message_id};
 
 pub mod recovery_notice;
 

@@ -7,25 +7,18 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
 use super::gateway_queue_owner::queued_intervention_request_owner;
-use super::http::classify_discord_post_error;
-use super::id_bridge::{conversation_from_discord, discord_message_from_ref};
 use super::outbound::delivery::{deliver_outbound, first_raw_message_id};
 use super::outbound::message::{
     DiscordOutboundMessage, OutboundOperation, OutboundReferenceContext,
 };
 use super::outbound::policy::DiscordOutboundPolicy;
-use super::outbound::{
-    DiscordOutboundClient, parse_channel_id, post_serenity_message_with_nonce,
-    shared_outbound_deduper,
-};
+use super::outbound::{SerenityOutboundClient, parse_message_id, shared_outbound_deduper};
 use super::shared_state::{PortFuture, QueuedAdmission, QueuedRun};
 use super::turn_bridge::{auto_retry_with_history, release_retry_pending};
 use super::{
     Intervention, QueuedCardDisposition, QueuedCardTeardown, SharedData, formatting, queue_marker,
     queued_card_gate, rate_limit_wait, resolve_discord_bot_provider, validate_live_channel_routing,
 };
-use crate::domain::conversation::MessageRef;
-use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::provider::ProviderKind;
 use formatting::ReplaceLongMessageOutcome;
@@ -280,11 +273,6 @@ pub struct DiscordGateway {
     live_turn: Option<LiveDiscordTurnContext>,
 }
 
-pub(in crate::services::discord) struct SerenityOutboundClient {
-    pub(in crate::services::discord) http: Arc<serenity::Http>,
-    pub(in crate::services::discord) shared: Arc<SharedData>,
-}
-
 mod headless;
 mod headless_exact;
 pub use headless::HeadlessGateway;
@@ -329,148 +317,6 @@ fn task_card_outbound_message(
     nonce: &str,
 ) -> DiscordOutboundMessage {
     gateway_outbound_message(channel_id, content).with_create_nonce(nonce)
-}
-
-impl DiscordOutboundClient for SerenityOutboundClient {
-    async fn post_message(
-        &self,
-        target_channel: &str,
-        content: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        rate_limit_wait(&self.shared, channel_id).await;
-        super::outbound::raw_output::request(
-            channel_id,
-            channel_id.send_message(
-                &self.http,
-                crate::services::discord::http::text_message()
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(classify_discord_post_error)
-    }
-
-    async fn post_message_with_reference(
-        &self,
-        target_channel: &str,
-        content: &str,
-        reference_channel: &str,
-        reference_message: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        let (reference_channel_id, reference_message_id) =
-            parse_reference(reference_channel, reference_message)?;
-        rate_limit_wait(&self.shared, channel_id).await;
-        super::outbound::raw_output::request(
-            channel_id,
-            channel_id.send_message(
-                &self.http,
-                crate::services::discord::http::text_message()
-                    .reference_message(
-                        serenity::MessageReference::from((
-                            reference_channel_id,
-                            reference_message_id,
-                        ))
-                        .fail_if_not_exists(false),
-                    )
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(classify_discord_post_error)
-    }
-
-    async fn post_message_with_nonce(
-        &self,
-        target_channel: &str,
-        content: &str,
-        nonce: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        post_serenity_message_with_nonce(&self.http, &self.shared, channel_id, content, None, nonce)
-            .await
-            .map_err(classify_discord_post_error)
-    }
-
-    async fn post_message_with_reference_and_nonce(
-        &self,
-        target_channel: &str,
-        content: &str,
-        reference_channel: &str,
-        reference_message: &str,
-        nonce: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        let (reference_channel_id, reference_message_id) =
-            parse_reference(reference_channel, reference_message)?;
-        post_serenity_message_with_nonce(
-            &self.http,
-            &self.shared,
-            channel_id,
-            content,
-            Some((reference_channel_id, reference_message_id)),
-            nonce,
-        )
-        .await
-        .map_err(classify_discord_post_error)
-    }
-
-    async fn edit_message(
-        &self,
-        target_channel: &str,
-        message_id: &str,
-        content: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        let message_id = parse_message_id(message_id).map_err(|error| {
-            DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
-        })?;
-        rate_limit_wait(&self.shared, channel_id).await;
-        super::outbound::raw_output::request(
-            channel_id,
-            channel_id.edit_message(
-                &self.http,
-                message_id,
-                serenity::EditMessage::new()
-                    .suppress_embeds(true)
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(classify_discord_post_error)
-    }
-}
-
-fn parse_reference(
-    raw_channel: &str,
-    raw_message: &str,
-) -> Result<(ChannelId, MessageId), DispatchMessagePostError> {
-    let reference = MessageRef {
-        conversation: conversation_from_discord(parse_channel_id(raw_channel)?),
-        raw: raw_message.to_owned(),
-    };
-    discord_message_from_ref(&reference).map_err(|error| {
-        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
-    })
-}
-
-pub(in crate::services::discord) fn parse_message_id(raw: &str) -> Result<MessageId, String> {
-    raw.parse::<std::num::NonZeroU64>()
-        .map(|id| MessageId::new(id.get()))
-        .map_err(|error| format!("invalid Discord message id {raw}: {error}"))
 }
 
 /// Drain non-head merged-source mappings, preserving the head and cards with surviving owners.

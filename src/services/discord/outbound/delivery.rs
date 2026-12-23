@@ -4,12 +4,14 @@ use std::time::Duration;
 use super::message::{DiscordOutboundMessage, OutboundOperation, outbound_channel_id};
 use super::policy::LengthStrategy;
 use super::transport::{OutboundDedupClaim, OutboundDedupWait, OutboundDeduper};
-use super::{DISCORD_HARD_LIMIT_CHARS, DISCORD_SAFE_LIMIT_CHARS};
+use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
 use crate::domain::outbound::port::{DiscordOutboundClient, DispatchMessagePostError};
 use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult, FallbackUsed};
 use crate::services::discord::formatting::{
     byte_index_at_discord_message_units, discord_message_units,
 };
+
+const DISCORD_SAFE_LIMIT_CHARS: usize = 1900;
 
 pub async fn deliver_outbound<C: DiscordOutboundClient>(
     client: &C,
