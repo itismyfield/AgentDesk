@@ -12,14 +12,15 @@ use super::tool_cards::{ToolCardRun, ToolMeta};
 use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
+use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::tui_o::shadow::identity::{
-    RecordFact, UnitContent, classify_with_version, claude_turn_end, codex_announced_body,
+    RecordFact, UnitContent, classify_with_version, codex_announced_body,
 };
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, IDENTITY_VERSION, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey,
-    UnitKind,
+    CapturedRecord, IDENTITY_VERSION, SAFETY_REFUSAL_VERSION, ShadowProvider, SourceId,
+    THINKING_LABEL_VERSION, UnitKey, UnitKind,
 };
 use crate::services::tui_o::store::ledger::SettledCoord;
 use crate::services::tui_turn_state::TuiTurnState;
@@ -114,7 +115,7 @@ pub struct UnitDeriver {
     restart: super::restart_end::Projection,
     pub(super) boot_backlog: Option<super::restart_end::BootBacklog>,
     source: Option<SourceId>,
-    classifier_prompts: HashMap<Option<SourceId>, String>,
+    classifier_prompts: HashMap<Option<SourceId>, OpenPrompts>,
     user_uploads: UserUploads,
     owed_coords: Option<HashMap<OwedCoordKey, Option<SettledCoord>>>,
 }
@@ -640,42 +641,48 @@ impl UnitDeriver {
         }
     }
 
-    pub fn classifier_target<'a>(&mut self, row: &'a serde_json::Value) -> Option<&'a str> {
+    pub fn classifier_target(&mut self, row: &serde_json::Value, version: u32) -> Option<String> {
         if self.provider != ShadowProvider::Claude {
             return None;
         }
+        let row = ClaudeRecord::new(row);
         let source = &self.source;
-        let session = source.as_ref().map(|source| source.session_id.as_str());
-        if crate::services::tui_turn_state::claude_sidechain_record(row)
-            || session
-                .zip(row["sessionId"].as_str())
-                .is_some_and(|(a, b)| a != b)
-        {
+        let foreign = source
+            .as_ref()
+            .zip(row.session_id())
+            .is_some_and(|(source, session)| source.session_id != session);
+        let keyed_only = version < SAFETY_REFUSAL_VERSION;
+        if foreign || (keyed_only && row.api_refusal()) {
             return None;
         }
-        if claude_turn_end(row) {
+        if keyed_only && row.root_prompt() {
             self.classifier_prompts.remove(source);
-        } else if let Some(prompt) = TuiTurnState::claude_prompt_id(row) {
-            self.classifier_prompts
-                .insert(source.clone(), prompt.into());
         }
-        let target = TuiTurnState::claude_classifier_target(row, session)?;
-        (self.classifier_prompts.get(source)?.as_str() == target).then(|| {
+        let prompts = self.classifier_prompts.entry(source.clone()).or_default();
+        let target = prompts.refused(row);
+        if prompts.is_empty() {
             self.classifier_prompts.remove(source);
-            target
-        })
+        }
+        target
     }
 
     fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
-        let Some(target) = self.classifier_target(row) else {
+        let Some(target) = self.classifier_target(row, version) else {
             return Vec::new();
         };
         if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {
             return Vec::new();
         }
-        if let (Some(summary), Some(source)) = (&mut self.summary, &self.source) {
+        if !self.classifier_prompts.contains_key(&self.source)
+            && let (Some(summary), Some(source)) = (&mut self.summary, &self.source)
+        {
             summary.physical_end(&source.path);
         }
+        let notice = if version < SAFETY_REFUSAL_VERSION {
+            "Claude의 응답이 안전 분류기에 의해 중단되었습니다."
+        } else {
+            "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요."
+        };
         self.unit(
             UnitKey {
                 channel_id: self.channel,
@@ -683,7 +690,7 @@ impl UnitDeriver {
                 native_key: format!("{target}#safety_classifier"),
                 kind: UnitKind::Body,
             },
-            UnitContent::Payload("Claude의 응답이 안전 분류기에 의해 중단되었습니다.".into()),
+            UnitContent::Payload(notice.into()),
             None,
             None,
             UnitProjection::Record(version),
