@@ -516,7 +516,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if self.channel == THREAD_ID {
                 let path = self.evidence.join("script.json");
                 let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-                control["pane_env"] = json!("HERDR_PANE_ID");
                 control["agentdesk"] = json!(executable().canonicalize().unwrap());
                 fs::write(path, control.to_string()).unwrap();
             }
@@ -1720,15 +1719,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 test.attachment_proxy =
                     Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
             }
-            let pane_env = if name == "upgrade-thread" {
-                "TMUX_PANE"
-            } else {
-                "HERDR_PANE_ID"
-            };
             if control["observed_binding"].is_array() {
                 control["binding_channel"] = json!(test.channel);
             }
-            control["pane_env"] = json!(pane_env);
+            control["pane_env"] = json!("HERDR_PANE_ID");
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());
             control["agentdesk"] = json!(binary.canonicalize().unwrap());
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
