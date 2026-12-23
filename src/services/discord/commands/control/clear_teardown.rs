@@ -151,12 +151,6 @@ pub(super) async fn end_session(
         &mut transition,
         clear_epoch,
     );
-    if !herdr
-        && *provider == ProviderKind::Antigravity
-        && let Err(error) = crate::services::agy_acp::invalidate_selector(channel_id.get()).await
-    {
-        report.fail("agy_resident", &error);
-    }
     let row_end_confirmed = herdr
         || crate::services::turn_host::ExecutionMode::for_channel(provider, channel_id.get())
             == crate::services::turn_host::ExecutionMode::NonTerminal;
