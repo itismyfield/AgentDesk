@@ -106,6 +106,7 @@ function globalSessions(...sessions: DispatchedSession[]) {
       recovery_identifiers: identifiers,
       resolved_thread_channel_id: session.thread_channel_id ?? null,
       session_info_raw: session.session_info,
+      status_raw: session.status,
       sprite_number: null,
     };
   });
