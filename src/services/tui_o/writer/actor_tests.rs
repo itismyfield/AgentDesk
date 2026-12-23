@@ -145,7 +145,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     use serde_json::json;
 
     const QUOTE: &str = "Your response above was stopped by a safety classifier";
-    const NOTICE: &str = "Claude의 응답이 안전 분류기에 의해 중단되었습니다.";
+    const NOTICE: &str = "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요.";
 
     let (harness, path, source) = switched_over(b"");
     harness.gate.acquired();
@@ -243,6 +243,10 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
 
     append(&path, format!("{end}\n").as_bytes());
     assert!(reader.process_for_test(&line, &tx));
+    let api = json!({"type":"assistant", "uuid":"api-refusal", "sessionId":"s1",
+        "isApiErrorMessage":true, "message":{"role":"assistant", "stop_reason":"refusal",
+        "content":[{"type":"text", "text":"API Error: blocked"}]}});
+    replay(&api, &mut reader);
     polls(3).await;
     assert_eq!(
         (
@@ -273,7 +277,14 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     let mut next = HerdrTurnLines::default();
     replay(&prompt("next"), &mut next);
     replay(&refusal("own-stop", "current"), &mut next);
+    replay(&api, &mut next);
     polls(3).await;
+    assert_eq!(
+        facts.poll(MAX_READ_BYTES).unwrap().state,
+        TurnState::Open {
+            native_turn_id: Some("next".into())
+        }
+    );
     assert_eq!(next.terminal(), None);
     assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     append(&path, &row("next-answer", "next answer"));
