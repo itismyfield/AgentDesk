@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPolicy, inflight};
 use super::{LegacyTmuxName, StopOutcome, StopTarget, bind_judged_legacy, stop_active_turn_on};
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
-use crate::services::turn_orchestrator::{CancelActiveTurnResult, ChannelMailboxHandle};
+use crate::services::turn_orchestrator::{
+    CancelActiveTurnResult, ChannelMailboxHandle, fenced_execution,
+};
 
 const CANCEL_REASON: &str = "mailbox_cancel_active_turn";
 
@@ -48,10 +50,28 @@ impl ChannelStop {
         approved: Option<Option<&str>>,
         bind_unbound: bool,
     ) -> ChannelJudgement {
-        let Some(handle) = shared.mailbox_peek(channel) else {
-            return Ok(None);
+        let fenced = fenced_execution();
+        let changed = || {
+            let mut error = unobserved(channel, "fenced execution is not active".to_string());
+            error.reason = "execution_changed";
+            error
         };
-        let token = match handle.cancel_token().await {
+        let Some(handle) = shared.mailbox_peek(channel) else {
+            return fenced.map_or(Ok(None), |_| Err(changed()));
+        };
+        let active = match fenced {
+            None => handle.cancel_token().await,
+            Some(expected) => match handle.try_snapshot().await {
+                Ok(snapshot)
+                    if snapshot.active_user_message_id == Some(expected)
+                        && snapshot.cancel_token.is_some() =>
+                {
+                    Ok(snapshot.cancel_token)
+                }
+                _ => return Err(changed()),
+            },
+        };
+        let token = match active {
             Ok(token) => token,
             Err(_) => {
                 let mut error = unobserved(channel, "mailbox actor unreachable".to_string());

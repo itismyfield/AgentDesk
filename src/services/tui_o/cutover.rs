@@ -752,6 +752,7 @@ pub mod test_override {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", qualified, "--nocapture"])
             .env(CHANNELS_ENV, "[]")
+            .env_remove("RUST_MIN_STACK")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);

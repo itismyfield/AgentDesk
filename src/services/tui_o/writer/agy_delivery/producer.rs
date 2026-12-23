@@ -54,6 +54,17 @@ pub struct Placement {
 }
 
 impl Placement {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(launch: Arc<RelayLaunch>, host: Arc<dyn HerdrLaunchHost>) -> Self {
+        Self {
+            execution: ExecutionPlan::select(true, true, Some(launch.plan().clone())),
+            launch,
+            host,
+            selector: None,
+            reattach: false,
+        }
+    }
+
     pub fn resumes(&self) -> bool {
         self.selector.is_some()
     }
@@ -557,8 +568,7 @@ pub struct ApprovedTurn<'a> {
 
 #[derive(Debug)]
 pub enum ProduceFailure {
-    Unreserved(String),
-    SetupUnsettled(String),
+    Unsent(String),
     Held(String),
 }
 
@@ -572,7 +582,7 @@ pub async fn produce_recorded(
         || turn.placement.execution.recorded.as_ref() != Some(plan)
         || plan.owner.channel_id != turn.lease.key.destination.to_string()
     {
-        return Err(ProduceFailure::Unreserved(
+        return Err(ProduceFailure::Unsent(
             "agy recorded execution was not approved".into(),
         ));
     }
@@ -584,7 +594,7 @@ pub async fn produce_recorded(
         (plan.execution_nonce, turn.inputs, Some(turn.transcript)),
         turn.origin,
     )
-    .map_err(|error| ProduceFailure::Held(problem(error)))?;
+    .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
     let channel = turn.lease.key.destination.get();
     let cancel = turn.request.cancel.clone();
     let mut handed_off = false;
@@ -606,13 +616,13 @@ pub async fn produce_recorded(
                 ) =>
         {
             live.discard_unsent()
-                .map_err(|error| ProduceFailure::Held(problem(error)))?;
-            Err(ProduceFailure::SetupUnsettled(error))
+                .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
+            Err(ProduceFailure::Unsent(error))
         }
         Err(error) if !handed_off => {
             tracing::warn!(channel, %error, "agy recorded prompt failed before send");
             live.seal_unsent()
-                .map_err(|error| ProduceFailure::Held(problem(error)))
+                .map_err(|error| ProduceFailure::Unsent(problem(error)))
         }
         Err(error) => Err(ProduceFailure::Held(error)),
     }
@@ -728,7 +738,7 @@ async fn launch_and_prompt(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
-        translations: Translations::new(),
+        translations: Translations::default(),
         heartbeat_interval: turn.heartbeat_interval,
         root: turn.root,
         handoff: turn.handoff,
@@ -937,10 +947,10 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             .map_err(problem)?;
         if prompt.terminal.is_none() {
             self.translations.start(thoughts);
+            self.live
+                .apply_translations(&mut self.translations)
+                .map_err(problem)?;
         }
-        self.live
-            .apply_translations(&mut self.translations)
-            .map_err(problem)?;
         let drained = self.live.drain_all(self.port, self.delivery).await;
         if let Err(error) = &drained {
             tracing::warn!(?error, "agy activity remains in custody");
@@ -963,7 +973,8 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
                 .live
                 .seal(prompt, Some((self.started, ended)), &members, quota)
                 .map_err(problem)?;
-            self.translations.abort();
+            std::mem::take(&mut self.translations)
+                .park((key, execution), plan.done_body().is_some());
             if !matches!(drained, Ok(super::Progress::Complete)) {
                 return Err(problem(drained));
             }

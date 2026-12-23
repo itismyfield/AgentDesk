@@ -352,11 +352,11 @@ pub(crate) async fn forward_cancel_turn(
     state: &ForwardCallerContext,
     target: &TrustedForwardTarget,
     channel_id: &str,
-    force: bool,
+    command: &Value,
 ) -> (StatusCode, Json<Value>) {
     let endpoint = format!("/api/turns/{}/cancel", encode_path_segment(channel_id));
     let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
-        Ok(request) => request.json(&json!({ "force": force })),
+        Ok(request) => request.json(command),
         Err(response) => return response,
     };
     forward_json_response(request, "cancel-turn", target).await
@@ -402,10 +402,10 @@ pub(crate) fn classify_cancel_forward_response(
 pub(crate) async fn forward_cancel_with_owner_retry(
     state: &ForwardCallerContext,
     channel_id: &str,
-    force: bool,
+    command: &Value,
     first_target: TrustedForwardTarget,
 ) -> ServiceResult<Option<Value>> {
-    let (status, Json(body)) = forward_cancel_turn(state, &first_target, channel_id, force).await;
+    let (status, Json(body)) = forward_cancel_turn(state, &first_target, channel_id, command).await;
     match classify_cancel_forward_response(status, &body, &first_target, channel_id) {
         CancelRetryDecision::Success => {
             return Ok(Some(cancel_success_body(status, body, channel_id)));
@@ -434,7 +434,7 @@ pub(crate) async fn forward_cancel_with_owner_retry(
         }
     };
 
-    let (status, Json(body)) = forward_cancel_turn(state, &retry_target, channel_id, force).await;
+    let (status, Json(body)) = forward_cancel_turn(state, &retry_target, channel_id, command).await;
     match classify_cancel_forward_response(status, &body, &retry_target, channel_id) {
         CancelRetryDecision::Success => Ok(Some(cancel_success_body(status, body, channel_id))),
         CancelRetryDecision::RetryOwner | CancelRetryDecision::Fail => {
@@ -447,7 +447,7 @@ pub async fn forward_remote_cancel_if_needed(
     state: &ForwardCallerContext,
     headers: &HeaderMap,
     channel_id: &str,
-    force: bool,
+    command: &Value,
 ) -> ServiceResult<Option<Value>> {
     let pool = state.pg_pool_ref().ok_or_else(|| {
         ServiceError::internal("postgres pool unavailable for cancel owner lookup")
@@ -474,7 +474,7 @@ pub async fn forward_remote_cancel_if_needed(
     match resolution {
         ForwardResolution::Local => Ok(None),
         ForwardResolution::Forward(target) => {
-            forward_cancel_with_owner_retry(state, channel_id, force, target).await
+            forward_cancel_with_owner_retry(state, channel_id, command, target).await
         }
         ForwardResolution::Unavailable { status, body } => {
             Err(cancel_forward_error(status, body, channel_id))
@@ -1091,7 +1091,10 @@ mod tests {
             "resume-previous" => {
                 super::forward_resume_previous(state, target, key, None, None).await
             }
-            "cancel-turn" => super::forward_cancel_turn(state, target, "42", false).await,
+            "cancel-turn" => {
+                let command = serde_json::json!({"force": false});
+                super::forward_cancel_turn(state, target, "42", &command).await
+            }
             other => panic!("unknown forwarder {other}"),
         }
     }

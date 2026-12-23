@@ -9,7 +9,7 @@ import sys
 
 TARGET = "x86_64-pc-windows-gnu"
 MINGW = "x86_64-w64-mingw32"
-PACKAGES = ("g++-mingw-w64-x86-64", "libclang-dev", "nasm")
+PACKAGES = ("g++-mingw-w64-x86-64-win32", "libclang-dev", "nasm")
 
 
 def command():
@@ -22,7 +22,10 @@ def prepare_hosted_runner():
         capture_output=True, text=True,
     )
     if installed.returncode or installed.stdout.splitlines() != ["install ok installed"] * len(PACKAGES):
-        install = ["sudo", "apt-get", "install", "-y", "--no-install-recommends", *PACKAGES]
+        archives = Path(os.environ["RUNNER_TEMP"]) / "mingw-apt"
+        archives.mkdir(exist_ok=True)
+        install = ["sudo", "apt-get", "-o", f"Dir::Cache::archives={archives}",
+                   "install", "-y", "--no-install-recommends", *PACKAGES]
         if subprocess.run(install).returncode:
             subprocess.run(["sudo", "apt-get", "update"], check=True)
             subprocess.run(install, check=True)

@@ -704,6 +704,73 @@ async fn an_external_wake_rechecks_a_held_front_before_the_timer() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_next_turn_front_waits_out_the_running_turn_while_a_person_goes_ahead() {
+    use crate::domain::agent_handoff::InterruptPolicy;
+    use crate::services::provider::CancelToken;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::{MessageId, UserId};
+
+    let _root = TestRuntimeRootGuard::new();
+    let registry = ChannelMailboxRegistry::default();
+    for (channel, policy, waits) in [
+        (7_272_764, InterruptPolicy::NextTurn, true),
+        (7_272_774, InterruptPolicy::SameTurn, false),
+    ] {
+        let mailbox = await_within(owner(&registry, channel, 0), WAIT_CAP).await;
+        let running = Arc::new(CancelToken::new());
+        let started = mailbox.try_start_turn(running, UserId::new(7), MessageId::new(1));
+        assert!(started.await);
+        let context = json!({"origin": "headless", "source": "http",
+            "metadata": policy.place(None).unwrap()});
+        let admitted =
+            mailbox.v2_admit_ticket_with_context(original(channel, 0), "t0".into(), context);
+        assert!(admitted.await.is_ok());
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let handed = seen.clone();
+        let before = move |front: &Front| {
+            handed.lock().unwrap().push(front.1.text.clone());
+            Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>
+        };
+        let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
+        let drive = Arc::new(Drive {
+            notice: None,
+            mailbox: mailbox.clone(),
+            channel,
+            handoff: handoff(mailbox.clone(), channel, before, |_| Completion::Submitted),
+            settled: Some(Arc::new(move || {
+                let _ = settled.send(());
+                Box::pin(async {})
+            })),
+        });
+        wake(drive.clone());
+        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        let person = admit(&mailbox, &original(channel, 1), AdmissionTicket::new()).await;
+        assert!(matches!(
+            person,
+            super::super::admission::Admission::Accepted(_)
+        ));
+        wake(drive.clone());
+        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        let during = if waits {
+            vec!["input 1"]
+        } else {
+            vec!["input 0", "input 1"]
+        };
+        assert_eq!(*seen.lock().unwrap(), during, "{policy:?}");
+
+        let _ = mailbox.hard_stop().await;
+        wake(drive);
+        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        let mut after = during;
+        if waits {
+            after.push("input 0");
+        }
+        assert_eq!(*seen.lock().unwrap(), after, "{policy:?}");
+    }
+}
+
 /// Two migrated inputs with the same body and no ticket: one wake hands each on once, since a
 /// delivered front is progress whatever the next one looks like.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
