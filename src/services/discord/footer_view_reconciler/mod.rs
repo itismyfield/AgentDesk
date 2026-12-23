@@ -752,13 +752,16 @@ mod tests {
         ) {
             return;
         }
-        let config = crate::config::Config {
-            agents: (4_049_451..=4_049_455).map(|case| serde_json::from_value(serde_json::json!({
-                "id": format!("footer-{case}"), "name": format!("Footer {case}"),
-                "provider": "claude", "channels": {"claude": case.to_string()}, "link_previews": true,
-            })).unwrap()).collect(),
-            ..Default::default()
-        };
+        let mut config = crate::config::Config::default();
+        for case in 4_049_451..=4_049_455 {
+            config.agents.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("footer-{case}"), "name": format!("Footer {case}"),
+                    "provider": "claude", "channels": {"claude": case.to_string()}, "link_previews": true,
+                }))
+                .unwrap(),
+            );
+        }
         crate::config_live_reload::install(config);
         let provider = ProviderKind::Claude;
         let mock =
