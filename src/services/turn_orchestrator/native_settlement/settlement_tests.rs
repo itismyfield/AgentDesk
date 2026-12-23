@@ -403,6 +403,117 @@ fn a_single_open_source_admits_turn_257_after_256_terminal_turns() {
 
 #[cfg(unix)]
 #[test]
+fn later_existing_bind_does_not_raise_initial_route_floor_above_earlier_presource() {
+    use crate::domain::human_input::native_source::Source;
+    use crate::services::turn_orchestrator::queued_head::v2_types::AttemptSource;
+
+    let events = |key: &str, ordinal: u64, offset: u64, inherited: bool| {
+        let attempt = id(key);
+        let mut plan = targeted(
+            legacy_plan(attempt.clone(), ordinal, 1, ordinal, offset),
+            "run",
+        );
+        let SettlementEvent::Plan {
+            attribution: Some(attr),
+            ..
+        } = &mut plan
+        else {
+            unreachable!()
+        };
+        attr.channel = Some(CHANNEL);
+        let file = source(1);
+        let native = Source {
+            target: serde_json::to_value(&attr.key.attempt.target).unwrap(),
+            provider: attempt.namespace.clone(),
+            session_id: "session".into(),
+            transcript: file.path.clone().into(),
+            file: [1, file.ino],
+            offset,
+            binding_watermark: None,
+        };
+        if offset > 0 {
+            attr.key.attempt.source = AttemptSource::Existing {
+                session_id: native.session_id.clone(),
+                transcript: file.path.clone(),
+                file: native.file,
+                offset,
+            };
+        }
+        let (_, binding) =
+            SourceBinding::for_source(&attempt.namespace, CHANNEL, &native, ordinal).unwrap();
+        let from = inherited.then(|| SourceRelease {
+            serial: 1,
+            from: SourceBinding {
+                channel: CHANNEL + 1,
+                start: 0,
+                ..binding.clone()
+            },
+            to: binding.clone(),
+            to_attempt: attempt.clone(),
+            through: 128,
+            digest: "0".repeat(64),
+        });
+        (
+            plan,
+            SettlementEvent::BindExactSource {
+                attempt,
+                handle: SourceHandle {
+                    source: file,
+                    ordinal,
+                    range: [offset; 2],
+                    ..handle(1)
+                },
+                source: native,
+                authority: Some(Box::new((binding, from))),
+            },
+        )
+    };
+    let membership = |key: &str, through| SettlementEvent::RecordExactMembership {
+        attempt: id(key),
+        receipt: receipt(1, 0),
+        uuid: "cold-user".into(),
+        through,
+    };
+    for inherited in [false, true] {
+        let mut owner = fresh();
+        let late_offset = if inherited { 160 } else { 128 };
+        let (repeat, early_bind) = events("repeat", 1, 0, false);
+        let (busy, late_bind) = events("busy", 2, late_offset, inherited);
+        for event in [repeat, on("repeat", MarkKeyed), busy, late_bind] {
+            durable(&mut owner, event).unwrap();
+        }
+        assert_eq!(
+            durable(&mut owner, membership("busy", late_offset)),
+            Err(ForeignSource)
+        );
+        durable(&mut owner, on("busy", MarkNotSent)).unwrap();
+        let early = durable(&mut owner, early_bind);
+        let route = &owner.committed.floor.routes[&source(1)];
+        if inherited {
+            assert_eq!((route.serial, route.floor), (2, 128));
+            assert_eq!(early, Err(ForeignSource));
+        } else {
+            assert!(early.unwrap().is_some());
+            assert_eq!(
+                (route.serial, route.floor, route.binding.ordinal),
+                (1, 0, 2)
+            );
+            assert!(
+                durable(&mut owner, membership("repeat", 1))
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(durable(&mut owner, membership("repeat", 1)), Ok(None));
+            assert_eq!(
+                owner.provenance(&source(1), ReceiptKind::User, 0),
+                Provenance::Attempt(id("repeat"))
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
     let mut settlement = limited(0, 2);
     plan(&mut settlement, "closed", 1, 3).unwrap();
@@ -1074,10 +1185,8 @@ mod store {
         commit(&mut store, SettlementEvent::CompactDrain).unwrap();
         assert!(drain(&file).is_null());
         assert_eq!(phase(&store, "a"), None);
-        assert_eq!(
-            commit(&mut store, planned("b", 1)),
-            Err(Refused(BelowFloor))
-        );
+        commit(&mut store, planned("b", 1)).unwrap();
+        assert_eq!(phase(&store, "b"), Some("Planned"));
     }
 
     #[test]
@@ -1203,9 +1312,63 @@ mod store {
         assert_eq!(phase(&store, &passive), Some("NotSent"));
     }
 
+    fn activated_over(
+        root: &Root,
+        state: &State,
+    ) -> (super::super::boot::ActivationRoot, std::path::PathBuf) {
+        let active = super::super::boot::ActivationRoot::activate(
+            &root.0,
+            &root.1,
+            "codex/passive-fixture",
+            || Ok(()),
+        )
+        .unwrap();
+        drop(active.open(CHANNEL).unwrap());
+        let file = root.1.join(format!(
+            "runtime/native-settlement/codex~passive-fixture/{CHANNEL}.json"
+        ));
+        let mut envelope: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let lineage = serde_json::from_value(envelope["lineage"].clone()).unwrap();
+        let digest = super::super::store::scoped_digest(state, Some(lineage)).unwrap();
+        envelope["digest"] = digest.into();
+        envelope["state"] = serde_json::to_value(state).unwrap();
+        std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        (active, file)
+    }
+
+    #[test]
+    fn opening_frees_a_channel_whose_stored_fence_is_an_automatic_id() {
+        const PERSON: u64 = 1_000_000_000_000_000_042;
+        const AUTOMATIC: u64 = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 900;
+        for kept in [None, Some(PERSON)] {
+            let mut old = fresh();
+            durable(&mut old, planned("running-automatic", AUTOMATIC + 1)).unwrap();
+            if let Some(kept) = kept {
+                durable(&mut old, planned("kept", kept)).unwrap();
+            }
+            let mut stored = old.committed.clone();
+            stored.input_fence = AUTOMATIC;
+            let (_dir, root, _) = owned_root();
+            let (active, _) = activated_over(&root, &stored);
+
+            for (opened, person) in [("first", PERSON + 1), ("second", PERSON + 2)] {
+                let mut store = active.open(CHANNEL).unwrap();
+                let older = commit(&mut store, planned("older", PERSON - 1));
+                match kept {
+                    Some(_) => assert_eq!(older, Err(Refused(BelowFloor)), "{opened}"),
+                    None => assert!(older.is_ok(), "{opened}: {older:?}"),
+                }
+                commit(&mut store, planned(opened, person)).unwrap();
+                assert_eq!(phase(&store, opened), Some("Planned"));
+            }
+            let mut store = active.open(CHANNEL).unwrap();
+            commit(&mut store, planned("blocked-front", AUTOMATIC)).unwrap();
+        }
+    }
+
     #[test]
     fn activation_compacts_old_passive_count_and_bytes_without_losing_debt() {
-        const NAMESPACE: &str = "codex/passive-fixture";
         for (names, kept) in [
             (
                 (0..65)
@@ -1216,20 +1379,6 @@ mod store {
             (vec!["wide".repeat(36 << 10)], 0),
         ] {
             let (_dir, root, _) = owned_root();
-            let active = super::super::boot::ActivationRoot::activate(
-                &root.0,
-                &root.1,
-                NAMESPACE,
-                || Ok(()),
-            )
-            .unwrap();
-            drop(active.open(CHANNEL).unwrap());
-            let file = root.1.join(format!(
-                "runtime/native-settlement/codex~passive-fixture/{CHANNEL}.json"
-            ));
-            let mut envelope: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-
             let budget = Budget {
                 passive: 1024,
                 passive_bytes: 4 << 20,
@@ -1248,11 +1397,7 @@ mod store {
                     run(&mut old, name, MarkNotSent).unwrap();
                 }
             }
-            let lineage = serde_json::from_value(envelope["lineage"].clone()).unwrap();
-            let digest = super::super::store::scoped_digest(&old.committed, Some(lineage)).unwrap();
-            envelope["digest"] = digest.into();
-            envelope["state"] = serde_json::to_value(&old.committed).unwrap();
-            std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
+            let (active, file) = activated_over(&root, &old.committed);
 
             let mut store = active.open(CHANNEL).unwrap();
             assert_eq!(
