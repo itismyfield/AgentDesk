@@ -38,7 +38,7 @@ The chart is drawn by hand from the model. The TLC table is measured.
 | Restart command | `src/services/discord/commands/restart/herdr.rs:215` |
 | Admin host guard | `src/services/discord/admin_host_guard.rs:147` |
 | Previous provider session cleanup | `src/services/discord/previous_provider_session.rs:413` |
-| Worktree isolation | `src/services/discord/router/message_handler/provider_isolation.rs:648` |
+| Worktree isolation | `src/services/discord/router/message_handler/provider_isolation.rs` |
 | Row deletion | `migrations/postgres/20261222192526_sessions_external_adoption.sql:36` |
 
 ## Invariants
