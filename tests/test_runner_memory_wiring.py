@@ -104,6 +104,71 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertEqual(step.get("timeout-minutes"), 2)
         self.assertEqual(steps[-2].get("timeout-minutes"), 1)
 
+
+    @unittest.skipUnless(sys.platform == "linux", "requires the Linux CI utilities")
+    def test_fake_e2e_parallel_builds_isolate_targets_and_wait_for_both_results(self):
+        script = ROOT / "scripts/ci/prepare-fake-e2e.sh"
+        for warm, fail in ((True, ""), (False, "build"), (True, "test")):
+            with self.subTest(warm=warm, fail=fail), tempfile.TemporaryDirectory() as temp:
+                work = Path(temp)
+                target = work / "shared target"
+                if warm:
+                    target.mkdir()
+                    (target / "seed").write_text("cached")
+                (work / "self").mkdir()
+                (work / "self/cgroup").write_text("0::/")
+                (work / "memory.current").write_text(str(14_000_000_000 + bool(fail)))
+                os.mkfifo(work / "joined")
+                cargo = work / "cargo"
+                cargo.write_text("""#!/bin/bash
+set -eu
+kind=$1
+shift
+target=$CARGO_TARGET_DIR
+case "$kind $*" in
+    "test -p agentdesk --test e2e --no-run"|"build -p agentdesk --bin agentdesk") ;;
+    *) exit 62 ;;
+esac
+if [[ $WARM == 1 ]]; then
+    [[ $(cat "$target/seed") == cached ]]
+    stat -c '%d:%i' "$target/seed" > "$kind.inode"
+fi
+mkdir -p "$target/debug/deps"
+if [[ $kind == test ]]; then
+    timeout 3 cat joined > joined-token
+    [[ $(cat joined-token) == ready ]]
+    install -m700 /dev/null "$target/debug/deps/e2e-test"
+    printf 'test' > "$target/debug/deps/e2e-test"
+    printf 'not product' > "$target/debug/agentdesk"
+else
+    timeout 3 bash -c 'printf ready > joined'
+    printf 'product' > "$target/debug/agentdesk"
+fi
+printf '%s' "$target" > "$kind.done"
+[[ $kind != "$FAIL" ]] || exit 23
+""")
+                cargo.chmod(0o700)
+                env = {**os.environ, "PATH": f"{work}:{os.environ['PATH']}", "RUNNER_TEMP": temp,
+                       "CARGO_TARGET_DIR": str(target), "WARM": str(int(warm)), "FAIL": fail,
+                       "GITHUB_STEP_SUMMARY": "", "RUNNER_MEMORY_EXPORT_MINUTES": "",
+                       "RUNNER_MEMORY_CGROUP_ROOT": temp, "RUNNER_MEMORY_PROC_ROOT": temp}
+                result = subprocess.run(["bash", str(script)], cwd=work, env=env, timeout=15,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 23 if fail else 0, result.stderr + result.stdout)
+                self.assertEqual((work / "test.done").read_text(), str(target))
+                second = Path((work / "build.done").read_text())
+                self.assertNotEqual(second, target)
+                self.assertFalse(second.exists())
+                if warm:
+                    self.assertNotEqual((work / "test.inode").read_text(), (work / "build.inode").read_text())
+                self.assertIn(f"limit_bytes=14000000000 over_limit={str(bool(fail)).lower()}", result.stdout)
+                outputs = work / "fake-e2e-bin"
+                if fail:
+                    self.assertFalse(outputs.exists())
+                else:
+                    self.assertEqual([(outputs / name).read_text() for name in ("e2e", "agentdesk")],
+                                     ["test", "product"])
+
     def test_every_heavy_build_has_bounded_step_measurements(self):
         for workflow, targets in TARGETS.items():
             jobs = workflow_seed(workflow)["jobs"]
