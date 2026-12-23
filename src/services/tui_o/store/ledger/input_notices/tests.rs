@@ -146,6 +146,20 @@ fn replay_materialized(inputs: &[NoticeEvidence]) -> LedgerState {
 }
 
 #[test]
+fn stored_agent_message_memo_still_replays() {
+    let prompt = r#"<agent-message from="child">메모</agent-message>"#;
+    let mut memo = evidence("memo", prompt, 0);
+    memo.raw_record = serde_json::to_vec(&serde_json::json!({
+        "type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn",
+        "commandUuid": "memo", "content": prompt
+    }))
+    .unwrap();
+    memo.record.end = memo.raw_record.len() as u64 + 1;
+    memo.origin = None;
+    assert_eq!(replay_materialized(&[memo]).violation(), None);
+}
+
+#[test]
 fn rerendered_materialized_replay_keeps_first_payload_and_enriches_missing_fields() {
     for reverse in [false, true] {
         for missing_payload in [false, true] {
