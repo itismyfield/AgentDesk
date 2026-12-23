@@ -698,6 +698,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/receipt.rs`
 - `src/services/agents/delegation.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
+- `src/services/agy_acp/relay/tests/streams.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex/herdr_turn.rs`
@@ -714,11 +715,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_finalizer/active_supply.rs`
 - `src/services/discord/turn_finalizer/native_effects.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/discord/turn_stop/codex_stop_delivery.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
-- `src/services/session_host/herdr/launch_host.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tui_o/store/spool.rs`
 - `src/services/tui_o/writer/agy_delivery/live.rs`

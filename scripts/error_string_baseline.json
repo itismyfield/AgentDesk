@@ -69,9 +69,6 @@
     "==": 1,
     "ends_with": 1
   },
-  "src/services/session_host/herdr/policy/consent/settlement.rs": {
-    "contains": 1
-  },
   "src/services/turn_orchestrator/dispatch_reservation.rs": {
     "starts_with": 1
   }
