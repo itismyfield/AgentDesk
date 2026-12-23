@@ -40,6 +40,13 @@ class WindowsCrossCheck(unittest.TestCase):
             self.assertEqual(shlex.split(env["BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu"]),
                              ["-DFIXTURE", "-I", str(include.resolve())])
 
+    def test_executable_workflow_jobs_have_time_limits(self):
+        for path in (ROOT / ".github/workflows").glob("*.y*ml"):
+            for name, job in yaml.safe_load(path.read_text())["jobs"].items():
+                if "uses" not in job:
+                    with self.subTest(workflow=path.name, job=name):
+                        self.assertGreater(job.get("timeout-minutes", 0), 0)
+
     def test_windows_jobs_cache_hosted_debs_and_bound_cross_checks(self):
         for workflow in ("ci-main", "ci-pr", "ci-nightly"):
             jobs = yaml.safe_load((ROOT / ".github/workflows" / f"{workflow}.yml").read_text())["jobs"]
@@ -56,6 +63,7 @@ class WindowsCrossCheck(unittest.TestCase):
             self.assertTrue(cache["uses"].startswith("actions/cache@"))
             self.assertEqual(cache["if"], "runner.environment == 'github-hosted'")
             self.assertEqual(cache["with"]["path"], "${{ runner.temp }}/mingw-apt/*.deb")
+            self.assertEqual(cache["with"]["restore-keys"], "mingw-ubuntu-24.04-")
             self.assertIn("hashFiles('scripts/ci/windows_cross_check.py')", cache["with"]["key"])
             with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as temp:
                 export = next((step for step in job["steps"][:job["steps"].index(cache)]
