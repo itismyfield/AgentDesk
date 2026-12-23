@@ -257,6 +257,11 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
             .collect::<Vec<_>>()
     };
     assert_eq!(relayed(), ["-# ▸ Read  sample.rs  ·", "first reply"]);
+    assert!(
+        mock.successful_requests_for(FIRST)
+            .iter()
+            .any(|call| call.starts_with("PUT /api/v10/channels/871411/thread-members/7 "))
+    );
     assert!(crate::services::discord::subagent_card::is_output_thread(
         ChannelId::new(FIRST)
     ));
