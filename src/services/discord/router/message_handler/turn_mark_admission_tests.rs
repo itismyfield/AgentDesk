@@ -190,7 +190,7 @@ async fn intake_at_provider(resumed: bool, ending: &str, user_text: &str) -> Str
             "clear-timeout" => {
                 let transition = shared.session_transition_locks.lock(channel);
                 let held = transition.lock_owned().await;
-                let clearing = crate::services::discord::commands::control::clear_channel_session_state_with_session_key(&api.http, &shared, &ProviderKind::Codex, channel, "fixture", None);
+                let clearing = crate::services::discord::commands::control::clear_channel_session_state(&api.http, &shared, &ProviderKind::Codex, channel, "fixture");
                 let mut clearing = Box::pin(clearing);
                 assert!(std::future::Future::poll(clearing.as_mut(), &mut context).is_pending());
                 assert!(

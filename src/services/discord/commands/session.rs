@@ -35,6 +35,21 @@ async fn hosted_resume_key(
     host.is_herdr().then_some(key)
 }
 
+pub(super) async fn resume_key(
+    shared: &std::sync::Arc<super::super::SharedData>,
+    channel_id: poise::serenity_prelude::ChannelId,
+    provider: &crate::services::provider::ProviderKind,
+) -> Option<String> {
+    let session_key =
+        super::super::adk_session::build_adk_session_key(shared, channel_id, provider, None).await;
+    #[cfg(unix)]
+    let session_key = match session_key {
+        Some(key) => Some(key),
+        None => hosted_resume_key(shared, channel_id, provider).await,
+    };
+    session_key
+}
+
 /// Rebind this channel to a previous provider session (empty = auto-select).
 #[poise::command(slash_command, rename = "resume")]
 pub(in crate::services::discord) async fn cmd_resume(
@@ -49,10 +64,6 @@ pub(in crate::services::discord) async fn cmd_resume(
     let user_id = ctx.author().id;
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-    // Mutating tier like /clear and /stop: any authorized user passes this gate.
-    if !super::enforce_slash_command_policy(&ctx, "/resume").await? {
         return Ok(());
     }
 
@@ -71,13 +82,7 @@ pub(in crate::services::discord) async fn cmd_resume(
     let provider = &ctx.data().provider;
     let channel_id = ctx.channel_id();
 
-    let session_key =
-        super::super::adk_session::build_adk_session_key(shared, channel_id, provider, None).await;
-    #[cfg(unix)]
-    let session_key = match session_key {
-        Some(key) => Some(key),
-        None => hosted_resume_key(shared, channel_id, provider).await,
-    };
+    let session_key = resume_key(shared, channel_id, provider).await;
     let Some(session_key) = session_key else {
         text_reply::say(ctx, RESUME_SESSION_KEY_UNRESOLVED).await?;
         return Ok(());
@@ -179,7 +184,10 @@ pub(in crate::services::discord) async fn cmd_pwd(ctx: Context<'_>) -> Result<()
 
     log_command_received!(ctx.channel_id().get(), user_name, "/pwd");
 
-    // Auto-restore session
+    run_pwd(ctx).await
+}
+
+pub(super) async fn run_pwd(ctx: Context<'_>) -> Result<(), Error> {
     auto_restore_session(&ctx.data().shared, ctx.channel_id(), ctx.serenity_context()).await;
 
     let current_path = {

@@ -227,8 +227,8 @@ fn codex_verified_clear_ends_the_incarnation_releases_its_pin_and_keeps_owed_out
         clear_persist_failure_tests::seed_backlog(&shared, &provider, channel).await;
         let http = Arc::new(serenity::Http::new(""));
 
-        let fenced = clear_channel_session_state_with_session_key(
-            &http, &shared, &provider, channel, "/clear", None,
+        let fenced = clear_channel_session_state(
+            &http, &shared, &provider, channel, "/clear",
         );
         let first = fenced
             .await
@@ -267,12 +267,7 @@ fn codex_verified_managed_reset_refuses_history_reset_and_recreation() {
     runtime().block_on(async {
         let shared = fixture.shared().await;
         let http = Arc::new(serenity::Http::new(""));
-        for (reset, history, recreate) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-            (true, true, true),
-        ] {
+        for (reset, recreate) in [(true, false), (false, false), (false, true), (true, true)] {
             let result = reset_channel_provider_state(
                 &http,
                 &shared,
@@ -280,7 +275,6 @@ fn codex_verified_managed_reset_refuses_history_reset_and_recreation() {
                 fixture.channel(),
                 "test managed reset",
                 reset,
-                history,
                 recreate,
                 None,
             )

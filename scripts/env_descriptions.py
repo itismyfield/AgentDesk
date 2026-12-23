@@ -13,7 +13,6 @@ DESCRIPTIONS = {
     'AGENTDESK_CODEX_DIRECT_TUI_HOOKS': 'Direct TUI hooks are on unless `AGENTDESK_CODEX_DIRECT_TUI_HOOKS` is "0", "false", "off" or "no".',
     'AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE': 'Validated once at startup; no active nonce or new launch reparses mutable env.',
     'AGENTDESK_CONFIG': '`$AGENTDESK_CONFIG` selects an explicit config path before the normal root search.',
-    'AGENTDESK_DISCORD_HIGH_RISK_ENABLED': 'Read the explicit-enable opt-in from the environment.',
     'AGENTDESK_E2E_CHANNEL_IDS': 'The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu…',
     'AGENTDESK_E2E_CONTROL': 'The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu…',
     'AGENTDESK_INSTANCE_ID': 'Resolve self `instance_id`, preferring the bootstrap cache, then `AGENTDESK_INSTANCE_ID`, then `{hostname}-{pid}`.',

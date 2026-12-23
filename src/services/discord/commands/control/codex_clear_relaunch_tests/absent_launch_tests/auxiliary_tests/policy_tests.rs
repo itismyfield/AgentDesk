@@ -108,9 +108,7 @@ async fn unproved_foreign_inventory_never_kicks_restored_head_pg() {
     );
     assert_eq!(fs::read(fixture.history()).unwrap(), history);
     assert!(fixture.fake.take_calls().iter().all(|call| {
-        ["new-session", "kill-session", "send-keys", "paste-buffer"]
-            .iter()
-            .all(|effect| !call.starts_with(effect))
+        !tmux_effect(call)
     }));
 }
 

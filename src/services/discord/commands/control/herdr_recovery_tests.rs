@@ -67,7 +67,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 &shared,
                 &shared.provider,
                 channel,
-                None,
+                &shared.provider.build_tmux_session_name("recovery-discard"),
                 &BTreeSet::new(),
                 &mut report,
             )
@@ -113,7 +113,7 @@ async fn the_recovery_discard_settles_each_removed_origin_pg() {
         &shared,
         &provider,
         channel,
-        None,
+        &shared.provider.build_tmux_session_name("recovery-discard"),
         &BTreeSet::new(),
         &mut report,
     )

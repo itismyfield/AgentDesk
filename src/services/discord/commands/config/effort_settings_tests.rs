@@ -116,26 +116,7 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
              "supported_reasoning_levels": [{"effort":"low"},{"effort":"high"},{"effort":"max"}]}
         ]
     })).unwrap()).unwrap();
-    let mut config = crate::config::Config::default();
-    for provider in ["claude", "codex"] {
-        config.providers.insert(
-            provider.into(),
-            crate::config::ProviderConfig {
-                tui_hosting: Some(true),
-                ..Default::default()
-            },
-        );
-    }
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            crate::services::provider_hosting::install_provider_hosting_config(
-                &crate::config::Config::default(),
-            );
-        }
-    }
-    let _restore = Restore;
-    crate::services::provider_hosting::install_provider_hosting_config(&config);
+    let _restore = crate::services::discord::health::test_support::HostingConfig::tui(&["claude", "codex"]);
     let shared = make_shared_data_for_tests();
     check(&shared, serenity::ChannelId::new(8109101), &home);
 }

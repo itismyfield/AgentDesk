@@ -196,22 +196,7 @@ async fn restored_head_reaches_provider_with_capture(
         dedupe::binding_context::stable_host_identity(),
         fixture.context.host
     );
-    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-        |method, path| {
-            (method == axum::http::Method::GET
-                && path.ends_with(&format!("/channels/{CANARY_CHANNEL}")))
-            .then(|| {
-                json!({
-                    "id": CANARY_CHANNEL.to_string(), "type": 0,
-                    "name": "adk-codex-tui-e2e", "guild_id": "42000", "position": 0,
-                    "permission_overwrites": [], "nsfw": false, "parent_id": null
-                })
-            })
-        },
-    ))
-    .await;
-    crate::services::discord::internal_api::init(api.port, None);
-    Arc::get_mut(&mut fixture.shared).unwrap().api_port = api.port;
+    let api = auxiliary_tests::recorder(&mut fixture).await;
     let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(format!(
         "http://127.0.0.1:{}",
         api.port
@@ -552,8 +537,17 @@ async fn restored_head_reaches_provider_with_capture(
         )
         .unwrap();
     assert!(disk.is_empty());
-    let sent = tokio::time::timeout(Duration::from_secs(15), async {
-        let mut sent = Vec::new();
+    let sent = wait_completed_response(&api, "the completed bridge must publish its final response").await;
+    assert_one_completed_response(&sent);
+    guard.finish();
+}
+
+async fn wait_completed_response(
+    api: &crate::services::discord::admin_host_guard::tests::Recorder,
+    failure: &str,
+) -> Vec<String> {
+    let mut sent = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             sent.extend(api.take());
             let completed = sent.iter().any(|call| {
@@ -586,13 +580,15 @@ async fn restored_head_reaches_provider_with_capture(
                     })
             });
             if completed && summary {
-                break sent;
+                break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    })
-    .await
-    .expect("the completed bridge must publish its final response");
-    assert_one_completed_response(&sent);
-    guard.finish();
+    }).await.unwrap_or_else(|_| panic!("{failure}; calls={sent:?}"));
+    sent
+}
+
+fn tmux_effect(call: &str) -> bool {
+    ["new-session", "kill-session", "send-keys", "paste-buffer"]
+        .iter().any(|effect| call.starts_with(effect))
 }

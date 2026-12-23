@@ -1,7 +1,6 @@
 use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
 
-use super::super::formatting::send_long_message_ctx;
 use super::super::outbound::confirmation::send_command_confirmation_message;
 use super::super::router::{IntakeDeps, SourceDisposition, dispatch_skill_intake};
 use super::super::{Context, Error, auto_restore_session, check_auth, mailbox_has_active_turn};
@@ -91,7 +90,6 @@ async fn autocomplete_skill<'a>(
 
 async fn run_skill_slash_command(
     ctx: Context<'_>,
-    invoked_as: &'static str,
     skill: String,
     args: Option<String>,
 ) -> Result<(), Error> {
@@ -105,7 +103,7 @@ async fn run_skill_slash_command(
     log_command_received!(
         ctx.channel_id().get(),
         user_name,
-        invoked_as,
+        "/skill",
         skill = %skill,
         args = %args_str
     );
@@ -119,31 +117,8 @@ async fn run_skill_slash_command(
         "stop" => {
             return super::control::run_stop(ctx).await;
         }
-        "pwd" => {
-            let current_path = {
-                let data = ctx.data().shared.core.lock().await;
-                let session = data.sessions.get(&ctx.channel_id());
-                session.and_then(|s| s.current_path.clone())
-            };
-            match current_path {
-                Some(path) => text_reply::say(ctx, format!("`{}`", path)).await?,
-                None => {
-                    text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.")
-                        .await?
-                }
-            };
-            return Ok(());
-        }
-        "health" => {
-            let text = super::diagnostics::build_health_report(
-                &ctx.data().shared,
-                &ctx.data().provider,
-                ctx.channel_id(),
-            )
-            .await;
-            send_long_message_ctx(ctx, &text).await?;
-            return Ok(());
-        }
+        "pwd" => return super::session::run_pwd(ctx).await,
+        "health" => return super::diagnostics::run_health(ctx).await,
         "status" => return super::diagnostics::run_status(ctx).await,
         "help" => {
             // Redirect to help — just tell user to use /help
@@ -269,7 +244,7 @@ pub(in crate::services::discord) async fn cmd_skill(
     skill: String,
     #[description = "Additional arguments for the skill"] args: Option<String>,
 ) -> Result<(), Error> {
-    run_skill_slash_command(ctx, "/skill", skill, args).await
+    run_skill_slash_command(ctx, skill, args).await
 }
 
 #[cfg(all(test, unix))]

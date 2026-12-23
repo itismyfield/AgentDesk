@@ -98,7 +98,6 @@ pub use injected_inputs::{
 };
 pub use intervention::{Intervention, InterventionMode, SourceMessageTextSegment};
 use lease_release::release_active_turn_anchor;
-pub(crate) use overflow::SoftInterventionProbe;
 use overflow::drain_head_overflow;
 #[cfg(any(test, feature = "test-support"))]
 use pending_queue_persistence::load_channel_pending_queue;
@@ -123,7 +122,6 @@ use pending_queue_persistence::{
     cleanup_stale_pending_queue_tmp_files_in_dir, cleanup_stale_pending_queue_tmp_files_under_root,
 };
 use pending_queue_persistence::{log_queue_persistence_rollback, persist_queue};
-pub use queue_cancellation::has_soft_intervention_at;
 use queue_cancellation::{
     cancel_soft_intervention_by_primary_message_id, dequeue_next_soft_intervention,
     has_soft_intervention,
@@ -4576,14 +4574,6 @@ mod no_ttl_evict_tests {
             exits.is_empty(),
             "no QueueExitEvent should be produced for an old-but-under-cap queue"
         );
-        // The soft-queue probe must also keep it.
-        let probe = has_soft_intervention_at(&mut queue, now);
-        assert!(probe.has_pending);
-        assert!(
-            probe.queue_exit_events.is_empty(),
-            "an under-cap queue must not evict anything via the probe"
-        );
-        assert_eq!(queue.len(), 1);
     }
 
     #[test]
@@ -4610,11 +4600,6 @@ mod no_ttl_evict_tests {
         assert_eq!(exits[2].intervention.message_id, MessageId::new(3));
     }
 
-    /// #4260: the soft-queue probe surfaces overflow exit events instead of
-    /// draining eventlessly. Defensive refactor — the probe's only live caller
-    /// runs on a queue CLONE (diagnostics), so the old bare drain lost nothing,
-    /// but the primitive must not exist for a future live-queue caller to trip
-    /// on. Events carry the `Overflow` provenance so the sink can dead-letter.
     #[test]
     fn soft_probe_surfaces_overflow_exit_events() {
         let now = Instant::now();
@@ -4622,7 +4607,7 @@ mod no_ttl_evict_tests {
             .map(|i| intervention_at(i + 1, now))
             .collect();
 
-        let probe = has_soft_intervention_at(&mut queue, now);
+        let probe = has_soft_intervention(&mut queue);
 
         assert_eq!(
             queue.len(),
@@ -4647,6 +4632,8 @@ mod no_ttl_evict_tests {
             "the oldest (lowest id) must be the first evicted"
         );
     }
+
+
 
     /// #4260 dual r1 (codex#2 = opus#1): provenance separation. Capacity
     /// eviction (head + requeue tail) is `Overflow`; the benign producers —

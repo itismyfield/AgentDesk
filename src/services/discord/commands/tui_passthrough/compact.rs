@@ -3,7 +3,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use super::{
-    ClaudeSlashPassthrough, CompactAdapter, ProviderKind, SharedData, herdr_settings,
+    COMPACT, CompactAdapter, ProviderKind, SharedData, herdr_settings,
     passthrough_block,
 };
 use crate::services::claude_tui::input::compact::{Outcome, Target};
@@ -50,7 +50,6 @@ pub(super) async fn prepare(
             if CompactAdapter::for_provider(provider) != Some(CompactAdapter::Claude) {
                 return Err(super::unsupported_notice(
                     provider,
-                    ClaudeSlashPassthrough::Compact,
                 ));
             }
             if let Some(reason) = passthrough_block(
@@ -58,7 +57,6 @@ pub(super) async fn prepare(
                 provider,
                 channel.get(),
                 logical,
-                ClaudeSlashPassthrough::Compact,
             )
             .await
             {
@@ -103,7 +101,6 @@ impl Approved {
                 }
                 _ => Outcome::Refused(super::unsupported_notice(
                     &self.provider,
-                    ClaudeSlashPassthrough::Compact,
                 )),
             }
         })
@@ -117,9 +114,8 @@ pub(super) async fn notice(
     provider: &ProviderKind,
     channel: ChannelId,
     logical: &str,
-    command: ClaudeSlashPassthrough,
 ) -> String {
-    let name = command.slash_name();
+    let name = COMPACT;
     let approved = match prepare(shared, provider, channel, logical).await {
         Ok(approved) => approved,
         Err(reason) => return format!("{name}를 전달하지 않았어요. {reason}"),
@@ -130,7 +126,7 @@ pub(super) async fn notice(
             "{name}를 live {0} session `{logical}`에 전달했습니다. {0} 응답은 채널에 이어서 올라옵니다.",
             provider.display_name()
         ),
-        Outcome::TimedOut => super::prompt_ready_timeout_notice(provider, command),
+        Outcome::TimedOut => super::prompt_ready_timeout_notice(provider),
         Outcome::Cancelled => {
             format!("{name} 전달이 취소됐습니다. 다른 stop/restart/reset이 먼저 들어온 상태입니다.")
         }

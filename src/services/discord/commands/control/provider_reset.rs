@@ -7,7 +7,6 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     channel_id: serenity::ChannelId,
     reset_source: &str,
     reset_provider_state: bool,
-    clear_history: bool,
     recreate_tmux: bool,
     start: Option<ResetStart<'_>>,
 ) -> ManagedReset {
@@ -39,9 +38,6 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         data.sessions.get_mut(&channel_id).and_then(|session| {
             if reset_provider_state {
                 session.clear_provider_session();
-            }
-            if clear_history {
-                session.history.clear();
             }
             session
                 .channel_name

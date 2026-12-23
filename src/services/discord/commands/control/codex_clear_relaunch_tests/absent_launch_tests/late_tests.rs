@@ -274,9 +274,7 @@ async fn initial_probe_failure_cannot_become_absent_launch_pg() {
     let calls = fixture.fake.take_calls();
     assert!(
         calls.iter().all(|call| {
-            !["new-session", "kill-session", "send-keys", "paste-buffer"]
-                .iter()
-                .any(|effect| call.starts_with(effect))
+            !tmux_effect(call)
         }),
         "initial rejection performed pane effects: {calls:?}"
     );
@@ -442,9 +440,7 @@ async fn late_change_holds(change: LateChange, boundary: Boundary) {
             calls.extend(fixture.fake.take_calls());
             assert!(
                 calls.iter().all(|call| {
-                    !["new-session", "kill-session", "send-keys", "paste-buffer"]
-                        .iter()
-                        .any(|effect| call.starts_with(effect))
+                    !tmux_effect(call)
                 }),
                 "{change:?}/{boundary:?}: effect before preserving hold: {calls:?}"
             );
@@ -462,9 +458,7 @@ async fn late_change_holds(change: LateChange, boundary: Boundary) {
     calls.extend(fixture.fake.take_calls());
     assert!(
         calls.iter().all(|call| {
-            !["new-session", "kill-session", "send-keys", "paste-buffer"]
-                .iter()
-                .any(|effect| call.starts_with(effect))
+            !tmux_effect(call)
         }),
         "{change:?}/{boundary:?}: late refusal produced a pane effect: {calls:?}"
     );

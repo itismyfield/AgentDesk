@@ -1,3 +1,4 @@
+use crate::services::discord::health::test_support::queued_at_generation;
 use super::*;
 use crate::config::session_hosts::{self, EndpointMode};
 use crate::services::discord::{make_shared_data_for_tests, router::herdr_consent};
@@ -7,7 +8,7 @@ use crate::services::session_host::{
     policy::consent::{ConsentKey, IntentRef, Preview, Question},
 };
 use crate::services::turn_orchestrator::{
-    Intervention, InterventionMode, QueueExitEvent, QueueExitKind, QueuePersistenceContext,
+    Intervention, QueueExitEvent, QueueExitKind, QueuePersistenceContext,
     SourceMessageQueuedGeneration,
 };
 use poise::serenity_prelude::{ChannelId, UserId};
@@ -52,22 +53,12 @@ fn question() -> Question {
 fn input() -> Intervention {
     Intervention {
         author_id: UserId::new(1),
-        author_is_bot: false,
-        message_id: MessageId::new(SOURCE),
-        queued_generation: GENERATION,
-        source_message_ids: vec![MessageId::new(SOURCE)],
         source_message_queued_generations: vec![SourceMessageQueuedGeneration::user_instruction(
             MessageId::new(SOURCE),
             GENERATION,
         )],
-        source_text_segments: Vec::new(),
         text: "original held input".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_at_generation(SOURCE, GENERATION)
     }
 }
 

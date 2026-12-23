@@ -51,6 +51,28 @@ pub(in crate::services::discord) async fn cancel(
         .await
 }
 
+pub(super) fn prepared(
+    provider: &crate::services::provider::ProviderKind,
+    channel: ChannelId,
+    logical: &str,
+    operation: String,
+    native_session: String,
+    interrupted_episode: Option<String>,
+    herdr: Option<String>,
+) -> Request {
+    let bound = super::witness::bound(provider, channel.get(), logical);
+    Request {
+        operation, native_session, interrupted_episode,
+        desired_revision: chrono::Utc::now().timestamp_millis().max(0) as u64,
+        ready: false,
+        cut: Some(Cut {
+            tmux: logical.into(),
+            bind_nonce: bound.ok().flatten().map(|bound| bound.nonce().to_string()),
+            herdr,
+        }),
+    }
+}
+
 pub(in crate::services::discord) async fn record_herdr(
     shared: &SharedData,
     channel: ChannelId,
@@ -58,20 +80,9 @@ pub(in crate::services::discord) async fn record_herdr(
     native_session: String,
     interrupted_episode: Option<String>,
 ) -> Result<String, String> {
-    let logical = execution.owner.logical_key.clone();
-    let bound = super::witness::bound(&shared.provider, channel.get(), &logical);
-    let request = Request {
-        operation: uuid::Uuid::new_v4().simple().to_string(),
-        native_session,
-        interrupted_episode,
-        desired_revision: chrono::Utc::now().timestamp_millis().max(0) as u64,
-        ready: false,
-        cut: Some(Cut {
-            tmux: logical,
-            bind_nonce: bound.ok().flatten().map(|bound| bound.nonce().to_string()),
-            herdr: Some(execution.execution_nonce.clone()),
-        }),
-    };
+    let request = prepared(&shared.provider, channel, &execution.owner.logical_key,
+        uuid::Uuid::new_v4().simple().to_string(), native_session, interrupted_episode,
+        Some(execution.execution_nonce.clone()));
     Ok(record(shared, channel, request).await?.operation)
 }
 

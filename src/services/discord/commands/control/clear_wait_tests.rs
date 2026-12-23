@@ -1,17 +1,18 @@
 //! A /clear that meets a pane effect holding the session transition waits the usual window, then
 //! goes ahead with a warning and discards the live queued head, never refusing.
 
+use crate::services::discord::health::test_support::queued_at_generation;
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
-use super::clear_channel_session_state_with_session_key;
+use super::clear_channel_session_state;
 use super::clear_persist_failure_tests::{queue_len, seed_session};
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, HeadOutcome, HeadSettle, Intervention, InterventionMode, QueueIdentity,
+    ChannelMailboxRegistry, HeadOutcome, HeadSettle, Intervention, QueueIdentity,
     QueuePersistenceContext, QueuedHeadClaim, SourceMessageQueuedGeneration,
 };
 
@@ -19,19 +20,10 @@ fn person(id: u64, author: u64) -> Intervention {
     let source = SourceMessageQueuedGeneration::user_instruction(MessageId::new(id), 5);
     Intervention {
         author_id: UserId::new(author),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: 5,
-        source_message_ids: vec![MessageId::new(id)],
         source_message_queued_generations: vec![source],
-        source_text_segments: Vec::new(),
         text: format!("queued {id}"),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
         merge_consecutive: true,
-        pending_uploads: Vec::new(),
+        ..queued_at_generation(id, 5)
     }
 }
 
@@ -92,8 +84,8 @@ fn a_clear_overtakes_a_held_pane_effect_and_discards_the_live_head() {
             .await;
 
         let http = Arc::new(serenity::Http::new(""));
-        let report = clear_channel_session_state_with_session_key(
-            &http, &shared, &provider, channel_id, "/clear", None,
+        let report = clear_channel_session_state(
+            &http, &shared, &provider, channel_id, "/clear",
         )
         .await
         .expect("the clear goes ahead past the held effect");

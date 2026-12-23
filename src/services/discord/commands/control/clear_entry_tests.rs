@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use crate::services::discord::health::test_support::queued_for_process;
 use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -17,7 +18,7 @@ use crate::services::discord::{Data, SharedData};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::test_support::fail_queue_saves;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
+    ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
     registry_purge::MailboxPurgeOutcome,
 };
 
@@ -295,19 +296,8 @@ impl Rig {
 fn input(id: MessageId, author: u64) -> Intervention {
     Intervention {
         author_id: UserId::new(author),
-        author_is_bot: false,
-        message_id: id,
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![id],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: "queued before the clear".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(id.get())
     }
 }
 
@@ -1945,3 +1935,5 @@ mod safety_refusal_choice {
         rig.finish().await;
     }
 }
+
+mod owner_fence_tests;

@@ -20,12 +20,7 @@ pub(super) async fn autocomplete_session(
         let Some(pool) = shared.pg_pool.as_ref() else {
             return Vec::new();
         };
-        let Some(key) = crate::services::discord::adk_session::build_adk_session_key(
-            shared,
-            ctx.channel_id(),
-            &ctx.data().provider,
-            None,
-        )
+        let Some(key) = super::resume_key(shared, ctx.channel_id(), &ctx.data().provider)
         .await
         else {
             return Vec::new();

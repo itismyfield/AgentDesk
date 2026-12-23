@@ -233,12 +233,9 @@ pub(super) async fn handle_model_picker_interaction(
             let pending_model = if is_default_picker_value(&selected) {
                 Some(selected)
             } else {
-                let working_dir =
-                    super::commands::current_working_dir(&data.shared, target_channel_id).await;
                 let validated = match super::commands::validate_model_input(
                     &provider,
                     &selected,
-                    working_dir.as_deref(),
                 ) {
                     Ok(model) => model,
                     Err(message) => {
@@ -303,20 +300,17 @@ pub(super) async fn handle_model_picker_interaction(
         .and_then(|state| state.pending_model.clone());
 
     let snapshot = super::commands::effective_model_snapshot(&data.shared, target_channel_id).await;
-    let working_dir = super::commands::current_working_dir(&data.shared, target_channel_id).await;
     let embed = super::commands::build_model_picker_embed_from_snapshot(
         &snapshot,
         &provider,
         pending_model.as_deref(),
         Some(notice),
-        working_dir.as_deref(),
     );
     let components = super::commands::build_model_picker_components_from_snapshot(
         &snapshot,
         target_channel_id,
         &provider,
         pending_model.as_deref(),
-        working_dir.as_deref(),
     );
     component
         .create_response(

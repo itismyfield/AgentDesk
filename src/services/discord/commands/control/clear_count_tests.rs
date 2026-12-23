@@ -1,5 +1,6 @@
 //! The clear reply counts each discarded waiting source once, and says so when it cannot count.
 
+use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId, UserId};
@@ -9,7 +10,7 @@ use super::super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{
-    ActiveTurnKind, ChannelMailboxRegistry, Intervention, InterventionMode,
+    ActiveTurnKind, ChannelMailboxRegistry, Intervention,
     QueuePersistenceContext, TurnAdmissionOrder, save_channel_pending_dispatch_marker,
 };
 
@@ -17,20 +18,9 @@ const PROVIDER: ProviderKind = ProviderKind::Claude;
 
 fn input(id: MessageId, sources: &[MessageId]) -> Intervention {
     Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: id,
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
         source_message_ids: sources.to_vec(),
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: format!("waiting before the clear {id}"),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(id.get())
     }
 }
 

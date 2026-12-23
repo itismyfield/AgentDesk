@@ -345,7 +345,6 @@ use turn_bridge::spawn_turn_bridge;
 use turn_context::TurnBridgeContext;
 use turn_stop::tmux_runtime_paths;
 
-pub(crate) use crate::services::turn_orchestrator::has_soft_intervention_at;
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
 pub(crate) use runtime_bootstrap::RunBotContext;
 pub(crate) use runtime_bootstrap::run_bot;

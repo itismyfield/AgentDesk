@@ -21,9 +21,13 @@ pub(super) fn model_for_write(
     provider: &ProviderKind,
     channel: serenity::ChannelId,
     channel_name: Option<&str>,
-    dispatch_role: Option<serenity::ChannelId>,
+    role_entry: &dashmap::mapref::entry::Entry<'_, serenity::ChannelId, serenity::ChannelId>,
     explicit: Option<&str>,
 ) -> Option<String> {
+    let dispatch_role = match role_entry {
+        dashmap::mapref::entry::Entry::Occupied(entry) => Some(*entry.get()),
+        dashmap::mapref::entry::Entry::Vacant(_) => None,
+    };
     let dispatch = dispatch_role
         .and_then(|id| resolve_role_binding(id, None))
         .and_then(|binding| binding.model);
@@ -106,14 +110,9 @@ pub(in crate::services::discord) async fn channel_effort_level(
 
 /// `herdr`: the channel's operation acts on a Herdr execution now.
 fn local_tui(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
     matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
         && !herdr
-        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
-            .driver
-            == ProviderSessionDriver::TuiHosting
+        && super::provider_settings::tui_driver(provider, channel)
 }
 
 /// Whether `channel`'s operation acts on a Herdr execution now.
@@ -228,10 +227,6 @@ pub(in crate::services::discord) async fn update_channel_effort(
     let mut settings = shared.settings.write().await;
     // Route publication uses this slot; keep it stable through the synchronous settings commit.
     let role = shared.dispatch.role_overrides.entry(channel);
-    let dispatch_role = match &role {
-        dashmap::mapref::entry::Entry::Occupied(entry) => Some(*entry.get()),
-        dashmap::mapref::entry::Entry::Vacant(_) => None,
-    };
     let explicit = shared
         .overrides
         .model_overrides
@@ -241,7 +236,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
         provider,
         channel,
         name.as_deref(),
-        dispatch_role,
+        &role,
         explicit.as_deref(),
     );
     for_model(provider, model.as_deref(), channel, cwd.as_deref())

@@ -1,6 +1,7 @@
 mod slash_clear;
 pub(in crate::services::discord) use slash_clear::slash_clear_for_test;
 
+use crate::services::discord::health::test_support::queued_for_process;
 use crate::services::session_host;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, Error};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+use crate::services::turn_orchestrator::{Intervention};
 
 #[derive(Clone)]
 struct ActionProxyState {
@@ -129,6 +130,13 @@ impl ActionTransport {
             backend,
             frontend,
         }
+    }
+
+    pub(super) fn initial_contents(&self) -> Vec<String> {
+        self.replies.lock().unwrap().iter()
+            .filter(|reply| reply["type"] == 4)
+            .filter_map(|reply| reply["data"]["content"].as_str().map(str::to_string))
+            .collect()
     }
 
     /// Text of every followup message the actions sent so far.
@@ -285,7 +293,7 @@ pub(super) async fn invoke_real_slash_action_with_options(
     has_sent_initial_response.load(Ordering::SeqCst)
 }
 
-fn missing_tmux(root: &tempfile::TempDir) -> crate::config::TestEnvVarGuard {
+pub(super) fn missing_tmux(root: &tempfile::TempDir) -> crate::config::TestEnvVarGuard {
     use std::os::unix::fs::PermissionsExt;
     let binary = root.path().join("tmux");
     std::fs::write(&binary, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\necho 'no server running on test socket' >&2\nexit 1\n").expect("mock tmux");
@@ -297,19 +305,8 @@ fn missing_tmux(root: &tempfile::TempDir) -> crate::config::TestEnvVarGuard {
 fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
     Intervention {
         author_id: author,
-        author_is_bot: false,
-        message_id: id,
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![id],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: "queued after real slash stop".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(id.get())
     }
 }
 

@@ -9,7 +9,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::effort_intent::{Cut, PROMPT, Request};
+use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
 
 /// What `/effort` did to the channel's TUI after its level was saved.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub(in crate::services::discord) enum Restart {
     Restarted { continues: bool, told: bool },
     /// The TUI ended and its turn was cut; the continuation's admission is not confirmed yet and
     /// is asked again, under the same ticket, on the owner's next wake.
-    Admitting { told: bool },
+    Admitting,
     /// No TUI runs: the next launch takes the level.
     NotRunning,
     /// Nothing was ended, for this reason.
@@ -33,9 +33,7 @@ pub(super) enum Step {
     Admitted {
         told: bool,
     },
-    Admitting {
-        told: bool,
-    },
+    Admitting,
     /// The old process's end is not recorded yet: the intent stays prepared and is retried.
     Unproven(String),
     Cancelled,
@@ -115,11 +113,11 @@ pub(in crate::services::discord) async fn restart(
                 return Restart::Kept("진행 중인 턴의 식별자를 확인하지 못했습니다".into());
             };
             let operation = uuid::Uuid::new_v4().simple().to_string();
-            let request = prepared(
+            let request = super::intent::prepared(
                 provider,
                 channel,
                 &tmux,
-                (operation.as_str(), native_session.as_str(), episode),
+                operation.clone(), native_session.clone(), Some(episode.into()), None,
             );
             if let Err(reason) = record(shared, channel, request).await {
                 return Restart::Kept(format!(
@@ -169,41 +167,23 @@ pub(in crate::services::discord) async fn restart(
             told: false,
         };
     };
-    match advance(shared, provider, channel, &operation).await {
+    advance(shared, provider, channel, &operation).await.into()
+}
+
+impl From<Step> for Restart {
+    fn from(step: Step) -> Self {
+    match step {
         Step::Admitted { told } => Restart::Restarted {
             continues: true,
             told,
         },
-        Step::Admitting { told } => Restart::Admitting { told },
+        Step::Admitting => Restart::Admitting,
         Step::Unproven(reason) => Restart::Unfinished(format!(
             "옛 TUI의 종료 지점을 아직 기록하지 못했습니다({reason}). 기록되는 대로 이어갑니다"
         )),
         Step::Cancelled => Restart::Unfinished("자동 이어하기가 취소되었습니다".into()),
         Step::Refused(reason) => Restart::Unfinished(reason),
     }
-}
-
-/// The not-ready intent a restart stores before it ends `tmux`: the cut episode's ticket and the
-/// process the pane last bound.
-fn prepared(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    tmux: &str,
-    (operation, native_session, episode): (&str, &str, &str),
-) -> Request {
-    let bound = witness::bound(provider, channel.get(), tmux);
-    let bind_nonce = bound.ok().flatten().map(|bound| bound.nonce().to_string());
-    Request {
-        operation: operation.into(),
-        native_session: native_session.into(),
-        interrupted_episode: Some(episode.into()),
-        desired_revision: chrono::Utc::now().timestamp_millis().max(0) as u64,
-        ready: false,
-        cut: Some(Cut {
-            tmux: tmux.into(),
-            bind_nonce,
-            herdr: None,
-        }),
     }
 }
 
@@ -280,7 +260,7 @@ pub(super) async fn advance(
     };
     match admit(shared, provider, channel, &intent).await {
         Admission::Accepted => Step::Admitted { told },
-        Admission::Pending => Step::Admitting { told },
+        Admission::Pending => Step::Admitting,
         Admission::Rejected(reason) if reason.contains("cancelled") => Step::Cancelled,
         Admission::Rejected(reason) => Step::Refused(reason),
     }

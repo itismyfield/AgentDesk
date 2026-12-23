@@ -350,7 +350,6 @@ pub(in crate::services::discord) fn provider_supports_model_override(
 
 pub(in crate::services::discord) fn model_hint(
     provider: &ProviderKind,
-    _working_dir: Option<&str>,
 ) -> String {
     match provider {
         ProviderKind::Claude => "default + curated Claude models + custom model id".to_string(),
@@ -414,7 +413,6 @@ pub(crate) fn is_valid_discord_select_option_value(raw: &str) -> bool {
 pub(in crate::services::discord) fn validate_model_input(
     provider: &ProviderKind,
     raw: &str,
-    working_dir: Option<&str>,
 ) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -438,7 +436,7 @@ pub(in crate::services::discord) fn validate_model_input(
         "Unrecognized model `{}` for {}.\n{}\nUse `/model` to open the interactive picker.",
         trimmed,
         provider.display_name(),
-        model_hint(provider, working_dir)
+        model_hint(provider)
     ))
 }
 
@@ -450,7 +448,7 @@ mod tests {
     fn invariant_claude_model_alias_validation_preserves_runtime_selector() {
         for selector in ["fable", "opus", "sonnet", "haiku"] {
             assert_eq!(
-                validate_model_input(&ProviderKind::Claude, selector, None).unwrap(),
+                validate_model_input(&ProviderKind::Claude, selector).unwrap(),
                 selector
             );
         }
@@ -458,10 +456,10 @@ mod tests {
 
     #[test]
     fn invariant_claude_model_selector_validation_is_ascii_and_bounded() {
-        assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(64), None).is_ok());
-        assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(65), None).is_err());
-        assert!(validate_model_input(&ProviderKind::Claude, "claude/unsafe", None).is_err());
-        assert!(validate_model_input(&ProviderKind::Claude, "클로드", None).is_err());
+        assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(64)).is_ok());
+        assert!(validate_model_input(&ProviderKind::Claude, &"a".repeat(65)).is_err());
+        assert!(validate_model_input(&ProviderKind::Claude, "claude/unsafe").is_err());
+        assert!(validate_model_input(&ProviderKind::Claude, "클로드").is_err());
     }
 
     #[test]
@@ -472,10 +470,10 @@ mod tests {
         assert_eq!(valid.chars().count(), DISCORD_SELECT_OPTION_VALUE_LIMIT);
         let limit = "cannot exceed";
         let invalid_error =
-            validate_model_input(&ProviderKind::Antigravity, &invalid, None).unwrap_err();
+            validate_model_input(&ProviderKind::Antigravity, &invalid).unwrap_err();
         assert!(invalid_error.contains(limit), "{invalid_error}");
         let valid_error =
-            validate_model_input(&ProviderKind::Antigravity, &valid, None).unwrap_err();
+            validate_model_input(&ProviderKind::Antigravity, &valid).unwrap_err();
         assert!(!valid_error.contains(limit), "{valid_error}");
     }
 }

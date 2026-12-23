@@ -12,7 +12,6 @@ fn options() -> Vec<crate::services::discord::commands::model_ui::ModelPickerOpt
         None,
         "default",
         "default",
-        None,
     )
 }
 

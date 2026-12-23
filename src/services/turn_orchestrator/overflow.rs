@@ -31,18 +31,6 @@ pub(super) fn drain_head_overflow_behind(
         .collect()
 }
 
-/// Result of the soft-queue probe. Carries the overflow `QueueExitEvent`s
-/// instead of draining eventlessly. Defensive refactor (#4260 dual-review r1):
-/// the previous bare `queue.drain(..)` in `has_soft_intervention_at` never
-/// caused a real loss — its only live caller (diagnostics `reports.rs`)
-/// operates on a throwaway CLONE of the queue — but an eventless drain
-/// primitive was one new caller away from becoming one, so the probe now
-/// surfaces the events and lets clone-path callers discard them explicitly.
-pub struct SoftInterventionProbe {
-    pub has_pending: bool,
-    pub(crate) queue_exit_events: Vec<QueueExitEvent>,
-}
-
 #[cfg(test)]
 #[path = "overflow_s2b_tests.rs"]
 mod s2b_tests;

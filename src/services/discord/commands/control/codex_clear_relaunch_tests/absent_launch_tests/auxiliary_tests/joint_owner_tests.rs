@@ -312,49 +312,7 @@ pub(super) async fn assert_bridge_once(
     api: &crate::services::discord::admin_host_guard::tests::Recorder,
     phase: &str,
 ) {
-    let mut sent = Vec::new();
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            sent.extend(api.take());
-            let completed = sent.iter().any(|call| {
-                let mut parts = call.splitn(3, ' ');
-                let method = parts.next().unwrap_or_default();
-                let path = parts.next().unwrap_or_default();
-                let body = parts.next().unwrap_or_default();
-                matches!(method, "POST" | "PATCH")
-                    && path.contains(&format!("/channels/{CANARY_CHANNEL}/messages"))
-                    && serde_json::from_str::<serde_json::Value>(body).is_ok_and(|value| {
-                        value["content"].as_str().is_some_and(|content| {
-                            crate::services::discord::session_banner::relays_body(
-                                content,
-                                "clear relaunch completed",
-                            )
-                        })
-                    })
-            });
-            let summary = sent.iter().any(|call| {
-                let mut parts = call.splitn(3, ' ');
-                let method = parts.next().unwrap_or_default();
-                let path = parts.next().unwrap_or_default();
-                let body = parts.next().unwrap_or_default();
-                method == "POST"
-                    && path.contains(&format!("/channels/{CANARY_CHANNEL}/messages"))
-                    && serde_json::from_str::<serde_json::Value>(body).is_ok_and(|value| {
-                        value["content"]
-                            .as_str()
-                            .is_some_and(|content| content.starts_with("-# ⏱️ "))
-                    })
-            });
-            if completed && summary {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        panic!("{phase}: the actual provider bridge produced no completed response; calls={sent:?}")
-    });
+    let sent = wait_completed_response(api, &format!("{phase}: the actual provider bridge produced no completed response")).await;
     super::super::super::assert_one_completed_response(&sent);
 }
 
@@ -551,8 +509,6 @@ async fn missing_proof_holds(evidence: Evidence) {
     }
     assert_eq!(old_io.stats(), Default::default());
     assert!(fixture.fake.take_calls().iter().all(|call| {
-        ["new-session", "kill-session", "send-keys", "paste-buffer"]
-            .iter()
-            .all(|effect| !call.starts_with(effect))
+        !tmux_effect(call)
     }));
 }

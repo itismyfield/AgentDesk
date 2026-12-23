@@ -136,14 +136,9 @@ fn install_successor(local: &InflightTurnState) -> InflightTurnState {
     successor.provider = "codex".into();
     successor.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
     successor.channel_id = CANARY_CHANNEL;
-    successor.user_msg_id += 10;
-    successor.turn_nonce = Some(uuid::Uuid::new_v4().to_string());
     successor.turn_start_offset = Some(local.last_offset);
     successor.full_response.clear();
-    successor.tui_terminal_source_file_identity = None;
-    successor.tui_terminal_generation_mtime_ns = None;
-    inflight::save_inflight_state(&successor).unwrap();
-    successor
+    save_successor(successor)
 }
 
 fn clear_successor(successor: &InflightTurnState) {
@@ -175,9 +170,7 @@ fn custody_path(fixture: &CanaryFixture, key: &str) -> PathBuf {
 fn assert_effects_absent(calls: &[String]) {
     assert!(
         calls.iter().all(|call| {
-            !["new-session", "kill-session", "send-keys", "paste-buffer"]
-                .iter()
-                .any(|effect| call.starts_with(effect))
+            !tmux_effect(call)
         }),
         "custody refusal produced an effect: {calls:?}",
     );
@@ -579,12 +572,7 @@ async fn custody_appearing_after_readiness_holds_before_cleanup_pg() {
     ));
     let _cli = fixture.cold_cli();
     let (local, range) = admitted_terminal(&fixture, false).await;
-    let mut successor = local.clone();
-    successor.user_msg_id += 10;
-    successor.turn_nonce = Some(uuid::Uuid::new_v4().to_string());
-    successor.tui_terminal_source_file_identity = None;
-    successor.tui_terminal_generation_mtime_ns = None;
-    inflight::save_inflight_state(&successor).unwrap();
+    let successor = save_successor(local.clone());
     assert_eq!(
         inflight::clear_inflight_state_if_matches_identity_turn_nonce(
             &ProviderKind::Codex,
@@ -692,4 +680,13 @@ async fn custody_appearing_after_readiness_holds_before_cleanup_pg() {
     calls.extend(fixture.fake.take_calls());
     assert_effects_absent(&calls);
     drop(guard);
+}
+
+fn save_successor(mut successor: InflightTurnState) -> InflightTurnState {
+    successor.user_msg_id += 10;
+    successor.turn_nonce = Some(uuid::Uuid::new_v4().to_string());
+    successor.tui_terminal_source_file_identity = None;
+    successor.tui_terminal_generation_mtime_ns = None;
+    inflight::save_inflight_state(&successor).unwrap();
+    successor
 }

@@ -42,7 +42,6 @@ fn effective_model_display(
     provider: &ProviderKind,
     effective_model: &str,
     effective_source: &str,
-    _working_dir: Option<&str>,
 ) -> String {
     if effective_source == SOURCE_PROVIDER_DEFAULT
         && effective_model.eq_ignore_ascii_case("default")
@@ -100,13 +99,12 @@ pub(super) fn build_model_picker_summary_lines(
     pending_model: Option<&str>,
     override_model: Option<&str>,
     notice: Option<&str>,
-    working_dir: Option<&str>,
 ) -> [String; 3] {
     [
         format!("Provider : `{}`", provider.as_str()),
         format!(
             "Current Model : `{}`",
-            effective_model_display(provider, effective_model, effective_source, working_dir)
+            effective_model_display(provider, effective_model, effective_source)
         ),
         format!(
             "현재 작업 상태 : {}",
@@ -123,7 +121,6 @@ fn default_picker_option_description(
     provider: &ProviderKind,
     default_model: &str,
     default_source: &str,
-    _working_dir: Option<&str>,
 ) -> String {
     match default_source {
         SOURCE_PROVIDER_DEFAULT => match provider.default_model_behavior().runtime_model {
@@ -207,7 +204,6 @@ pub(super) fn build_model_picker_option_specs(
     override_model: Option<&str>,
     default_model: &str,
     default_source: &str,
-    working_dir: Option<&str>,
 ) -> Vec<ModelPickerOptionSpec> {
     let selected_explicit_model = match pending_model {
         Some(value) if is_default_picker_value(value) => None,
@@ -236,7 +232,6 @@ pub(super) fn build_model_picker_option_specs(
                 provider,
                 default_model,
                 default_source,
-                working_dir,
             )),
             selected: false,
         });
@@ -251,7 +246,6 @@ pub(super) fn build_model_picker_options(
     override_model: Option<&str>,
     default_model: &str,
     default_source: &str,
-    working_dir: Option<&str>,
 ) -> Vec<serenity::CreateSelectMenuOption> {
     build_model_picker_option_specs(
         provider,
@@ -259,7 +253,6 @@ pub(super) fn build_model_picker_options(
         override_model,
         default_model,
         default_source,
-        working_dir,
     )
     .iter()
     .map(|entry| {
