@@ -1,5 +1,3 @@
-//! Worktree reuse against the rows stored under the channel's own key.
-
 use super::*;
 use crate::services::discord::host_defer_gate::tests::postgres;
 use crate::services::discord::host_key_derivation::test_support::seed_row;
