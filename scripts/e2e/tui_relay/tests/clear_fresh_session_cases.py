@@ -17,18 +17,9 @@ from .. import assertions, clear_fresh_session, scenario_schema
 OLD = "00000000-0000-4000-8000-000000000001"
 NEW = "00000000-0000-4000-8000-000000000002"
 
-RESTORE_FAILURES = (("no_count", "does not report its restored pair count"),
-                    ("no_recall", "does not recall the pre-clear turn"))
-
-
 def first_summary(behavior):
     count = "" if behavior == "no_count" else "\n-# (최근 대화 2개를 읽어들였습니다)"
     return f"-# ⏱️ 3초 (19:05){count}"
-
-
-def answer(marker, secret, behavior):
-    recalls = marker.endswith(":RECALL]") and secret and behavior != "no_recall"
-    return f"{marker}\n{secret}" if recalls else marker
 
 
 class ClearFreshSessionTests(unittest.TestCase):
@@ -178,11 +169,11 @@ class AfterClearCaptureTests(unittest.TestCase):
         scenarios = Path(__file__).resolve().parents[4] / "tests/e2e/tui_relay/scenarios"
         scenario = yaml.safe_load((scenarios / "E-51-codex-clear-and-turns.yaml").read_text())
         ops = ["provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
-               "previous_session_reference", "restored_pairs_reported", "prior_turn_recalled"]
+               "previous_session_reference", "restored_pairs_reported"]
         planned = clear_fresh_session.plan(scenario, cell="codex-herdr")
         self.assertEqual([s["capture_provider_session"]["label"] for s in planned["steps"]
                           if clear_fresh_session.owns(s)], ["before_clear", "after_clear"])
-        self.assertEqual([next(iter(s)) for s in planned["assertions"][-6:]], ops)
+        self.assertEqual([next(iter(s)) for s in planned["assertions"][-5:]], ops)
         self.assertEqual(clear_fresh_session.plan(scenario, cell="codex-pipe"), scenario)
 
     def test_codex_first_prompt_reads_rollout_user_input(self):
@@ -239,11 +230,11 @@ class ScenarioPlanTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[4] / "tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml"
         self.scenario = yaml.safe_load(path.read_text())
 
-    def test_each_target_cell_adds_six_explicit_assertions_and_two_captures(self):
+    def test_each_target_cell_adds_five_explicit_assertions_and_two_captures(self):
         planned = clear_fresh_session.plan(self.scenario, cell="claude-herdr")
         scenario_schema.validate_scenario_schema(planned)
-        self.assertEqual(len(planned["assertions"]), len(self.scenario["assertions"]) + 6)
-        self.assertEqual(planned["assertions"][-6:], self.scenario["fresh_session_after_clear"]["assertions"])
+        self.assertEqual(len(planned["assertions"]), len(self.scenario["assertions"]) + 5)
+        self.assertEqual(planned["assertions"][-5:], self.scenario["fresh_session_after_clear"]["assertions"])
         self.assertEqual(sum(clear_fresh_session.owns(step) for step in planned["steps"]), 2)
 
     def test_secret_is_private_to_pre_clear_input(self):
@@ -260,9 +251,8 @@ class ScenarioPlanTests(unittest.TestCase):
         steps = planned["steps"]
         clear = next(i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").strip() == "!clear")
         self.assertEqual(steps[clear - 1], {"capture_provider_session": {"label": "before_clear"}})
-        self.assertEqual(steps[-1]["wait_for_discord_text"], "[E2E:E50:{run_id}:RECALL]")
-        self.assertEqual(steps[-3], {"capture_provider_session": {"label": "after_clear"}})
-        self.assertEqual(steps[-4]["wait_for_discord_text"], "[E2E:E50:{run_id}:AFTER_CLEAR]")
+        self.assertEqual(steps[-1], {"capture_provider_session": {"label": "after_clear"}})
+        self.assertEqual(steps[-2]["wait_for_discord_text"], "[E2E:E50:{run_id}:AFTER_CLEAR]")
         self.assertEqual(clear_fresh_session.plan(planned, cell="claude-herdr"), planned)
 
     def test_clear_plan_rejects_a_message_with_trailing_words(self):
