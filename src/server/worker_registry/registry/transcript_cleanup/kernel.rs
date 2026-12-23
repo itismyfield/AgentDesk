@@ -962,3 +962,151 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "new conversation");
     }
 }
+
+#[cfg(test)]
+mod relay_retention_tests {
+    use super::*;
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::agy_acp::plan::RecordedStdio;
+    use crate::services::agy_acp::relay::launch::{RelayLaunch, serve};
+    use crate::services::agy_acp::{Launch, relay::Relay};
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::session_host::ServerWitness;
+    use std::sync::Arc;
+
+    fn prepare(root: &Path, channel: u64) -> RelayLaunch {
+        let mut owner = test_support::owner(&channel.to_string());
+        owner.provider = "antigravity".into();
+        owner.runtime_root = root.display().to_string();
+        let plan = RecordedStdio {
+            logical_channel: channel,
+            endpoint: HerdrLaunchEndpoint {
+                execution_node: owner.owner_node.clone(),
+                config_key: "fixture".into(),
+                socket_addr: "/tmp/herdr-test.sock".into(),
+                herdr_session: "fixture".into(),
+            },
+            owner,
+            identity: SessionIdentityKind::DiscordChannel,
+            execution_nonce: Uuid::new_v4(),
+            witness: ServerWitness::for_test(1),
+        };
+        let tmp = root.join(format!("agy_acp/{channel}/tmp"));
+        fs::create_dir_all(&tmp).unwrap();
+        let provider = Launch {
+            program: "/bin/true".into(),
+            resolution: None,
+            args: Vec::new(),
+            cwd: root.into(),
+            env: vec![("TMPDIR".into(), tmp.display().to_string())],
+            unset_env: Vec::new(),
+        };
+        RelayLaunch::prepare(
+            &root.join("ar"),
+            plan,
+            &provider,
+            "fixture".into(),
+            Path::new("/bin/false"),
+        )
+        .unwrap()
+    }
+
+    async fn ended(root: &Path, channel: u64) -> RelayLaunch {
+        let launch = prepare(root, channel);
+        serve(&launch.dir().parent().unwrap().join("spec.json"))
+            .await
+            .unwrap();
+        launch
+    }
+
+    async fn evidence(
+        root: &Path,
+        pool: &sqlx::PgPool,
+    ) -> (Option<TranscriptProtection>, Option<TranscriptProtection>) {
+        let ids = super::super::super::protected_transcript_ids(
+            Arc::new(pool.clone()),
+            super::super::DB_WAIT,
+        );
+        super::super::protection(
+            pool,
+            root,
+            Some("test-node"),
+            ids,
+            crate::services::process::recorded_group_gone,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn prunes_only_sealed_unreferenced_aged_relays_pg() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let root = home.join(".adk/release");
+        let _runtime = crate::config::set_agentdesk_root_for_test(&root);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let expired = ended(&root, 41).await;
+        let bound = ended(&root, 41).await;
+        let mut hosted = test_support::pending(&bound.plan().owner, &bound.plan().nonce());
+        hosted.source_ref.initial_source = bound.cancel_source();
+        test_support::insert_session(&pool, &hosted).await;
+        let active = prepare(&root, 42);
+        let _listener = Relay::create(active.dir(), active.header().clone()).unwrap();
+        let unknown = prepare(&root, 43);
+        let recent = ended(&root, 44).await;
+        let now = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        File::open(recent.dir().join("relay.log"))
+            .unwrap()
+            .set_modified(now)
+            .unwrap();
+        let snapshot = evidence(&root, &pool).await;
+        pool.close().await;
+        db.drop().await;
+        cleanup(&home, now, || false, || (None, None));
+        assert!(expired.dir().exists());
+        cleanup(&home, now, || false, || snapshot);
+        for launch in [&bound, &active, &recent] {
+            assert!(launch.dir().join("relay.log").is_file());
+        }
+        assert!(unknown.dir().parent().unwrap().join("spec.json").is_file());
+        assert!(!expired.dir().parent().unwrap().exists());
+    }
+
+    #[tokio::test]
+    async fn prunes_expired_channel_tmp_except_during_launch_pg() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let root = home.join(".adk/release");
+        let _runtime = crate::config::set_agentdesk_root_for_test(&root);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        ended(&root, 41).await;
+        ended(&root, 42).await;
+        let tmp = root.join("agy_acp/41/tmp");
+        let expired = tmp.join("old");
+        let recent = tmp.join("recent");
+        let starting = root.join("agy_acp/42/tmp/old");
+        for path in [&expired, &recent, &starting] {
+            fs::write(path, b"data").unwrap();
+        }
+        let now = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        File::open(&recent).unwrap().set_modified(now).unwrap();
+        let snapshot = evidence(&root, &pool).await;
+        pool.close().await;
+        db.drop().await;
+        cleanup(
+            &home,
+            now,
+            || false,
+            || {
+                prepare(&root, 42);
+                snapshot
+            },
+        );
+        assert_eq!(fs::read(starting).unwrap(), b"data");
+        assert_eq!(fs::read(recent).unwrap(), b"data");
+        assert!(!expired.exists());
+    }
+}
