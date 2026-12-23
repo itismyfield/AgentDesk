@@ -17,7 +17,6 @@ use crate::services::discord::inflight::synthetic_claim::{
 static DELEGATED: LazyLock<Mutex<std::collections::HashMap<(String, u64), Witness>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
-/// What the claim is, decided from the row read before it takes the slot (I21).
 #[cfg(test)]
 type TestPause = Option<(u64, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>;
 

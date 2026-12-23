@@ -902,7 +902,6 @@ fn sites(
 
 pub fn install(config: &Config) -> Result<()> {
     crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
-    #[cfg(unix)]
     let candidate = BootChannels::validate(config)?;
     super::writer::host::install_fresh_start_checks();
     let installed = match BOOT.get() {

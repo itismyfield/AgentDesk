@@ -546,9 +546,7 @@ impl SharedData {
             .with_episode_nonce(nonce);
         !matches!(self.native_episode(key).await, Ok(None))
     }
-}
 
-impl SharedData {
     pub fn relay_settlement_clear(&self, channel: ChannelId) -> bool {
         use super::delivery_lease_cell::LeaseSnapshot;
 

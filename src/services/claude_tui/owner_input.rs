@@ -270,8 +270,6 @@ pub(crate) fn launch_refuses_live() -> Result<(), String> {
     }
 }
 
-/// The created tmux execution's target, read from its spawn marker and binding context as the
-/// owner's live epoch reads them.
 #[cfg(unix)]
 pub fn install_launch(hook: LaunchHook) -> LaunchGuard {
     LAUNCH.with(|slot| *slot.borrow_mut() = Some(hook));

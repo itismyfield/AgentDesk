@@ -638,7 +638,6 @@ pub mod test_override {
     fn force_snapshot(snapshot: BootChannels) -> ChannelsGuard {
         super::super::writer::host::install_fresh_start_checks();
         crate::services::session_host::surface_policy::install_relation(super::relation);
-        #[cfg(unix)]
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }

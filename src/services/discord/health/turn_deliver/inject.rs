@@ -665,7 +665,13 @@ fn run_codex(
         target_turn,
         message,
     };
+    #[cfg(unix)]
     let inject = || crate::services::codex::herdr_turn::busy::inject(pane, &request, &ledger);
+    #[cfg(not(unix))]
+    let inject = || {
+        let _ = (pane, &request, &ledger);
+        codex_inject::Outcome::NotSent(codex_inject::Veto::PaneUnavailable)
+    };
     // A panic may come after the paste, so it is reported like any later failure.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(inject));
     let alert = |detail| unconfirmed(input, session, turn_id.clone(), detail);

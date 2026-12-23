@@ -200,12 +200,13 @@ use adk_discord::services::discord::turn_view_reconciler;
 pub(crate) use adk_discord::services::discord::zombie_foreground_release;
 use adk_discord::services::discord::{followup, turn_bridge, turn_context, turn_stop};
 pub(crate) use adk_runtime::services::discord::replay_policy;
-#[cfg(test)]
-pub(in crate::services::discord) use delivery_lease_cell::LeaseSnapshot;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use delivery_lease_cell::{
-    DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder,
-    LeaseOutcome, lease_now_ms,
+    DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseHeartbeat, LeaseOutcome,
+};
+#[cfg(test)]
+pub(in crate::services::discord) use delivery_lease_cell::{
+    DeliveryLeaseCell, LeaseHolder, LeaseSnapshot, lease_now_ms,
 };
 #[cfg(unix)]
 pub(crate) use recovery_engine::herdr_reader::local_reconnect_health as herdr_reconnect_health;

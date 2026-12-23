@@ -61,7 +61,6 @@ pub use owner_port::OwnerPort;
 pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
 #[cfg(any(test, feature = "test-support"))]
 pub const ENDPOINT_MISSING_FOR_TEST: &str = ENDPOINT_MISSING;
-#[cfg(unix)]
 pub const RELAY_PLAN_DIFFERS: &str = "relay plan names another owner, kind or endpoint";
 /// The row kind of a channel's canonical owner: every launch but a planned relay's.
 const CHANNEL_OWNER: SessionIdentityKind = SessionIdentityKind::DiscordChannel;

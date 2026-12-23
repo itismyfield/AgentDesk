@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::claude_tui::host_input::busy::{self, BusyObservation, BusyState};
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};

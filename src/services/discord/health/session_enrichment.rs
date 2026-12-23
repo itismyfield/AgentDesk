@@ -55,7 +55,6 @@ impl SessionEnrichment {
         channel: ChannelId,
     ) -> Self {
         use std::sync::atomic::Ordering::Acquire;
-        #[cfg(unix)]
         let tmux_session = match provider {
             Some(provider) => {
                 crate::services::discord::turn_presence::activity::admitted_session(
@@ -65,8 +64,6 @@ impl SessionEnrichment {
             }
             None => None,
         };
-        #[cfg(not(unix))]
-        let tmux_session: Option<String> = None;
         let watcher_output_path = tmux_session.as_deref().and_then(|name| {
             (crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(name)
                 == Some(channel.get()))

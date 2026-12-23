@@ -178,7 +178,6 @@ pub struct Stamp {
     closed: Result<ClosedBoundary, NoBoundary>,
 }
 
-#[cfg(unix)]
 mod closed_boundary;
 pub use closed_boundary::{ClosedBoundary, NoBoundary};
 
@@ -470,10 +469,7 @@ async fn read_now(
         ProviderKind::Codex => ShadowProvider::Codex,
         _ => return unstamped(observed(Activity::Unknown, "provider_unsupported")),
     };
-    #[cfg(unix)]
     let bound = admitted_session(shared, provider, channel).await;
-    #[cfg(not(unix))]
-    let bound: Option<String> = None;
     #[cfg(unix)]
     if bound.is_some() {
         unbound::hold_leaf::rearm(channel.get());
@@ -1076,6 +1072,11 @@ mod effort_restart_baseline_tests;
 
 #[cfg(all(test, unix))]
 mod claude_activity_tests;
+
+#[cfg(not(unix))]
+pub async fn admitted_session(_: &SharedData, _: &ProviderKind, _: ChannelId) -> Option<String> {
+    None
+}
 
 #[cfg(unix)]
 pub async fn admitted_session(

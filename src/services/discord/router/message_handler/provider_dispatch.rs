@@ -185,8 +185,6 @@ pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -
     }
 }
 
-/// The bridge message for a provider `Err`. A prompt held before submit sends none, so the
-/// bridge keeps the Waiting row instead of finishing the turn as a provider failure.
 pub(super) fn producer_error(error: String) -> StreamMessage {
     StreamMessage::Error {
         message: error,
