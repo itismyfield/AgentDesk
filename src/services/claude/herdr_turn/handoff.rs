@@ -1347,7 +1347,7 @@ mod tests {
         };
         let mut record = HostedExecution::pending(owner, nonce.into(), source);
         record.state = state;
-        HostedRecord::Known(record)
+        HostedRecord::Known(Box::new(record))
     }
 
     #[test]

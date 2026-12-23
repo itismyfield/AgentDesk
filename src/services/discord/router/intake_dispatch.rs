@@ -89,6 +89,7 @@ impl IntakeOrigin {
                 IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
                     | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
                     | IntakeBlockedReason::AttachmentUnavailable { .. }
+                    | IntakeBlockedReason::ExternalSessionUnbound
             )
     }
 }

@@ -1,5 +1,6 @@
 //! Enabled pilot/derived channels pick home or peer from shared PG; off never enters this path.
 use crate::db::channel_custody_lock;
+use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState, external};
 use crate::services::cluster::intake_router_hook::owner_record::{
     OwnerIdentity, adoption, cleanup, custody, fallback::Target, plan, snapshot,
 };
@@ -11,6 +12,23 @@ pub(super) async fn route(
     ctx: &IntakeRouterContext<'_>,
 ) -> Option<IntakeRouterDecision> {
     let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
+    let external = match external_home(pool, &id).await {
+        Ok(Some(None)) => {
+            return Some(IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::ExternalSessionUnbound,
+            });
+        }
+        Ok(external) => external.flatten(),
+        Err(error) => {
+            let reason = match IntakeBlockedReason::postgres("external adoption", error) {
+                IntakeBlockedReason::RoutingDependencyFailed { detail } => {
+                    IntakeBlockedReason::OwnerLookupFailed { detail }
+                }
+                retried => retried,
+            };
+            return Some(IntakeRouterDecision::Blocked { reason });
+        }
+    };
     let (policy, pair, fixed) = match placements(
         pool,
         &id,
@@ -18,6 +36,7 @@ pub(super) async fn route(
         ctx.channel_id,
         ctx.policy_channel_id,
         ctx.leader_instance_id,
+        external,
     )
     .await
     {
@@ -36,6 +55,20 @@ pub(super) async fn route(
     }
 }
 
+async fn external_home(
+    pool: &PgPool,
+    id: &OwnerIdentity,
+) -> Result<Option<Option<(String, String)>>, sqlx::Error> {
+    let row = external::load_external_by_thread_pg(pool, id.raw_channel_id()).await?;
+    Ok(row.map(|row| match row.record {
+        HostedRecord::Known(record) if record.state == HostedState::Bound => {
+            let parent = record.external()?.parent_channel_id.clone();
+            (record.owner.provider == id.provider()).then_some((parent, record.owner.owner_node))
+        }
+        _ => None,
+    }))
+}
+
 async fn placements(
     pool: &PgPool,
     id: &OwnerIdentity,
@@ -43,7 +76,11 @@ async fn placements(
     channel: &str,
     policy: &str,
     gateway: &str,
+    external: Option<(String, String)>,
 ) -> Result<Option<(String, [String; 2], bool)>, sqlx::Error> {
+    if let Some((parent, node)) = external {
+        return Ok(Some((parent, [node.clone(), node], true)));
+    }
     let fixed = match channel
         .parse()
         .ok()
@@ -74,8 +111,12 @@ pub(crate) async fn routine_target(
     new_thread: bool,
 ) -> Result<Option<Option<String>>, sqlx::Error> {
     let id = OwnerIdentity::new(provider, channel);
+    let external = match external_home(pool, &id).await? {
+        Some(None) => return Ok(Some(None)),
+        external => external.flatten(),
+    };
     let Some((policy, pair, fixed)) =
-        placements(pool, &id, provider, channel, channel, gateway).await?
+        placements(pool, &id, provider, channel, channel, gateway, external).await?
     else {
         return Ok(None);
     };

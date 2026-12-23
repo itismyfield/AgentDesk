@@ -39,7 +39,7 @@ mod transition;
 pub use super::actor::native_input::RepostTurn;
 use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
-pub use child_retirement::{ChildStores, keep_stoppable};
+pub use child_retirement::{ChildStores, drained, keep_stoppable};
 pub use fresh_input::initial_fresh_refusal;
 pub(super) use managed_start::BootRetry;
 use recover::Recovered;
