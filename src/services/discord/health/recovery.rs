@@ -184,7 +184,7 @@ mod stale_sweep_witness_support {
 
             let transcript_path = temp_dir.path().join("transcript.jsonl");
             std::fs::write(&transcript_path, b"{}\n").map_err(|error| error.to_string())?;
-            let tmux_session_name = format!("AgentDesk-claude-{channel_id}");
+            let tmux_session_name = "AgentDesk-claude-adk-cc".to_owned();
             shared.tmux_watchers.insert(
                 ChannelId::new(channel_id),
                 TmuxWatcherHandle {

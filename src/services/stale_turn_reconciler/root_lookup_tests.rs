@@ -105,6 +105,12 @@ async fn transport_unknown_warrant_vetoes_the_destructive_apply_and_reachable_re
     )
     .await;
 
+    sqlx::query("UPDATE sessions SET channel_id = $2 WHERE session_key = $1")
+        .bind(key)
+        .bind("5464101")
+        .execute(&pool)
+        .await
+        .unwrap();
     let liveness_probe = |_: &str, _: &str| IndependentLiveness::NoPane;
     let automatic_warrant = Some((
         Some(fixture.registry() as &dyn StaleSweepPort<AxisBSite>),
