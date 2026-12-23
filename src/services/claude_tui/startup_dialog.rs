@@ -177,7 +177,9 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
             .into_iter()
             .find(|title| row.trim_end().eq_ignore_ascii_case(title))
         {
-            if origin.map_or(boxed && title == REPOSITORY, |valid: bool| !valid || title != REPOSITORY) {
+            if origin.map_or(boxed && title == REPOSITORY, |valid: bool| {
+                !valid || title != REPOSITORY
+            }) {
                 path.clear();
             }
             path.reverse();
@@ -406,7 +408,12 @@ mod tests {
         std::fs::create_dir_all(&local_repository).unwrap();
         std::fs::create_dir_all(other_home.join("wt-claude-adk-20260708")).unwrap();
         let expected = ClaudeStartupDialog::WorkspaceTrust {
-            workspace: if Path::new(repository).is_absolute() { repository } else { "" }.to_owned(),
+            workspace: if Path::new(repository).is_absolute() {
+                repository
+            } else {
+                ""
+            }
+            .to_owned(),
         };
         for pane in [
             "
@@ -458,8 +465,15 @@ mod tests {
         ] {
             let dialog = detect_claude_startup_dialog(pane).expect("captured trust dialog");
             assert_eq!(dialog, expected);
-            let local = pane.replace("/private/tmp/claude-501/s/158628696381", root.path().to_str().unwrap())
-                .replace("wt-claude-adk-20260708", "other-home/wt-claude-adk-20260708");
+            let local = pane
+                .replace(
+                    "/private/tmp/claude-501/s/158628696381",
+                    root.path().to_str().unwrap(),
+                )
+                .replace(
+                    "wt-claude-adk-20260708",
+                    "other-home/wt-claude-adk-20260708",
+                );
             let dialog = detect_claude_startup_dialog(&local).unwrap();
             assert!(TrustMenu::read(&local).is_some());
             assert_eq!(
@@ -480,7 +494,10 @@ mod tests {
                 format!("{workspace} │ Opened from\n │ Opened from{origin}"),
             ] {
                 let dialog = detect_claude_startup_dialog(&ambiguous).unwrap();
-                assert!(matches!(plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)), StartupDialogPlan::FailUntrustedWorkspace { .. }));
+                assert!(matches!(
+                    plan_startup_dialog_response_with_home(&dialog, Some(&scratchpad)),
+                    StartupDialogPlan::FailUntrustedWorkspace { .. }
+                ));
                 assert!(TrustMenu::read(&ambiguous).is_none());
             }
         }
@@ -502,9 +519,12 @@ mod tests {
    Yes, I trust this folder
 
  enter to confirm · esc to cancel\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n";
-        assert_eq!(detect_claude_startup_dialog(pane), Some(ClaudeStartupDialog::WorkspaceTrust {
-            workspace: "/private/tmp/claude-501/s/158628696381/scratchpad/ws/plain".to_owned(),
-        }));
+        assert_eq!(
+            detect_claude_startup_dialog(pane),
+            Some(ClaudeStartupDialog::WorkspaceTrust {
+                workspace: "/private/tmp/claude-501/s/158628696381/scratchpad/ws/plain".to_owned(),
+            })
+        );
     }
 
     #[test]
