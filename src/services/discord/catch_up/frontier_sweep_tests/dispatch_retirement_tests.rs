@@ -624,7 +624,14 @@ async fn agy_new_thread_keeps_24h_window_after_first_input_defers() {
         .with_hooks(held, &[Hook::Defer]);
     api.discovery_http = Some(http);
     fx.sweep(&api).await;
-    assert_eq!(api.enqueue_log(), [(held.get(), false, Some(EnqueueRefusalReason::ActorUnreachable))]);
+    assert_eq!(
+        api.enqueue_log(),
+        [(
+            held.get(),
+            false,
+            Some(EnqueueRefusalReason::ActorUnreachable)
+        )]
+    );
     assert!(accepted(&api).is_empty());
     fx.retry_sweep(&api, channel).await;
     server.abort();

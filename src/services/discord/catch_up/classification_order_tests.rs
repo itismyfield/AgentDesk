@@ -1296,8 +1296,12 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     let cleared = message_id_with_age(6, Duration::from_secs(1200));
     for id in [cancelled, cleared] {
         let outcome = super::super::mailbox_enqueue_intervention(
-            &shared, &provider, channel, queued_intervention(id, usize::from(id == cleared)),
-        ).await;
+            &shared,
+            &provider,
+            channel,
+            queued_intervention(id, usize::from(id == cleared)),
+        )
+        .await;
         assert!(super::catch_up_enqueue_accepted(&outcome));
     }
     let result = super::super::queue_io::mailbox_cancel_queued_primary_message(
@@ -1306,7 +1310,8 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     .await;
     assert!(result.persistence_error.is_none());
     assert_eq!(result.removed.unwrap().message_id, cancelled);
-    let report = super::super::queue_io::mailbox_cancel_all_waiting(&shared, &provider, channel).await;
+    let report =
+        super::super::queue_io::mailbox_cancel_all_waiting(&shared, &provider, channel).await;
     assert!(report.error.is_none());
     assert!(report.queued.iter().any(|input| input.id == cleared.get()));
     let api = TestCatchUpApi::new(
@@ -1328,7 +1333,10 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     db.drop().await;
 }
 
-async fn active_agy_thread(parent: u64, thread: ChannelId) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
+async fn active_agy_thread(
+    parent: u64,
+    thread: ChannelId,
+) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
     let created = chrono::Utc::now() - chrono::Duration::hours(2);
     let guild = serde_json::json!({"id":"42","name":"fixture","owner":true,"permissions":"0","features":[]});
     let threads = serde_json::json!({"threads":[{"id":thread.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11,

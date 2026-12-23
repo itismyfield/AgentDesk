@@ -99,8 +99,14 @@ impl BootChannels {
     }
 
     fn agy_thread(&self, destination: u64) -> Option<AgyThread> {
-        self.agy.children.lock().unwrap_or_else(PoisonError::into_inner)
-            .get(&destination).copied().flatten().filter(|thread| self.agy_selected(thread.parent))
+        self.agy
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&destination)
+            .copied()
+            .flatten()
+            .filter(|thread| self.agy_selected(thread.parent))
     }
 
     pub fn agy_thread_created_at(&self, destination: u64) -> Option<Timestamp> {
@@ -110,12 +116,18 @@ impl BootChannels {
     /// Only a checked Discord thread can inherit selection. A conflicting read closes the child.
     pub fn record_agy_thread(&self, channel: &GuildChannel) -> bool {
         let destination = channel.id.get();
-        if !self.agy_home() || self.configured_binding(destination) || self.child(destination).is_some() {
+        if !self.agy_home()
+            || self.configured_binding(destination)
+            || self.child(destination).is_some()
+        {
             return false;
         }
         let parent =
             VerifiedSurface::checked_parent(channel).filter(|parent| self.agy_selected(*parent));
-        let created = channel.thread_metadata.as_ref().and_then(|meta| meta.create_timestamp);
+        let created = channel
+            .thread_metadata
+            .as_ref()
+            .and_then(|meta| meta.create_timestamp);
         let mut children = self
             .agy
             .children
@@ -129,7 +141,7 @@ impl BootChannels {
             }
             existing.is_some()
         } else if let Some(parent) = parent {
-            children.insert(destination, Some(AgyThread {parent, created}));
+            children.insert(destination, Some(AgyThread { parent, created }));
             true
         } else {
             false

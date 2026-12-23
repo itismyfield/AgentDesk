@@ -55,7 +55,10 @@ impl CompletedTurnLedger {
     }
 
     pub fn settled_ids(&self) -> HashSet<u64> {
-        self.settled_commit_ms().into_keys().chain(self.cancelled_at_ms.keys().copied()).collect()
+        self.settled_commit_ms()
+            .into_keys()
+            .chain(self.cancelled_at_ms.keys().copied())
+            .collect()
     }
 
     /// Commit time of each [`Self::settled_ids`] id: a direct id keeps its last-appended entry's
