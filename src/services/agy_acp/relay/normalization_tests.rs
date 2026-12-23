@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::output::{Activity, SessionOutput, StopReason, TurnOutput};
+use super::output::{Activity, RenderedActivity, SessionOutput, StopReason, TurnOutput};
 use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
 use crate::services::tui_o::writer::agy_delivery::hash;
@@ -14,6 +14,12 @@ impl Drop for super::journal::Scan {
         if let Some(bytes) = READ_BYTES.lock().unwrap().get_mut(&self.0.log_id) {
             *bytes += self.0.end;
         }
+    }
+}
+
+impl TurnOutput {
+    fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+        self.render_with_speech(finished, |_, _, _| Vec::new())
     }
 }
 
