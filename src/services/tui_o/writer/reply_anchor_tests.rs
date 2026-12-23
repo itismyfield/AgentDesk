@@ -274,16 +274,16 @@ fn direct_human_join_splits_ticketless_run() {
         ("ours, prompt", true, user("line", line), [false, true]),
     ] {
         let f = Fixture::new();
-        let mut ours = Vec::new();
-        if registered {
+        let (opener, ours) = if registered {
             f.register("b", "ours");
-            ours.push(("b", B));
-        }
-        let opener = user("opener", if registered { "ours" } else { NOTICE });
-        let cut = append(&f, &[opener, answer("front"), join]).start;
+            ("ours", registrations(&f, &[("b", B)]))
+        } else {
+            (NOTICE, Vec::new())
+        };
+        let cut = append(&f, &[user("opener", opener), answer("front"), join]).start;
         let end = append(&f, &[answer("back"), close()]).end;
         let anchors = Anchors::default();
-        settle(&f, &anchors, &registrations(&f, &ours));
+        settle(&f, &anchors, &ours);
         let expected: Vec<_> = [(front, (0, cut)), (back, (cut, end))]
             .into_iter()
             .filter_map(|(stored, range)| stored.then_some(range))
