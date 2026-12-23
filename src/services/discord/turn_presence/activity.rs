@@ -454,31 +454,34 @@ pub async fn reading_now(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Reading {
+    reading_now_supervised(shared, provider, channel, None).await
+}
+#[cfg(unix)]
+pub type Supervised<'a> = Option<(&'a unbound::live::Quiet, tokio::time::Instant)>;
+#[cfg(not(unix))]
+pub type Supervised<'a> = Option<&'a ()>;
+pub(super) async fn reading_now_supervised(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    quiet: Supervised<'_>,
+) -> Reading {
     let label = crate::logging::pg_census::PRESENCE_READER
         .try_with(|&name| name)
         .unwrap_or("turn_presence.read");
     // Bound callers' future sizes as the observation's database paths grow.
-    Box::pin(read_now(shared, provider, channel, false))
+    Box::pin(read_now(shared, provider, channel, quiet))
         .instrument(crate::logging::pg_census::path(label))
         .await
 }
-
 async fn read_now(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    host_checked: bool,
+    _quiet: Supervised<'_>,
 ) -> Reading {
     initialize_tail();
-    let unstamped = |observed| {
-        if host_checked {
-            let watch = lock(&WATCHES).get(&channel.get()).cloned();
-            if let Some(watch) = watch {
-                supersede_unstamped(&watch);
-            }
-        }
-        Reading::bound(observed, None, None, None)
-    };
+    let unstamped = |observed| Reading::bound(observed, None, None, None);
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
@@ -488,9 +491,10 @@ async fn read_now(
         .filter(|watcher| watcher.owner_channel_id == channel)
         .map(|watcher| watcher.tmux_session_name);
     #[cfg(unix)]
-    let bound = match bound {
-        None => unbound::herdr_bound::admitted(shared, provider, channel).await,
-        bound => bound,
+    let bound = match (bound, _quiet) {
+        (None, Some((quiet, now))) => quiet.admitted_herdr(shared, provider, channel, now).await,
+        (None, None) => unbound::herdr_bound::admitted(shared, provider, channel).await,
+        (bound, _) => bound,
     };
     #[cfg(unix)]
     let local_codex = if bound.is_none() && *provider == ProviderKind::Codex {
@@ -545,7 +549,9 @@ async fn read_now(
     });
     let held = watch.clone();
     #[cfg(unix)]
-    let host_checked = host_checked || local_codex.is_some();
+    let host_checked = local_codex.is_some();
+    #[cfg(not(unix))]
+    let host_checked = false;
     let judged = tokio::task::spawn_blocking(move || {
         #[cfg(all(unix, any(test, feature = "test-support")))]
         crate::services::tui_o::shadow::capture::io_trace::take();
