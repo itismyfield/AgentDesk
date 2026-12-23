@@ -163,6 +163,15 @@ async fn owner_guarded(
 }
 
 impl DiscordPort for GatewayPort {
+    fn claude_turn_posted(&self, channel: u64, refusal: Option<&str>) {
+        use super::super::safety_refusal_card;
+        if let Some(key) = refusal {
+            safety_refusal_card::refused(channel, key, Some(self.http.clone()));
+        } else if let Some(retire) = safety_refusal_card::reset(channel, None) {
+            tokio::spawn(retire);
+        }
+    }
+
     fn enforces_nonce(&self) -> bool {
         self.agy_correlation.is_none()
     }
