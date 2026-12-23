@@ -1292,8 +1292,23 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     )
     .await
     .unwrap();
+    let cancelled = message_id_with_age(5, Duration::from_secs(1800));
+    let outcome = super::super::mailbox_enqueue_intervention(
+        &shared,
+        &provider,
+        channel,
+        queued_intervention(cancelled, 0),
+    )
+    .await;
+    assert!(super::catch_up_enqueue_accepted(&outcome));
+    let result = super::super::queue_io::mailbox_cancel_queued_primary_message(
+        &shared, &provider, channel, cancelled,
+    )
+    .await;
+    assert!(result.persistence_error.is_none());
+    assert_eq!(result.removed.unwrap().message_id, cancelled);
     let api = TestCatchUpApi::new(
-        [pending, done, expired_again, expired]
+        [cancelled, pending, done, expired_again, expired]
             .into_iter()
             .map(|id| discord_message(channel, id, HUMAN_ID, false, &format!("request {id}")))
             .collect(),
@@ -1321,7 +1336,8 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     }
     let root = scoped_runtime_root();
     let parent = 10_203_002;
-    let thread = ChannelId::new(message_id_with_age(1, Duration::from_secs(7200)).get());
+    let thread = ChannelId::new(message_id_with_age(1, Duration::from_secs(30 * 3600)).get());
+    let created = chrono::Utc::now() - chrono::Duration::hours(2);
     write_role_map(
         root.path(),
         &ProviderKind::Antigravity,
@@ -1340,7 +1356,10 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     let pending = message_id_with_age(4, Duration::from_secs(3700));
     write_checkpoint(root.path(), &provider, archived, pending.get() - 1);
     let guild = serde_json::json!({"id":"42","name":"fixture","owner":true,"permissions":"0","features":[]});
-    let threads = serde_json::json!({"threads":[{"id":thread.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11}],"members":[],"has_more":false});
+    let threads = serde_json::json!({"threads":[{"id":thread.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11,
+        "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,
+            "archive_timestamp":created,"create_timestamp":created}
+    }],"members":[],"has_more":false});
     let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
         if uri.path().ends_with("/threads/active") {
             axum::Json(threads)

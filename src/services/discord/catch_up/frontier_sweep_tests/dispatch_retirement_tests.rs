@@ -602,3 +602,32 @@ async fn agy_receipt_retry_without_progress_does_not_replay_old_input_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_new_thread_keeps_24h_window_after_first_input_defers() {
+    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::agy_new_thread_keeps_24h_window_after_first_input_defers"
+    )) {
+        return;
+    }
+    let mut fx = Fixture::new().await;
+    fx.provider = ProviderKind::Antigravity;
+    let channel = ChannelId::new(id(1, 7200).get());
+    write_role_map(fx.root.path(), &fx.provider, channel);
+    let parent = 10_203_006;
+    let _boot = agy_boot(parent, "book");
+    let thread = serde_json::from_value(serde_json::json!({
+        "id":channel.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11
+    })).unwrap();
+    assert!(crate::services::tui_o::cutover::boot_snapshot().unwrap().record_agy_thread(&thread));
+    let held = id(2, 3600);
+    let api = StrictApi::new(&fx.shared)
+        .with_history(channel, vec![human(channel, held)])
+        .with_hooks(held, &[Hook::Defer]);
+    fx.sweep(&api).await;
+    assert!(fx.pending(channel).is_some());
+    assert!(accepted(&api).is_empty());
+    fx.retry_sweep(&api, channel).await;
+    assert_eq!(accepted(&api), [held.get()]);
+}
