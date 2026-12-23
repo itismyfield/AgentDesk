@@ -1,6 +1,7 @@
 //! Only a confirmed local compact reservation can consume its own command output.
 use super::super::{Reservation, evidence::Stamp};
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::tui_turn_state::IdleCompaction;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
@@ -74,9 +75,9 @@ pub(in super::super) fn read(
                     return None;
                 }
             }
-            // Any attachment is opaque here; other rows pass only as Claude idle metadata.
-            Kind::Attachment => {}
-            _ if record.idle_metadata() => {}
+            Kind::TurnDuration if output == Some(true) => {}
+            Kind::Attachment if IdleCompaction::bookkeeping(record) => {}
+            _ if record.preserves_turn_end() => {}
             _ => return None,
         }
         // Retire the completed control even if a new native turn beat this timer read.
