@@ -41,9 +41,9 @@ verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c5
 verify_helper_hash scripts/ci/main_script_check_shards.rb 868ebad9660e8c9d7a26161fc8cc1c99a59e5a3f470ca207c85c4ff3c0bc2203 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py b64e0df8b83a56e5fd8c15cb8b0a471b9ef3ef395d34554a27fb426df1098a98 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 4542a650c7908f8ca1fb3bee744a1d5956f26cf8e6a1a41aa5e262772993c8cb || exit 1
-verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
+verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 75bb9a69fdfa221ec0d6d15141fe5adbdafe85a6bcacc1388289d6d2da35b894 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0af8986cc13a32cb74de339cf50adb88455206737e7bafbbeeb16941a15fdaae || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -541,9 +541,9 @@ script_check_execution = effective_execution(
   "scripts",
   script_check_step_index,
 )
-expected_script_check_execution = {
+script_execution_defaults = {
   "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-  "protected_step_inventory" => {"protected_indices" => [8]},
+  "protected_step_inventory" => {"protected_indices" => [9]},
   "shell_candidates" => {
     "step" => "bash",
     "job_defaults" => nil,
@@ -596,8 +596,12 @@ expected_script_check_execution = {
     "CARGO_PROFILE_TEST_DEBUG" => "0",
   ),
 }
+expected_script_check_execution = script_execution_defaults.merge(
+  "runtime_env_writes" => [{"step" => 5, "write" => {"key" => "SCCACHE_GHA_ENABLED", "value" => "true"}}],
+  "effective_env" => script_execution_defaults["effective_env"].merge("SCCACHE_GHA_ENABLED" => "true"),
+)
 unless script_check_execution["protected_step_inventory"] == expected_script_check_execution["protected_step_inventory"]
-  warn "#{path}: Script checks protected step inventory changed; expected index [8], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
+  warn "#{path}: Script checks protected step inventory changed; expected index [9], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
   exit 1
 end
 unless execution_contract(script_check_execution, expected_script_check_execution)
@@ -616,7 +620,7 @@ end
 PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   next if job_id == "scripts"
 
-  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, jobs, upload_action)
+  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(shard, script_execution_defaults, script_gate, checkout_action, jobs, upload_action)
   unless raw_jobs.is_a?(Hash) && raw_jobs[job_id] == expected_raw_shard_job
     warn "#{path}: Script checks shard job #{job_id} must retain the exact fixed job surface (raw YAML scalars; checkout/setup/install/run inventory, action refs, timeout-minutes #{shard_timeout}, !cancelled(), no permissions/env/defaults/continue-on-error)"
     exit 1
@@ -624,7 +628,7 @@ PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   run_index = expected_raw_shard_job["steps"].index { |step| step["name"] == "Run script checks" }
   shard_execution = effective_execution(document, job_id, run_index)
   shard_execution.delete("protected_step_inventory")
-  expected_shard_execution = expected_script_check_execution.reject { |key, _| key == "protected_step_inventory" }
+  expected_shard_execution = script_execution_defaults.reject { |key, _| key == "protected_step_inventory" }
   expected_shard_execution = expected_shard_execution.merge(
     "step_env" => expected_shard_step_env,
     "effective_env" => expected_shard_execution["effective_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }.merge(expected_shard_step_env),
@@ -969,6 +973,7 @@ tests_name = "Non-lib tests and doctests"
     next unless step.is_a?(Hash)
     next if memory_specs.key?(step["name"])
     next if checkout_pairs.fetch(job_id).include?(step) || step == MAIN_CACHE_SETUP.merge("name" => "Setup sccache") || step == MAIN_CACHE_FALLBACK
+    next if job_id == "test_non_lib" && step == PrNextestWiring::SHARED_SCCACHE
     label = "job #{job_id} step #{(step["name"] || step["uses"] || step["run"]).to_s.inspect}"
     errors << "#{label} must not set continue-on-error" if step.key?("continue-on-error")
     expected_if = if step["name"] == "sccache stats" || step["run"] == "./scripts/ci/postgres-service.sh stop"
@@ -1017,7 +1022,9 @@ if main_jobs["test_non_lib"].is_a?(Hash)
   expected_pr = main_jobs["test_non_lib"].merge("name" => "Non-lib tests", "needs" => "changes", "if" => PrNextestWiring::NON_LIB_GATE)
   errors << "PR non-lib tests and doctests must match the main sweep" unless pr_jobs["test_non_lib"] == expected_pr
 end
-PrNextestWiring.check_fake_e2e(main_jobs, pr_jobs, cached_yaml(PrNextestWiring::FAKE_WORKFLOW), errors)
+fake = cached_yaml(PrNextestWiring::FAKE_WORKFLOW)
+PrNextestWiring.check_fake_e2e(main_jobs, pr_jobs, fake, errors)
+PrNextestWiring.check_shared_sccache(main, cached_yaml(pr_path), fake, errors)
 jobs_outside_non_lib = main_jobs.reject { |job_id, _| job_id == "test_non_lib" }.merge("PR lint" => pr_jobs["lint"])
 jobs_outside_non_lib.each do |job_id, job|
   next unless job.is_a?(Hash)

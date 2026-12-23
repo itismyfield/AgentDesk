@@ -1378,7 +1378,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 4ef217d9b3dd4bcf626d9742d7c507470b203c14d319be25e695d6b36ec408d3
+          pin scripts/check-ci-runner-hardening.sh 303c221d84e6100e1f7d62e9a716ccca437a2a66551420b5cea1f02e0696a9c5
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1588,15 +1588,20 @@ jobs:
         with:
           enabled: "false"
       - name: Cache Cargo dependencies
+        id: cargo_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
         with:
+          cmd-format: env -u RUSTC_WRAPPER {0}
           cache-targets: true
           cache-bin: false
           shared-key: cargo-target-debug0-v1
           save-if: false
+      - name: Enable remote sccache on exact archive hit
+        if: steps.cargo_cache.outputs.cache-hit == 'true' && env.RUSTC_WRAPPER == 'sccache'
+        run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: Ensure swap for non-lib tests
         uses: ./.github/actions/ensure-swap
 
@@ -1807,16 +1812,21 @@ jobs:
           enabled: ${{ runner.environment == 'github-hosted' }}
       - name: Cache Cargo dependencies for lib inventory
         if: runner.environment == 'github-hosted'
+        id: cargo_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           CARGO_BUILD_JOBS: "2"
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
         with:
+          cmd-format: env -u RUSTC_WRAPPER {0}
           cache-targets: true
           cache-bin: false
           shared-key: cargo-target-debug0-v1
           save-if: false
+      - name: Enable remote sccache on exact archive hit
+        if: steps.cargo_cache.outputs.cache-hit == 'true' && env.RUSTC_WRAPPER == 'sccache'
+        run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: Ensure swap for the lib test build
         if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
