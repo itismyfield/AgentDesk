@@ -161,16 +161,7 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
             else {
                 continue;
             };
-            let owed = v2.held_sources().owed;
-            if owed.is_empty()
-                && boot
-                    .as_ref()
-                    .and_then(|b| b.execution(channel.get()))
-                    .is_none()
-            {
-                continue;
-            }
-            sources.extend(owed);
+            sources.extend(v2.held_sources().owed);
         }
         if !matches!(
             resolve_queued_channel_binding_status(&http, provider, channel).await,
