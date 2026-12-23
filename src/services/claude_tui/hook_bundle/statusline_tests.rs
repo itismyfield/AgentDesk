@@ -26,19 +26,50 @@ impl Fixture {
         }
     }
 
+    fn counting() -> Self {
+        let fixture = Self::new(Some(r#"printf x >> "$HOME/calls"; cat "$HOME/calls"; printf '\000\377'; exit 7"#));
+        std::fs::write(
+            fixture.home.join("sitecustomize.py"),
+            "import os, time\ntime.time = lambda: float(os.environ['STATUSLINE_FIXTURE_NOW'])\n",
+        )
+        .unwrap();
+        fixture
+    }
+
     fn run(&self, raw: &[u8]) -> Output {
+        self.run_at(raw, 0)
+    }
+
+    fn run_at(&self, raw: &[u8], now: u64) -> Output {
         run(
             &self.home,
             settings(&self.records)["command"].as_str().unwrap(),
             raw,
+            now,
         )
+    }
+
+    fn tick(&self, input: &Value, now: u64, calls: usize) {
+        let output = self.run_at(input.to_string().as_bytes(), now);
+        assert_eq!(output.status.code(), Some(7), "{:?}", output.stderr);
+        let log = std::fs::read(self.home.join("calls")).unwrap();
+        assert_eq!(log, vec![b'x'; calls], "original calls at second {now}");
+        assert_eq!(output.stdout, [log.as_slice(), &[0, 255]].concat());
+        let path = record_path(&self.records, input["session_id"].as_str().unwrap());
+        let record: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(record["written_at"].as_f64(), Some(now as f64));
+        for key in ["session_id", "model", "effort", "fast_mode", "rate_limits"] {
+            assert_eq!(record[key], input[key], "{key} at second {now}");
+        }
     }
 }
 
-fn run(home: &Path, command: &str, raw: &[u8]) -> Output {
+fn run(home: &Path, command: &str, raw: &[u8], now: u64) -> Output {
     let mut child = Command::new("sh")
         .args(["-c", command])
         .env("HOME", home)
+        .env("PYTHONPATH", home)
+        .env("STATUSLINE_FIXTURE_NOW", now.to_string())
         .env_remove("CLAUDE_CONFIG_DIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -54,7 +85,7 @@ fn passthrough_preserves_original_stdin_and_stdout_byte_for_byte() {
     let original = r"printf '\033[32m사용량\033[0m\n'; cat; printf '\n끝  '";
     let fixture = Fixture::new(Some(original));
     let raw = b" {\"session_id\":\"session-a\", \"rate_limits\":{\"five_hour\":{\"used_percentage\":24,\"resets_at\":1792722600}},\"secret\":\"not cached\"} \r\n\n";
-    let expected = run(&fixture.home, original, raw);
+    let expected = run(&fixture.home, original, raw, 0);
     let actual = fixture.run(raw);
     assert!(actual.status.success(), "{:?}", actual.stderr);
     assert_eq!(
@@ -124,4 +155,54 @@ fn absent_statusline_is_empty_and_config_dir_override_selects_the_user_command()
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.stdout, b"alternate");
     assert_eq!(output.status.code(), Some(7));
+}
+
+#[test]
+fn idle_ticks_refresh_telemetry_without_rerunning_the_display() {
+    let fixture = Fixture::counting();
+    assert_eq!(settings(&fixture.records)["refreshInterval"], 5);
+    for tick in 0..12 {
+        let now = 100 + tick * 5;
+        let input = json!({"session_id": "idle", "effort":{"level":"low"}, "fast_mode":false,
+                           "written_at":now, "cost":{"total_duration_ms":now * 1000, "total_cost_usd":1}});
+        fixture.tick(&input, now, 1);
+    }
+}
+
+#[test]
+fn display_changes_rerun_immediately() {
+    let fixture = Fixture::counting();
+    let mut input = json!({"session_id":"changing"});
+    fixture.tick(&input, 100, 1);
+    for (i, (key, value)) in [
+        ("effort", json!({"level":"max"})),
+        ("model", json!({"id":"new"})),
+        ("fast_mode", json!(true)),
+        ("rate_limits", json!({"five_hour":{"used_percentage":9}})),
+        ("usage", json!({"tokens":8})),
+        ("context_window", json!({"total_input_tokens":12})),
+        ("cost", json!({"total_cost_usd":2})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        input[key] = value;
+        fixture.tick(&input, 101 + i as u64, i + 2);
+        fixture.tick(&input, 101 + i as u64, i + 2);
+    }
+}
+
+#[test]
+fn display_ttl_is_measured_from_execution_not_the_last_hit() {
+    let fixture = Fixture::counting();
+    let a = json!({"session_id":"session-a"});
+    let b = json!({"session_id":"session-b"});
+    fixture.tick(&a, 100, 1);
+    fixture.tick(&a, 159, 1);
+    fixture.tick(&a, 160, 2);
+    fixture.tick(&b, 161, 3);
+    let output = fixture.run_at(a.to_string().as_bytes(), 162);
+    assert_eq!(output.stdout, b"xx\x00\xff");
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(std::fs::read(fixture.home.join("calls")).unwrap(), b"xxx");
 }
