@@ -74,8 +74,8 @@ _post_deploy_smoke_optional_accounts_absent() {
 
 _post_deploy_smoke_health_bool() {
     [ -s "$1" ] || return 1
-    jq -r --arg path "$2" 'getpath($path | split("."))
-        | if type == "boolean" then . else error("\($path) is not boolean") end' "$1"
+    jq -rs --arg path "$2" 'if length == 1 then .[0] | getpath($path | split(".")) else null end
+        | if type == "boolean" then . else error("\($path) is not one boolean") end' "$1"
 }
 
 _post_deploy_smoke_resolve_health_module() { _post_deploy_smoke_health_bool "$1" "modules.$2"; }
@@ -716,12 +716,11 @@ _post_deploy_smoke_parallel_turns() {
         codex_pid=$!
         wait "$claude_pid" || failed=1
         wait "$codex_pid" || failed=1
+        cat "$prefix.E-50.stdout" "$prefix.E-51.stdout" || failed=1
+        cat "$prefix.E-50.evidence" "$prefix.E-51.resolve" "$prefix.E-51.evidence" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || failed=1
         exit "$failed"
     ) || failed=1
     for scenario in E-50 E-51; do
-        if [ "$scenario" = E-51 ]; then cat "$prefix.E-51.resolve" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || failed=1; fi
-        cat "$prefix.$scenario.stdout" || failed=1
-        cat "$prefix.$scenario.evidence" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || failed=1
         if ! {
             IFS= read -r -d '' coverage && IFS= read -r -d '' skipped && {
                 POST_DEPLOY_SMOKE_TURN_COVERAGE+="$coverage"
