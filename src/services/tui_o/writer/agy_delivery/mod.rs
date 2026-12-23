@@ -778,7 +778,9 @@ mod agy_delivery_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod recovery_tests {
     use super::*;
-    pub(crate) use agy_delivery_tests::{Delivery, Wire, check_timer_settlement, contents};
+    pub(crate) use agy_delivery_tests::{
+        Delivery, Settled, Wire, check_timer_settlement, contents,
+    };
 
     pub(crate) fn share(wire: &Wire) -> Wire {
         live::LatePort::late_port(wire)

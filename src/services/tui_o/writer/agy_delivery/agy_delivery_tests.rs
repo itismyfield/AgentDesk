@@ -306,6 +306,18 @@ impl DeliveryLease for Delivery {
     }
 }
 
+pub(crate) struct Settled;
+
+impl Projection for Settled {
+    async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+        Ok(QueueEvidence::CheckedEmpty)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Effects {
     usage_pool: Option<sqlx::PgPool>,

@@ -1,7 +1,7 @@
 use super::super::*;
 use super::*;
 use crate::config::session_hosts::force_config_for_test;
-use crate::services::agy_acp::relay::{Direction, Prefix, Record, launch::serve, steering_tests};
+use crate::services::agy_acp::relay::{Prefix, Record, launch::serve, steering_tests};
 use crate::services::claude::herdr_turn::boot_launch_host;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_cli::ProviderExecutionContext;
@@ -13,7 +13,7 @@ use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::turn_host;
 use std::os::unix::{fs::PermissionsExt, net::UnixListener};
 
-const CHANNEL: u64 = 1_479_671_299_170_000_088;
+const CHANNEL: u64 = 1_479_671_299_176_000_000;
 
 const AGY: &str = r#"#!/bin/sh
 [ "$1" = acp ] || { echo 1.0.0; exit 0; }
@@ -174,12 +174,12 @@ impl Rig {
 struct Log(PathBuf, crate::services::agy_acp::relay::Header);
 
 impl Log {
-    fn count(&self, pick: impl Fn(&Record) -> bool) -> usize {
+    fn starts(&self, pick: impl Fn(&Record) -> bool) -> Vec<u64> {
         let mut prefix = Prefix::open(&self.0, &self.1).unwrap();
         let end = prefix.durable_end().unwrap();
         std::iter::from_fn(|| prefix.next_until(end).unwrap())
-            .filter(|entry| pick(&entry.record))
-            .count()
+            .filter_map(|entry| pick(&entry.record).then_some(entry.span.start))
+            .collect()
     }
 
     async fn holds(&self, needle: &str) {
@@ -187,23 +187,20 @@ impl Log {
             matches!(record, Record::Inbound { raw, .. }
                 if String::from_utf8_lossy(raw).contains(needle))
         };
-        while self.count(inbound) == 0 {
+        while self.starts(inbound).is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
-    fn replies(&self) -> usize {
-        self.count(|record| {
-            matches!(record, Record::Accepted { action, .. }
-                if action.direction == Direction::Response)
+    fn accepted(&self, kind: &str) -> Vec<u64> {
+        self.starts(|record| {
+            matches!(record, Record::Accepted { action, .. } if action.key.starts_with(kind))
         })
     }
 
-    fn prompts(&self) -> usize {
-        self.count(|record| {
-            matches!(record, Record::Accepted { action, .. }
-                if action.key.starts_with("foreground-prompt:"))
-        })
+    fn sent(&self) -> (usize, usize) {
+        let count = |kind| self.accepted(kind).len();
+        (count("reply:"), count("foreground-prompt:"))
     }
 }
 
@@ -342,13 +339,13 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
 fn prepare_recorded_hands_over_a_pending_permission_without_a_watcher_pg() {
     after_a_settled_turn("asks-later", async |rig: &Rig, log: Log| {
         log.holds("request_permission").await;
-        assert_eq!((log.replies(), log.prompts()), (0, 1));
+        assert_eq!(log.sent(), (0, 1));
         let request = rig.request("followup");
         let placement = rig.prepare(&request).await.unwrap();
         assert!(placement.reattach && placement.resumes());
-        assert_eq!((log.replies(), log.prompts()), (0, 1));
+        assert_eq!(log.sent(), (0, 1));
         rig.deliver(&request, placement, CHANNEL + 11).await;
-        assert_eq!((log.replies(), log.prompts()), (1, 2));
+        assert_eq!(log.sent(), (1, 2));
         assert_eq!(rig.texts(), ["initial", "delivered"]);
     });
 }
@@ -373,7 +370,7 @@ fn prepare_recorded_passes_an_open_autonomous_journal_pg() {
         assert!(placement.reattach);
         assert!(!alone().unwrap().is_terminal());
         rig.deliver(&request, placement, CHANNEL + 11).await;
-        assert_eq!((log.replies(), log.prompts()), (0, 2));
+        assert_eq!(log.sent(), (0, 2));
         while !alone().unwrap().is_terminal() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -382,16 +379,8 @@ fn prepare_recorded_passes_an_open_autonomous_journal_pg() {
             state.restore_plan().unwrap().done_body(),
             Some("on its own")
         );
-        let mut prefix = Prefix::open(&log.0, &log.1).unwrap();
-        let end = prefix.durable_end().unwrap();
-        let accepted = std::iter::from_fn(|| prefix.next_until(end).unwrap())
-            .filter(|entry| {
-                matches!(&entry.record, Record::Accepted { action, .. }
-                    if action.key.starts_with("foreground-prompt:"))
-            })
-            .last()
-            .unwrap();
-        assert_eq!(state.last_seq, accepted.span.start);
+        let prompts = log.accepted("foreground-prompt:");
+        assert_eq!(Some(&state.last_seq), prompts.last());
         assert!(state.lease().key.is_autonomous(execution));
         let mut texts = rig.texts();
         texts.sort();
@@ -412,18 +401,6 @@ fn prepare_recorded_still_refuses_an_open_foreground_journal_pg() {
         let refused = rig.prepare(&rig.request("followup")).await;
         assert!(matches!(refused, Err(ProduceFailure::Unsent(reason))
             if reason == "agy recorded execution is still unsettled"));
-        assert_eq!((log.replies(), log.prompts()), (0, 1));
+        assert_eq!(log.sent(), (0, 1));
     });
-}
-
-struct Settled;
-
-impl Projection for Settled {
-    async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
-        Ok(QueueEvidence::CheckedEmpty)
-    }
 }

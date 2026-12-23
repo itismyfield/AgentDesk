@@ -6,11 +6,11 @@ use crate::services::agy_acp::relay::output::Segments;
 use crate::services::agy_acp::relay::steering::{Steered, steering_outcome};
 use crate::services::agy_acp::relay::{retire_quiet, sealed_quiet};
 use crate::services::tui_o::ownership;
-use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TurnLease, survey};
+use crate::services::tui_o::store::agy_delivery::{TurnLease, survey};
+use crate::services::tui_o::writer::agy_delivery::autonomous;
 use crate::services::tui_o::writer::agy_delivery::recovery_tests::{
-    Delivery, Wire, contents, seal, share,
+    Delivery, Settled, Wire, contents, seal, share,
 };
-use crate::services::tui_o::writer::agy_delivery::{Effect, Projection, autonomous};
 
 const THREAD: &str = "019b0a2c-7a3e-7c11-8b52-3f1e0d9c4a77";
 const CHANNEL: u64 = 41;
@@ -124,18 +124,6 @@ impl Agent {
     }
 }
 
-struct Quiet;
-
-impl Projection for Quiet {
-    async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
-        Ok(QueueEvidence::CheckedEmpty)
-    }
-}
-
 struct Stream {
     root: tempfile::TempDir,
     relay: TestRelay,
@@ -158,31 +146,44 @@ impl Stream {
         }
     }
 
+    async fn turn(
+        &mut self,
+        request: RecordedRequest<'_>,
+        script: impl AsyncFnOnce(&mut Agent),
+    ) -> (Result<(), PromptFailure>, Observation) {
+        let mut seen = Observation {
+            bound: request.resume.map(str::to_owned),
+            ..Observation::default()
+        };
+        let authority = (self.gate.as_ref(), self.epoch);
+        let drive = prompt_recorded(&self.relay.launch, request, authority, &mut seen);
+        let (done, ()) = tokio::join!(drive, script(&mut self.agent));
+        (done, seen)
+    }
+
     async fn settled(dialect: Dialect) -> Self {
         let mut stream = Self::start(dialect).await;
-        let mut seen = Observation::default();
-        let agent = &mut stream.agent;
-        let (done, ()) = tokio::join!(
-            prompt_recorded(
-                &stream.relay.launch,
-                stream.relay.request(None),
-                (stream.gate.as_ref(), stream.epoch),
-                &mut seen,
-            ),
-            async {
+        let first = stream.relay.request(None);
+        let (done, seen) = stream
+            .turn(first, async |agent: &mut Agent| {
                 let id = agent.open().await;
                 agent.say("first").await;
                 agent.end(id).await;
-            }
-        );
+            })
+            .await;
         done.unwrap();
-        assert_eq!(seen.bound.as_deref(), Some(agent.session()));
+        assert_eq!(seen.bound.as_deref(), Some(stream.agent.session()));
         stream.relay.launch.command.clear();
         stream
     }
 
+    fn source(&self) -> (std::path::PathBuf, Header) {
+        let launch = &self.relay.launch;
+        (launch.dir().to_owned(), launch.header().clone())
+    }
+
     fn execution(&self) -> Uuid {
-        self.relay.launch.header().execution_nonce
+        self.source().1.execution_nonce
     }
 
     fn next(&self) -> RecordedRequest<'static> {
@@ -202,12 +203,11 @@ impl Stream {
     }
 
     fn watch(&self, wire: &Wire) {
-        let launch = &self.relay.launch;
         autonomous::watch(
             self.root.path().to_owned(),
-            (launch.dir().to_owned(), launch.header().clone()),
+            self.source(),
             self.gate.clone(),
-            (share(wire), Delivery, Quiet),
+            (share(wire), Delivery, Settled),
         );
     }
 
@@ -268,6 +268,11 @@ impl Stream {
     }
 }
 
+#[track_caller]
+fn within(work: impl Future<Output = ()>) -> impl Future<Output = ()> {
+    await_within(work, WAIT_CAP)
+}
+
 async fn until(mut done: impl FnMut() -> bool) {
     while !done() {
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -283,74 +288,65 @@ async fn skip(time: Duration) {
 #[tokio::test]
 async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
     for dialect in Dialect::ALL {
-        await_within(
-            async {
-                let Stream {
-                    root: _root,
-                    relay,
-                    gate,
-                    epoch,
-                    mut agent,
-                } = Stream::start(dialect).await;
-                let authority = (gate.as_ref(), epoch);
-                let source = (relay.launch.dir(), relay.launch.header(), relay.key);
-                let written = Arc::new(Notify::new());
-                let mut seen = Observation {
-                    written: Some(written.clone()),
-                    ..Observation::default()
-                };
-                let request = relay.request(None);
-                let prompt = tokio::select! {
-                    done = prompt_recorded(&relay.launch, request, authority, &mut seen) =>
-                        panic!("the first driver ended early: {done:?}"),
-                    id = async {
-                        let id = agent.open().await;
-                        written.notified().await;
-                        id
-                    } => id,
-                };
-                let open = snapshot(&relay, relay.key);
-                assert!(open.terminal.is_none());
-                let began = Instant::now();
-                let mut observer = Observation::default();
-                let mut recovery = Box::pin(async {
-                    while began.elapsed() < Duration::from_secs(10) {
-                        let done = recover_prompt(source, &open, None, authority, &mut observer);
-                        assert!(done.await.unwrap().is_none());
-                        tokio::task::yield_now().await;
-                    }
-                });
-                tokio::select! {
-                    () = &mut recovery => panic!("recovery ended before the stop"),
-                    () = until(|| active(CHANNEL).is_some()) => {}
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let authority = (stream.gate.as_ref(), stream.epoch);
+            let (relay, agent) = (&stream.relay, &mut stream.agent);
+            let source = (relay.launch.dir(), relay.launch.header(), relay.key);
+            let written = Arc::new(Notify::new());
+            let mut seen = Observation {
+                written: Some(written.clone()),
+                ..Observation::default()
+            };
+            let request = relay.request(None);
+            let prompt = tokio::select! {
+                done = prompt_recorded(&relay.launch, request, authority, &mut seen) =>
+                    panic!("the first driver ended early: {done:?}"),
+                id = async {
+                    let id = agent.open().await;
+                    written.notified().await;
+                    id
+                } => id,
+            };
+            let open = snapshot(relay, relay.key);
+            assert!(open.terminal.is_none());
+            let began = Instant::now();
+            let mut observer = Observation::default();
+            let mut recovery = Box::pin(async {
+                while began.elapsed() < Duration::from_secs(10) {
+                    let done = recover_prompt(source, &open, None, authority, &mut observer);
+                    assert!(done.await.unwrap().is_none());
+                    tokio::task::yield_now().await;
                 }
-                skip(Duration::from_secs(11)).await;
-                recovery.await;
-                assert!(
-                    active(CHANNEL)
-                        .is_some_and(|seat| seat.recovered(source.1, relay.key).is_some()),
-                    "{dialect:?} lost its recovered seat"
-                );
-                for _ in 0..2 {
-                    assert!(cancel_recovered(relay.key, source.1.execution_nonce));
-                }
-                assert_eq!(agent.frame().await["method"], "session/cancel");
-                agent
-                    .reply(prompt, json!({"stopReason": "cancelled"}))
-                    .await;
-                until(|| active(CHANNEL).is_none()).await;
-                assert!(matches!(
-                    snapshot(&relay, relay.key).terminal,
-                    Some((
-                        _,
-                        output::RecordedTerminal::Stop(output::StopReason::Cancelled)
-                    ))
-                ));
-                assert_eq!(relay.accepted("session/cancel"), 1, "{dialect:?}");
-                assert_eq!(relay.accepted("session/prompt"), 1, "{dialect:?}");
-            },
-            WAIT_CAP,
-        )
+            });
+            tokio::select! {
+                () = &mut recovery => panic!("recovery ended before the stop"),
+                () = until(|| active(CHANNEL).is_some()) => {}
+            }
+            skip(Duration::from_secs(11)).await;
+            recovery.await;
+            assert!(
+                active(CHANNEL).is_some_and(|seat| seat.recovered(source.1, relay.key).is_some()),
+                "{dialect:?} lost its recovered seat"
+            );
+            for _ in 0..2 {
+                assert!(cancel_recovered(relay.key, source.1.execution_nonce));
+            }
+            assert_eq!(agent.frame().await["method"], "session/cancel");
+            agent
+                .reply(prompt, json!({"stopReason": "cancelled"}))
+                .await;
+            until(|| active(CHANNEL).is_none()).await;
+            assert!(matches!(
+                snapshot(relay, relay.key).terminal,
+                Some((
+                    _,
+                    output::RecordedTerminal::Stop(output::StopReason::Cancelled)
+                ))
+            ));
+            assert_eq!(relay.accepted("session/cancel"), 1, "{dialect:?}");
+            assert_eq!(relay.accepted("session/prompt"), 1, "{dialect:?}");
+        })
         .await;
     }
 }
@@ -358,42 +354,31 @@ async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
 #[tokio::test]
 async fn a_request_left_by_the_previous_turn_is_answered_once_before_the_next_prompt() {
     for dialect in Dialect::ALL {
-        await_within(
-            async {
-                let mut stream = Stream::settled(dialect).await;
-                stream.agent.ask("late").await;
-                stream.logged("late").await;
-                stream
-                    .relay
-                    .launch
-                    .inspect_resident_setup(Some(stream.agent.session()))
-                    .await
-                    .unwrap();
-                let request = stream.next();
-                let agent = &mut stream.agent;
-                let mut seen = Observation::default();
-                let (done, ()) = tokio::join!(
-                    prompt_recorded(
-                        &stream.relay.launch,
-                        request,
-                        (stream.gate.as_ref(), stream.epoch),
-                        &mut seen,
-                    ),
-                    async {
-                        agent.allowed("late").await;
-                        let id = agent.peer.request("session/prompt").await;
-                        agent.say("delivered").await;
-                        agent.end(id).await;
-                    }
-                );
-                done.unwrap();
-                assert_eq!(seen.terminal.as_deref(), Some("delivered"));
-                assert_eq!(stream.replies(), 1, "{dialect:?}");
-                assert_eq!(stream.relay.accepted("session/prompt"), 2);
-                assert_eq!(stream.relay.accepted("session/cancel"), 0);
-            },
-            WAIT_CAP,
-        )
+        within(async {
+            let mut stream = Stream::settled(dialect).await;
+            stream.agent.ask("late").await;
+            stream.logged("late").await;
+            stream
+                .relay
+                .launch
+                .inspect_resident_setup(Some(stream.agent.session()))
+                .await
+                .unwrap();
+            let request = stream.next();
+            let (done, seen) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    agent.allowed("late").await;
+                    let id = agent.peer.request("session/prompt").await;
+                    agent.say("delivered").await;
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(seen.terminal.as_deref(), Some("delivered"));
+            assert_eq!(stream.replies(), 1, "{dialect:?}");
+            assert_eq!(stream.relay.accepted("session/prompt"), 2);
+            assert_eq!(stream.relay.accepted("session/cancel"), 0);
+        })
         .await;
     }
 }
@@ -401,70 +386,59 @@ async fn a_request_left_by_the_previous_turn_is_answered_once_before_the_next_pr
 #[tokio::test]
 async fn settle_cancels_once_when_the_answer_does_not_clear_the_request() {
     for clears in [true, false] {
-        await_within(
-            async {
-                let mut stream = Stream::settled(Dialect::Claude).await;
-                let unread = ["a", "b"].map(|id| id.repeat(1 << 20));
-                for id in &unread {
-                    stream.agent.ask(id).await;
-                }
-                stream.logged(&unread[1]).await;
-                let request = stream.next();
-                let launch = &stream.relay.launch;
-                let agent = &mut stream.agent;
-                let mut seen = Observation::default();
-                let (done, ()) = tokio::join!(
-                    prompt_recorded(
-                        launch,
-                        request,
-                        (stream.gate.as_ref(), stream.epoch),
-                        &mut seen,
-                    ),
-                    async {
-                        let mut log = Prefix::open(launch.dir(), launch.header()).unwrap();
-                        for key in ["reply:", "cancel:"] {
-                            until(|| {
-                                let end = log.durable_end().unwrap();
-                                std::iter::from_fn(|| log.next_until(end).unwrap()).any(|entry| {
-                                    matches!(entry.record, Record::Accepted { action, .. }
+        within(async {
+            let mut stream = Stream::settled(Dialect::Claude).await;
+            let unread = ["a", "b"].map(|id| id.repeat(1 << 20));
+            for id in &unread {
+                stream.agent.ask(id).await;
+            }
+            stream.logged(&unread[1]).await;
+            let request = stream.next();
+            let (dir, header) = stream.source();
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let mut log = Prefix::open(&dir, &header).unwrap();
+                    for key in ["reply:", "cancel:"] {
+                        until(|| {
+                            let end = log.durable_end().unwrap();
+                            std::iter::from_fn(|| log.next_until(end).unwrap()).any(|entry| {
+                                matches!(entry.record, Record::Accepted { action, .. }
                                         if action.key.starts_with(key))
-                                })
                             })
-                            .await;
-                            if clears && key == "cancel:" {
-                                break;
-                            }
-                            skip(Duration::from_secs(3)).await;
+                        })
+                        .await;
+                        if clears && key == "cancel:" {
+                            break;
                         }
-                        if !clears {
-                            return;
-                        }
-                        agent.ask("during").await;
-                        for id in &unread {
-                            agent.allowed(id).await;
-                        }
-                        assert_eq!(agent.frame().await["method"], "session/cancel");
-                        let refused = agent.frame().await;
-                        assert_eq!(refused["id"], "during");
-                        assert_eq!(refused["result"]["outcome"]["outcome"], "cancelled");
-                        let id = agent.peer.request("session/prompt").await;
-                        agent.ask("inside").await;
-                        agent.allowed("inside").await;
-                        agent.end(id).await;
+                        skip(Duration::from_secs(3)).await;
                     }
-                );
-                if clears {
-                    done.unwrap();
-                } else {
-                    assert!(matches!(done, Err(PromptFailure::Unsent(reason))
+                    if !clears {
+                        return;
+                    }
+                    agent.ask("during").await;
+                    for id in &unread {
+                        agent.allowed(id).await;
+                    }
+                    assert_eq!(agent.frame().await["method"], "session/cancel");
+                    let refused = agent.frame().await;
+                    assert_eq!(refused["id"], "during");
+                    assert_eq!(refused["result"]["outcome"]["outcome"], "cancelled");
+                    let id = agent.peer.request("session/prompt").await;
+                    agent.ask("inside").await;
+                    agent.allowed("inside").await;
+                    agent.end(id).await;
+                })
+                .await;
+            if clears {
+                done.unwrap();
+            } else {
+                assert!(matches!(done, Err(PromptFailure::Unsent(reason))
                         if reason == "activity_not_quiet"));
-                }
-                assert_eq!(stream.relay.accepted("session/cancel"), 1);
-                let prompts = 1 + usize::from(clears);
-                assert_eq!(stream.relay.accepted("session/prompt"), prompts);
-            },
-            WAIT_CAP,
-        )
+            }
+            assert_eq!(stream.relay.accepted("session/cancel"), 1);
+            let prompts = 1 + usize::from(clears);
+            assert_eq!(stream.relay.accepted("session/prompt"), prompts);
+        })
         .await;
     }
 }
@@ -487,26 +461,14 @@ async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_fr
             ),
             (json!({"code": -32603, "message": "Internal error"}), false),
         ] {
-            await_within(
-                async {
-                    let Stream {
-                        root: _root,
-                        relay,
-                        gate,
-                        epoch,
-                        mut agent,
-                    } = Stream::start(dialect).await;
-                    let mut seen = Observation {
-                        bound: Some(selector.into()),
-                        ..Observation::default()
-                    };
-                    let request = RecordedRequest {
-                        resume: Some(selector),
-                        ..relay.request(None)
-                    };
-                    let drive =
-                        prompt_recorded(&relay.launch, request, (gate.as_ref(), epoch), &mut seen);
-                    let (done, ()) = tokio::join!(drive, async {
+            within(async {
+                let mut stream = Stream::start(dialect).await;
+                let request = RecordedRequest {
+                    resume: Some(selector),
+                    ..stream.relay.request(None)
+                };
+                let (done, seen) = stream
+                    .turn(request, async |agent: &mut Agent| {
                         agent.greet().await;
                         let id = agent.peer.request("session/resume").await;
                         agent.refuse(id, error).await;
@@ -516,22 +478,22 @@ async fn missing_session_opens_a_new_conversation_and_active_writer_holds_the_fr
                             let id = agent.peer.request("session/prompt").await;
                             agent.end(id).await;
                         }
-                    });
-                    if opens {
-                        done.unwrap();
-                        assert_eq!(seen.bound.as_deref(), Some(agent.session()));
-                    } else {
-                        let Err(PromptFailure::Unsent(reason)) = done else {
-                            panic!("the front was not held: {done:?}");
-                        };
-                        assert!(reason.contains(dialect.label()), "{reason}");
-                        assert_eq!(seen.bound.as_deref(), Some(selector));
-                    }
-                    assert_eq!(relay.accepted("session/new"), usize::from(opens));
-                    assert_eq!(relay.accepted("session/prompt"), usize::from(opens));
-                },
-                WAIT_CAP,
-            )
+                    })
+                    .await;
+                if opens {
+                    done.unwrap();
+                    assert_eq!(seen.bound.as_deref(), Some(stream.agent.session()));
+                } else {
+                    let Err(PromptFailure::Unsent(reason)) = done else {
+                        panic!("the front was not held: {done:?}");
+                    };
+                    assert!(reason.contains(dialect.label()), "{reason}");
+                    assert_eq!(seen.bound.as_deref(), Some(selector));
+                }
+                for method in ["session/new", "session/prompt"] {
+                    assert_eq!(stream.relay.accepted(method), usize::from(opens));
+                }
+            })
             .await;
         }
     }
@@ -546,362 +508,345 @@ async fn steering_waits_for_the_recorded_outcome() {
         (Dialect::Codex, Some("failed"), Steered::Declined),
         (Dialect::Codex, None, Steered::Refused),
     ] {
-        await_within(
-            async {
-                let Stream {
-                    root: _root,
-                    relay,
-                    gate,
-                    epoch,
-                    mut agent,
-                } = Stream::start(dialect).await;
-                let source = (relay.launch.dir(), relay.launch.header(), relay.key);
-                let written = Notify::new();
-                let mut seen = Seen(|_: &output::RecordedPrompt| written.notify_one());
-                let drive = prompt_recorded(
-                    &relay.launch,
-                    relay.request(None),
-                    (gate.as_ref(), epoch),
-                    &mut seen,
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let authority = (stream.gate.as_ref(), stream.epoch);
+            let (relay, agent) = (&stream.relay, &mut stream.agent);
+            let source = (relay.launch.dir(), relay.launch.header(), relay.key);
+            let written = Notify::new();
+            let mut seen = Seen(|_: &output::RecordedPrompt| written.notify_one());
+            let request = relay.request(None);
+            let drive = prompt_recorded(&relay.launch, request, authority, &mut seen);
+            let (done, ()) = tokio::join!(drive, async {
+                let prompt = agent.open().await;
+                written.notified().await;
+                let steer = SteerRequest {
+                    header: source.1.clone(),
+                    epoch: records(relay)
+                        .iter()
+                        .filter_map(|entry| match entry.record {
+                            Record::Barrier { epoch, .. } => Some(epoch),
+                            _ => None,
+                        })
+                        .next_back()
+                        .unwrap(),
+                    key: relay.key,
+                    message: 404,
+                    original: "steer".into(),
+                };
+                assert!(
+                    submit_steering(source.0, steer, &AtomicBool::new(false))
+                        .await
+                        .unwrap()
                 );
-                let (done, ()) = tokio::join!(drive, async {
-                    let prompt = agent.open().await;
-                    written.notified().await;
-                    let steer = SteerRequest {
-                        header: source.1.clone(),
-                        epoch: records(&relay)
-                            .iter()
-                            .filter_map(|entry| match entry.record {
-                                Record::Barrier { epoch, .. } => Some(epoch),
-                                _ => None,
-                            })
-                            .next_back()
-                            .unwrap(),
-                        key: relay.key,
-                        message: 404,
-                        original: "steer".into(),
-                    };
-                    assert!(
-                        submit_steering(source.0, steer, &AtomicBool::new(false))
-                            .await
-                            .unwrap()
-                    );
-                    let frame = agent.frame().await;
-                    assert_eq!(frame["method"], "_session/steering");
-                    let id = frame["id"].as_u64().unwrap();
-                    assert_eq!(
-                        steering_outcome(source, 404, Duration::from_millis(300))
-                            .await
-                            .unwrap(),
-                        Steered::Silent
-                    );
-                    assert_eq!(
-                        steering_outcome(source, 405, Duration::ZERO).await.unwrap(),
-                        Steered::Absent
-                    );
-                    match answer {
-                        Some(outcome) => agent.reply(id, json!({"outcome": outcome})).await,
-                        None => {
-                            agent
-                                .refuse(id, json!({"code": -32603, "message": "no"}))
-                                .await
-                        }
-                    }
-                    assert_eq!(
-                        steering_outcome(source, 404, Duration::from_secs(10))
-                            .await
-                            .unwrap(),
-                        expected
-                    );
-                    agent.say("answer").await;
-                    agent.end(prompt).await;
-                });
-                done.unwrap();
-                let prompt = snapshot(&relay, relay.key);
-                assert_eq!(prompt.output.body, "answer");
+                let frame = agent.frame().await;
+                assert_eq!(frame["method"], "_session/steering");
+                let id = frame["id"].as_u64().unwrap();
                 assert_eq!(
-                    prompt.steered.contains(&404),
-                    expected == Steered::Joined,
-                    "{answer:?}"
+                    steering_outcome(source, 404, Duration::from_millis(300))
+                        .await
+                        .unwrap(),
+                    Steered::Silent
                 );
-            },
-            WAIT_CAP,
-        )
+                assert_eq!(
+                    steering_outcome(source, 405, Duration::ZERO).await.unwrap(),
+                    Steered::Absent
+                );
+                match answer {
+                    Some(outcome) => agent.reply(id, json!({"outcome": outcome})).await,
+                    None => {
+                        agent
+                            .refuse(id, json!({"code": -32603, "message": "no"}))
+                            .await
+                    }
+                }
+                assert_eq!(
+                    steering_outcome(source, 404, Duration::from_secs(10))
+                        .await
+                        .unwrap(),
+                    expected
+                );
+                agent.say("answer").await;
+                agent.end(prompt).await;
+            });
+            done.unwrap();
+            let prompt = snapshot(relay, relay.key);
+            assert_eq!(prompt.output.body, "answer");
+            assert_eq!(
+                prompt.steered.contains(&404),
+                expected == Steered::Joined,
+                "{answer:?}"
+            );
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn only_agy_parks_a_turn_behind_an_open_schedule_tool() {
+    for dialect in Dialect::ALL {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let ((dir, header), request) = (stream.source(), stream.relay.request(None));
+            let key = request.key;
+            let turn = stream.turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent.say("later").await;
+                let tool = json!({"sessionUpdate": "tool_call", "toolCallId": "t",
+                    "title": "schedule", "status": "in_progress"});
+                agent.update(tool).await;
+                let usage = json!({"sessionUpdate": "usage_update", "used": 1, "size": 100});
+                agent.update(usage).await;
+                let mut reader = None;
+                while reader
+                    .as_ref()
+                    .and_then(output::PromptReader::prompt)
+                    .is_none_or(|open: &output::RecordedPrompt| open.output.usage.is_none())
+                {
+                    reader = read_prompt(reader, (&dir, &header, key)).await.ok();
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(
+                    reader.unwrap().parkable(),
+                    !dialect.streams(),
+                    "{dialect:?}"
+                );
+                agent.end(id).await;
+            });
+            turn.await.0.unwrap();
+        })
         .await;
     }
 }
 
 #[tokio::test]
 async fn only_new_output_outside_a_prompt_opens_a_segment() {
-    await_within(
-        async {
-            let mut stream = Stream::start(Dialect::Claude).await;
-            let agent = &mut stream.agent;
-            let mut seen = Observation::default();
-            let (done, ()) = tokio::join!(
-                prompt_recorded(
-                    &stream.relay.launch,
-                    stream.relay.request(None),
-                    (stream.gate.as_ref(), stream.epoch),
-                    &mut seen,
-                ),
-                async {
-                    let id = agent.open().await;
-                    agent
-                        .update(json!({"sessionUpdate": "tool_call", "toolCallId": "bg",
+    within(async {
+        let mut stream = Stream::start(Dialect::Claude).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "bg",
                             "title": "sleep 60", "status": "in_progress"}))
-                        .await;
-                    agent.end(id).await;
-                }
-            );
-            done.unwrap();
-            agent
-                .update(
-                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "bg",
-                    "status": "completed"}),
-                )
-                .await;
-            agent
-                .update(json!({"sessionUpdate": "agent_message_chunk",
-                    "_meta": {"claudeCode": {"parentToolUseId": "task"}},
-                    "content": {"type": "text", "text": "from a subagent"}}))
-                .await;
-            agent.over().await;
-            stream.logged("USD").await;
-            let launch = &stream.relay.launch;
-            let mut segments = Segments::open(launch.dir(), launch.header()).unwrap();
-            segments.advance(false).unwrap();
-            assert!(segments.current.is_none() && segments.closed.is_empty());
-
-            stream.agent.say("on its own").await;
-            stream.logged("on its own").await;
-            segments.advance(false).unwrap();
-            let open = segments.current.as_ref().unwrap();
-            assert_eq!(open.output.body, "on its own");
-            assert!(open.ownership().0.is_autonomous(stream.execution()));
-            stream.agent.over().await;
-            until(|| {
-                segments.advance(false).unwrap();
-                segments.current.is_none()
+                    .await;
+                agent.end(id).await;
             })
             .await;
-            assert_eq!(segments.closed.len(), 1);
-        },
-        WAIT_CAP,
-    )
+        done.unwrap();
+        let agent = &mut stream.agent;
+        agent
+            .update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "bg",
+                    "status": "completed"}),
+            )
+            .await;
+        agent
+            .update(json!({"sessionUpdate": "agent_message_chunk",
+                    "_meta": {"claudeCode": {"parentToolUseId": "task"}},
+                    "content": {"type": "text", "text": "from a subagent"}}))
+            .await;
+        agent.over().await;
+        stream.logged("USD").await;
+        let (dir, header) = stream.source();
+        let mut segments = Segments::open(&dir, &header).unwrap();
+        segments.advance(false).unwrap();
+        assert!(segments.current.is_none() && segments.closed.is_empty());
+
+        stream.agent.say("on its own").await;
+        stream.logged("on its own").await;
+        segments.advance(false).unwrap();
+        let open = segments.current.as_ref().unwrap();
+        assert_eq!(open.output.body, "on its own");
+        assert!(open.ownership().0.is_autonomous(stream.execution()));
+        stream.agent.over().await;
+        until(|| {
+            segments.advance(false).unwrap();
+            segments.current.is_none()
+        })
+        .await;
+        assert_eq!(segments.closed.len(), 1);
+    })
     .await;
 }
 
 #[tokio::test]
 async fn autonomous_segment_ends_at_the_next_prompt_position() {
-    await_within(
-        async {
-            let mut stream = Stream::settled(Dialect::Claude).await;
-            let wire = Wire::default();
-            stream.agent.say("start ").await;
-            stream.watch(&wire);
-            until(|| !stream.journals().is_empty()).await;
-            let request = stream.next();
-            let next = request.key;
-            let agent = &mut stream.agent;
-            let mut seen = Observation::default();
-            let mut sent = String::from("start ");
-            let (done, ()) = tokio::join!(
-                prompt_recorded(
-                    &stream.relay.launch,
-                    request,
-                    (stream.gate.as_ref(), stream.epoch),
-                    &mut seen,
-                ),
-                async {
-                    let mut chunks = 0..;
-                    let mut left = 5;
-                    let mut prompt = None;
-                    while left > 0 {
-                        tokio::select! {
-                            biased;
-                            id = agent.peer.request("session/prompt"), if prompt.is_none() => {
-                                prompt = Some(id);
-                            }
-                            () = tokio::time::sleep(Duration::from_millis(1)) => {}
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let wire = Wire::default();
+        stream.agent.say("start ").await;
+        stream.watch(&wire);
+        until(|| !stream.journals().is_empty()).await;
+        let request = stream.next();
+        let next = request.key;
+        let mut sent = String::from("start ");
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let mut chunks = 0..;
+                let mut left = 5;
+                let mut prompt = None;
+                while left > 0 {
+                    tokio::select! {
+                        biased;
+                        id = agent.peer.request("session/prompt"), if prompt.is_none() => {
+                            prompt = Some(id);
                         }
-                        let chunk = format!("{} ", chunks.next().unwrap());
-                        sent.push_str(&chunk);
-                        agent.say(&chunk).await;
-                        left -= usize::from(prompt.is_some());
+                        () = tokio::time::sleep(Duration::from_millis(1)) => {}
                     }
-                    agent.end(prompt.unwrap()).await;
+                    let chunk = format!("{} ", chunks.next().unwrap());
+                    sent.push_str(&chunk);
+                    agent.say(&chunk).await;
+                    left -= usize::from(prompt.is_some());
                 }
-            );
-            done.unwrap();
-            until(|| stream.sealed().is_some()).await;
-            let (body, footer, last_seq) = stream.sealed().unwrap();
-            let accepted = records(&stream.relay)
-                .iter()
-                .rfind(|entry| {
-                    matches!(&entry.record, Record::Accepted { action, .. }
+                agent.end(prompt.unwrap()).await;
+            })
+            .await;
+        done.unwrap();
+        until(|| stream.sealed().is_some()).await;
+        let (body, footer, last_seq) = stream.sealed().unwrap();
+        let accepted = records(&stream.relay)
+            .iter()
+            .rfind(|entry| {
+                matches!(&entry.record, Record::Accepted { action, .. }
                         if action.key == output::prompt_action(next))
-                })
-                .unwrap()
-                .span
-                .start;
-            assert_eq!(last_seq, accepted);
-            let answer = snapshot(&stream.relay, next).output.body;
-            assert!(!answer.is_empty());
-            assert_eq!(format!("{body}{answer}"), sent);
-            assert_eq!(contents(&wire), [body, footer]);
-        },
-        WAIT_CAP,
-    )
+            })
+            .unwrap()
+            .span
+            .start;
+        assert_eq!(last_seq, accepted);
+        let answer = snapshot(&stream.relay, next).output.body;
+        assert!(!answer.is_empty());
+        assert_eq!(format!("{body}{answer}"), sent);
+        assert_eq!(contents(&wire), [body, footer]);
+    })
     .await;
 }
 
 #[tokio::test]
 async fn permission_during_an_autonomous_turn_is_answered_once() {
-    await_within(
-        async {
-            for dialect in [Dialect::Claude, Dialect::Codex] {
-                let mut stream = Stream::settled(dialect).await;
-                let wire = Wire::default();
-                stream.agent.say("working").await;
-                stream.watch(&wire);
-                stream.agent.ask("late").await;
-                stream.agent.allowed("late").await;
-                stream.restart().await;
-                stream.watch(&wire);
-                stream.agent.ask("second").await;
-                stream.agent.allowed("second").await;
-                assert_eq!(stream.replies(), 2, "{dialect:?}");
-                assert_eq!(stream.relay.accepted("session/prompt"), 1);
-                stream.restart().await;
-            }
-        },
-        WAIT_CAP,
-    )
+    within(async {
+        for dialect in [Dialect::Claude, Dialect::Codex] {
+            let mut stream = Stream::settled(dialect).await;
+            let wire = Wire::default();
+            stream.agent.say("working").await;
+            stream.watch(&wire);
+            stream.agent.ask("late").await;
+            stream.agent.allowed("late").await;
+            stream.restart().await;
+            stream.watch(&wire);
+            stream.agent.ask("second").await;
+            stream.agent.allowed("second").await;
+            assert_eq!(stream.replies(), 2, "{dialect:?}");
+            assert_eq!(stream.relay.accepted("session/prompt"), 1);
+            stream.restart().await;
+        }
+    })
     .await;
 }
 
 #[tokio::test]
 async fn idle_retire_succeeds_after_the_late_permission_is_answered() {
-    await_within(
-        async {
-            let mut stream = Stream::settled(Dialect::Claude).await;
-            let (dir, header) = {
-                let launch = &stream.relay.launch;
-                (launch.dir().to_owned(), launch.header().clone())
-            };
-            let retire = async || {
-                let end = Prefix::open(&dir, &header).unwrap().durable_end().unwrap();
-                retire_quiet(&dir, header.clone(), end).await.unwrap()
-            };
-            stream.agent.ask("late").await;
-            stream.logged("late").await;
-            assert!(!retire().await);
-            stream.watch(&Wire::default());
-            stream.agent.allowed("late").await;
-            while !retire().await {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            (&mut stream.relay.running).await.unwrap().unwrap();
-            let mut prefix = Prefix::open(&dir, &header).unwrap();
-            let end = prefix.durable_end().unwrap();
-            assert!(sealed_quiet(prefix, end).unwrap());
-            until(|| !autonomous::watched(CHANNEL, header.execution_nonce)).await;
-            assert!(stream.journals().is_empty());
-        },
-        WAIT_CAP,
-    )
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let (dir, header) = stream.source();
+        let retire = async || {
+            let end = Prefix::open(&dir, &header).unwrap().durable_end().unwrap();
+            retire_quiet(&dir, header.clone(), end).await.unwrap()
+        };
+        stream.agent.ask("late").await;
+        stream.logged("late").await;
+        assert!(!retire().await);
+        stream.watch(&Wire::default());
+        stream.agent.allowed("late").await;
+        while !retire().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (&mut stream.relay.running).await.unwrap().unwrap();
+        let mut prefix = Prefix::open(&dir, &header).unwrap();
+        let end = prefix.durable_end().unwrap();
+        assert!(sealed_quiet(prefix, end).unwrap());
+        until(|| !autonomous::watched(CHANNEL, header.execution_nonce)).await;
+        assert!(stream.journals().is_empty());
+    })
     .await;
 }
 
 #[tokio::test]
 async fn stop_during_an_autonomous_turn_ends_the_execution_and_resumes() {
-    await_within(
-        async {
-            let mut stream = Stream::settled(Dialect::Claude).await;
-            let wire = Wire::default();
-            stream.watch(&wire);
-            assert_eq!(autonomous::stop(CHANNEL).await, None);
-            stream.agent.say("partial answer").await;
-            let stopped = loop {
-                if let Some(stopped) = autonomous::stop(CHANNEL).await {
-                    break stopped;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            };
-            assert!(stopped);
-            (&mut stream.relay.running).await.unwrap().unwrap();
-            until(|| stream.sealed().is_some()).await;
-            let (body, footer, _) = stream.sealed().unwrap();
-            assert_eq!(body, "partial answer");
-            assert!(footer.starts_with("-# 중단했습니다\n"), "{footer}");
-            assert!(footer.contains("백그라운드 작업도 함께"), "{footer}");
-            assert_eq!(contents(&wire), [body, footer]);
-            until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let wire = Wire::default();
+        stream.watch(&wire);
+        assert_eq!(autonomous::stop(CHANNEL).await, None);
+        stream.agent.say("partial answer").await;
+        let stopped = loop {
+            if let Some(stopped) = autonomous::stop(CHANNEL).await {
+                break stopped;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(stopped);
+        (&mut stream.relay.running).await.unwrap().unwrap();
+        until(|| stream.sealed().is_some()).await;
+        let (body, footer, _) = stream.sealed().unwrap();
+        assert_eq!(body, "partial answer");
+        assert!(footer.starts_with("-# 중단했습니다\n"), "{footer}");
+        assert!(footer.contains("백그라운드 작업도 함께"), "{footer}");
+        assert_eq!(contents(&wire), [body, footer]);
+        until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
 
-            let mut resumed = Stream::start(Dialect::Claude).await;
-            let request = RecordedRequest {
-                resume: Some(SESSION),
-                ..resumed.relay.request(None)
-            };
-            let agent = &mut resumed.agent;
-            let mut seen = Observation::default();
-            let (done, ()) = tokio::join!(
-                prompt_recorded(
-                    &resumed.relay.launch,
-                    request,
-                    (resumed.gate.as_ref(), resumed.epoch),
-                    &mut seen,
-                ),
-                async {
-                    agent.greet().await;
-                    let id = agent.peer.request("session/resume").await;
-                    agent.reply(id, agent.opened()).await;
-                    let id = agent.peer.request("session/prompt").await;
-                    agent.end(id).await;
-                }
-            );
-            done.unwrap();
-            let resumes = resumed.relay.params("session/resume");
-            assert_eq!(resumes[0]["sessionId"], SESSION);
-        },
-        WAIT_CAP,
-    )
+        let mut resumed = Stream::start(Dialect::Claude).await;
+        let request = RecordedRequest {
+            resume: Some(SESSION),
+            ..resumed.relay.request(None)
+        };
+        let (done, _) = resumed
+            .turn(request, async |agent: &mut Agent| {
+                agent.greet().await;
+                let id = agent.peer.request("session/resume").await;
+                agent.reply(id, agent.opened()).await;
+                let id = agent.peer.request("session/prompt").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        let resumes = resumed.relay.params("session/resume");
+        assert_eq!(resumes[0]["sessionId"], SESSION);
+    })
     .await;
 }
 
 #[tokio::test]
 async fn output_after_the_terminal_is_published_once_across_restart() {
-    await_within(
-        async {
-            for dialect in [Dialect::Claude, Dialect::Codex] {
-                let mut stream = Stream::settled(dialect).await;
-                let wire = Wire::default();
-                stream.agent.say("late text").await;
+    within(async {
+        for dialect in [Dialect::Claude, Dialect::Codex] {
+            let mut stream = Stream::settled(dialect).await;
+            let wire = Wire::default();
+            stream.agent.say("late text").await;
+            stream.watch(&wire);
+            until(|| !stream.journals().is_empty()).await;
+            stream.restart().await;
+            stream.agent.over().await;
+            stream
+                .logged(if dialect == Dialect::Codex {
+                    "idle"
+                } else {
+                    "USD"
+                })
+                .await;
+            for _ in 0..2 {
                 stream.watch(&wire);
-                until(|| !stream.journals().is_empty()).await;
+                until(|| stream.sealed().is_some()).await;
+                autonomous::flush(CHANNEL, WAIT_CAP).await;
                 stream.restart().await;
-                stream.agent.over().await;
-                stream
-                    .logged(if dialect == Dialect::Codex {
-                        "idle"
-                    } else {
-                        "USD"
-                    })
-                    .await;
-                for _ in 0..2 {
-                    stream.watch(&wire);
-                    until(|| stream.sealed().is_some()).await;
-                    autonomous::flush(CHANNEL, WAIT_CAP).await;
-                    stream.restart().await;
-                }
-                let (body, footer, _) = stream.sealed().unwrap();
-                assert_eq!(body, "late text", "{dialect:?}");
-                assert_eq!(contents(&wire), [body, footer], "{dialect:?}");
             }
-        },
-        WAIT_CAP,
-    )
+            let (body, footer, _) = stream.sealed().unwrap();
+            assert_eq!(body, "late text", "{dialect:?}");
+            assert_eq!(contents(&wire), [body, footer], "{dialect:?}");
+        }
+    })
     .await;
 }
 
@@ -972,16 +917,9 @@ fn exit_plan_prefers_bypass() {
 async fn sealed(dialect: Dialect, updates: &[Value], ending: Value) -> (TerminalOutcome, Value) {
     let work = async {
         let mut stream = Stream::start(dialect).await;
-        let agent = &mut stream.agent;
-        let mut seen = Observation::default();
-        let (done, ()) = tokio::join!(
-            prompt_recorded(
-                &stream.relay.launch,
-                stream.relay.request(None),
-                (stream.gate.as_ref(), stream.epoch),
-                &mut seen,
-            ),
-            async {
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
                 let id = agent.open().await;
                 for update in updates {
                     agent.update(update.clone()).await;
@@ -992,8 +930,8 @@ async fn sealed(dialect: Dialect, updates: &[Value], ending: Value) -> (Terminal
                 } else {
                     agent.reply(id, ending).await;
                 }
-            }
-        );
+            })
+            .await;
         done.unwrap();
         let prompt = snapshot(&stream.relay, stream.relay.key);
         seal(stream.root.path(), &prompt)
@@ -1114,63 +1052,60 @@ async fn prompt_required_keeps_the_input_at_the_front_pg() {
         (Dialect::Claude, "promptRequired", SteeringOffer::Queue, 0),
         (Dialect::Codex, "failed", SteeringOffer::Queue, 0),
     ] {
-        await_within(
-            async {
-                let mut stream = Stream::start(dialect).await;
-                let relay = &stream.relay;
-                let header = relay.launch.header();
-                for clear in ["DELETE FROM agy_acp_steering", "DELETE FROM sessions"] {
-                    sqlx::query(clear).execute(&pool).await.unwrap();
-                }
-                sqlx::query(
-                    "INSERT INTO sessions (session_key, provider, status, identity_kind, channel_id,
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let relay = &stream.relay;
+            let header = relay.launch.header();
+            for clear in ["DELETE FROM agy_acp_steering", "DELETE FROM sessions"] {
+                sqlx::query(clear).execute(&pool).await.unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, status, identity_kind, channel_id,
                          discord_token_hash, instance_id, active_turn_nonce, hosted_execution)
                      VALUES ('steer', $1, 'turn_active', 'discord_channel', '41', 'fixture', $2, $3,
                          jsonb_build_object('execution_nonce', $4::text))",
-                )
-                .bind(dialect.id())
-                .bind(header.owner_node.as_deref())
-                .bind(relay.key.nonce.to_string())
-                .bind(header.execution_nonce.simple().to_string())
-                .execute(&pool)
-                .await
-                .unwrap();
-                let custody_rows = || {
-                    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agy_acp_steering")
-                        .fetch_one(&pool)
+            )
+            .bind(dialect.id())
+            .bind(header.owner_node.as_deref())
+            .bind(relay.key.nonce.to_string())
+            .bind(header.execution_nonce.simple().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let custody_rows = || {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agy_acp_steering")
+                    .fetch_one(&pool)
+            };
+            let agent = &mut stream.agent;
+            let written = Notify::new();
+            let mut seen = Seen(|_: &output::RecordedPrompt| written.notify_one());
+            let drive = prompt_recorded(
+                &relay.launch,
+                relay.request(None),
+                (stream.gate.as_ref(), stream.epoch),
+                &mut seen,
+            );
+            let (done, ()) = tokio::join!(drive, async {
+                let prompt = agent.open().await;
+                written.notified().await;
+                let seat = active(CHANNEL).unwrap();
+                let mut offer = Box::pin(seat.offer(&pool, "fixture", 404, "steer".into()));
+                let frame = tokio::select! {
+                    early = &mut offer => panic!("{answer} was not asked: {early:?}"),
+                    frame = agent.frame() => frame,
                 };
-                let agent = &mut stream.agent;
-                let written = Notify::new();
-                let mut seen = Seen(|_: &output::RecordedPrompt| written.notify_one());
-                let drive = prompt_recorded(
-                    &relay.launch,
-                    relay.request(None),
-                    (stream.gate.as_ref(), stream.epoch),
-                    &mut seen,
-                );
-                let (done, ()) = tokio::join!(drive, async {
-                    let prompt = agent.open().await;
-                    written.notified().await;
-                    let seat = active(CHANNEL).unwrap();
-                    let mut offer = Box::pin(seat.offer(&pool, "fixture", 404, "steer".into()));
-                    let frame = tokio::select! {
-                        early = &mut offer => panic!("{answer} was not asked: {early:?}"),
-                        frame = agent.frame() => frame,
-                    };
-                    assert_eq!(frame["method"], "_session/steering");
-                    assert_eq!(custody_rows().await.unwrap(), 1);
-                    let id = frame["id"].as_u64().unwrap();
-                    agent.reply(id, json!({"outcome": answer})).await;
-                    assert_eq!(offer.await, expected, "{answer}");
-                    assert_eq!(custody_rows().await.unwrap(), custody, "{answer}");
-                    agent.end(prompt).await;
-                });
-                done.unwrap();
-                assert_eq!(relay.accepted("_session/steering"), 1);
-                assert_eq!(relay.accepted("session/prompt"), 1);
-            },
-            WAIT_CAP,
-        )
+                assert_eq!(frame["method"], "_session/steering");
+                assert_eq!(custody_rows().await.unwrap(), 1);
+                let id = frame["id"].as_u64().unwrap();
+                agent.reply(id, json!({"outcome": answer})).await;
+                assert_eq!(offer.await, expected, "{answer}");
+                assert_eq!(custody_rows().await.unwrap(), custody, "{answer}");
+                agent.end(prompt).await;
+            });
+            done.unwrap();
+            assert_eq!(relay.accepted("_session/steering"), 1);
+            assert_eq!(relay.accepted("session/prompt"), 1);
+        })
         .await;
     }
 }
@@ -1242,57 +1177,55 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
     let _hosts = force_for_test(Some("test-node"), &[]);
     let config = serde_json::from_value(json!({"server": {}})).unwrap();
     let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
-    await_within(
-        async {
-            let mut stream = Stream::settled(Dialect::Claude).await;
-            let root = stream.root.path().to_owned();
-            let mut owner = test_support::owner(&CHANNEL.to_string());
-            owner.runtime_root = root.display().to_string();
-            let nonce = Uuid::new_v4().simple().to_string();
-            let successor = test_support::record(&owner, &nonce, HostedState::Bound);
-            sqlx::query(
-                "INSERT INTO sessions (session_key, provider, status, identity_kind,
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let root = stream.root.path().to_owned();
+        let mut owner = test_support::owner(&CHANNEL.to_string());
+        owner.runtime_root = root.display().to_string();
+        let nonce = Uuid::new_v4().simple().to_string();
+        let successor = test_support::record(&owner, &nonce, HostedState::Bound);
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
                      discord_token_hash, channel_id, instance_id, hosted_execution)
                  VALUES ('successor', 'claude', 'idle', 'discord_channel', $1, $2, $3, $4)",
-            )
-            .bind(&owner.discord_token_hash)
-            .bind(&owner.channel_id)
-            .bind(&owner.owner_node)
-            .bind(sqlx::types::Json(&successor))
-            .execute(&pool)
-            .await
-            .unwrap();
-            record_custody_scan(&root, [CHANNEL]);
-            let wire = Wire::default();
-            let recover = async || {
-                let scope = RecoveryScope {
-                    root: &root,
-                    pool: &pool,
-                    provider: &ProviderKind::Claude,
-                    token_hash: &owner.discord_token_hash,
-                };
-                let mailbox = (|_| ready(Ok(None)), |_| ready(Ok(false)));
-                let port = ready(Some(share(&wire)));
-                let watched =
-                    recover_pending(scope, None, port, &Delivery, &Quiet, mailbox, |_| Ok(None));
-                assert!(watched.await.is_empty());
+        )
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .bind(sqlx::types::Json(&successor))
+        .execute(&pool)
+        .await
+        .unwrap();
+        record_custody_scan(&root, [CHANNEL]);
+        let wire = Wire::default();
+        let recover = async || {
+            let scope = RecoveryScope {
+                root: &root,
+                pool: &pool,
+                provider: &ProviderKind::Claude,
+                token_hash: &owner.discord_token_hash,
             };
-            stream.agent.say("working").await;
-            stream.watch(&wire);
-            until(|| stream.open_journals() == 1).await;
-            recover().await;
-            assert_eq!(stream.open_journals(), 1);
-            stream.agent.over().await;
-            until(|| stream.sealed().is_some()).await;
-            assert_eq!(stream.sealed().unwrap().0, "working");
+            let mailbox = (|_| ready(Ok(None)), |_| ready(Ok(false)));
+            let port = ready(Some(share(&wire)));
+            let watched = recover_pending(scope, None, port, &Delivery, &Settled, mailbox, |_| {
+                Ok(None)
+            });
+            assert!(watched.await.is_empty());
+        };
+        stream.agent.say("working").await;
+        stream.watch(&wire);
+        until(|| stream.open_journals() == 1).await;
+        recover().await;
+        assert_eq!(stream.open_journals(), 1);
+        stream.agent.over().await;
+        until(|| stream.sealed().is_some()).await;
+        assert_eq!(stream.sealed().unwrap().0, "working");
 
-            stream.agent.say("unwatched").await;
-            until(|| stream.open_journals() == 1).await;
-            stream.restart().await;
-            recover().await;
-            assert_eq!(stream.open_journals(), 0);
-        },
-        WAIT_CAP,
-    )
+        stream.agent.say("unwatched").await;
+        until(|| stream.open_journals() == 1).await;
+        stream.restart().await;
+        recover().await;
+        assert_eq!(stream.open_journals(), 0);
+    })
     .await;
 }
