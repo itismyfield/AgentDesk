@@ -39,11 +39,17 @@ pub(super) fn codex_logged_in(home: &Path) -> bool {
 }
 
 #[cfg(unix)]
-pub(super) fn codex_executable(path: &Path) -> bool {
+pub(super) fn codex_executable(path: &Path, home: &Path) -> bool {
+    static RELEASE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\Av?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z][0-9A-Za-z.+_-]*)?/bin/codex\z")
+            .expect("valid standalone release path")
+    });
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.starts_with("codex"))
-        && !path.iter().any(|part| part == ".codex")
+        && (!path.iter().any(|part| part.eq_ignore_ascii_case(".codex"))
+            || path.strip_prefix(home.join(".codex/packages/standalone/releases"))
+                .ok().and_then(Path::to_str).is_some_and(|part| RELEASE.is_match(part)))
         && crate::utils::secret_file::private_directory::entry_metadata(path).is_ok_and(
             |(_, entry)| {
                 entry.st_mode & (libc::S_IFMT | 0o022) == libc::S_IFREG
@@ -63,6 +69,6 @@ pub(super) fn codex_logged_in(_: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-pub(super) fn codex_executable(_: &Path) -> bool {
+pub(super) fn codex_executable(_: &Path, _: &Path) -> bool {
     false
 }
