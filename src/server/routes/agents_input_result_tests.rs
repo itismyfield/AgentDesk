@@ -372,12 +372,13 @@ async fn commit_receipt(
     provider: &str,
     origin: &str,
     outcome: crate::db::turns::TerminalOutcome,
+    agent_id: Option<&str>,
 ) {
     let ids = vec![origin.to_string()];
     let receipt = crate::db::turns::TurnReceipt {
         turn_id,
         channel_id: channel,
-        agent_id: Some("answer-agent"),
+        agent_id,
         provider,
         session_key: None,
         started_at: None,
@@ -555,7 +556,16 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
             assert_eq!(body.get("terminal"), Some(&Value::Null), "{body}");
         }
         let parent = channel.to_string();
-        commit_receipt(&pool, &turn_id, &parent, provider, origin, outcome).await;
+        commit_receipt(
+            &pool,
+            &turn_id,
+            &parent,
+            provider,
+            origin,
+            outcome,
+            Some("answer-agent"),
+        )
+        .await;
         let (status, body) = local_get(&app, &uri).await;
         assert_eq!(status, StatusCode::OK, "{origin}: {body}");
         let terminal = &body["terminal"];
@@ -1136,6 +1146,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         "antigravity",
         &origin,
         cancelled,
+        None,
     )
     .await;
     let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
