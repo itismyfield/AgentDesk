@@ -181,7 +181,7 @@ def assemble(audit, changes_by_path, baseline=None):
             if path in RULES:
                 text = render_rule(path, candidate, text, (baseline or {}).get(path))
             elif name == "agentdesk_runtime_guide" and candidate is not None:
-                text = "[AgentDesk Runtime Guide]\n" + candidate
+                text = f"<adk:runtime-guide>\n[AgentDesk Runtime Guide]\n{candidate.rstrip()}\n</adk:runtime-guide>"
             else:
                 text = candidate
         if text is not None:
