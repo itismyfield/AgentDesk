@@ -304,7 +304,6 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
         )
     };
     let (single, single_queries) = count_statements(read()).await;
-    let single_host_reads = host_reads.snapshot().readonly_inflight_load_calls;
 
     sqlx::query(
         "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
@@ -318,7 +317,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     .await
     .unwrap();
     let (with_history, history_queries) = count_statements(read()).await;
-    let history_host_reads = host_reads.snapshot().readonly_inflight_load_calls - single_host_reads;
+    let host_reads = host_reads.snapshot().readonly_inflight_load_calls;
     pool.close().await;
     pg_db.drop().await;
 
@@ -333,13 +332,9 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
         history_queries, single_queries,
         "SQL round trips grew for 804 sessions"
     );
-    assert!(
-        single_host_reads > 0,
-        "host evidence reads were not observed"
-    );
     assert_eq!(
-        history_host_reads, single_host_reads,
-        "inflight host evidence reads grew for 804 sessions"
+        host_reads, 0,
+        "turn status read inflight host evidence for 804 sessions"
     );
 }
 
