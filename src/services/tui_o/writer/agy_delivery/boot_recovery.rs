@@ -217,7 +217,14 @@ pub async fn recover_pending<P, O, M>(
                 return None;
             }
             let timer = if super::idle_clear(&scope_root, channel, nonce) {
-                Some(super::pending_timer(&scope_root, &dir, &header).ok()??)
+                Some(
+                    crate::services::agy_acp::relay::output::pending_timer(
+                        &scope_root,
+                        &dir,
+                        &header,
+                    )
+                    .ok()??,
+                )
             } else {
                 None
             };
@@ -236,7 +243,8 @@ pub async fn recover_pending<P, O, M>(
             };
             if !matches!(mailbox_active(channel).await, Ok(false))
                 || !super::unfinished(root, channel).is_ok_and(|v| v.is_empty())
-                || super::pending_timer(root, &dir, &header) != Ok(timer)
+                || crate::services::agy_acp::relay::output::pending_timer(root, &dir, &header)
+                    != Ok(timer)
             {
                 continue;
             }

@@ -416,7 +416,7 @@ impl Start {
         state: &InflightTurnState,
         cancel: &Arc<CancelToken>,
         elapsed: Duration,
-        error: String,
+        error: SetupError,
     ) -> StartResult {
         if matches!(self, Self::Headless(_))
             || state.silent_turn
@@ -429,22 +429,17 @@ impl Start {
                 cancel,
             )
             .await;
-            if error == "timer_woken" {
+            if matches!(error, SetupError::TimerWoken) {
                 crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
                     http,
                     shared,
                     state.channel_id,
                 );
             }
-            return Err(HeadlessTurnStartError::Conflict(error));
+            return Err(HeadlessTurnStartError::Conflict(error.to_string()));
         }
         super::intake_turn::replay_start::defer_unsettled_setup(
-            http,
-            shared,
-            state,
-            cancel,
-            elapsed,
-            error.into(),
+            http, shared, state, cancel, elapsed, error,
         )
         .await
         .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))
@@ -489,7 +484,7 @@ impl Handoff {
                     &self.state,
                     &self.cancel,
                     attempted.elapsed(),
-                    error,
+                    error.into(),
                 )
                 .await;
             projection.note_released(lease).await;

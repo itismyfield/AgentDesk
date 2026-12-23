@@ -180,7 +180,7 @@ impl Activity {
                 return false;
             };
             let key = (session.to_owned(), tool.to_owned());
-            match super::output::tool_open(new_call, update["status"].as_str()) {
+            match crate::services::agy_acp::wire::tool_open(new_call, update["status"].as_str()) {
                 Some(true) => self.tools.insert(key),
                 Some(false) => self.tools.remove(&key),
                 None => false,
@@ -204,7 +204,7 @@ impl Activity {
         )
     }
 
-    pub(super) fn parked(&self, session: &str, turn: &super::output::TurnOutput) -> bool {
+    pub(super) fn parked(&self, session: &str, schedule: impl Fn(&str) -> bool) -> bool {
         matches!(self.diagnostics(), (0, _, 0, _, false, false))
             && self
                 .outgoing
@@ -213,7 +213,7 @@ impl Activity {
             && self
                 .tools
                 .iter()
-                .all(|(owner, id)| owner == session && turn.schedule(id))
+                .all(|(owner, id)| owner == session && schedule(id))
     }
 
     pub(super) fn quiet(&self) -> bool {

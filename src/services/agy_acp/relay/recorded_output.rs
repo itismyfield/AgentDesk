@@ -1,6 +1,7 @@
 use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -16,7 +17,7 @@ use crate::services::agy_acp::{
     rpc::{self, Inbound},
     wire,
 };
-use crate::services::tui_o::store::agy_delivery::TurnKey;
+use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease, survey};
 
 impl Record {
     pub(in crate::services::agy_acp::relay) fn cancels(&self, session: Option<&str>) -> bool {
@@ -720,7 +721,7 @@ pub(in crate::services::agy_acp::relay) fn timer_key(entry: &Entry) -> Option<(T
     Some((parent, TurnKey { id, ..parent }))
 }
 
-pub fn timer_segments(dir: &Path, header: &Header) -> std::io::Result<Vec<TurnKey>> {
+fn timer_segments(dir: &Path, header: &Header) -> std::io::Result<Vec<TurnKey>> {
     let mut prefix = Prefix::open(dir, header)?;
     let end = prefix.durable_end()?;
     let mut result = Vec::new();
@@ -738,4 +739,47 @@ pub fn timer_segments(dir: &Path, header: &Header) -> std::io::Result<Vec<TurnKe
         }
     }
     Ok(result)
+}
+
+type CachedTimers = (Uuid, u64, Vec<TurnKey>);
+
+pub(crate) fn pending_timer(
+    root: &Path,
+    dir: &Path,
+    header: &Header,
+) -> Result<Option<TurnLease>, String> {
+    static CACHE: Mutex<BTreeMap<u64, CachedTimers>> = Mutex::new(BTreeMap::new());
+    let end = Prefix::open(dir, header)
+        .and_then(|mut p| p.durable_end())
+        .map_err(|e| e.to_string())?;
+    let cache = || CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let cached = cache()
+        .get(&header.destination)
+        .filter(|(log, size, _)| (*log, *size) == (header.log_id, end))
+        .cloned();
+    let keys = match cached {
+        Some((_, _, keys)) => keys,
+        None => {
+            let keys = timer_segments(dir, header).map_err(|e| e.to_string())?;
+            cache().insert(header.destination, (header.log_id, end, keys.clone()));
+            keys
+        }
+    };
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let states = survey(root, header.destination).map_err(|e| format!("{e:?}"))?;
+    Ok(keys
+        .into_iter()
+        .find(|key| {
+            !states.iter().any(|state| {
+                state.is_terminal()
+                    && (state.lease().key == *key
+                        || state.cleared() && state.lease().key.nonce == key.nonce)
+            })
+        })
+        .map(|key| TurnLease {
+            key,
+            revision: std::num::NonZeroU64::MIN,
+        }))
 }

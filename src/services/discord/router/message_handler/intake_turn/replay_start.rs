@@ -158,6 +158,8 @@ pub(in crate::services::discord::router::message_handler) enum SetupError {
     PreviousTurnOpen,
     #[error("agy input already settled: {0:?}")]
     AlreadySettled(SettledInput),
+    #[error("timer_woken")]
+    TimerWoken,
     #[error("{0}")]
     Failed(String),
 }
@@ -165,7 +167,12 @@ pub(in crate::services::discord::router::message_handler) enum SetupError {
 #[cfg(unix)]
 impl<T: Into<String>> From<T> for SetupError {
     fn from(error: T) -> Self {
-        Self::Failed(error.into())
+        let reason = error.into();
+        if reason == "timer_woken" {
+            Self::TimerWoken
+        } else {
+            Self::Failed(reason)
+        }
     }
 }
 
@@ -211,7 +218,7 @@ pub(in crate::services::discord::router::message_handler) async fn defer_unsettl
                 .map_err(|_| "agy preservation notice failed".to_string())
         }
     };
-    let timer = matches!(&error, SetupError::Failed(reason) if reason == "timer_woken");
+    let timer = matches!(error, SetupError::TimerWoken);
     let result = hand_back_setup(shared, state, cancel, elapsed, error, notify).await;
     if timer && result.is_ok() {
         crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
@@ -258,7 +265,7 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
             return Ok(consumed);
         }
         SetupError::PreviousTurnOpen => (None, "앞 턴이 아직 끝나지 않음"),
-        SetupError::Failed(reason) if reason == "timer_woken" => (None, "타이머 출력 게시 대기"),
+        SetupError::TimerWoken => (None, "타이머 출력 게시 대기"),
         SetupError::Failed(detail) => (
             Some(retry::record_attempt(
                 &provider,

@@ -1,10 +1,11 @@
 #[path = "recorded_output.rs"]
 mod recorded;
+pub(crate) use recorded::pending_timer;
 pub(super) use recorded::{
     PermissionFrames, PromptReader, context_loss_intent, system_intent, timer_key,
 };
 pub use recorded::{
-    RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt, timer_segments,
+    RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
 };
 
 use std::borrow::Cow;
@@ -73,14 +74,6 @@ pub struct Tool {
     pub mcp_tool: Option<String>,
     pub task_action: Option<String>,
     pub steps_only: bool,
-}
-
-pub(super) fn tool_open(new_call: bool, status: Option<&str>) -> Option<bool> {
-    match status {
-        Some("completed" | "failed" | "cancelled" | "canceled") => Some(false),
-        Some("pending" | "in_progress") => Some(true),
-        _ => new_call.then_some(true),
-    }
 }
 
 impl Tool {
@@ -346,7 +339,7 @@ impl TurnOutput {
                 if call.id.is_empty() {
                     return;
                 }
-                let tool_progress = match tool_open(new_call, call.status) {
+                let tool_progress = match wire::tool_open(new_call, call.status) {
                     Some(false) => {
                         self.step = match self.step {
                             Step::Fresh | Step::Ready => Step::Fresh,

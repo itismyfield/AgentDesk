@@ -28,9 +28,6 @@ pub use recovery::{
     unfinished,
 };
 
-#[cfg(unix)]
-pub(crate) use recovery::pending_timer;
-
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
 use std::sync::{Mutex, PoisonError};
@@ -772,7 +769,7 @@ mod agy_delivery_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod recovery_tests {
     use super::*;
-    pub(crate) use agy_delivery_tests::timer_custody_tests::check_timer_settlement;
+    pub(crate) use agy_delivery_tests::check_timer_settlement;
 
     pub(crate) async fn check_resume_footer(
         root: &std::path::Path,
