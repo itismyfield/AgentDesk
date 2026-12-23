@@ -1,0 +1,406 @@
+use super::*;
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::DiscordBotSettings;
+use crate::test_support::wait::{WAIT_CAP, await_within};
+use adk_discord::services::discord::a2ui::OPENUI;
+
+fn sample() -> Surface {
+    Surface::publication(&json!({"version":"1.0","createSurface":{
+        "surfaceId":"report","catalogId":OPENUI,"dataModel":{"selected":[]},
+        "components":[
+            {"id":"root","component":"Card","accent_color":123,"children":["h","f","ctx","inner","table","a","b","s"]},
+            {"id":"h","component":"Header","text":"Title","separator":true},
+            {"id":"f","component":"Fields","fields":[{"label":"Key","value":"Value"}]},
+            {"id":"ctx","component":"Context","text":"details"},
+            {"id":"inner","component":"Card","title":"Summary","children":["l"]},
+            {"id":"l","component":"List","items":["first",{"text":"second","action":"item"}]},
+            {"id":"table","component":"Table","headers":["ID","name"],"rows":[["one","A"]]},
+            {"id":"a","component":"Button","child":"la","action":{"event":{"name":"a"}}},
+            {"id":"b","component":"Button","child":"lb","action":{"event":{"name":"b"}}},
+            {"id":"item","component":"Button","child":"li","oneShot":true,"action":{"event":{"name":"item"}}},
+            {"id":"la","component":"Text","text":"A"},{"id":"lb","component":"Text","text":"B"},{"id":"li","component":"Text","text":"Choose"},
+            {"id":"s","component":"Select","submitOnSelect":true,"options":[{"label":"Yes","value":"Y"}],"value":{"@path":"/selected"}}
+        ]}})).unwrap()
+}
+
+use axum::{
+    Json,
+    http::{Method, Uri},
+};
+use std::sync::Mutex;
+use tokio::sync::Notify;
+
+#[derive(Default)]
+struct Mock {
+    sent: Vec<Value>,
+    inputs: Vec<Value>,
+    edits: Vec<Value>,
+    delivery: Option<(Code, Value)>,
+    patch: Option<Code>,
+    hold: Option<(Arc<Notify>, Arc<Notify>)>,
+}
+
+struct Fixture {
+    db: TestPostgresDb,
+    pool: PgPool,
+    http: Http,
+    token: String,
+    port: u16,
+    server: tokio::task::JoinHandle<()>,
+    mock: Arc<Mutex<Mock>>,
+}
+
+fn message() -> Value {
+    json!({"id":"8","channel_id":"42","author":{"id":"99","username":"u","discriminator":"0"},
+                "content":"","timestamp":"2026-07-26T00:00:00.000000+00:00","edited_timestamp":null,
+                "tts":false,"mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],
+                "embeds":[],"pinned":false,"type":0})
+}
+async fn fixture() -> Fixture {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let http = poise::serenity_prelude::HttpBuilder::new("card-fixture")
+        .proxy(format!("http://{addr}"))
+        .ratelimiter_disabled(true)
+        .build();
+    let mock = Arc::new(Mutex::new(Mock::default()));
+    let events = mock.clone();
+    let app =
+        axum::Router::new().fallback(move |method: Method, uri: Uri, Json(body): Json<Value>| {
+            let events = events.clone();
+            async move {
+                let hold = events
+                    .lock()
+                    .unwrap()
+                    .hold
+                    .take_if(|_| uri.path() == "/api/agents/relay/turn/deliver");
+                if let Some((entered, release)) = hold {
+                    entered.notify_one();
+                    release.notified().await;
+                    events.lock().unwrap().inputs.push(body);
+                    return (Code::OK, Json(json!({"delivery":"started"})));
+                }
+                let mut m = events.lock().unwrap();
+                let mut status = Code::OK;
+                match (method, uri.path()) {
+                    (Method::POST, "/api/agents/relay/turn/deliver") => {
+                        m.inputs.push(body);
+                        let (code, result) = m
+                            .delivery
+                            .clone()
+                            .unwrap_or((Code::OK, json!({"delivery":"started"})));
+                        return (code, Json(result));
+                    }
+                    (Method::POST, "/api/v10/channels/42/messages") => m.sent.push(body),
+                    (Method::PATCH, "/api/v10/channels/42/messages/8") => {
+                        m.edits.push(body);
+                        status = m.patch.unwrap_or(Code::OK);
+                    }
+                    _ => panic!("unexpected request {uri}"),
+                }
+                if !status.is_success() {
+                    return (status, Json(json!({"message":"edit failed","code":10008})));
+                }
+                (status, Json(message()))
+            }
+        });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let channels = (ChannelId::new(42), ChannelId::new(41));
+    let binding = ("relay", "claude");
+    let receipt = publish(&pool, &http, channels, binding, &sample().snapshot())
+        .await
+        .unwrap();
+    assert_eq!(receipt["message_ids"], json!(["8"]));
+    let token = sqlx::query_scalar("SELECT card_token FROM discord_chat_cards")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    Fixture {
+        db,
+        pool,
+        http,
+        token,
+        port: addr.port(),
+        server,
+        mock,
+    }
+}
+
+impl Fixture {
+    fn click(&self, revision: i64, index: usize) -> ComponentInteraction {
+        serde_json::from_value(json!({
+            "id":"9001","application_id":"99","type":3,
+            "data":{"custom_id":format!("a2c:{}:{revision}:{index}",self.token),"component_type":2},
+            "channel_id":"42","user":{"id":"9","username":"owner","discriminator":null},
+            "token":"t","version":1,"locale":"ko","entitlements":[],
+            "authorizing_integration_owners":{},"attachment_size_limit":1,"message":message()
+        }))
+        .unwrap()
+    }
+    async fn press(&self, rev: i64, index: usize) -> bool {
+        accept(
+            &self.pool,
+            &self.click(rev, index),
+            "claude",
+            |id, agent| id == 41 && agent == "relay",
+        )
+        .await
+        .unwrap()
+        .is_some()
+    }
+    async fn recover(&self) -> Result<(), Error> {
+        super::super::internal_api::with_scoped_for_tests(
+            self.port,
+            Some(self.pool.clone()),
+            resume(&self.pool, &self.http, &self.token),
+        )
+        .await
+    }
+    async fn check(&self, state: &str, displayed: i64, status: &str) {
+        let actual: (String, i64, String) = sqlx::query_as(
+            "SELECT delivery_state,displayed_revision,status FROM discord_chat_cards",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(actual, (state.to_owned(), displayed, status.to_owned()));
+    }
+    async fn finish(self) {
+        self.server.abort();
+        self.pool.close().await;
+        self.db.drop().await;
+    }
+}
+
+#[tokio::test]
+async fn a2ui_openui_card_post_and_single_delivery() {
+    let f = fixture().await;
+    let body = f.mock.lock().unwrap().sent[0].clone();
+    assert_eq!(body["flags"], 32768);
+    assert_eq!(body["components"][0]["type"], 17);
+    assert_eq!(body["components"][0]["accent_color"], 123);
+    let parts = &body["components"][0]["components"];
+    assert_eq!(parts[0]["content"], "## Title");
+    assert_eq!(parts[3]["content"], "-# details");
+    assert_eq!(parts[7]["type"], 9);
+    assert_eq!(
+        parts[7]["accessory"]["custom_id"],
+        format!("a2c:{}:0:0", f.token)
+    );
+    let mut envelope = sample().snapshot();
+    envelope["createSurface"]["components"][1]["text"] = json!("한".repeat(4001));
+    let receipt = publish(
+        &f.pool,
+        &f.http,
+        (42.into(), 41.into()),
+        ("relay", "claude"),
+        &envelope,
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt["fallback"], true);
+    assert!(receipt["message_ids"].as_array().unwrap().len() >= 3);
+    for msg in &f.mock.lock().unwrap().sent[1..] {
+        let content = msg["content"].as_str().unwrap();
+        assert!(
+            content.starts_with("-# 📇 카드 텍스트 보기") && content.encode_utf16().count() <= 2000
+        );
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM discord_chat_cards")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap(),
+        1
+    );
+    let owned_elsewhere = DiscordBotSettings {
+        owner_user_id: Some(2),
+        ..Default::default()
+    };
+    let c = f.click(0, 1);
+    assert!(
+        accept(&f.pool, &c, "claude", |_, _| owned_elsewhere
+            .allows_human_input(9))
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        accept(&f.pool, &c, "claude", |_, _| false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!f.press(0, 99).await);
+    let (a, b) = tokio::join!(f.press(0, 1), f.press(0, 2));
+    assert_ne!(a, b);
+    f.recover().await.unwrap();
+    assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+    sqlx::query("UPDATE discord_chat_cards SET expires_at=now()")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(!f.press(1, 1).await);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn reusable_card_second_action_uses_new_revision() {
+    let f = fixture().await;
+    for idx in [1, 2] {
+        let rev = idx as i64 - 1;
+        assert!(f.press(rev, idx).await);
+        f.recover().await.unwrap();
+        assert!(!f.press(0, 1).await);
+        let m = f.mock.lock().unwrap();
+        assert_eq!(
+            m.inputs[idx - 1]["origin_id"],
+            format!("a2ui:{}:r{}:{idx}", f.token, rev + 1)
+        );
+        assert!(
+            m.edits[idx - 1]
+                .to_string()
+                .contains(&format!("a2c:{}:{}:2", f.token, rev + 1))
+        );
+    }
+    f.mock.lock().unwrap().delivery = Some((Code::OK, json!({"delivery":"queued"})));
+    let mut select = f.click(2, 3);
+    select.data.kind = Kind::StringSelect {
+        values: vec!["Y".into()],
+    };
+    assert!(
+        accept(&f.pool, &select, "claude", |_, _| true)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    f.recover().await.unwrap();
+    {
+        let m = f.mock.lock().unwrap();
+        assert!(m.inputs[2]["text"].as_str().unwrap().contains("select"));
+        assert!(
+            m.edits[2]
+                .to_string()
+                .contains(&format!("a2c:{}:3:3", f.token))
+        );
+        assert!(m.edits[2].to_string().contains("\"default\":true"));
+    }
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn card_restart_after_cas_before_http_pg() {
+    let mut f = fixture().await;
+    assert!(f.press(0, 0).await);
+    f.pool.close().await;
+    f.pool = f.db.connect_and_migrate().await;
+    for (code, error) in [
+        (Code::SERVICE_UNAVAILABLE, "worker_node_missing"),
+        (Code::ACCEPTED, "admission_pending"),
+    ] {
+        f.mock.lock().unwrap().delivery = Some((code, json!({"ok":false,"error":error})));
+        assert!(f.recover().await.is_err());
+        f.check("pending", 0, "active").await;
+    }
+    f.mock.lock().unwrap().delivery = Some((Code::OK, json!({"delivery":"injected"})));
+    f.recover().await.unwrap();
+    f.check("confirmed", 1, "closed").await;
+    {
+        let m = f.mock.lock().unwrap();
+        assert!(m.inputs.iter().all(|input| input == &m.inputs[0]));
+        assert_eq!(m.inputs[0]["channel_id"], "42");
+        let parts = &m.edits[0]["components"][0]["components"];
+        assert_eq!(parts[7]["accessory"]["disabled"], true);
+        assert_eq!(parts[9]["components"][0]["disabled"], true);
+        assert_eq!(parts[11]["components"][0]["disabled"], true);
+    }
+    assert!(!f.press(1, 1).await);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn card_unknown_does_not_mint_new_origin_pg() {
+    for response in [
+        json!({"delivery":"unconfirmed"}),
+        json!({"error":"admission_unknown"}),
+    ] {
+        let f = fixture().await;
+        assert!(f.press(0, 1).await);
+        f.mock.lock().unwrap().delivery = Some((Code::ACCEPTED, response));
+        assert!(f.recover().await.is_err());
+        f.check("unknown", 0, "active").await;
+        f.recover().await.unwrap();
+        assert!(!f.press(1, 2).await);
+        assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+        f.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn recovery_during_inflight_delivery_keeps_click_confirmed_pg() {
+    for (code, replay) in [
+        (
+            Code::ACCEPTED,
+            json!({"ok":false,"error":"admission_pending"}),
+        ),
+        (Code::OK, json!({"delivery":"started"})),
+    ] {
+        let f = fixture().await;
+        assert!(f.press(0, 1).await);
+        let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        {
+            let mut m = f.mock.lock().unwrap();
+            m.delivery = Some((code, replay));
+            m.hold = Some((entered.clone(), release.clone()));
+        }
+        let overlap = async {
+            entered.notified().await;
+            let _ = f.recover().await;
+            release.notify_one();
+        };
+        let (click, ()) =
+            await_within(async { tokio::join!(f.recover(), overlap) }, WAIT_CAP).await;
+        assert!(click.is_ok(), "delivered click reported failure: {click:?}");
+        f.check("confirmed", 1, "active").await;
+        f.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn confirmed_card_edit_retries_without_redelivery_pg() {
+    for code in [Code::OK, Code::FORBIDDEN, Code::NOT_FOUND] {
+        let f = fixture().await;
+        assert!(f.press(0, 1).await);
+        f.mock.lock().unwrap().patch = Some(Code::INTERNAL_SERVER_ERROR);
+        f.recover().await.unwrap();
+        f.check("confirmed", 0, "active").await;
+        f.mock.lock().unwrap().patch = Some(code);
+        f.recover().await.unwrap();
+        f.recover().await.unwrap();
+        if code == Code::OK {
+            f.check("confirmed", 1, "active").await;
+        } else {
+            f.check("confirmed", 0, "closed").await;
+        }
+        assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+        assert_eq!(f.mock.lock().unwrap().edits.len(), 2);
+        f.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn expired_pending_card_stops_recovery_pg() {
+    let f = fixture().await;
+    assert!(f.press(0, 1).await);
+    sqlx::query("UPDATE discord_chat_cards SET expires_at=now()")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.recover().await.unwrap();
+    f.check("pending", 0, "active").await;
+    assert!(f.mock.lock().unwrap().inputs.is_empty());
+    assert!(f.mock.lock().unwrap().edits.is_empty());
+    f.finish().await;
+}

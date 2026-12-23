@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-const TOPICS: [(&str, &str); 8] = [
+const TOPICS: [(&str, &str); 9] = [
     (
         "commands",
         "Session controls in your own channel (alias: session)",
@@ -31,6 +31,7 @@ const TOPICS: [(&str, &str); 8] = [
         "Report a missing or misleading API contract",
     ),
     ("ops", "Keep orchestration state under its normal owner"),
+    ("cards", "Post an interactive Discord card"),
     ("files", "Send files using the installed CLI contract"),
 ];
 
@@ -82,6 +83,12 @@ fn operation(topic: &str, provider_bot: &str) -> Option<String> {
         }
         "ops" => {
             "Use the documented orchestration workflow and API. Never change lane, campaign, or card status manually, including through direct database writes. Check canonical status before retrying an operation."
+        }
+        "cards" => {
+            r#"Use agentdesk discord-sendcard --channel <ID> (--file <PATH> | --json <CARD> | --stdin) in an enabled channel or its thread. POST /api/discord/card takes channel_id and card. The CLI reads only the card object.
+{"version":"1.0","createSurface":{"surfaceId":"report","catalogId":"https://openui.com/catalogs/channels","components":[{"component":"Card","id":"root","children":["heading","go"]},{"component":"Header","id":"heading","text":"Continue?"},{"component":"Button","id":"go","child":"label","action":{"event":{"name":"continue"}}},{"component":"Text","id":"label","text":"Continue"}]}}
+Card accepts accent_color and children. Header accepts text and separator. Context takes text. Fields takes fields with label and value. Table takes headers and rows. List takes items with text and an optional action pointing to a Button ID.
+For Select, supply options with label and value and bind value to {"@path":"/selected"} with dataModel {"selected":[]}. Set submitOnSelect to false to update only the selection. Controls last 24 hours. Set oneShot to true on createSurface or a control to close after confirmed delivery. Oversized cards become plain text without controls."#
         }
         "files" => {
             "Use `agentdesk discord-sendfile --help` for the attachment and channel options. Use the send-file key indicated by your channel's runtime guide. Never paste tokens into the conversation. Routed `send` does not carry attachments."
