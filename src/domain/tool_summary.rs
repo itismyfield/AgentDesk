@@ -335,7 +335,7 @@ fn redact_urls(input: &str) -> String {
     QUERY.replace_all(&masked, "${1}***").into_owned()
 }
 
-fn redact_token_prefixes(input: &str) -> String {
+pub fn redact_token_prefixes(input: &str) -> String {
     static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
         // Only match at a token boundary (start, or after a char that is not
         // alphanumeric/'-'/'_') so words like `task-notification` stay intact.
@@ -345,11 +345,42 @@ fn redact_token_prefixes(input: &str) -> String {
     KNOWN.replace_all(&masked, "${1}***").into_owned()
 }
 
+fn redact_path_segment(segment: &str, opaque: &Regex) -> String {
+    let embeds_known_prefix = segment
+        .match_indices(['_', '-'])
+        .any(|(at, _)| redact_token_prefixes(&segment[at + 1..]).starts_with("***"));
+    if embeds_known_prefix {
+        return "***".into();
+    }
+    opaque.replace_all(segment, "***").into_owned()
+}
+
 fn redact_tokens(input: &str) -> String {
     static OPAQUE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[a-zA-Z0-9+/_=-]{32,}").expect("opaque credential chunks"));
+    static PATH_OR_OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"((?:^|\s)['"`(]*)((?:\\?~|…)?(?:/@?(?:[\w.+~=-]|\\[_~])*)+)|[a-zA-Z0-9+/_=-]{32,}"#,
+        )
+        .expect("prefixed paths or opaque credential chunks")
+    });
     let masked = redact_token_prefixes(input);
-    OPAQUE.replace_all(&masked, "***").into_owned()
+    PATH_OR_OPAQUE
+        .replace_all(&masked, |captures: &regex::Captures<'_>| {
+            let (Some(lead), Some(path)) = (captures.get(1), captures.get(2)) else {
+                return "***".to_string();
+            };
+            let (lead, path) = (lead.as_str(), path.as_str());
+            if path.contains('=') || !OPAQUE.is_match(path) {
+                return format!("{lead}{}", OPAQUE.replace_all(path, "***"));
+            }
+            let segments: Vec<_> = path
+                .split('/')
+                .map(|segment| redact_path_segment(segment, &OPAQUE))
+                .collect();
+            format!("{lead}{}", segments.join("/"))
+        })
+        .into_owned()
 }
 
 fn anonymize_home(input: &str) -> String {

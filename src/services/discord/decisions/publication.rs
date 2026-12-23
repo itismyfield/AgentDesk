@@ -193,13 +193,9 @@ pub(super) async fn reconcile(
         if thread.parent_id != Some(forum) || author != request.provider_bot_id {
             continue;
         }
-        let route = Route::ChannelMessage {
-            channel_id: thread.id,
-            message_id: thread.id.get().into(),
-        };
-        let Ok(starter) = http
-            .fire::<Value>(Request::new(route, LightMethod::Get))
-            .await
+        let starter = thread.id.get().into();
+        let Ok(starter) =
+            crate::services::discord::http::channel_message_value(http, thread.id, starter).await
         else {
             continue;
         };
@@ -274,7 +270,18 @@ pub(super) async fn project(
         .is_some_and(|error| matches!(decision_forums::status(error), Some(403 | 404)));
     if closed || error.is_some() {
         let error = error.map(|error| error.to_string());
-        discussion::moderated(pool, request.request_id, error.as_deref(), refused).await?;
+        let showed_scores = request
+            .options
+            .iter()
+            .any(|o| o.recommendation_percent.is_some());
+        discussion::moderated(
+            pool,
+            request.request_id,
+            error.as_deref(),
+            refused,
+            showed_scores,
+        )
+        .await?;
     }
     projected
 }

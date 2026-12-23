@@ -17,6 +17,7 @@ pub struct AgentDiagSession {
     pub last_tool_at: Option<DateTime<Utc>>,
     pub active_children: i32,
     pub thread_channel_id: Option<String>,
+    pub runtime_channel_id: Option<String>,
     pub created_at: Option<DateTime<Utc>>,
     pub cwd: Option<String>,
     pub provider_session_id: Option<String>,
@@ -78,6 +79,7 @@ pub async fn find_diag_session_pg(
                 s.provider,
                 s.status,
                 s.last_tool_at,
+                COALESCE(s.thread_channel_id::text, s.channel_id) AS runtime_channel_id,
                 COALESCE(s.active_children, 0) AS active_children,
                 s.thread_channel_id::TEXT AS thread_channel_id,
                 s.created_at,
@@ -105,7 +107,6 @@ pub async fn find_diag_session_pg(
                        ELSE 2
                    END,
                    s.last_heartbeat DESC NULLS LAST,
-                   s.last_tool_at DESC NULLS LAST,
                    s.created_at DESC NULLS LAST,
                    s.id DESC
           LIMIT 1",

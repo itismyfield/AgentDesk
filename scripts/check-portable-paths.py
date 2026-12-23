@@ -14,13 +14,13 @@ from pathlib import Path
 from generate_env_reference import ParseError, blank_test_modules
 
 
+NICKNAME = ("nickname", re.compile(r"(?<![가-힣])[가-힣](?:부장|회장|비서)(?![가-힣])"))
 SKILL_RULES = (
     ("private-path", r"/(?:Users|home)/[\w.-]+|[A-Z]:[\\/]Users[\\/]\w"
      r"|\b(?:Obsidian|Remote)[_-]?Vault\b"),
     # RFC 1918 and the Tailscale range (100.64.0.0/10); loopback stays allowed.
     ("private-ip", r"(?<![\d.])(?:10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
      r"|192\.168(?:\.\d{1,3}){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})(?!\.?\d)"),
-    ("nickname", r"(?<![가-힣])[가-힣](?:부장|회장)(?![가-힣])"),
     ("host", r"(?<![\w-])(?:mac-?(?:book|mini)|win-(?:desktop|wsl))(?:-[\w-]+)?(?![\w-])"
      r"|\b[\w.-]+\.(?:ts\.net|local)\b"),
     ("email", r"[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b"),
@@ -35,7 +35,9 @@ SKILL_RULES = (
 )
 SKILL_PATTERNS = tuple((label, re.compile(pattern, re.IGNORECASE)) for label, pattern in SKILL_RULES)
 
-TREES = ("src", "crates", "scripts", "dashboard", "policies", "routines", "docs/e2e-continuous")
+TREES = ("src", "crates", "scripts", "dashboard", "policies", "routines", "tests", "docs")
+NON_UTF8_SAMPLES = frozenset(("tests/fixtures/relay_obligation/malformed_and_nonobject.jsonl",
+                               "tests/fixtures/relay_obligation/partial_line_multibyte.jsonl"))
 SINGLE_FILES = ("Makefile", "agentdesk.example.yaml")
 BINARY_SUFFIXES = frozenset((".gif", ".ico", ".jpg", ".jpeg", ".png", ".woff", ".woff2", ".ttf", ".webp"))
 USER_HOME = re.compile(r"(?:file://|(?<![\w./-]))(?:/(?:Users|home)/|/?[A-Z]:[\\/]+Users[\\/]+|/mnt/[a-z]/Users/)([\w][\w.-]*)", re.I)
@@ -172,6 +174,7 @@ def path_rules(path: str) -> set[str]:
 
 
 def scan_portable(root: Path, paths: list[Path], private_terms: tuple) -> int:
+    private_terms = (*private_terms, NICKNAME)
     count = hits = 0
     for relative in paths:
         rel = relative.as_posix()
@@ -192,7 +195,7 @@ def scan_portable(root: Path, paths: list[Path], private_terms: tuple) -> int:
         if relative.suffix.lower() in BINARY_SUFFIXES:
             continue
         try:
-            content = path.read_text(encoding="utf-8")
+            content = path.read_text(encoding="utf-8", errors="surrogateescape" if rel in NON_UTF8_SAMPLES else "strict")
             if "\0" in content:
                 raise ValueError("not text")
         except (OSError, UnicodeError, ValueError):
@@ -222,7 +225,7 @@ def scan_portable(root: Path, paths: list[Path], private_terms: tuple) -> int:
 
 def scan_skills(root: Path, private_terms: tuple) -> int:
     skills = root / "skills"
-    patterns = (*SKILL_PATTERNS, *private_terms)
+    patterns = (*SKILL_PATTERNS, NICKNAME, *private_terms)
 
     if skills.is_symlink() or not skills.is_dir():
         print("ERROR: skills/ must be a directory in the checkout", file=sys.stderr)

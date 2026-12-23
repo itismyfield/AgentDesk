@@ -115,7 +115,7 @@ fn remote_letter_and_standalone_local_command_stay_idle() {
         include_str!("../../../../../tests/fixtures/claude_letter_local_command.jsonl");
     for rows in [transcript, transcript.split_once('\n').unwrap().1] {
         let root = tempfile::tempdir().unwrap();
-        let native = "010fc561-79d3-414b-86db-2c86b8acb843";
+        let native = "00000000-0000-4000-8000-000091090004";
         let path = root.path().join(format!("{native}.jsonl"));
         std::fs::write(&path, rows).unwrap();
         let source = source_id_for(native, &path).unwrap();

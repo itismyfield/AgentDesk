@@ -176,7 +176,7 @@ RetryFixed는 7 invariants + AProgress, 110 distinct states, depth 19다. PROPER
 
 ### 파일별 prod 순증 배분
 
-상수는 `/home/adk/skills/agentdesk-issue-pipeline/scripts/pr_cap_prod.py:15`의 **FILES=30, NET=1500**, PLAN 정지선은 **각 리뷰 +1200**이다. 분할 경계는 A-fence→A-admission 그대로다.
+상수는 `/home/example/skills/agentdesk-issue-pipeline/scripts/pr_cap_prod.py:15`의 **FILES=30, NET=1500**, PLAN 정지선은 **각 리뷰 +1200**이다. 분할 경계는 A-fence→A-admission 그대로다.
 
 | 조각 | r3 | r4 | 변화 |
 |---|---|---|---|
@@ -305,7 +305,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `discord/turn_presence/activity/unbound/live.rs:32,62` | local_trace | AObserve registry guard; 기존 process 효과 별도 |
 | `discord/watchers/codex_tui_restore.rs:317` | commit_live_direct_resume_fallback | AFenceContender; publisher fence |
 | `discord/watchers/lifecycle/claude_restore.rs:83` | claude_tui_restore_fallback_modified_since | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `discord/host_liveness.rs:143` | tui_structurally_idle | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| `discord/host_liveness.rs` | tui_structurally_idle | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `herdr_launch/runtime_marker.rs:34,78` | clear_owned / runtime_paths | AObserve registry guard; 기존 process 효과 별도 |
 | `provider/session_probe.rs:34` | tmux | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `qwen.rs` (removed), former lines 44,45 | (module) | AObserve registry guard; 기존 process 효과 별도 |
@@ -377,8 +377,8 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 
 ## 증거 위치
 
-외부 설계 정본 사본: `/home/adk/adk/lane-runs/i8057/design-h-4.md`.
-이 leg 원시 로그: `/home/adk/adk/lane-runs/i8057/logs/h4/`. r3의 생산 전수표 raw는 동일 코드 SHA의 logs/h3에 보존한다.
+외부 설계 정본 사본: `/home/example/adk/lane-runs/i8057/design-h-4.md`.
+이 leg 원시 로그: `/home/example/adk/lane-runs/i8057/logs/h4/`. r3의 생산 전수표 raw는 동일 코드 SHA의 logs/h3에 보존한다.
 TLC focused checker: `tlc-focused-final.log`(3 cfg/6 runs); 실제 exit/state dump: `raw/`; positive witness: `model-evidence.json`.
 production inventory: `entrypoints.json`(122 refs), `extra-entrypoints.json`(65 refs), 각 raw grep와 parser diagnostics.
 이 187개는 서로 겹치는 reference 집합이므로 distinct entrypoint 수로 합산하지 않는다.

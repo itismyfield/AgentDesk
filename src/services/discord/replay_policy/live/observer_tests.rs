@@ -191,7 +191,6 @@ fn invoke(
             None,
             None,
             None,
-            None,
             false,
         ),
         "claude" => crate::services::claude::execute_command_streaming(

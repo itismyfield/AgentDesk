@@ -10,7 +10,7 @@ use crate::services::discord::MailboxLookup::{Create, Peek};
 use crate::services::discord::turn_stop::{ChannelJudgement, ChannelStop, keeps_turn};
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish};
+use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish, fenced_execution};
 use poise::serenity_prelude as serenity;
 
 #[cfg(test)]
@@ -31,9 +31,10 @@ impl ProviderChannelStop {
     /// The channel's active turn runs on a host that is not a confirmed legacy tmux, or its
     /// turn could not be read.
     pub(crate) fn host_refused(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|judged| keeps_turn(&judged.stop))
+        match &self.0 {
+            Some(judged) => keeps_turn(&judged.stop),
+            None => fenced_execution().is_some(),
+        }
     }
 
     pub(crate) fn unobserved_reason(&self) -> Option<&'static str> {
@@ -98,17 +99,6 @@ pub(crate) async fn stop_judged_provider_channel(
         None,
     );
     Some(stop.await)
-}
-
-pub(crate) async fn stop_provider_channel_runtime_with_policy(
-    registry: &HealthRegistry,
-    provider_name: &str,
-    channel_id: ChannelId,
-    reason: &str,
-    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
-) -> Option<RuntimeTurnStopResult> {
-    let judged = judge_provider_channel_stop(registry, provider_name, channel_id).await;
-    stop_judged_provider_channel(judged, reason, cleanup_policy).await
 }
 
 /// A turn stop on `shared`'s channel; a force-kill passes the session its verdict approved

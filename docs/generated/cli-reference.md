@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 38
-- Commands including nested subcommands: 77
+- Top-level commands: 37
+- Commands including nested subcommands: 66
 
 ## Global options
 
@@ -77,17 +77,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk api`](#agentdesk-api) | Call any API endpoint (curl replacement) |  |
 | [`agentdesk doctor`](#agentdesk-doctor) | Environment diagnostics |  |
 | [`agentdesk release-migrate-postgres`](#agentdesk-release-migrate-postgres) | Apply pending PostgreSQL migrations before release activation | hidden from `--help` |
-| [`agentdesk provider-cli`](#agentdesk-provider-cli) | Provider CLI safe migration management |  |
-| [`agentdesk provider-cli status`](#agentdesk-provider-cli-status) | Show current registry channels and migration states |  |
-| [`agentdesk provider-cli plan`](#agentdesk-provider-cli-plan) | Show what a migration would do without running it |  |
-| [`agentdesk provider-cli upgrade`](#agentdesk-provider-cli-upgrade) | [step] Snapshot current binary and run upgrade |  |
-| [`agentdesk provider-cli smoke`](#agentdesk-provider-cli-smoke) | [step] Run smoke checks against current or candidate binary |  |
-| [`agentdesk provider-cli canary`](#agentdesk-provider-cli-canary) | [step] Select a canary agent for the migration |  |
-| [`agentdesk provider-cli promote`](#agentdesk-provider-cli-promote) | Confirm promotion after canary passes (operator gate) |  |
-| [`agentdesk provider-cli rollback`](#agentdesk-provider-cli-rollback) | Roll back migration to previous state |  |
-| [`agentdesk provider-cli cleanup`](#agentdesk-provider-cli-cleanup) | List paths eligible for cleanup (dry-run only — deletion not implemented) |  |
-| [`agentdesk provider-cli run`](#agentdesk-provider-cli-run) | Run full migration orchestration up to CanaryActive |  |
-| [`agentdesk provider-cli resume`](#agentdesk-provider-cli-resume) | Resume migration from the current persisted state |  |
 | [`agentdesk health`](#agentdesk-health) | Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox). |  |
 | [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node |  |
 | [`agentdesk activity`](#agentdesk-activity) | Time-windowed activity report: commits / closed issues / merged PRs / deploys / incidents in a single table. Uses gh + git + AgentDesk API. |  |
@@ -99,7 +88,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
 | [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
-| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the operator under the request |  |
+| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the recipient under the request |  |
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
@@ -657,143 +646,6 @@ Notes: hidden from `--help`.
 
 Usage: `agentdesk release-migrate-postgres`
 
-## `agentdesk provider-cli`
-
-Provider CLI safe migration management
-
-Usage: `agentdesk provider-cli <COMMAND>`
-
-Subcommands:
-
-- `status` — Show current registry channels and migration states
-- `plan` — Show what a migration would do without running it
-- `upgrade` — [step] Snapshot current binary and run upgrade
-- `smoke` — [step] Run smoke checks against current or candidate binary
-- `canary` — [step] Select a canary agent for the migration
-- `promote` — Confirm promotion after canary passes (operator gate)
-- `rollback` — Roll back migration to previous state
-- `cleanup` — List paths eligible for cleanup (dry-run only — deletion not implemented)
-- `run` — Run full migration orchestration up to CanaryActive
-- `resume` — Resume migration from the current persisted state
-
-### `agentdesk provider-cli status`
-
-Show current registry channels and migration states
-
-Usage: `agentdesk provider-cli status [OPTIONS] [PROVIDER]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `[PROVIDER]` | `String` |  | Restrict output to a single provider (codex, claude) |
-| `--json` | flag |  | Output raw JSON instead of the default table |
-
-### `agentdesk provider-cli plan`
-
-Show what a migration would do without running it
-
-Usage: `agentdesk provider-cli plan <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to plan (codex, claude) |
-
-### `agentdesk provider-cli upgrade`
-
-[step] Snapshot current binary and run upgrade
-
-Use `agentdesk provider-cli run` for the full automated migration.
-
-Usage: `agentdesk provider-cli upgrade [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to upgrade |
-| `--skip-previous-preservation` | flag |  | Skip preserving the previous binary (for mutates_in_place providers) |
-| `--candidate-path <CANDIDATE_PATH>` | `String` |  | Override candidate binary path after upgrade |
-
-### `agentdesk provider-cli smoke`
-
-[step] Run smoke checks against current or candidate binary
-
-Smoke is run automatically by `agentdesk provider-cli run`.
-
-Usage: `agentdesk provider-cli smoke [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to smoke-test |
-| `--channel <CHANNEL>` | `String` | `current` | Channel to test: current or candidate |
-
-### `agentdesk provider-cli canary`
-
-[step] Select a canary agent for the migration
-
-Canary selection is handled automatically by `agentdesk provider-cli run`.
-
-Usage: `agentdesk provider-cli canary [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to select canary for |
-| `--agent <CANARY_AGENT>` | `String` |  | Explicitly request this agent as the canary |
-
-### `agentdesk provider-cli promote`
-
-Confirm promotion after canary passes (operator gate)
-
-Usage: `agentdesk provider-cli promote [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to promote |
-| `--evidence <EVIDENCE>` | `String` |  | Operator note recorded in migration history |
-
-### `agentdesk provider-cli rollback`
-
-Roll back migration to previous state
-
-Usage: `agentdesk provider-cli rollback [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to roll back |
-| `--evidence <EVIDENCE>` | `String` |  | Operator note recorded in migration history |
-
-### `agentdesk provider-cli cleanup`
-
-List paths eligible for cleanup (dry-run only — deletion not implemented)
-
-Usage: `agentdesk provider-cli cleanup <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to inspect |
-
-### `agentdesk provider-cli run`
-
-Run full migration orchestration up to CanaryActive
-
-Usage: `agentdesk provider-cli run [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to migrate |
-| `--candidate-path <CANDIDATE_PATH>` | `String` |  | Override candidate path (skip upgrade step) |
-| `--canary-agent <CANARY_AGENT>` | `String` |  | Request a specific canary agent |
-| `--skip-upgrade` | flag |  | Skip binary preservation (use with caution) |
-| `--skip-confirm` | flag |  | Skip operator confirmation gate after canary passes (alias `--auto-promote`) |
-
-### `agentdesk provider-cli resume`
-
-Resume migration from the current persisted state
-
-Usage: `agentdesk provider-cli resume [OPTIONS] <PROVIDER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<PROVIDER>` | `String` |  | Provider to resume |
-| `--skip-confirm` | flag |  | Skip operator confirmation gate after canary passes (alias `--auto-promote`) |
-
 ## `agentdesk health`
 
 Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox).
@@ -881,7 +733,7 @@ Subcommands:
 
 - `ask` — Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session
 - `get` — Read one Decision request
-- `reply` — Post a follow-up that mentions the operator under the request
+- `reply` — Post a follow-up that mentions the recipient under the request
 - `close` — Close the request with its conclusion
 
 ### `agentdesk decision ask`
@@ -892,7 +744,7 @@ Usage: `agentdesk decision ask [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. |
+| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. |
 
 ### `agentdesk decision get`
 
@@ -906,7 +758,7 @@ Usage: `agentdesk decision get <REQUEST>`
 
 ### `agentdesk decision reply`
 
-Post a follow-up that mentions the operator under the request
+Post a follow-up that mentions the recipient under the request
 
 Usage: `agentdesk decision reply [OPTIONS] <REQUEST> <BODY>`
 

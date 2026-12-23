@@ -109,7 +109,7 @@ def cmd_scope_worker(ci, args):
     if "pr_scope" not in plan or not 0 <= args.worker < validate_layout(ci, plan):
         raise ci.PlanError(f"worker {args.worker} is not a scope worker")
     policy_ids = {(entry["binary_id"], entry["test"]) for entry in plan["retry_policy"]}
-    problems, _, _ = ci.audit_worker(plan, args.worker, Path(args.record), policy_ids)
+    problems, _, _ = ci.audit_worker(plan, args.worker, Path(args.record), policy_ids, base_sha=os.environ.get("BASE_SHA"))
     for problem in problems[:20]:
         print(f"ERROR scope worker {args.worker} {problem['kind']}: {problem.get('id', '')} {problem['detail']}")
     return int(bool(problems))
@@ -122,7 +122,7 @@ def _phase_complete(workers, kinds_by_worker, indices):
     for index in indices:
         row = workers[index]
         kinds = kinds_by_worker.get(index, set())
-        expected_exit = 100 if kinds & failed_kinds else 0
+        expected_exit = 100 if kinds & failed_kinds or row.get("base_rerun", {}).get("tests") else 0
         if (row["executed"] != row["planned"] or row["exit_code"] != expected_exit
                 or kinds - failed_kinds - {"nonzero-exit"}):
             return False
@@ -180,6 +180,7 @@ def audit_observation(ci, args, plan, verdict, cases, run_attempts):
             unusable.add(worker)
     failed = {case["id"] for case in cases if case["outcome"] == "failed"
               and case["worker"] not in unusable and workers[case["worker"]]["exit_code"] == 100}
+    failed -= {tuple(t) for w in workers for t in w.get("base_rerun", {}).get("tests", [])}
     early, late = failed & scope_ids, failed - scope_ids
     scope_state, full_state = "not_run", "incomplete"
     if count:

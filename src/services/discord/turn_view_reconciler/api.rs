@@ -426,7 +426,7 @@ pub async fn note_tui_anchor_cleared(
     let Some(generation) = generation else {
         return shared
             .turn_view_reconciler
-            .clear_orphan_pending_tui_anchor(shared, channel_id, message_id, &|_, _| false, source)
+            .clear_orphan_pending_tui_anchor(shared, channel_id, message_id, source)
             .await;
     };
     note_tui_anchor_delivery(

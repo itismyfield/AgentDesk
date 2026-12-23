@@ -70,7 +70,7 @@ def eligible_run(run, repo):
     return (eligible_event and valid_id(run.get("id")) and valid_sha(run.get("head_sha"))
             and (run.get("repository") or {}).get("full_name") == repo
             and (run.get("head_repository") or {}).get("full_name") == repo
-            and run.get("run_attempt") == 1 and run.get("status") == "completed"
+            and valid_id(run.get("run_attempt")) and run.get("status") == "completed"
             and run.get("conclusion") == "success")
 
 
@@ -84,7 +84,7 @@ def source_artifacts(repo, tree):
 
 
 def verify_jobs(repo, run, plan):
-    jobs = api(repo, f"actions/runs/{run['id']}/attempts/1/jobs?per_page=100")
+    jobs = api(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
     require(jobs["total_count"] == len(jobs["jobs"]), "incomplete Actions job listing")
     completed = [job for job in jobs["jobs"]
                  if job["status"] == "completed" and job["conclusion"] == "success"]
@@ -134,7 +134,7 @@ def verify_source(repo, run_id, proof, tree, base_tree, work):
                 with (bundle.open(f"nextest-results/{name}/{filename}") as source,
                       open(directory / filename, "wb") as target):
                     shutil.copyfileobj(source, target)
-            require(json.loads((directory / "worker.json").read_text())["run_attempt"] == "1",
+            require(json.loads((directory / "worker.json").read_text())["run_attempt"] == str(run["run_attempt"]),
                     "worker evidence came from another attempt")
 
     tested = api(repo, f"git/commits/{tested_sha}")
@@ -149,7 +149,7 @@ def verify_source(repo, run_id, proof, tree, base_tree, work):
     verify_jobs(repo, run, plan)
     require(nextest.audit(plan, results)["verdict"] == "pass", "worker evidence failed the nextest audit")
     latest = api(repo, f"actions/runs/{run_id}")
-    require(eligible_run(latest, repo) and all(latest[key] == run[key] for key in ("id", "head_sha", "path")),
+    require(eligible_run(latest, repo) and all(latest[key] == run[key] for key in ("id", "head_sha", "path", "run_attempt")),
             "source run changed during verification")
     return run, plan, results, context, parents[0]
 
@@ -166,10 +166,11 @@ def emit(filename, line):
 def record():
     event = event_data()
     context = {}
+    results = Path(os.environ["RUNNER_TEMP"]) / "nextest-results"
     if "pull_request" in event:
+        require(not any(results.glob("worker-*/base-failed-tests.json")), "PR base exceptions are not reusable sweeps")
         require(os.environ.get("FULL_SCRIPT_CHECKS") == "true", "PR proof requires full script checks")
         context = {"pr": event["number"], "script_checks": "full"}
-    results = Path(os.environ["RUNNER_TEMP"]) / "nextest-results"
     (results / "sweep-context.json").write_text(json.dumps(context) + "\n")
     emit("GITHUB_OUTPUT", f"tree={git('rev-parse', 'HEAD^{tree}')}")
 

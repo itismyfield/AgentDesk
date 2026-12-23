@@ -3,6 +3,7 @@ use super::super::foreign_row::{Headless, StartCustody};
 use super::super::provider_dispatch::replay_scope;
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
+use crate::domain::agent_handoff::InterruptPolicy;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::gateway::{DiscordGateway, HeadlessExactGateway, TurnGateway};
 use crate::services::discord::health::turn_deliver;
@@ -76,6 +77,7 @@ impl Request<'_> {
             self.check_delivery_options()?;
             if crate::services::agy_acp::plan::separate_call(self.provider, self.text)
                 || self.source == Some(RoutineTurnStartRequest::SOURCE)
+                || InterruptPolicy::waits_for_turn(self.metadata)
                 || self.metadata.is_some_and(|metadata| {
                     ["routine_id", "routine_run_id", "routine_run_mode"]
                         .iter()
@@ -265,7 +267,7 @@ impl Request<'_> {
         let (recorded, host) = candidate
             .prepare(http, self.shared, state, input, start)
             .await
-            .map_err(HeadlessTurnStartError::Conflict)?;
+            .map_err(|error| HeadlessTurnStartError::Conflict(error.to_string()))?;
         Ok(Some((recorded, host)))
     }
 

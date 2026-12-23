@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::respond::{self, Reply, error as refusal};
 use crate::services::discord::health::{HealthRegistry, waiting_inputs::WaitingInputsError};
+use crate::services::turn_orchestrator::QueuedCancelTarget;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct WaitingInputsQuery {
@@ -126,7 +127,7 @@ pub async fn cancel_queued_inputs(
                 other => other.as_u64(),
             };
             match id.filter(|id| *id != 0) {
-                Some(id) => Some(MessageId::new(id)),
+                Some(id) => Some(QueuedCancelTarget::SingleSelection(MessageId::new(id))),
                 None => return refusal(StatusCode::BAD_REQUEST, "invalid message_id"),
             }
         }

@@ -81,12 +81,6 @@ pub fn automatic_progression(
     channel_id: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
 ) -> AutomaticQueueProgression {
-    if !crate::services::agent_recovery::allows_cli_turn_for_provider(
-        &channel_id.get().to_string(),
-        provider,
-    ) {
-        return AutomaticQueueProgression::Empty;
-    }
     let soft: Vec<&Intervention> = snapshot
         .intervention_queue
         .iter()
@@ -120,6 +114,17 @@ pub fn automatic_progression(
     } else {
         AutomaticQueueProgression::BlockedByCappedRetries
     }
+}
+
+pub fn only_parked_inputs(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    snapshot: &ChannelMailboxSnapshot,
+) -> bool {
+    snapshot.v2_queue.is_none()
+        && automatic_progression(shared, provider, channel_id, snapshot)
+            == AutomaticQueueProgression::BlockedByCappedRetries
 }
 
 /// Whether a just-taken input stopped being runnable between selection and take.

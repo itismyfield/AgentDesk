@@ -67,7 +67,7 @@ pub(super) struct Tail {
 impl Tail {
     fn unlisted(&mut self, record: ClaudeRecord<'_>) {
         self.empty = false;
-        if !IdleCompaction::bookkeeping(record) {
+        if !record.bookkeeping() {
             self.end = End::None;
         }
     }
@@ -170,8 +170,8 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         }
         let ended = tail.end != End::None;
         let completed_reply = row.completed_reply();
-        let idle_meta = row.idle_metadata();
-        if !idle_meta {
+        let preserves_end = row.preserves_turn_end();
+        if !preserves_end {
             let confirmed = row.confirmed_terminal();
             tail.confirmed = confirmed && identified;
             tail.completed_reply = completed_reply || (tail.completed_reply && confirmed);
@@ -198,7 +198,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 tail.empty = false;
             }
             Kind::Init | Kind::Progress => tail.end = End::None,
-            kind if kind != Kind::PermissionMode && idle_meta => {}
+            kind if kind != Kind::PermissionMode && preserves_end => {
+                tail.empty &= kind != Kind::Other;
+            }
             Kind::User | Kind::Assistant => {
                 let content = row.content;
                 let text = content.as_str().map(str::to_owned).or_else(|| {
@@ -327,6 +329,15 @@ mod tests {
     }
 
     #[test]
+    fn unknown_row_alone_is_not_empty_or_terminal_evidence() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"{\"type\":\"future-bookkeeping-row\"}\n").unwrap();
+        let tail = read(file.path()).unwrap();
+        assert!(!tail.empty);
+        assert_eq!((tail.end, tail.terminal), (End::None, 0));
+    }
+
+    #[test]
     fn local_command_during_tool_does_not_prove_readiness() {
         let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl");
         assert_eq!(end_of(&format!("{tool}{COMMAND}")), End::None);
@@ -335,11 +346,11 @@ mod tests {
     #[test]
     fn first_local_command_after_session_metadata_proves_readiness() {
         let metadata = concat!(
-            r#"{"type":"last-prompt","sessionId":"010fc561-79d3-414b-86db-2c86b8acb843"}"#,
+            r#"{"type":"last-prompt","sessionId":"00000000-0000-4000-8000-000091090004"}"#,
             "\n",
-            r#"{"type":"mode","mode":"normal","sessionId":"010fc561-79d3-414b-86db-2c86b8acb843"}"#,
+            r#"{"type":"mode","mode":"normal","sessionId":"00000000-0000-4000-8000-000091090004"}"#,
             "\n",
-            r#"{"type":"permission-mode","permissionMode":"default","sessionId":"010fc561-79d3-414b-86db-2c86b8acb843"}"#,
+            r#"{"type":"permission-mode","permissionMode":"default","sessionId":"00000000-0000-4000-8000-000091090004"}"#,
             "\n",
         );
         assert_eq!(end_of(metadata), End::None);
