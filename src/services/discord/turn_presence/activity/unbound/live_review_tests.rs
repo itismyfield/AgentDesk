@@ -253,7 +253,11 @@ async fn s1e_historical_host_traces_survive_current_absence_pg() {
             Snapshot::collect(&rig.shared, &ProviderKind::Claude, rig.channel, rig.ports())
                 .await
                 .unwrap();
-        assert!(matches!(decide(&legacy), Verdict::Hold(_)));
+        assert_eq!(
+            decide(&legacy),
+            prior,
+            "an ended tmux trace held the channel"
+        );
         std::fs::remove_file(&marker).unwrap();
         std::fs::remove_file(&runtime).unwrap();
         for trace in ["marker", "runtime", "runtime_io", "process"] {
