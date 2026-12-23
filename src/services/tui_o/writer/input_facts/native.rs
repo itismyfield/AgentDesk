@@ -642,10 +642,7 @@ mod projection {
                     interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
                     boundaries,
-                    meta: value["isMeta"] == true
-                        || crate::services::tui_o::shadow::identity::record_is_compact_summary(
-                            value,
-                        ),
+                    meta: receipt::is_meta(value),
                 });
             }
             Ok(())

@@ -1,5 +1,6 @@
 //! Exact membership facts share the authenticated projection's byte pass.
 use super::*;
+use crate::services::tui_o::shadow::identity::record_is_compact_summary;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -47,10 +48,12 @@ pub(super) fn exact_hashes(body: &str) -> Vec<String> {
     }
     hashes
 }
+pub(super) fn is_meta(value: &Value) -> bool {
+    let row = crate::services::agent_protocol::claude_record::ClaudeRecord::new(value);
+    row.meta || row.native_notification() || record_is_compact_summary(value)
+}
 pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact> {
-    if ["isMeta", "isSidechain"].iter().any(|k| value[*k] == true)
-        || crate::services::tui_o::shadow::identity::record_is_compact_summary(value)
-    {
+    if value["isSidechain"] == true || is_meta(value) {
         return None;
     }
     let (kind, body) = match value["type"].as_str()? {
