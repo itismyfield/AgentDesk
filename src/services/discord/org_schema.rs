@@ -117,14 +117,12 @@ pub fn launch_role(
     binding(channel, channel_name).or_else(|| parent.and_then(|(id, name)| binding(id, name)))
 }
 
-/// The account a launch for the channel and agent is configured to use: a recovery pin first,
-/// then the channel or agent setting, then the provider primary; `true` when a pin chose it.
 fn configured_launch_profile(
     schema: Option<&crate::services::org_catalog::AuthCatalogSnapshot>,
     provider: &ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
-) -> Result<(Option<String>, bool), String> {
+) -> Option<String> {
     let channel_profile = channel_id.and_then(|id| {
         let snapshot = schema?;
         let channel = id.to_string();
@@ -148,30 +146,16 @@ fn configured_launch_profile(
             .find(|input| input.channel_id.is_none() && input.agent_id == id)
             .and_then(|input| input.agent_profile.clone())
     });
-    let pinned_profile = channel_id
-        .map(|id| {
-            crate::services::agent_recovery::pinned_auth_profile(
-                &id.to_string(),
-                provider,
-                agent_id,
-            )
-        })
-        .transpose()?
-        .flatten();
-    let recovery_pinned = pinned_profile.is_some();
-    let profile = pinned_profile.or_else(|| {
-        configured_auth_profile(channel_profile.as_deref(), agent_profile.as_deref())
-            .map(str::to_string)
-            .or_else(|| {
-                schema.map(|schema| {
-                    crate::services::org_catalog::provider_primary_profile(
-                        Some(&schema.primary_profiles),
-                        Some(provider.as_str()),
-                    )
-                })
+    configured_auth_profile(channel_profile.as_deref(), agent_profile.as_deref())
+        .map(str::to_string)
+        .or_else(|| {
+            schema.map(|schema| {
+                crate::services::org_catalog::provider_primary_profile(
+                    Some(&schema.primary_profiles),
+                    Some(provider.as_str()),
+                )
             })
-    });
-    Ok((profile, recovery_pinned))
+        })
 }
 
 /// The account a launch for the channel and agent would take, read without the fallback router a
@@ -187,15 +171,12 @@ pub fn configured_launch_overlay(
         .as_ref()
         .map(|schema| schema.profiles.clone())
         .unwrap_or_default();
-    let (profile, pinned) =
-        configured_launch_profile(schema.as_ref(), &provider, Some(channel_id), agent_id)?;
+    let profile = configured_launch_profile(schema.as_ref(), &provider, Some(channel_id), agent_id);
     let fallback = schema
         .as_ref()
         .and_then(|schema| schema.fallback_policies.get(provider.as_str()))
         .is_some_and(|policy| policy.enabled);
-    if fallback
-        && !pinned
-        && crate::services::provider_auth_profile::extra_account_login_supported(&provider)
+    if fallback && crate::services::provider_auth_profile::extra_account_login_supported(&provider)
     {
         return Ok(None);
     }
@@ -217,8 +198,7 @@ fn launch_overlay_parts(
     agent_id: Option<&str>,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> Result<LaunchParts, String> {
-    let (profile, recovery_pinned) =
-        configured_launch_profile(schema, provider, channel_id, agent_id)?;
+    let profile = configured_launch_profile(schema, provider, channel_id, agent_id);
     let primary = crate::services::provider_auth_profile::resolve(
         provider.clone(),
         profile.as_deref(),
@@ -226,7 +206,7 @@ fn launch_overlay_parts(
         catalog,
     )
     .map_err(|error| error.to_string())?;
-    let route = channel_id.filter(|_| !recovery_pinned).map(|channel| {
+    let route = channel_id.map(|channel| {
         let policy = schema
             .and_then(|schema| schema.fallback_policies.get(provider.as_str()))
             .cloned()
@@ -242,7 +222,7 @@ pub fn configured_launch_profile_for_test(
     provider: &ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
-) -> Result<(Option<String>, bool), String> {
+) -> Option<String> {
     configured_launch_profile(schema, provider, channel_id, agent_id)
 }
 

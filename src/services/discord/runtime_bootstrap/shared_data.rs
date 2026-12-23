@@ -39,11 +39,9 @@ pub(super) struct UiFeatureFlags {
 /// after the builder returns.
 pub(super) struct RestoredSessionState<'a> {
     pub(super) model_overrides: &'a [(ChannelId, String)],
-    pub(super) node_overrides: &'a [(ChannelId, String)],
     pub(super) fast_mode_channels: &'a [ChannelId],
     pub(super) fast_mode_reset_entries: &'a [String],
     pub(super) fast_mode_reset_channels: &'a [ChannelId],
-    pub(super) codex_goals_reset_channels: &'a [ChannelId],
 }
 
 /// Build all owned `SharedData` fields and wrap in an `Arc`. Side-effecting
@@ -81,11 +79,9 @@ pub(super) fn run_bot_build_shared_data(
     } = flags;
     let RestoredSessionState {
         model_overrides: restored_model_overrides,
-        node_overrides: restored_node_overrides,
         fast_mode_channels: restored_fast_mode_channels,
         fast_mode_reset_entries: restored_fast_mode_reset_entries,
         fast_mode_reset_channels: restored_fast_mode_reset_channels,
-        codex_goals_reset_channels: restored_codex_goals_reset_channels,
     } = restored;
     let process_generation = runtime_store::allocate_process_generation();
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
@@ -221,25 +217,10 @@ pub(super) fn run_bot_build_shared_data(
                 }
                 set
             },
-            codex_goals_session_reset_pending: {
-                let set = dashmap::DashSet::new();
-                for channel_id in restored_codex_goals_reset_channels {
-                    set.insert(*channel_id);
-                }
-                set
-            },
-            node_overrides: {
-                let map = dashmap::DashMap::new();
-                for (channel_id, instance_id) in restored_node_overrides {
-                    map.insert(*channel_id, instance_id.clone());
-                }
-                map
-            },
             model_session_reset_pending: dashmap::DashSet::new(),
             session_reset_pending: bootstrap_session_reset_pending_channels(
                 restored_model_overrides,
                 restored_fast_mode_reset_channels,
-                restored_codex_goals_reset_channels,
             ),
             model_picker_pending: dashmap::DashMap::new(),
         },
@@ -298,11 +279,9 @@ pub(crate) fn shared_data_without_policy_for_tests(
         },
         RestoredSessionState {
             model_overrides: &[],
-            node_overrides: &[],
             fast_mode_channels: &[],
             fast_mode_reset_entries: &[],
             fast_mode_reset_channels: &[],
-            codex_goals_reset_channels: &[],
         },
     );
     #[cfg(unix)]
@@ -522,11 +501,9 @@ mod tests {
                 },
                 RestoredSessionState {
                     model_overrides: &[],
-                    node_overrides: &[],
                     fast_mode_channels: &[],
                     fast_mode_reset_entries: &[],
                     fast_mode_reset_channels: &[],
-                    codex_goals_reset_channels: &[],
                 },
             );
             assert_original_engine_allocation(allocations, &shared);

@@ -42,15 +42,13 @@ pub(crate) mod role_expected;
 pub(crate) mod runtime_registry;
 pub(in crate::services::discord) mod stale_sweep;
 pub(crate) use channel_clear::ChannelClearError;
-mod channel_home_seed;
 mod runtime_resolve;
-pub(crate) mod waiting_inputs;
-pub(crate) use channel_home_seed::inspect_at_boot as inspect_channel_home_seed_at_boot;
 mod session_enrichment;
 mod snapshot;
 pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub(crate) mod waiting_inputs;
 pub(in crate::services::discord) use tail_evidence::TailObservation;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
 mod transcript_binding_stall;
@@ -215,7 +213,6 @@ pub(in crate::services::discord) fn startup_doctor_saw_empty_registry() -> bool 
 /// Registry that providers register with so the unified axum API can query all of them.
 /// Also holds Discord HTTP clients for agent-to-agent message routing.
 pub struct HealthRegistry {
-    channel_home_seed_issues: tokio::sync::Mutex<Vec<channel_home_seed::Issue>>,
     providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
     /// Monotonic count of accepted provider registrations. `providers` has no
     /// notify/watch channel and every one of its observers is a pull-mode
@@ -302,7 +299,6 @@ impl HealthRegistry {
         #[cfg(unix)]
         super::delivery_journal::install_exact_append();
         Self {
-            channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
             providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
