@@ -24,7 +24,7 @@ FIXTURES="$REPO_ROOT/tests/e2e/tui_relay/fixtures/turn_smoke"
 FAKE_DRIVER="$TMP_ROOT/fake_driver.py"
 cat > "$FAKE_DRIVER" <<'PY'
 """Writes the report run_tui_relay would write and appends server log lines."""
-import argparse, json, os, shutil, sys
+import argparse, json, os, shutil, signal, sys
 from pathlib import Path
 
 import yaml
@@ -46,6 +46,17 @@ first = not attempted.exists()
 attempted.touch()
 with open(os.environ["FAKE_ARGV_LOG"], "a", encoding="utf-8") as handle:
     handle.write(" ".join(sys.argv[1:]) + "\n")
+if first and os.environ.get("FAKE_OVERLAP") and args.filter in {"E-50", "E-51"}:
+    rendezvous = attempted.parent
+    signal.alarm(4)
+    if args.filter == "E-50":
+        (rendezvous / "claude-ready").write_text("ready")
+        assert (rendezvous / "codex-ready").read_text() == "ready"
+    else:
+        assert (rendezvous / "claude-ready").read_text() == "ready"
+        (rendezvous / "codex-ready").write_text("ready")
+    signal.alarm(0)
+    (rendezvous / f"overlap-{args.filter}").touch()
 mode = os.environ.get(f"FAKE_MODE_{args.filter.replace('-', '_')}", "clean")
 if mode.startswith("rotate_then_"):
     mode = "rotated_once" if first else mode.removeprefix("rotate_then_")
@@ -121,8 +132,13 @@ if mode == "same_prefix":
     old_log = log.rename(log.with_suffix(".previous"))
     log.write_bytes(old_log.read_bytes())
 if mode != "empty":
+    text = fixture.read_text(encoding="utf-8")
+    if args.filter in {"E-50", "E-51"}:
+        provider = args.cell.split("-")[0]
+        text = "".join(line for line in text.splitlines(keepends=True)
+                       if f"AgentDesk-{provider}-" in line or f"provider={provider}" in line or f"provider {provider}" in line)
     with log.open("a", encoding="utf-8") as handle:
-        handle.write(fixture.read_text(encoding="utf-8"))
+        handle.write(text)
 sys.exit(0 if status == "pass" else 1)
 PY
 
@@ -137,6 +153,9 @@ run_case() {
     mkdir -p "$root/release/config" "$root/release/logs" "$root/tmp"
     printf '%s\n' "$config" > "$root/release/config/agentdesk.yaml"
     [ "$name" = log_absent ] || printf 'boot line\n' > "$root/release/logs/dcserver.stdout.log"
+    if [[ "$name" = parallel_* ]]; then
+        mkfifo "$root/claude-ready" "$root/codex-ready"
+    fi
     (
         for assignment in "$@"; do export "${assignment?}"; done
         export FAKE_ARGV_LOG="$root/argv" FAKE_SERVER_LOG="$root/release/logs/dcserver.stdout.log" FIXTURES
@@ -193,6 +212,9 @@ run_case() {
                 fi
                 command tail "$@"
             }
+        fi
+        if [ "$name" = same_channel ]; then
+            _post_deploy_smoke_parallel_turns() { return 1; }
         fi
         _notify_channel() { echo notify >> "$root/notices"; printf '%s\n' "$1" > "$root/alert"; }
         hostname() { echo fixture-node; }
@@ -255,6 +277,26 @@ grep -q -- '--cell codex-herdr --channel-id 1000000000000084751 .*--filter E-51 
     || fail_test "clean: E-51 driver args"
 ! grep -q '^FAIL:' "$root/evidence" || fail_test "clean: unexpected FAIL"
 
+for name in parallel_pass parallel_fail; do
+    if [ "$name" = parallel_pass ]; then
+        root=$(run_case "$name" 1000000000000047611 "$two_cells" 0 FAKE_OVERLAP=1)
+        grep -qx 'RC=0' "$root/out" || fail_test "$name: rc"
+        grep -qx 'COVERAGE=E-50=pass E-51=pass' "$root/out" || fail_test "$name: coverage"
+    else
+        root=$(run_case "$name" 1000000000000047611 "$two_cells" 0 FAKE_OVERLAP=1 FAKE_MODE_E_50=withheld FAKE_MODE_E_51=withheld)
+        grep -qx 'RC=1' "$root/out" || fail_test "$name: rc"
+        grep -qx 'COVERAGE=E-50=FAIL E-51=FAIL' "$root/out" || fail_test "$name: coverage"
+        for scenario in E-50 E-51; do
+            grep -q "relay $scenario cell=.* result=FAIL" "$root/alert" || fail_test "$name: $scenario missing from failure summary"
+        done
+    fi
+    [ -e "$root/overlap-E-50" ] && [ -e "$root/overlap-E-51" ] || fail_test "$name: drivers did not overlap"
+    awk '/^(FAIL: )?relay E-51/{codex=1} /^(FAIL: )?relay E-50/ && codex{exit 1}' "$root/evidence" || fail_test "$name: evidence ordering"
+done
+
+root=$(run_case same_channel 1000000000000047611 "${two_cells/1000000000000084751/1000000000000047611}" 0)
+grep -qx 'RC=0' "$root/out" || fail_test "same_channel: shared channel was run in parallel"
+grep -qx 'COVERAGE=E-50=pass E-51=pass' "$root/out" || fail_test "same_channel: coverage"
 
 root=$(run_case warm_replaced 1000000000000047611 "$two_cells" 0 FAKE_MODE_E_51=warm_replaced)
 grep -q '^RC=1$' "$root/out" || fail_test "warm_replaced: rc"

@@ -203,9 +203,9 @@ printf loaded
                 self.assertTrue(build["held"] and build["in_target_checkout"], build)
                 witness, = report["staged_records"]
                 self.assertEqual(witness["source_sha"], "a" * 40)
-                self.assertEqual("--release" in build["argv"], profile == "release")
-                if profile == "release-fast":
-                    self.assertEqual(build["argv"][1:3], ["--profile", profile])
+                argv = build["argv"]
+                built = "release" if "--release" in argv else argv[argv.index("--profile") + 1]
+                self.assertEqual(built, profile)
 
     def test_linked_stubs_dispatch_by_invoked_name(self):
         with tempfile.TemporaryDirectory() as temp:

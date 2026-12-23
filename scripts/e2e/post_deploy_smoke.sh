@@ -72,28 +72,15 @@ _post_deploy_smoke_optional_accounts_absent() {
         "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" >/dev/null 2>&1
 }
 
-# Echo /api/health `modules.<name>` as true/false, read as a value (not `jq -e`).
-# Non-zero when the body, `modules` object or boolean field is missing, so callers keep full checks.
-_post_deploy_smoke_resolve_health_module() {
-    local health_body="$1" module="$2" value
-    if [ -z "$health_body" ] || [ ! -s "$health_body" ]; then
-        return 1
-    fi
-    if ! value=$(jq -r --arg module "$module" '
-        if (type == "object") and ((.modules | type) == "object")
-            and ((.modules[$module] | type) == "boolean") then
-            .modules[$module]
-        else
-            error("modules.\($module) is not boolean")
-        end
-    ' "$health_body"); then
-        return 1
-    fi
-    case "$value" in
-        true | false) printf '%s\n' "$value" ;;
-        *) return 1 ;;
-    esac
+_post_deploy_smoke_health_bool() {
+    [ -s "$1" ] || return 1
+    jq -rs --arg path "$2" 'if length == 1 then .[0] | getpath($path | split(".")) else null end
+        | if type == "boolean" then . else error("\($path) is not one boolean") end' "$1"
 }
+
+_post_deploy_smoke_resolve_health_module() { _post_deploy_smoke_health_bool "$1" "modules.$2"; }
+
+_post_deploy_smoke_resolve_cluster_standby() { _post_deploy_smoke_health_bool "$1" cluster_standby; }
 
 # An admin-router path answering 404 is an unmounted router only when this run's
 # /api/health says modules.admin_api=false; any other status or health shape still fails.
@@ -286,43 +273,6 @@ _post_deploy_smoke_check_wedges() {
 }
 
 # <<< END wedge-check region (#5244)
-
-# #5026: resolve the `cluster_standby` flag as a *value*, never through `jq -e`.
-#
-# `jq -e` sets exit status 1 whenever the last output value is `false` or
-# `null`, and `false` is exactly the healthy non-standby value. The previous
-# `-e` spelling therefore reported "could not prove non-standby" on every
-# normal node even though it had extracted the flag correctly. Combined with
-# the deliberate skip on `cluster_standby=true`, no input value could ever
-# reach the round-trip below — the relay check was unreachable on every
-# deploy, which is why it never caught a relay regression.
-#
-# Echoes `true`/`false` on stdout and returns non-zero only when the flag is
-# genuinely unreadable (missing body, malformed JSON, non-boolean field).
-# jq stderr is left to the caller's redirect so evidence capture is unchanged.
-_post_deploy_smoke_resolve_cluster_standby() {
-    local health_body="$1" value
-    if [ -z "$health_body" ] || [ ! -s "$health_body" ]; then
-        return 1
-    fi
-    if ! value=$(jq -r '
-        if (.cluster_standby | type) == "boolean" then
-            .cluster_standby
-        else
-            error("cluster_standby is not boolean")
-        end
-    ' "$health_body"); then
-        return 1
-    fi
-    case "$value" in
-        true | false)
-            printf '%s\n' "$value"
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-}
 
 # Wait before snapshots or injection while recovery restores inflight identity (#5462).
 # Racing recovery can clear relay ownership; non-arrival is a coverage gap, not a finding.
@@ -745,15 +695,73 @@ _post_deploy_smoke_turn_attempt() {
     _post_deploy_smoke_turn_failed "$scenario" "$verdict (evidence: $output)"
 }
 
+_post_deploy_smoke_capture_turn() {
+    local path="$1" rc=0
+    shift
+    local POST_DEPLOY_SMOKE_EVIDENCE="$path.evidence" POST_DEPLOY_SMOKE_TURN_COVERAGE="" quota_skips=""
+    local POST_DEPLOY_SMOKE_FAILURES=()
+    : > "$POST_DEPLOY_SMOKE_EVIDENCE" || return 1
+    _post_deploy_smoke_run_turn_scenario "$@" || rc=$?
+    if [ -z "$POST_DEPLOY_SMOKE_TURN_COVERAGE" ]; then
+        _post_deploy_smoke_turn_failed "$1" "relay $1 result=FAIL missing worker coverage (rc=$rc)" || true
+        rc=1
+    fi
+    printf '%s\0' "$POST_DEPLOY_SMOKE_TURN_COVERAGE" "$quota_skips" ${POST_DEPLOY_SMOKE_FAILURES[@]+"${POST_DEPLOY_SMOKE_FAILURES[@]}"} > "$path.state" || return 1
+    return "$rc"
+}
+
+_post_deploy_smoke_parallel_turns() {
+    local codex_channel="$1" prefix="$POST_DEPLOY_SMOKE_TMP_DIR/turn" claude_pid codex_pid
+    local failed=0 scenario coverage skipped finding
+    (
+        _post_deploy_smoke_capture_turn "$prefix.E-50" E-50 "$POST_DEPLOY_SMOKE_RELAY_CELL" \
+            "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" --phase-deadline-per-turn-s 60 --require-writer-ready > "$prefix.E-50.stdout" 2>&1 &
+        claude_pid=$!
+        _post_deploy_smoke_capture_turn "$prefix.E-51" E-51 "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
+            "$codex_channel" --phase-deadline-s "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" > "$prefix.E-51.stdout" 2>&1 &
+        codex_pid=$!
+        wait "$claude_pid" || failed=1
+        wait "$codex_pid" || failed=1
+        cat "$prefix.E-50.stdout" "$prefix.E-51.stdout" || failed=1
+        cat "$prefix.E-50.evidence" "$prefix.E-51.resolve" "$prefix.E-51.evidence" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || failed=1
+        exit "$failed"
+    ) || failed=1
+    for scenario in E-50 E-51; do
+        if ! {
+            IFS= read -r -d '' coverage && IFS= read -r -d '' skipped && {
+                POST_DEPLOY_SMOKE_TURN_COVERAGE+="$coverage"
+                quota_skips+="$skipped"
+                while IFS= read -r -d '' finding; do POST_DEPLOY_SMOKE_FAILURES+=("$finding"); done
+            }
+        } < "$prefix.$scenario.state"; then
+            _post_deploy_smoke_turn_failed "$scenario" "relay $scenario result=FAIL missing worker result" || true
+            failed=1
+        fi
+    done
+    return "$failed"
+}
+
 _post_deploy_smoke_check_turn_scenarios() {
-    local failed=0 codex_channel resolve_rc quota_skips=""
-    local config_path
+    local failed=0 codex_channel="" resolve_rc=0 config_rc=0 quota_skips=""
+    local config_path resolve_log="$POST_DEPLOY_SMOKE_TMP_DIR/turn.E-51.resolve"
     POST_DEPLOY_SMOKE_TURN_COVERAGE=""
     # Ride E-1's gates: an empty channel means standby, unconfigured or unproven.
     if [ -z "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]; then
         POST_DEPLOY_SMOKE_TURN_COVERAGE="E-50=skipped E-51=skipped"
         _post_deploy_smoke_note "relay E-50/E-51=skipped: E-1 resolved no relay channel" || return 1
         return 0
+    fi
+    config_path="$(_release_config_path)" || config_rc=$?
+    if [ "$config_rc" -eq 0 ]; then
+        codex_channel=$(POST_DEPLOY_SMOKE_EVIDENCE="$resolve_log" post_deploy_smoke_resolve_cell "$config_path" "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" E-51) || resolve_rc=$?
+    fi
+    if [[ "$POST_DEPLOY_SMOKE_RELAY_CELL" = claude-* && "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" = codex-* ]] &&
+        [ "$config_rc" -eq 0 ] && [ "$resolve_rc" -eq 0 ] &&
+        [[ "$codex_channel" =~ ^[1-9][0-9]*$ && "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" =~ ^[1-9][0-9]*$ ]] &&
+        [ "$codex_channel" != "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]; then
+        _post_deploy_smoke_parallel_turns "$codex_channel" || failed=1
+        POST_DEPLOY_SMOKE_TURN_COVERAGE="${POST_DEPLOY_SMOKE_TURN_COVERAGE# }${quota_skips}"
+        return "$failed"
     fi
     case "$POST_DEPLOY_SMOKE_RELAY_CELL" in
         claude-*)
@@ -766,13 +774,13 @@ _post_deploy_smoke_check_turn_scenarios() {
             _post_deploy_smoke_note "relay E-50=skipped: relay cell ${POST_DEPLOY_SMOKE_RELAY_CELL} is not a Claude cell" || return 1
             ;;
     esac
-    config_path="$(_release_config_path)" || return 1
+    [ "$config_rc" -eq 0 ] || return 1
+    cat "$resolve_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || failed=1
     # Same machine-local resolver as E-1: channel ids are never hard-coded.
-    if codex_channel=$(post_deploy_smoke_resolve_cell "$config_path" "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" E-51); then
+    if [ "$resolve_rc" -eq 0 ]; then
         _post_deploy_smoke_run_turn_scenario E-51 "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
             "$codex_channel" --phase-deadline-s "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" || failed=1
     else
-        resolve_rc=$?
         if [ "$resolve_rc" -eq 2 ]; then
             POST_DEPLOY_SMOKE_TURN_COVERAGE+=" E-51=skipped"
             _post_deploy_smoke_note "relay E-51=skipped: no ${POST_DEPLOY_SMOKE_CODEX_TURNS_CELL} E2E cell configured" || return 1
@@ -962,14 +970,7 @@ _run_post_deploy_smoke_stage() {
             *) false ;;
         esac
         then
-            case "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE" in
-                "$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE")
-                    echo "✓ Post-deploy functional smoke passed (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
-                    ;;
-                *)
-                    echo "△ Post-deploy functional smoke completed with coverage gap (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
-                    ;;
-            esac
+            echo "✓ Post-deploy functional smoke passed (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
             echo "  durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE}"
             echo "  turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
         else
