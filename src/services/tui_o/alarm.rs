@@ -353,7 +353,11 @@ impl AlarmRouter {
         };
         let alert_channel = match self.alert_channel {
             Some(target) if target == channel => {
-                tracing::warn!(channel, kind, "[tui_o] alert channel is the failing channel; not sent");
+                tracing::warn!(
+                    channel,
+                    kind,
+                    "[tui_o] alert channel is the failing channel; not sent"
+                );
                 return;
             }
             Some(target) => target,
@@ -678,7 +682,9 @@ mod tests {
         let (operator, recorder, _) = router(Some(ALERT));
         operator.raise(ALERT, ledger());
         operator.raise(FAILING, ledger());
-        assert!(matches!(sent(&recorder).as_slice(), [(ALERT, text)] if text.contains("private ledger detail")));
+        assert!(
+            matches!(sent(&recorder).as_slice(), [(ALERT, text)] if text.contains("private ledger detail"))
+        );
     }
 
     #[test]
