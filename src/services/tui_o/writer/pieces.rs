@@ -14,7 +14,7 @@ pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::tui_o::shadow::identity::{
-    RecordFact, UnitContent, classify_with_version, codex_announced_body,
+    RecordFact, UnitContent, classify_with_version, codex_announced_body, codex_async_key,
 };
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
@@ -548,8 +548,7 @@ impl UnitDeriver {
                     out.push(Derived::SkipResumeChrome { at: record.start });
                 }
                 RecordFact::Announced(native_key, kind) => {
-                    if self.provider == ShadowProvider::Codex && codex_async_without_mirror(&value)
-                    {
+                    if self.provider == ShadowProvider::Codex && codex_async_question(&value) {
                         continue;
                     }
                     let unit_key = self.unit_key(native_key, kind);
@@ -825,7 +824,14 @@ impl UnitDeriver {
             SealOutcome::First => {}
             SealOutcome::Repeat => return Vec::new(),
             // A later result for the same call keeps the first seal.
-            SealOutcome::Conflict if unit_key.kind == UnitKind::ToolResult => return Vec::new(),
+            SealOutcome::Conflict
+                if unit_key.kind == UnitKind::ToolResult
+                    || (self.provider == ShadowProvider::Codex
+                        && unit_key.kind == UnitKind::Body
+                        && codex_async_key(&unit_key.native_key)) =>
+            {
+                return Vec::new();
+            }
             SealOutcome::Conflict => {
                 let reason = format!("sealed unit {} reappeared changed", unit_key.native_key);
                 return vec![Derived::Blocked { reason }];
@@ -972,28 +978,24 @@ fn image_work(
     ))
 }
 
-fn codex_async_without_mirror(value: &serde_json::Value) -> bool {
+// Async question UI has no response_item Body that could seal its announcement.
+fn codex_async_question(value: &serde_json::Value) -> bool {
     let item = &value["payload"]["item"];
-    let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
-        return false;
-    };
     value["type"] == "event_msg"
         && value["payload"]["type"] == "item_completed"
         && item["type"] == "AgentMessage"
         && item["delivery"] == "async"
+        && item["id"].as_str().is_some_and(|id| !id.is_empty())
         && item.get("text").is_none()
-        && match item.get("questions") {
-            None => id.starts_with("call_"),
-            Some(questions) => questions.as_array().is_some_and(|questions| {
-                !questions.is_empty()
-                    && questions
-                        .iter()
-                        .all(|question| question["title"].is_string())
-                    && item
-                        .get("content")
-                        .is_none_or(|content| codex_rendered_question(questions, content))
-            }),
-        }
+        && item["questions"].as_array().is_some_and(|questions| {
+            !questions.is_empty()
+                && questions
+                    .iter()
+                    .all(|question| question["title"].is_string())
+                && item
+                    .get("content")
+                    .is_none_or(|content| codex_rendered_question(questions, content))
+        })
 }
 
 // Older rollouts also stored the single-question UI's title and option list as Text.

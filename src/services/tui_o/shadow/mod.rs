@@ -23,8 +23,9 @@ pub const THINKING_FENCE_REPAIR_VERSION: u32 = 10;
 pub const SAFETY_CLASSIFIER_VERSION: u32 = 11;
 pub(crate) const CODEX_TERMINAL_ERROR_VERSION: u32 = 12;
 pub const SAFETY_REFUSAL_VERSION: u32 = 13;
+pub const CODEX_ASYNC_MESSAGE_VERSION: u32 = 14;
 /// Raised when unit identity, turn extraction or historical rules change; old samples do not mix.
-pub const IDENTITY_VERSION: u32 = SAFETY_REFUSAL_VERSION;
+pub const IDENTITY_VERSION: u32 = CODEX_ASYNC_MESSAGE_VERSION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

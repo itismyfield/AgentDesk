@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_o::shadow::CODEX_ASYNC_MESSAGE_VERSION;
 use crate::services::tui_o::writer::{ReaderConfig, rotation::Sources};
 
 fn codex_body(id: &str, text: &str) -> Vec<u8> {
@@ -219,67 +220,138 @@ async fn archive_boot_retires_posted_source_after_replaying_a_retired_rendered_q
     }
 }
 
-fn async_message(id: &str, delivery: Option<&str>) -> Vec<u8> {
+fn async_message(id: &str, text: &str, delivery: Option<&str>) -> Vec<u8> {
     let mut item = serde_json::json!({"type":"AgentMessage", "id":id, "phase":"final_answer",
-        "content":[{"type":"Text", "text":"sent through the async tool"}]});
+        "content":[{"type":"Text", "text":text}]});
     if let Some(delivery) = delivery {
         item["delivery"] = delivery.into();
     }
     [
         serde_json::json!({"type":"response_item", "payload":{"type":"function_call",
-            "id":"fc_async", "name":"send_message_to_user_async", "call_id":id,
-            "arguments":"{\"message\":\"sent through the async tool\"}"}}),
+            "id":format!("fc_{id}"), "name":"send_message_to_user_async", "call_id":id,
+            "arguments":serde_json::json!({"message":text}).to_string()}}),
         serde_json::json!({"type":"event_msg", "payload":{"type":"item_completed",
             "turn_id":"t1", "item":item}}),
-        serde_json::json!({"type":"token_usage_record", "payload":{"turn_id":"t1"}}),
         serde_json::json!({"type":"response_item", "payload":{"type":"function_call_output",
-            "id":"fco_async", "call_id":id, "output":"{\"accepted\":true}"}}),
+            "id":format!("fco_{id}"), "call_id":id, "output":"{\"accepted\":true}"}}),
     ]
     .into_iter()
     .flat_map(codex_line)
     .collect()
 }
 
-#[tokio::test(start_paused = true)]
-async fn async_message_without_a_mirror_lets_a_restarted_writer_rest() {
-    for (id, delivery, unsealed) in [
-        ("call_async", Some("async"), false),
-        ("call_async", None, true),
-        ("msg_async", Some("async"), true),
-    ] {
-        let (h, _, _, bindings) = fixture(&async_message(id, delivery));
-        let mut writer = h.writer();
-        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
-        let mut owed = VecDeque::new();
-        sources(bindings.clone(), false, false)
-            .resume(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        assert_eq!(deriver.has_unsealed(), unsealed, "{id} {delivery:?}");
-        drop((writer, deriver, owed));
+struct IdleLog {
+    file: tempfile::NamedTempFile,
+    _subscriber: tracing::subscriber::DefaultGuard,
+}
 
-        let log = tempfile::NamedTempFile::new().unwrap();
+impl IdleLog {
+    fn start() -> Self {
+        let file = tempfile::NamedTempFile::new().unwrap();
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
-            .with_writer(log.reopen().unwrap())
+            .with_writer(file.reopen().unwrap())
             .finish();
-        let _subscriber = tracing::subscriber::set_default(subscriber);
-        let windows = || {
-            let log = std::fs::read_to_string(log.path()).unwrap();
-            let lines = log
-                .lines()
-                .filter(|line| line.contains("writer idle observations"));
-            lines.map(str::to_owned).collect::<Vec<_>>()
-        };
-        let window = (61_000 / POLL_INTERVAL.as_millis()) as u32;
-        let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
-        polls(window).await;
-        let booted = windows().len();
-        polls(2 * window).await;
+        Self {
+            file,
+            _subscriber: tracing::subscriber::set_default(subscriber),
+        }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        std::fs::read_to_string(self.file.path())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("writer idle observations"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    async fn after_settling(&self) -> Vec<String> {
+        polls(61).await;
+        let settled = self.lines().len();
+        polls(122).await;
+        self.lines().split_off(settled)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_async_message_posts_once_in_order_and_the_writer_rests() {
+    let (h, path, _, bindings) = fixture(&codex_body("first", "before"));
+    let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings.clone());
+    polls(2).await;
+    append(
+        &path,
+        &[
+            async_message("call_example", "sent through the tool", Some("async")),
+            codex_body("last", "after"),
+        ]
+        .concat(),
+    );
+    polls(3).await;
+    let expected = ["before", "sent through the tool", "after"];
+    assert_eq!(h.port.posts(), expected);
+    halt(stop, task).await;
+
+    let log = IdleLog::start();
+    let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
+    assert_eq!(log.after_settling().await, Vec::<String>::new());
+    assert_eq!(h.port.posts(), expected);
+    halt(stop, task).await;
+    assert!(h.alarms.taken().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_async_message_captured_before_the_upgrade_settles_without_a_late_post() {
+    let old = async_message("call_old", "old message", Some("async"));
+    let (h, path, _, bindings) = fixture(&old);
+    for segment in recovery_tests::segments(&h) {
+        recovery_tests::header_version(&segment, Some(CODEX_ASYNC_MESSAGE_VERSION - 1));
+    }
+    for _ in 0..2 {
+        let log = IdleLog::start();
+        let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings.clone());
+        assert_eq!(log.after_settling().await, Vec::<String>::new());
         halt(stop, task).await;
-        let later = windows().split_off(booted);
-        assert_eq!(!later.is_empty(), unsealed, "{id} {delivery:?}: {later:?}");
-        assert!(h.port.posts().is_empty(), "an old message must not post");
-        assert!(h.alarms.taken().is_empty());
+        assert!(h.port.posts().is_empty(), "{:?}", h.port.posts());
+    }
+    let key = UnitKey {
+        channel_id: CHANNEL,
+        provider: ShadowProvider::Codex,
+        native_key: "call_old".into(),
+        kind: UnitKind::Body,
+    };
+    assert_eq!(
+        h.channel().ledger().excluded(&key),
+        Some("pre_v14_codex_async_message")
+    );
+
+    let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
+    polls(2).await;
+    append(
+        &path,
+        &[old, async_message("call_new", "new message", Some("async"))].concat(),
+    );
+    polls(3).await;
+    assert_eq!(h.port.posts(), ["new message"]);
+    halt(stop, task).await;
+    assert!(h.alarms.taken().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_announcement_that_may_still_be_mirrored_keeps_the_writer_awake() {
+    for (id, delivery) in [("call_example", None), ("msg_example", Some("async"))] {
+        let (h, _, _, bindings) = fixture(&async_message(id, "pending", delivery));
+        let log = IdleLog::start();
+        let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
+        let awake = log.after_settling().await;
+        halt(stop, task).await;
+        assert!(!awake.is_empty(), "{id}");
+        assert!(
+            awake.iter().all(|line| line.contains("\"unsealed\"")),
+            "{awake:?}"
+        );
+        assert!(h.port.posts().is_empty());
     }
 }
 
