@@ -226,7 +226,7 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
         }}],
         "session_hosts": {"herdr": {
             "endpoints": {key: {
-                "mode": "legacy_dedicated", "execution_node": node, "socket_path": socket,
+                "mode": "user_default", "execution_node": node, "socket_path": socket,
                 "herdr_home": root, "herdr_session": session
             }},
             "channels": {CHANNEL.to_string(): key}
@@ -256,12 +256,7 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
             SocketHerdrLaunchHost::new(vec![endpoint.clone()], HerdrSocketConfig::default());
         let registry = HerdrRegistry::with_transport(endpoint.clone(), shell.clone())
             .with_launch_host(launch)
-            .with_reads((
-                |transport, _| RestoreResume::Off {
-                    witness: transport.server_witness().unwrap(),
-                },
-                shell.clone(),
-            ));
+            .with_reads((Ok(shell.witness.clone()), shell.clone()));
         (force_config_for_test(&config), force_for_test(registry))
     };
     let _forced = force();
@@ -285,6 +280,7 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
                 epoch: gate.acquired(),
                 gate,
                 host: Arc::new(Host {
+                    fixture_grants: Default::default(),
                     witness: boot_launch_host().unwrap().current_witness(&place).unwrap(),
                     first: HerdrCreateOutcome::Created {
                         pane_id: "w1:p1".into(),

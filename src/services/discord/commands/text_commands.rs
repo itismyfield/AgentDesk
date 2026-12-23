@@ -79,10 +79,6 @@ pub(in crate::services::discord) async fn handle_text_command(
     channel_id: serenity::ChannelId,
     text: &str,
 ) -> Result<bool, Error> {
-    #[cfg(unix)]
-    if super::super::router::herdr_consent::retry(ctx, msg, data, channel_id, text).await? {
-        return Ok(true);
-    }
     let command = match match_text_command(text) {
         Some(TextCommandMatch::Kept(command)) => command,
         Some(TextCommandMatch::Retired(name, replacement)) => {
@@ -104,7 +100,7 @@ pub(in crate::services::discord) async fn handle_text_command(
                     .await;
             return Ok(true);
         }
-        Some(TextCommandMatch::HerdrConsent) | None => return Ok(false),
+        None => return Ok(false),
     };
 
     match command {

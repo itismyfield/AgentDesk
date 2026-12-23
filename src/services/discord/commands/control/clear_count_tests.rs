@@ -553,3 +553,93 @@ fn clear_holds_retired_owner_and_removed_reservation_until_confirmation() {
     assert!(owner.attempt(&primary).is_none());
     assert!(owner.attempt(&reserved).is_none());
 }
+
+#[cfg(unix)]
+async fn actual_user_default_clear_waiting(retired: bool) {
+    use crate::config::session_hosts;
+    const CHANNEL: u64 = 98_701;
+    let source = MessageId::new(CHANNEL + 1);
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedExecution, HostedOwner, HostedState, SourceRef,
+    };
+    use crate::db::test_postgres_db::TestPostgresDb;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _boot = session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")]);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(CHANNEL);
+    let provider = ProviderKind::Claude;
+    seed_session(&shared, channel).await;
+    let logical = crate::services::discord::adk_session::build_adk_session_key(
+        &shared, channel, &provider, None,
+    )
+    .await
+    .unwrap();
+    if retired {
+        let owner = HostedOwner {
+            provider: "claude".into(),
+            discord_token_hash: shared.token_hash.clone(),
+            channel_id: CHANNEL.to_string(),
+            logical_key: logical.clone(),
+            owner_node: "node".into(),
+            runtime_root: "/fixture/runtime".into(),
+        };
+        let mut hosted = HostedExecution::pending(
+            owner.clone(),
+            "retired-clear-fixture".into(),
+            SourceRef {
+                runtime_root: owner.runtime_root.clone(),
+                channel: owner.channel_id.clone(),
+                provider: owner.provider.clone(),
+                logical_key: logical.clone(),
+                execution_nonce: "retired-clear-fixture".into(),
+                initial_source: None,
+                baseline_event_seq: None,
+            },
+        );
+        hosted.state = HostedState::Retired;
+        sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'claude','idle','discord_channel',$2,$3,$4)")
+            .bind(&logical).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(serde_json::to_value(hosted).unwrap())
+            .execute(&pool).await.unwrap();
+    }
+    let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+    let queued = shared
+        .mailbox(channel)
+        .enqueue(input(source, &[source]), persistence)
+        .await;
+    assert!(
+        queued.enqueued && queued.persistence_error.is_none(),
+        "actual_clear_durable_fixture_contract"
+    );
+    let http = std::sync::Arc::new(poise::serenity_prelude::Http::new(""));
+    let report =
+        super::super::clear_channel_session_state(&http, &shared, &provider, channel, "/clear")
+            .await
+            .unwrap();
+    assert_eq!(
+        report.execution.is_some(),
+        retired,
+        "actual_clear_expected_public_branch_contract"
+    );
+    assert_eq!(report.discarded_count(), Some(1));
+    assert!(
+        shared
+            .mailbox(channel)
+            .snapshot()
+            .await
+            .intervention_queue
+            .is_empty()
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn user_default_actual_general_clear_discards_waiting_pg() {
+    for retired in [false, true] {
+        actual_user_default_clear_waiting(retired).await;
+    }
+}
