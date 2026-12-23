@@ -84,7 +84,7 @@ impl<'a> FooterViewWriter<'a> {
             }
             #[cfg(any(test, feature = "test-support"))]
             Self::Test { sink, .. } => {
-                sink.push(channel_id, msg_id, text, carries_body);
+                sink.push(channel_id, msg_id, text);
                 Ok(())
             }
         }
