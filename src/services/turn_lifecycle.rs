@@ -217,8 +217,13 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
                 )
                 .await
                 .ok()??;
+            let [.., stored_channel] = &selected.identity;
+            let names_channel = |id: &String| id.trim().parse() == Ok(channel.get());
             if selected.hosted.is_some()
-                || source.2.as_deref()?.parse::<u64>().ok()? != channel.get()
+                || ![&source.2, stored_channel]
+                    .into_iter()
+                    .flatten()
+                    .any(names_channel)
                 || source
                     .3
                     .as_deref()

@@ -8,6 +8,7 @@ use super::discord_mock::USER_ID;
 use super::stop_command_catch_up_e2e::{hold_a_turn, queued_ids, recent_snowflake_base};
 use super::{AbortOnDrop, RelayE2eHarness, wait_until};
 use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_env_lock};
+use crate::services::discord::session_banner::relays_body;
 use crate::services::discord::{self as discord, inflight, mailbox_snapshot, queue_io};
 use crate::services::provider::ProviderKind;
 
@@ -135,7 +136,7 @@ async fn answered_once(h: &RelayE2eHarness) {
                         .lock()
                         .unwrap()
                         .values()
-                        .any(|message| message.content == "ok")
+                        .any(|message| relays_body(&message.content, "ok"))
             })
         }
     })
@@ -162,7 +163,10 @@ async fn answered_once(h: &RelayE2eHarness) {
         "Q input must occur exactly once: {inputs:?}"
     );
     assert_eq!(
-        h.messages().iter().filter(|(_, text)| text == "ok").count(),
+        h.messages()
+            .iter()
+            .filter(|(_, text)| relays_body(text, "ok"))
+            .count(),
         1,
         "Q answer must remain visible exactly once"
     );
