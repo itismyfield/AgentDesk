@@ -77,8 +77,7 @@ async fn s1_saved_retired_herdr_row_never_publishes_after_its_owner_proof_disapp
     assert_eq!(
         reading_now(&rig.shared, &provider, rig.channel)
             .await
-            .observed
-            .activity,
-        Activity::Unknown
+            .observed,
+        observed(Activity::Idle, "no_session")
     );
 }

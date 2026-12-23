@@ -442,7 +442,7 @@ async fn thread_rest(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_channel_with_only_archived_session_evidence_keeps_queue_held_pg() {
+async fn restarted_channel_with_only_archived_session_evidence_drains_pg() {
     let provider = ProviderKind::Claude;
     let mut results = Vec::new();
     let rows = [
@@ -492,15 +492,20 @@ async fn restarted_channel_with_only_archived_session_evidence_keeps_queue_held_
             (reason, taken, notice.notice_count()),
         ));
     }
-    for ((_, thread, fetched), (boot, _), (_, taken, _)) in results {
-        assert_eq!(boot, Activity::Unknown);
-        assert!(!taken);
-        assert_eq!(thread, fetched);
-    }
+    let drained = (Activity::Idle, "no_session");
+    let settled = ("no_session", true, 0);
+    assert_eq!(
+        results,
+        [
+            ((true, false, false), drained, settled),
+            ((false, false, false), drained, settled),
+            ((false, true, true), drained, settled),
+        ]
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_herdr_legacy_row_holds_even_without_active_dispatch_pg() {
+async fn restarted_herdr_legacy_row_holds_only_while_it_may_run_pg() {
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
     let rig = Rig::new_on(make, 71_340_421, true, false).await;
     let name = rig.name();
@@ -508,11 +513,11 @@ async fn restarted_herdr_legacy_row_holds_even_without_active_dispatch_pg() {
     rig.history(&name);
     let key = seed_legacy(&rig, &name).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
-    for (status, dispatch) in [
-        ("idle", None),
-        ("aborted", None),
-        ("turn_active", None),
-        ("idle", Some("dispatch")),
+    for (status, dispatch, expected) in [
+        ("idle", None, Activity::Idle),
+        ("aborted", None, Activity::Idle),
+        ("turn_active", None, Activity::Unknown),
+        ("idle", Some("dispatch"), Activity::Unknown),
     ] {
         sqlx::query(
             "UPDATE sessions SET status = $2, active_dispatch_id = $3 WHERE session_key = $1",
@@ -523,7 +528,7 @@ async fn restarted_herdr_legacy_row_holds_even_without_active_dispatch_pg() {
         .execute(rig.pool())
         .await
         .unwrap();
-        assert_eq!(tick(&rig).await.activity, Activity::Unknown);
+        assert_eq!(tick(&rig).await.activity, expected, "{status} {dispatch:?}");
     }
 }
 
@@ -571,9 +576,17 @@ async fn routine_thread(id: u64, run: Option<&str>) -> RoutineThread {
     unname(&rig, parent);
     let routine = ProviderKind::Claude.build_tmux_session_name(&format!("routine-probe-{id}"));
     rig.history(&routine);
+    ended_markers(&routine);
     let canonical = ProviderKind::Claude.build_tmux_session_name(&format!("s1e-cc-t{id}"));
-    seed_legacy(&rig, &canonical).await;
+    let key = seed_legacy(&rig, &canonical).await;
     let pool = rig.shared.pg_pool.as_ref().unwrap();
+    sqlx::query(
+        "UPDATE sessions SET status = 'idle', thread_channel_id = channel_id WHERE session_key = $1",
+    )
+    .bind(&key)
+    .execute(pool)
+    .await
+    .unwrap();
     if let Some(status) = run {
         sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('r', 'r.js', 'r')")
             .execute(pool)
@@ -605,7 +618,7 @@ async fn routine_thread(id: u64, run: Option<&str>) -> RoutineThread {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_routine_thread_with_only_history_and_disconnected_canonical_row_drains_pg() {
+async fn restarted_routine_thread_with_tmux_history_and_an_idle_row_drains_pg() {
     let provider = ProviderKind::Claude;
     let mut results = Vec::new();
     for (id, run) in [(71_340_500, Some("succeeded")), (71_340_501, None)] {
