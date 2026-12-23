@@ -142,6 +142,7 @@ impl ManualDeliveryOutcome {
 pub(super) struct SerenityManualOutboundClient {
     pub(super) http: Arc<serenity::Http>,
     pub(super) untrusted_text: bool,
+    pub(super) preview_parent: Option<ChannelId>,
 }
 
 impl DiscordOutboundClient for SerenityManualOutboundClient {
@@ -492,10 +493,21 @@ impl SerenityManualOutboundClient {
         message: CreateMessage,
         untrusted: bool,
     ) -> Result<String, DispatchMessagePostError> {
+        use crate::services::discord::session_runtime::known_thread_parent;
+        use crate::services::session_host::surface_policy::{Relation, relation};
         let channel = parse_channel_id(target_channel)?;
-        dispatch_channel_message_with_policy(&self.http, channel, message, untrusted, Some(channel))
-            .await
-            .map(|message| message.id.get().to_string())
-            .map_err(classify_discord_post_error)
+        let hint = self.preview_parent.filter(|_| {
+            known_thread_parent(channel).is_none() && relation(channel.get()) == Relation::NotChild
+        });
+        dispatch_channel_message_with_policy(
+            &self.http,
+            channel,
+            message,
+            untrusted,
+            hint.or(Some(channel)),
+        )
+        .await
+        .map(|message| message.id.get().to_string())
+        .map_err(classify_discord_post_error)
     }
 }

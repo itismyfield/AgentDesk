@@ -31,6 +31,7 @@ pub(super) fn production_manual_outbound_client(
     SerenityManualOutboundClient {
         http,
         untrusted_text: false,
+        preview_parent: None,
     }
 }
 
@@ -93,8 +94,8 @@ pub async fn post_stored_notice(
 ) -> Result<String, (&'static str, String)> {
     super::manual_delivery::post_with_stored_nonce(
         &SerenityManualOutboundClient {
-            http,
             untrusted_text,
+            ..production_manual_outbound_client(http)
         },
         ChannelId::new(channel_id),
         content,
@@ -243,27 +244,20 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         ));
     }
 
-    let channel_id_raw = match resolve_send_target_channel_id_with_backends(pg_pool, target).await {
-        Ok(id) => id,
-        Err(SendTargetResolutionError::BadRequest(message)) => {
-            return Err((
-                "400 Bad Request",
+    let channel_id_raw = resolve_send_target_channel_id_with_backends(pg_pool, target)
+        .await
+        .map_err(|error| {
+            use SendTargetResolutionError::{BadRequest, Internal, NotFound};
+            let (status, message) = match &error {
+                BadRequest(message) => ("400 Bad Request", *message),
+                NotFound(message) => ("404 Not Found", message.as_str()),
+                Internal(message) => ("500 Internal Server Error", message.as_str()),
+            };
+            (
+                status,
                 serde_json::json!({"ok": false, "error": message}).to_string(),
-            ));
-        }
-        Err(SendTargetResolutionError::NotFound(message)) => {
-            return Err((
-                "404 Not Found",
-                serde_json::json!({"ok": false, "error": message}).to_string(),
-            ));
-        }
-        Err(SendTargetResolutionError::Internal(message)) => {
-            return Err((
-                "500 Internal Server Error",
-                serde_json::json!({"ok": false, "error": message}).to_string(),
-            ));
-        }
-    };
+            )
+        })?;
 
     let channel_id = ChannelId::new(channel_id_raw);
 
@@ -288,6 +282,7 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
     // Verify target channel exists in role-map (authorization check).
     // If the target is a thread, resolve its parent channel and check that instead.
     // Pass channel name so byChannelName-style configs can match.
+    let mut preview_parent = None;
     if crate::services::discord::settings::resolve_role_binding(channel_id, None).is_none() {
         let routine_parent_hint = routine_thread_parent_hint(pg_pool, channel_id).await;
         let mut authorized = false;
@@ -369,12 +364,9 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
             )
             .is_some();
         } else if !authorized
-            && let Some(parent) = routine_parent_hint
             && routine_hint_authorizes(discord_parent, routine_parent_hint, parent_name.as_deref())
         {
-            crate::services::channel_roles::config_projection::remember_thread_parent(
-                channel_id, parent,
-            );
+            preview_parent = routine_parent_hint;
             authorized = true;
         }
         if !authorized
@@ -410,13 +402,11 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         }
     }
 
-    // Utility bot aliases resolve through UtilityBotRole before provider lookup.
-    let http = match resolve_manual_bot_http(registry, bot, channel_id, &options).await {
-        Ok(h) => h,
-        Err(resp) => return Err(resp),
+    let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await?;
+    let outbound_client = SerenityManualOutboundClient {
+        preview_parent,
+        ..production_manual_outbound_client(http)
     };
-
-    let outbound_client = production_manual_outbound_client(http);
     Ok(send_authorized_manual_message(
         &outbound_client,
         shared_outbound_deduper(),
@@ -808,14 +798,7 @@ pub(in crate::services::discord::outbound) mod wire_support {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        (
-            state,
-            SerenityManualOutboundClient {
-                http,
-                untrusted_text: false,
-            },
-            task,
-        )
+        (state, super::production_manual_outbound_client(http), task)
     }
 
     pub async fn deliver_options_on_wire(
