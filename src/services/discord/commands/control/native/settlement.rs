@@ -1,8 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
-};
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult,
@@ -44,7 +42,7 @@ pub(in super::super) async fn route_clear(
     provider: &ProviderKind,
     channel: ChannelId,
     existing_only: bool,
-    command: (Option<&str>, Option<&mut dyn Checkpoint>),
+    audit: Option<&mut dyn Checkpoint>,
     actions: ClearActions,
 ) -> Option<Result<ClearProgress, String>> {
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
@@ -103,7 +101,7 @@ pub(in super::super) async fn route_clear(
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
     }
-    let settlement = settle(shared, channel, &owner, existing_only, command, actions);
+    let settlement = settle(shared, channel, &owner, existing_only, audit, actions);
     Some(Box::pin(settlement).await)
 }
 
@@ -208,10 +206,7 @@ pub(super) async fn commit_verified_clear_host(
     ack(&mut state, ClearAck::MemoryApplied).await
 }
 
-fn exact_audit_target(
-    fence: &ClearFence,
-    explicit_row: Option<i64>,
-) -> Result<Option<(i64, Option<&str>)>, String> {
+fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>, String> {
     let row = match &fence.selector {
         SelectorExpectation::Captured(value) => Some(
             value["session_row_id"]
@@ -221,11 +216,10 @@ fn exact_audit_target(
         ),
         SelectorExpectation::VerifiedAbsent => None,
     };
-    if explicit_row.is_some_and(|expected| Some(expected) != row)
-        || fence
-            .host
-            .as_ref()
-            .is_some_and(|host| Some(host.row) != row)
+    if fence
+        .host
+        .as_ref()
+        .is_some_and(|host| Some(host.row) != row)
     {
         return Err("native clear target differs from the authorized session".into());
     }
@@ -237,7 +231,7 @@ async fn settle(
     channel: ChannelId,
     owner: &ChannelOwner,
     existing_only: bool,
-    (explicit_key, mut audit): (Option<&str>, Option<&mut dyn Checkpoint>),
+    mut audit: Option<&mut dyn Checkpoint>,
     ClearActions {
         apply_memory,
         retire,
@@ -266,15 +260,6 @@ async fn settle(
         .pg_pool
         .as_ref()
         .ok_or("native clear PG unavailable")?;
-    let explicit_row = if let Some(key) = explicit_key.map(str::trim).filter(|key| !key.is_empty())
-    {
-        match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
-            HostedLookup::Found(row) => Some(row.session_id()),
-            _ => return Err("native clear explicit session key unconfirmed".into()),
-        }
-    } else {
-        None
-    };
     let mailbox = shared.mailbox(channel);
     let persistence = shared.queue_persistence_context(provider, channel);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
@@ -301,17 +286,12 @@ async fn settle(
         }
         let lookup = canonical_host(shared, pool, channel).await;
         let selected = match &lookup {
-            HostedLookup::Found(row) => {
-                if explicit_row.is_some_and(|id| id != row.session_id()) {
-                    return Err("native clear target differs from the authorized session".into());
-                }
-                match &row.record {
-                    HostedRecord::Known(host) => Some(host),
-                    HostedRecord::Legacy => None,
-                    HostedRecord::Unknown(_) => return Err("native clear host unknown".into()),
-                }
-            }
-            HostedLookup::Missing if explicit_row.is_none() => None,
+            HostedLookup::Found(row) => match &row.record {
+                HostedRecord::Known(host) => Some(host),
+                HostedRecord::Legacy => None,
+                HostedRecord::Unknown(_) => return Err("native clear host unknown".into()),
+            },
+            HostedLookup::Missing => None,
             _ => return Err("native clear selector read unconfirmed".into()),
         };
         let candidates: Vec<_> = state
@@ -504,7 +484,7 @@ async fn settle(
         {
             return Err("native clear overlaps an unconfirmed launch".into());
         }
-        let target = exact_audit_target(&fence, explicit_row)?;
+        let target = exact_audit_target(&fence)?;
         if let Some(audit) = audit.take() {
             audit.checkpoint(target).await;
         }
@@ -519,7 +499,7 @@ async fn settle(
         .ok_or("native clear fence unavailable")?
         .fence()
         .clone();
-    let target = exact_audit_target(&fence, explicit_row)?;
+    let target = exact_audit_target(&fence)?;
     drop(state);
     if let Some(audit) = audit {
         audit.checkpoint(target).await;

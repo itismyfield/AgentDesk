@@ -1,17 +1,16 @@
 //! A user clear commits in memory whatever its writes do, and reports what did not land.
+use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
-use super::{
-    ClearReport, clear_channel_session_state, clear_channel_session_state_with_session_key,
-};
+use super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{DiscordSession, SharedData, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
-use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
+use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 pub(super) const SESSION_ID: &str = "provider-session-6233";
 const CHANNEL_NAME: &str = "adk-6233-clear-persist";
@@ -19,19 +18,8 @@ const CHANNEL_NAME: &str = "adk-6233-clear-persist";
 fn queued(message_id: u64) -> Intervention {
     Intervention {
         author_id: UserId::new(1),
-        author_is_bot: false,
-        message_id: MessageId::new(message_id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(message_id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: "restored backlog".to_string(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(message_id)
     }
 }
 
@@ -85,10 +73,7 @@ async fn clear(
     channel_id: ChannelId,
 ) -> anyhow::Result<ClearReport> {
     let http = Arc::new(serenity::Http::new(""));
-    clear_channel_session_state_with_session_key(
-        &http, shared, provider, channel_id, "/clear", None,
-    )
-    .await
+    clear_channel_session_state(&http, shared, provider, channel_id, "/clear").await
 }
 
 pub(super) async fn session_state(
