@@ -319,7 +319,7 @@ type ScriptedHistoryFetches = Mutex<VecDeque<Result<Vec<serenity::Message>, Stri
 
 struct TestCatchUpApi {
     http: Option<Arc<serenity::Http>>,
-    expired: Mutex<Vec<(ChannelId, usize)>>,
+    expired: Mutex<Vec<(ChannelId, u64)>>,
     current_user_id: Option<u64>,
     messages: Vec<serenity::Message>,
     phase2_messages: Option<Vec<serenity::Message>>,
@@ -466,7 +466,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
     }
 
     fn agy_expired(&self, channel: ChannelId, count: usize) -> BoxFuture<'_, ()> {
-        Box::pin(async move { self.expired.lock().unwrap().push((channel, count)) })
+        Box::pin(async move { self.expired.lock().unwrap().push((channel, count as u64)) })
     }
 
     fn record_too_old_dead_letter<'a>(
@@ -1323,7 +1323,7 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     for _ in 0..2 {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
         assert_eq!(queued_sources(&shared, channel).await, [pending]);
-        assert_eq!(*api.expired.lock().unwrap(), [(channel, 2)]);
+        assert_eq!(*api.expired.lock().unwrap(), [(channel, expired.get()), (channel, expired_again.get())]);
         assert_eq!(
             api.dead_letters.lock().unwrap()[0].message_id,
             Some(expired.to_string())
