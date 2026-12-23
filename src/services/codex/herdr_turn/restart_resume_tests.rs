@@ -160,7 +160,7 @@ mod greeting {
         let nonce = source_ref.execution_nonce.clone();
         let mut record = HostedExecution::pending(owner, nonce, source_ref);
         record.state = HostedState::Retired;
-        HostedRecord::Known(record)
+        HostedRecord::Known(Box::new(record))
     }
 
     /// Starts the ended rollout and, optionally, a predecessor whose output is still draining.

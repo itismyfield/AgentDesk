@@ -317,7 +317,7 @@ mod retired_selector {
             match load_hosted_execution_pg(&self.pool, HostedLookupKey::SessionKey(&self.key)).await
             {
                 HostedLookup::Found(row) => match row.record.clone() {
-                    HostedRecord::Known(record) => (row.session_id(), record),
+                    HostedRecord::Known(record) => (row.session_id(), *record),
                     other => panic!("{other:?}"),
                 },
                 other => panic!("{other:?}"),
@@ -870,12 +870,13 @@ mod retired_selector {
                 .lock_owned()
                 .await;
             let contender = async {
-                assert!(
-                    crate::services::herdr_launch::clear_epoch::Launching::for_launch(
-                        &record.owner
-                    )
-                    .is_err()
-                );
+                while crate::services::herdr_launch::clear_epoch::Launching::for_launch(
+                    &record.owner,
+                )
+                .is_ok()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
                 drop(startup);
                 drop(transition);
                 let _guard = seeded

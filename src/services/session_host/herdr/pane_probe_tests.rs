@@ -53,6 +53,7 @@ const OTHER: &str = "fedcba9876543210fedcba9876543210";
 fn run(pane: &Pane, os: &FakeOs, window: Duration) -> Result<ExpectedExecution, EvidenceGap> {
     let server = witness(1);
     let request = ProbeRequest {
+        external: false,
         provider: "claude",
         nonce: NONCE,
         launched_at: UNIX_EPOCH + Duration::from_secs(1_000),

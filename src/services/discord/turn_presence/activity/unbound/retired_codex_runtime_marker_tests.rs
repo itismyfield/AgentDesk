@@ -219,7 +219,7 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
         assert_eq!(after.reason, "no_session");
         assert_eq!(
             fixture.current().await,
-            HostedRecord::Known(fixture.execution.clone())
+            HostedRecord::Known(Box::new(fixture.execution.clone()))
         );
         let taken = crate::services::discord::mailbox_take_next_automatic_intervention(
             &rig.shared,

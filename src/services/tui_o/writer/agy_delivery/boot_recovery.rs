@@ -33,7 +33,7 @@ async fn local_records(
     Ok(rows
         .into_iter()
         .filter_map(|(channel, raw)| match HostedRecord::decode(Some(&raw)) {
-            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => Some(r),
+            HostedRecord::Known(r) if scope.owns(&r, channel.parse().ok()?, node) => Some(*r),
             _ => None,
         })
         .collect())
@@ -655,7 +655,7 @@ where
                 };
                 if !super::producer::retire_unadmitted_pending(
                     scope.pool,
-                    record,
+                    *record,
                     (gate, epoch),
                     host,
                 )

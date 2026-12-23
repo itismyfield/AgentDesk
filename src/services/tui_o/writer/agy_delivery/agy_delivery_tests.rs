@@ -3326,7 +3326,7 @@ mod pending {
             .await
         {
             HostedLookup::Found(row) => match row.record {
-                HostedRecord::Known(record) => record,
+                HostedRecord::Known(record) => *record,
                 other => panic!("missing execution: {other:?}"),
             },
             other => panic!("missing channel row: {other:?}"),

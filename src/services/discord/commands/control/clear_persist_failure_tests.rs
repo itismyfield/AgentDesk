@@ -434,6 +434,18 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
         let unreachable =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(closed));
         seed_session(&unreachable, channel_id).await;
+        #[cfg(unix)]
+        let _rest = {
+            use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+            let mock = discord_mock::DiscordMockState::new();
+            mock.allow_guild_channel(channel_id.get(), CHANNEL_NAME);
+            let (proxy, _, _) = discord_mock::start(mock).await;
+            let text_channel_read = serenity::HttpBuilder::new("test-token")
+                .proxy(proxy)
+                .ratelimiter_disabled(true)
+                .build();
+            crate::services::discord::rest_for_test(Arc::new(text_channel_read))
+        };
         let report = clear(unreachable.clone())
             .await
             .expect("a clear always commits");

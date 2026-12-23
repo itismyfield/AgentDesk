@@ -972,6 +972,7 @@ mod login_admission_tests {
             runtime_root: root.display().to_string(),
         };
         let record = HostedExecution {
+            ownership: Default::default(),
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.into(),
@@ -1013,10 +1014,10 @@ mod login_admission_tests {
             std::fs::write(home.join("active-slot"), slot).unwrap();
             for state in [None, Some(HostedState::Bound), Some(HostedState::Pending)] {
                 let row = state.map(|state| {
-                    HostedRecord::Known(HostedExecution {
+                    HostedRecord::Known(Box::new(HostedExecution {
                         state,
                         ..record.clone()
-                    })
+                    }))
                 });
                 let turn = HerdrTurn {
                     pool: &pool,
