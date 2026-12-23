@@ -205,8 +205,10 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert!(mailbox_snapshot(&shared, channel).await.intervention_queue.is_empty());
         assert!(posts.lock().unwrap().is_empty());
         assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{id}")));
-        assert!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,id).await);
-        assert!(!mailbox::local_input_excluded(Some(&pool),channel.get()+1,other_id).await);
+        assert_eq!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,id).await, Ok(true));
+        assert_eq!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,other_id).await, Ok(false));
+        assert_eq!(mailbox::local_input_excluded(None,channel.get()+1,other_id).await, Err(mailbox::Error::Storage));
+        assert_eq!(mailbox::local_input_excluded(None,channel.get(),id).await, Ok(true));
         shared.http.cached_serenity_ctx.set(ctx.clone()).ok().unwrap();
         let registry = Arc::new(HealthRegistry::new());
         registry.register("claude".into(), shared).await;
