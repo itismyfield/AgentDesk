@@ -57,7 +57,7 @@ async fn sweep_channel(
     let (rows, busy) = lock_idle_workspace_channel(&mut tx, channel).await?;
     let mut candidates = Vec::new();
     let mut current = Vec::new();
-    for row in rows {
+    for (row, routine) in rows {
         let record = match row {
             HostedRecord::Legacy => continue,
             HostedRecord::Unknown(_) => return Ok(()),
@@ -77,15 +77,37 @@ async fn sweep_channel(
             current.push((location.pane_id.clone(), label));
         }
         if record.owner.runtime_root == root {
-            candidates.push(record);
+            candidates.push((record, workspace_idle_for(routine, idle_for)));
         }
     }
     tokio::task::spawn_blocking(move || {
-        for record in &candidates {
-            herdr_registry::registry().sweep_idle_channel(record, &current, busy, idle_for);
+        for (record, threshold) in &candidates {
+            herdr_registry::registry().sweep_idle_channel(record, &current, busy, *threshold);
         }
     })
     .await
     .map_err(|error| sqlx::Error::Io(std::io::Error::other(error)))?;
     tx.rollback().await
+}
+
+fn workspace_idle_for(routine: bool, configured: Duration) -> Duration {
+    if routine {
+        Duration::from_secs(60 * 60)
+    } else {
+        configured
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_routine_workspaces_use_one_hour() {
+        let hours = |count| Duration::from_secs(count * 3600);
+        assert_eq!(workspace_idle_for(true, hours(6)), hours(1));
+        for configured in [hours(6), hours(9)] {
+            assert_eq!(workspace_idle_for(false, configured), configured);
+        }
+    }
 }

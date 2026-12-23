@@ -579,9 +579,22 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"other-agent", "input_thread_id":channel_id.to_string()}))
                     .execute(&pool).await.unwrap();
                 assert!(!supported().await);
+                let workspace = || async {
+                    let mut tx=pool.begin().await.unwrap();
+                    let (rows, busy)=crate::db::dispatched_sessions::hosted_execution::lock_idle_workspace_channel(
+                        &mut tx, &channel_id.to_string()).await.unwrap();
+                    tx.rollback().await.unwrap();
+                    assert_eq!(rows.len(), 1);
+                    (rows[0].1,busy)
+                };
+                assert_eq!(workspace().await,(false,false));
                 sqlx::query("UPDATE routine_runs SET result_json = $1 WHERE id = 'run'")
                     .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"routine-owner", "input_thread_id":channel_id.to_string()}))
                     .execute(&pool).await.unwrap();
+                assert_eq!(workspace().await,(true,false));
+                sqlx::query("UPDATE sessions SET status='awaiting_user' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
+                assert_eq!(workspace().await,(true,true));
+                sqlx::query("UPDATE sessions SET status='idle' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
             }
             assert!(supported().await);
             for (status, children, hours) in [("turn_active", 0, 7), ("idle", 1, 7), ("idle", 0, 5), ("idle", 0, 7)] {
@@ -770,20 +783,25 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                 .bind(NODE).fetch_one(&pool).await.unwrap();
                 assert_eq!(untouched, 65);
             }
+            crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+            assert_eq!(closes(), expected_closes);
+            assert!(!supported().await);
             if case == IdleScanCase::RoutineThread {
                 use crate::db::dispatched_sessions::{
                     delete_stale_thread_cleanup_row_pg, hosted_execution::load_cleanup_row_pg,
                     load_stale_thread_cleanup_rows_pg,
                 };
 
+                sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '6 days 23 hours' WHERE id=$1")
+                    .bind(id).execute(&pool).await.unwrap();
                 let row = load_cleanup_row_pg(&pool, id).await.unwrap().unwrap();
                 assert!(!delete_stale_thread_cleanup_row_pg(&pool, &row).await.unwrap());
-                assert!(!load_stale_thread_cleanup_rows_pg(&pool).await.unwrap()
-                    .iter().any(|candidate| candidate.id == id));
+                assert!(load_stale_thread_cleanup_rows_pg(&pool).await.unwrap()
+                    .iter().any(|(candidate, retained)| candidate.id == id && *retained));
+                sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '7 days 1 second' WHERE id=$1")
+                    .bind(id).execute(&pool).await.unwrap();
+                assert!(delete_stale_thread_cleanup_row_pg(&pool, &row).await.unwrap());
             }
-            crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-            assert_eq!(closes(), expected_closes);
-            assert!(!supported().await);
             pool.close().await;
             db.drop().await;
         });
