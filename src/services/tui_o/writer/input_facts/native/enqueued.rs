@@ -31,7 +31,7 @@ pub(super) fn finish_taken<B>(inputs: &mut [Input<'_, B>], opened: u64) {
 }
 
 pub(super) fn matching_inputs<B>(
-    inputs: &mut [Input<'_, B>],
+    inputs: &[Input<'_, B>],
     mut candidates: Vec<usize>,
     absorption: bool,
     command: bool,
@@ -61,14 +61,12 @@ pub(super) fn matching_inputs<B>(
             && input.stage == Stage::Waiting
             && input.exact.as_deref().map(dequeue_key) == Some(prompt)
     });
-    if let [at] = candidates.as_slice() {
-        inputs[*at].fifo = false;
-        if inputs
+    if candidates.len() == 1
+        && inputs
             .iter()
             .any(|i| i.exact.is_none() && matches!(i.stage, Stage::Waiting | Stage::Taken(_)))
-        {
-            candidates.clear();
-        }
+    {
+        candidates.clear();
     }
     candidates
 }
@@ -78,6 +76,7 @@ pub(super) fn match_dequeue<B>(
     (body, end): (&str, u64),
     accepts: impl Fn(usize) -> bool,
     registered: &[&Registration],
+    member: &[Option<Member>],
     results: &mut [Option<Evidence>],
 ) -> usize {
     let Some(at) = dequeue_target(inputs, body, |i| i.fifo, |i| i.exact.as_deref()) else {
@@ -87,9 +86,11 @@ pub(super) fn match_dequeue<B>(
         return 0;
     }
     for stale in inputs[..at].iter_mut().filter(|i| i.fifo) {
-        stale.owner = stale
-            .owner
-            .filter(|&owner| registered[owner].receipts.is_empty());
+        stale.owner = stale.owner.filter(|&owner| {
+            member[owner].is_none()
+                && results[owner].is_none()
+                && registered[owner].receipts.is_empty()
+        });
         settle_removed(stale, end, registered, results, WithdrawnNotExecuted);
         stale.fifo = false;
     }

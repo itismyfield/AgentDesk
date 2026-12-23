@@ -290,13 +290,12 @@ pub(super) fn reduce(
                     && matches!(next.event, Some(Event::Prompt { .. }))
                     && let Some(body) = exact(next)
                 {
-                    let accepts =
-                        |owner: usize| windows[owner].accepts_row(registered[owner], next);
                     taken += match_dequeue(
                         &mut inputs[fifo_head..],
                         (body, next.range.1),
-                        accepts,
+                        |owner| windows[owner].accepts_row(registered[owner], next),
                         &registered,
+                        &member,
                         &mut results,
                     );
                 }
@@ -389,7 +388,7 @@ pub(super) fn reduce(
                     continue;
                 }
                 let matches = matching_inputs(
-                    &mut inputs,
+                    &inputs,
                     bodies.candidates(body),
                     absorption,
                     command,
