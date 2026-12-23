@@ -689,8 +689,10 @@ impl LedgerState {
                 settled_coord,
             } => {
                 if reason == "tool_card_empty"
-                    || (reason == exclusion_reason::STALE_BACKLOG
-                        && unit_key.card_last_member().is_some())
+                    || (matches!(
+                        reason.as_str(),
+                        exclusion_reason::STALE_BACKLOG | exclusion_reason::OUTPUT_EXPIRED
+                    ) && unit_key.card_last_member().is_some())
                 {
                     self.tool_cards.settle_membership(&unit_key);
                     tool_cards::excluded(self, &unit_key);

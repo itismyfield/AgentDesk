@@ -228,6 +228,7 @@ where
 }
 
 mod cards;
+mod expiry;
 mod publishing;
 use publishing::run_publishing;
 
@@ -509,7 +510,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             return super::owed::deliver_owed(&mut self.writer, log, scope, delivered).await;
         }
         let mut budget = super::replay::Budget::new();
-        let visits = self.owed.len();
+        let undecided = |item: &Derived| {
+            let piece = diagnostics::piece(item);
+            piece.is_some_and(|piece| self.writer.undecided.contains(&piece.unit_key))
+        };
+        self.owed.make_contiguous().sort_by_key(undecided);
+        let visits = self.owed.partition_point(|item| !undecided(item));
         for _ in 0..visits {
             let refusal = if self.writer.stopping() {
                 Some("writer_stopping")
@@ -598,7 +604,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             if step != Step::Done && !(input && step == Step::Withheld) {
                 return;
             }
-            let acked = !input || super::owed::acked(self.writer.store().ledger(), item);
+            let acked = if input {
+                super::owed::acked(self.writer.store().ledger(), item)
+            } else {
+                !self.writer.has_local_retry()
+            };
             if acked {
                 self.writer.boot.drained();
             }
@@ -609,7 +619,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 if let Some(item) = self.owed.pop_front() {
                     self.deriver.forget_owed_coord(&item);
                 }
-            } else {
+            } else if input {
                 self.owed.rotate_left(1);
             }
             progress.publish(self.progress());
