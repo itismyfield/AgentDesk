@@ -389,7 +389,7 @@ fn text_flags(payload: &serde_json::Value) -> Option<serenity::MessageFlags> {
     })
 }
 
-fn without_link_previews(message: impl serde::Serialize) -> serenity::Result<serde_json::Value> {
+fn without_link_previews(message: impl serde::Serialize) -> serde_json::Result<serde_json::Value> {
     let mut payload = serde_json::to_value(message)?;
     if (payload["content"].is_string() || payload["flags"].is_number())
         && let Some(flags) = text_flags(&payload)
