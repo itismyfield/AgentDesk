@@ -500,7 +500,8 @@ mod leader_takeover_tests {
             TerminalOutcome, TurnReceipt, carry_turn_origins, record_turn_receipt,
         };
         use crate::services::agents::delegation::{
-            handoff_origin, publish_result_cards, record_target, result_card_loop_with_wakeup,
+            DelegationTerms, handoff_origin, publish_result_cards, record_target,
+            result_card_loop_with_wakeup,
         };
         use crate::services::agents::input_result::metadata_receipt_origins;
         use crate::services::discord::pg_wakeup::{FALLBACK, Topic, subscribe};
@@ -512,11 +513,20 @@ mod leader_takeover_tests {
         let origin = "dlg:7000001:0123456789abcdef:worker-a";
         let caller = "late-caller";
         seed_agent(&pool, "requester", Some("7000002"), None).await;
-        let mut pending = handoff_origin(&pool, "requester", "worker-a", true, Some(caller), None)
-            .await
-            .unwrap();
+        let mut pending = handoff_origin(
+            &pool,
+            "requester",
+            "worker-a",
+            true,
+            Some(caller),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let metadata = pending.metadata.as_ref();
-        record_target(&pool, metadata, 7_340_901, None, pending.route.as_mut())
+        let terms = DelegationTerms::default();
+        record_target(&pool, metadata, 7_340_901, &terms, pending.route.as_mut())
             .await
             .unwrap();
         let mut origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();
@@ -580,14 +590,14 @@ mod leader_takeover_tests {
             both
         };
         let staged = tokio::select! {
-            () = result_card_loop_with_wakeup(pool.clone(), wakeups, FALLBACK) => panic!("publisher exited"),
+            () = result_card_loop_with_wakeup(pool.clone(), None, wakeups, FALLBACK) => panic!("publisher exited"),
             rows = confirm => rows,
         };
         assert_eq!(staged.len(), 2);
         assert_eq!(staged[1].1, "channel:7000002");
         assert_eq!(staged[1].2, format!("delegation-result:{caller}"));
         record_turn_receipt(&pool, &receipt).await.unwrap();
-        publish_result_cards(&pool).await.unwrap();
+        publish_result_cards(&pool, None).await.unwrap();
         assert_eq!(cards().await, staged);
         pool.close().await;
         db.drop().await;

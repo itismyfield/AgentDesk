@@ -761,7 +761,7 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
         &forward_context,
         &axum::http::HeaderMap::new(),
         &channel_id.get().to_string(),
-        false,
+        &serde_json::json!({"force": false}),
     )
     .await
     {

@@ -1559,7 +1559,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     async fn decision_recipient_outside_the_posting_bots_list_is_refused_before_any_post_pg() {
         let rig = Rig::new().await;
         rig.allow(&[RECIPIENT]).await;
-        for unknown in [STRANGER.to_string(), "0".into(), "요회장".into()] {
+        for unknown in [STRANGER.to_string(), "0".into(), "sample-owner".into()] {
             let (status, refused) = rig.post_ask(json!({"recipient": unknown})).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{unknown}: {refused}");
             assert_eq!(refused["error"], "recipient_not_allowed");
