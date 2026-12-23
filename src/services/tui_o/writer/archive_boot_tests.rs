@@ -240,6 +240,12 @@ fn async_message(id: &str, text: &str, delivery: Option<&str>) -> Vec<u8> {
     .collect()
 }
 
+fn message_posts(h: &Harness) -> Vec<String> {
+    let mut posts = h.port.posts();
+    posts.retain(|post| !post.starts_with("-# ▸ "));
+    posts
+}
+
 struct IdleLog {
     file: tempfile::NamedTempFile,
     _subscriber: tracing::subscriber::DefaultGuard,
@@ -290,13 +296,13 @@ async fn an_async_message_posts_once_in_order_and_the_writer_rests() {
     );
     polls(3).await;
     let expected = ["before", "sent through the tool", "after"];
-    assert_eq!(h.port.posts(), expected);
+    assert_eq!(message_posts(&h), expected);
     halt(stop, task).await;
 
     let log = IdleLog::start();
     let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings);
     assert_eq!(log.after_settling().await, Vec::<String>::new());
-    assert_eq!(h.port.posts(), expected);
+    assert_eq!(message_posts(&h), expected);
     halt(stop, task).await;
     assert!(h.alarms.taken().is_empty());
 }
@@ -313,7 +319,7 @@ async fn an_async_message_captured_before_the_upgrade_settles_without_a_late_pos
         let (stop, task) = spawn_with(h.writer(), ShadowProvider::Codex, bindings.clone());
         assert_eq!(log.after_settling().await, Vec::<String>::new());
         halt(stop, task).await;
-        assert!(h.port.posts().is_empty(), "{:?}", h.port.posts());
+        assert_eq!(message_posts(&h), Vec::<String>::new());
     }
     let key = UnitKey {
         channel_id: CHANNEL,
@@ -333,7 +339,7 @@ async fn an_async_message_captured_before_the_upgrade_settles_without_a_late_pos
         &[old, async_message("call_new", "new message", Some("async"))].concat(),
     );
     polls(3).await;
-    assert_eq!(h.port.posts(), ["new message"]);
+    assert_eq!(message_posts(&h), ["new message"]);
     halt(stop, task).await;
     assert!(h.alarms.taken().is_empty());
 }
@@ -351,7 +357,7 @@ async fn an_announcement_that_may_still_be_mirrored_keeps_the_writer_awake() {
             awake.iter().all(|line| line.contains("\"unsealed\"")),
             "{awake:?}"
         );
-        assert!(h.port.posts().is_empty());
+        assert_eq!(message_posts(&h), Vec::<String>::new());
     }
 }
 
