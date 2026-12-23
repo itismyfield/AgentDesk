@@ -5,7 +5,7 @@
 <!-- doc-path-refs: removed src/services/auto_queue/campaign_handoff.rs src/services/auto_queue/fsm.rs -->
 # [폐기] 서버 캠페인 실행 계약 — F0
 
-**폐기됨.** F0~F2 및 M10~M16은 [#7438 r8 단일 엔진 정본](7438-single-engine-r8.md)으로 대체됐다. 아래는 역사적 기록이며 구현 기준이 아니다.
+**폐기됨.** F0~F2 및 M10~M16은 [#7438 r10 팩토리 정본](7438-factory-r10.md)으로 대체됐다. 아래는 역사적 기록이며 구현 기준이 아니다.
 
 상위 요구사항: [#7438](https://github.com/itismyfield/AgentDesk/issues/7438).
 조사 기준: `24b8a691031de5e3a24efd4d7ec18a9ba4841b08` (2026-10-28).

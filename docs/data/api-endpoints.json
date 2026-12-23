@@ -6240,7 +6240,7 @@
   },
   {
     "category": "agents",
-    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. When omitted, the server calculates percentages through decision_gate; if temporarily unavailable, the server can publish first and fill them in on the same post later. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. When omitted, the server calculates percentages through decision_gate; if temporarily unavailable, the server can publish first and fill them in on the same post later. With multiple true the post lists the options under one menu with three buttons that confirm the picked, the recommended or no options; numbers joined by commas in a reply count as the same choice, no percentages are calculated or accepted, and nothing is delivered before a confirmation. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient or multiple. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
@@ -6332,8 +6332,14 @@
         "required": false,
         "type": "array"
       },
+      "multiple": {
+        "description": "true: the answer may take any number of the options, or none",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "options": {
-        "description": "Two to five of {label, key?, detail?, recommendation_percent?}",
+        "description": "Two to five of {label, key?, detail?, recommendation_percent?}; with multiple, 1 to 25 of {label, key?, detail?, recommended?}",
         "location": "body",
         "required": true,
         "type": "array"
@@ -6379,7 +6385,7 @@
   },
   {
     "category": "agents",
-    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, recipient when one was named, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_option is the one-based number of the choice and delivery its input state; opinions lists each admitted opinion's state without its text; a record_only request has no delivery, and each of its opinions carries its text instead. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, recipient when one was named, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_options lists the one-based numbers of the choice, null before one and empty when nothing was chosen; selected_option is that number when multiple is false. delivery is the choice's input state; opinions lists each admitted opinion's state without its text; a record_only request has no delivery, and each of its opinions carries its text instead. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "path": {
@@ -6417,6 +6423,7 @@
         "logical_channel_id": "example-id-19d-03",
         "moderated_at": null,
         "moderation_error": null,
+        "multiple": false,
         "ok": true,
         "opinions": [],
         "options": [
@@ -6439,6 +6446,7 @@
         "request_id": "00000000-0000-4000-8000-000000000002",
         "selected_at": null,
         "selected_option": null,
+        "selected_options": null,
         "target_channel_id": "example-id-19d-03",
         "title": "오늘 배포할까요?"
       },
@@ -6649,7 +6657,7 @@
   },
   {
     "category": "agents",
-    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed or null), options, selection ({ordinal, label, selected_at, selected_by, source} or null; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
+    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, multiple, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed or null), options, selection ({ordinal, ordinals, label, selected_at, selected_by, source} or null; ordinals lists the chosen option numbers and is empty with a null label when nothing was chosen, ordinal is null when multiple; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
     "method": "GET",
     "params": {
       "status": {
@@ -6689,7 +6697,7 @@
   },
   {
     "category": "agents",
-    "description": "Record the owner's choice. The dashboard and Discord share one record and the first choice wins. 201 {recorded: true, lifecycle, selection}; 200 with recorded false when the same option was already chosen; 409 already_selected with context.selection when another option was; 409 decision_closed or decision_not_published. Requires a connected owner device: 403 user_session_required (the server token or X-Agent-Id alone is not enough) or owner_required; 400 actor_ambiguous when both a session and a registered X-Agent-Id are sent. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 422 option_not_found.",
+    "description": "Record the owner's choice. The dashboard and Discord share one record and the first choice wins. 201 {recorded: true, lifecycle, selection}; 200 with recorded false when the same options were already chosen; 409 already_selected with context.selection when others were; 409 decision_closed or decision_not_published. Requires a connected owner device: 403 user_session_required (the server token or X-Agent-Id alone is not enough) or owner_required; 400 actor_ambiguous when both a session and a registered X-Agent-Id are sent. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 400 invalid_body unless exactly one of the two option fields is sent, 422 option_not_found for an unknown or repeated number or for anything but one option when multiple is false.",
     "method": "POST",
     "params": {
       "request_id": {
@@ -6699,10 +6707,16 @@
         "type": "string"
       },
       "option_ordinal": {
-        "description": "One-based option number",
+        "description": "One-based option number; send this or option_ordinals",
         "location": "body",
-        "required": true,
+        "required": false,
         "type": "integer"
+      },
+      "option_ordinals": {
+        "description": "One-based option numbers of a multiple decision; an empty list chooses nothing",
+        "location": "body",
+        "required": false,
+        "type": "array"
       }
     },
     "path": "/api/decision-inbox/{request_id}/selection"
@@ -6868,7 +6882,7 @@
   },
   {
     "category": "queue",
-    "description": "Registered tools of one workspace: argv, lane providers, resource, measures, failure classes, price and batch size, plus the shared resource limits.",
+    "description": "Registered tools of one workspace: argv, lane providers, resource, measures, failure classes, price, batch size and params, plus the shared resource limits. Every tool has params: each declared key maps to permitted JSON values; an empty list accepts any value.",
     "method": "GET",
     "params": {
       "id": {
@@ -6968,7 +6982,7 @@
   },
   {
     "category": "queue",
-    "description": "Save a new definition revision after checking it against the workspace tools. Started items keep the revision they pinned. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Save or preview a revision after validating registered tools, measures, and run.with or skip_if.with parameters. Unknown keys and disallowed values return 422 pipeline_invalid with the location, code and parameter name. Returns dry_run, revision (current for previews), new_definition_items (unpinned, not cancelled), and old_definition_items (pinned, not done or cancelled). Both counts exclude evaluations. No item is repinned by a save. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PUT",
     "params": {
       "definition": {

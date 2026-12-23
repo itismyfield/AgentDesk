@@ -686,11 +686,16 @@ def cmd_audit(args):
         return 1
     cases, run_attempts = [], {}
     verdict = audit(plan, Path(args.results), cases, run_attempts, os.environ.get("BASE_SHA") if args.pr_scope_out else None)
-    Path(args.json_out).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
     if args.pr_scope_out:
         if "pr_scope" not in plan:
             raise PlanError("PR audit requires a PR scope layout")
         pr_nextest.audit_observation(_SELF, args, plan, verdict, cases, run_attempts)
+        expected = "success" if plan["pr_scope"]["scope_workers"] else "skipped"
+        if args.pr_scope_result != expected:
+            verdict["problems"].append({"worker": None, "kind": "scope-job-result",
+                                        "detail": f"expected {expected}, got {args.pr_scope_result}"})
+            verdict["verdict"] = "fail"
+    Path(args.json_out).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
     summary = render_summary(verdict)
     Path(args.summary_out).write_text(summary)
     print(summary)

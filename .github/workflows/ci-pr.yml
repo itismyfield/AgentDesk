@@ -188,6 +188,7 @@ jobs:
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
+              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'dashboard/src/api/generated/**'
               - 'src/**'
               - 'crates/**'
@@ -246,6 +247,7 @@ jobs:
             # new `include_str!`/`include_bytes!`/`sqlx::migrate!`/`build.rs`
             # tracked paths.
             rust_compile:
+              - 'docs/statecharts/input-single-path/PersonOriginQueue.trace.json'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'
@@ -1067,18 +1069,8 @@ jobs:
   # Scope workers use the same archive and isolated PostgreSQL as the sweep.
   rust_scope:
     name: Rust tests (worker ${{ matrix.worker }})
-    needs: [changes, rust_build, fake_e2e, lint, scripts, scripts_contracts, scripts_guards, scripts_windows, dashboard, test_non_lib]
-    if: >-
-      ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
-      (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') &&
-      (needs.lint.result == 'success' || needs.lint.result == 'skipped') &&
-      (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') &&
-      (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') &&
-      (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') &&
-      (needs.scripts_windows.result == 'success' || needs.scripts_windows.result == 'skipped') &&
-      (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') &&
-      (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') &&
-      needs.rust_build.outputs.scope_workers != '[]' }}
+    needs: [changes, rust_build]
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}
     runs-on: >-
       ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' &&
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
@@ -1144,19 +1136,8 @@ jobs:
 
   rust_tests:
     name: Rust tests (worker ${{ matrix.worker }})
-    needs: [changes, rust_build, rust_scope, fake_e2e, lint, scripts, scripts_contracts, scripts_guards, scripts_windows, dashboard, test_non_lib]
-    if: >-
-      ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' &&
-      (needs.fake_e2e.result == 'success' || needs.fake_e2e.result == 'skipped') &&
-      (needs.lint.result == 'success' || needs.lint.result == 'skipped') &&
-      (needs.scripts.result == 'success' || needs.scripts.result == 'skipped') &&
-      (needs.scripts_contracts.result == 'success' || needs.scripts_contracts.result == 'skipped') &&
-      (needs.scripts_guards.result == 'success' || needs.scripts_guards.result == 'skipped') &&
-      (needs.scripts_windows.result == 'success' || needs.scripts_windows.result == 'skipped') &&
-      (needs.dashboard.result == 'success' || needs.dashboard.result == 'skipped') &&
-      (needs.test_non_lib.result == 'success' || needs.test_non_lib.result == 'skipped') &&
-      (needs.rust_scope.result == 'success' ||
-      (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}
+    needs: [changes, rust_build]
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
     runs-on: >-
       ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' &&
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
@@ -1220,7 +1201,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The audit still requires the full universe, including the exact IDs proved by the first wave.
   test_evidence:
     name: Rust tests evidence
     needs: [changes, rust_build, rust_scope, rust_tests]
@@ -1369,7 +1349,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh c8419c915b7189159da217eb9c3181e77abd7f59474b2a77fae1bd06b0b29234
+          pin scripts/check-ci-runner-hardening.sh b124158f410a4899568ac5b4cbf225edc9a219942a7b302b8929abc25c542454
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

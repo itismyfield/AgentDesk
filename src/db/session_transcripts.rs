@@ -723,7 +723,6 @@ async fn prepare_persist_entry_pg(
         prepared.session_key.as_deref(),
         None,
         None,
-        prepared.dispatch_id.as_deref(),
         None,
     )
     .await;
