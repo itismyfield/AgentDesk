@@ -131,7 +131,9 @@ fn restored_reply_recovers_without_start_or_new_activity_and_reserves_once() {
 fn pinned_reply_survives_unknown_rows_after_restart_but_not_streaming() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = pinned();
-    for line in include_str!("../../../../tests/fixtures/claude_closed_bookkeeping_suffix.jsonl").lines() {
+    for line in
+        include_str!("../../../../tests/fixtures/claude_closed_bookkeeping_suffix.jsonl").lines()
+    {
         r.append(serde_json::from_str(line).unwrap());
     }
     daemon_restart(&r.session);
