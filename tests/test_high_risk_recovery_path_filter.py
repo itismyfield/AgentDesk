@@ -25,9 +25,6 @@ WORKFLOW_PATH = WORKFLOW_DIR / "ci-pr.yml"
 LANE = "high_risk_recovery"
 GATES_DOC = REPO_ROOT / "docs/ci/release-gates.md"
 ALWAYS_ON = "### Always-on (필터 없음)"
-# One file per module imported by the three SUTs this lane runs:
-# `src/high_risk_recovery.rs`, `services::hang_forensics` and
-# `services::health_diagnostics`.
 ONE_HOP_IMPORTS = """defaults.json src/config.rs
     src/services/observability/mod.rs
     src/services/git/mod.rs src/services/platform/mod.rs
@@ -221,7 +218,6 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
 
     def test_recovery_code_and_shared_dependencies_select_the_lane(self) -> None:
         for path in (
-            "src/high_risk_recovery.rs",
             "src/services/hang_forensics.rs",
             "src/services/discord/tui_direct_pending_start.rs",
             "src/services/discord/placeholder_live_events/mod.rs",

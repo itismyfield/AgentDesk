@@ -17,10 +17,11 @@ import sys
 import tempfile
 import time
 
-from scripts.dev_instance import lease as pool_lease
+from scripts.dev_instance import lease as pool_lease, manifest
 from scripts.dev_instance.files import (AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError, instance_root,
                                         safe_absolute)
-from scripts.e2e.continuous import companion, inbox
+from scripts.dev_instance.profile import validate_profile
+from scripts.e2e.continuous import channel_lock, companion, inbox, plan, runner
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
 
@@ -52,14 +53,29 @@ def load_config(path):
     return config
 
 
+def validate_target(config, rotation):
+    cell = plan.agy_cell(rotation)
+    if cell is None:
+        raise InstanceError("the agy deployment needs an E-66 runner cell")
+    runner.settings(rotation)
+    profile = manifest.read_json(config["profile"])
+    validate_profile(profile)
+    if (profile["name"] != cell or rotation["resource"]["parents"] != profile["channels"]
+            or profile["bots"]["antigravity"] not in rotation["resource"]["bot_set"]):
+        raise InstanceError("agy profile and runner must declare the same cell, test channel and bot")
+    if cell == "agy-acp" and not profile.get("human_user"):
+        raise InstanceError("agy-acp smoke requires a test input author")
+
+
 def enqueue(config_path, request_id, head):
     """Queue one deploy request; a missing or switched-off config queues nothing."""
     try:
         config = load_config(config_path)
-    except (OSError, ValueError, InstanceError):
-        return {"status": "REJECTED", "reason": "agy cell config unavailable or invalid"}
-    if not config["enabled"]:
-        return {"status": "DISABLED"}
+        if not config["enabled"]:
+            return {"status": "DISABLED"}
+        validate_target(config, runner.resolve_config(config_path, config))
+    except (OSError, ValueError, TypeError, channel_lock.LeaseError):
+        return {"status": "REJECTED", "reason": "agy cell config, profile or rotation unavailable or invalid"}
     return companion.submit(str(config["state_dir"]), request_id, head)
 
 

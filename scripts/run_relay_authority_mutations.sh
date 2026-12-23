@@ -24,7 +24,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 readonly REPO_ROOT
 readonly TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target/relay-authority-mutations}"
 readonly LOCK_DIR="$REPO_ROOT/target/relay-authority-mutations.lock"
-readonly MUTATION_COUNT=7
+readonly MUTATION_COUNT=4
 readonly MODE="${RELAY_AUTHORITY_MUTATION_TEST_MODE:-cargo}"
 readonly FIXTURE_RUNNER="${RELAY_AUTHORITY_MUTATION_FIXTURE_RUNNER:-}"
 readonly SHARD_INDEX="${RELAY_AUTHORITY_MUTATION_SHARD_INDEX-0}"
@@ -64,16 +64,9 @@ readonly CRATE_NAME
 
 readonly TERMINAL_HANDOFF="src/services/discord/session_relay_sink/terminal_handoff.rs"
 readonly SESSION_RELAY_SINK="src/services/discord/session_relay_sink.rs"
-# Both S4 fence mutations target the engine-owned lease critical section.
-readonly WATCHER_FENCES="src/services/discord/health/relay_state.rs"
-readonly DESTRUCTIVE_CANCEL_GATE="src/services/discord/destructive_cancel_gate.rs"
-# The path filter selects these sources plus their judges and fixture owners. Other authority paths, e.g. rowless soft-terminal
-# delivery (its mutants die per PR in named target t5-c1), are listed with guard and reason in authority_surface of the targets json.
 readonly -a MUTATION_FILES=(
   "$TERMINAL_HANDOFF"
   "$SESSION_RELAY_SINK"
-  "$WATCHER_FENCES"
-  "$DESTRUCTIVE_CANCEL_GATE"
 )
 declare -a ORIGINAL_COPIES=()
 declare -a ORIGINAL_HASHES=()
@@ -426,29 +419,6 @@ register_mutation \
   $'formatting::watcher_completion_footer_anchor(\n                        last_chunk_anchor.as_ref(),\n                        msg_id,\n                        &relay_text,\n                    )' \
   $'formatting::watcher_completion_footer_anchor(\n                        None,\n                        msg_id,\n                        &relay_text,\n                    )' \
   'services::discord::session_relay_sink::delivery_orchestration_tests::relay_deliver_preserves_tail_anchor_and_observes_persisted_proof'
-
-# Bypass the delivery lease while retaining a compilable commit path.
-register_mutation \
-  S4-m5 "$WATCHER_FENCES" \
-  '                Some(fence) => fence.commit_if_permitted(commit),' \
-  '                Some(_fence) => Some(commit()),' \
-  'services::discord::tui_direct_pending_start::tests::stale_foreign_demote_refuses_only_a_live_identity_matched_delivery_lease' \
-  adk-discord
-
-# Let the terminal envelope bypass the relay frontier progress check.
-register_mutation \
-  S4-m6 "$DESTRUCTIVE_CANCEL_GATE" \
-  $'    let Some(expected_output_path) = snapshot.output_path.as_deref() else {' \
-  $'    if terminal_envelope_present(provider, snapshot) {\n        return DestructiveCancelGate::Allowed("terminal_envelope_present");\n    }\n    let Some(expected_output_path) = snapshot.output_path.as_deref() else {' \
-  'services::discord::destructive_cancel_gate::tests::terminal_envelope_does_not_outrank_relay_frontier_progress_on_reprobe' \
-  adk-discord
-
-# Release the judgment lock before destruction to expose a racing acquire.
-register_mutation \
-  S4-m7 "$WATCHER_FENCES" \
-  $'            #[cfg(any(test, feature = "test-support"))]\n            run_delivery_fence_permitted_hook_for_tests(self.site);\n            Some(commit())\n        })\n            }' \
-  $'            Some(())\n        })?;\n        #[cfg(any(test, feature = "test-support"))]\n        run_delivery_fence_permitted_hook_for_tests(self.site);\n        Some(commit())\n            }' \
-  'services::discord::tmux_watcher_registry_restore_tests::delivery_fence_judgment_and_destruction_are_atomic_against_a_racing_acquire'
 
 validate_shards
 printf 'MUTATION_SHARD index=%d total=%d count=%d ids=%s\n' \

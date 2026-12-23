@@ -223,8 +223,8 @@ impl ProcessIdentity {
     /// Three-state identity probe for replay barriers. Unlike [`Self::matches`],
     /// an unreadable identity for a still-present PID is `ProbeError`, not
     /// evidence that the original process exited.
-    #[cfg(unix)]
     pub fn probe(&self, pid: u32) -> ProcessIdentityProbe {
+        #[cfg(unix)]
         match unix_process_presence(pid) {
             ProcessGroupProbe::Gone => return ProcessIdentityProbe::GoneOrReused,
             ProcessGroupProbe::ProbeError => return ProcessIdentityProbe::ProbeError,

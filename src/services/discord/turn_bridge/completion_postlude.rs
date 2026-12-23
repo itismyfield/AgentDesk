@@ -32,8 +32,6 @@ pub(super) async fn run_completion_postlude(
     let final_session_status = ctx.final_session_status;
     let status_panel_started_at = ctx.status_panel_started_at;
     let mut has_queued_turns = ctx.has_queued_turns;
-    let defer_watcher_resume = ctx.defer_watcher_resume;
-    let can_chain_locally = ctx.can_chain_locally;
     let single_message_panel_footer_mode = ctx.single_message_panel_footer_mode;
     let is_external_input_tui_direct = ctx.is_external_input_tui_direct;
     let context_window_tokens = ctx.context_window_tokens;
@@ -66,8 +64,7 @@ pub(super) async fn run_completion_postlude(
     let spin_idx = state.spin_idx;
     let status_panel_generation = state.status_panel_generation;
     let preserve_inflight_for_cleanup_retry = state.preserve_inflight_for_cleanup_retry;
-    let tmux_last_offset = state.tmux_last_offset;
-    let watcher_delivery_pin = state.watcher_delivery_pin;
+
     let _watcher_owner_channel_id = state.watcher_owner_channel_id;
     let bridge_relay_delegated_to_watcher = state.bridge_relay_delegated_to_watcher;
     let is_prompt_too_long = state.is_prompt_too_long;
@@ -255,22 +252,6 @@ pub(super) async fn run_completion_postlude(
             "turn bridge withheld final idle status because status-panel completion edit did not commit"
         );
     }
-    if completion_r1.permits_channel_effects()
-        && !bridge_relay_delegated_to_watcher
-        && should_resume_watcher_after_turn(
-            defer_watcher_resume,
-            has_queued_turns,
-            can_chain_locally,
-        )
-        && let Some(offset) = tmux_last_offset
-    {
-        finalize_epilogue::resume_pinned_watcher(
-            &shared_owned.tmux_watchers,
-            watcher_delivery_pin.as_ref(),
-            offset,
-        );
-    }
-
     let should_record_final_turn = should_record_final_turn_transcript(
         is_prompt_too_long,
         resume_failure_detected,
@@ -970,9 +951,6 @@ pub(super) async fn run_completion_postlude(
         channel_id,
         provider,
         request_owner_name,
-        tmux_last_offset,
-        watcher_delivery_pin,
-        completion_r4.permits_channel_effects(),
     )
     .await;
 

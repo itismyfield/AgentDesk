@@ -2,84 +2,16 @@
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::{
-    delete_stale_thread_cleanup_row_pg, disconnect_stale_fixed_working_session_pg,
-    load_stale_fixed_working_sessions_pg, load_stale_thread_cleanup_rows_pg,
-    thread_session_exists_pg,
+    delete_stale_thread_cleanup_row_pg, load_stale_thread_cleanup_rows_pg, thread_session_exists_pg,
 };
 use crate::db::session_agent_resolution::parse_thread_channel_id_from_session_key;
-use crate::domain::host_observation::{HostKind, HostKindMarker};
-use crate::domain::session_identity::SessionIdentity;
-use crate::services::session_host::{self, HostLiveness, HostSessionRef, host_for};
-use crate::services::{platform::tmux::session_presence, session_host::SessionPresence};
-
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::session_host::SessionPresence;
+use crate::services::session_selector_validity::idle_cleanup_session_is_unoccupied;
 use crate::services::tui_o::store::thread_children::ChildStore;
 
-/// Disconnect local stale fixed-channel working sessions confirmed dead by host
-/// ownership, host/process/tmux liveness, and caller occupancy checks.
-pub async fn gc_stale_fixed_working_sessions_filtered_pg(
-    pool: &PgPool,
-    mut allow: impl FnMut(Option<&str>, &str) -> bool,
-) -> usize {
-    let rows = load_stale_fixed_working_sessions_pg(pool).await;
-    let host = crate::services::platform::session_host_label();
-    let mut cleared = 0;
-    for row in rows {
-        let Some(identity) = SessionIdentity::parse(&row.session_key) else {
-            continue;
-        };
-        let provider = row.provider.as_deref();
-        let key_provider = identity.provider_from_key.as_deref();
-        if identity.host != host
-            || key_provider.is_some_and(|key_provider| provider != Some(key_provider))
-            || !allow(provider, &identity.tmux_name)
-        {
-            continue;
-        }
-        let tmux = identity.tmux_name;
-        let dead = tokio::task::spawn_blocking(move || {
-            let marker = session_host::read_host_kind_marker(&tmux);
-            matches!(
-                marker,
-                HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux | HostKind::Process)
-            ) && !crate::services::session_backend::process_session_is_alive(&tmux)
-                && host_for(HostKind::Tmux).liveness(HostSessionRef::tmux(&tmux))
-                    == HostLiveness::DeadOrAbsent
-        })
-        .await
-        .unwrap_or(false);
-        if dead {
-            cleared += disconnect_stale_fixed_working_session_pg(
-                pool,
-                &row.session_key,
-                row.active_dispatch_id.as_deref(),
-            )
-            .await;
-        }
-    }
-    cleared
-}
-
 pub async fn gc_stale_thread_sessions_pg(pool: &PgPool, children: &impl ChildStore) -> Vec<String> {
-    gc_stale_thread_sessions_retiring_pg(pool, probe_locally_owned_tmux, children).await
-}
-
-async fn probe_locally_owned_tmux(key: String) -> SessionPresence {
-    tokio::task::spawn_blocking(move || {
-        let Some(tmux_name) = crate::domain::session_identity::tmux_name_from_session_key(&key)
-        else {
-            return SessionPresence::ProbeFailed;
-        };
-        // Missing on this host says nothing about a remote owner's tmux.
-        let marker = session_host::current_tmux_owner_marker();
-        if !std::fs::read_to_string(crate::services::tmux_common::tmux_owner_path(&tmux_name))
-            .is_ok_and(|owner| owner.trim() == marker)
-        {
-            return SessionPresence::ProbeFailed;
-        }
-        session_presence(&tmux_name)
-    })
-    .await
-    .unwrap_or(SessionPresence::ProbeFailed)
+    collect(pool, |_| async { true }, children).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -91,6 +23,7 @@ where
     gc_stale_thread_sessions_retiring_pg(pool, probe, &()).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn gc_stale_thread_sessions_retiring_pg<F, Fut>(
     pool: &PgPool,
     probe: F,
@@ -99,6 +32,22 @@ pub async fn gc_stale_thread_sessions_retiring_pg<F, Fut>(
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = SessionPresence>,
+{
+    collect(
+        pool,
+        |key| {
+            let result = probe(key);
+            async move { result.await == SessionPresence::Missing }
+        },
+        children,
+    )
+    .await
+}
+
+async fn collect<F, Fut>(pool: &PgPool, witness: F, children: &impl ChildStore) -> Vec<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = bool>,
 {
     let candidates = match load_stale_thread_cleanup_rows_pg(pool).await {
         Ok(rows) => rows,
@@ -114,12 +63,10 @@ where
         let Some(key) = row.session_key.clone() else {
             continue;
         };
-        if !crate::services::tmux_turn_liveness::cleanup_row_is_unoccupied_pg(pool, &key, &row)
-            .await
-        {
+        if !row.record_deletable() || !idle_cleanup_session_is_unoccupied(pool, &key).await {
             continue;
         }
-        if probe(key.clone()).await != SessionPresence::Missing {
+        if !witness(key.clone()).await {
             continue;
         }
         // Pinned before the delete, so an input that arrives after it stales the request.

@@ -6,5 +6,3 @@
 mod codex_herdr_turn_restart_resume;
 #[cfg(unix)]
 mod herdr_handoff_tests;
-#[cfg(unix)]
-mod pinned_tmux_tests;

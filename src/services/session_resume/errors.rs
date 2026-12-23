@@ -10,10 +10,6 @@ impl ResumeRebindError {
                 StatusCode::NOT_FOUND,
                 Json(json!({"error": "session not found"})),
             ),
-            ResumeRebindError::TargetBoundElsewhere => (
-                StatusCode::CONFLICT,
-                Json(json!({"error": "다른 채널에 이미 연결된 Claude 세션 ID입니다."})),
-            ),
             ResumeRebindError::ActiveTurn => (
                 StatusCode::CONFLICT,
                 Json(json!({
@@ -52,18 +48,6 @@ impl ResumeRebindError {
                     "error": format!(
                         "세션 {}은(는) Claude Code background 세션으로 실행 중이라 이어받을 수 없어요. 터미널에서 `claude agents`로 그 세션을 찾아 종료한 뒤 /resume을 다시 시도해 주세요.",
                         id.chars().take(8).collect::<String>()
-                    )
-                })),
-            ),
-            ResumeRebindError::TargetCwdMissing(path) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({"error": format!("target cwd does not exist: {path}")})),
-            ),
-            ResumeRebindError::AutoUnsupportedProvider(provider) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({
-                    "error": format!(
-                        "auto previous-session selection is only supported for Claude; provider={provider}. Pass an explicit session_id."
                     )
                 })),
             ),

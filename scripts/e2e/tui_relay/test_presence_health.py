@@ -181,11 +181,11 @@ class PresenceHealth(unittest.TestCase):
                     patch.object(driver, "_assert_health_target_idle", return_value={"status": "idle"}) as idle:
                 result = driver._assert_health_once("http://offline.invalid", dict(
                     require_status=["degraded"], allowed_degraded_reasons=[PREFIX], global_active_max=maximum),
-                    channel_id=TARGET, cell="claude-tui")
+                    channel_id=TARGET, cell="claude-pipe")
                 self.assertEqual(result["global_active"], 0)
                 self.assertEqual([c.args[1] for c in read.call_args_list], ["/api/health", "/api/health/detail"])
                 if maximum == 0:
-                    idle.assert_called_once_with(detail, channel_id=TARGET, cell="claude-tui")
+                    idle.assert_called_once_with(detail, channel_id=TARGET, cell="claude-pipe")
                 else:
                     idle.assert_not_called()
 
@@ -195,7 +195,7 @@ class PresenceHealth(unittest.TestCase):
                 patch.object(driver, "_boot_incarnation", side_effect=["before", "after"]), \
                 patch.object(driver, "wait_for_health") as wait:
             driver.restart_dcserver_for_e2e(target="dev", args=SimpleNamespace(restart_script=None),
-                base_url="http://offline.invalid", cell="claude-tui", channel_id=TARGET,
+                base_url="http://offline.invalid", cell="claude-pipe", channel_id=TARGET,
                 require_status=("degraded",), allowed_degraded_reasons=(PREFIX,))
         self.assertEqual(wait.call_args.kwargs["target_channel"], TARGET)
 

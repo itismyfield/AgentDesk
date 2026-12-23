@@ -2,10 +2,6 @@ use super::*;
 
 const SNAPSHOT_CHANGED: &str = "registration snapshot changed; rediscover before retry";
 
-pub fn snapshot_changed(error: &HookSessionUpsertError) -> bool {
-    matches!(error, HookSessionUpsertError::Conflict(conflict) if conflict.message == SNAPSHOT_CHANGED)
-}
-
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
 pub struct RegistrationSnapshot {
     pub id: i64,

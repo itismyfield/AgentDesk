@@ -24,9 +24,6 @@ fn intake_post_and_edit_expose_processing_not_standalone_dots() {
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
         let content = body["content"].as_str().unwrap();
         assert_eq!(content, "⠋ 계속 처리 중");
-        assert!(
-            crate::services::discord::placeholder_sweeper::is_message_still_placeholder(content)
-        );
         assert!(!matches!(content.trim(), "..." | "…"));
     }
 }

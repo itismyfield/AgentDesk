@@ -30,7 +30,7 @@ class ContinuousCatalogTests(unittest.TestCase):
 
     def scenario(self, filename='one.yaml', identifier='E-1'):
         path = self.scenarios / filename
-        path.write_text(f'id: {identifier}\ncoverage_class: live\ncells: [claude-tui]\n')
+        path.write_text(f'id: {identifier}\ncoverage_class: live\ncells: [claude-herdr]\n')
         return path
 
     def test_check_detects_drift_without_writing_then_regenerates_only_catalog(self):
@@ -45,7 +45,7 @@ class ContinuousCatalogTests(unittest.TestCase):
         plan = json.loads(self.manifest.read_text())
         self.assertEqual(plan.pop('scenario_catalog'), {'E-1': dict(
             path='yaml/one.yaml', sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
-            coverage_class='live', cells=['claude-tui'])})
+            coverage_class='live', cells=['claude-herdr'])})
         self.assertEqual(plan, {k: v for k, v in self.original.items() if k != 'scenario_catalog'})
         stable = self.manifest.read_bytes()
         self.assertEqual(self.cli('--check').returncode, 0)

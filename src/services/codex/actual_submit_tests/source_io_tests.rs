@@ -1,5 +1,3 @@
-//! Test-only consumer reads and cursor commits, keyed by the opened native file identity.
-
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;

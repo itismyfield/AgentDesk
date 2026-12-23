@@ -70,21 +70,6 @@ fn prepare(channel: Option<u64>, requested: &str, lost: Lost<'_>) -> Option<Noti
     })
 }
 
-pub(super) fn announce(
-    pool: Option<&sqlx::PgPool>,
-    channel: Option<u64>,
-    requested: &str,
-    lost: Lost<'_>,
-) {
-    let Some(notice) = prepare(channel, requested, lost) else {
-        return;
-    };
-    let (Some(pool), Ok(runtime)) = (pool, tokio::runtime::Handle::try_current()) else {
-        return;
-    };
-    enqueue_before_launch(&runtime, pool, notice);
-}
-
 pub(super) fn announce_herdr(
     runtime: &tokio::runtime::Handle,
     (pool, channel): (&sqlx::PgPool, u64),

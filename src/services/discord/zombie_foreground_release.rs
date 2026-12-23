@@ -289,8 +289,6 @@ mod cancel_backstop_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::host_liveness::readiness_is_structurally_idle;
-    use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 
     fn zombie() -> ZombieForegroundEvidence {
         ZombieForegroundEvidence {
@@ -374,20 +372,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_terminal_tmux_readiness_counts_as_structurally_idle() {
-        assert!(readiness_is_structurally_idle(
-            IndependentTmuxReadiness::Missing
-        ));
-        assert!(readiness_is_structurally_idle(
-            IndependentTmuxReadiness::ReadyForInput
-        ));
-        assert!(
-            !readiness_is_structurally_idle(IndependentTmuxReadiness::LiveOrAmbiguous),
-            "probe failure and streaming panes must fail closed"
-        );
-    }
-
     mod fixtures {
         use std::sync::Arc;
         use std::sync::atomic::Ordering;
@@ -399,8 +383,10 @@ mod tests {
         use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
         use super::super::{ZombieForegroundVerdict, release_zombie_foreground_turn};
-        #[cfg(unix)]
-        use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        use crate::services::process::reaping::{CommandReapExt, ReapingChild};
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        use std::process::{Command, Stdio};
 
         const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
@@ -455,88 +441,63 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn unmeasured_session_keeps_foreground_until_a_later_idle_probe() {
+        async fn unmeasured_session_keeps_foreground_without_terminal_evidence() {
             let tmp = tempfile::tempdir().unwrap();
             let _root = isolated_runtime_root(&tmp);
-            #[cfg(unix)]
-            let _tmux = missing_tmux_fixture(&tmp);
             let provider = ProviderKind::Claude;
-            let mut wrongly_released = Vec::new();
-            for (i, name) in [None, Some(""), Some(" \t\n")].into_iter().enumerate() {
-                let channel_id = ChannelId::new(6_037_001 + i as u64);
-                let shared = crate::services::discord::make_shared_data_for_tests();
-                let token = seed_zombie_channel(&shared, &provider, channel_id, true).await;
-                *token.tmux_binding.lock().unwrap() = name.map(|name| {
-                    crate::services::provider::cancel_token_cleanup::authority::TmuxBinding::NameOnly {
-                        name: name.to_string(),
-                    }
-                });
-                let outcome = release_zombie_foreground_turn(
-                    &shared,
-                    &provider,
-                    channel_id,
-                    "test/unmeasured",
-                )
-                .await;
-                if outcome.verdict != Some(ZombieForegroundVerdict::HoldTuiNotIdle) {
-                    wrongly_released.push(name);
-                    continue;
-                }
-                assert!(!outcome.released);
-                assert!(!outcome.queue_kickoff_scheduled);
-                let snapshot = shared.mailbox(channel_id).snapshot().await;
-                assert!(
-                    snapshot
-                        .cancel_token
-                        .as_ref()
-                        .is_some_and(|active| Arc::ptr_eq(active, &token))
-                );
-                assert_eq!(snapshot.intervention_queue.len(), 1);
-                assert!(
-                    !tmp.path().join("tmux.calls").exists(),
-                    "an unbound token must not probe tmux"
-                );
-                #[cfg(unix)]
-                {
-                    token.bind_unmanaged_session_name(&format!("AgentDesk-claude-unmeasured-{i}"));
-                    let outcome = release_zombie_foreground_turn(
-                        &shared,
-                        &provider,
-                        channel_id,
-                        "test/rebound",
-                    )
-                    .await;
-                    assert!(
-                        outcome.released,
-                        "a measured missing pane remains terminal evidence"
-                    );
-                    assert!(outcome.queue_kickoff_scheduled);
-                    assert!(
-                        std::fs::read_to_string(tmp.path().join("tmux.calls"))
-                            .unwrap()
-                            .contains("has-session")
-                    );
-                    std::fs::remove_file(tmp.path().join("tmux.calls")).unwrap();
-                }
-            }
-            assert!(
-                wrongly_released.is_empty(),
-                "unmeasured sessions released: {wrongly_released:?}"
+            let channel_id = ChannelId::new(6_037_001);
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let token = seed_zombie_channel(&shared, &provider, channel_id, true).await;
+            let outcome =
+                release_zombie_foreground_turn(&shared, &provider, channel_id, "unmeasured").await;
+            assert_eq!(
+                outcome.verdict,
+                Some(ZombieForegroundVerdict::HoldTuiNotIdle)
             );
+            assert!(!outcome.released);
+            assert!(!outcome.queue_kickoff_scheduled);
+            let snapshot = shared.mailbox(channel_id).snapshot().await;
+            assert!(
+                snapshot
+                    .cancel_token
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &token))
+            );
+            assert_eq!(snapshot.intervention_queue.len(), 1);
         }
 
-        #[cfg(unix)]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        fn registered_child(token: &CancelToken) -> ReapingChild {
+            let child = Command::new("/bin/cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn_reaping()
+                .unwrap();
+            token.store_child_pid(child.id());
+            child
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn zombie_foreground_turn_is_released_and_the_queue_survives() {
             let tmp = tempfile::tempdir().unwrap();
             let _root = isolated_runtime_root(&tmp);
-            let _tmux = missing_tmux_fixture(&tmp);
 
             let provider = ProviderKind::Claude;
             let channel_id = ChannelId::new(5_176_001);
             let shared = crate::services::discord::make_shared_data_for_tests();
             let token = seed_zombie_channel(&shared, &provider, channel_id, true).await;
-            token.bind_unmanaged_session_name("AgentDesk-claude-measured-zombie");
+            let mut child = registered_child(&token);
+            assert_eq!(
+                super::super::tui_structurally_idle(&provider, &token),
+                Some(false)
+            );
+            let live =
+                release_zombie_foreground_turn(&shared, &provider, channel_id, "test/live").await;
+            assert_eq!(live.verdict, Some(ZombieForegroundVerdict::HoldTuiNotIdle));
+            assert!(!live.released);
+            drop(child.stdin.take());
+            assert!(child.wait().unwrap().success());
 
             let outcome =
                 release_zombie_foreground_turn(&shared, &provider, channel_id, "test/stop").await;
@@ -569,19 +530,11 @@ mod tests {
         async fn uncancelled_live_turn_keeps_its_foreground_slot() {
             let tmp = tempfile::tempdir().unwrap();
             let _root = isolated_runtime_root(&tmp);
-            #[cfg(unix)]
-            let _tmux = missing_tmux_fixture(&tmp);
 
             let provider = ProviderKind::Claude;
             let channel_id = ChannelId::new(5_176_002);
             let shared = crate::services::discord::make_shared_data_for_tests();
             let token = seed_zombie_channel(&shared, &provider, channel_id, false).await;
-            token.bind_unmanaged_session_name("AgentDesk-claude-measured-uncancelled");
-            #[cfg(unix)]
-            assert_eq!(
-                super::super::tui_structurally_idle(&provider, &token),
-                Some(true)
-            );
 
             let outcome =
                 release_zombie_foreground_turn(&shared, &provider, channel_id, "test/stop").await;
@@ -605,19 +558,11 @@ mod tests {
         async fn cancelled_turn_with_live_bridge_keeps_its_foreground_slot() {
             let tmp = tempfile::tempdir().unwrap();
             let _root = isolated_runtime_root(&tmp);
-            #[cfg(unix)]
-            let _tmux = missing_tmux_fixture(&tmp);
 
             let provider = ProviderKind::Claude;
             let channel_id = ChannelId::new(5_176_003);
             let shared = crate::services::discord::make_shared_data_for_tests();
             let token = seed_zombie_channel(&shared, &provider, channel_id, true).await;
-            token.bind_unmanaged_session_name("AgentDesk-claude-measured-bridge");
-            #[cfg(unix)]
-            assert_eq!(
-                super::super::tui_structurally_idle(&provider, &token),
-                Some(true)
-            );
             let _bridge = token.native_stop.register_bridge();
 
             let outcome =

@@ -36,7 +36,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | `src/services/discord/router/` | Message intake, thread binding, dispatch guard, control intent parsing. |
 | `src/services/discord/turn_bridge/` | Turn execution lifecycle, completion guard, retry handling, memory capture. |
 | `src/services/discord/session_runtime.rs` | Session bootstrap, path/worktree resolution, per-channel session state. |
-| `src/services/discord/tmux.rs` | Watcher lifecycle and restore. |
+| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) | Watcher lifecycle and restore. |
 | `src/services/discord/recovery_engine.rs` | Restart-time inflight turn recovery. |
 | `src/services/discord/placeholder_controller/queued_card_gate.rs` | #5035: sole enforcement point for destroying a channel's queued `📬` card. Evaluates contract G (G1 ∧ G2) under the channel persist lock over the whole mailbox queue and hands out a `QueuedCardTeardown` token no other module can construct. |
 | `src/services/discord/gateway.rs` / `discord_io.rs` / `queue_io.rs` | Discord gateway bridge and outbound/inbound message plumbing. |
@@ -81,10 +81,10 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 
 ### Session died or output stopped
 
-1. `src/services/discord/tmux.rs` — watcher, session kill, resume, orphan handling.
+1. `src/services/discord/recovery_engine/herdr_reader.rs` — exact Herdr execution reattachment and retirement.
 2. `src/services/discord/turn_stop/mod.rs` — active turn cancellation and provider interruption.
-3. `src/services/tmux_diagnostics.rs` / `src/services/process.rs` — exit diagnostics and process-tree cleanup.
-4. `src/services/discord/recovery_engine.rs` — restart-time restoration.
+3. `src/services/discord/herdr_terminate.rs` — Herdr pane termination and durable row retirement.
+4. `src/services/process.rs` — nonterminal provider process-tree cleanup.
 
 ### Worktree or cwd is wrong
 

@@ -41,7 +41,7 @@ async fn bridge(
         token.clone()
     };
     assert!(
-        crate::services::discord::mailbox_try_start_turn_kinded(
+        crate::services::discord::mailbox_ops::mailbox_try_start_turn_kinded(
             &shared,
             channel,
             owner,
@@ -84,8 +84,6 @@ async fn bridge(
         final_session_status: "idle",
         status_panel_started_at: 0,
         has_queued_turns: false,
-        defer_watcher_resume: true,
-        can_chain_locally: false,
         single_message_panel_footer_mode:
             crate::services::discord::single_message_panel::footer_mode_enabled(case.single),
         is_external_input_tui_direct: false,
@@ -96,7 +94,6 @@ async fn bridge(
         turn_start: std::time::Instant::now(),
     };
     let state = CompletionPostludeState {
-        watcher_delivery_pin: None,
         full_response: "answer".into(),
         user_text_owned: "question".into(),
         role_binding: None,
@@ -119,7 +116,6 @@ async fn bridge(
         status_panel_generation: 0,
         preserve_inflight_for_cleanup_retry: true,
         body_held_for_child_writer: false,
-        tmux_last_offset: None,
         watcher_owner_channel_id: channel,
         bridge_relay_delegated_to_watcher: false,
         is_prompt_too_long: false,

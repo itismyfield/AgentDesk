@@ -437,6 +437,38 @@ class ClaudeLoginTests(TestCase):
                               (root / 'runtime/agentdesk').exists()), (4, 'BLOCKED', False, False))
         return up
 
+    def test_codex_standalone_release_is_admitted_only_in_the_slot_hosts_installation(self):
+        from scripts.dev_instance.config import codex_slot_dir, host_codex_login
+
+        home = self.fixture.home
+        root = self.fixture.base / self.fixture.instance_id
+        slot = codex_slot_dir(home, 1)
+        slot.mkdir(mode=0o700, parents=True)
+        (slot / "auth.json").write_bytes(b"synthetic test login")
+        (slot / "auth.json").chmod(0o600)
+        release = ".codex/packages/standalone/releases/0.179.0/bin/codex"
+        cli = home / release
+        cli.parent.mkdir(parents=True)
+        cli.write_bytes(bytes.fromhex("7f454c46"))
+        cli.chmod(0o700)
+        launcher = home / ".local/bin/codex"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.symlink_to(cli)
+        with patch('scripts.dev_instance.config.discover_codex_cli', return_value=str(cli)):
+            login = host_codex_login(home, 1, root)
+        for location in (home / ".codex/tmp/bin/codex", home / "other" / release,
+                         cli.with_name("codex-wrapper"), cli.parent.parent / "codex",
+                         cli.parent.parent.parent / ".cache/bin/codex"):
+            location.parent.mkdir(parents=True, exist_ok=True)
+            location.write_bytes(cli.read_bytes())
+            location.chmod(0o700)
+            with self.subTest(path=location), self.assertRaises(InstanceError):
+                self.fixture.prepare(codex_login={**login, "cli": str(location)})
+        manifest = self.fixture.prepare(codex_login=login)
+        self.assertEqual(host_codex_login(home, 1, root), login)
+        self.assertEqual(child_environment(manifest, {})["AGENTDESK_CODEX_PATH"], str(cli))
+        self.assertEqual(validate(self.fixture.base, root.name, {})["codex_login"], login)
+
     def test_codex_test_slot_blocks_until_login_and_isolates_codex_home(self):
         import contextlib
         import io
