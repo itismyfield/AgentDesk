@@ -59,7 +59,7 @@ impl Script {
 
     fn notified(&mut self, id: &str) -> DateTime<Utc> {
         self.notice(id);
-        self.answer(&format!("{id}-answer"), &format!("{id} reply"));
+        self.answer(&format!("{id}-answer"), &format!("{id}\0 reply"));
         self.close()
     }
 
