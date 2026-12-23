@@ -246,7 +246,7 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
         provider,
     };
     tmux.take_calls();
-    let status = deferred_status(&api, &data, channel, false).await;
+    let status = deferred_report(&api, &data, channel, false, false).await;
     assert!(status.contains("- tmux: `unsupported-host`"), "{status}");
     assert!(status.contains("- cwd: `없음`"), "{status}");
     assert_eq!(tmux.take_calls(), Vec::<String>::new());

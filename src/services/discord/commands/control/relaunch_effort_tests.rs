@@ -238,7 +238,7 @@ async fn effort_off_the_local_tui_is_refused_with_the_setting_kept_pg() {
         .insert(key, "ultracode".into());
     drop(settings);
     assert_eq!(fx.effort().await, None, "an unknown level is not launched");
-    let _tui = HostingConfig::tui();
+    let _tui = HostingConfig::tui(&["claude"]);
     fx.tmux.mark_missing();
     let set = TestEnvVarGuard::set_value_after_shared_test_env_lock;
     let _inherited = set("CLAUDE_CODE_EFFORT_LEVEL", std::ffi::OsStr::new("max"));
