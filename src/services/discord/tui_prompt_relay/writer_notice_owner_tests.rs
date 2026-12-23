@@ -72,7 +72,7 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
                     &prompt,
                     channel,
                     &decision,
-                    observation,
+                    observation.as_ref(),
                 ),
             )
             .await
@@ -172,7 +172,7 @@ async fn a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_ta
                     &prompt,
                     channel,
                     &decision,
-                    observation,
+                    observation.as_ref(),
                 ),
             )
             .await
