@@ -574,27 +574,60 @@ class Plan(Fixture):
             self.assertEqual([o for o in ci["overrides"] if "retries" in o or "flaky-result" in o], [])
             self.assertEqual(cfg["default"]["retries"], 0)
 
-    def test_worker_config_preserves_the_narrow_shared_fixture_group(self):
+    def test_worker_config_preserves_the_two_narrow_serial_groups(self):
         import tomllib
 
         base = tomllib.loads(BASE_CONFIG)
-        group = [o for o in base["profile"]["ci"]["overrides"] if "test-group" in o]
-        self.assertEqual(base["test-groups"]["shared-fixture"]["max-threads"], 1)
-        self.assertEqual([o["test-group"] for o in group], ["shared-fixture"])
-        self.assertNotEqual(group[0]["filter"], "all()")
-        self.assertIn("test(/_pg$/)", group[0]["filter"])
+        groups = [o for o in base["profile"]["ci"]["overrides"] if "test-group" in o]
+        self.assertEqual(base["test-groups"], {"serial-pg": {"max-threads": 1}, "serial-other": {"max-threads": 1}})
+        self.assertEqual([o["test-group"] for o in groups], ["serial-pg", "serial-other"])
+        for override in groups:
+            self.assertNotEqual(override["filter"], "all()")
+            self.assertIn("test(/_pg$/)", override["filter"])
         plan = self.plan_ok(self.NAMES, workers=2)
         for worker in plan["workers"]:
             cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
             self.assertEqual(cfg["test-groups"], base["test-groups"])
-            self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], group)
+            self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], groups)
+
+    def test_base_config_splits_serial_tests_by_pg_and_keeps_parallel_tests_out(self):
+        from nextest_base_config import base_config
+
+        pg = {(BIN, "services::discord::router::a_pg"), (BIN, "services::discord::commands::b_pg"),
+              ("adk-discord", "services::discord::turn_bridge::c_pg"), ("adk-runtime", "services::tmux::d_pg")}
+        other = {(BIN, "services::discord::router::a"), (BIN, "voice::b_pg_shape"),
+                 ("adk-discord", "services::discord::c"), ("adk-runtime", "services::tui_input::d")}
+        parallel = {(BIN, "services::store::e_pg"), ("adk-store", "db::f_pg"),
+                    ("adk-base", "utils::dag::g"), ("adk-runtime", "services::task_completion_v1::h")}
+        _, serial, _ = base_config(BASE_CONFIG, pg | other | parallel)
+        self.assertEqual(list(serial), [pg, other])
+
+    def test_plan_balances_each_serial_group_on_its_own(self):
+        pg = {f"services::discord::router::p{i}_pg": 100 for i in range(2)}
+        other = {f"services::discord::router::o{i}": 60 for i in range(4)}
+        times = pg | other
+        plan = self.plan_ok(list(times), workers=2, timings=[junit([(n, "", s) for n, s in times.items()])])
+        for group, seconds in ((pg, 100), (other, 120)):
+            self.assertEqual([sum(group.get(n, 0) for _, n in w["tests"]) for w in plan["workers"]], [seconds] * 2)
+        expected = round(120 + 2 * nci.PER_TEST_OVERHEAD, 3)
+        self.assertEqual([w["expected_seconds"] for w in plan["workers"]], [expected] * 2)
+
+    def test_lpt_minimizes_the_longest_serial_group_instead_of_their_sum(self):
+        pg = {(BIN, "p0"): 100.0, (BIN, "p1"): 40.0, (BIN, "p2"): 40.0}
+        other = {(BIN, "o0"): 50.0, (BIN, "o1"): 50.0, (BIN, "o2"): 10.0}
+        buckets, loads = nci.lpt(pg | other, 2, serial=(set(pg), set(other)), test_threads=4)
+        self.assertEqual(buckets, [
+            [(BIN, "o1"), (BIN, "p0")],
+            [(BIN, "o0"), (BIN, "o2"), (BIN, "p1"), (BIN, "p2")],
+        ])
+        self.assertEqual(loads, [100.0, 80.0])
 
     def test_unknown_group_filter_warns_and_only_unassigned_tests_default_to_serial(self):
         base = BASE_CONFIG.split("[[profile.ci.overrides]]", 1)[0]
         self.write("future.toml", base +
                    "[test-groups.free]\nmax-threads = 4\n"
                    "[[profile.ci.overrides]]\nfilter = 'test(=long)'\ntest-group = 'free'\n"
-                   "[[profile.ci.overrides]]\nfilter = 'package(=agentdesk)'\ntest-group = 'shared-fixture'\n")
+                   "[[profile.ci.overrides]]\nfilter = 'package(=agentdesk)'\ntest-group = 'serial-other'\n")
         times = {"long": 60, "a": 20, "b": 20, "c": 20}
         report = junit([(n, "", s) for n, s in times.items()])
         plan, err = self.plan(list(times), workers=2, timings=[report], base="future.toml")
@@ -613,7 +646,7 @@ class Plan(Fixture):
             (BIN, "p2"): 30.0,
             (BIN, "p3"): 30.0,
         }
-        buckets, loads = nci.lpt(weights, 2, serial=serial_ids, test_threads=4)
+        buckets, loads = nci.lpt(weights, 2, serial=(serial_ids,), test_threads=4)
         self.assertEqual(buckets, [
             [(BIN, "p2"), (BIN, "s0")],
             [(BIN, "p0"), (BIN, "p1"), (BIN, "p3"), (BIN, "s1")],
@@ -638,7 +671,7 @@ class Plan(Fixture):
 
         for bad in (0, -2, True):
             with self.assertRaisesRegex(nci.PlanError, "test_threads"):
-                nci.lpt(weights, 2, serial=serial_ids, test_threads=bad)
+                nci.lpt(weights, 2, serial=(serial_ids,), test_threads=bad)
 
     def test_lpt_mixed_serial_and_parallel_tie_breaking_is_deterministic(self):
         serial_ids = {(BIN, "s0"), (BIN, "s1")}
@@ -650,8 +683,8 @@ class Plan(Fixture):
             (BIN, "p2"): 20.0,
             (BIN, "p3"): 20.0,
         }
-        forward = nci.lpt(weights, 2, serial=serial_ids, test_threads=4)
-        reverse = nci.lpt(dict(reversed(list(weights.items()))), 2, serial=serial_ids, test_threads=4)
+        forward = nci.lpt(weights, 2, serial=(serial_ids,), test_threads=4)
+        reverse = nci.lpt(dict(reversed(list(weights.items()))), 2, serial=(serial_ids,), test_threads=4)
         self.assertEqual(forward, reverse)
         buckets, loads = forward
         self.assertEqual(buckets, [
