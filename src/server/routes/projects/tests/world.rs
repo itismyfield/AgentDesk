@@ -282,6 +282,12 @@ impl World {
         let discord = MockDiscord::start_with(Arc::new(move |method, path| {
             let path = path.strip_prefix("/api/v10/channels/")?;
             let (id, kind, parent) = match path.strip_suffix("/threads") {
+                Some("4040") => {
+                    return Some((
+                        403,
+                        json!({"code": 50013, "message": "Missing Permissions"}),
+                    ));
+                }
                 Some(parent) => {
                     let thread = threads.fetch_add(1, Ordering::SeqCst).to_string();
                     (thread, 11, Some(parent))

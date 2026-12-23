@@ -78,6 +78,60 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
 }
 
 #[tokio::test]
+async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg() {
+    const LATE: &str = "UPDATE stage_runs SET evidence = evidence
+         || jsonb_build_object('error_at', NOW() - INTERVAL '11 minutes') WHERE id = $1";
+    let world = World::open().await;
+    world.channels(json!({"codex": "4040"})).await;
+    let server = world.serve(SOON);
+    let writer = json!({"agent": "lab-agent", "provider": "codex"});
+    world.project("code", writer).await;
+    let refused = async |id: &str| {
+        let item = world.status("code", id, "running").await;
+        let last = |runs: &Value| {
+            let mut runs = runs.as_array().unwrap().iter();
+            let last = runs.find(|run| run["item_uid"] == item["uid"]);
+            last.is_some_and(|run| {
+                run["outcome"].is_null() && run["evidence"]["error"] == "Missing Permissions"
+            })
+        };
+        world.until("/project-runs", "runs", last).await;
+        world.runs(&item).await.pop().unwrap()
+    };
+    let ended = async |run: &Value, outcome: &str| {
+        let path = format!("/project-runs/{}", run["id"].as_str().unwrap());
+        let ended = |run: &Value| run["outcome"] == outcome;
+        world.until(&path, "run", ended).await;
+    };
+    for id in ["first", "then"] {
+        world.add("code", id, "초안").await;
+    }
+    let (first, then) = (refused("first").await, refused("then").await);
+
+    let after = json!({"expected_revision": 1, "depends_on": ["first"]});
+    let path = "/projects/code/items/then";
+    world.site.done("PATCH", path, after).await;
+    ended(&then, "cancelled").await;
+
+    let stop = json!({"mode": "finish", "reason": "점검"});
+    world.site.done("POST", "/projects/code/stop", stop).await;
+    let stopped = |project: &Value| project["control"] == "stopped";
+    world.until("/projects/code", "project", stopped).await;
+    ended(&first, "cancelled").await;
+
+    let resume = json!({"reason": "끝"});
+    world
+        .site
+        .done("POST", "/projects/code/resume", resume)
+        .await;
+    let again = refused("first").await;
+    assert_ne!(again["id"], first["id"]);
+    world.sql(LATE, &again).await;
+    ended(&again, "errored").await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_restart_never_starts_the_same_run_twice_pg() {
     let mut world = World::open().await;
     world.flag("land-fix.hold");

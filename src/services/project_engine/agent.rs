@@ -101,11 +101,19 @@ impl Engine {
             }
             *slots -= 1;
         }
+        let running = open.project.control == Control::Running;
         if evidence["turn_id"].is_null() {
-            return self.speak(config, open, run, by).await;
+            let dropped = !running || evidence["released"] == true && run.started_at.is_none();
+            if dropped && !evidence["error"].is_null() {
+                let why = "턴을 시작하기 전에 조건이 바뀌었습니다.";
+                return end(&self.pool, config, run, Outcome::Cancelled, why).await;
+            }
+            return match self.speak(config, open, run, by).await {
+                Err(error) => self.refused(config, run, error).await,
+                spoken => spoken,
+            };
         }
         let told = work::feedback(&open.case, run).len();
-        let running = open.project.control == Control::Running;
         let late = running && told > evidence["told"].as_u64().unwrap_or_default() as usize;
         let due = run.check_after.is_none_or(|at| at <= open.case.now);
         let (say, asked) = if late {
@@ -190,40 +198,34 @@ impl Engine {
             prompt: work::prompt(open, &run, agent),
             origin_id: origin(&run),
         };
-        let started = bots.start_agent_turn(&target, request).await;
-        mark(&self.pool, config, &run, |run, now| match &started {
-            Ok(turn) => {
-                run.evidence["turn_id"] = json!(turn.turn_id);
-                run.evidence["told"] = json!(told);
-                run.evidence["error"] = Value::Null;
-                run.evidence["error_at"] = Value::Null;
-                run.state = State::Started;
-                run.started_at = run.started_at.or(Some(now));
-            }
-            Err(error) => {
-                run.evidence["error"] = json!(error.to_string());
+        let turn = bots.start_agent_turn(&target, request).await?;
+        mark(&self.pool, config, &run, |run, now| {
+            run.evidence["turn_id"] = json!(turn.turn_id);
+            run.evidence["told"] = json!(told);
+            run.evidence["error"] = Value::Null;
+            run.evidence["error_at"] = Value::Null;
+            run.state = State::Started;
+            run.started_at = run.started_at.or(Some(now));
+        })
+        .await
+    }
+
+    async fn refused(&self, config: &Config, run: &Run, error: anyhow::Error) -> Result<()> {
+        let since = run.evidence["error_at"].as_str();
+        let since = since.and_then(|at| at.parse::<DateTime<Utc>>().ok());
+        let why = error.to_string();
+        if since.is_some_and(|since| Utc::now() > since + Duration::minutes(START_MINUTES)) {
+            return end(&self.pool, config, run, Outcome::Errored, &why).await;
+        }
+        mark(&self.pool, config, run, |run, now| {
+            if run.state != State::Reserved {
+                run.evidence["error"] = json!(why);
                 if run.evidence["error_at"].is_null() {
                     run.evidence["error_at"] = json!(now);
                 }
             }
         })
         .await?;
-        let Err(error) = started else {
-            return Ok(());
-        };
-        let since = run.evidence["error_at"].as_str();
-        let since = since.and_then(|at| at.parse::<DateTime<Utc>>().ok());
-        if since.is_some_and(|since| Utc::now() > since + Duration::minutes(START_MINUTES)) {
-            return end(
-                &self.pool,
-                config,
-                &run,
-                Outcome::Errored,
-                &error.to_string(),
-            )
-            .await;
-        }
-        tracing::warn!(run = %run.id, %error, "project turn not started");
-        Ok(())
+        Err(error)
     }
 }
