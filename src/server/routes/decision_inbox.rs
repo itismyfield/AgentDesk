@@ -165,7 +165,7 @@ async fn admit(
     request: &RequestRow,
     owner: &SignedIn,
     idempotency_key: Option<Uuid>,
-    index: Option<usize>,
+    picks: Option<&[i16]>,
     text: &str,
 ) -> AppResult<Admission> {
     let actor = owner
@@ -175,7 +175,7 @@ async fn admit(
         .map_err(|_| AppError::internal("session has no Discord user"))?;
     let by = (actor, owner.user.name.as_str());
     let input = (by, Source::Dashboard { idempotency_key });
-    discussion::admit(pool, request, input, index, text)
+    discussion::admit(pool, request, input, picks, text)
         .await
         .map_err(database_unavailable)
 }
@@ -196,9 +196,10 @@ fn not_published() -> AppError {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Selection {
-    option_ordinal: i64,
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum Selection {
+    One { option_ordinal: i64 },
+    Many { option_ordinals: Vec<i64> },
 }
 
 pub(super) async fn select(
@@ -220,22 +221,23 @@ async fn record_selection(
     request_id: &str,
     body: Result<Json<Selection>, JsonRejection>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    let ordinal = strict_body(body)?.option_ordinal;
+    let wanted = match strict_body(body)? {
+        Selection::One { option_ordinal } => vec![option_ordinal],
+        Selection::Many { option_ordinals } => option_ordinals,
+    };
     let pool = state.pool()?;
     let request = asked(pool, request_id).await?;
-    let index = ordinal
-        .checked_sub(1)
-        .and_then(|index| usize::try_from(index).ok())
-        .filter(|index| *index < request.options.len())
-        .ok_or_else(|| {
-            refusal(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorCode::Validation,
-                "option_not_found",
-                "the decision has no such option",
-            )
-        })?;
-    let recorded = match admit(pool, &request, owner, None, Some(index), "").await? {
+    let mut picks: Vec<i16> = (1..=request.options.len() as i16).collect();
+    picks.retain(|n| wanted.contains(&i64::from(*n)));
+    if picks.len() != wanted.len() || (picks.len() != 1 && !request.multiple) {
+        return Err(refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Validation,
+            "option_not_found",
+            "the decision has no such option",
+        ));
+    }
+    let recorded = match admit(pool, &request, owner, None, Some(&picks), "").await? {
         Admission::Recorded(_) => true,
         Admission::AlreadySelected(_) | Admission::Repeated { .. } => false,
         Admission::Closed => return Err(closed()),
@@ -245,7 +247,7 @@ async fn record_selection(
         .await
         .map_err(database_unavailable)?
         .ok_or_else(not_found)?;
-    let same = |chosen: &inbox::Selection| i64::from(chosen.ordinal) == ordinal;
+    let same = |chosen: &inbox::Selection| chosen.ordinals == picks;
     if !now.selection.0.as_ref().is_some_and(same) {
         return Err(already_selected().with_context("selection", now.selection));
     }
