@@ -45,12 +45,20 @@ impl ArchiveMock {
                 _ => None,
             }
         })).await;
-        Self { discord, archived, thread }
+        Self {
+            discord,
+            archived,
+            thread,
+        }
     }
 
     fn archive_writes(&self) -> Vec<String> {
         let prefix = format!("PATCH /api/v10/channels/{} ", self.thread);
-        self.discord.every_write().into_iter().filter(|call| call.starts_with(&prefix)).collect()
+        self.discord
+            .every_write()
+            .into_iter()
+            .filter(|call| call.starts_with(&prefix))
+            .collect()
     }
 
     pub async fn archived_once(&self) {
@@ -58,12 +66,20 @@ impl ArchiveMock {
         await_within(self.archived.notified(), WAIT_CAP).await;
         let writes = self.archive_writes();
         assert_eq!(writes.len(), 1, "{writes:?}");
-        let body: serde_json::Value = serde_json::from_str(&writes[0][writes[0].find('{').unwrap()..]).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&writes[0][writes[0].find('{').unwrap()..]).unwrap();
         assert_eq!(body["archived"], true);
     }
 
     pub async fn no_new_archive(&self, prior: usize) {
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), self.archived.notified()).await.is_err());
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                self.archived.notified()
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(self.archive_writes().len(), prior);
     }
 }

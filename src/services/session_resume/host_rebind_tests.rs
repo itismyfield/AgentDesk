@@ -90,11 +90,10 @@ fn resume_production_path_clears_stale_binding_and_rebinds_runtime() {
             .await;
         let channel_id = ChannelId::new(4_794_101);
         #[cfg(unix)]
-        let archive =
-            crate::services::discord::test_fixtures::archive_tests::ArchiveMock::start(
-                channel_id.get(),
-            )
-            .await;
+        let archive = crate::services::discord::test_fixtures::archive_tests::ArchiveMock::start(
+            channel_id.get(),
+        )
+        .await;
         #[cfg(unix)]
         let _rest = adk_discord::services::discord::shared_state::test_rest::install(
             archive.discord.http.clone(),
