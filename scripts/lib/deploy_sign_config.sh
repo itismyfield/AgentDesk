@@ -50,7 +50,7 @@ _check_release_signing_identifier() {
                 return 1
             fi
             ALLOW_ADHOC_RELEASE_SIGN=0
-        elif ! printf '%s\n' "$details" | grep -qxF 'Signature=adhoc'; then
+        elif ! grep -qxF 'Signature=adhoc' <<< "$details"; then
             echo "✗ Cannot classify the installed binary's signature" >&2
             return 1
         fi
@@ -65,7 +65,7 @@ _check_release_signing_identifier() {
 
 verify_release_developer_signature() {
     local target="$1" details="$2"
-    printf '%s\n' "$details" | grep -Eq 'flags=0x[[:xdigit:]]+\(([^)]*,)?runtime[,)]' &&
+    grep -Eq 'flags=0x[[:xdigit:]]+\(([^)]*,)?runtime[,)]' <<< "$details" &&
         codesign -v --strict -R "=identifier \"$BUNDLE_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$target" 2>/dev/null
 }
 
@@ -122,7 +122,7 @@ sign_binary_with_fallback() {
         return 1
     fi
     if [ "$identity" = "-" ]; then
-        if [ -n "$current_authority" ] || ! printf '%s\n' "$signature_details" | grep -qxF 'Signature=adhoc' ||
+        if [ -n "$current_authority" ] || ! grep -qxF 'Signature=adhoc' <<< "$signature_details" ||
             ! codesign -v --strict "$target" 2>/dev/null; then
             echo "✗ Ad-hoc signature verification failed" >&2
             return 1

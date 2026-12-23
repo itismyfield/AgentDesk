@@ -38,6 +38,7 @@ binary_id(=agentdesk) & test(/_pg$/) &
     test(/^services::discord::(router|commands|dl_turn_presence_test_host|dl_herdr_terminate_test_host|tui_prompt_relay)::/)
 '''
 test-group = "serial-pg-a"
+priority = 1
 
 [[profile.ci.overrides]]
 # Keep PG and unclassified tests serial. Exempt audited pure modules and read-only source checks.
@@ -56,6 +57,7 @@ test(/_pg$/) & not (
 )
 '''
 test-group = "serial-pg-b"
+priority = 1
 
 [[profile.ci.overrides]]
 filter = '''
@@ -71,6 +73,7 @@ not test(/_pg$/) & not (
 )
 '''
 test-group = "serial-other"
+priority = 1
 
 [[profile.ci.overrides]]
 filter = 'test(=cli::dcserver_pg_bootstrap::tests::startup_initialization_reports_a_database_ahead_of_the_binary_pg)'
