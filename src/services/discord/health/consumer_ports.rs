@@ -315,19 +315,28 @@ impl ResumeRuntimePort for HealthRegistry {
         provider: &'a ProviderKind,
         channel_id: ChannelId,
         cwd: &'a str,
-        session_id: &'a str,
+        (previous, session_id): (Option<&'a str>, &'a str),
         tmux_session_name: &'a str,
         retain_runtime_owner: bool,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(super::rebind_channel_provider_session(
-            shared,
-            provider,
-            channel_id,
-            cwd,
-            session_id,
-            tmux_session_name,
-            retain_runtime_owner,
-        ))
+        Box::pin(async move {
+            super::rebind_channel_provider_session(
+                shared,
+                provider,
+                channel_id,
+                cwd,
+                session_id,
+                tmux_session_name,
+                retain_runtime_owner,
+            )
+            .await;
+            shared.archive_replaced_session(
+                provider,
+                channel_id,
+                (previous, Some(session_id)),
+                None,
+            );
+        })
     }
 }
 

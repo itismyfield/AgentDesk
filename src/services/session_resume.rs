@@ -697,7 +697,7 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
             provider,
             channel_id,
             &target_cwd,
-            &target_session_id,
+            (current_session_id.as_deref(), &target_session_id),
             tmux_name,
             matches!(
                 runtime_binding_clear,

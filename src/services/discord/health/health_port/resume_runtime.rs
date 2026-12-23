@@ -90,7 +90,7 @@ pub trait ResumeRuntimePort: Send + Sync {
         provider: &'a ProviderKind,
         channel_id: ChannelId,
         cwd: &'a str,
-        session_id: &'a str,
+        session_ids: (Option<&'a str>, &'a str),
         tmux_session_name: &'a str,
         retain_runtime_owner: bool,
     ) -> BoxFuture<'a, ()>;

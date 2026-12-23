@@ -53,6 +53,7 @@ pub(super) async fn reset_shared_for_retry(
         && session.session_id == stale
     {
         session.clear_provider_session();
+        shared.archive_replaced_session(provider, channel, (selection.session_id, None), None);
     }
     stale
 }
@@ -568,6 +569,7 @@ pub async fn expire_before_resume(
         }
         session.clear_provider_session();
     }
+    shared.archive_replaced_session(provider, channel, (Some(&turn.id), None), None);
     *session_id = None;
     *memento_context_loaded = false;
     *reason = EXPIRED;
