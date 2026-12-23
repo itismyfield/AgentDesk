@@ -121,16 +121,16 @@ pub(crate) fn run(args: HerdrArgs) -> Result<(), String> {
                 .filter_map(|(key, value)| Some((key.to_owned(), value?.into())))
                 .collect();
             let body = Value::Object(body).to_string();
-            return super::client::cmd_api("POST", ADOPT_ROUTE, Some(&body));
+            return super::client::cmd_api("POST", ADOPT_ROUTE, Some(&body), None);
         }
         HerdrCommand::Unbind {
             thread,
             force_offline,
         } => {
             let path = format!("{ADOPT_ROUTE}/{thread}?force_offline={force_offline}");
-            return super::client::cmd_api("DELETE", &path, None);
+            return super::client::cmd_api("DELETE", &path, None, None);
         }
-        HerdrCommand::ListAdopted => return super::client::cmd_api("GET", ADOPT_ROUTE, None),
+        HerdrCommand::ListAdopted => return super::client::cmd_api("GET", ADOPT_ROUTE, None, None),
         #[cfg(unix)]
         HerdrCommand::ProbeUserDefault { socket } => {
             return user_probe::run(socket, std::env::var_os("HOME"), &mut std::io::stdout());
