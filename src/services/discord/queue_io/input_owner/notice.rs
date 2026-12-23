@@ -1,7 +1,10 @@
 //! Each retained or refused original owes one outbox notice; a local submit or a missing receipt
 //! owes none.
+use crate::services::discord::SharedData;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use poise::serenity_prelude::Http;
 use serde_json::{Value, json};
+use tokio::time::{Duration, Instant};
 
 /// Posts every owed retained notice and marks the attempted ones; the outbox's persistent dedupe
 /// keeps a repeat after a crash, a restart or an attemptless entry to one post.
@@ -10,29 +13,33 @@ pub async fn drain(
     handle: &ChannelMailboxHandle,
     provider: &str,
     channel: u64,
+    runtime: Option<&SharedData>,
 ) -> Result<usize, String> {
     // A closed Decision original leaves here, before its record could owe a resend notice; one
     // whose removal failed keeps its notice back until the next drain.
     let held = crate::services::discord::decision_drain::settle_channel(pool, handle, channel);
-    let (namespace, owed) = owed(handle, held.await).await?;
-    if owed.iter().any(|entry| {
+    let batch = owed(handle, held.await).await?;
+    let http = runtime
+        .filter(|_| !batch.1.is_empty())
+        .and_then(SharedData::serenity_http_or_token_fallback);
+    if batch.1.iter().any(|entry| {
         entry["input"]["attempt"].is_null()
             && entry["reason"]["reason"]
                 .as_str()
                 .is_some_and(|reason| reason.starts_with("start_rejected: "))
     }) {
         let (pool, handle, provider) = (pool.clone(), handle.clone(), provider.to_string());
-        let count = owed.len();
+        let count = batch.1.len();
         // Retention is already committed; outbox I/O must not hold the drive's next wake.
         tokio::spawn(async move {
-            if let Err(error) = finish(&pool, &handle, &provider, channel, &namespace, &owed).await
-            {
+            let work = finish(&pool, &handle, &provider, channel, &batch, http.as_deref());
+            if let Err(error) = work.await {
                 tracing::warn!(channel_id=channel,%error,"start failure notice remains owed");
             }
         });
         return Ok(count);
     }
-    finish(pool, handle, provider, channel, &namespace, &owed).await
+    finish(pool, handle, provider, channel, &batch, http.as_deref()).await
 }
 
 /// The namespace and every retained or refused entry whose notice is still owed, except those
@@ -73,49 +80,42 @@ async fn finish(
     handle: &ChannelMailboxHandle,
     provider: &str,
     channel: u64,
-    namespace: &str,
-    owed: &[Value],
+    (namespace, owed): &(String, Vec<Value>),
+    http: Option<&Http>,
 ) -> Result<usize, String> {
-    let told = tell(pool, handle, provider, channel, namespace, owed).await;
-    // A told proven-unsent input, or a removal still owed, gets its receipt even when a notice failed.
-    let channel_id = poise::serenity_prelude::ChannelId::new(channel);
-    crate::services::discord::settle_v2_drops(Some(pool), handle, provider, channel_id).await;
-    told.map(|()| owed.len())
-}
-
-async fn tell(
-    pool: &sqlx::PgPool,
-    handle: &ChannelMailboxHandle,
-    provider: &str,
-    channel: u64,
-    namespace: &str,
-    owed: &[Value],
-) -> Result<(), String> {
-    let notice = crate::services::discord::queue_io::retained_notice::enqueue;
-    for entry in owed {
-        notice(pool, provider, channel, namespace, entry).await?;
-        if entry["input"]["attempt"].is_null() {
-            let identity = serde_json::from_value(entry["input"]["identity"].clone())
-                .map_err(|e| e.to_string())?;
+    let until = Instant::now() + Duration::from_secs(2);
+    let result = async {
+        let notice = crate::services::discord::queue_io::retained_notice::enqueue;
+        for entry in owed {
+            let source = http.map(|http| (http, until));
+            notice(pool, provider, channel, namespace, entry, source).await?;
+            if entry["input"]["attempt"].is_null() {
+                let identity = serde_json::from_value(entry["input"]["identity"].clone())
+                    .map_err(|e| e.to_string())?;
+                handle
+                    .v2_request(move |slot| {
+                        slot.as_mut()
+                            .ok_or("no input owner")?
+                            .attemptless_notice_enqueued(identity)
+                    })
+                    .await?;
+                continue;
+            }
+            let input = &entry["input"];
+            let key = json!({"identity": input["identity"], "attempt": input["attempt"]});
             handle
                 .v2_request(move |slot| {
-                    slot.as_mut()
-                        .ok_or("no input owner")?
-                        .attemptless_notice_enqueued(identity)
+                    let key = serde_json::from_value(key).map_err(|e| e.to_string())?;
+                    slot.as_mut().ok_or("no input owner")?.notice_enqueued(&key)
                 })
                 .await?;
-            continue;
         }
-        let key =
-            json!({"identity": entry["input"]["identity"], "attempt": entry["input"]["attempt"]});
-        handle
-            .v2_request(move |slot| {
-                let key = serde_json::from_value(key).map_err(|e| e.to_string())?;
-                slot.as_mut().ok_or("no input owner")?.notice_enqueued(&key)
-            })
-            .await?;
+        Ok(owed.len())
     }
-    Ok(())
+    .await;
+    let channel_id = poise::serenity_prelude::ChannelId::new(channel);
+    crate::services::discord::settle_v2_drops(Some(pool), handle, provider, channel_id).await;
+    result
 }
 
 #[cfg(all(test, unix))]
@@ -130,6 +130,6 @@ pub async fn drain_synchronously_for_tests(
     channel: u64,
 ) -> Result<usize, String> {
     let held = crate::services::discord::decision_drain::settle_channel(pool, handle, channel);
-    let (namespace, owed) = owed(handle, held.await).await?;
-    finish(pool, handle, provider, channel, &namespace, &owed).await
+    let batch = owed(handle, held.await).await?;
+    finish(pool, handle, provider, channel, &batch, None).await
 }
