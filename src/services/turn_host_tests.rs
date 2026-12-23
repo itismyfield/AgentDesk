@@ -668,3 +668,37 @@ async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn unnamed_herdr_requests_respect_admission_before_and_after_binding_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let _hosts = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
+    let _stopped = force_admission(Admission::new(false, None));
+    let provider = ProviderKind::Claude;
+    let judge = || {
+        let mode = ExecutionMode::for_request(&provider, CHANNEL, None);
+        for_key(
+            Some(&pool),
+            &provider,
+            CHANNEL,
+            Some(SESSION_KEY),
+            true,
+            mode,
+        )
+    };
+    let cold = judge().await;
+    seed(&pool, bound_on_forced_endpoint(CHANNEL, "test-node")).await;
+    let bound = judge().await;
+    pool.close().await;
+    db.drop().await;
+    for host in [cold, bound] {
+        assert_eq!(
+            refusal(host),
+            HerdrRefusal::AdmissionStopped {
+                cause: StopCause::Env
+            }
+        );
+    }
+}

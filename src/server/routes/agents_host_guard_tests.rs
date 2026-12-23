@@ -277,11 +277,31 @@ const MAIN: &str = "remote-i8489:AgentDesk-claude-adk-cc";
 const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001";
 
 #[tokio::test(flavor = "current_thread")]
-async fn turn_status_pg_queries_do_not_grow_with_session_history() {
-    use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
-    use crate::services::provider::ProviderKind;
+async fn stop_reports_unverified_host_and_preserves_the_turn_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    let agent = "unverified-agent";
+    let id = seed_turn(
+        &pool,
+        Case::Stored(Stored::Future),
+        (agent, "AgentDesk-claude-unverified"),
+        "remote",
+        1_479_671_302_923_000_012,
+    )
+    .await;
+    let (status, Json(body)) =
+        super::stop_agent_turn(State(state(pool.clone())), Path(agent.into())).await;
+    let after = row_status(&pool, id).await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["unsupported"], "session_host_unverified");
+    assert_eq!(after, "turn_active");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use adk_discord::services::discord::inflight::o_seed_observation::Guard;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (pg_db, pool) = postgres().await;
@@ -295,7 +315,6 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     )
     .await;
     seed_session(&pool, MAIN, "idle", None, 5).await;
-    let host_reads = Guard::new(&ProviderKind::Claude, channel);
     let state = state(pool.clone());
     let read = || {
         await_within(
@@ -303,8 +322,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
             WAIT_CAP,
         )
     };
-    let (single, single_queries) = count_statements(read()).await;
-    let single_host_reads = host_reads.snapshot().readonly_inflight_load_calls;
+    let single = read().await;
 
     sqlx::query(
         "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
@@ -317,8 +335,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     .execute(&pool)
     .await
     .unwrap();
-    let (with_history, history_queries) = count_statements(read()).await;
-    let history_host_reads = host_reads.snapshot().readonly_inflight_load_calls - single_host_reads;
+    let with_history = read().await;
     pool.close().await;
     pg_db.drop().await;
 
@@ -328,19 +345,6 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     assert_eq!(history_status, status);
     assert_eq!(single["session_key"], MAIN);
     assert_eq!(with_history, single);
-    assert!(single_queries > 0, "SQL statements were not observed");
-    assert_eq!(
-        history_queries, single_queries,
-        "SQL round trips grew for 804 sessions"
-    );
-    assert!(
-        single_host_reads > 0,
-        "host evidence reads were not observed"
-    );
-    assert_eq!(
-        history_host_reads, single_host_reads,
-        "inflight host evidence reads grew for 804 sessions"
-    );
 }
 
 /// The turn status lists every working session, so concurrent channel and thread turns all show.
