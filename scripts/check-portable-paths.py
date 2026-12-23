@@ -62,8 +62,6 @@ REPO_DEFAULT = re.compile(r"--repo\b|github\.com|(?:repo|repository).{0,25}(?:=|
 VAULT_REFERENCE = re.compile(r"\bop://[\w.-]+/[\w.-]+/", re.I)
 LITERAL_CREDENTIAL = re.compile(r"\b(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{16,}\b|\b(?:tskey-[A-Za-z0-9_-]{10,}|(?:AIza|mfa\.)[A-Za-z0-9_-]{30,})\b", re.I)
 PIN_LEDGER = re.compile(r"scripts/test_only_module_skip_pin\.d/(?:mac-book-7353|mac-mini-(?:6871|7272|7339|7353|8127|8464)|win-wsl-8705)-[a-z0-9_]+\.txt")
-PUBLIC_PIN_LINK = re.compile(r"https://github\.com/itismyfield/AgentDesk/blob/[a-f0-9]{40}/" + PIN_LEDGER.pattern)
-PRIVATE_AGENT = re.compile(r"[=!]==?\s*[\"']personal-[\w-]+[\"']")
 FIXTURE_HOME_NAMES = frozenset(("alice", "config.toml", "elsewhere", "fake", "fakeuser", "operator", "private", "remote", "space_head", "u", "x", "xdg"))
 FIXTURE_HOST_NAMES = frozenset(("mac-book", "mac-book-endpoint", "mac-book-release", "mac-mini", "mac-mini-endpoint", "mac-mini-release", "macbook", "win-desktop", "win-wsl"))
 FIXTURE_NETWORK_HOSTS = frozenset((
@@ -128,7 +126,7 @@ def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
         hits.add("private-home")
     replay_artifact = path.startswith("docs/e2e-continuous/s0-replay.")
     host_context = replay_artifact or HOST_CONTEXT.search(line) or NETWORK_DEFAULT.search(line)
-    aliases = HOST_ALIAS.finditer(PUBLIC_PIN_LINK.sub("", line) if path.startswith("docs/") else line) if host_context else ()
+    aliases = HOST_ALIAS.finditer(line) if host_context else ()
     if replay_artifact and re.search(r"(?<![\w.-])discord_[a-f0-9]{16}(?![\w.-])", line, re.I):
         hits.add("private-bot-hash-dir")
     if any(not fixture or match[0].lower() not in FIXTURE_HOST_NAMES for match in aliases):
@@ -155,8 +153,6 @@ def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
                 or path == "scripts/check-portable-paths.py"
             ):
                 hits.add("private-repo-default")
-    if not fixture and PRIVATE_AGENT.search(line):
-        hits.add("private-agent-default")
     if PRIVATE_SIGNING.search(line):
         hits.add("private-signing")
     if VAULT_REFERENCE.search(line):

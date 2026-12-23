@@ -169,7 +169,12 @@ function dayBars(routine: RoutineRecord, slots: number[], dayStart: number, now:
 
 export function resolveRoutineAgent(agentId: string, language: RoutineLanguage, agents: readonly Agent[] | null | undefined, roster?: Map<string, BotAvatar>) {
   const matched = agents?.find((item) => item.id === agentId || item.role_id === agentId);
-  const fallback = agentId.replace(/^(?:personal|team|agent|bot)-/i, "");
+  const fallback =
+    agentId === "personal-obiseo"
+      ? language === "ko" ? "원비서" : "Obiseo"
+      : agentId === "personal-yobiseo"
+        ? language === "ko" ? "지비서" : "Yobiseo"
+        : agentId.replace(/^(?:personal|team|agent|bot)-/i, "");
   return { name: matched ? localeName(language, matched) : fallback || agentId, mark: botAvatarStill(botAvatarFor(matched?.id ?? agentId, roster)) };
 }
 

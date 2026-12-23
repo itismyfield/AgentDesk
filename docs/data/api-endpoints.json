@@ -322,15 +322,7 @@
     "example": {
       "request": {},
       "response": {
-        "status": "ready",
-        "hub_instance_id": "hub",
-        "hub_tailnet_origin": "https://hub.example.test",
-        "postgres": {
-          "host": "hub.example.test",
-          "port": 5432,
-          "database": "agentdesk"
-        },
-        "trusted_forward_origin": "https://hub.example.test"
+        "status": "cluster_disabled"
       },
       "scenario": "happy",
       "status": 200

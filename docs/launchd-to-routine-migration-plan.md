@@ -74,8 +74,8 @@ skills; its script and skill no longer exist.
 ## Routine cron timezone
 
 Routines use `routines.default_timezone = "Asia/Seoul"` (see
-`src/config.rs`). Cron expressions in the table above match the original
-launchd `StartCalendarInterval` wall-clock times exactly. DST is not a
+`src/config.rs`). Cron expressions in the table above are illustrative; take the
+actual times from each saved plist's `StartCalendarInterval`. DST is not a
 factor in Asia/Seoul (KST is UTC+9 year-round, no DST), so no off-by-one
 hour shift is possible between launchd and the routine scheduler.
 

@@ -360,13 +360,13 @@ run drawer는 ‘결과’와 ‘진단’ 탭으로 구분한다. 결과에는 
 
 | 방식·상황 | 사용자가 보는 예 | 보이지 않아야 하는 예 | 원인 확인 |
 |---|---|---|---|
-| headless 아침 브리핑 성공 | Discord 메시지 0. 대시보드 ‘성공 · 외부 전달 작업 완료’, 응답 진단/완료 증거 | e4f43597 run의 위 4개 메시지와 thread 생성 0 | run 상세에 prompt/attempt/process 및 실제 외부 전달 주장은 도구/결과 증거와 구분 |
-| thread 동일 e4f43597, final=NO_REPLY | Discord 메시지 0, 이력 ‘성공 · 표시할 결과 없음’ | 진단 1,912/1,900자, 364자 진행+배너, 412자 preview 모두 0 | run 상세에서 기존 started/js_inputs/js_action/outcome 정보 유지 |
+| headless 아침 브리핑 성공 | Discord 메시지 0. 대시보드 ‘성공 · 외부 전달 작업 완료’, 응답 진단/완료 증거 | `00000000-0000-4000-8000-000092000006` run의 위 4개 메시지와 thread 생성 0 | run 상세에 prompt/attempt/process 및 실제 외부 전달 주장은 도구/결과 증거와 구분 |
+| thread 동일 `00000000-0000-4000-8000-000092000006`, final=NO_REPLY | Discord 메시지 0, 이력 ‘성공 · 표시할 결과 없음’ | 진단 1,912/1,900자, 364자 진행+배너, 412자 preview 모두 0 | run 상세에서 기존 started/js_inputs/js_action/outcome 정보 유지 |
 | thread 결과 있는 실행 | 기존 지정 thread에 결과 한 번. legacy C1은 non-NO_REPLY full 보존, explicit C2는 최종 결과 | prompt/response preview 재게시/새 세션 시작0(중간 진행 전체 억제는 C2) | result와 같은 turn의 배달 링크·진단 탭 |
 | channel 사용자 조사 중 작업 감시 | 원래 사람이 Discord에 입력한 것과 동일한 기존 채널 답/표시 | 루틴 전용 진행/출처/공유 라벨·O 편집·별도 thread·원문 재게시0 | 해당 run의 same ticket/frame Joined→native terminal/O 링크. 사용자 입력과의 공유 귀속은 run API/대시보드에만 표시 |
 | channel source 불명/Held | 대시보드 ‘전달 대기 · 현재 입력 대상 확인 중’→회복 시 1회, deadline 시 ‘실패 · 제출 확인 불가’ | key0 거절 중 원문 유실/새 input 복사/채널 session kill 0 | exact target/current-source/NotSent 또는 Unknown·철회 증거. Discord는 주입 뒤 기존 owner 표시만; known-unsubmitted 종결의 임계/paused/stale는 사건표 P 예외 |
 | script `/bin/bash report.sh`, exit2 | 대시보드 ‘실패 · 종료 코드 2’, stdout `검사 3건`, stderr `입력 파일 없음` | Discord 성공/진단 0, provider turn0 | runner/argv/cwd·출력·exit2·시간·잘림·재시작 여부 |
-| 실패 실제 51bbf441 timeout | thread: ‘Memento 정리가 30분 안에 끝나지 않았어요. [실행 보기]’; channel: 기존 입력 표시; headless N3: 실패1/2/3 알림만, 4회차 명령봇 대응 요청; script: 카드만 | 1,531자 진단 코드블록·script/prompt 노출 0 | API error=timed out after 1800 seconds, backend, exact attempt·last evidence |
+| 실패 실제 `00000000-0000-4000-8000-000092000015` timeout | thread: ‘Memento 정리가 30분 안에 끝나지 않았어요. [실행 보기]’; channel: 기존 입력 표시; headless N3: 실패1/2/3 알림만, 4회차 명령봇 대응 요청; script: 카드만 | 1,531자 진단 코드블록·script/prompt 노출 0 | API error=timed out after 1800 seconds, backend, exact attempt·last evidence |
 
 ## 사건×방식 알림 (사용자 결정·P2-E 기본값)
 

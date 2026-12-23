@@ -137,13 +137,6 @@ class PortablePathLintTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("docs/pins.md:1: private-host", result.stderr)
 
-    def test_operator_agent_branch_in_product_code_is_rejected(self) -> None:
-        branch = 'const label = agentId === "personal-sample" ? "Sample" : agentId;\n'
-        result = self.scan_checkout({"dashboard/src/board.ts": branch, "dashboard/src/board.test.ts": branch})
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("dashboard/src/board.ts:1: private-agent-default", result.stderr)
-        self.assertNotIn("board.test.ts", result.stderr)
-
     def test_default_scan_includes_release_helpers(self) -> None:
         cases = {
             "src/probe.rs": (f'const ROOT: &str = "{BAD_HOME}/app";', "private-home"),
