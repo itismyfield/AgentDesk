@@ -164,6 +164,11 @@ pub async fn physical_writer_refusals() -> (Failure, Failure) {
     .await
     .unwrap_err();
     drop(lease);
+    let reserved = third.v2_request(|slot| Ok(slot.as_ref().unwrap().active_attempt().is_ok()));
+    assert!(
+        !reserved.await.unwrap(),
+        "a refused attempt leaves the front"
+    );
     let state = second
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await

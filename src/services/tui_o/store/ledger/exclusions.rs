@@ -1,6 +1,6 @@
 //! Exclusions share their channel, provider and kind across native keys.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::exclusion_reason::{ExclusionReason, STALE_BACKLOG, TOOL_CALL_CARD};
 use super::{LedgerState, LocalRetryMark, PieceOutcome, latest_fingerprint};
@@ -190,6 +190,16 @@ impl LedgerState {
             .chain(self.latest.keys().map(|(key, _)| UnitKeyRef::from(key)))
             .filter(|key| key.kind == UnitKind::Tool && !key.native_key.contains('#'))
             .map(UnitKeyRef::into_owned)
+            .collect()
+    }
+
+    pub(crate) fn started_bodies(&self, wanted: impl Fn(&str) -> bool) -> HashSet<UnitKey> {
+        self.latest
+            .keys()
+            .filter(|(key, index)| {
+                *index == 0 && key.kind == UnitKind::Body && wanted(&key.native_key)
+            })
+            .map(|(key, _)| key.clone())
             .collect()
     }
 

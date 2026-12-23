@@ -121,30 +121,37 @@ impl Producer {
         leaf: effect::Leaf,
     ) -> Result<effect::Completion, Failure> {
         let producer = Arc::new(self);
-        let owners = producer
-            .shared
-            .restart
-            .native_channel_owners
-            .get()
-            .ok_or_else(|| Failure::before_key("native channel owner not active"))?;
-        let owner = owners
-            .channel(producer.key.channel_id.get())
+        let submitted = async {
+            let owners = producer
+                .shared
+                .restart
+                .native_channel_owners
+                .get()
+                .ok_or_else(|| Failure::before_key("native channel owner not active"))?;
+            let owner = owners
+                .channel(producer.key.channel_id.get())
+                .await
+                .map_err(Failure::before_key)?;
+            pump::submit_channel_front(
+                mailbox,
+                front,
+                prepared,
+                producer.intent.clone(),
+                clock,
+                producer.wrap_channel(leaf, owner.clone()),
+                owner,
+            )
             .await
-            .map_err(Failure::before_key)?;
-        let completion = pump::submit_channel_front(
-            mailbox,
-            front,
-            prepared,
-            producer.intent.clone(),
-            clock,
-            producer.wrap_channel(leaf, owner.clone()),
-            owner,
-        )
-        .await?;
-        if matches!(completion, effect::Completion::NotSent(_)) {
+        }
+        .await;
+        let unsent = match &submitted {
+            Ok(completion) => matches!(completion, effect::Completion::NotSent(_)),
+            Err(failure) => failure.proof().no_key(),
+        };
+        if unsent {
             producer.unwind().await;
         }
-        Ok(completion)
+        submitted
     }
 }
 
