@@ -628,9 +628,10 @@ mod ticketless_run {
         let before = stored(&pool).await;
 
         let third = script.notified("notice-3");
+        let pasted = "<task-notification>done</task-notification>\n이 알림의 원인을 분석해 줘";
         script.row(
             json!({"type":"user", "uuid":"typed", "promptSource":"typed", "turnOrigin":"human",
-        "message":{"role":"user", "content":"터미널 입력"}}),
+        "message":{"role":"user", "content":pasted}}),
         );
         read(&mut capture);
         let prefix = std::fs::read(&script.path).unwrap();
@@ -663,7 +664,7 @@ mod ticketless_run {
             ("notice-1", "", "notice-1 reply", first),
             ("notice-2", "", "notice-2 reply", second),
             ("notice-3", "", "notice-3 reply", third),
-            ("typed", "터미널 입력", "typed reply", typed),
+            ("typed", pasted, "typed reply", typed),
             ("fire-answer", "", "scheduled reply", scheduled),
         ]
         .map(|(id, input, reply, at)| (run(id), input.to_string(), reply.to_string(), at, false));
@@ -798,6 +799,29 @@ mod ticketless_run {
     }
 
     #[tokio::test]
+    async fn notice_after_synthetic_input_is_stored_pg() {
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
+        let channel = 10_376_012;
+        let (fixture, mut script, _) =
+            joined_turn(&shared, &pool, &dir, (channel, (1_u64 << 63) + channel)).await;
+        script.own();
+        script.notified("routine");
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("writer"), true);
+        let turn = format!("claude-run:{channel}:routine");
+        poll_until_stored(&mut capture, &shared, &pool, &turn).await;
+        let replies: Vec<_> = stored(&pool)
+            .await
+            .into_iter()
+            .filter(|row| row.0 == turn)
+            .map(|row| row.2)
+            .collect();
+        assert_eq!(replies, ["routine reply"]);
+        rig.close().await;
+    }
+
+    #[tokio::test]
     async fn notice_closed_before_first_receipt_is_saved_when_it_arrives_pg() {
         let rig = Rig::new().await;
         let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
@@ -880,7 +904,8 @@ mod ticketless_run {
         let (fixture, mut script, _) =
             joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
         script.own();
-        script.row(json!({"type":"user", "uuid":"long", "message":{"content":input}}));
+        script.row(json!({"type":"user", "uuid":"long", "promptSource":"typed",
+            "turnOrigin":"human", "message":{"role":"user", "content":input}}));
         for (second, size) in progress.iter().enumerate() {
             script.row(json!({
                 "type":"progress", "uuid":format!("progress-{second}"),
@@ -905,8 +930,7 @@ mod ticketless_run {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let searched = |text: &str| text[..text.len().min(128 * 1024)].to_string();
-        assert!(stored_input == searched(input) && stored_reply == searched(reply));
+        assert!(stored_input == input && stored_reply == reply);
         assert!(whole == reply, "the event keeps the whole reply");
         rig.close().await;
     }
@@ -919,6 +943,12 @@ mod ticketless_run {
     #[tokio::test]
     async fn an_answer_after_a_row_over_the_partial_limit_is_stored_pg() {
         large_run_is_stored(10_376_006, "input", (&[33 << 19], 0), "reply").await;
+    }
+
+    #[tokio::test]
+    async fn direct_input_keeps_its_last_byte_pg() {
+        let input = format!("{}Z", "x".repeat(128 * 1024));
+        large_run_is_stored(10_376_009, &input, (&[], 0), "ok").await;
     }
 
     #[tokio::test]

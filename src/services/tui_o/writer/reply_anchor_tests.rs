@@ -267,9 +267,13 @@ const NOTICE: &str =
 #[test]
 fn direct_human_join_splits_ticketless_run() {
     let line = "typed while it ran";
+    let mut pasted = user("line", &format!("{NOTICE}\n이 알림의 원인을 분석해 줘"));
+    pasted["turnOrigin"] = json!("human");
+    pasted["promptSource"] = json!("typed");
     for (case, registered, join, [front, back]) in [
         ("notice, queued", false, command("line", line), [true, true]),
         ("notice, prompt", false, user("line", line), [true, true]),
+        ("notice, pasted", false, pasted, [true, true]),
         ("ours, queued", true, command("line", line), [false, false]),
         ("ours, prompt", true, user("line", line), [false, true]),
     ] {
