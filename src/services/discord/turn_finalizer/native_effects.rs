@@ -33,8 +33,8 @@ use crate::services::tui_input::human_frame::history::v2::native::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::native_settlement::ChannelStore;
 use crate::services::turn_orchestrator::native_settlement::{
-    Attempt, AttemptId, Command, Disposition, EffectCapture, EffectClaim, EffectConfirmation,
-    EffectReason, EffectStep, OriginalGroup, Outcome,
+    Attempt, AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim,
+    EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -490,6 +490,19 @@ impl<'a> NativeEffectPorts<'a> {
             }
             let drain = {
                 let mut state = channel.lock().await;
+                let cancelled = state.settlement().attempt(id).is_some_and(|attempt| {
+                    matches!(attempt.phase.control(), Some(Control::Cancelled { .. }))
+                });
+                if cancelled
+                    && result == EffectConfirmation::LeaseReleased
+                    && let Some(episode) = claim.episode()
+                {
+                    super::cleanup::clear_cancelled_input_reaction(
+                        self.shared,
+                        ChannelId::new(channel_id),
+                        episode,
+                    );
+                }
                 state
                     .ack_effect(claim, result)
                     .await
