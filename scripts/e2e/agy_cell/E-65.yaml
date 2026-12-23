@@ -1,12 +1,12 @@
 id: E-65
-title: agy headless 짧은 답·긴 답 분할·연속 턴(시험 instance 전용)
+title: agy 짧은 답·긴 답 분할·연속 턴(시험 instance 전용)
 agent_mode: real_live
 coverage_class: live
-cells: [agy-headless]
+cells: [agy-acp, agy-headless]
 isolation: required
 notes: |
-  scripts/e2e/agy_cell 전용 명세다. 시험 instance(agy-headless 프로필) 안에서만 돈다.
-  Test-Announce 평문 입력, Test-Antigravity 본문 귀속. 판정은 scripts/e2e/agy_cell/judge.py.
+  scripts/e2e/agy_cell 전용 명세다. 선언된 agy 시험 instance 안에서만 돈다.
+  agy-acp는 시험 사용자 입력, agy-headless는 Test-Announce 평문 입력이다. 본문은 Test-Antigravity에 귀속한다. 판정은 scripts/e2e/agy_cell/judge.py.
 admission_s: 120
 preflight_s: 30
 judge_s: 30
