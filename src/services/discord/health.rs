@@ -79,11 +79,11 @@ pub(crate) use super::turn_presence::activity::tests::{
     BindingRoot, ReadyPane, bind_turn_mode_transcript, settled_reason,
 };
 mod presence_unknown;
-pub(crate) use super::turn_presence::supervisor::status as turn_presence_status;
 #[cfg(all(test, unix))]
 pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_tests;
 #[cfg(test)]
 pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
+pub(crate) use super::turn_presence::supervisor::{status as turn_presence_status, turn_busy};
 #[cfg(test)]
 pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
 pub(crate) use crate::services::discord::outbound::send_api::handle_send;
