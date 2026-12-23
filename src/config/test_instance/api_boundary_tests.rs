@@ -49,8 +49,7 @@ fn pin_listener(root: &Path) -> TcpListener {
     }
     // Only this isolated child observes the declaration and its environment.
     unsafe {
-        std::env::set_var("AGENTDESK_API_URL", &endpoint);
-        std::env::set_var("ADK_API_URL", endpoint);
+        std::env::set_var("AGENTDESK_API_URL", endpoint);
     }
     listener
 }
@@ -179,11 +178,18 @@ fn instance_api_and_monitoring_stay_on_receipt_endpoint() {
         crate::cli::client::get_json_at(&endpoint, "/api/positive").unwrap(),
         json!({})
     );
-    crate::cli::monitoring::start(900004, "instance-proof", "private registration").unwrap();
-    crate::cli::monitoring::stop(900004, "instance-proof").unwrap();
+    let monitoring = "/api/channels/900004/monitoring";
+    let register = |key: &str, description: &str| {
+        crate::cli::client::cmd_api(
+            "POST",
+            monitoring,
+            Some(&json!({ "key": key, "description": description }).to_string()),
+        )
+    };
+    register("instance-proof", "private registration").unwrap();
+    crate::cli::client::cmd_api("DELETE", &format!("{monitoring}/instance-proof"), None).unwrap();
     assert!(crate::cli::client::get_json_at(&endpoint, "/api/redirect").is_err());
-    // The monitoring API uses its own transport and must reject redirects too.
-    assert!(crate::cli::monitoring::start(900004, "redirect", "redirect").is_err());
+    assert!(register("redirect", "redirect").is_err());
     let requests =
         crate::test_support::wait::join_within(worker, crate::test_support::wait::WAIT_CAP);
     assert_eq!(requests.len(), 5);
@@ -206,10 +212,10 @@ fn instance_api_and_monitoring_stay_on_receipt_endpoint() {
         );
     }
     let _override = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "ADK_API_URL",
+        "AGENTDESK_API_URL",
         std::ffi::OsStr::new(&foreign_url),
     );
-    assert!(crate::cli::monitoring::start(900004, "foreign", "foreign").is_err());
+    assert!(register("foreign", "foreign").is_err());
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::test_support::wait::join_within(foreign_worker, crate::test_support::wait::WAIT_CAP);
     assert_eq!(escaped.load(std::sync::atomic::Ordering::SeqCst), 0);

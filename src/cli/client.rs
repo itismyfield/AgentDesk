@@ -226,17 +226,6 @@ pub fn cmd_status(json: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve a `cluster.lease_ttl_secs`-shaped staleness budget for treating a
-/// worker_node row as offline. Falls back to the `/api/cluster/nodes`
-/// response, then to a conservative 60 s default.
-fn cluster_lease_ttl_secs(cluster_meta: Option<&Value>) -> u64 {
-    cluster_meta
-        .and_then(|meta| meta.get("lease_ttl_secs"))
-        .and_then(Value::as_u64)
-        .filter(|secs| *secs > 0)
-        .unwrap_or(60)
-}
-
 fn human_age_seconds(secs: i64) -> String {
     if secs < 0 {
         return "future".to_string();
@@ -629,19 +618,6 @@ mod health_compare_tests {
             "runner"
         );
         assert_eq!(node_role_name(&serde_json::json!({})), "-");
-    }
-
-    #[test]
-    fn cluster_lease_ttl_secs_handles_missing_and_zero_values() {
-        assert_eq!(cluster_lease_ttl_secs(None), 60);
-        assert_eq!(
-            cluster_lease_ttl_secs(Some(&json!({"lease_ttl_secs": 0}))),
-            60
-        );
-        assert_eq!(
-            cluster_lease_ttl_secs(Some(&json!({"lease_ttl_secs": 42}))),
-            42
-        );
     }
 }
 
