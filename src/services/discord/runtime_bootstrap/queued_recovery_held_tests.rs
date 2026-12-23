@@ -620,7 +620,10 @@ fn standby_clear_receipts_do_not_hold_the_next_input_pg() {
                 "channel_id": id, "queued_generation": 5, "text": format!("input {source}"),
             }))
             .unwrap();
-            let origin = serde_json::json!({"origin": "headless"});
+            let origin = serde_json::json!({
+                "origin": "headless",
+                "metadata": {"human_input": {"origin_id": format!("standby-{source}")}},
+            });
             stopped
                 .v2_admit_ticket_with_context(original, format!("t-{source}"), origin)
                 .await
@@ -628,6 +631,10 @@ fn standby_clear_receipts_do_not_hold_the_next_input_pg() {
         }
         let cleared = stopped.clear(context(&shared, channel)).await;
         assert_eq!(cleared.discarded_message_ids.len(), 2);
+        let owed = stopped
+            .v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.owed_drops().len()))
+            .await;
+        assert_eq!(owed, Ok(2), "the clear must stop before its receipts settle");
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
         super::super::super::register_standby_and_settle_reconcile(
             &registry,
