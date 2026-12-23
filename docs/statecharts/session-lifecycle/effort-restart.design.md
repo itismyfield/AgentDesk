@@ -2,7 +2,7 @@
 
 기준 코드: 193a57168fcbcae4a9ca23b25bacc043dac2fd28. 조사일: 2026-11-12 KST. 설계만 수행하며 prod 변경·cargo·운영 설정/DB/store 접근·Discord 시험은 수행하지 않았다. 원 브리프의 A/B 재전송 비교는 10:0x 확정 결정으로 대체했다.
 
-소스 worktree: /Users/itismyfield/adk-lanes/adk-i8109-d1. 아래 상태 차트 report의 상대 링크는 이 worktree의 docs/statecharts/session-lifecycle/ 기준이다. 리뷰 ref에는 같은 본문의 effort-restart.design.md를 함께 커밋한다.
+소스 worktree: /Users/example/adk-lanes/adk-i8109-d1. 아래 상태 차트 report의 상대 링크는 이 worktree의 docs/statecharts/session-lifecycle/ 기준이다. 리뷰 ref에는 같은 본문의 effort-restart.design.md를 함께 커밋한다.
 
 ## 확정된 동작
 
@@ -449,7 +449,7 @@ export JAVA=/opt/homebrew/opt/openjdk/bin/java
 python3 scripts/ci/statecharts_tlc.py --base 193a57168f --head HEAD --jobs 2
 ```
 
-S1 raw evidence는 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8109/sc-out/s1-<Name>/{tlc.out,tlc-<PROPERTY>.out}`와 `logs/s1-sc-<Name>.log`다. 새 4 cfg의 최종 view 결과는 `sc-out/s1-final-<Name>`와 `logs/s1-sc-final-<Name>.log`에 있다. legacy는 `sc-out/s1-Legacy`, `logs/s1-sc-Legacy.log`다. 최초 결과는 `<Name>-final2` 폴더에 남는다. 초기 렌더 label 오류는 `*-r2`, `*-checked` 등 이전 폴더에 별도로 남고 위 최종 결과에 섞지 않았다. 원시 TLC의 clean finish/temporal checking을 report 생성 도구가 검사했으며 최종 CI expected match는 커밋 후 루트가 실행한다.
+S1 raw evidence는 `/Users/example/.adk/release/lane-runs/hl-20260925/i8109/sc-out/s1-<Name>/{tlc.out,tlc-<PROPERTY>.out}`와 `logs/s1-sc-<Name>.log`다. 새 4 cfg의 최종 view 결과는 `sc-out/s1-final-<Name>`와 `logs/s1-sc-final-<Name>.log`에 있다. legacy는 `sc-out/s1-Legacy`, `logs/s1-sc-Legacy.log`다. 최초 결과는 `<Name>-final2` 폴더에 남는다. 초기 렌더 label 오류는 `*-r2`, `*-checked` 등 이전 폴더에 별도로 남고 위 최종 결과에 섞지 않았다. 원시 TLC의 clean finish/temporal checking을 report 생성 도구가 검사했으며 최종 CI expected match는 커밋 후 루트가 실행한다.
 
 최초 모델링 10:04~10:26 KST, S1 보강은 10:41 KST 시작이다. 각 레그의 30분 제한 내 멈춘다. Rust 시험·prod 빌드·GUI 조작은 실행하지 않았다.
 
@@ -503,7 +503,7 @@ Codex 도움말: `-c/--config key=value` TOML override, `-m/--model`, `resume` �
 
 숨김 모델 daybreak-blue/red도 ultra 지원, codex-auto-review는 max까지이나 채널 UI에는 visibility=list만 사용한다. ultra description은 `Maximum reasoning with automatic task delegation`.
 
-Claude binary: `/Users/itismyfield/.local/share/claude-stable/claude`, SHA256 `a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450`.
+Claude binary: `/Users/example/.local/share/claude-stable/claude`, SHA256 `a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450`.
 
 | binary byte offset | 확인 내용 |
 |---|---|

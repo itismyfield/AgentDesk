@@ -244,7 +244,14 @@ async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
             .build(),
     );
 
-    tenure_gate::boot_catch_up(&http, &shared, &provider, register_candidates).await;
+    tenure_gate::boot_catch_up(
+        &http,
+        &shared,
+        &provider,
+        register_candidates,
+        std::future::ready(()),
+    )
+    .await;
     complete_active_reconcile(&shared).await;
     let reconciled = shared.restart.reconcile_done.load(Ordering::Acquire);
     let history_still_deferred = matches!(history_allowed().await, Err(Some(_)));

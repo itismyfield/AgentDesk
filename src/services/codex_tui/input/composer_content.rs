@@ -1,7 +1,6 @@
 use super::composer_status::{
     Footer, composer_footer, last_prompt, line_is_codex_compact_prompt_marker, recent,
 };
-use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
 pub(crate) struct Composer<'a> {
     pub(super) rows: Vec<&'a str>,
@@ -121,37 +120,6 @@ fn edge(line: &str) -> bool {
         .filter(|&ch| ('\u{2500}'..='\u{257f}').contains(&ch))
         .count();
     box_glyphs >= 8 && box_glyphs * 2 >= line.chars().count()
-}
-
-pub struct BoxedComposerEvidence {
-    pub boxed: bool,
-    pub active: bool,
-    pub modal: bool,
-    pub ready: bool,
-}
-
-pub fn boxed_composer_evidence(capture: &str) -> BoxedComposerEvidence {
-    let plain = strip_ansi_escape_sequences(capture);
-    let pane = Composer::parse(&plain);
-    let mut tail = pane
-        .rows
-        .iter()
-        .rev()
-        .map(|row| row.trim())
-        .filter(|row| !row.is_empty());
-    let boxed = matches!((tail.next(), tail.next(), tail.next(), tail.next()),
-        (Some(_), Some(bottom), Some(body), Some(top))
-        if bottom.starts_with('╰') && bottom.ends_with('╯') && body.starts_with('│') && body.ends_with('│')
-            && top.starts_with('╭') && top.ends_with('╮'));
-    let start = pane.start();
-    let active = active(&pane.rows).is_some() || pane.outside_active(start);
-    let modal = pane.guarded(start) || pane.ready_header() || pane.owned_overlay(true);
-    BoxedComposerEvidence {
-        boxed,
-        active,
-        modal,
-        ready: start.is_some() && !active && !modal,
-    }
 }
 
 pub(crate) struct Submission {

@@ -3,12 +3,12 @@
 This document is the **operator-facing source** for the rewritten
 `project-agentfactory` agent prompt. Per
 [`docs/source-of-truth.md`](../source-of-truth.md), per-agent prompt files are
-**not tracked in this repo** — they live in the operator's Obsidian vault at
-`~/ObsidianVault/RemoteVault/adk-config/agents/project-agentfactory.prompt.md`
+**not tracked in this repo** — they live in the operator's configured prompt source at
+`$AGENTDESK_OBSIDIAN_AGENTS_SRC/project-agentfactory.prompt.md`
 and are mirrored into `~/.adk/release/config/agents/` by
 `scripts/deploy-release.sh`.
 
-**Workflow**: edit the Obsidian source using the prompt body below, then run
+**Workflow**: edit the configured source using the prompt body below, then run
 the standard deploy. Do **not** edit the release mirror.
 
 ## Why this rewrite
@@ -62,8 +62,8 @@ Per `docs/source-of-truth.md`:
 - Agent roster + Discord channel map: `~/.adk/release/config/agentdesk.yaml`
   (`agents:` and `discord:`). Edited only via the composite endpoint, never by
   hand for create flows.
-- Per-agent prompts: Obsidian
-  `~/ObsidianVault/RemoteVault/adk-config/agents/<role>.prompt.md`, mirrored on
+- Per-agent prompts: configured source
+  `$AGENTDESK_OBSIDIAN_AGENTS_SRC/<role>.prompt.md`, mirrored on
   deploy.
 - Skill mappings: `skills/manifest.json` (composite endpoint owns the mapping
   side; per-skill bodies live in Obsidian `99_Skills/`).
@@ -150,7 +150,7 @@ audit log path and the request body — do not attempt manual cleanup of
 ## Operator deploy steps
 
 1. Replace
-   `~/ObsidianVault/RemoteVault/adk-config/agents/project-agentfactory.prompt.md`
+   `$AGENTDESK_OBSIDIAN_AGENTS_SRC/project-agentfactory.prompt.md`
    with the body between the markers above.
 2. Run the standard release deploy
    (`scripts/deploy-release.sh`) so the release mirror at

@@ -7,7 +7,7 @@ The closest existing model is index 130 (`InputNoticeSettlement`): it owns notic
 
 ## Discovered code paths and model domains
 
-Raw inventory: `/home/adk/adk/lane-runs/i8173/logs/impl-1/notice-entrypoints-git-grep.txt`. It was generated with `git grep -n -E 'NoticeEntry::|input_notices\(\)|notice_pending|defer_notice_delivery|notice_delivery_ready|before_migration_floor' -- src ':!*tests*'`. All table paths are relative to `src/services/tui_o/` except the explicitly named `tui_input/` path, which is relative to `src/services/`. The evidence mutation search is separately saved as `evidence-mutations-git-grep.txt`.
+Raw inventory: `/home/example/adk/lane-runs/i8173/logs/impl-1/notice-entrypoints-git-grep.txt`. It was generated with `git grep -n -E 'NoticeEntry::|input_notices\(\)|notice_pending|defer_notice_delivery|notice_delivery_ready|before_migration_floor' -- src ':!*tests*'`. All table paths are relative to `src/services/tui_o/` except the explicitly named `tui_input/` path, which is relative to `src/services/`. The evidence mutation search is separately saved as `evidence-mutations-git-grep.txt`.
 
 A single `(source,start,end)` is sufficient to reproduce this bug. Presence of entries is Boolean; no arbitrary input-age or session-expiry range is assumed. `phase` enumerates the existing select, deliver and rotation calls. `posted` counts zero or one successful POST; `TypeOK` detects any second POST. `Mode` and `Scenario` choose code/control paths, not new production states.
 
@@ -85,4 +85,4 @@ Only this companion model's nine configurations were checked using the repositor
 
 Final checker: **rc=0**, **9/9 configurations matched**, **38 TLC runs plus fairness prechecks**, **39.2 s**. Both removed-wake controls are RED, and the removed record-boundary proof is safety RED. Before's safety trace is separately recorded. These are model results, not Rust test counts.
 
-Logs: `/home/adk/adk/lane-runs/i8173/logs/impl-1/tlc-proof-final.log` and `tlc-before-final-proof-raw.log`. Exact inputs and hashes are in the lane report. Earlier intermediate runs/syntax-error logs are retained separately and are not final-head verification evidence.
+Logs: `/home/example/adk/lane-runs/i8173/logs/impl-1/tlc-proof-final.log` and `tlc-before-final-proof-raw.log`. Exact inputs and hashes are in the lane report. Earlier intermediate runs/syntax-error logs are retained separately and are not final-head verification evidence.
