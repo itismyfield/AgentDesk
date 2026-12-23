@@ -930,21 +930,41 @@ mod origin_tests;
 
 #[test]
 fn agy_standby_rejects_headless_even_with_unsupported_bypass_pg() {
-    if !child(concat!(module_path!(),"::agy_standby_rejects_headless_even_with_unsupported_bypass_pg")) {return;}
+    if !child(concat!(
+        module_path!(),
+        "::agy_standby_rejects_headless_even_with_unsupported_bypass_pg"
+    )) {
+        return;
+    }
     intake_replay_rt().block_on(async {
         let channel = ChannelId::new(10_203_004);
         let provider = ProviderKind::Antigravity;
-        let host = Host::with_provider(&[channel],true,provider.clone()).await;
-        let boot = crate::services::discord::catch_up::classification_order_tests::agy_boot(channel.get(),"mini");
+        let host = Host::with_provider(&[channel], true, provider.clone()).await;
+        let boot = crate::services::discord::catch_up::classification_order_tests::agy_boot(
+            channel.get(),
+            "mini",
+        );
         let request = replay_start::Request {
-            ctx:host.shared.http.cached_serenity_ctx.get().unwrap(),
-            shared:&host.shared,provider:&provider,agent:None,channel,text:"headless",
-            owner:UserId::new(7),owner_name:"caller",token:"fixture",source:Some("api"),
-            metadata:None,channel_hint:None,dm_hint:None,
-            reservation:crate::services::discord::router::reserve_headless_turn().http_start(),
+            ctx: host.shared.http.cached_serenity_ctx.get().unwrap(),
+            shared: &host.shared,
+            provider: &provider,
+            agent: None,
+            channel,
+            text: "headless",
+            owner: UserId::new(7),
+            owner_name: "caller",
+            token: "fixture",
+            source: Some("api"),
+            metadata: None,
+            channel_hint: None,
+            dm_hint: None,
+            reservation: crate::services::discord::router::reserve_headless_turn().http_start(),
         };
-        for bypass in [false,true] {
-            assert_eq!(request.host_refusal(None,bypass,None),Some(crate::services::turn_host::HerdrRefusal::OWriterNotReady));
+        for bypass in [false, true] {
+            assert_eq!(
+                request.host_refusal(None, bypass, None),
+                Some(crate::services::turn_host::HerdrRefusal::OWriterNotReady)
+            );
         }
         drop(request);
         drop(boot);

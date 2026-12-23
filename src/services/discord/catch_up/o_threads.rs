@@ -114,7 +114,11 @@ pub(super) fn has_foreign_owner(foreign_channels: &HashSet<u64>, channel_id: Cha
 
 pub(super) fn agy_parent(channel: u64) -> Option<u64> {
     cutover::with_boot_channels(|boot| {
-        Some(boot.filter(|b| b.agy_acp_enabled())?.agy_target(channel)?.logical_channel())
+        Some(
+            boot.filter(|b| b.agy_acp_enabled())?
+                .agy_target(channel)?
+                .logical_channel(),
+        )
     })
 }
 
@@ -165,7 +169,9 @@ pub(super) fn candidate_allowed(
 pub(super) fn has_attachments(message: &Message) -> bool {
     !message.attachments.is_empty()
         && (agy_parent(message.channel_id.get()).is_some()
-            || cutover::with_boot_channels(|boot| boot.is_some_and(|b| b.kind(message.channel_id.get()).is_some())))
+            || cutover::with_boot_channels(|boot| {
+                boot.is_some_and(|b| b.kind(message.channel_id.get()).is_some())
+            }))
 }
 
 /// Classification needs a nonempty surface for attachment-only human messages.

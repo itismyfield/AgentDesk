@@ -306,10 +306,13 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
 const AGY_WINDOW: Duration = Duration::from_secs(24 * 3600);
 
 fn agy_window<A: CatchUpDiscordApi + ?Sized>(
-    context: &SweepContext<'_, A>, channel: ChannelId, after: Option<u64>,
+    context: &SweepContext<'_, A>,
+    channel: ChannelId,
+    after: Option<u64>,
 ) -> bool {
     context.deps.provider == &ProviderKind::Antigravity
-        && (after.is_some() || *channel.created_at() >= context.scan_wall_time - chrono::Duration::hours(24))
+        && (after.is_some()
+            || *channel.created_at() >= context.scan_wall_time - chrono::Duration::hours(24))
         && o_threads::agy_parent(channel.get()).is_some()
 }
 
@@ -327,7 +330,9 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     let channel_id = candidate.channel_id;
     let max_age = if agy_window(context, channel_id, fetch_mode.checkpoint()) {
         AGY_WINDOW
-    } else { context.max_age };
+    } else {
+        context.max_age
+    };
     // Fetch messages after the saved cursor when one exists. Configured
     // channels can legitimately have no last_message checkpoint yet (for
     // example after `/clear` or stale-checkpoint pruning), so fall back to a
@@ -587,16 +592,15 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             *msg_ts,
         );
         let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
-        let max_age =
-            if held {
-                AGY_WINDOW
-            } else if phase2_range.is_some_and(|(first, last)| (first..=last).contains(&msg.id.get())) {
-                context
-                    .max_age
-                    .max(Duration::from_secs(phase2::MAX_AGE_SECS as u64))
-            } else {
-                context.max_age
-            };
+        let max_age = if held {
+            AGY_WINDOW
+        } else if phase2_range.is_some_and(|(first, last)| (first..=last).contains(&msg.id.get())) {
+            context
+                .max_age
+                .max(Duration::from_secs(phase2::MAX_AGE_SECS as u64))
+        } else {
+            context.max_age
+        };
         let view = CatchUpMessageView {
             message_id: msg.id.get(),
             author_id: msg.author.id.get(),

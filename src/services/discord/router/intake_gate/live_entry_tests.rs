@@ -1198,23 +1198,46 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
 
 #[tokio::test(flavor = "current_thread")]
 async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
-    use crate::services::discord::catch_up::classification_order_tests::{agy_boot};
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(module_path!(), "::agy_standby_live_gate_leaves_checkpoint_untouched")) { return; }
+    use crate::services::discord::catch_up::classification_order_tests::agy_boot;
+    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::agy_standby_live_gate_leaves_checkpoint_untouched"
+    )) {
+        return;
+    }
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    crate::services::discord::agentdesk_config::write_bindings_for_test(root.path(), json!([{
-        "id":"one","name":"One","provider":"antigravity","channels":{"antigravity":Branch::DrainMode.channel().to_string()}
-    }]));
-    let (message,shared) = live_fixture(Branch::DrainMode,root.path()).await;
+    crate::services::discord::agentdesk_config::write_bindings_for_test(
+        root.path(),
+        json!([{
+            "id":"one","name":"One","provider":"antigravity","channels":{"antigravity":Branch::DrainMode.channel().to_string()}
+        }]),
+    );
+    let (message, shared) = live_fixture(Branch::DrainMode, root.path()).await;
     let channel = message.channel_id;
-    let _boot = agy_boot(channel.get(),"mini");
+    let _boot = agy_boot(channel.get(), "mini");
     let transport = Transport::start().await;
-    transport.channels.lock().unwrap().insert(channel.get(),(StatusCode::OK,json!({
-        "id":channel.to_string(),"guild_id":"96326000999","name":"fixture-agy","type":0
-    })));
-    let data = Data {shared:shared.clone(),provider:ProviderKind::Antigravity,token:"fixture".into()};
-    assert!(super::gate::left_for_remote_writer(&data,channel.get()));
-    transport.send(&data,message).await;
+    transport.channels.lock().unwrap().insert(
+        channel.get(),
+        (
+            StatusCode::OK,
+            json!({
+                "id":channel.to_string(),"guild_id":"96326000999","name":"fixture-agy","type":0
+            }),
+        ),
+    );
+    let data = Data {
+        shared: shared.clone(),
+        provider: ProviderKind::Antigravity,
+        token: "fixture".into(),
+    };
+    assert!(super::gate::left_for_remote_writer(&data, channel.get()));
+    transport.send(&data, message).await;
     assert!(!shared.last_message_ids.contains_key(&channel));
-    assert!(mailbox_snapshot(&shared,channel).await.intervention_queue.is_empty());
+    assert!(
+        mailbox_snapshot(&shared, channel)
+            .await
+            .intervention_queue
+            .is_empty()
+    );
     assert!(transport.notices.lock().unwrap().is_empty());
 }

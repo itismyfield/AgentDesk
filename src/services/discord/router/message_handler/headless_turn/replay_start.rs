@@ -197,8 +197,10 @@ impl Request<'_> {
     ) -> Option<HerdrRefusal> {
         if self.provider == &ProviderKind::Antigravity
             && crate::services::tui_o::cutover::intake_route::unread_writer(
-                self.provider.as_str(), self.channel.get(),
-            ).is_some()
+                self.provider.as_str(),
+                self.channel.get(),
+            )
+            .is_some()
         {
             return Some(HerdrRefusal::OWriterNotReady);
         }
