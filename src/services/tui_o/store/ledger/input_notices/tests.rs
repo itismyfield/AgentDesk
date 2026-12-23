@@ -1,6 +1,6 @@
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::input_notices::*;
-use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState};
+use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState, LocalRetryMark};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
@@ -702,6 +702,83 @@ fn terminal_partial_evidence_stays_excluded_when_its_native_key_is_enriched() {
         Some("input_notice_source")
     );
     assert_eq!(state.input_notices().settled.len(), 1);
+}
+
+fn retention_settlement(input: &NoticeEvidence, expired_after: Option<u64>) -> NoticeEntry {
+    NoticeEntry::Settled {
+        record: input.record.clone(),
+        settlement: Box::new(Settlement {
+            proof: Settled::Retention,
+            expired_after,
+        }),
+    }
+}
+
+#[test]
+fn retention_closes_a_notice_by_record_whether_or_not_it_has_a_key_or_a_send() {
+    let full = evidence("typed", "typed by hand", 0);
+    let key = full.unit_key.clone().unwrap();
+    let materialized = |evidence: &NoticeEvidence| NoticeEntry::Materialized {
+        evidence: Box::new(evidence.clone()),
+    };
+    let notice = |entry: NoticeEntry| LedgerEntry::InputNotice {
+        entry: Box::new(entry),
+    };
+    for (keyed, answered) in [(false, false), (true, false), (true, true)] {
+        let case = format!("keyed={keyed} answered={answered}");
+        let mut first = full.clone();
+        let mut entries = Vec::new();
+        if keyed {
+            entries.push(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
+                reply_to: None,
+                serial: 0,
+                unit_key: key.clone(),
+                piece_index: 0,
+                payload: full.payload.clone().unwrap(),
+                anchor_id: 100,
+                epoch: 1,
+                nonce: None,
+                local_retry: Some(LocalRetryMark::Budget),
+                notice_origin: full.origin.clone(),
+            });
+            entries.extend(answered.then_some(LedgerEntry::NotFound { serial: 0 }));
+        } else {
+            (first.unit_key, first.payload, first.origin) = (None, None, None);
+        }
+        entries.insert(0, notice(materialized(&first)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.jsonl");
+        std::fs::File::create(&path).unwrap();
+        let mut state = LedgerState::starting_at_for_test(100);
+        let mut record = |state: &mut LedgerState, entry: LedgerEntry| {
+            let at = Utc::now();
+            crate::services::tui_o::store::ledger::append_for_test(&path, at, &entry).unwrap();
+            state.apply_for_test(at, entry);
+            assert_eq!(state.violation(), None, "{case}");
+        };
+        for entry in entries {
+            record(&mut state, entry);
+        }
+        assert!(!terminal(&state, &full), "{case}");
+        let closed = keyed.then_some("output_expired");
+        for _ in 0..2 {
+            record(&mut state, notice(retention_settlement(&full, None)));
+            assert!(terminal(&state, &full), "{case}");
+            assert_eq!(state.excluded(&key), closed, "{case}");
+        }
+        if keyed && !answered {
+            record(&mut state, LedgerEntry::NotFound { serial: 0 });
+        }
+        record(&mut state, notice(materialized(&full)));
+        assert_eq!(state.excluded(&key), Some("output_expired"), "{case}");
+        let replayed = crate::services::tui_o::store::ledger::recover_for_test(&path, 100).unwrap();
+        assert_eq!(replayed, state, "{case}");
+    }
+    let mut state = LedgerState::starting_at_for_test(0);
+    apply(&mut state, materialized(&full));
+    apply(&mut state, retention_settlement(&full, Some(3)));
+    assert!(state.violation().is_some());
 }
 
 fn settled_state(input: &NoticeEvidence) -> (LedgerState, usize) {

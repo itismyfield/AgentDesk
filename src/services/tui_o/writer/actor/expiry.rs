@@ -4,8 +4,11 @@ use super::super::diagnostics::piece;
 use super::super::owed::acked;
 use super::super::reply_anchor::ReplyRef;
 use super::*;
-use crate::services::tui_o::shadow::UnitKind;
+use crate::services::tui_o::shadow::{SourceId, UnitKind};
 use crate::services::tui_o::store::ledger::exclusion_reason::OUTPUT_EXPIRED;
+use crate::services::tui_o::store::ledger::input_notices::{
+    NoticeEntry, RetainedNoticeEvidence, Settled, Settlement,
+};
 use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState, SettledCoord};
 
 fn unposted(ledger: &LedgerState, item: &Derived) -> Option<UnitKey> {
@@ -22,26 +25,22 @@ fn replied_at(item: &Derived) -> Option<SettledCoord> {
     }
 }
 
+fn unsettled_notices<'a>(
+    ledger: &'a LedgerState,
+    sources: &'a HashSet<SourceId>,
+) -> impl Iterator<Item = &'a RetainedNoticeEvidence> {
+    let state = ledger.input_notices();
+    state.evidence.iter().filter_map(move |(id, evidence)| {
+        let open = sources.contains(&id.0)
+            && !state.unresolved.contains_key(id)
+            && !state.terminal(ledger, id, evidence);
+        open.then_some(evidence)
+    })
+}
+
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
-    pub(super) async fn expire_sources(&mut self, now: std::time::SystemTime) {
-        if self.writer.is_stopped() || self.writer.store().ledger().violation().is_some() {
-            return;
-        }
-        let expired = self
-            .sources
-            .expire_turns(&mut self.deriver, self.writer.store(), now);
-        if expired.is_empty() {
-            return;
-        }
+    fn unposted_of(&mut self, sources: &HashSet<SourceId>) -> BTreeMap<UnitKey, SettledCoord> {
         let ledger = self.writer.store().ledger();
-        let state = ledger.input_notices();
-        let notices = state.evidence.iter().filter_map(|(id, evidence)| {
-            if state.unresolved.contains_key(id) || state.terminal(ledger, id, evidence) {
-                return None;
-            }
-            let coord = SettledCoord::from(evidence.record.clone());
-            Some((evidence.unit_key.clone()?, coord))
-        });
         let owed = self.owed.iter().filter_map(|item| {
             let key = unposted(ledger, item)?;
             let coord = self.deriver.owed_coord(item).or_else(|| replied_at(item))?;
@@ -52,17 +51,53 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             let coord = SettledCoord::new(work.source.clone(), work.range.clone());
             Some((unposted(ledger, &work.derived)?, coord))
         });
-        let closing: BTreeMap<_, _> = notices
-            .chain(owed)
-            .chain(verified)
-            .filter(|(_, coord)| expired.contains(&coord.source))
-            .collect();
-        for (unit_key, coord) in closing {
-            let entry = LedgerEntry::Excluded {
+        owed.chain(verified)
+            .filter(|(_, coord)| sources.contains(&coord.source))
+            .collect()
+    }
+
+    pub(super) async fn expire_sources(&mut self, now: std::time::SystemTime) {
+        self.writer.undecided.clear();
+        if self.writer.is_stopped() || self.writer.store().ledger().violation().is_some() {
+            return;
+        }
+        let undecided = self.sources.undecided(self.writer.store(), now);
+        if !undecided.is_empty() {
+            let mut held: HashSet<_> = self.unposted_of(&undecided).into_keys().collect();
+            let notices = unsettled_notices(self.writer.store().ledger(), &undecided);
+            held.extend(notices.filter_map(|evidence| evidence.unit_key.clone()));
+            self.writer.undecided = held;
+            return;
+        }
+        let expired = self
+            .sources
+            .expire_turns(&mut self.deriver, self.writer.store(), now);
+        if expired.is_empty() {
+            return;
+        }
+        let bodies = self.unposted_of(&expired);
+        let bodies = bodies
+            .into_iter()
+            .map(|(unit_key, coord)| LedgerEntry::Excluded {
                 unit_key,
                 reason: OUTPUT_EXPIRED.into(),
                 settled_coord: Some(coord),
+            });
+        let notices = unsettled_notices(self.writer.store().ledger(), &expired).map(|evidence| {
+            let settlement = Settlement {
+                proof: Settled::Retention,
+                expired_after: None,
             };
+            let entry = NoticeEntry::Settled {
+                record: evidence.record.clone(),
+                settlement: Box::new(settlement),
+            };
+            LedgerEntry::InputNotice {
+                entry: Box::new(entry),
+            }
+        });
+        let closing: Vec<_> = notices.chain(bodies).collect();
+        for entry in closing {
             if self.writer.record(entry).is_err() {
                 return;
             }

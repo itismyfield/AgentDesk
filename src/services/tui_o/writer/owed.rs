@@ -334,7 +334,7 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
     if reevaluate_at(writer.store(), &mut log.work, &coordinates).is_err() {
         return;
     }
-    let (mut held_units, mut held_episodes) = (HashSet::new(), HashSet::new());
+    let (mut held_units, mut held_episodes) = (writer.undecided.clone(), HashSet::new());
     let mut at = 0;
     let mut budget = super::replay::Budget::new();
     while at < log.work.len() {

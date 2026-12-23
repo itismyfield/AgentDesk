@@ -1535,12 +1535,15 @@ async fn an_old_answer_waits_for_an_unapplied_binding_then_posts_or_expires() {
         let writer = actor.writer_mut_for_test();
         writer.retry_local_for_test(later).await;
         actor.deliver_owed_for_test(&progress).await;
-        assert_eq!(harness.port.posts(), ["latest answer"], "{case}");
+        let held: &[&str] = if refused { &[] } else { &["latest answer"] };
+        assert_eq!(harness.port.posts(), held, "{case}");
         assert_eq!(closed_as(&harness, &unit("old:0")), None, "{case}");
         actor.observe_waiting_for_test(true);
         tokio::time::advance(WAIT_LIMIT_FOR_TEST * 2).await;
         actor.observe_waiting_for_test(true);
-        assert_eq!(harness.alarms.taken(), [], "{case}");
+        let alarms = harness.alarms.taken();
+        let reported = matches!(alarms[..], [WriterAlarm::WaitingTooLong { .. }]);
+        assert!(reported, "{case}: {alarms:?}");
 
         let provider = ShadowProvider::Claude;
         actor.refresh_for_test(provider).await.unwrap();
@@ -1551,14 +1554,13 @@ async fn an_old_answer_waits_for_an_unapplied_binding_then_posts_or_expires() {
         actor.deliver_owed_for_test(&progress).await;
         assert!(!actor.writer_for_test().is_stopped(), "{case}");
         let closed = closed_as(&harness, &unit("old:0"));
-        if returned {
-            let both = ["latest answer", "old answer"];
-            assert_eq!(harness.port.posts(), both, "{case}");
-            assert_eq!(closed, None, "{case}");
-        } else {
-            assert_eq!(harness.port.posts(), ["latest answer"], "{case}");
-            assert_eq!(closed.as_deref(), Some(EXPIRED), "{case}");
-        }
+        let expected: &[&str] = match (returned, refused) {
+            (true, false) => &["latest answer", "old answer"],
+            (true, true) => &["old answer", "latest answer"],
+            (false, _) => &["latest answer"],
+        };
+        assert_eq!(harness.port.posts(), expected, "{case}");
+        assert_eq!(closed.as_deref(), (!returned).then_some(EXPIRED), "{case}");
     }
 }
 
@@ -1703,6 +1705,7 @@ async fn an_idle_writer_closes_an_open_turn_at_the_seven_day_threshold() {
     let latest = [row("b1", "b answer"), turn_end()].concat();
     let (harness, a, b, bindings) =
         ended(provider, &typed("s1", "a-typed", "a input"), &latest).await;
+    let posts = harness.port.posts();
     let now = SystemTime::now();
     for (segment, _) in age_segments(&harness, &a, 8) {
         std::fs::File::open(segment)
@@ -1723,7 +1726,7 @@ async fn an_idle_writer_closes_an_open_turn_at_the_seven_day_threshold() {
     polls(5).await;
     assert_eq!(harness.channel().retained_segments(&a), 0, "no new input");
     assert_eq!(harness.channel().retained_segments(&b), 1);
-    assert_eq!(harness.port.posts(), ["b answer"]);
+    assert_eq!(harness.port.posts(), posts);
     halt(stop, task).await;
 }
 

@@ -45,11 +45,19 @@ impl<B: BindingEvents> Sources<B> {
                 .is_none_or(|end| end <= cursor.captured_through)
     }
 
-    fn replaced(&self, source: &SourceId) -> bool {
-        match &self.current {
-            Current::Known(live) => live != source,
-            Current::Unknown => self.rotation.successors.contains_key(&source_key(source)),
+    pub(in crate::services::tui_o::writer) fn undecided(
+        &self,
+        store: &ChannelStore,
+        now: SystemTime,
+    ) -> HashSet<SourceId> {
+        if self.retention_caught_up() {
+            return HashSet::new();
         }
+        let spools = store.retained_spools();
+        spools
+            .filter(|(.., expiry)| expiry.is_some_and(|at| at <= now))
+            .map(|(cursor, ..)| cursor.source.clone())
+            .collect()
     }
 
     pub(in crate::services::tui_o::writer) fn expire_turns(
@@ -58,11 +66,14 @@ impl<B: BindingEvents> Sources<B> {
         store: &ChannelStore,
         now: SystemTime,
     ) -> HashSet<SourceId> {
-        let pins = self.spool_pins();
         let mut expired = HashSet::new();
+        if !self.retention_caught_up() {
+            return expired;
+        }
+        let pins = self.spool_pins();
         for (cursor, _, expiry) in store.retained_spools() {
             let source = &cursor.source;
-            if expiry.is_none_or(|at| at > now) || !self.replaced(source) {
+            if expiry.is_none_or(|at| at > now) || !self.current.historical(source) {
                 continue;
             }
             expired.insert(source.clone());

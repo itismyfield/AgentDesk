@@ -514,7 +514,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             return super::owed::deliver_owed(&mut self.writer, log, scope, delivered).await;
         }
         let mut budget = super::replay::Budget::new();
-        let visits = self.owed.len();
+        let undecided = |item: &Derived| {
+            let piece = diagnostics::piece(item);
+            piece.is_some_and(|piece| self.writer.undecided.contains(&piece.unit_key))
+        };
+        self.owed.make_contiguous().sort_by_key(undecided);
+        let visits = self.owed.partition_point(|item| !undecided(item));
         for _ in 0..visits {
             let refusal = if self.writer.stopping() {
                 Some("writer_stopping")

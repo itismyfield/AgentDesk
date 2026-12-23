@@ -6,7 +6,7 @@ use crate::services::tui_input::human_frame::history;
 use crate::services::tui_o::shadow::{SourceId, SourceRange, UnitKind, capture::same_file};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::exclusion_reason::{
-    INPUT_NOTICE_CLEAR, INPUT_NOTICE_MIGRATION_FLOOR, INPUT_NOTICE_SOURCE, OUTPUT_EXPIRED,
+    INPUT_NOTICE_CLEAR, INPUT_NOTICE_MIGRATION_FLOOR, INPUT_NOTICE_SOURCE,
 };
 use crate::services::tui_o::store::ledger::{LedgerEntry, SettledCoord};
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingEvent, BindingTarget};
@@ -189,7 +189,7 @@ pub(crate) fn admit_notice<R>(
         if written_at
             .is_some_and(|at| ChannelStore::outlived_retention(at.into(), SystemTime::now()))
         {
-            return exclude(piece, store, record, coord, OUTPUT_EXPIRED);
+            return Err(withheld("input notice outlived its retention"));
         }
         match session_host::thread_host::current_execution_cached(store.init().channel).endpoint() {
             Some(endpoint) => {
@@ -211,14 +211,12 @@ fn reader_of(
     written_at: Option<DateTime<Utc>>,
 ) -> NoticeOrigin {
     let bound = events.iter().rev().find(|event| {
-        let (BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }) = &event.new
-        else {
-            return false;
-        };
-        event.seq > origin.binding_seq
+        !matches!(event.new, BindingTarget::Resolved { .. })
+            && event.seq > origin.binding_seq
             && event.tmux_session == origin.logical_session
             && written_at.is_some_and(|at| event.committed_at <= at)
-            && same_file(source, &origin.record.source)
+            && bound_source(events, event)
+                .is_ok_and(|source| same_file(source, &origin.record.source))
     });
     match bound.and_then(|event| Some((event.seq, event.execution_nonce.clone()?))) {
         Some((binding_seq, execution_nonce)) => NoticeOrigin {
