@@ -74,7 +74,8 @@ pub async fn ask(
             return fail(StatusCode::FORBIDDEN, "recipient_not_allowed");
         }
     }
-    match decisions::store(pool, &body, scope, &capability).await {
+    let gate = crate::services::decision_gate::installed();
+    match decisions::store(pool, &body, scope, &capability, gate).await {
         Ok((request_id, created, mut publication)) => {
             if let (PublicationState::Pending, Some(registry)) =
                 (publication.publication, state.health_registry.as_ref())

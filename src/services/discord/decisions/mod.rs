@@ -3,6 +3,7 @@ pub(crate) mod followup;
 pub(crate) mod images;
 pub(crate) mod ingress;
 pub(crate) mod publication;
+mod recommendation;
 pub(crate) mod requester;
 pub(crate) mod runtime;
 pub(crate) mod worker;
@@ -10,11 +11,13 @@ pub(crate) mod worker;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::db::campaigns::validate_id;
 use crate::db::decisions::requests::{self, CampaignWait, NewRequest, Publication, Stored};
 use crate::domain::decision_options::{self, AskOption, OptionRow};
+use crate::services::decision_gate::DecisionGate;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Target {
@@ -108,6 +111,7 @@ pub(crate) async fn store(
     ask: &Ask,
     (logical_channel_id, target_channel_id): (u64, u64),
     capability_sha256: &str,
+    gate: Option<&Arc<DecisionGate>>,
 ) -> Result<(Uuid, bool, Publication), AskError> {
     let options = ask.stored_options().map_err(AskError::Invalid)?;
     let campaign_wait = ask.bound_wait(&options).map_err(AskError::Invalid)?;
@@ -161,7 +165,10 @@ pub(crate) async fn store(
         recipient: ask.recipient(),
     };
     match requests::create_once(pool, &new).await {
-        Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
+        Ok(Stored::Created(id)) => {
+            recommendation::fill(pool, id, &new, gate).await;
+            Ok((id, true, Publication::default()))
+        }
         Ok(Stored::Same(id, publication)) => Ok((id, false, publication)),
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
