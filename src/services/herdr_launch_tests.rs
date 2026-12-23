@@ -282,7 +282,7 @@ async fn herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that
     assert_eq!(
         at_create,
         [(
-            HostedRecord::Known(pending.clone()),
+            HostedRecord::Known(Box::new(pending.clone())),
             HostKindMarker::Known(HostKind::Herdr)
         )],
         "create runs only after the Pending commit and the marker"
@@ -298,7 +298,10 @@ async fn herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that
     let mut filled = pending;
     filled.location = Some(location.clone());
     filled.expected = Some(expected(&execution_nonce, 100));
-    assert_eq!(decoded(stored(&pool).await), HostedRecord::Known(filled));
+    assert_eq!(
+        decoded(stored(&pool).await),
+        HostedRecord::Known(Box::new(filled))
+    );
     assert_eq!(host.creates.load(Ordering::SeqCst), 1);
     assert_eq!(host.through_port.load(Ordering::SeqCst), 1);
     // The probe is tied to the pane, the nonce and the server the create went to.
@@ -449,7 +452,7 @@ async fn herdr_launch_creates_nothing_unless_its_own_pending_commits_pg() {
     };
     let mut retired = pending(&owner, &left.execution_nonce);
     retired.state = HostedState::Retired;
-    assert_eq!(left, retired);
+    assert_eq!(*left, retired);
     assert_eq!(host.creates.load(Ordering::SeqCst), 0);
     pool.close().await;
     db.drop().await;
@@ -467,7 +470,10 @@ async fn herdr_launch_keeps_a_pending_that_names_a_pane_after_an_unsent_create_p
     let unsent = HerdrLaunchError::NotSent("connect refused".into());
     let returned = retire_unsent(&pool, &owner(CHANNEL), "n1", unsent.clone()).await;
     assert_eq!(returned, unsent);
-    assert_eq!(decoded(stored(&pool).await), HostedRecord::Known(placed));
+    assert_eq!(
+        decoded(stored(&pool).await),
+        HostedRecord::Known(Box::new(placed))
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -513,7 +519,7 @@ async fn herdr_launch_keeps_pending_and_never_recreates_after_a_lost_create_repl
         if matches!(reply, HerdrCreateOutcome::NotSent(_)) {
             kept.state = HostedState::Retired;
         }
-        assert_eq!(left, kept, "{reply:?}");
+        assert_eq!(*left, kept, "{reply:?}");
         assert_eq!(host.creates.load(Ordering::SeqCst), 1, "{reply:?}: resent");
         assert_eq!(host.through_port.load(Ordering::SeqCst), 1, "{reply:?}");
         assert_eq!(host.probes.load(Ordering::SeqCst), 0, "{reply:?}: adopted");
@@ -619,7 +625,10 @@ async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_rec
     };
     let mut waiting = pending(&owner(CHANNEL), &nonce);
     waiting.location = Some(location.clone());
-    assert_eq!(decoded(stored(&pool).await), HostedRecord::Known(waiting));
+    assert_eq!(
+        decoded(stored(&pool).await),
+        HostedRecord::Known(Box::new(waiting))
+    );
 
     let raw = stored(&pool).await;
     let again = relaunch().await;
@@ -637,7 +646,10 @@ async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_rec
     let mut filled = pending(&owner(CHANNEL), &nonce);
     filled.location = Some(location.clone());
     filled.expected = Some(expected(&nonce, 100));
-    assert_eq!(decoded(stored(&pool).await), HostedRecord::Known(filled));
+    assert_eq!(
+        decoded(stored(&pool).await),
+        HostedRecord::Known(Box::new(filled))
+    );
     assert_eq!(
         relaunch().await,
         Err(HerdrLaunchError::Occupied(Some(HostedState::Pending)))

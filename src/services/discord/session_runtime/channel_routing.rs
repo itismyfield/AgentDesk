@@ -408,7 +408,7 @@ pub enum RuntimeChannelBindingStatus {
     Unknown,
 }
 
-fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
+pub(crate) fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
     use poise::serenity_prelude::ChannelType;
     matches!(
         kind,

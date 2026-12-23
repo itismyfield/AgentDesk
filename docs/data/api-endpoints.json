@@ -2785,64 +2785,6 @@
   },
   {
     "category": "dispatches",
-    "description": "Request guarded idle cleanup on the owner of the bound Herdr execution. The owner rechecks the idle threshold, execution identity, mailbox occupancy and child sessions before disconnecting the row with its resume selector preserved. An unverified owner or newly active execution is never closed.",
-    "error_example": {
-      "request": {
-        "body": {},
-        "path": {
-          "session_key": "provider:missing"
-        }
-      },
-      "response": {
-        "error": "session not found"
-      },
-      "scenario": "error",
-      "status": 404
-    },
-    "example": {
-      "request": {
-        "body": {
-          "reason": "idle 6시간 초과 — 자동 정리"
-        },
-        "path": {
-          "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01"
-        }
-      },
-      "response": {
-        "hosted_terminated": true,
-        "ok": true,
-        "session_row_disconnected": true,
-        "session_row_preserved": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "minimum_idle_minutes": {
-        "description": "Optional stricter minimum age; cannot shorten the policy threshold.",
-        "location": "body",
-        "required": false,
-        "type": "integer"
-      },
-      "reason": {
-        "description": "Human-readable reason recorded in termination audit.",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "session_key": {
-        "description": "Primary dispatched session key",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/sessions/{session_key}/idle-cleanup",
-    "subcategory": "sessions"
-  },
-  {
-    "category": "dispatches",
     "description": "Read-only idle-cleanup capability check for a page of up to 64 session keys. It kills nothing and changes no rows: for each key it answers whether the session's current owner host could run idle cleanup now. Rows owned by another cluster node are checked on that node within a 2 s budget; a key with no answer stays refused. 400 for more than 64 keys or an empty key, 503 when PostgreSQL or the candidate rows are unavailable.",
     "example": {
       "request": {
@@ -4793,6 +4735,189 @@
       }
     },
     "path": "/api/herdr/terminate",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "curl_example": "curl -X POST http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"node\": \"node-b\", \"pane_id\": \"w1:p2\", \"parent_channel_id\": \"100000000000000001\"}'",
+    "description": "Bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "error_example": {
+      "request": {
+        "body": {
+          "node": "node-b",
+          "pane_id": "w1:p2",
+          "parent_channel_id": "100000000000000001"
+        }
+      },
+      "response": {
+        "detail": "the pane is already bound to a thread",
+        "ok": false,
+        "result": "source_already_bound"
+      },
+      "scenario": "error",
+      "status": 409
+    },
+    "example": {
+      "request": {
+        "body": {
+          "node": "node-b",
+          "pane_id": "w1:p2",
+          "parent_channel_id": "100000000000000001"
+        }
+      },
+      "response": {
+        "adoption": {
+          "endpoint": "default",
+          "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "node": "node-b",
+          "pane_id": "w1:p2",
+          "parent_channel_id": "100000000000000001",
+          "provider": "claude",
+          "session_id": "11111111-2222-4333-8444-555555555555",
+          "state": "bound",
+          "thread_id": "100000000000000002"
+        },
+        "connected": true,
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "endpoint": {
+        "description": "Herdr endpoint key; needed when the node has several",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "name": {
+        "description": "Name of the created thread; only with parent_channel_id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "node": {
+        "description": "Node running the pane; defaults to this node",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "pane_id": {
+        "description": "Herdr pane id; exactly one of pane_id and session_id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "parent_channel_id": {
+        "description": "Channel in which a new thread is created; exactly one of parent_channel_id and thread_id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "session_id": {
+        "description": "Provider session id that exactly one live pane runs",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "thread_id": {
+        "description": "Unused Discord thread id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/adopt-external",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "curl_example": "curl http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
+    "description": "List adopted sessions of every node, bound and released. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "example": {
+      "request": {},
+      "response": {
+        "adoptions": [
+          {
+            "endpoint": "default",
+            "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+            "node": "node-b",
+            "pane_id": "w1:p2",
+            "parent_channel_id": "100000000000000001",
+            "provider": "claude",
+            "session_id": "11111111-2222-4333-8444-555555555555",
+            "state": "bound",
+            "thread_id": "100000000000000002"
+          }
+        ],
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {},
+    "path": "/api/sessions/adopt-external",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "curl_example": "curl -X DELETE http://localhost:8791/api/sessions/adopt-external/100000000000000002 -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
+    "description": "Release an adopted session on its owner node after its accepted input and output settle; the process keeps running and the thread is never reused. `force_offline=true` settles the database only, for a node that cannot answer. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "error_example": {
+      "request": {
+        "path": {
+          "thread_id": "100000000000000002"
+        }
+      },
+      "response": {
+        "detail": "stop the thread's turn first",
+        "ok": false,
+        "result": "turn_in_progress"
+      },
+      "scenario": "error",
+      "status": 409
+    },
+    "example": {
+      "request": {
+        "path": {
+          "thread_id": "100000000000000002"
+        }
+      },
+      "response": {
+        "adoption": {
+          "endpoint": "default",
+          "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "node": "node-b",
+          "pane_id": "w1:p2",
+          "parent_channel_id": "100000000000000001",
+          "provider": "claude",
+          "session_id": "11111111-2222-4333-8444-555555555555",
+          "state": "retired",
+          "thread_id": "100000000000000002"
+        },
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "DELETE",
+    "params": {
+      "force_offline": {
+        "description": "Settle the database without the owner node",
+        "location": "query",
+        "required": false,
+        "type": "boolean"
+      },
+      "thread_id": {
+        "description": "Adopted Discord thread id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/adopt-external/{thread_id}",
     "subcategory": "sessions"
   },
   {
@@ -7638,5 +7763,63 @@
     },
     "path": "/api/project-artifacts/{hash}",
     "subcategory": "projects"
+  },
+  {
+    "category": "dispatches",
+    "description": "Request guarded idle cleanup on the owner of the bound Herdr execution. The owner rechecks the idle threshold, execution identity, mailbox occupancy and child sessions before disconnecting the row with its resume selector preserved. An unverified owner or newly active execution is never closed.",
+    "error_example": {
+      "request": {
+        "body": {},
+        "path": {
+          "session_key": "provider:missing"
+        }
+      },
+      "response": {
+        "error": "session not found"
+      },
+      "scenario": "error",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "body": {
+          "reason": "idle 6시간 초과 — 자동 정리"
+        },
+        "path": {
+          "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01"
+        }
+      },
+      "response": {
+        "hosted_terminated": true,
+        "ok": true,
+        "session_row_disconnected": true,
+        "session_row_preserved": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "minimum_idle_minutes": {
+        "description": "Optional stricter minimum age; cannot shorten the policy threshold.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "reason": {
+        "description": "Human-readable reason recorded in termination audit.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "session_key": {
+        "description": "Primary dispatched session key",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/{session_key}/idle-cleanup",
+    "subcategory": "sessions"
   }
 ]

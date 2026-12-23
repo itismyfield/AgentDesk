@@ -396,7 +396,7 @@ async fn settle(
                                 .ok_or("native clear host locator missing")?
                                 .to_owned(),
                             row: row.session_id(),
-                            execution: execution.clone(),
+                            execution: (**execution).clone(),
                         })
                     })
                     .transpose()?;

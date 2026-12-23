@@ -79,7 +79,7 @@ pub(in crate::services::discord) async fn confirmed(
     match record.state {
         HostedState::Bound => {
             let target = herdr_endpoints().target(&record)?;
-            (execution_end(target, record).await == ExecutionEnd::Ended).then_some(())
+            (execution_end(target, *record).await == ExecutionEnd::Ended).then_some(())
         }
         HostedState::Retired => {
             let probe = herdr_endpoints().retired_probe(&record)?;
