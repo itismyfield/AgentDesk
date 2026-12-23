@@ -2897,12 +2897,11 @@ fn adopted_parent_child_output_exactly_once() {
                     readiness: host::process_readiness(),
                 });
                 assert_eq!(handles.len(), 1);
-                handles.into_iter().map(host::ManagedWriterHandle::into_detached).collect()
+                handles
             };
-            let stop = |hosts: Vec<tokio::task::JoinHandle<()>>| async move {
-                hosts.iter().for_each(tokio::task::JoinHandle::abort);
+            let stop = |hosts: Vec<host::ManagedWriterHandle>| async move {
                 for host in hosts {
-                    let _ = host.await;
+                    host.stop_and_join().await.unwrap();
                 }
             };
             let posted = |text: &str| io.posts.to(THREAD).iter().filter(|post| post.contains(text)).count();
