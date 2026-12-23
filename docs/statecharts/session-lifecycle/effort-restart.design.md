@@ -540,7 +540,7 @@ Claude binary: `/Users/example/.local/share/claude-stable/claude`, SHA256 `a9d23
 | Herdr effort | discord/commands/tui_passthrough.rs:128-143 | TuiHosting일 때 live overlay 적용 |
 | tmux effort | discord/commands/tui_passthrough.rs:145-151 | 저장 후 다음 턴 재기동 알림 |
 | /fast | discord/commands/fast_mode.rs:54,97-142 | Claude·Codex 공통 지원, feature parent scope 사용; Herdr Claude는 native 즉시 적용 |
-| /model | discord/commands/model_picker.rs:194 | 모델 picker 카드 진입 |
+| /model | `discord/commands/model_picker.rs` (`cmd_model`) | 모델 picker 카드 진입 |
 | model 저장 | discord/model_picker_interaction.rs:49-94 | owner 검사→override save→pending 상태에 따른 알림 |
 | model pending 알림 | discord/model_picker_interaction.rs:109-112 | 다음 새 턴 같은 세션 재기동 |
 | feature 설정 key | discord/commands/config/provider_settings.rs:24-45,97-107 | legacy thread fast/goals override 있으면 thread, 없으면 parent |
