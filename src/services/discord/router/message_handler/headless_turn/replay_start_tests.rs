@@ -191,9 +191,6 @@ impl Host {
         )
         .unwrap();
         assert!(settings::resolve_workspace(parent, None).is_some());
-        host.mock
-            .park_first_placeholder
-            .store(false, std::sync::atomic::Ordering::SeqCst);
         std::fs::write(
             host._workspace.path().join("tmux"),
             "#!/bin/sh\necho \"can't find session: fixture\" >&2\nexit 1\n",

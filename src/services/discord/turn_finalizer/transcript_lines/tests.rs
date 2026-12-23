@@ -989,26 +989,24 @@ fn i9075_native_codex_error_leaves_successor_unread() {
 }
 
 #[test]
-fn native_codex_transcript_uses_only_its_own_context_including_replayed_prefix() {
-    use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
-
+fn native_codex_transcript_uses_only_its_own_context() {
     let start = r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"ours"}}"#;
     let own = r#"{"type":"turn_context","payload":{"turn_id":"ours","model":"gpt-native"}}"#;
     let other = r#"{"type":"turn_context","payload":{"turn_id":"next","model":"other"}}"#;
     let terminal = r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"ours","last_agent_message":"answer"}}"#;
     let prefix = format!("{start}\n{own}\n");
-    for (prefix, tail, expected) in [
-        ("", format!("{prefix}{other}"), Some("gpt-native")),
-        (prefix.as_str(), other.to_string(), Some("gpt-native")),
-        ("", format!("{start}\n{other}"), None),
-        (prefix.as_str(), own.replace("gpt-native", "changed"), None),
+    for (context, expected) in [
+        (format!("{prefix}{other}"), Some("gpt-native")),
+        (format!("{start}\n{other}"), None),
+        (
+            format!("{prefix}{}", own.replace("gpt-native", "changed")),
+            None,
+        ),
     ] {
         let mut tools = WatcherToolState::new();
         tools.set_provider(&ProviderKind::Codex);
         let mut response = String::new();
-        let decoder = RolloutRecordDecoder::from_reader(prefix.as_bytes()).unwrap();
-        tools.restore_native_codex(decoder, &mut response);
-        let mut buffer = format!("{tail}\n{terminal}\n");
+        let mut buffer = format!("{context}\n{terminal}\n");
         process_watcher_lines(
             &mut buffer,
             &mut StreamLineState::new(),

@@ -369,7 +369,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             )
             .unwrap();
             let mock = DiscordMockState::new();
-            mock.park_first_placeholder.store(false, Ordering::SeqCst);
             mock.allow_guild_channel(CHANNEL_ID, "scenario");
             mock.allow_guild_channel(CHANNEL_ID + 10, "other");
             mock.add_thread(THREAD_ID, CHANNEL_ID);

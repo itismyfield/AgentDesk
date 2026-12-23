@@ -1049,7 +1049,6 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "2").unwrap();
     let mock = discord_mock::DiscordMockState::new();
-    mock.park_first_placeholder.store(false, Ordering::SeqCst);
     mock.allow_channel(CHANNEL);
     mock.allow_channel(CHANNEL + 10);
     mock.name_channel(CHANNEL, LABEL);

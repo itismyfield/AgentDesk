@@ -146,47 +146,6 @@ async fn provider_fixture_exits_when_stdout_is_blocked() {
 }
 
 #[tokio::test]
-async fn output_read_error_keeps_natural_exit_reaping_owned() {
-    use std::os::fd::AsRawFd;
-    let mut child = command("read line")
-        .stdout(std::process::Stdio::piped())
-        .spawn_reaping()
-        .unwrap();
-    let pid = child.id();
-    let input = child.stdin.take().unwrap();
-    let fd = child.stdout.as_ref().unwrap().as_raw_fd();
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    assert!(flags >= 0);
-    assert_eq!(
-        unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
-        0
-    );
-    let waiter = std::thread::spawn(move || child.wait_with_output());
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !waiter.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let returned_before_exit = waiter.is_finished();
-    let live = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    drop(input);
-    let error = join_within(waiter, Duration::from_secs(5)).unwrap_err();
-    assert!(returned_before_exit, "read error waited for the live child");
-    assert!(!live.rsplit_once(") ").unwrap().1.starts_with('Z'));
-    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
-    assert_reaped(pid).await;
-}
-
-#[test]
-fn output_reader_panic_is_returned_as_an_io_error() {
-    std::thread::scope(|scope| {
-        let reader = scope.spawn(|| -> io::Result<Vec<u8>> { panic!("fixture reader panic") });
-        let error = join_pipe(Some(reader), "stdout").unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Other);
-        assert_eq!(error.to_string(), "stdout reader panicked");
-    });
-}
-
-#[tokio::test]
 async fn empty_reaper_stops_polling_and_enqueue_restarts_it() {
     const ISOLATED: &str = "ADK_REAPER_IDLE_TEST_CHILD";
     if std::env::var_os(ISOLATED).is_none() {

@@ -4,8 +4,6 @@
 //! * [`composite`] — sole authority over the in-band verdict's polarity, gated
 //!   by `RelayVerdictSource`.
 //! * [`verdict`] — `ReachabilityVerdict` type set; no composition, no threshold.
-//! * [`discovery`] — registry transcript resolution, fail-closed to
-//!   `Unknown{TranscriptUnresolved}`.
 //!
 //! I14: nothing here may reach the inflight row — enforced by
 //! `scripts/check_reachability_row_independence.py` (lint, not a type proof).

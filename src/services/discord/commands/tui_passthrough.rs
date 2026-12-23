@@ -627,7 +627,6 @@ mod host_guard_tests {
             let mock = discord_mock::DiscordMockState::new();
             mock.add_thread(thread.get(), parent.get());
             mock.name_channel(parent.get(), "compact-parent");
-            mock.park_first_placeholder.store(false, std::sync::atomic::Ordering::SeqCst);
             let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
             let ctx = discord_mock::serenity_context(proxy, gateway).await;
             let observed_parent = crate::services::discord::resolve_thread_parent(&ctx.http, thread).await;

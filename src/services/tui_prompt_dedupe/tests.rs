@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::session_host;
 
 // Probes that break whenever another test in the process touches STATE (resets or try_lock contention).
 const PRIVATE_REGISTRY_TESTS: &[&str] = &[

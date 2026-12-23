@@ -394,7 +394,6 @@ impl Intake {
             } else {
                 mock.name_channel(CHANNEL, label);
             }
-            mock.park_first_placeholder.store(false, Ordering::SeqCst);
             let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
             let ctx = discord_mock::serenity_context(proxy, gateway).await;
             if thread_parent.is_some() {

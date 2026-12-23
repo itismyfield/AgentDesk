@@ -92,7 +92,6 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
     let pool = harness.shared.pg_pool.clone().expect("PG-backed runtime");
     let (shared, channel) = (harness.shared.clone(), harness.channel_id);
     register_channel(&harness);
-    harness.answer_placeholders_immediately();
     std::mem::forget(
         crate::services::claude_tui::hook_server::publish_hook_endpoint(
             "http://127.0.0.1:1".into(),
@@ -192,14 +191,6 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
     );
     assert_launch_typed_its_script(&rig, &tmux);
     assert!(
-        crate::services::discord::inflight::load_inflight_state_read_only_result(
-            &provider,
-            channel.get(),
-        )
-        .unwrap()
-        .is_none()
-    );
-    assert!(
         harness.mailbox().await.intervention_queue.is_empty(),
         "consumed from the queue"
     );
@@ -212,11 +203,6 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
         row.as_ref()
             .is_some_and(|(_, nonce)| nonce != herdr::EXECUTION),
         "the launch installed a new execution: {row:?}"
-    );
-    assert_eq!(
-        harness.provider_starts(),
-        0,
-        "no other driver took the turn"
     );
     drop(harness);
     pool.close().await;

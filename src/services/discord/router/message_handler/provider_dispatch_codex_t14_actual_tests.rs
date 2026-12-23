@@ -147,7 +147,6 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     }
     let mock = discord_mock::DiscordMockState::new();
     mock.name_channel(CHANNEL, FALLBACK);
-    mock.park_first_placeholder.store(false, Ordering::SeqCst);
     let (proxy, gateway, http_server) = discord_mock::start(mock.clone()).await;
     let _http = AbortServer(http_server.abort_handle());
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
