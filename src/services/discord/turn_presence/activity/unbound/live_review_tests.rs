@@ -1072,6 +1072,8 @@ async fn idle_tmux_channel_holds_on_the_next_tick_when_parent_becomes_unresolved
     assert_eq!(worker.state()["activity"], "idle");
 
     let _relation = force_relation_for_test(id, Relation::Unresolved);
-    worker.tick_at(initial + LiveSupervisor::SUPERVISOR_TICK).await;
+    worker
+        .tick_at(initial + LiveSupervisor::SUPERVISOR_TICK)
+        .await;
     assert_eq!(worker.state()["reason"], "session_identity_unresolved");
 }
