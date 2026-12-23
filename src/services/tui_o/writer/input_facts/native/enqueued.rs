@@ -22,20 +22,6 @@ pub(super) struct Input<'a, B> {
     pub(super) pending: Option<PendingMembership>,
 }
 
-#[derive(Clone)]
-pub(super) struct PendingMembership {
-    pub(super) range: (u64, u64),
-    pub(super) row: Option<String>,
-}
-
-#[derive(Clone)]
-pub(super) struct Member {
-    pub(super) absorbed_range: Option<(u64, u64)>,
-    pub(super) run: Run,
-    pub(super) range: (u64, u64),
-    pub(super) row: Option<String>,
-}
-
 pub(super) fn finish_taken<B>(inputs: &mut [Input<'_, B>], opened: u64) {
     for input in inputs {
         if matches!(input.stage, Stage::Taken(at) if at < opened) {

@@ -1,5 +1,6 @@
 //! Exact membership facts share the authenticated projection's byte pass.
 use super::*;
+use crate::services::tui_o::shadow::identity::record_is_compact_summary;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -37,7 +38,7 @@ pub(super) fn exact_hashes(body: &str) -> Vec<String> {
     hashes
 }
 pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact> {
-    if crate::services::tui_o::shadow::identity::record_is_compact_summary(value) {
+    if record_is_compact_summary(value) {
         return None;
     }
     let (kind, row, body) = receipt_body(value)?;

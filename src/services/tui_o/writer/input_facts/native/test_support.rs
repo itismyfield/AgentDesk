@@ -2,11 +2,9 @@
 //! The unit tests in `tests` import it from here.
 
 use super::super::dequeue_text;
-use super::enqueued::{
-    Input, Member, PendingMembership, Stage, finish_taken, match_dequeue, matching_inputs,
-    settle_removed,
-};
+use super::enqueued::{Input, Stage, finish_taken, match_dequeue, matching_inputs, settle_removed};
 use super::*;
+use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
 
 impl Evidence {
     pub fn completed_for_test(
@@ -58,6 +56,22 @@ pub(in crate::services::tui_o::writer::input_facts) fn fold(
     analyze_batch(binding, records, registrations, through).map(|a| a.evidence)
 }
 
+fn first_reply_after(records: &[Record], index: usize) -> Option<usize> {
+    if !ClaudeRecord::new(&records[index].value).root_prompt() {
+        return None;
+    }
+    for (at, next) in records.iter().enumerate().skip(index + 1) {
+        let row = ClaudeRecord::new(&next.value);
+        if row.assistant_reply() || row.kind == ClaudeKind::TurnDuration {
+            return Some(at);
+        }
+        if !next.boundaries.is_empty() {
+            break;
+        }
+    }
+    None
+}
+
 pub(crate) fn analyze_batch(
     binding: &SourceBinding,
     records: &[Record],
@@ -79,10 +93,16 @@ pub(crate) fn analyze_batch(
     let mut ambiguous = vec![false; registered.len()];
     let mut barriers = vec![None; registered.len()];
     let mut unmatched_dequeue = false;
+    let mut first_reply = None;
     for (index, record) in records.iter().enumerate() {
+        let row = ClaudeRecord::new(&record.value);
+        let answered = first_reply.is_some_and(|at| index < at)
+            && row.prompt_id().is_some()
+            && record.boundaries.is_empty();
         if let Some(QueueRecord::Prompt(body)) = classify_queued_record(&record.value)
             && record.value["isMeta"] != true
             && record.value["isCompactSummary"] != true
+            && (!row.native_notification() || answered)
         {
             for (i, owned) in member.iter().enumerate() {
                 if let Some(owned) = owned
@@ -102,7 +122,20 @@ pub(crate) fn analyze_batch(
                             &frame_hashes(&body),
                         ),
                     ) {
-                        Ok(Some(barrier)) => barriers[i] = Some(barrier),
+                        Ok(Some(barrier)) => {
+                            if answered
+                                && owned.range.0 == owned.run.start
+                                && owned.run.native_id == owned.row
+                                && registered[i].receipts.contains(&barrier.membership_row)
+                            {
+                                results[i] = Some(owned.close(
+                                    registered[i],
+                                    record.range,
+                                    Disposition::Cancelled,
+                                ));
+                            }
+                            barriers[i] = Some(barrier);
+                        }
                         Err(()) => ambiguous[i] = true,
                         Ok(None) => {}
                     }
@@ -122,6 +155,10 @@ pub(crate) fn analyze_batch(
                     range,
                     native_turn_id,
                 } => {
+                    if row.refusal() {
+                        continue;
+                    }
+                    first_reply = first_reply_after(records, index);
                     let previous_boundary = std::mem::replace(&mut last_boundary, range.1);
                     let opened = Run {
                         start: range.0,
@@ -179,23 +216,12 @@ pub(crate) fn analyze_batch(
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
-                                results[i] = Some(Evidence {
-                                    namespace: registered[i].namespace.clone(),
-                                    ticket: registered[i].ticket.clone(),
-                                    run: Some(owned.run.clone()),
-                                    range: (owned.range.1, range.1),
-                                    absorbed_range: owned.absorbed_range,
-                                    membership_range: Some(owned.range),
-                                    membership_row: owned.row.clone(),
-                                    closer_range: Some(*range),
-                                    disposition: if *aborted {
-                                        Disposition::Cancelled
-                                    } else {
-                                        Disposition::Executed
-                                    },
-                                    supersedes: None,
-                                    raw: None,
-                                });
+                                let disposition = if *aborted {
+                                    Disposition::Cancelled
+                                } else {
+                                    Disposition::Executed
+                                };
+                                results[i] = Some(owned.close(registered[i], *range, disposition));
                             }
                         }
                     }
@@ -450,25 +476,23 @@ pub(crate) fn analyze_batch(
         }
     }
     let fingerprint = registrations_fingerprint(registrations)?;
+    for proof in barriers.iter_mut().flatten() {
+        proof.through = through;
+        proof.registrations_fingerprint.clone_from(&fingerprint);
+    }
+    let evidence = results
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, result)| {
+            if ambiguous[i] {
+                return None;
+            }
+            terminal::seal(registered[i], barriers[i].as_ref(), result?)
+        })
+        .collect();
     Ok(Analysis {
-        evidence: results
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, r)| {
-                (!ambiguous[i] && barriers[i].is_none())
-                    .then_some(r)
-                    .flatten()
-            })
-            .collect(),
-        barriers: barriers
-            .into_iter()
-            .flatten()
-            .map(|mut proof| {
-                proof.through = through;
-                proof.registrations_fingerprint = fingerprint.clone();
-                proof
-            })
-            .collect(),
+        evidence,
+        barriers: barriers.into_iter().flatten().collect(),
     })
 }
 

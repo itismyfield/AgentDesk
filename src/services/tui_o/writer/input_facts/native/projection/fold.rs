@@ -1,7 +1,6 @@
 //! The evidence reduction: one pass over a prefix's facts that settles each registered input.
 use super::super::enqueued::{
-    Input, Member, PendingMembership, Stage, finish_taken, match_dequeue, matching_inputs,
-    settle_removed,
+    Input, Stage, finish_taken, match_dequeue, matching_inputs, settle_removed,
 };
 use super::*;
 use std::collections::HashMap;
@@ -30,29 +29,6 @@ impl BodyIndex {
         found.sort_unstable();
         found.dedup();
         found
-    }
-}
-
-impl Member {
-    fn close(
-        &self,
-        registration: &Registration,
-        range: (u64, u64),
-        disposition: Disposition,
-    ) -> Evidence {
-        Evidence {
-            namespace: registration.namespace.clone(),
-            ticket: registration.ticket.clone(),
-            run: Some(self.run.clone()),
-            range: (self.range.1, range.1),
-            absorbed_range: self.absorbed_range,
-            membership_range: Some(self.range),
-            membership_row: self.row.clone(),
-            closer_range: Some(range),
-            disposition,
-            supersedes: None,
-            raw: None,
-        }
     }
 }
 
@@ -132,6 +108,7 @@ pub(super) fn reduce(
     for (index, record) in records.iter().chain(closer).enumerate() {
         if let Some(Event::Prompt { hashes, .. }) = &record.event
             && !record.meta
+            && (!record.notification || replacement(record).is_some())
         {
             for (i, owned) in member.iter().enumerate() {
                 if let Some(owned) = owned
