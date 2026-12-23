@@ -6,30 +6,11 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 
-pub(super) fn on_error(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    expected: &InflightTurnIdentity,
-    inflight: &InflightTurnState,
-    allow_profile_retry: bool,
-    any_tool_used: bool,
-    partial_response: &str,
-    message: &str,
-    stderr: &str,
-) -> bool {
-    !before_start_recovery_blocked(provider, channel, &shared.token_hash, expected, inflight)
-        && allow_profile_retry
-        && try_profile_retry(
-            provider,
-            channel,
-            expected,
-            inflight,
-            any_tool_used,
-            partial_response,
-            message,
-            stderr,
-        )
+pub(super) struct FailedAttempt<'a> {
+    pub(super) any_tool_used: bool,
+    pub(super) partial_response: &'a str,
+    pub(super) message: &'a str,
+    pub(super) stderr: &'a str,
 }
 
 /// Retry only an anchored, unprocessed request. A tool may have committed an
@@ -47,23 +28,22 @@ pub(super) fn profile_retry_eligible(
         && (is_provider_outage(message) || is_provider_outage(stderr))
 }
 
-pub(super) fn try_profile_retry(
+pub(super) fn on_error(
+    shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
     expected: &InflightTurnIdentity,
     inflight: &InflightTurnState,
-    any_tool_used: bool,
-    partial_response: &str,
-    message: &str,
-    stderr: &str,
+    failed: FailedAttempt<'_>,
 ) -> bool {
-    if inflight.turn_source != crate::services::discord::inflight::TurnSource::Managed
+    if before_start_recovery_blocked(provider, channel, &shared.token_hash, expected, inflight)
+        || inflight.turn_source != crate::services::discord::inflight::TurnSource::Managed
         || !profile_retry_eligible(
             inflight.user_msg_id,
-            any_tool_used || inflight.any_tool_used,
-            partial_response,
-            message,
-            stderr,
+            failed.any_tool_used || inflight.any_tool_used,
+            failed.partial_response,
+            failed.message,
+            failed.stderr,
         )
         || !crate::services::discord::inflight::load_inflight_state_read_only(
             provider,
@@ -188,6 +168,16 @@ mod coldstop_recovery_tests {
     use crate::services::provider::CancelToken;
     use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
     use std::sync::atomic::Ordering;
+
+    fn quota_failure() -> FailedAttempt<'static> {
+        FailedAttempt {
+            any_tool_used: false,
+            partial_response: "",
+            message: "quota exhausted",
+            stderr: "",
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn coldstop_on_error_blocks_profile_retry_before_any_recovery() {
         let root = tempfile::tempdir().unwrap();
@@ -252,11 +242,7 @@ mod coldstop_recovery_tests {
             channel,
             &expected,
             &row,
-            true,
-            false,
-            "",
-            "quota exhausted",
-            ""
+            quota_failure(),
         ));
         assert_eq!(
             before,
@@ -386,11 +372,7 @@ mod coldstop_recovery_tests {
                 ChannelId::new(channel),
                 &identity,
                 &row,
-                true,
-                false,
-                "",
-                "quota exhausted",
-                "",
+                quota_failure(),
             );
             assert_eq!(retried, !stop || !enabled, "actual profile transition");
             assert_eq!(
