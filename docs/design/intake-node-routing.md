@@ -5,7 +5,7 @@
 > addressing same-target no-op message drop, family-attempt cap
 > enforcement, post-accept retry transition, and stale post-accept
 > SLA prose.
-> Awaiting human review (요부장) and codex high-effort review round 5.
+> Awaiting human review (예시 운영자) and codex high-effort review round 5.
 > Owner: project-agentdesk (adk-cc).
 > Related issues: #1984 retro (cluster IDENTIFY constraint), #1946 retro
 > (publication routing). Codex review summaries in
@@ -1419,7 +1419,7 @@ Codex high-effort review at every phase boundary.
   multiple PG primaries, log error and refuse to start with
   intake_routing enabled.
 
-## Open questions for round-5 review (요부장 + codex)
+## Open questions for round-5 review (예시 운영자 + codex)
 
 1. **Phase 2-pre.2 audit outcome**: if the `serenity::Context` audit
    finds gateway-only call sites we cannot REST-replace, the
@@ -1727,4 +1727,4 @@ and naming patches landed in this same v5 file (no v6 spin-up):
 
 ---
 *End of draft v5 (post-round-5 patches). Phase 1 PR can now ship
-once the user (요부장) signs off on the 9 open questions.*
+once the user (예시 운영자) signs off on the 9 open questions.*
