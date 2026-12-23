@@ -247,5 +247,8 @@ fn person_origin_queue_replays_the_tlc_path() {
             "{row}"
         );
     }
-    assert_eq!((trace.len(), own_turns), (6, 1));
+    assert_eq!(trace.len(), 6);
+    assert_eq!(delivered, ["first", "second"]);
+    assert!(queue.front().is_none());
+    assert_eq!(own_turns, 1);
 }

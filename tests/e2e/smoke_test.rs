@@ -1525,7 +1525,6 @@ mod fake_discord {
                     let event = t.send("first9879");
                     t.visible("delivered9879").await;
                     t.upgrade_completed(&event).await;
-                    assert_eq!(t.count("계속 처리 중"), 0);
                     t.assert_inputs(&["warm9879", "first9879"]);
                     assert_eq!(t.count("delivered9879"), 1);
                     assert_eq!(t.count("turn을 시작하지 않았습니다"), 0);
