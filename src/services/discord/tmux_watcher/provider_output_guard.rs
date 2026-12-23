@@ -45,16 +45,13 @@ fn watcher_rollover_action<'a>(
     }
 }
 
-/// Select the only payload that the common (non-rollover) watcher tick may
-/// hand to either its edit-existing or send-initial branch. `false` means hold
-/// the partial frame without touching Discord or advancing local display state.
 pub(super) fn guard_streaming_frame(
     provider: &crate::services::provider::ProviderKind,
     unsent_response: &str,
     display_text: &mut String,
-) -> bool {
+) -> Option<bool> {
     match inspect_provider_streaming_output(provider, unsent_response) {
-        ProviderOutputVerdict::Clean => true,
+        ProviderOutputVerdict::Clean => Some(!unsent_response.trim().is_empty()),
         ProviderOutputVerdict::Hold { kind } => {
             tracing::warn!(
                 provider = provider.as_str(),
@@ -64,7 +61,7 @@ pub(super) fn guard_streaming_frame(
                 output_chars = unsent_response.chars().count(),
                 "held watcher common streaming frame"
             );
-            false
+            None
         }
         ProviderOutputVerdict::Blocked { kind } => {
             tracing::warn!(
@@ -77,7 +74,7 @@ pub(super) fn guard_streaming_frame(
             );
             display_text.clear();
             display_text.push_str(safe_blocked_body(kind));
-            true
+            Some(false)
         }
     }
 }
@@ -101,6 +98,7 @@ pub(super) async fn guard_rollover(
                 ctx.channel_id,
                 message_id,
                 body,
+                false,
             ))
             .await;
             false
@@ -141,11 +139,10 @@ mod tests {
         let blocked =
             "prefix [SYSTEM NOTIFICATION - NOT USER INPUT] <output-file>/private/x</output-file>";
         let mut selected = "RAW + footer".to_string();
-        assert!(guard_streaming_frame(
-            &ProviderKind::Claude,
-            blocked,
-            &mut selected
-        ));
+        assert_eq!(
+            guard_streaming_frame(&ProviderKind::Claude, blocked, &mut selected),
+            Some(false)
+        );
         assert_eq!(
             selected,
             crate::services::provider_output_guard::BLOCKED_PROVIDER_OUTPUT_BODY
@@ -158,22 +155,24 @@ mod tests {
                 "safe prefix [SYSTEM NOTIF",
                 &mut "RAW".to_string()
             ),
-            false,
+            None,
             "partial control markers must not touch edit or initial-send paths"
         );
         let mut clean = "normal + footer".to_string();
-        assert!(guard_streaming_frame(
-            &ProviderKind::Claude,
-            "normal answer",
-            &mut clean
-        ));
+        assert_eq!(
+            guard_streaming_frame(&ProviderKind::Claude, "normal answer", &mut clean),
+            Some(true)
+        );
+        assert_eq!(
+            guard_streaming_frame(&ProviderKind::Claude, "", &mut "status".into()),
+            Some(false)
+        );
         assert_eq!(clean, "normal + footer");
         let mut codex = "codex body".to_string();
-        assert!(guard_streaming_frame(
-            &ProviderKind::Codex,
-            blocked,
-            &mut codex
-        ));
+        assert_eq!(
+            guard_streaming_frame(&ProviderKind::Codex, blocked, &mut codex),
+            Some(true)
+        );
         assert_eq!(codex, "codex body");
     }
 }

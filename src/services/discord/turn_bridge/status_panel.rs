@@ -181,19 +181,21 @@ impl<G: TurnGateway + ?Sized> StatusPanelSurface<'_, G> {
     async fn edit(&self, channel_id: ChannelId, id: MessageId, text: &str) -> Result<(), String> {
         match self {
             Self::Gateway(_, gateway) if gateway.can_deliver_directly() => {
-                TurnGateway::edit_message(*gateway, channel_id, id, text).await
+                TurnGateway::edit_message(*gateway, channel_id, id, text, false).await
             }
             Self::Gateway(shared, _) => match shared.serenity_http_or_token_fallback() {
-                Some(http) => super::http::edit_channel_message(&http, channel_id, id, text)
+                Some(http) => super::http::edit_channel_message(&http, channel_id, id, text, false)
                     .await
                     .map(|_| ())
                     .map_err(|error| error.to_string()),
                 None => Err("no Discord HTTP available for status-panel-v2 completion edit".into()),
             },
-            Self::Http(_, http) => super::http::edit_channel_message(http, channel_id, id, text)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
+            Self::Http(_, http) => {
+                super::http::edit_channel_message(http, channel_id, id, text, false)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
         }
     }
 }
@@ -428,7 +430,7 @@ pub(super) async fn migrate_separate_status_panel_to_footer<G: TurnGateway + ?Si
     }
     let migration_notice = "🔁 상태 패널이 통합 패널로 이전되었습니다.";
     if let Err(error) = gateway
-        .edit_message(channel_id, old_id, migration_notice)
+        .edit_message(channel_id, old_id, migration_notice, false)
         .await
     {
         tracing::warn!(

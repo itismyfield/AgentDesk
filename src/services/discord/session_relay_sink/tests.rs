@@ -986,6 +986,7 @@ impl super::super::gateway::TurnGateway for ShortReplaceFakeGateway {
         &'a self,
         _c: ChannelId,
         _x: &'a str,
+        _: bool,
     ) -> super::super::gateway::GatewayFuture<'a, Result<MessageId, String>> {
         panic!("short-replace path never sends a new message")
     }
@@ -994,6 +995,7 @@ impl super::super::gateway::TurnGateway for ShortReplaceFakeGateway {
         _c: ChannelId,
         _m: MessageId,
         _x: &'a str,
+        _: bool,
     ) -> super::super::gateway::GatewayFuture<'a, Result<(), String>> {
         panic!("Active lifecycle → post_send_finalize no-op → no edit")
     }

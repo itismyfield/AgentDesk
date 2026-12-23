@@ -215,8 +215,27 @@ mod tests {
     use super::*;
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 
-    #[tokio::test]
-    async fn routine_notice_wire_uses_owner_http_without_embeds_or_mentions() {
+    #[test]
+    fn routine_notice_wire_uses_owner_http_without_embeds_or_mentions() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+        isolated(|| {
+            let fixture = Fixture::new();
+            let initial = "agents:\n  - id: routine\n    name: Routine\n    channels:\n      claude: {id: '321'}\n";
+            let enabled =
+                initial.replace("name: Routine", "name: Routine\n    link_previews: true");
+            fixture.install(initial, &enabled);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(assert_routine_notice_wire(false));
+            fixture.reload();
+            runtime.block_on(assert_routine_notice_wire(true));
+        });
+    }
+
+    async fn assert_routine_notice_wire(enabled: bool) {
         let owner = MockDiscord::start().await;
         let utility = MockDiscord::start().await;
         let registry = HealthRegistry::new();
@@ -249,6 +268,6 @@ mod tests {
         assert_eq!(payload["allowed_mentions"]["parse"], serde_json::json!([]));
         assert_eq!(payload["allowed_mentions"]["replied_user"], false);
         let suppress = poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS.bits() as u64;
-        assert_ne!(payload["flags"].as_u64().unwrap() & suppress, 0);
+        assert_eq!(payload["flags"].as_u64().unwrap() & suppress == 0, enabled);
     }
 }

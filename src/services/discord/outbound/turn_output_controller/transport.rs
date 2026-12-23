@@ -83,7 +83,7 @@ where
         // fresh send of the single inline body. No replace identity to surface
         // (there was no original placeholder to edit) → `None`.
         (OutputPlan::Replace { .. }, PlaceholderSlot::None) => {
-            match gateway.send_message(ctx.channel_id, ctx.body).await {
+            match gateway.send_message(ctx.channel_id, ctx.body, true).await {
                 Ok(_) => TransportResult::Delivered {
                     replace_kind: None,
                     new_chunks: None,
@@ -352,8 +352,12 @@ impl<G: TurnGateway + ?Sized> TurnGateway for OriginGateway<'_, G> {
         &'a self,
         c: ChannelId,
         body: &'a str,
+        agent_text: bool,
     ) -> crate::services::discord::gateway::GatewayFuture<'a, Result<MessageId, String>> {
-        Box::pin(async move { self.request(c, || self.inner.send_message(c, body)).await })
+        Box::pin(async move {
+            self.request(c, || self.inner.send_message(c, body, agent_text))
+                .await
+        })
     }
     fn send_notice_once<'a>(
         &'a self,
@@ -383,9 +387,10 @@ impl<G: TurnGateway + ?Sized> TurnGateway for OriginGateway<'_, G> {
         c: ChannelId,
         id: MessageId,
         body: &'a str,
+        agent_text: bool,
     ) -> crate::services::discord::gateway::GatewayFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            self.request(c, || self.inner.edit_message(c, id, body))
+            self.request(c, || self.inner.edit_message(c, id, body, agent_text))
                 .await
         })
     }

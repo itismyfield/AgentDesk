@@ -107,6 +107,7 @@ pub struct RepostEnvelope {
     content: String,
     ids: RepostIds,
     additional: bool,
+    pub(crate) body: bool,
     #[cfg(any(test, feature = "test-support"))]
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
@@ -124,6 +125,11 @@ impl RepostEnvelope {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn set_body_for_test(&mut self, body: bool) {
+        self.body = body;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn original_for_test(channel: u64, content: String, ids: RepostIds) -> Self {
         Self::original(channel, content, ids)
     }
@@ -135,6 +141,7 @@ impl RepostEnvelope {
             content,
             ids,
             additional: false,
+            body: false,
             output_origin: None,
             reply_to: None,
         }
@@ -156,11 +163,11 @@ impl RepostEnvelope {
         &self.content
     }
 
-    pub fn message(&self) -> CreateMessage {
+    pub fn message(&self, flags: serenity::MessageFlags) -> CreateMessage {
         let nonce = serenity::model::channel::Nonce::String(self.ids.nonce.clone());
         let message = CreateMessage::new()
+            .flags(flags)
             .content(self.content.clone())
-            .flags(crate::services::discord_http::NO_LINK_PREVIEWS)
             .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions())
             .nonce(nonce)
             .enforce_nonce(true);

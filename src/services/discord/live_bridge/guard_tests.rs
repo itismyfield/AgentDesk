@@ -74,6 +74,7 @@ impl TurnGateway for RecordingGateway {
         &'a self,
         _channel: ChannelId,
         content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move {
             self.bodies.lock().unwrap().push(content.to_owned());
@@ -85,6 +86,7 @@ impl TurnGateway for RecordingGateway {
         _channel: ChannelId,
         _message: MessageId,
         content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
         Box::pin(async move {
             if content.contains(BODY) {
@@ -143,7 +145,7 @@ impl TurnGateway for RecordingGateway {
                 .lock()
                 .unwrap()
                 .push(intervention.message_id);
-            self.send_message(channel, NEXT).await?;
+            self.send_message(channel, NEXT, true).await?;
             Ok(())
         })
     }

@@ -89,6 +89,7 @@ pub(super) async fn handle_recovery_retry(
                     channel_id,
                     current_msg_id,
                     "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.",
+                    false,
                 )
                 .await;
         }

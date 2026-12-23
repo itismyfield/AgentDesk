@@ -51,6 +51,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |
 | `agents.*.name_ko` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko) |
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
+| `agents.*.link_previews` | live | `src/services/channel_roles/config_projection.rs` channel_link_previews_enabled (validated snapshot per lookup; defaults to false; applies to agent-authored text in the agent’s channels and their threads, including edits; slash responses and cards remain suppressed). |
 | `agents.*.claude.code_mode` | live | `src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch). Set `claude: {code_mode: true}` on an agent entry to request Code Mode; omitted or `false` does not set or unset the mode on fresh TUI launches. Enabled launches request `1` through per-session `--settings` without exporting it in the shell. A user or managed `0` still wins. Reload affects new launches, not open panes. Resumes keep the verified transcript mode when known and otherwise do not override it. |
 | `agents.*.channels.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
 | `agents.*.channels.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx) |

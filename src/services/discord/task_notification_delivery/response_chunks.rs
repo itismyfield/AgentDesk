@@ -127,13 +127,12 @@ impl ResponseChunkTransport for DiscordResponseChunkTransport<'_> {
         Box::pin(async {
         match reference_message_id {
             Some(reference) => {
-                crate::services::discord::http::send_channel_message_with_required_reference_and_nonce(
+                crate::services::discord::http::send_channel_message_with_required_reference(
                     self.http,
                     channel,
                     content,
-                    channel,
-                    MessageId::new(reference),
-                    nonce,
+                    (channel, MessageId::new(reference)),
+                    Some(nonce),
                 )
                 .await
                 .map(|message| message.id.get())
@@ -146,8 +145,8 @@ impl ResponseChunkTransport for DiscordResponseChunkTransport<'_> {
                     }
                 })
             }
-            None => crate::services::discord::http::send_channel_message_with_nonce(
-                self.http, channel, content, nonce,
+            None => crate::services::discord::http::send_agent_text(
+                self.http, channel, content, None, Some(nonce),
             )
             .await
             .map(|message| message.id.get())

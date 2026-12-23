@@ -34,6 +34,7 @@ pub struct GatewayPort {
     bot_id: u64,
     owner: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
     agy_correlation: Option<agy::Correlation>,
+    preview_source: Option<ChannelId>,
     /// The message a POST replies to; set only on a per-unit copy of the port.
     reply_to: Option<u64>,
     nonce: Option<String>,
@@ -50,6 +51,7 @@ impl GatewayPort {
             bot_id,
             owner: None,
             agy_correlation: None,
+            preview_source: None,
             reply_to: None,
             nonce: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -100,13 +102,15 @@ impl GatewayPort {
 
     /// The re-post transport over this port's client, so both share its route buckets.
     pub fn repost_http(&self) -> Result<RepostHttp, Unsupported> {
+        let configure = |port: RepostHttp| {
+            port.with_owner_scope(self.owner.clone())
+                .with_link_preview_flags(crate::services::discord::http::link_preview_flags)
+        };
         #[cfg(any(test, feature = "test-support"))]
         if let Some(base) = &self.repost_base {
-            return RepostHttp::at(Arc::clone(&self.http), base.clone())
-                .map(|port| port.with_owner_scope(self.owner.clone()));
+            return RepostHttp::at(Arc::clone(&self.http), base.clone()).map(configure);
         }
-        RepostHttp::new(Arc::clone(&self.http))
-            .map(|port| port.with_owner_scope(self.owner.clone()))
+        RepostHttp::new(Arc::clone(&self.http)).map(configure)
     }
 
     /// The credentials that transport reads with, named without building it.
@@ -239,8 +243,9 @@ impl DiscordPort for GatewayPort {
         let agy = self.agy_correlation.clone();
         let nonce = self.nonce.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
+        let source = self.preview_source;
         async move {
-            let message = crate::services::discord::http::text_message()
+            let message = crate::services::discord::http::text_message(source)
                 .content(content)
                 .allowed_mentions(
                     crate::services::message_outbox::mentions::relay_allowed_mentions(),
@@ -300,11 +305,13 @@ impl DiscordPort for GatewayPort {
         >,
         reply_to: Option<u64>,
         nonce: Option<String>,
+        body: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         // A copy carries the reply, so `post` stays the sole request and Created response.
         let port = Self {
             reply_to,
             nonce,
+            preview_source: body.then(|| ChannelId::new(channel)),
             ..self.clone()
         };
         async move { port.post_origin(channel, content, origin).await }
@@ -424,6 +431,86 @@ impl DeliveryLease for ChannelLeases {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn link_previews_are_enabled_only_for_writer_bodies_including_agy() {
+        use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
+        use crate::services::tui_o::writer::agy_delivery::{
+            LiveTransport, Piece, Post, Transport, hash,
+        };
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use std::num::NonZeroU64;
+
+        let live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let channel = 91427102;
+        let content = "https://example.org/";
+        let mut config = crate::config::Config::default();
+        let agent = serde_yaml::from_str(&format!(
+            "id: previews\nname: Previews\nlink_previews: true\nchannels:\n  agy: '{channel}'"
+        ))
+        .unwrap();
+        config.agents.push(agent);
+        crate::config_live_reload::install(config);
+
+        let mock = Mock::start(
+            (0..5)
+                .map(|_| {
+                    reply(
+                        "400 Bad Request",
+                        &[],
+                        r#"{"code":50035,"message":"fixture refusal"}"#,
+                    )
+                })
+                .collect(),
+        )
+        .await;
+        let http = serenity::HttpBuilder::new("fixture-token")
+            .proxy(mock.base.clone())
+            .ratelimiter_disabled(true)
+            .build();
+        let port = GatewayPort::new(Arc::new(http), 42);
+
+        for body in [true, false] {
+            let outcome = await_within(
+                port.post_origin_reply(channel, content.into(), None, None, None, body),
+                WAIT_CAP,
+            )
+            .await;
+            assert!(matches!(outcome, PostOutcome::Refused(400)));
+        }
+
+        let piece = |source| Piece {
+            source,
+            payload: content.into(),
+            payload_hash: hash(content),
+            nonce: "agy:preview-test".into(),
+            output_origin: None,
+        };
+        let card = piece(0..0);
+        for p in [piece(0..content.len()), piece(0..0)] {
+            let outcome = await_within(Transport::post(&port, channel, &p), WAIT_CAP).await;
+            assert!(matches!(outcome, Post::NotSent(_)));
+        }
+        let outcome = await_within(
+            port.edit_activity(channel, NonZeroU64::MIN, &card, &card),
+            WAIT_CAP,
+        )
+        .await;
+        assert!(matches!(outcome, Post::NotSent(_)));
+        let flags: Vec<_> = mock
+            .requests()
+            .iter()
+            .map(|(_, body)| {
+                let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
+                payload["flags"].as_u64().unwrap()
+            })
+            .collect();
+        assert_eq!(flags, [0, 4, 0, 4, 4]);
+        drop(live);
+    }
 
     #[tokio::test]
     async fn tool_image_post_attachment_429_sends_one_request() {

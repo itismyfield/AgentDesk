@@ -682,7 +682,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             )),
                             None => Box::pin(port.post_origin_reply(
                                 channel, piece.payload.clone(), piece.output_origin.clone(),
-                                reply_to, nonce.clone(),
+                                reply_to, nonce.clone(), piece.unit_key.kind == UnitKind::Body,
                             )),
                         };
                         boot.first_post(serial, epoch);
@@ -867,6 +867,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             origin.clone(),
                             reply,
                             Some(nonce.clone()),
+                            open.unit_key.kind == UnitKind::Body,
                         );
                         Ok(Started::poll(
                             Box::pin(request),

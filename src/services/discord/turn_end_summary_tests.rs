@@ -51,6 +51,7 @@ impl TurnGateway for Gateway {
         &'a self,
         _: ChannelId,
         content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move {
             self.sent.lock().unwrap().push(content.into());
@@ -69,6 +70,7 @@ impl TurnGateway for Gateway {
         _: ChannelId,
         _: MessageId,
         text: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
         Box::pin(async move {
             self.edited.lock().unwrap().push(text.into());
@@ -366,7 +368,7 @@ async fn secretary_channel_posts_body_footer_and_tool_card_without_link_previews
         ProviderKind::Claude,
         None,
     );
-    await_within(gateway.send_message(channel_id, body), WAIT_CAP)
+    await_within(gateway.send_message(channel_id, body, true), WAIT_CAP)
         .await
         .unwrap();
     let mut footer = summary(channel, 1, "duration");
@@ -558,7 +560,7 @@ async fn real_watcher_producer_posts_body_then_one_summary_for_retired_flags_and
                 "answer",
                 "⠸ 계속 처리 중",
             );
-            gateway.send_message(channel_id, &body).await.unwrap();
+            gateway.send_message(channel_id, &body, true).await.unwrap();
             let mode = super::super::single_message_panel::footer_mode_enabled(single);
             assert!(!mode);
             let mut spin = 0;
@@ -617,7 +619,7 @@ async fn watcher_native_outcome_stops_at_the_consumed_turn_before_followup_error
         let snapshot = LiveSummary::watcher(&shared, Some(key), Some(&state), false, facts.outcome()).unwrap();
         let recorder = super::super::recovery_engine::o_cut_recorder::start(channel).await;
         let gateway = DiscordGateway::new(recorder.http.clone(), shared.clone(), ProviderKind::Claude, None);
-        gateway.send_message(ChannelId::new(channel), "answer").await.unwrap();
+        gateway.send_message(ChannelId::new(channel), "answer", true).await.unwrap();
         let mut spin = 0;
         let mut last = String::new();
         crate::services::discord::tmux::tmux_watcher::completion_producer::complete_watcher_terminal_footer_or_status_panel_with_sniffer(

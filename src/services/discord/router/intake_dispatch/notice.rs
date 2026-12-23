@@ -104,6 +104,7 @@ pub(super) async fn notify_blocked_intake(
         deps.http.as_ref(),
         channel,
         &content,
+        false,
     )
     .await
     {

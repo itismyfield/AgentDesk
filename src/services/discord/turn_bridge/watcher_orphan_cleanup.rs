@@ -237,6 +237,7 @@ mod watcher_orphan_cleanup_tests {
             &'a self,
             _channel_id: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async { Err("unused".to_string()) })
         }
@@ -246,6 +247,7 @@ mod watcher_orphan_cleanup_tests {
             _channel_id: ChannelId,
             _message_id: MessageId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async { Ok(()) })
         }

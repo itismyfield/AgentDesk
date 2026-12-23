@@ -13,7 +13,9 @@ pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::result::{DeliveryResult, FallbackUsed};
 use crate::services::discord::formatting::{build_long_message_attachment, split_message};
-use crate::services::discord::http::{classify_discord_post_error, dispatch_channel_message};
+use crate::services::discord::http::{
+    classify_discord_post_error, dispatch_channel_message_with_policy,
+};
 use crate::services::discord::outbound::delivery::{
     deliver_outbound as deliver_v3_outbound, first_raw_message_id,
 };
@@ -148,15 +150,8 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        dispatch_channel_message(
-            &self.http,
-            channel_id,
-            CreateMessage::new().content(content),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(classify_discord_post_error)
+        self.post(target_channel, CreateMessage::new().content(content), false)
+            .await
     }
 
     async fn post_message_with_nonce(
@@ -165,19 +160,12 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         content: &str,
         nonce: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        crate::services::discord::http::dispatch_channel_message_with_policy(
-            &self.http,
-            channel_id,
-            CreateMessage::new()
-                .content(content)
-                .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
-                .enforce_nonce(true),
-            self.untrusted_text,
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(classify_discord_post_error)
+        let message = CreateMessage::new()
+            .content(content)
+            .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
+            .enforce_nonce(true);
+        self.post(target_channel, message, self.untrusted_text)
+            .await
     }
 }
 
@@ -224,7 +212,6 @@ impl ManualOutboundClient for SerenityManualOutboundClient {
         summary: Option<&str>,
         nonce: Option<&str>,
     ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
         let (inline, attachment) = build_long_message_attachment(content, summary);
         let mut message = CreateMessage::new().content(inline).add_file(attachment);
         if let Some(nonce) = nonce {
@@ -232,7 +219,7 @@ impl ManualOutboundClient for SerenityManualOutboundClient {
                 .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
                 .enforce_nonce(true);
         }
-        self.post_attachment(channel_id, message).await
+        self.post(target_channel, message, false).await
     }
 }
 
@@ -499,12 +486,14 @@ async fn deliver_oversize<C: ManualOutboundClient>(
 mod manual_v3_delivery_tests;
 
 impl SerenityManualOutboundClient {
-    async fn post_attachment(
+    async fn post(
         &self,
-        channel_id: ChannelId,
+        target_channel: &str,
         message: CreateMessage,
+        untrusted: bool,
     ) -> Result<String, DispatchMessagePostError> {
-        dispatch_channel_message(&self.http, channel_id, message)
+        let channel = parse_channel_id(target_channel)?;
+        dispatch_channel_message_with_policy(&self.http, channel, message, untrusted, Some(channel))
             .await
             .map(|message| message.id.get().to_string())
             .map_err(classify_discord_post_error)
