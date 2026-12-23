@@ -4,14 +4,13 @@ import type { Agent, DispatchedSession } from "../../types";
 import type { PersonaState } from "../AgentPersona";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import type { Translator } from "../agent-manager/types";
-import { agentStateLabel, type HomeAgentState } from "../home/homeModel";
+import { STALE_ACTIVE_TURN_MS, agentStateLabel, recordedStatus, type HomeAgentState } from "../home/homeModel";
 import { cleanupStaleIdleSession, reconcileStaleSessionTurn, type ReconcileStaleTurnResponse } from "../home/useHomeData";
 
 export { cleanupStaleIdleSession, reconcileStaleSessionTurn };
 export type ReconcileStaleResult = ReconcileStaleTurnResponse;
 
 export const STALE_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
-export const STALE_ACTIVE_MS = 30 * 60 * 1000;
 export const LIVE_SESSION_STATUSES = new Set(["turn_active", "working", "awaiting_bg", "awaiting_user", "idle"]);
 
 const sessionOutputSchema = z.object({
@@ -52,6 +51,7 @@ export function sessionState(s: DispatchedSession): SessionDisplayState {
 
 export function sessionStateText(s: DispatchedSession, tr: Translator): string {
   const state = sessionState(s);
+  if (isStaleActiveTurn(s)) return tr("멈춤", "Stale");
   if (state !== "closed") return agentStateLabel(state, tr);
   return s.status === "aborted" ? tr("중단됨", "Aborted") : tr("연결 끊김", "Disconnected");
 }
@@ -83,16 +83,16 @@ export const isSameSessionRow = (s: DispatchedSession, row: DispatchedSession | 
 
 /** Idle for 7+ days by its own signal; reconciled notes alone never re-classify a recently reconciled idle session as stale. */
 export function isStaleIdleSession(s: DispatchedSession, now = Date.now()): boolean {
-  if (!isLiveSessionStatus(s.status)) return false;
+  if (!isLiveSessionStatus(s.status) || isStaleActiveTurn(s, now)) return false;
   const last = sessionLastActivityTs(s);
   return sessionState(s) === "resting" && last !== null && now - last >= STALE_IDLE_MS;
 }
 
-/** Active turns with no heartbeat for 30+ minutes. */
 export function isStaleActiveTurn(s: DispatchedSession, now = Date.now()): boolean {
-  if (s.status !== "turn_active" && s.status !== "working") return false;
+  const status = recordedStatus(s);
+  if (!isLiveSessionStatus(s.status) || (status !== "turn_active" && status !== "working")) return false;
   const last = sessionLastActivityTs(s);
-  return last !== null && now - last >= STALE_ACTIVE_MS;
+  return last !== null && now - last >= STALE_ACTIVE_TURN_MS;
 }
 
 export function canReconcileStaleSession(s: DispatchedSession, now = Date.now()): boolean {
@@ -108,7 +108,8 @@ export type SessionSummaryBucket = "working" | "background" | "stale" | "resting
 export function sessionBucket(s: DispatchedSession, now = Date.now()): SessionSummaryBucket {
   const state = sessionState(s);
   if (state === "closed") return "closed";
-  if (state === "working") return isStaleActiveTurn(s, now) ? "stale" : "working";
+  if (isStaleActiveTurn(s, now)) return "stale";
+  if (state === "working") return "working";
   if (state === "background") return "background";
   return "resting";
 }
@@ -126,7 +127,7 @@ export function sessionSummaryCounts(sessions: DispatchedSession[], tr: Translat
     .join(" · ");
 }
 
-const BUCKET_ORDER: Record<SessionSummaryBucket, number> = { working: 0, background: 1, resting: 2, stale: 3, closed: 4 };
+const BUCKET_ORDER: Record<SessionSummaryBucket, number> = { working: 0, background: 1, stale: 2, resting: 3, closed: 4 };
 export function compareSessions(a: DispatchedSession, b: DispatchedSession): number {
   return BUCKET_ORDER[sessionBucket(a)] - BUCKET_ORDER[sessionBucket(b)] || (sessionLastActivityTs(b) ?? 0) - (sessionLastActivityTs(a) ?? 0);
 }
