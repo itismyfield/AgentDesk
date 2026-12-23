@@ -503,7 +503,6 @@ fn queued_submission(
             preserve_on_cancel: intervention.preserve_on_cancel(),
         },
         origin: IntakeOrigin::QueuedDrain((intervention.created_at, intervention.queued_route())),
-        preserve_on_cancel: intervention.preserve_on_cancel(),
         has_nonportable_uploads: intervention
             .pending_uploads
             .iter()

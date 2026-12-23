@@ -34,7 +34,6 @@ pub(crate) async fn dispatch_skill_intake(
             preserve_on_cancel: false,
         },
         origin: IntakeOrigin::SlashSkill,
-        preserve_on_cancel: false,
         has_nonportable_uploads: false,
         attachments: Vec::new(),
         preloaded_uploads: Vec::new(),

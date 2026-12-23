@@ -14,7 +14,6 @@ impl IntakeSubmission {
             provider,
             request,
             origin,
-            preserve_on_cancel: false,
             has_nonportable_uploads: false,
             attachments: Vec::new(),
             owner: None,

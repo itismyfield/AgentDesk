@@ -53,9 +53,11 @@ mod tests;
 #[cfg(any(test, feature = "test-support"))]
 mod upload_take;
 
-pub(in crate::services::discord::router) use attachment::prepare_admitted_live_attachments;
 pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
 pub(crate) use attachment::resolve_attachment_admission;
+pub(in crate::services::discord::router) use attachment::{
+    prepare_admitted_live_attachments, restore_thread_session,
+};
 pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
 use notice::notify_blocked_intake;
 #[cfg(unix)]
@@ -98,7 +100,6 @@ pub(crate) struct IntakeSubmission {
     pub(crate) provider: ProviderKind,
     pub(crate) request: IntakeRequest,
     pub(crate) origin: IntakeOrigin,
-    pub(crate) preserve_on_cancel: bool,
     pub(crate) has_nonportable_uploads: bool,
     pub(in crate::services::discord::router) attachments:
         Vec<message_handler::AttachmentDescriptor>,
@@ -396,7 +397,6 @@ pub(crate) async fn finish_admitted_local(
         );
         return Ok(super::IntakeExecution::ConsumedProtected);
     }
-    let preserve_on_cancel = submission.preserve_on_cancel;
     let source = match submission.origin {
         IntakeOrigin::QueuedDrain(_) => IntakeSource::QueuedDrain,
         _ => IntakeSource::Live,
@@ -413,7 +413,7 @@ pub(crate) async fn finish_admitted_local(
     {
         return intake.live();
     }
-    local_turn::run(deps, submission, preserve_on_cancel).await
+    local_turn::run(deps, submission).await
 }
 
 type BoxedIntake<'a, T = ()> = std::pin::Pin<
@@ -483,7 +483,7 @@ async fn enqueue_live_submission(
         request.request_owner,
         request.user_msg_id,
         &request.user_text,
-        submission.preserve_on_cancel,
+        request.preserve_on_cancel,
         request.reply_context,
         request.has_reply_boundary,
         request.merge_consecutive,
@@ -492,7 +492,7 @@ async fn enqueue_live_submission(
     let absorbed = request.source_message_ids.iter().copied();
     for source in absorbed.filter(|&source| all_sources && source != request.user_msg_id) {
         let generation = intervention.queued_generation;
-        let queued = match submission.preserve_on_cancel {
+        let queued = match request.preserve_on_cancel {
             true => {
                 crate::services::turn_orchestrator::SourceMessageQueuedGeneration::user_instruction(
                     source, generation,

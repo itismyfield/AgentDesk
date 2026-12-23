@@ -884,33 +884,15 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         runtime_root: "/fixture".into(),
     };
     let mut turn = StreamingTurn {
-        #[cfg(unix)]
-        native_context: None,
-        pool: Some(&pool),
-        registration_origin: None,
-        agy_foreground: None,
-        shared: None,
-        provider: &ProviderKind::Claude,
-        prompt: "question",
-        session_id: None,
         working_dir: "/fixture",
-        system_prompt: None,
-        allowed_tools: &[],
-        cancel: Arc::new(CancelToken::new()),
-        codex_observation: None,
-        tmux_session_name: None,
-        teardown: None,
-        host: &host,
-        channel_id: CHANNEL,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        dispatch_type: None,
-        force_fresh: false,
-        submission: None,
+        ..StreamingTurn::test_fixture(
+            Some(&pool),
+            &ProviderKind::Claude,
+            &host,
+            CHANNEL,
+            None,
+            "question",
+        )
     };
     for effort in [
         None,

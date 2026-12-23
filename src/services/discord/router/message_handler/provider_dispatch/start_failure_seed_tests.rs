@@ -123,33 +123,16 @@ mod unwind {
         let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
         let host = TurnHost::Tmux;
         let turn = StreamingTurn {
-            #[cfg(unix)]
-            native_context: None,
-            pool: None,
-            registration_origin: None,
-            agy_foreground: None,
             shared: Some(&shared),
-            provider: &ProviderKind::Claude,
-            prompt: "exact original",
-            session_id: None,
-            working_dir: "/tmp",
-            system_prompt: None,
-            allowed_tools: &[],
             cancel: token.clone(),
-            codex_observation: None,
-            tmux_session_name: None,
-            teardown: None,
-            host: &host,
-            channel_id: channel.get(),
-            model: None,
-            native_fast_mode: None,
-            effort: None,
-            compact_percent: None,
-            compact_lower_bound_tokens: 0,
-            compact_token_limit: None,
-            dispatch_type: None,
-            force_fresh: false,
-            submission: None,
+            ..StreamingTurn::test_fixture(
+                None,
+                &ProviderKind::Claude,
+                &host,
+                channel.get(),
+                None,
+                "exact original",
+            )
         };
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let reply: super::super::owner_input::Reply = Arc::new({
