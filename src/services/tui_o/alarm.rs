@@ -632,6 +632,29 @@ mod tests {
     }
 
     #[test]
+    fn output_stalls_without_an_operator_channel_send_one_local_notice_per_incident() {
+        let (alarms, recorder, _) = router(None);
+        let blocked = || WriterAlarm::SchemaBlocked {
+            reason: "private writer diagnostic\nsecond line".into(),
+        };
+        for channel in [FAILING, FAILING + 1, FAILING, 0] {
+            alarms.raise(channel, blocked());
+        }
+        alarms.raise(FAILING, WriterAlarm::ResumeChromeSkipped { at: 7 });
+        let ledger = || WriterAlarm::LedgerViolation {
+            detail: "private ledger detail".into(),
+        };
+        alarms.raise(FAILING, ledger());
+        let line = "이 채널의 응답 전달이 지연되고 있습니다. 관리자에게 알려 주세요.".to_owned();
+        assert_eq!(sent(&recorder), [(FAILING, line.clone()), (FAILING + 1, line.clone()), (FAILING, line)]);
+
+        let (operator, recorder, _) = router(Some(ALERT));
+        operator.raise(ALERT, ledger());
+        operator.raise(FAILING, ledger());
+        assert!(matches!(sent(&recorder).as_slice(), [(ALERT, text)] if text.contains("private ledger detail")));
+    }
+
+    #[test]
     fn agy_post_alarm_is_incident_scoped_with_or_without_an_operator_channel() {
         let (router, recorder, health) = router(Some(ALERT));
         let key = TurnKey {
