@@ -34,6 +34,7 @@ use crate::services::tui_o::writer::host::{ChildStores, drained, process_readine
 use crate::services::tui_o::{cutover, store};
 use crate::services::tui_prompt_dedupe::{binding_events, withhold_herdr_execution};
 
+const CLEAR_OWNERSHIP_WAIT: Duration = Duration::from_secs(1);
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const DRAIN_WAIT: Duration = Duration::from_secs(20);
 const UNBOUND: &str = "이 스레드와 외부 세션의 연결을 해제했습니다. 세션은 그대로 실행 중이며, 이 스레드의 입력은 더 이상 전달되지 않습니다. 다시 연결하려면 새 스레드에 입양하세요.";
@@ -59,6 +60,16 @@ pub async fn external_refusal(shared: &SharedData, channel: ChannelId) -> Option
         Err(error) => {
             tracing::warn!(%channel, %error, "external ownership unreadable");
             Some(OWNERSHIP_UNREAD_NOTICE)
+        }
+    }
+}
+
+pub async fn clear_refusal(shared: &SharedData, channel: ChannelId) -> Option<&'static str> {
+    match tokio::time::timeout(CLEAR_OWNERSHIP_WAIT, external_owned(shared, channel)).await {
+        Ok(Ok(owned)) => owned.then_some(EXTERNAL_OWNED_NOTICE),
+        unread => {
+            tracing::warn!(%channel, ?unread, "clear proceeds past unreadable external ownership");
+            None
         }
     }
 }
