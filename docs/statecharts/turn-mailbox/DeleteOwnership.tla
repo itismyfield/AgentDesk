@@ -3,7 +3,7 @@
 \* drain, and E4E5 the queued-card gate, which stays on its current policy in this slice.
 \* Code coordinates: this slice's commit (see delete-ownership.report.md); ranges from design r2 2a and 5.
 \*
-\* Reach: cleanup_reach (tui_o/cutover/channel_gate/cleanup_reach.rs:16-41).
+\* Reach: cleanup_reach (tui_o/cutover/channel_gate/cleanup_reach.rs).
 \* Active: consumers whose new check is on. Scope: consumers the safety rules judge.
 \* Mut: "none" | "FailedAsAbsent" | "KnownLegacyAsOReach" | "LastRecheckDropped".
 EXTENDS Naturals

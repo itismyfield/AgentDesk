@@ -207,7 +207,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 # #8119 이름 판독 전수조사
 
 기준 `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`. 코드·운영 설정·운영 저장소 변경/접속 없음, cargo 미실행.
-`git grep` 원문: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/naming-grep.log`(넓은 후보), `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/naming-direct.log`(직접 호출/상수), `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/suffix-grep.log`(꼬리), `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/naming-assumptions.log`(시험 계수).
+`git grep` 원문: `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/naming-grep.log`(넓은 후보), `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/naming-direct.log`(직접 호출/상수), `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/suffix-grep.log`(꼬리), `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/naming-assumptions.log`(시험 계수).
 
 ## 대체 근거 범례
 
@@ -366,7 +366,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 
 `git grep -n -E 'AgentDesk-|TMUX_SESSION_PREFIX|parse_provider_and_channel_from_tmux_name|parse_thread_channel|rfind\("-t"|strip_prefix\("-t"|thread_suffix_regex|provider_and_channel\(' -- src` 원문은 **2,172행 / 482파일**. 이는 주석·문서 예시·fixture도 포함한 후보이며 변경 파일 수가 아니다.
 
-`/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/count.py`가 문자열·주석을 제외한 Rust brace 위치로 `#[cfg(...test...)]` item span, `#[test]/#[tokio::test]` function span 및 명시 시험 경로(*_tests.rs, tests/, test_support 등)를 분류한 결과:
+`/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/count.py`가 문자열·주석을 제외한 Rust brace 위치로 `#[cfg(...test...)]` item span, `#[test]/#[tokio::test]` function span 및 명시 시험 경로(*_tests.rs, tests/, test_support 등)를 분류한 결과:
 
 - 시험 후보 **1,954행 / 416파일**. 그중 `AgentDesk-` literal이 직접 있는 행 **1,940행 / 412파일**. 이 이름을 전부 새 이름으로 일괄 바꾸면 legacy read 시험이 사라지므로 금지.
 - 검색 토큰을 직접 담은 `#[test]/#[tokio::test]` 함수 **1,237개**. helper/fixture를 경유하는 간접 의존 시험은 이 수에 포함하지 않으므로 전체 영향 시험 수나 실행 수로 보고하지 않는다.
@@ -375,7 +375,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 - TMUX_SESSION_PREFIX는 **정의·import·re-export·문서 포함 13행 / 9파일**. 실제 판정은 표의 각 행을 사용한다.
 - 수량은 실측 정적 후보 계수이며 실행 시험 수가 아니다. 새 계약 RED는 naming, unmanaged collision, restart old/new, cleanup ownership, thread metadata 우선, dashboard/policy fallback에 별도로 작성한다.
 
-Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, policy `AgentDesk-` fixture **28행 / 2파일** (정적 literal 계수; 원문 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/naming-nonrust.log`).
+Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, policy `AgentDesk-` fixture **28행 / 2파일** (정적 literal 계수; 원문 `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/naming-nonrust.log`).
 
 ## 6. 상태차트 판정
 
@@ -393,7 +393,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 
 ## 세션 키·inflight·바인딩 경로 (기준 5bcbb82297f5cc3ab8897b81ddb9891459e0321b)
 
-원시 검색: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/identity-grep.log` (명령 `git grep -n -E 'session_name|tmux_session|inflight|binding' -- 'src/**/*.rs' ':!agentdesk.yaml' ':!launchd.env' ':!settings.json'`; 36,609행). 아래는 단순 인자 전달/로그/시험 fixture를 묶고, 이름이 키·증거·경로가 되는 각 소유 seam을 열거한 표다. 코드·운영 저장소는 변경하거나 실행하지 않았다.
+원시 검색: `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/identity-grep.log` (명령 `git grep -n -E 'session_name|tmux_session|inflight|binding' -- 'src/**/*.rs' ':!agentdesk.yaml' ':!launchd.env' ':!settings.json'`; 36,609행). 아래는 단순 인자 전달/로그/시험 fixture를 묶고, 이름이 키·증거·경로가 되는 각 소유 seam을 열거한 표다. 코드·운영 저장소는 변경하거나 실행하지 않았다.
 
 | 소유 seam / 좌표 | 이름을 포함하는 값·판정 | 이름 변경시 끊기는 대조 | 이중 판독·live 보존 방법 |
 |---|---|---|---|
@@ -531,7 +531,7 @@ S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리�
 명령: `git grep -n -I 'AgentDesk-' -- scripts docs ':!**/agentdesk.yaml' ':!**/launchd.env' ':!**/settings.json'`.
 
 - 전체 25파일/59행; `scripts/` 12파일/26행, `docs/` 13파일/33행. 문자 일치 수이며 `AgentDesk-side`, `AgentDesk-managed`, HTTP User-Agent 같은 비이름 용법을 포함한다.
-- 원문 전부: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/external-grep.log`.
+- 원문 전부: `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/external-grep.log`.
 - `-t` 추가 검색에서 실제 thread 생성은 `scripts/e2e/run_tui_relay.py:466`; 명명 계약은 `docs/session-binding.md:63`. T5/T6 프로젝트명 등은 suffix 판독이 아니다.
 
 | 파일 | 일치 줄 | 처분 |
@@ -593,7 +593,7 @@ API·UI는 코드 조사만 수행했다. 실제 빌드/운영 API 접근을 했
 
 검색 범위: `99_Skills/agentdesk-*/`, `watch-agent-turn/`, `adk-release/`, `agentdesk-runtime-ops/` 하위 파일. `grep -Il AgentDesk- <files...>`만 사용; 내용 열람·수정 없음. 일치 26파일, `.pre-` 백업 11을 제외한 현행 파일 15. backup은 현행 지침처럼 바꾸지 않는다.
 
-현행 15파일(루트 `/Users/itismyfield/ObsidianVault/RemoteVault/99_Skills/`):
+현행 15파일(루트 `/Users/example/example-vault/99_Skills/`):
 
 - `adk-release/SKILL.md`
 - `agentdesk-issue-pipeline/SKILL.md`
@@ -641,7 +641,7 @@ API·UI는 코드 조사만 수행했다. 실제 빌드/운영 API 접근을 했
 
 ## r2 외부 iMessage 영향과 BindingContext 계약
 
-루트는 `/Users/itismyfield/ObsidianVault/RemoteVault/99_Skills/`이며 아래 script는 **읽기만** 했다. 운영 agentdesk.yaml이나 state ledger를 실행/읽지 않았다.
+루트는 `/Users/example/example-vault/99_Skills/`이며 아래 script는 **읽기만** 했다. 운영 agentdesk.yaml이나 state ledger를 실행/읽지 않았다.
 
 | 파일:줄 | 현재 효과 | 이름 변경 영향·수정 계약 |
 |---|---|---|
@@ -953,7 +953,7 @@ stderr=
 
 # #8119 r2 artifact 대안 검토
 
-기준 head `8bcaeb4909225e2adef440fdc72050ccbda64d5f`의 코드(조사 정본 `5bcbb82297`)와 리뷰 원문을 읽었다. 코드·저장소 문서·스킬을 수정하지 않았고 cargo/운영 설정/DB/store/기본 tmux/Herdr를 실행하거나 조회하지 않았다. 원시 검색: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/r2-artifact-grep.log`.
+기준 head `8bcaeb4909225e2adef440fdc72050ccbda64d5f`의 코드(조사 정본 `5bcbb82297`)와 리뷰 원문을 읽었다. 코드·저장소 문서·스킬을 수정하지 않았고 cargo/운영 설정/DB/store/기본 tmux/Herdr를 실행하거나 조회하지 않았다. 원시 검색: `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/r2-artifact-grep.log`.
 
 ## 대안 — 4줄
 
@@ -1032,7 +1032,7 @@ HashedV2 basename = "adk-v2-" + lowercase_hex(SHA256(domain, runtime, host, exac
 
 기준 `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`. 사용자 댓글 `issuecomment-6816190818`에 따라 **에이전트 이름=채널 이름**을 확정한다. 이 표는 **실제 Guild 채널 이름**과 이름을 대신하여 끼워 넣는 DM/routine/scheduled hint를 구분한다. 실제 길드·운영 세션 조회 없이 소스만 읽었다.
 
-원시 `git grep -n build_tmux_session_name -- src dashboard policies`는 `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/writer-grep.log`: 312행/153파일. 명시 cfg(test)·시험 경로와 부모 cfg(test) 아래 relay_e2e/fixture를 제외하고 **prod 호출 58곳 / 43파일**(중앙 정의 `domain/provider/naming.rs:15` 제외)을 아래 전수표에 적었다. 이 가운데 대부분은 새 세션 생성뿐 아니라 복구·탐색·정리용 **이름 재구성**이므로 쓰기만 새 이름으로 바꾸면 안 된다.
+원시 `git grep -n build_tmux_session_name -- src dashboard policies`는 `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/writer-grep.log`: 312행/153파일. 명시 cfg(test)·시험 경로와 부모 cfg(test) 아래 relay_e2e/fixture를 제외하고 **prod 호출 58곳 / 43파일**(중앙 정의 `domain/provider/naming.rs:15` 제외)을 아래 전수표에 적었다. 이 가운데 대부분은 새 세션 생성뿐 아니라 복구·탐색·정리용 **이름 재구성**이므로 쓰기만 새 이름으로 바꾸면 안 된다.
 
 ## 1. basis 소유 kind와 충돌
 
@@ -1198,10 +1198,10 @@ Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, �
 S2에서 이식한 저장소 모델·관련 cfg·SessionNaming 모듈·view를 새 scratch로 복사한 뒤 직접 TLC를 실행한다. 전체 cfg 실행 명령은 외부 로그의 `run_all.py`에 있고 cfg마다 stdout에 명령 원문이 남아 있다. 차트는 다음과 같이 같은 skill worker로 새 stage에 만든다(stage는 먼저 빈 디렉터리로 생성):
 
 ```sh
-TLA2TOOLS=/tmp/i8119-r2-models/tla2tools.jar JAVA=/opt/homebrew/opt/openjdk@25/bin/java node --disable-warning=ExperimentalWarning /Users/itismyfield/.codex/skills/statechart/scripts/worker.ts /tmp/i8119-new-chart-stage /tmp/i8119-r2-models/TmuxSession.tla /tmp/i8119-r2-models/TmuxSessionNamingFixed.cfg /tmp/i8119-r2-models/session-naming.view.mjs
+TLA2TOOLS=/tmp/i8119-r2-models/tla2tools.jar JAVA=/opt/homebrew/opt/openjdk@25/bin/java node --disable-warning=ExperimentalWarning /Users/example/.codex/skills/statechart/scripts/worker.ts /tmp/i8119-new-chart-stage /tmp/i8119-r2-models/TmuxSession.tla /tmp/i8119-r2-models/TmuxSessionNamingFixed.cfg /tmp/i8119-r2-models/session-naming.view.mjs
 ```
 
-원시 증거: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8119/logs/r2-statechart/`의 `results.json`, `model-sha256.json`, cfg별 `.out`, `tmux-chart/`, `herdr-chart/`, `mutant-chart/`. 초기 36-state 시도와 view 라벨 수정 전 산출물은 scratch에 남았지만 최종 acceptance 증거로 쓰지 않았다. chart extraction은 최종 모델의 같은 cfg를 도식화하기 위한 추가 실행이며 전체 Rust 시험 수에 합산하지 않는다.
+원시 증거: `/Users/example/.adk/release/lane-runs/hl-20260925/i8119/logs/r2-statechart/`의 `results.json`, `model-sha256.json`, cfg별 `.out`, `tmux-chart/`, `herdr-chart/`, `mutant-chart/`. 초기 36-state 시도와 view 라벨 수정 전 산출물은 scratch에 남았지만 최종 acceptance 증거로 쓰지 않았다. chart extraction은 최종 모델의 같은 cfg를 도식화하기 위한 추가 실행이며 전체 Rust 시험 수에 합산하지 않는다.
 
 ## 리뷰 집중 항목
 
