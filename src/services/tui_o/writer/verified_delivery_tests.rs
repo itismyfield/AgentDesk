@@ -195,3 +195,22 @@ async fn verified_replay_releases_drained_work_capacity() {
     verified.deliver().await;
     assert_eq!(verified.port.posts(), ["old", "fresh"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn undecided_verified_work_waits_without_holding_a_later_turn() {
+    let mut verified = Verified::new(584_692, true);
+    let _old = verified.turn(1, &["old"], true).unwrap();
+    let _new = verified.turn(2, &["new"], true).unwrap();
+    verified.read();
+    let Derived::Piece(old) = &verified.collector.log.work[0].derived else {
+        panic!("expected a body piece");
+    };
+    verified.writer.undecided = HashSet::from([old.unit_key.clone()]);
+    verified.deliver().await;
+    assert_eq!(verified.port.posts(), ["new"]);
+    assert_eq!(verified.queued(), ["old"]);
+    verified.writer.undecided.clear();
+    verified.deliver().await;
+    assert_eq!(verified.port.posts(), ["new", "old"]);
+    assert!(verified.queued().is_empty());
+}

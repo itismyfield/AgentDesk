@@ -1,7 +1,7 @@
 //! Settled evidence keeps only its record digest and never withdraws a prepared send.
 use super::super::LedgerState;
 use super::super::exclusion_reason::{
-    ExclusionReason, INPUT_NOTICE_LEGACY_IMPORTED, INPUT_NOTICE_SOURCE,
+    ExclusionReason, INPUT_NOTICE_LEGACY_IMPORTED, INPUT_NOTICE_SOURCE, OUTPUT_EXPIRED,
 };
 use super::*;
 
@@ -17,6 +17,7 @@ pub enum Settled {
         prompt_sha256: String,
         owner: String,
     },
+    Retention,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,9 +133,17 @@ impl NoticeState {
             }
             return Ok(evidence.unit_key.clone());
         }
-        let prompt = evidence.prompt()?.ok_or("settled notice has no prompt")?;
+        let prompt = match settlement.proof {
+            Settled::Retention => String::new(),
+            _ => evidence.prompt()?.ok_or("settled notice has no prompt")?,
+        };
         let digest = hex::encode(Sha256::digest(prompt.as_bytes()));
         match &settlement.proof {
+            Settled::Retention => {
+                if settlement.expired_after.is_some() {
+                    return Err("retention settlement names a later binding".into());
+                }
+            }
             Settled::Policy { prompt_sha256 } => {
                 if *prompt_sha256 != digest
                     || !policy_proven(&prompt)
@@ -180,13 +189,18 @@ pub(crate) fn apply(
     entry: NoticeEntry,
 ) {
     let started = matches!(entry, NoticeEntry::MigrationStarted { .. });
-    let terminal_update = match &entry {
-        NoticeEntry::Settled { .. } => true,
-        NoticeEntry::Materialized { evidence } => ledger
-            .input_notices
-            .settled
-            .contains_key(&record_id(&evidence.record)),
-        _ => false,
+    let settlement = match &entry {
+        NoticeEntry::Settled { settlement, .. } => Some(settlement.as_ref()),
+        NoticeEntry::Materialized { evidence } => {
+            let id = record_id(&evidence.record);
+            ledger.input_notices.settled.get(&id)
+        }
+        _ => None,
+    };
+    let reason = match settlement.map(|settlement| &settlement.proof) {
+        Some(Settled::Retention) => OUTPUT_EXPIRED,
+        Some(_) => INPUT_NOTICE_SOURCE,
+        None => INPUT_NOTICE_LEGACY_IMPORTED,
     };
     let settled_key = match &entry {
         NoticeEntry::Settled { record, .. } => ledger
@@ -194,18 +208,17 @@ pub(crate) fn apply(
             .evidence
             .get(&record_id(record))
             .and_then(|e| e.unit_key.as_ref()),
-        NoticeEntry::Materialized { evidence } if terminal_update => evidence.unit_key.as_ref(),
+        NoticeEntry::Materialized { evidence } if settlement.is_some() => {
+            evidence.unit_key.as_ref()
+        }
         _ => None,
     };
-    if settled_key.is_some_and(|key| ledger.latest_piece(key, 0).is_some()) {
+    if reason != OUTPUT_EXPIRED
+        && settled_key.is_some_and(|key| ledger.latest_piece(key, 0).is_some())
+    {
         ledger.violate("settled notice still has a prepared or posted send".into());
         return;
     }
-    let reason = if terminal_update {
-        INPUT_NOTICE_SOURCE
-    } else {
-        INPUT_NOTICE_LEGACY_IMPORTED
-    };
     match ledger.input_notices.apply(entry) {
         Ok(Some(key)) => ledger.record_exclusion(key, ExclusionReason::from_static(reason)),
         Ok(None) => {}
