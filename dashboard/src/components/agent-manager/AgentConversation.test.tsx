@@ -1,0 +1,209 @@
+// @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConversationPage, ConversationTurn } from "../../api/agentActivity";
+import type { Agent, DispatchedSession } from "../../types";
+
+const mocks = vi.hoisted(() => ({
+  page: vi.fn(),
+  record: vi.fn(),
+  sessions: { current: undefined as { live: unknown[] } | undefined },
+}));
+vi.mock("../../api/agentActivity", async (original) => ({
+  ...(await original<object>()),
+  getAgentConversation: mocks.page,
+  getAgentTurnRecord: mocks.record,
+}));
+vi.mock("./useAgentDetailData", async (original) => ({
+  ...(await original<object>()),
+  useAgentSessions: () => ({ sessions: mocks.sessions.current, retrySessions: () => {} }),
+  useDiscordChannels: () => ({ "1585000000000000001": { id: "1585000000000000001", name: "아침 브리핑" } }),
+}));
+
+import AgentConversation from "./AgentConversation";
+import { workingSessions } from "./agentConversationModel";
+
+const ko = (text: string) => text;
+const agent = { id: "ada", name: "Ada", name_ko: "아다" } as Agent;
+const MAIN = { channel_id: "100000000000000001", name: "ada-cc", last_at: "2026-12-23T02:00:00Z" };
+const THREAD = { channel_id: "1585000000000000001", name: "ada-ag-t1585000000000000001", last_at: "2026-12-22T02:00:00Z" };
+const NOON = Date.parse("2026-12-23T03:00:00Z");
+
+const turn = (id: number, over: Partial<ConversationTurn> = {}) => ({
+  id, turn_id: `t${id}`, channel_id: MAIN.channel_id, user_message: `질문 ${id}`, assistant_message: `답 ${id}`,
+  events: [], event_summary: { tools: 0, errors: 0, thinking: 0 }, duration_ms: 1_000,
+  created_at: new Date(NOON + id * 60_000).toISOString(), ...over,
+}) as unknown as ConversationTurn;
+const span = (from: number, to: number) => Array.from({ length: from - to + 1 }, (_, index) => turn(from - index));
+const page = (transcripts: ConversationTurn[], next_before: string | null = null): ConversationPage => ({ transcripts, next_before, channels: [MAIN, THREAD] });
+const session = (over: Partial<DispatchedSession> = {}) => ({
+  id: "s1", session_key: "claude/x/mac:AgentDesk-claude-ada-cc", status: "idle", status_raw: "idle", last_seen_at: NOON, session_info: "이전 요청", ...over,
+}) as DispatchedSession;
+
+let root: Root;
+let client: QueryClient;
+let container: HTMLDivElement;
+let intersect: Array<() => void>;
+
+const render = () => act(async () => {
+  root.render(<QueryClientProvider client={client}><AgentConversation agent={agent} locale="ko" isKo tr={ko} /></QueryClientProvider>);
+});
+const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const requests = () => container.querySelectorAll("[data-turn]").length;
+const order = () => [...container.querySelectorAll<HTMLElement>("[data-turn]")].map((row) => Number(row.dataset.turn));
+const log = () => container.querySelector<HTMLElement>('[data-testid="agent-conversation-log"]')!;
+const button = (text: RegExp) => [...container.querySelectorAll("button")].find((node) => text.test(node.textContent ?? ""));
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ now: NOON, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  intersect = [];
+  vi.stubGlobal("IntersectionObserver", class {
+    run: () => void;
+    constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) { this.run = () => callback([{ isIntersecting: true }]); }
+    observe() { intersect.push(this.run); }
+    disconnect() { intersect = intersect.filter((run) => run !== this.run); }
+  });
+  mocks.sessions.current = { live: [session()] };
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  container = document.body.appendChild(document.createElement("div"));
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  client.clear();
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  mocks.page.mockReset();
+  mocks.record.mockReset();
+});
+
+const reachTop = () => act(async () => { intersect.forEach((run) => run()); await vi.advanceTimersByTimeAsync(0); });
+const asked = () => mocks.page.mock.calls.map(([, query]) => query);
+
+describe("AgentConversation", () => {
+  it("opens with ten turns, then adds five older turns at a time until the start", async () => {
+    mocks.page.mockResolvedValueOnce(page(span(23, 14), "c1")).mockResolvedValueOnce(page(span(13, 9), "c2")).mockResolvedValueOnce(page(span(8, 7)));
+    await render();
+    await settle();
+    expect(order()).toEqual([14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
+
+    await reachTop();
+    await reachTop();
+    expect(asked()).toEqual([
+      { limit: 10, channelId: null, before: null },
+      { limit: 5, channelId: null, before: "c1" },
+      { limit: 5, channelId: null, before: "c2" },
+    ]);
+    expect(order()).toEqual(Array.from({ length: 17 }, (_, index) => index + 7));
+    expect(container.textContent).toContain("여기가 처음이에요");
+    expect(intersect).toHaveLength(0);
+  });
+
+  it("keeps the turn being read in place when older turns arrive above it", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return [...container.querySelectorAll("[data-turn]")].indexOf(this) * 100;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(() => requests() * 100);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    mocks.page.mockResolvedValueOnce(page(span(23, 14), "c1")).mockResolvedValueOnce(page(span(13, 9)));
+    await render();
+    await settle();
+    expect(log().scrollTop).toBe(1_000);
+
+    log().scrollTop = 40;
+    act(() => { log().dispatchEvent(new Event("scroll")); });
+    await reachTop();
+    expect(requests()).toBe(15);
+    expect(log().scrollTop).toBe(540);
+  });
+
+  it("reads new turns only when the agent's sessions change, and counts them for a reader further up", async () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(2_000);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    mocks.page.mockResolvedValueOnce(page(span(12, 3))).mockResolvedValueOnce(page(span(14, 5)));
+    await render();
+    await settle(60_000);
+    expect(mocks.page).toHaveBeenCalledTimes(1);
+
+    log().scrollTop = 0;
+    act(() => { log().dispatchEvent(new Event("scroll")); });
+    expect(button(/최신으로/)).toBeTruthy();
+
+    mocks.sessions.current = { live: [session({ status_raw: "turn_active", session_info: "새 요청" })] };
+    await render();
+    expect(container.textContent).toContain("작업 중");
+    expect(container.textContent).toContain("새 요청");
+    mocks.sessions.current = { live: [session({ last_seen_at: NOON + 1 })] };
+    await render();
+    await settle(2_000);
+    await settle(1);
+    expect(mocks.page).toHaveBeenCalledTimes(2);
+    expect(asked()[1]).toEqual({ limit: 10, channelId: null, before: null });
+    expect(order()).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    expect(button(/새 대화 2개/)).toBeTruthy();
+    expect(container.textContent).not.toContain("작업 중");
+  });
+
+  it("starts over from the newest turns when more turns passed than one read covers", async () => {
+    mocks.page.mockResolvedValueOnce(page(span(12, 3), "old")).mockResolvedValueOnce(page(span(40, 31), "new")).mockResolvedValueOnce(page(span(40, 31), "new"));
+    await render();
+    await settle();
+    mocks.sessions.current = { live: [session({ last_seen_at: NOON + 1 })] };
+    await render();
+    await settle(2_000);
+    await settle(1);
+    await settle(1);
+    expect(order()).toEqual([31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+  });
+
+  it("reads a turn's tool calls only once it is opened", async () => {
+    const used = turn(5, { event_summary: { tools: 2, errors: 1, thinking: 0 } });
+    mocks.page.mockResolvedValueOnce(page([used]));
+    mocks.record.mockResolvedValue({ ...used, events: [
+      { kind: "tool_use", tool_name: "Read", summary: "a.ts", content: "", is_error: false },
+      { kind: "tool_use", tool_name: "Bash", summary: "ls", content: "", is_error: false },
+    ] });
+    await render();
+    await settle();
+    expect(mocks.record).not.toHaveBeenCalled();
+    expect(button(/도구 2개/)!.textContent).toContain("실패 1");
+
+    await act(async () => button(/도구 2개/)!.click());
+    await act(async () => { await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+    expect(mocks.record).toHaveBeenCalledTimes(1);
+    expect(mocks.record.mock.calls[0].slice(0, 2)).toEqual(["ada", "t5"]);
+    expect(container.querySelectorAll("[data-tool-call]")).toHaveLength(2);
+  });
+
+  it("keeps what is on screen and offers a retry when older turns fail to load", async () => {
+    mocks.page.mockResolvedValueOnce(page(span(12, 3), "c1")).mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce(page(span(2, 1)));
+    await render();
+    await settle();
+    await reachTop();
+    expect(container.textContent).toContain("이전 대화를 불러오지 못했어요");
+    expect(requests()).toBe(10);
+    expect(intersect).toHaveLength(0);
+
+    await act(async () => { button(/다시 시도/)!.click(); await vi.advanceTimersByTimeAsync(0); });
+    expect(requests()).toBe(12);
+  });
+});
+
+describe("workingSessions", () => {
+  const main = session({ status_raw: "turn_active" });
+  const thread = session({ id: "s2", session_key: "antigravity/x/mac:AgentDesk-antigravity-ada-ag-t1585000000000000001", thread_channel_id: THREAD.channel_id, status_raw: "turn_active" });
+
+  it("matches a session to its channel or thread, and leaves out one silent for six hours", () => {
+    const all = [main, thread, session({ id: "s3" })];
+    expect(workingSessions(all, null, NOON).map((s) => s.id)).toEqual(["s1", "s2"]);
+    expect(workingSessions(all, MAIN, NOON).map((s) => s.id)).toEqual(["s1"]);
+    expect(workingSessions(all, THREAD, NOON).map((s) => s.id)).toEqual(["s2"]);
+    expect(workingSessions(all, null, NOON + 6 * 3_600_000)).toEqual([]);
+  });
+});
