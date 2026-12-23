@@ -29,6 +29,11 @@ type ThreadBinding = Arc<Mutex<Relay>>;
 type CardId = (ChannelId, MessageId);
 type SharedView = Arc<Mutex<View>>;
 
+enum Output {
+    Post(String, Option<String>),
+    Done(String, bool),
+}
+
 #[derive(Default)]
 struct Relay {
     channel: Option<ChannelId>,
@@ -38,31 +43,43 @@ struct Relay {
     launched: DateTime<Utc>,
     relay_offset: u64,
     sent: u32,
-    pending: VecDeque<String>,
+    pending: VecDeque<Output>,
+    tools: HashMap<String, (MessageId, String)>,
     deferred: bool,
 }
 
-fn relay_output(content: &Value, pending: &mut VecDeque<String>) {
+fn relay_output(row: &Value, pending: &mut VecDeque<Output>) {
     use crate::services::tui_o::writer::render_activity_tool;
-    let mut push = |text: &str| {
-        if !text.trim().is_empty() {
-            pending.extend(super::formatting::split_message(
-                &crate::utils::redact::redact_known_secrets(text),
-            ));
-        }
+    let content = &row["message"]["content"];
+    let blocks = match content {
+        Value::Array(blocks) => blocks.as_slice(),
+        Value::String(_) => std::slice::from_ref(content),
+        _ => return,
     };
-    if let Some(text) = content.as_str() {
-        push(text);
-    }
-    for block in content.as_array().into_iter().flatten() {
-        match block["type"].as_str() {
-            Some("text") => push(block["text"].as_str().unwrap_or_default()),
-            Some("tool_use") => {
+    for block in blocks {
+        let rendered;
+        let (id, text) = match (row["type"].as_str(), block["type"].as_str()) {
+            (Some("assistant"), Some("tool_use")) => {
                 let name = block["name"].as_str().unwrap_or("Tool");
-                let input = block["input"].to_string();
-                push(&render_activity_tool(name, &input, None, '·'));
+                rendered = render_activity_tool(name, &block["input"].to_string(), None, '·');
+                let id = block["id"].as_str().filter(|id| !id.is_empty());
+                (id, rendered.as_str())
             }
-            _ => {}
+            (Some("assistant"), Some("text")) => (None, block["text"].as_str().unwrap_or_default()),
+            (Some("assistant"), None) => (None, content.as_str().unwrap_or_default()),
+            (Some("user"), Some("tool_result")) => {
+                if let Some(id) = block["tool_use_id"].as_str() {
+                    pending.push_back(Output::Done(id.into(), block["is_error"] == true));
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if !text.trim().is_empty() {
+            let text = crate::utils::redact::redact_known_secrets(text);
+            for chunk in super::formatting::split_message(&text) {
+                pending.push_back(Output::Post(chunk, id.map(str::to_owned)));
+            }
         }
     }
 }
@@ -78,6 +95,7 @@ impl Relay {
                 );
                 tracing::warn!(%error, terminal, "background subagent relay failed");
                 if terminal && let Some(thread) = self.channel.take() {
+                    self.tools.clear();
                     let card = MessageId::new(thread.get());
                     let entry = CARDS.get(&card).map(|entry| (entry.0, entry.2.clone()));
                     if let Some((parent, view)) = entry {
@@ -97,14 +115,34 @@ impl Relay {
         };
         let mut eof = false;
         loop {
-            while let Some(chunk) = self.pending.front() {
-                let nonce = format!("s{:016x}{:08x}", channel.get(), self.sent);
-                let message = serenity::CreateMessage::new()
-                    .content(chunk)
-                    .nonce(serenity::Nonce::String(nonce))
-                    .enforce_nonce(true);
-                super::http::dispatch_channel_message(http, channel, message).await?;
-                self.sent += 1;
+            while let Some(item) = self.pending.front() {
+                match item {
+                    Output::Post(chunk, tool) => {
+                        let nonce = format!("s{:016x}{:08x}", channel.get(), self.sent);
+                        let message = serenity::CreateMessage::new()
+                            .content(chunk)
+                            .nonce(serenity::Nonce::String(nonce))
+                            .enforce_nonce(true);
+                        let sent =
+                            super::http::dispatch_channel_message(http, channel, message).await?;
+                        self.sent += 1;
+                        if let (Some(tool), Some(line)) = (tool, chunk.strip_suffix('·')) {
+                            self.tools.insert(tool.clone(), (sent.id, line.to_owned()));
+                        }
+                    }
+                    Output::Done(tool, failed) => {
+                        let Some((id, mut line)) = self.tools.remove(tool) else {
+                            self.pending.pop_front();
+                            continue;
+                        };
+                        line.push(if *failed { '✗' } else { '✓' });
+                        if let Err(error) =
+                            super::http::edit_channel_message(http, channel, id, &line).await
+                        {
+                            tracing::warn!(%error, %id, "background subagent tool edit failed");
+                        }
+                    }
+                }
                 self.pending.pop_front();
                 limit -= 1;
                 if limit == 0 {
@@ -129,7 +167,7 @@ impl Relay {
                     &agent,
                     start,
                     launched,
-                    |content| relay_output(content, &mut pending),
+                    |row| relay_output(row, &mut pending),
                 )?;
                 Some((offset, pending, eof))
             })
@@ -759,13 +797,26 @@ mod tests {
     async fn subagent_tool_results_edit_only_their_original_messages() {
         const CHANNEL: u64 = 828_805;
         let next_id = std::sync::atomic::AtomicU64::new(101);
-        let mock = await_within(MockDiscord::start_with(Arc::new(move |method, path| {
-            match method.as_str() {
-                "POST" => Some((200, message_json(next_id.fetch_add(1, Ordering::Relaxed), CHANNEL, 44, "", "2026-12-05T14:00:00Z"))),
-                "PATCH" if path.ends_with("/103") => Some((403, json!({"code":50013,"message":"Missing Permissions"}))),
+        let mock = await_within(
+            MockDiscord::start_with(Arc::new(move |method, path| match method.as_str() {
+                "POST" => Some((
+                    200,
+                    message_json(
+                        next_id.fetch_add(1, Ordering::Relaxed),
+                        CHANNEL,
+                        44,
+                        "",
+                        "2026-12-05T14:00:00Z",
+                    ),
+                )),
+                "PATCH" if path.ends_with("/103") => {
+                    Some((403, json!({"code":50013,"message":"Missing Permissions"})))
+                }
                 _ => None,
-            }
-        })), WAIT_CAP).await;
+            })),
+            WAIT_CAP,
+        )
+        .await;
         let dir = tempfile::tempdir().unwrap();
         let children = dir.path().join("parent/subagents");
         std::fs::create_dir_all(&children).unwrap();
@@ -777,22 +828,33 @@ mod tests {
             ..Relay::default()
         };
         let mut write = |role, content: Value| {
-            writeln!(file, "{}", json!({"type":role,"message":{"content":content}})).unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"type":role,"message":{"content":content}})
+            )
+            .unwrap();
         };
-        write("assistant", json!([
-            {"type":"tool_use","id":"a","name":"Read","input":{"file_path":"source.rs"}},
-            {"type":"tool_use","id":"b","name":"Bash","input":{"command":"ls","description":"list · files"}},
-            {"type":"tool_use","id":"c","name":"Glob","input":{}}
-        ]));
+        write(
+            "assistant",
+            json!([
+                {"type":"tool_use","id":"a","name":"Read","input":{"file_path":"source.rs"}},
+                {"type":"tool_use","id":"b","name":"Bash","input":{"command":"ls","description":"list · files"}},
+                {"type":"tool_use","id":"c","name":"Glob","input":{}}
+            ]),
+        );
         await_within(relay.relay(&mock.http, usize::MAX), WAIT_CAP).await;
-        write("user", json!([
-            {"type":"text","text":"not assistant output"},
-            {"type":"tool_result","tool_use_id":"lost","content":"private result"},
-            {"type":"tool_result","tool_use_id":"c"},
-            {"type":"tool_result","tool_use_id":"b","is_error":true,"content":"private error"},
-            {"type":"tool_result","tool_use_id":"a"},
-            {"type":"tool_result","tool_use_id":"a","is_error":true}
-        ]));
+        write(
+            "user",
+            json!([
+                {"type":"text","text":"not assistant output"},
+                {"type":"tool_result","tool_use_id":"lost","content":"private result"},
+                {"type":"tool_result","tool_use_id":"c"},
+                {"type":"tool_result","tool_use_id":"b","is_error":true,"content":"private error"},
+                {"type":"tool_result","tool_use_id":"a"},
+                {"type":"tool_result","tool_use_id":"a","is_error":true}
+            ]),
+        );
         write("assistant", json!("after failed edit"));
         await_within(relay.relay(&mock.http, usize::MAX), WAIT_CAP).await;
 
@@ -806,8 +868,14 @@ mod tests {
             let posted = &calls[index];
             assert!(posted.starts_with("POST /api/v10/channels/828805/messages "));
             let edited = &calls[5 - index];
-            assert!(edited.starts_with(&format!("PATCH /api/v10/channels/828805/messages/{} ", 101 + index)));
-            assert_eq!(content(edited), format!("{}{mark}", content(posted).strip_suffix('·').unwrap()));
+            assert!(edited.starts_with(&format!(
+                "PATCH /api/v10/channels/828805/messages/{} ",
+                101 + index
+            )));
+            assert_eq!(
+                content(edited),
+                format!("{}{mark}", content(posted).strip_suffix('·').unwrap())
+            );
         }
         assert!(calls[6].starts_with("POST /api/v10/channels/828805/messages "));
         assert_eq!(content(&calls[6]), "after failed edit");
