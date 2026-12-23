@@ -95,6 +95,10 @@ fn resident_spec(record: &HostedExecution) -> Option<agy_acp::relay::launch::Spe
     .flatten()
 }
 
+pub fn recorded_conversation(record: &HostedExecution) -> Option<(String, String)> {
+    resident_spec(record)?.conversation()
+}
+
 pub fn can_reattach(
     root: &Path,
     channel: u64,

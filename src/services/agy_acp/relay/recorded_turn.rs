@@ -800,6 +800,14 @@ impl super::Spec {
         idle::inspect_activity(&self.dir, &self.header, idle::unadmitted).unwrap_or(false)
     }
 
+    pub(crate) fn conversation(&self) -> Option<(String, String)> {
+        let mut scan = Scan::new();
+        let mut prefix = Prefix::open(&self.dir, &self.header).ok()?;
+        let end = prefix.durable_end().ok()?;
+        scan.read(&mut prefix, end, Some("")).ok()?;
+        Some((scan.setup.session?, self.cwd.to_str()?.to_owned()))
+    }
+
     pub(crate) fn report_ended(&self, expected: Option<&str>) {
         let mut scan = Scan::new();
         if let Ok(mut prefix) = Prefix::open(&self.dir, &self.header)

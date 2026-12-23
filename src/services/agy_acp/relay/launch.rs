@@ -201,22 +201,44 @@ impl RelayLaunch {
         }
         let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
         let header = super::Prefix::header(&dir, id)?;
-        if header != spec.header
-            || spec.dir != dir
-            || spec.cwd != provider.cwd
-            || spec.program != provider.program
-            || spec.args != provider.args
-            || spec.env != resolved_env(provider)
-            || !spec.unset_env.iter().map(String::as_str).eq(provider
-                .unset_env
-                .iter()
-                .map(String::as_str)
-                .chain(HERDR_PANE_ENV))
-            || header.destination.to_string() != plan.owner.channel_id
-            || header.owner_node.as_deref() != Some(plan.owner.owner_node.as_str())
-            || header.execution_nonce != plan.execution_nonce
-        {
-            return Err(invalid("relay source differs from the launch"));
+        let differing = [
+            ("header", header != spec.header),
+            ("dir", spec.dir != dir),
+            ("cwd", spec.cwd != provider.cwd),
+            ("program", spec.program != provider.program),
+            ("args", spec.args != provider.args),
+            ("env", spec.env != resolved_env(provider)),
+            (
+                "unset_env",
+                !spec.unset_env.iter().map(String::as_str).eq(provider
+                    .unset_env
+                    .iter()
+                    .map(String::as_str)
+                    .chain(HERDR_PANE_ENV)),
+            ),
+            (
+                "destination",
+                header.destination.to_string() != plan.owner.channel_id,
+            ),
+            (
+                "owner_node",
+                header.owner_node.as_deref() != Some(plan.owner.owner_node.as_str()),
+            ),
+            (
+                "execution_nonce",
+                header.execution_nonce != plan.execution_nonce,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, differs)| differs.then_some(name))
+        .collect::<Vec<_>>()
+        .join(",");
+        if !differing.is_empty() {
+            tracing::warn!(channel = header.destination, %differing, "agy running execution differs from the turn's launch");
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("relay source differs from the launch: {differing}"),
+            ));
         }
         Ok(Self {
             plan,
@@ -554,6 +576,46 @@ mod recorded_tests {
         fn drop(&mut self) {
             self.running.abort();
         }
+    }
+
+    #[test]
+    fn a_refused_reattach_logs_its_channel_and_the_differing_fields() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let plan = TestRelay::plan();
+        let mut provider = crate::services::agy_acp::Launch {
+            program: "/bin/sh".into(),
+            resolution: None,
+            args: Vec::new(),
+            cwd: root.path().join("old"),
+            env: Vec::new(),
+            unset_env: Vec::new(),
+        };
+        let launch = RelayLaunch::prepare(
+            root.path(),
+            plan.clone(),
+            &provider,
+            "fixture".into(),
+            Path::new("/bin/false"),
+        )
+        .unwrap();
+        drop(Relay::create(launch.dir(), launch.header().clone()).unwrap());
+        let source = launch.cancel_source().unwrap();
+        provider.cwd = root.path().join("new");
+        let path = root.path().join("log");
+        let log = std::sync::Arc::new(std::fs::File::create(&path).unwrap());
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(log)
+            .finish();
+        let error = tracing::subscriber::with_default(subscriber, || {
+            RelayLaunch::reopen(root.path(), plan, &source, &provider).unwrap_err()
+        });
+        assert!(error.to_string().ends_with("launch: cwd"), "{error}");
+        let log = std::fs::read_to_string(path).unwrap();
+        assert!(
+            log.contains("WARN") && log.contains("channel=41") && log.contains("differing=cwd"),
+            "{log}"
+        );
     }
 
     #[tokio::test]

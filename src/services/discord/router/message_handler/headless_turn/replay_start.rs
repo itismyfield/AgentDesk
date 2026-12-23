@@ -265,7 +265,10 @@ impl Request<'_> {
         let (recorded, host) = candidate
             .prepare(http, self.shared, state, input, start)
             .await
-            .map_err(HeadlessTurnStartError::Conflict)?;
+            .map_err(|error| {
+                tracing::warn!(channel_id = self.channel.get(), %error, "agy recorded handoff refused before start");
+                HeadlessTurnStartError::Conflict(error)
+            })?;
         Ok(Some((recorded, host)))
     }
 
