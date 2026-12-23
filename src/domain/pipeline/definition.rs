@@ -316,9 +316,15 @@ impl Stage {
                     && (tool || judge.pass.is_empty())
             }
         };
+        let choices = stage.maker().is_none_or(|maker| {
+            let times = |choice| maker.on_limit.iter().filter(|by| **by == choice).count();
+            let ends = [LimitChoice::Retry, LimitChoice::Stop].map(times);
+            ends == [1, 1] && times(LimitChoice::Accept) <= 1
+        });
         let rules = [
             (named, "id takes 1 to 64 letters, digits, _ and -"),
             (limited, "limit takes 1 to 10"),
+            (choices, "on_limit is retry, stop and maybe accept"),
             (stage.needs.len() <= 10, "needs takes up to 10 stages"),
             ((1..=3).contains(&stage.drafts()), "candidates takes 1 to 3"),
             (
@@ -385,10 +391,22 @@ impl Stage {
     pub(super) fn limit(&self, class: &str) -> usize {
         *self.limit.get(class).unwrap_or(&self.limit[DEFAULT_CLASS])
     }
+
+    fn start(&self) -> String {
+        let made = self.maker().map_or("", |_| "!");
+        format!("{}{made}", self.id)
+    }
 }
 
 impl Definition {
     pub fn parse(source: &Value) -> Result<Self, Vec<Problem>> {
+        let whole = match Self::deserialize(source) {
+            Ok(mut definition) => {
+                definition.order = definition.ordered();
+                return Ok(definition);
+            }
+            Err(error) => malformed(String::new(), error),
+        };
         let mut problems = Vec::new();
         for stage in source["stages"].as_array().into_iter().flatten() {
             let at = format!("stages.{}", stage["id"].as_str().unwrap_or("?"));
@@ -402,13 +420,8 @@ impl Definition {
                 problems.extend(error.map(|error| malformed(at, error)));
             }
         }
-        match Self::deserialize(source) {
-            Ok(mut definition) => {
-                definition.order = definition.ordered();
-                return Ok(definition);
-            }
-            Err(error) if problems.is_empty() => problems.push(malformed(String::new(), error)),
-            Err(_) => {}
+        if problems.is_empty() {
+            problems.push(whole);
         }
         Err(problems)
     }
@@ -503,11 +516,7 @@ impl Definition {
             }
             order.extend(next);
         }
-        let started = |stage: &Stage, node: &str| match stage.maker() {
-            Some(_) => node.strip_suffix('!') == Some(&stage.id),
-            None => node == stage.id,
-        };
-        let place = |node: &str| self.stages.iter().position(|stage| started(stage, node));
+        let place = |node: &str| self.stages.iter().position(|stage| stage.start() == node);
         order.into_iter().filter_map(place).collect()
     }
 
@@ -615,6 +624,9 @@ impl Check<'_> {
         };
         let lane = !tool.lane.is_empty();
         self.flag(lane, ".run.tool", NOT_HERE, "a lane is a candidate");
+        let per = tool.paid.as_ref().is_some_and(|price| price.per.is_some());
+        let alone = per && self.definition.each(stage).is_none();
+        self.flag(alone, ".run.tool", NOT_HERE, "a per price needs each");
         for gate in stage.judge().into_iter().flat_map(|judge| &judge.pass) {
             let unknown = !tool.measures.contains(&gate.measure);
             self.flag(unknown, ".pass", UNKNOWN, &gate.measure);
@@ -661,6 +673,8 @@ impl Check<'_> {
             let tool = self.catalog.tools.get(&call.tool);
             let skips = tool.is_some_and(|tool| tool.measures.iter().any(|m| m == "skip"));
             self.flag(!skips, ".skip_if", UNKNOWN, &call.tool);
+            let paid = tool.is_some_and(|tool| tool.paid.is_some());
+            self.flag(paid, ".skip_if", NOT_HERE, "a paid tool needs a stage");
             let picks = judged.is_some_and(|judged| judged.drafts() > 1);
             self.flag(picks, ".skip_if", NOT_HERE, "a picking judge always runs");
         }
@@ -677,8 +691,8 @@ impl Check<'_> {
         let misplaced = passes == (drafts > 1);
         let rule = "pass is for a single draft";
         self.flag(misplaced, ".run.decision", NOT_HERE, rule);
-        let counts = if drafts > 1 { [1, drafts] } else { [0, 0] };
-        let refused = counts.into_iter().find_map(|count| {
+        let mut counts = if drafts > 1 { 1..=drafts } else { 0..=0 };
+        let refused = counts.find_map(|count| {
             let names = (0..count).map(|index| format!("{index:07}a"));
             let names: Vec<_> = names.collect();
             refused(&question.ask, &question.options(names.iter()))
@@ -704,7 +718,8 @@ impl Check<'_> {
         }
         for stage in &definition.stages {
             self.at = format!("stages.{}", stage.id);
-            let before = dag::reachable(&stage.id, &edges);
+            let start = stage.start();
+            let before = dag::reachable(&start, &edges);
             for target in stage.on_fail.values().filter(|target| **target != stage.id) {
                 let ahead = !before.contains(&*format!("{target}!"));
                 self.flag(ahead, ".on_fail", NOT_HERE, "itself or an earlier stage");
@@ -735,20 +750,11 @@ impl Check<'_> {
                     makers.push(made);
                 }
             }
-            let judges: Vec<_> = judges.into_iter().collect();
             let level = level.unwrap_or("no level");
-            let covered = covered(&judges, &makers);
+            let every = makers.iter().flatten().copied().collect();
+            let able = makers.iter().filter(|made| !made.is_disjoint(&judges));
+            let covered = judges.is_subset(&every) && judges.len() <= able.count();
             self.flag(covered, ".run.agent", "judge_without_other_subject", level);
         }
     }
-}
-
-fn covered(judges: &[(&str, &str)], makers: &[BTreeSet<(&str, &str)>]) -> bool {
-    let Some((judge, rest)) = judges.split_first() else {
-        return true;
-    };
-    (0..makers.len()).any(|index| {
-        let mut left = makers.to_vec();
-        left.remove(index).contains(judge) && covered(rest, &left)
-    })
 }

@@ -87,6 +87,20 @@ fn a_broken_definition_is_refused_at_its_place() {
 }
 
 #[test]
+fn a_judge_needs_a_subject_left_after_every_maker_took_one() {
+    let mut source = yaml(FLOWS[0].2);
+    let roles = "{designer: [&a {lane: lane_mac, provider: codex}], implementer: [*a],
+        reviewer: [*a, {lane: lane_mac, provider: antigravity}]}";
+    merge(&mut source["roles"], yaml(roles));
+    source["stages"][5]["on_fail"] = json!({"default": "implement", "design": "design"});
+    assert_eq!(problems(&source, "agentdesk"), []);
+    source["roles"]["implementer"][0]["provider"] = json!("antigravity");
+    let found = problems(&source, "agentdesk");
+    let (at, code) = ("stages.review.run.agent", "judge_without_other_subject");
+    assert_eq!(found, [(at.to_owned(), code.to_owned())]);
+}
+
+#[test]
 fn a_digest_ignores_the_order_of_keys_and_runs_survive_json() {
     let one: Value = serde_json::from_str(r#"{"b":{"d":1,"c":2},"a":3}"#).unwrap();
     let two: Value = serde_json::from_str(r#"{"a":3,"b":{"c":2,"d":1}}"#).unwrap();

@@ -8,7 +8,7 @@ impl Case {
     pub(super) fn apply(&mut self) -> Board {
         loop {
             let mut board = self.board();
-            let mut strikes = Vec::new();
+            let mut strikes = self.sent_back();
             let mut appeals = Vec::new();
             for (index, run) in self.runs.iter().enumerate() {
                 let slot = board.slot(&run.stage_id, &run.instance_key);
@@ -71,8 +71,10 @@ impl Case {
             let same = same && old.input_digest == run.input_digest;
             same && old.beside(run) && old.ended(Outcome::Rejected)
         };
+        let failed = self.runs.iter().filter(|run| run.ended(Outcome::Failed));
+        let failed: Vec<_> = failed.map(|run| Some(run.id)).collect();
         self.runs.iter().filter(twin).find_map(|twin| {
-            let redone = |failure: &&Failure| failure.from.is_none();
+            let redone = |failure: &&Failure| !failed.contains(&failure.from);
             let mut failure = twin.failures.iter().flatten().find(redone)?.clone();
             failure.from = Some(twin.id);
             Some(failure)

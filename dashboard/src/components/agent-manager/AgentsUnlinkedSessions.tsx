@@ -131,7 +131,7 @@ function AgentsUnlinkedSessionList({
                 </span>
                 {note === "ok" || stale ? (
                   <span className="flex shrink-0 items-center gap-1.5 text-xs text-(--fg-dim)">
-                    <StatusDot tone={note === "ok" ? "ok" : "warn"} />{note === "ok" ? tr("정리됨", "Reconciled") : tr("7일 넘게 멈춤", "Idle 7+ days")}
+                    <StatusDot tone={note === "ok" ? "ok" : "neutral"} />{note === "ok" ? tr("정리됨", "Reconciled") : tr("7일 넘게 안 씀", "Unused 7+ days")}
                   </span>
                 ) : null}
                 <span className="hidden w-20 shrink-0 truncate text-right text-xs text-(--fg-dim) sm:block">{getProviderMeta(session.provider).label}</span>

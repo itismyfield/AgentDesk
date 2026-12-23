@@ -137,7 +137,7 @@ impl Case {
                     plan.shadow.push((stage.id.clone(), key.clone()));
                     continue;
                 }
-                let paid = step.kind == Kind::Work && self.price(stage, None).is_some();
+                let paid = step.kind == Kind::Work && self.paid(stage).is_some();
                 let run = match question.is_some() && paid {
                     true => Err("budget"),
                     false => self.begin(stage, key, slot, step, desk),
@@ -241,9 +241,11 @@ impl Case {
             }
             _ => None,
         };
-        let skips = stage.judge().is_some_and(|judge| judge.skip_if.is_some());
+        let skip_if = stage.judge().and_then(|judge| judge.skip_if.as_ref());
+        let tool = skip_if.and_then(|call| self.tools.get(&call.tool));
+        let free = tool.is_some_and(|tool| tool.paid.is_none());
         let asked = history.iter().any(|run| run.ended(Outcome::NotSkipped));
-        let kind = [Kind::Work, Kind::Skip][usize::from(skips && !asked)];
+        let kind = [Kind::Work, Kind::Skip][usize::from(free && !asked)];
         self.pace(place, &history, kind, ask, plan)
     }
 
@@ -255,15 +257,21 @@ impl Case {
         ask: Option<Ask>,
         plan: &mut Plan,
     ) -> Option<Step> {
-        let past = history.iter().rev().filter(|run| !run.voided());
+        let mut watched = history.iter().rev().filter(|run| run.kind != Kind::Triage);
+        let target = watched.find(|run| run.open() || run.ended(Outcome::Errored));
+        let target = target.map(|run| run.id);
         let errored =
             |run: &Run| run.ended(Outcome::Errored) && [kind, Kind::Triage].contains(&run.kind);
+        let moot = |run: &Run| errored(run) && ![None, target].contains(&run.target_run_id);
+        let past = history.iter().rev().filter(|run| !run.voided());
+        let past = past.filter(|run| !moot(run));
         let errors: Vec<_> = past.take_while(|run| errored(run)).collect();
         let triages = errors.iter().filter(|run| run.kind == Kind::Triage).count();
         let stuck = kind == Kind::Triage || triages > 0 || errors.len() > RETRY_MINUTES.len();
-        let (kind, streak) = match ask.is_none() && stuck {
-            true => (Kind::Triage, triages),
-            false => (kind, errors.len()),
+        let target = target.filter(|_| ask.is_none() && stuck);
+        let (kind, streak) = match target {
+            Some(_) => (Kind::Triage, triages),
+            None => (kind, errors.len()),
         };
         let last = errors.first().filter(|_| streak > 0);
         if let Some(at) = last.and_then(|run| run.settled_at) {
@@ -274,12 +282,10 @@ impl Case {
                 return None;
             }
         }
-        let mut watched = history.iter().rev().filter(|run| run.kind != Kind::Triage);
-        let target = watched.find(|run| run.open() || run.ended(Outcome::Errored));
         Some(Step {
             kind,
             ask,
-            target: target.filter(|_| kind == Kind::Triage).map(|run| run.id),
+            target,
             people: streak > RETRY_MINUTES.len(),
         })
     }
@@ -292,13 +298,13 @@ impl Case {
         mut step: Step,
         desk: &Desk,
     ) -> Result<Run, &'static str> {
-        let skip_if = stage.judge().and_then(|judge| judge.skip_if.clone());
-        let executor = match (step.kind, &stage.run) {
+        let skip_if = stage.judge().and_then(|judge| judge.skip_if.as_ref());
+        let executor = match (step.kind, &stage.run, skip_if) {
             _ if step.ask.is_some() || step.people => Executor::Decision,
             _ if !desk.seat => return Err("seat"),
-            (Kind::Skip, _) => skip_if.map_or(Executor::Decision, Executor::Tool),
-            (Kind::Work, Work::Tool(call)) => Executor::Tool(call.clone()),
-            (Kind::Work, Work::Agent { agent, .. }) => {
+            (Kind::Skip, _, Some(call)) => Executor::Tool(call.clone()),
+            (Kind::Work, Work::Tool(call), _) => Executor::Tool(call.clone()),
+            (Kind::Work, Work::Agent { agent, .. }, _) => {
                 Executor::Agent(self.candidate(stage, key, slot, agent, desk)?)
             }
             _ => match self.candidate(stage, key, slot, "triage", desk) {
@@ -419,16 +425,14 @@ impl Case {
     }
 
     fn limit_ask(&self, stage: &Stage, class: &str, count: usize, history: &[&Run]) -> Ask {
-        let retry = option("retry", "다시 시도");
-        let stop = option("stop", "중단");
         let name = &stage.name;
         let question = format!("{name} 단계가 {class} 이유로 {count}회 떨어졌습니다.");
         let mut ask = Ask::new(question, Vec::new());
         let maker = stage.maker();
         for choice in maker.map_or_else(retry_or_stop, |maker| maker.on_limit.clone()) {
             match choice {
-                LimitChoice::Retry => ask.options.push(retry.clone()),
-                LimitChoice::Stop => ask.options.push(stop.clone()),
+                LimitChoice::Retry => ask.options.push(option("retry", "다시 시도")),
+                LimitChoice::Stop => ask.options.push(option("stop", "중단")),
                 LimitChoice::Accept => {
                     let rounds = history.iter().rev();
                     let rejected = rounds.filter(|run| run.ended(Outcome::Rejected));
@@ -442,11 +446,6 @@ impl Case {
                         ask.accepts.insert(key, (run.id, name.to_owned()));
                     }
                 }
-            }
-        }
-        for option in [stop, retry] {
-            if ask.options.len() < 2 && !ask.options.contains(&option) {
-                ask.options.push(option);
             }
         }
         ask

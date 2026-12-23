@@ -134,7 +134,9 @@ pub(in crate::services::discord) async fn handle_event(
                 .as_message_component()
                 .filter(|component| component.guild_id.is_some())
             {
-                if component_events::handle_component_if_applicable(ctx, component, data).await? {
+                if super::message_handler::handle_refusal_choice(ctx, component, data).await?
+                    || component_events::handle_component_if_applicable(ctx, component, data).await?
+                {
                     return Ok(());
                 }
                 if super::super::commands::is_node_picker_custom_id(&component.data.custom_id) {

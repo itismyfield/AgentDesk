@@ -16,6 +16,7 @@ workspaces:
       code_ready_check: {argv: [code_ready_check.sh], resource: heavy_static, measures: [pushed, prod_net, static_failures, added_tests_not_run]}
       devverify: {argv: [devverify.sh], measures: [providers_failed, providers_unverified]}
       review_skip: {argv: [review_skip.sh], measures: [skip]}
+      paid_skip: {argv: [paid_skip.sh], measures: [skip], paid: {usd: 0.01}}
       land_pr: {argv: [land_pr.sh], resource: land, fail_classes: [conflict]}
       land_pr_batch: {argv: [land_pr.sh, --batch], resource: land, batch_max: 8, batch_wait_s: 600, fail_classes: [conflict]}
       ci_status: {argv: [ci_status.sh], measures: [required_failed, required_missing], fail_classes: [rebuild, runner, common]}
