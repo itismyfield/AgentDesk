@@ -19,7 +19,6 @@ jobs:
   retry:
     permissions:
       actions: write
-      checks: read
       contents: read
       pull-requests: read
     name: Retry infrastructure or known flaky failure once

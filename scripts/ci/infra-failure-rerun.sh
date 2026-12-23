@@ -523,15 +523,6 @@ latest_attempt_is_still_failed() {
     "$payload" >/dev/null
 }
 
-has_timeout_annotation() {
-  local check_id
-  check_id="$(jq -r --argjson id "$2" '.jobs[] | select(.id == $id) | .check_run_url // "" | split("/") | last' "$3")"
-  is_positive_integer "$check_id" &&
-    gh api "repos/$1/check-runs/$check_id/annotations?per_page=100" 2>/dev/null |
-    jq -e 'any(.[]; .annotation_level == "failure" and
-      (.message | test("^The job (has )?exceeded the maximum execution time of ([0-9]+ minutes|([0-9]+h)?[0-9]+m[0-9]+s)[.]?$"; "i")))' >/dev/null
-}
-
 report_noop() {
   write_summary "$1" "$2" "$3"
   echo "decision=$3"
@@ -593,9 +584,6 @@ run_classifier() {
     if [[ "$conclusion" == *$'\n'* ]]; then
       unknown_count=$((unknown_count + 1))
       continue
-    fi
-    if [[ "$conclusion" == cancelled ]] && has_timeout_annotation "$repo" "$job_id" "$jobs_payload"; then
-      conclusion=timed_out
     fi
     job_class="$(classify_job "$job_name" "$log_path" "$executed_steps" "$conclusion")"
     if [[ "$job_class" == "regression" ]]; then
