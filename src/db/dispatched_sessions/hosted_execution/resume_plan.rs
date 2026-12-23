@@ -97,6 +97,38 @@ pub async fn operator_target_available_pg(
     .await
 }
 
+pub async fn rebind_recorded_pg(
+    pool: &PgPool,
+    row_id: i64,
+    execution: &HostedExecution,
+    (clear_generation, clear_token): (i64, Option<uuid::Uuid>),
+    (cwd, native): (&str, &str),
+) -> anyhow::Result<bool> {
+    let (mut tx, clear) = channel_clear_fence_tx(pool, &execution.owner.channel_id).await?;
+    if clear.generation != clear_generation {
+        return Ok(false);
+    }
+    let updated = sqlx::query(
+        "UPDATE sessions s SET cwd = $3, claude_session_id = $4, raw_provider_session_id = $4,
+             claude_session_id_recorded_at = NOW()
+         WHERE s.id = $1 AND s.hosted_execution = $2 AND s.active_dispatch_id IS NULL
+           AND (s.provider_resume_fence->>'token') IS NOT DISTINCT FROM $5
+           AND NOT EXISTS (
+                SELECT 1 FROM sessions other WHERE other.id <> s.id AND other.provider = $6
+                  AND ($4 = other.claude_session_id OR $4 = other.raw_provider_session_id))",
+    )
+    .bind(row_id)
+    .bind(serde_json::to_value(execution)?)
+    .bind(cwd)
+    .bind(native)
+    .bind(clear_token.map(|token| token.to_string()))
+    .bind(&execution.owner.provider)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(updated.rows_affected() == 1)
+}
+
 pub async fn save_operator_target_pg(
     pool: &PgPool,
     row_id: i64,

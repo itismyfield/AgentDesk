@@ -275,7 +275,7 @@ pub(super) async fn handle_text_message(
                                         &canonical,
                                         restore_deadline,
                                     ).await;
-                                    if let Some(wt) = reused {
+                                    if let Some((wt, _)) = reused {
                                         let ts = chrono::Local::now().format("%H:%M:%S");
                                         tracing::info!(
                                             "  [{ts}] ↻ Auto-start worktree reused ({reason}): {ch} → {} (branch: {})",

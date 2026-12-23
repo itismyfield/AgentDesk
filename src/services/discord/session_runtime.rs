@@ -453,7 +453,8 @@ pub async fn bootstrap_thread_session(
         parent_path,
         deadline,
     )
-    .await;
+    .await
+    .map(|(worktree, _)| worktree);
     lookup.finish(if restored_worktree.is_some() {
         "found"
     } else {
@@ -761,7 +762,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_a,
             None,
         )
-        .await;
+        .await
+        .map(|restored| restored.path);
         assert_eq!(
             owner.as_deref(),
             Some(owner_cwd),
@@ -778,7 +780,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_b,
             None,
         )
-        .await;
+        .await
+        .map(|restored| restored.path);
         assert_eq!(
             cross, None,
             "a different channel sharing the same session_key must NOT resolve \
@@ -817,7 +820,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_id,
             None,
         )
-        .await;
+        .await
+        .map(|restored| restored.path);
         assert_eq!(
             resolved.as_deref(),
             Some(cwd),
@@ -861,7 +865,8 @@ mod worktree_reuse_channel_isolation_tests {
             requester_channel,
             None,
         )
-        .await;
+        .await
+        .map(|restored| restored.path);
         assert_eq!(
             resolved, None,
             "a single row with a different non-null channel_id must not be \

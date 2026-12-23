@@ -707,7 +707,7 @@ pub(super) async fn ensure_provider_worktree_isolation(
         .as_deref()
         .or(channel_name)
         .unwrap_or("unknown");
-    if let Some(worktree) = resolve_reusable_worktree(
+    let reusable = resolve_reusable_worktree(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
         provider,
@@ -716,8 +716,18 @@ pub(super) async fn ensure_provider_worktree_isolation(
         &canonical,
         crate::utils::bridge_deadline::current(),
     )
-    .await
-    {
+    .await;
+    let reusable = match reusable {
+        Some((worktree, true)) => Some(worktree),
+        Some((worktree, false)) if conflict.is_none() => {
+            let sessions = &shared.core.lock().await.sessions;
+            detect_worktree_conflict(sessions, &worktree.worktree_path, channel_id)
+                .is_none()
+                .then_some(worktree)
+        }
+        _ => None,
+    };
+    if let Some(worktree) = reusable {
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id)
             && session.worktree.is_none()

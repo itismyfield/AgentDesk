@@ -288,7 +288,7 @@ pub async fn resolve_reusable_worktree(
     channel_id: u64,
     parent_path: &str,
     deadline: Option<std::time::Instant>,
-) -> Option<WorktreeInfo> {
+) -> Option<(WorktreeInfo, bool)> {
     let restored = restore_thread_worktree_path_from_db(
         pg_pool,
         token_hash,
@@ -298,9 +298,10 @@ pub async fn resolve_reusable_worktree(
         deadline,
     )
     .await
-    .filter(|path| is_managed_worktree_path(path))
-    .filter(|path| restored_worktree_belongs_to_parent(parent_path, path))?;
-    restored_worktree_info(parent_path, &restored)
+    .filter(|cwd| is_managed_worktree_path(&cwd.path))
+    .filter(|cwd| restored_worktree_belongs_to_parent(parent_path, &cwd.path))?;
+    restored_worktree_info(parent_path, &restored.path)
+        .map(|worktree| (worktree, restored.channel_scoped))
 }
 
 pub fn reconstruct_managed_worktree_metadata(session: &mut DiscordSession, path: &str) {
