@@ -164,7 +164,7 @@ fn idle_ticks_refresh_telemetry_without_rerunning_the_display() {
     for tick in 0..12 {
         let now = 100 + tick * 5;
         let input = json!({"session_id": "idle", "effort":{"level":"low"}, "fast_mode":false,
-                           "written_at":now, "cost":{"total_duration_ms":now * 1000, "total_cost_usd":1}});
+                           "written_at":now, "timestamp":now, "cost":{"total_duration_ms":now * 1000, "total_cost_usd":1}});
         fixture.tick(&input, now, 1);
     }
 }
@@ -205,4 +205,24 @@ fn display_ttl_is_measured_from_execution_not_the_last_hit() {
     assert_eq!(output.stdout, b"xx\x00\xff");
     assert_eq!(output.status.code(), Some(7));
     assert_eq!(std::fs::read(fixture.home.join("calls")).unwrap(), b"xxx");
+}
+
+#[test]
+fn concurrent_ticks_share_one_complete_display() {
+    let fixture = Fixture::counting();
+    let barrier = std::sync::Barrier::new(6);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| scope.spawn(|| {
+                barrier.wait();
+                fixture.run_at(br#"{"session_id":"shared"}"#, 100)
+            }))
+            .collect();
+        for handle in handles {
+            let output = handle.join().unwrap();
+            assert_eq!(output.stdout, b"x\x00\xff");
+            assert_eq!(output.status.code(), Some(7));
+        }
+    });
+    assert_eq!(std::fs::read(fixture.home.join("calls")).unwrap(), b"x");
 }
