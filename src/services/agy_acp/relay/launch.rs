@@ -68,6 +68,51 @@ pub struct CreateView<'a> {
     pub witness: &'a ServerWitness,
 }
 
+pub fn retention_status(
+    base: &Path,
+    expired: bool,
+    protected: &std::collections::HashSet<uuid::Uuid>,
+) -> io::Result<(u64, bool)> {
+    super::journal::check_directory(base)?;
+    let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
+    let header = &spec.header;
+    if spec.dir != base.join(RELAY)
+        || base.file_name()
+            != Some(std::ffi::OsStr::new(
+                &header.execution_nonce.simple().to_string(),
+            ))
+        || header.destination == 0
+    {
+        return Err(invalid("invalid relay retention identity"));
+    }
+    let finished = || -> io::Result<bool> {
+        let mut prefix = super::Prefix::open(&spec.dir, header)?;
+        let end = prefix.durable_end()?;
+        if fs::symlink_metadata(spec.dir.join(super::LOG))?.len() != end
+            || protected.contains(&header.log_id)
+            || protected.contains(&header.execution_nonce)
+        {
+            return Ok(false);
+        }
+        super::idle::inactive(prefix, end, false, true, |record| {
+            let raw = match record {
+                super::Record::Accepted { action, .. } => &action.raw,
+                super::Record::Inbound { raw, .. } => raw,
+                _ => return false,
+            };
+            let Ok(frame) = serde_json::from_slice::<serde_json::Value>(raw) else {
+                return true;
+            };
+            ["params", "result"].iter().any(|key| {
+                frame[*key]["sessionId"].as_str().is_some_and(|id| {
+                    uuid::Uuid::parse_str(id).map_or(true, |id| protected.contains(&id))
+                })
+            })
+        })
+    };
+    Ok((header.destination, expired && finished().unwrap_or(false)))
+}
+
 impl RelayLaunch {
     /// Writes a private spec under `root/<nonce>/` using the destination's direct `agy acp` launch.
     /// It keeps the auth overlay, unset keys, cwd, app-data-dir, auto-update and permission flags.

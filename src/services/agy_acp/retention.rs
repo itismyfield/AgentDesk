@@ -10,7 +10,14 @@ use crate::services::tui_o::store::agy_spool::replay::{
 };
 use uuid::Uuid;
 
+#[derive(Clone, Default)]
+pub struct Channels {
+    pub busy: HashSet<u64>,
+    pub exited: HashSet<u64>,
+}
+
 pub fn protected_conversation_ids(
+    channels: &mut Channels,
     root: &Path,
     group_gone: impl Fn(u32, u32, Option<u128>, Option<u128>) -> bool,
 ) -> io::Result<HashSet<Uuid>> {
@@ -22,17 +29,23 @@ pub fn protected_conversation_ids(
             record.macos_lstart_hash,
         )
     };
-    let mut ids = super::child_record::live_conversation_ids(root, gone)?;
-    ids.extend(unsettled_conversation_ids(root)?);
+    let mut ids = super::child_record::live_conversation_ids(root, gone, channels)?;
+    ids.extend(unsettled(root, &mut channels.busy)?);
     Ok(ids)
 }
 
-fn unsettled_conversation_ids(root: &Path) -> io::Result<HashSet<Uuid>> {
+fn unsettled(root: &Path, busy: &mut HashSet<u64>) -> io::Result<HashSet<Uuid>> {
     let mut ids = HashSet::new();
     for_each_channel(root, |channel| {
-        protect_conversations(root, channel, &mut ids, |version, replay| {
+        let mut pending = HashSet::new();
+        protect_conversations(root, channel, &mut pending, |version, replay| {
             delivery_complete(version, channel, replay)
-        })
+        })?;
+        if !pending.is_empty() {
+            busy.insert(channel);
+            ids.extend(pending);
+        }
+        Ok(())
     })?;
     Ok(ids)
 }
@@ -104,7 +117,7 @@ mod retention_tests {
         };
         let first = Uuid::new_v4();
         let mut discord = AgySpool::reserve(root, reservation(100_000_000_000_000_000)).unwrap();
-        assert!(unsettled_conversation_ids(root).is_err());
+        assert!(unsettled(root, &mut Default::default()).is_err());
         discord.init(first).unwrap();
         let second = Uuid::new_v4();
         let source = ImessageSource::from_guid("fixture-remote-turn").unwrap();
@@ -114,7 +127,7 @@ mod retention_tests {
             .done(second, "completed without publication evidence")
             .unwrap();
         assert_eq!(
-            unsettled_conversation_ids(root).unwrap(),
+            unsettled(root, &mut Default::default()).unwrap(),
             HashSet::from([first, second])
         );
 
@@ -162,19 +175,19 @@ mod retention_tests {
         });
         fs::write(&path, serde_json::to_vec(&ledger).unwrap()).unwrap();
         assert_eq!(
-            unsettled_conversation_ids(root).unwrap(),
+            unsettled(root, &mut Default::default()).unwrap(),
             HashSet::from([first, second])
         );
         ledger["ended"] = serde_json::json!("Complete");
         fs::write(&path, serde_json::to_vec(&ledger).unwrap()).unwrap();
         assert_eq!(
-            unsettled_conversation_ids(root).unwrap(),
+            unsettled(root, &mut Default::default()).unwrap(),
             HashSet::from([second])
         );
         ledger["key"]["nonce"] = serde_json::json!(Uuid::new_v4());
         fs::write(&path, serde_json::to_vec(&ledger).unwrap()).unwrap();
         assert_eq!(
-            unsettled_conversation_ids(root).unwrap(),
+            unsettled(root, &mut Default::default()).unwrap(),
             HashSet::from([first, second])
         );
         use crate::services::tui_o::store::agy_spool::Failure;
@@ -196,7 +209,7 @@ mod retention_tests {
                 .unwrap();
         }
         assert_eq!(
-            unsettled_conversation_ids(root).unwrap(),
+            unsettled(root, &mut Default::default()).unwrap(),
             HashSet::from([first, second, resumed])
         );
     }

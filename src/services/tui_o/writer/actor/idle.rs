@@ -423,25 +423,88 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn idle_progress_sample_names_a_spool_source_without_disclosing_its_path() {
-        let source = SourceId {
-            session_id: "private".into(),
-            path: "/private/trace.jsonl".into(),
-            dev: 1,
-            ino: 2,
+    #[tokio::test(start_paused = true)]
+    async fn idle_progress_sample_names_a_spool_source_without_disclosing_its_path() {
+        use crate::services::tui_o::writer::{
+            actor::native_input::{EvidencePort, Snapshot},
+            input_facts::native::Observation,
+            input_notices::NoticeOrigin,
+            test_support::{row, switched_over},
         };
-        let mut window = Observations::new();
-        window.note_progress(None);
-        window.note_progress(Some(&source));
-        window.note_progress(None);
-        assert_eq!(window.in_progress_source, Some(source_key(&source)));
-        let mut incomplete = Observations::new();
-        incomplete.note_progress(None);
-        assert_eq!(
-            incomplete.in_progress_source.as_deref(),
-            Some("scan_incomplete")
-        );
+        type Reply<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+        struct Pending(bool);
+        impl EvidencePort for Pending {
+            fn retry_pending(&self) -> bool {
+                self.0
+            }
+            fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+                std::task::Poll::Ready(Some(1))
+            }
+            fn snapshot(&self, _: NoticeOrigin) -> Reply<'_, Result<Snapshot, String>> {
+                Box::pin(async { Err("no registry".into()) })
+            }
+            fn offer(
+                &self,
+                _: Observation,
+                _: Observation,
+                _: usize,
+                _: NoticeOrigin,
+            ) -> Reply<'_, Result<bool, String>> {
+                Box::pin(async { Ok(false) })
+            }
+            fn retry(&self) -> Reply<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+        let (harness, path, source) = switched_over(&row("idle", "private"));
+        let store = harness.channel();
+        let mut tick = Tick {
+            transcripts: Default::default(),
+            stamp: None,
+            native: Default::default(),
+            listener: Listener::new(store.init().channel),
+            binding: None,
+            ownership: None,
+            observations: Observations::new(),
+        };
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        let dispatch = tracing::Dispatch::new(subscriber);
+        let key = source_key(&source);
+        for (progress, sample, expected) in [
+            (true, Some(&source), Some(key.as_str())),
+            (true, None, Some("scan_incomplete")),
+            (false, None, None),
+        ] {
+            let port = NativePort {
+                inner: Arc::new(Pending(!progress)),
+            };
+            let work = Some((&port, (1, progress), sample));
+            tick.needs_work(&store, ShadowProvider::Claude, None, work);
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tracing::dispatcher::with_default(&dispatch, || {
+                tick.needs_work(&store, ShadowProvider::Claude, None, work);
+            });
+            let text = std::fs::read_to_string(log.path()).unwrap();
+            let line = text.lines().last().unwrap();
+            assert!(
+                line.contains("[tui_o] writer idle observations") && line.contains("offer_retry=1"),
+                "{line}"
+            );
+            assert!(!line.contains(path.to_str().unwrap()));
+            if let Some(expected) = expected {
+                assert!(
+                    line.contains(&format!("in_progress_source={expected:?}")),
+                    "{line}"
+                );
+            } else {
+                assert!(!line.contains("in_progress_source"), "{line}");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

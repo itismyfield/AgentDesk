@@ -1,3 +1,4 @@
+use adk_runtime::services::agy_acp::{relay, retention::Channels};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -5,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::{
     ffi::OsStrExt,
-    fs::{MetadataExt, OpenOptionsExt},
+    fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
 };
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -28,6 +29,7 @@ pub(super) struct TranscriptCleanupReport {
 pub(super) struct TranscriptProtection {
     pub(super) paths: HashSet<PathBuf>,
     pub(super) ids: HashSet<Uuid>,
+    pub(super) channels: Channels,
 }
 
 fn invalid() -> io::Error {
@@ -94,11 +96,12 @@ struct Stamp {
     mode: u32,
     len: u64,
     dir: bool,
+    socket: bool,
 }
 
 impl Stamp {
     fn new(meta: &Metadata) -> io::Result<Self> {
-        if meta.ino() == 0 || !(meta.is_dir() || meta.is_file()) {
+        if meta.ino() == 0 || !(meta.is_dir() || meta.is_file() || meta.file_type().is_socket()) {
             return Err(invalid());
         }
         Ok(Self {
@@ -110,6 +113,7 @@ impl Stamp {
             mode: meta.mode(),
             len: meta.len(),
             dir: meta.is_dir(),
+            socket: meta.file_type().is_socket(),
         })
     }
 
@@ -132,11 +136,17 @@ struct Candidate {
     path: PathBuf,
     id: Uuid,
     agy: bool,
+    relay: bool,
     files: BTreeMap<PathBuf, Stamp>,
     ancestors: Vec<(PathBuf, (u64, u64))>,
 }
 
-fn snapshot(path: &Path, now: SystemTime, agy: bool) -> io::Result<BTreeMap<PathBuf, Stamp>> {
+fn snapshot(
+    path: &Path,
+    now: SystemTime,
+    agy: bool,
+    relay: bool,
+) -> io::Result<BTreeMap<PathBuf, Stamp>> {
     let mut files = BTreeMap::new();
     let mut stack = vec![(path.to_path_buf(), 0)];
     let mut device = None;
@@ -156,6 +166,13 @@ fn snapshot(path: &Path, now: SystemTime, agy: bool) -> io::Result<BTreeMap<Path
             return Err(invalid());
         }
         let stamp = Stamp::new(&meta)?;
+        if stamp.socket
+            && !(relay
+                && next == path.join("relay").join(relay::SOCKET)
+                && stamp.mode & 0o777 == 0o600)
+        {
+            return Err(invalid());
+        }
         if !stamp.owned() || *device.get_or_insert(stamp.identity.0) != stamp.identity.0 {
             return Err(invalid());
         }
@@ -199,10 +216,11 @@ fn candidates(
     let capture = |path: PathBuf, id| {
         Some(Candidate {
             ancestors: ancestor_ids(&path, home).ok()?,
-            files: snapshot(&path, now, agy).ok()?,
+            files: snapshot(&path, now, agy, false).ok()?,
             path,
             id,
             agy,
+            relay: false,
         })
     };
     if !agy {
@@ -362,7 +380,7 @@ fn unlink_verified(
     home: &Path,
     before: &Stamp,
     expected_ancestors: &[(PathBuf, (u64, u64))],
-    verify: impl FnOnce(&File) -> bool,
+    verify: impl FnOnce(Option<&File>) -> bool,
 ) -> io::Result<Option<Stamp>> {
     let root = Path::new("/");
     let mut dir = OpenOptions::new()
@@ -383,7 +401,13 @@ fn unlink_verified(
         }
     }
     let name = child_name(path.file_name().ok_or_else(invalid)?)?;
-    let leaf = open_child(&dir, &name, before.dir)?;
+    let leaf = (!before.socket)
+        .then(|| open_child(&dir, &name, before.dir))
+        .transpose()?;
+    let current = || match &leaf {
+        Some(file) => Stamp::new(&file.metadata()?),
+        None => Stamp::new(&fs::symlink_metadata(path)?),
+    };
     let equal = |current: Stamp| {
         if before.dir {
             before.same_directory(&current)
@@ -391,13 +415,15 @@ fn unlink_verified(
             *before == current
         }
     };
-    if !equal(Stamp::new(&leaf.metadata()?)?)
-        || !verify(&leaf)
-        || !equal(Stamp::new(&leaf.metadata()?)?)
+    if !equal(current()?)
+        || !verify(leaf.as_ref())
+        || !equal(current()?)
         || ancestor_ids(path, home)? != expected_ancestors
-        || !equal(Stamp::new(
-            &open_child(&dir, &name, before.dir)?.metadata()?,
-        )?)
+        || !equal(if before.socket {
+            Stamp::new(&fs::symlink_metadata(path)?)?
+        } else {
+            Stamp::new(&open_child(&dir, &name, before.dir)?.metadata()?)?
+        })
     {
         return Err(invalid());
     }
@@ -406,10 +432,10 @@ fn unlink_verified(
     if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    if before.dir {
+    if before.dir || before.socket {
         return Ok(None);
     }
-    let after = Stamp::new(&leaf.metadata()?)?;
+    let after = Stamp::new(&leaf.ok_or_else(invalid)?.metadata()?)?;
     let links = before.links.checked_sub(1).ok_or_else(invalid)?;
     if after
         != (Stamp {
@@ -469,9 +495,91 @@ enum TranscriptProvider {
     Agy,
 }
 
+fn runtime_candidates(
+    root: &Path,
+    now: SystemTime,
+    held: &TranscriptProtection,
+) -> io::Result<Vec<Candidate>> {
+    if !root.is_absolute()
+        || root
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err(invalid());
+    }
+    let capture = |path: PathBuf, id, relay| {
+        Some(Candidate {
+            ancestors: ancestor_ids(&path, root).ok()?,
+            files: snapshot(&path, now, true, relay).ok()?,
+            path,
+            id,
+            agy: true,
+            relay,
+        })
+    };
+    let mut found = Vec::new();
+    let mut channels = held.channels.clone();
+    let ar = root.join("ar");
+    let mut unknown = false;
+    if read_optional(&ar)?.is_some() {
+        ancestor_ids(&ar.join("entry"), root)?;
+        for (i, entry) in fs::read_dir(ar)?.enumerate() {
+            if i >= MAX_ENTRIES {
+                return Err(invalid());
+            }
+            let entry = entry?;
+            let path = entry.path();
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                unknown = true;
+                continue;
+            };
+            let candidate = capture(path.clone(), id, true);
+            let Ok((channel, finished)) =
+                relay::launch::retention_status(&path, candidate.is_some(), &held.ids)
+            else {
+                unknown = true;
+                continue;
+            };
+            if finished
+                && let Some(candidate) = candidate
+                && !protected(&candidate, held)
+            {
+                channels.exited.insert(channel);
+                if !held.channels.busy.contains(&channel) {
+                    found.push(candidate);
+                }
+            } else {
+                channels.busy.insert(channel);
+            }
+        }
+    }
+    if unknown {
+        return Ok(found);
+    }
+    for channel in channels.exited.difference(&channels.busy) {
+        let tmp = root.join("agy_acp").join(channel.to_string()).join("tmp");
+        if ancestor_ids(&tmp.join("entry"), root).is_err() {
+            continue;
+        }
+        for (i, entry) in fs::read_dir(tmp)?.enumerate() {
+            if i >= MAX_ENTRIES {
+                return Err(invalid());
+            }
+            if let Some(candidate) = capture(entry?.path(), Uuid::nil(), false) {
+                found.push(candidate);
+            }
+        }
+    }
+    Ok(found)
+}
+
 pub(super) fn cleanup(
     home: &Path,
-    _runtime_root: &Path,
+    runtime_root: &Path,
     now: SystemTime,
     stopping: impl Fn() -> bool,
     protection: impl FnOnce() -> (Option<TranscriptProtection>, Option<TranscriptProtection>),
@@ -487,32 +595,47 @@ pub(super) fn cleanup(
     let candidates = |provider| candidates(home, now, provider).unwrap_or_default();
     let codex = candidates(TranscriptProvider::Codex);
     let agy = candidates(TranscriptProvider::Agy);
-    if (codex.is_empty() && agy.is_empty()) || stopping() {
+    if (codex.is_empty()
+        && agy.is_empty()
+        && !runtime_root.join("ar").exists()
+        && !runtime_root.join("agy_acp").exists())
+        || stopping()
+    {
         return report;
     }
     let (codex_known, agy_known) = protection();
+    let runtime = agy_known
+        .as_ref()
+        .and_then(|held| runtime_candidates(runtime_root, now, held).ok())
+        .unwrap_or_default();
     let mut relinked = BTreeMap::new();
-    for (candidates, known) in [(codex, codex_known), (agy, agy_known)] {
+    for (candidates, known, home) in [
+        (codex, codex_known.as_ref(), home),
+        (agy, agy_known.as_ref(), home),
+        (runtime, agy_known.as_ref(), runtime_root),
+    ] {
         let Some(known) = known else { continue };
         for candidate in candidates {
             if stopping() {
                 return report;
             }
-            if protected(&candidate, &known)
+            if protected(&candidate, known)
                 || !ancestor_ids(&candidate.path, home).is_ok_and(|ids| ids == candidate.ancestors)
-                || !snapshot(&candidate.path, now, candidate.agy).is_ok_and(|files| {
-                    files.iter().eq(candidate
-                        .files
-                        .iter()
-                        .map(|(path, stamp)| (path, latest(&relinked, stamp))))
-                })
+                || !snapshot(&candidate.path, now, candidate.agy, candidate.relay).is_ok_and(
+                    |files| {
+                        files.iter().eq(candidate
+                            .files
+                            .iter()
+                            .map(|(path, stamp)| (path, latest(&relinked, stamp))))
+                    },
+                )
             {
                 continue;
             }
             if !candidate.agy {
                 let file = &candidate.files[&candidate.path];
                 if unlink_verified(&candidate.path, home, file, &candidate.ancestors, |open| {
-                    !stopping() && codex_rollout(open, &candidate, &known)
+                    !stopping() && open.is_some_and(|file| codex_rollout(file, &candidate, known))
                 })
                 .is_ok()
                 {
@@ -651,6 +774,7 @@ mod tests {
         let protection = TranscriptProtection {
             paths: HashSet::from([old_dir.join("conversation.md")]),
             ids: HashSet::from([old_id]),
+            ..Default::default()
         };
         assert!(found.iter().all(|item| protected(item, &protection)));
         let guarded = cleanup(&home, &home, now, || false, || (None, None));

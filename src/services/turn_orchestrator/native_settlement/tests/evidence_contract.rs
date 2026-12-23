@@ -991,6 +991,31 @@ async fn native_retry_protects_a_refused_queue_entry_until_acknowledgment() {
 }
 
 #[tokio::test]
+async fn abandoned_native_retry_waits_for_queue_recovery() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let channel = 905413;
+    let (mailbox, key, item) = reserve_sources(&root, channel, "interrupted", &[42]).await;
+    let mut store = open_native(&root, channel);
+    let (attempt, permit) = store
+        .prepare_first_key(&mailbox, &key, &item, 0)
+        .await
+        .unwrap();
+    drop(permit.consume(&key).unwrap());
+    fixtures::commit(
+        &mut store,
+        SettlementEvent::AbandonNativeUnkeyed(NativeUnissued {
+            attempt,
+            restored: false,
+        }),
+    )
+    .unwrap();
+    assert!(store.settlement().native_retry_pending());
+    store.recover_no_first_keys(&mailbox).await.unwrap();
+    assert!(!store.settlement().native_retry_pending());
+}
+
+#[tokio::test]
 async fn keyed_native_refusal_cannot_cross_a_committed_clear_fence() {
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);

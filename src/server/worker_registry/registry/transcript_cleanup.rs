@@ -111,9 +111,9 @@ async fn protection(
     };
     let agy = || {
         let mut evidence = local_path_protection(ids.clone(), paths.iter().cloned())?;
-        evidence
-            .ids
-            .extend(local_agy_conversation_ids(runtime_root, group_gone).ok()?);
+        evidence.ids.extend(
+            local_agy_conversation_ids(runtime_root, group_gone, &mut evidence.channels).ok()?,
+        );
         Some(evidence)
     };
     let codex = tokio::time::timeout(DB_WAIT, codex).await.ok().flatten();
@@ -123,8 +123,11 @@ async fn protection(
 fn local_agy_conversation_ids(
     root: &std::path::Path,
     group_gone: GroupGone,
+    channels: &mut adk_runtime::services::agy_acp::retention::Channels,
 ) -> std::io::Result<std::collections::HashSet<Uuid>> {
-    adk_runtime::services::agy_acp::retention::protected_conversation_ids(root, group_gone)
+    adk_runtime::services::agy_acp::retention::protected_conversation_ids(
+        channels, root, group_gone,
+    )
 }
 
 fn local_path_protection(
@@ -133,7 +136,7 @@ fn local_path_protection(
 ) -> Option<TranscriptProtection> {
     let mut evidence = TranscriptProtection {
         ids,
-        paths: Default::default(),
+        ..Default::default()
     };
     for path in paths {
         if !path.is_absolute() {
@@ -226,9 +229,34 @@ mod tests {
         let (active, header, busy) = prepare(42);
         let (unknown, _, ambiguous) = prepare(43);
         let (recent, _, fresh) = prepare(44);
-        let (bound, _, _) = prepare(45);
+        let (bound, _, pinned) = prepare(45);
+        let (pending, _, unposted) = prepare(46);
+        let (running, _, used) = prepare(47);
+        use adk_runtime::services::tui_o::store::agy_spool::{AgyReservation, AgySpool};
+        let _spool = AgySpool::reserve(
+            &root,
+            AgyReservation {
+                destination: 46,
+                logical_channel: 46,
+                message: 100_000_000_000_000_000,
+                nonce: Uuid::new_v4(),
+                session_key: "agy:46",
+                writer_generation: std::num::NonZeroU64::MIN,
+                resume: Some(Uuid::new_v4()),
+            },
+        )
+        .unwrap();
+        let pid = std::process::id();
+        fs::write(
+            root.join("agy_acp/47/child.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "pid":pid,"pgid":pid,"conversation":Uuid::new_v4()
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let _listener = Relay::create(&active.join("relay"), header).unwrap();
-        for base in [&closed, &recent, &bound] {
+        for base in [&closed, &recent, &bound, &pending, &running] {
             launch::serve(&base.join("spec.json")).await.unwrap();
         }
         let now = SystemTime::now() + Duration::from_secs(31 * 86_400);
@@ -243,14 +271,23 @@ mod tests {
             now,
             || false,
             || {
-                (
-                    None,
-                    local_path_protection(Default::default(), [bound.join("relay/relay.log")]),
-                )
+                let mut held =
+                    local_path_protection(Default::default(), [bound.join("relay/relay.log")])
+                        .unwrap();
+                held.ids.extend(
+                    local_agy_conversation_ids(
+                        &root,
+                        crate::services::process::recorded_group_gone,
+                        &mut held.channels,
+                    )
+                    .unwrap(),
+                );
+                (None, Some(held))
             },
         );
         for kept in [
-            active, busy, unknown, ambiguous, recent, fresh, sibling, bound,
+            active, busy, unknown, ambiguous, recent, fresh, sibling, bound, pinned, pending,
+            unposted, running, used,
         ] {
             assert!(kept.exists(), "lost {}", kept.display());
         }
@@ -278,6 +315,7 @@ mod tests {
             local_agy_conversation_ids(
                 runtime.path(),
                 crate::services::process::recorded_group_gone,
+                &mut Default::default(),
             )
         };
         assert!(protected().is_err());
@@ -492,7 +530,7 @@ mod tests {
         .await;
         let held = &evidence.0.as_ref().unwrap().ids;
         assert!(held.contains(&recent_closed));
-        let report = kernel::cleanup(&home, &home, now, || false, || evidence);
+        let report = kernel::cleanup(&home, runtime.path(), now, || false, || evidence);
         assert!(
             !archive(stale).exists(),
             "expired idle row still protects its archive"
@@ -589,7 +627,7 @@ mod tests {
         .await;
         assert!(snapshot.0.is_some());
         assert!(snapshot.1.as_ref().unwrap().ids.contains(&active));
-        let report = kernel::cleanup(&home_path, &home_path, now, || false, || snapshot);
+        let report = kernel::cleanup(&home_path, runtime.path(), now, || false, || snapshot);
         assert_eq!(
             (report.codex_deleted_files, report.agy_deleted_dirs),
             (1, 1)
