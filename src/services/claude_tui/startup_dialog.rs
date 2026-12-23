@@ -158,10 +158,10 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
     let mut rows = body
         .lines()
         .rev()
-        .map(str::trim)
+        .map(str::trim_start)
         .filter(|row| !row.is_empty());
     let labels = [rows.next()?, rows.next()?]
-        .map(|row| choice_label(row.trim_start_matches('❯').trim_start()));
+        .map(|row| choice_label(row.trim_start_matches('❯').trim()));
     if !labels.iter().any(|row| {
         row.eq_ignore_ascii_case("No, exit")
             || row.eq_ignore_ascii_case("Yes, I trust this folder")
@@ -170,11 +170,15 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
         return None;
     }
     let mut path = Vec::new();
+    let mut origins = 0;
     for row in rows {
         if let Some(title) = [FOLDER, REPOSITORY]
             .into_iter()
-            .find(|title| row.eq_ignore_ascii_case(title))
+            .find(|title| row.trim_end().eq_ignore_ascii_case(title))
         {
+            if origins > usize::from(title == REPOSITORY) {
+                path.clear();
+            }
             path.reverse();
             return Some((title, path.concat()));
         }
@@ -185,15 +189,15 @@ fn trust_heading(body: &str) -> Option<(&'static str, String)> {
         {
             break;
         }
-        if row.to_ascii_lowercase().starts_with("opened from ")
-            || row
-                .to_ascii_lowercase()
-                .starts_with("files here can run code")
-        {
-            path.clear();
-        } else {
-            path.push(row);
+        let part = row.strip_prefix("│ ").unwrap_or(row.trim_end());
+        let lower = part.to_ascii_lowercase();
+        if lower == "opened from" || lower.starts_with("opened from ") {
+            origins += 1;
+        } else if !row.to_ascii_lowercase().starts_with("files here can run code") {
+            path.push(part);
+            continue;
         }
+        path.clear();
     }
     None
 }
