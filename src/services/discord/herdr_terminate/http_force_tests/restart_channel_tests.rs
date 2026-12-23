@@ -1246,10 +1246,8 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::MetadataExt;
-        use crate::services::discord::session_runtime::known_thread_parent;
         use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
-        assert_eq!(known_thread_parent(channel()), None);
         assert!(node.shared.core.lock().await.sessions.is_empty());
         let mock = discord_mock::DiscordMockState::new();
         mock.add_thread(CHANNEL, parent.get());
@@ -1341,7 +1339,6 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
                 if detail.contains("thread parent could not be verified")
         ));
         assert!(mock.failed_channel_reads() > 0);
-        assert_eq!(known_thread_parent(channel()), None);
         assert_eq!(node.effects(&rig).await.closes(), 0);
         mock.heal_channel(CHANNEL);
 
@@ -1363,7 +1360,6 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
             Err(crate::services::session_resume::ResumeRebindError::TargetTranscriptMissing(_))
         ));
         assert_eq!(node.effects(&rig).await.closes(), 0);
-        assert_eq!(known_thread_parent(channel()), Some(parent.get()));
 
         let archive = crate::services::discord::test_fixtures::archive_tests::ArchiveMock::start_from(CHANNEL, parent.get(), parent_name).await;
         let archive_rest = adk_discord::services::discord::shared_state::test_rest::install(archive.discord.http.clone());

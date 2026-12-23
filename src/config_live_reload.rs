@@ -1012,7 +1012,7 @@ mod tests {
         let _guard = global_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fixture.yaml");
-        let base = "agents:\n  - id: test\n    name: Test\n";
+        let base = "server: {port: 8791}\nagents:\n  - id: test\n    name: Test\n";
         write(&path, base);
         install(crate::config::load_from_path(&path).unwrap());
         assert!(!current().unwrap().agents[0].link_previews);
