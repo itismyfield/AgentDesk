@@ -1,4 +1,5 @@
 use super::health::UtilityBotUserIdResolution;
+use super::restart_notice::is_restart_gap_notice;
 use super::router::{TurnBotIds, TurnMessageRejection, turn_message_rejection};
 
 pub(super) fn catch_up_turn_rejection(
@@ -48,9 +49,6 @@ pub(super) fn noticed_messages(
         .collect()
 }
 
-pub(super) fn is_restart_gap_notice(text: &str) -> bool {
-    text.starts_with(super::api::CATCH_UP_TOO_OLD_NOTICE_PREFIX)
-}
 /// Eligible/rejection buckets for catch-up scans. These are logged separately so
 /// "no recovery" is distinguishable from filter, dedupe, and age-window skips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
