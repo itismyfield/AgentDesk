@@ -26,8 +26,6 @@ pub struct IntakeWorkerRuntime<S> {
     pub token: String,
 }
 
-/// The router's admission check for a channel, consulted before replay sources are trusted.
-pub type CheckpointWaits = fn(ChannelId) -> bool;
 pub type IntakeTurnFuture<'a> = Pin<
     Box<
         dyn Future<Output = Result<IntakeExecution, Box<dyn std::error::Error + Send + Sync>>>
@@ -37,8 +35,6 @@ pub type IntakeTurnFuture<'a> = Pin<
 >;
 pub struct WorkerTurn {
     pub(super) request: IntakeRequest,
-    #[cfg(unix)]
-    pub(super) waits: CheckpointWaits,
     #[cfg(unix)]
     pub(super) proof: super::BeforeEffects,
 }
@@ -64,7 +60,6 @@ pub(crate) type ResolveRuntime<S> = for<'a> fn(&'a S, ChannelId) -> ResolveRunti
 
 /// Router decisions the worker needs; the Discord runtime hands them in when it starts the loop.
 pub struct IntakeTurnPort<S, T = IntakeRequest> {
-    pub checkpoint_waits: CheckpointWaits,
     pub execute: ExecuteIntakeTurn<S, T>,
     pub resolve_runtime: ResolveRuntime<S>,
 }

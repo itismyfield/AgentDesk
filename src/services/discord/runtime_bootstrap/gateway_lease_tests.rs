@@ -425,9 +425,89 @@ fn snapshot_root() -> (
     (root, live, paths)
 }
 
+#[tokio::test]
+async fn preferred_wait_recovers_from_acquire_error_after_held_but_never_calls_it_held_pg() {
+    let (root, _live, _paths) = snapshot_root();
+    let mut config = crate::config::Config::default();
+    config.data.dir = root.path().join("data");
+    crate::config_live_reload::install(config);
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let token = "discord_preferred_wait_retry_fixture";
+    let mut held = try_acquire_discord_gateway_lease(&pool, token, &provider)
+        .await
+        .unwrap();
+    assert!(held.is_some());
+    let mut calls = 0;
+    let mut breaker = GatewayHandbackBreaker::for_owner("claude", token);
+    let result = acquire_as_preferred_gateway_with(
+        &pool,
+        token,
+        &provider,
+        &shared,
+        &mut breaker,
+        async |pool: &sqlx::PgPool,
+               token: &str,
+               provider: &ProviderKind,
+               breaker: &mut GatewayHandbackBreaker,
+               diagnostics: &Diagnostics| {
+            calls += 1;
+            if calls == 2 {
+                return Err("transient acquisition failure".into());
+            }
+            if calls == 3 {
+                held.take().unwrap().unlock().await.unwrap();
+            }
+            try_acquire_observing_handback(pool, token, provider, breaker, diagnostics).await
+        },
+    )
+    .await;
+    let Ok(GatewayLeaseAttempt::Acquired(grant)) = result else {
+        panic!("preferred wait must acquire after a confirmed held lease and one PG error");
+    };
+    assert_eq!(calls, 3);
+    assert!(grant.waiter.is_some());
+    grant.lease.unlock().await.unwrap();
+    drop(grant.waiter);
+    let initial_error = acquire_as_preferred_gateway_with(
+        &pool,
+        token,
+        &provider,
+        &shared,
+        &mut breaker,
+        async |_, _, _, _, _| Err("unconfirmed ownership".into()),
+    )
+    .await;
+    assert!(matches!(initial_error, Err(error) if error == "unconfirmed ownership"));
+
+    let mut calls = 0;
+    let stopped_error = acquire_as_preferred_gateway_with(
+        &pool,
+        token,
+        &provider,
+        &shared,
+        &mut breaker,
+        async |_, _, _, _, _| {
+            calls += 1;
+            if calls == 1 {
+                return Ok(None);
+            }
+            shared.restart.shutting_down.store(true, Ordering::SeqCst);
+            Err("unconfirmed during shutdown".into())
+        },
+    )
+    .await;
+    assert!(matches!(stopped_error, Err(error) if error == "unconfirmed during shutdown"));
+    assert_eq!(calls, 2);
+    pool.close().await;
+    fixture.drop().await;
+}
+
 mod gateway_admission {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     const TOKEN: &str = "discord_7465737467617465";
 
@@ -460,10 +540,7 @@ mod gateway_admission {
             &shared,
             TOKEN,
             &ProviderKind::Claude,
-            &Arc::new(AtomicUsize::new(0)),
-            &Arc::new(AtomicBool::new(true)),
-            &Arc::new(health::HealthRegistry::new()),
-            0,
+            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
             &mut observability_breaker(),
         )
         .await;
@@ -927,7 +1004,6 @@ mod preferred_holder {
     use super::*;
     use crate::db::postgres::AdvisoryLockLease;
     use crate::services::discord::runtime_bootstrap::gateway_lease_recovery::gateway_lease_application_name_for;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     const TOKEN: &str = "discord_7465737467617465";
     const HOME_PID: u32 = 4242;
@@ -971,10 +1047,7 @@ mod preferred_holder {
             shared,
             TOKEN,
             &ProviderKind::Claude,
-            &Arc::new(AtomicUsize::new(0)),
-            &Arc::new(AtomicBool::new(true)),
-            &Arc::new(health::HealthRegistry::new()),
-            0,
+            &ReconcileBarrier::new(0, Arc::new(health::HealthRegistry::new()), 0),
             &mut GatewayHandbackBreaker::for_owner("claude", TOKEN),
         )
         .await
