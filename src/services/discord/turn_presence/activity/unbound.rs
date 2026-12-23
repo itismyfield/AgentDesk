@@ -166,15 +166,22 @@ fn host_scope(reads: HostReads<'_>) -> HostScope {
         result: host_scope_result(reads),
     }
 }
-fn registered_endpoint(
-    policy: &PolicyHost,
+fn registered_endpoint<'a>(
+    policy: &'a PolicyHost,
     registration: u64,
-) -> Result<Option<&ChannelEndpoint>, &'static str> {
+    row: &HostedLookup,
+) -> Result<Option<&'a ChannelEndpoint>, &'static str> {
     match policy {
         PolicyHost::Herdr {
             via_parent: Some(parent),
             ..
         } if *parent != registration => Err("herdr_owner_mismatch"),
+        PolicyHost::Herdr {
+            via_parent: Some(_),
+            ..
+        } if matches!(row, HostedLookup::Found(found) if found.record == HostedRecord::Legacy) => {
+            Ok(None)
+        }
         PolicyHost::Herdr { endpoint, .. } => Ok(Some(endpoint)),
         PolicyHost::Unknown(_) => Err("host_unresolved"),
         PolicyHost::Tmux => Ok(None),
@@ -262,7 +269,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
                 target: None
             }
     );
-    let endpoint = match registered_endpoint(reads.policy_host, reads.registration) {
+    let endpoint = match registered_endpoint(reads.policy_host, reads.registration, reads.exact) {
         Ok(endpoint) => endpoint,
         Err(reason) => return hold(reason),
     };

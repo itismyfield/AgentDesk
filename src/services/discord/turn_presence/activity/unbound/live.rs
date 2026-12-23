@@ -366,7 +366,7 @@ impl Snapshot {
             .is_ok_and(|saved| !saved);
         let recoverable = files.nameless_canonical_recoverable(&config, effective);
         let mut canonical_target = if recoverable
-            && policy_host == PolicyHost::Tmux
+            && registered_endpoint(&policy_host, effective, &canonical) == Ok(None)
             && matches!(&canonical, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
@@ -377,7 +377,7 @@ impl Snapshot {
             files.recover(&target.name, &config, effective)?;
         } else if recoverable
             && let HostedLookup::Found(found) = &canonical
-            && let Ok(Some(endpoint)) = registered_endpoint(&policy_host, effective)
+            && let Ok(Some(endpoint)) = registered_endpoint(&policy_host, effective, &canonical)
             && let Some(record) = local_record_at(
                 found,
                 HostedState::Retired,
