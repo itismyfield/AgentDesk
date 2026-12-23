@@ -15,20 +15,9 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
             loop {
                 super::source_tick::claude_rehydrate_source_phase(&shared, &mut next_rehydrate)
                     .await;
-                let mut candidates = Vec::new();
-                for phase in CLAUDE_IDLE_TICK_PHASES {
-                    match phase {
-                        ClaudeIdleTickPhase::SettleSessionRotations => {
-                            settle_claude_session_rotations(&shared).await;
-                        }
-                        ClaudeIdleTickPhase::Source => {
-                            candidates = super::source_tick::claude_source_phase(&shared).await;
-                        }
-                        ClaudeIdleTickPhase::Input => {
-                            relay_claude_inputs(&shared, std::mem::take(&mut candidates)).await;
-                        }
-                    }
-                }
+                settle_claude_session_rotations(&shared).await;
+                let candidates = super::source_tick::claude_source_phase(&shared).await;
+                relay_claude_inputs(&shared, candidates).await;
 
                 tokio::time::sleep(CODEX_IDLE_ROLLOUT_POLL_INTERVAL).await;
             }
@@ -40,22 +29,6 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
         )),
     );
 }
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClaudeIdleTickPhase {
-    /// Drain/settle whatever a Claude session rotation left behind.
-    SettleSessionRotations,
-    Source,
-    Input,
-}
-
-#[cfg(unix)]
-pub(super) const CLAUDE_IDLE_TICK_PHASES: [ClaudeIdleTickPhase; 3] = [
-    ClaudeIdleTickPhase::SettleSessionRotations,
-    ClaudeIdleTickPhase::Source,
-    ClaudeIdleTickPhase::Input,
-];
-
 #[cfg(test)]
 pub(super) async fn relay_idle_claude_bindings(shared: &Arc<SharedData>) {
     let candidates = super::source_tick::claude_source_phase(shared).await;
@@ -293,18 +266,6 @@ pub(super) const DEAD_ORPHANED_PANE_PROBE_DELAY: Duration = Duration::from_milli
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_idle_tick_settles_session_rotations_before_relaying_bindings() {
-        assert_eq!(
-            CLAUDE_IDLE_TICK_PHASES,
-            [
-                ClaudeIdleTickPhase::SettleSessionRotations,
-                ClaudeIdleTickPhase::Source,
-                ClaudeIdleTickPhase::Input,
-            ],
-        );
-    }
 
     #[test]
     fn plain_tmux_names_cannot_claim_a_rehydrated_claude_channel() {
