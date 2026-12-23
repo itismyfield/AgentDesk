@@ -113,22 +113,6 @@ async fn settle_dispatched(
     cutoff: DateTime<Utc>,
     heartbeat_fresh: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
-    #[cfg(unix)]
-    {
-        match super::intake_delivery_reconciler::reconcile_row(pool, id, cutoff, heartbeat_fresh)
-            .await
-        {
-            Ok(
-                super::intake_delivery_reconciler::ReconcileOutcome::Done
-                | super::intake_delivery_reconciler::ReconcileOutcome::Unknown,
-            ) => return Ok(true),
-            Ok(super::intake_delivery_reconciler::ReconcileOutcome::Unchanged) => return Ok(false),
-            Err(error) if is_lock_timeout(&error) => return Err(error),
-            Err(error) => {
-                tracing::warn!(outbox_id = id, %error, "journal judgment failed; falling back to unknown settlement")
-            }
-        }
-    }
     let mut transaction = begin_settlement_transaction(pool).await?;
     let won = settle_dispatched_unknown(&mut transaction, id, cutoff, heartbeat_fresh).await?;
     transaction.commit().await?;

@@ -294,10 +294,7 @@ impl HealthRegistry {
         super::tui_prompt_relay::install_observer_publication();
         // Recorded Herdr turn starts reach their durable rows through this writer.
         super::inflight::install_turn_start_sink();
-        // Runtime readers below Discord reach custody and the strict journal through these hooks.
         super::terminal_delivery_custody::install_runtime_reads();
-        #[cfg(unix)]
-        super::delivery_journal::install_exact_append();
         Self {
             providers: Arc::default(),
             registrations: AtomicU64::new(0),

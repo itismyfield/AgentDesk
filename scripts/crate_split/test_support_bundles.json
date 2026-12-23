@@ -117,10 +117,6 @@
    {"file": "src/services/tui_o/cutover/intake_route/input.rs", "item": "static PROBE", "cfg": "test"},
    {"file": "src/services/tui_o/cutover/intake_route/input.rs", "item": "struct ProbeGuard", "cfg": "test"}
   ]},
-  {"name": "Installed", "class": "A", "why": "step-e errors: src/services/tui_o/exact_submission.rs:29 E0425; src/services/tui_o/exact_submission.rs:30 E0425", "items": [
-   {"file": "src/services/tui_o/exact_submission.rs", "item": "fn install", "cfg": "test"},
-   {"file": "src/services/tui_o/exact_submission.rs", "item": "struct Installed", "cfg": "test"}
-  ]},
   {"name": "CodexProvenance", "class": "A", "why": "step-e errors: src/services/tui_o/store/codex_provenance/mutation.rs:309 E0422; src/services/tui_o/store/codex_provenance/mutation.rs:310 E0425", "items": [
    {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn init_codex_provenance", "cfg": "test"},
    {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "use super::{CodexProvenance, SCHEMA}", "cfg": "test"}

@@ -447,9 +447,6 @@ fn scan_local(
                     ledger::LedgerEntry::Unresolved { serial, .. } => {
                         (serial, ledger::PieceOutcome::Unresolved(String::new()))
                     }
-                    ledger::LedgerEntry::ExactEvidence { metadata } if !metadata.supported() => {
-                        return None;
-                    }
                     _ => continue,
                 };
                 if serial >= next_serial {

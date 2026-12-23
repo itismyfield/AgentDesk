@@ -173,12 +173,12 @@ runtime owner의 parent 이름을 actual child의 `channel_name_hint`로 무조�
 | owner idle | `provider_dispatch/owner_input.rs:863-954 start_idle`: root preclaim `:881`, synthetic wait `:887-902`, owner front claim `:904`, kept headless context→`:939-943 start_owner_headless`, Discord original→`:949-952 start_owner_front`. kept headless는 다시 headless 차단을 지나므로 입구 하나의 임시 bypass로 끝내면 안 된다. |
 | Busy 재관측 | `message_handler/intake_turn/owned_busy.rs:9-98 OwnerTurn::early` / `:150-195 late`: 사람+Claude+nonfresh에서 exact host 관측, Busy→prepare/paste, Held→custody/held watch, Idle→idle 실행. **early 생산 호출은 intake_turn.rs:983-991에만 있고 headless에는 없다.** 공통 late는 `provider_dispatch/owner_input.rs:1092`에서 실행된다. 외부 H start를 열 때 early/late 동등성·경합을 실제 HTTP 시험으로 증명해야 한다. |
 | #8184 Idle delegation | `input_owner/target.rs:76-88` machine Busy=Held, person Busy=Claude/Codex Herdr adapter, Herdr Idle=HerdrIdle. `provider_dispatch/owner_input.rs:1303-1318` Cold→Created/HerdrIdle→Existing launch hook 설치, `:1282` driver 재진입. `:1557 idle_unowned`는 이 hook을 무시한 별도 직접 leaf가 거절되는 경계다. |
-| executor | `provider_dispatch.rs:305-323` replay permit spend 뒤 owner execute; `:338-346 drive` Herdr는 `exact_submission::dispatch`로만 `herdr_turn`. `:596-647`는 execution capacity를 취득하고 Codex `:630`/Claude `:647` 기존 실행기. H→tmux/process fallback 없음. |
+| executor | `provider_dispatch.rs:305-323` replay permit spend 뒤 owner execute; `:338-346 drive` Herdr는 `herdr_turn`만 직접 호출한다. `:596-647`는 execution capacity를 취득하고 Codex `:630`/Claude `:647` 기존 실행기. H→tmux/process fallback 없음. |
 | GUID/출처 | `input_owner/origin.rs:25-45` person=Discord/Imessage, HttpStart/Routine 별도; `:48-72` child+GUID→stable identity. `start.rs:21-51` imessage original/retry_original. source=API라는 이유로 HttpStart를 person으로 바꾸지 않는다. |
 | boot/prior process | `health/turn_deliver.rs:129-143 external_turn_holds_channel`, `:146-182 external_turn_hold(_for_start)` prior-process H/nonmanaged inflight/unknown transcript는 hold. owner recovery `provider_dispatch/owner_input.rs:688-708` 재adopt/reconcile/owed/wake. 메모리 None을 fresh로 해석하지 않는다. |
 
 
-허용 범위는 외부 start/idle deliver와 그 kept-context owner 재진입이다. 관리 경로도 사용하는 `refusal_before_turn` 자체를 전역 완화하지 않는다. intake의 switched prestart 계약을 이 두 외부 접점에서 재사용하고, 실제 spawn 직전 `for_turn`과 exact submission gate를 다시 소비한다. generic start는 own-turn, iMessage person은 Busy join/Idle 위임이라는 출처 차이를 유지한다.
+허용 범위는 외부 start/idle deliver와 그 kept-context owner 재진입이다. 관리 경로도 사용하는 `refusal_before_turn` 자체를 전역 완화하지 않는다. intake의 switched prestart 계약을 이 두 외부 접점에서 재사용하고, 실제 spawn 직전 `for_turn`을 다시 소비한다. generic start는 own-turn, iMessage person은 Busy join/Idle 위임이라는 출처 차이를 유지한다.
 
 ### 설계 3: 외부 own-turn의 출력·종료 권한
 

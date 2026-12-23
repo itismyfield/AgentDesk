@@ -25,8 +25,6 @@ pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
 use adk_discord::services::discord::delete_ownership;
-#[cfg(unix)]
-mod delivery_journal;
 use adk_discord::services::discord::delivery_lease_cell;
 mod delivery_lease_key;
 use adk_discord::services::discord::destructive_cancel_gate;
@@ -88,12 +86,6 @@ pub(crate) use adk_runtime::services::discord::response_sanitizer;
 use adk_discord::services::discord::session_banner;
 #[cfg(unix)]
 mod session_relay_sink;
-#[cfg(unix)]
-pub(crate) use delivery_journal::append_exact_metadata;
-#[cfg(all(test, unix))]
-pub(crate) use delivery_journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
-#[cfg(all(test, unix))]
-pub(crate) use delivery_journal::install_exact_append;
 mod sidecar_interaction;
 use adk_discord::services::discord::recovery_engine;
 mod restart_mode;
