@@ -526,8 +526,7 @@ fn derive_lines(
         }
         for fact in &facts {
             match fact {
-                RecordFact::TurnStart(_) if saw_body || manifest.input.is_some() =>
-                {
+                RecordFact::TurnStart(_) if saw_body || manifest.input.is_some() => {
                     return None;
                 }
                 RecordFact::Prompt(_, text) => {

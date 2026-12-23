@@ -274,7 +274,9 @@ pub async fn send_outbound_message_with_nonce_classified(
 #[cfg(test)]
 mod classified_post_tests {
     use super::*;
-    use crate::domain::outbound::port::{DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind};
+    use crate::domain::outbound::port::{
+        DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind,
+    };
     use crate::services::discord::outbound::OutboundDeduper;
 
     #[tokio::test]
@@ -418,9 +420,7 @@ pub async fn edit_outbound_message_classified(
     let client = SerenityOutboundClient { http, shared };
     let msg = gateway_outbound_message(channel_id, content)
         .with_operation(OutboundOperation::Edit { message_id });
-    classify_outbound_edit_result(
-        deliver_outbound(&client, shared_outbound_deduper(), msg).await,
-    )
+    classify_outbound_edit_result(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
 }
 
 #[cfg(test)]

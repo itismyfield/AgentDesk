@@ -337,10 +337,10 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
                 let target_name = channel.clone().guild().map(|gc| gc.name.clone());
                 // First: byChannelName retry on the *target* channel itself.
                 if crate::services::discord::settings::resolve_role_binding(
-                        channel_id,
-                        target_name.as_deref(),
-                    )
-                    .is_some()
+                    channel_id,
+                    target_name.as_deref(),
+                )
+                .is_some()
                 {
                     authorized = true;
                 }

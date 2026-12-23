@@ -1,13 +1,15 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use crate::domain::outbound::port::{DiscordOutboundClient, DispatchMessagePostError};
-use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult, FallbackUsed};
-use crate::services::discord::formatting::{byte_index_at_discord_message_units, discord_message_units};
-use super::{DISCORD_HARD_LIMIT_CHARS, DISCORD_SAFE_LIMIT_CHARS};
 use super::message::{DiscordOutboundMessage, OutboundOperation, outbound_channel_id};
 use super::policy::LengthStrategy;
 use super::transport::{OutboundDedupClaim, OutboundDedupWait, OutboundDeduper};
+use super::{DISCORD_HARD_LIMIT_CHARS, DISCORD_SAFE_LIMIT_CHARS};
+use crate::domain::outbound::port::{DiscordOutboundClient, DispatchMessagePostError};
+use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult, FallbackUsed};
+use crate::services::discord::formatting::{
+    byte_index_at_discord_message_units, discord_message_units,
+};
 
 pub async fn deliver_outbound<C: DiscordOutboundClient>(
     client: &C,
@@ -21,17 +23,26 @@ pub async fn deliver_outbound<C: DiscordOutboundClient>(
             let stored = match dedup.reserve(&key) {
                 OutboundDedupClaim::Reserved(reservation) => break Some(reservation),
                 OutboundDedupClaim::Duplicate(stored) => stored,
-                OutboundDedupClaim::InFlight(pending) => match pending.wait_for_delivery(Duration::from_secs(5)).await {
-                    OutboundDedupWait::Released => continue,
-                    OutboundDedupWait::Delivered(stored) => stored,
-                    OutboundDedupWait::TimedOut => return DeliveryResult::Skip {
-                        reason: "outbound delivery already in flight".into(),
-                    },
-                },
+                OutboundDedupClaim::InFlight(pending) => {
+                    match pending.wait_for_delivery(Duration::from_secs(5)).await {
+                        OutboundDedupWait::Released => continue,
+                        OutboundDedupWait::Delivered(stored) => stored,
+                        OutboundDedupWait::TimedOut => {
+                            return DeliveryResult::Skip {
+                                reason: "outbound delivery already in flight".into(),
+                            };
+                        }
+                    }
+                }
             };
             return match serde_json::from_str(&stored) {
-                Ok(existing_messages) => DeliveryResult::Duplicate { dedup_key, existing_messages },
-                Err(error) => DeliveryResult::PermanentFailure { reason: format!("invalid outbound delivery receipt: {error}") },
+                Ok(existing_messages) => DeliveryResult::Duplicate {
+                    dedup_key,
+                    existing_messages,
+                },
+                Err(error) => DeliveryResult::PermanentFailure {
+                    reason: format!("invalid outbound delivery receipt: {error}"),
+                },
             };
         }
     } else {
@@ -43,27 +54,42 @@ pub async fn deliver_outbound<C: DiscordOutboundClient>(
             let units = discord_message_units(&message.content);
             if units > DISCORD_HARD_LIMIT_CHARS {
                 return DeliveryResult::PermanentFailure {
-                    reason: format!("content length {units} exceeds inline limit {DISCORD_HARD_LIMIT_CHARS} (RejectOverLimit)"),
+                    reason: format!(
+                        "content length {units} exceeds inline limit {DISCORD_HARD_LIMIT_CHARS} (RejectOverLimit)"
+                    ),
                 };
             }
             Cow::Borrowed(message.content.as_str())
         }
     };
-    let mut fallback = matches!(&primary, Cow::Owned(_)).then_some((FallbackUsed::LengthCompacted, "LengthCompacted"));
+    let mut fallback = matches!(&primary, Cow::Owned(_))
+        .then_some((FallbackUsed::LengthCompacted, "LengthCompacted"));
     let channel = message.target.get().to_string();
     let raw = match send_content(client, &message, &channel, &primary).await {
         Ok(raw) => raw,
-        Err(error) if matches!(message.operation, OutboundOperation::Edit { .. })
-            && error.http_status() == Some(reqwest::StatusCode::NOT_FOUND)
-            && error.discord_error_code() == Some(10_008) => {
-            return DeliveryResult::ConfirmedMissing { reason: error.to_string() };
+        Err(error)
+            if matches!(message.operation, OutboundOperation::Edit { .. })
+                && error.http_status() == Some(reqwest::StatusCode::NOT_FOUND)
+                && error.discord_error_code() == Some(10_008) =>
+        {
+            return DeliveryResult::ConfirmedMissing {
+                reason: error.to_string(),
+            };
         }
         Err(error) if error.is_length_error() => {
-            let Some(summary) = message.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(summary) = message
+                .summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return post_failure_result(error);
             };
             let summary = truncate_with_marker(summary);
-            fallback = Some((FallbackUsed::MinimalFallback, "primary delivery hit Discord length limit; minimal fallback posted"));
+            fallback = Some((
+                FallbackUsed::MinimalFallback,
+                "primary delivery hit Discord length limit; minimal fallback posted",
+            ));
             match send_content(client, &message, &channel, &summary).await {
                 Ok(raw) => raw,
                 Err(error) => return post_failure_result(error),
@@ -71,13 +97,24 @@ pub async fn deliver_outbound<C: DiscordOutboundClient>(
         }
         Err(error) => return post_failure_result(error),
     };
-    let messages = vec![DeliveredMessage::single_raw(outbound_channel_id(message.target), raw)];
+    let messages = vec![DeliveredMessage::single_raw(
+        outbound_channel_id(message.target),
+        raw,
+    )];
     if let Some(mut reservation) = reservation {
         reservation.record(&serde_json::to_string(&messages).unwrap_or_default());
     }
     match fallback {
-        Some((fallback_used, reason)) => DeliveryResult::Fallback { dedup_key, messages, reason: reason.into(), fallback_used },
-        None => DeliveryResult::Sent { dedup_key, messages },
+        Some((fallback_used, reason)) => DeliveryResult::Fallback {
+            dedup_key,
+            messages,
+            reason: reason.into(),
+            fallback_used,
+        },
+        None => DeliveryResult::Sent {
+            dedup_key,
+            messages,
+        },
     }
 }
 
@@ -87,18 +124,43 @@ async fn send_content<C: DiscordOutboundClient>(
     channel: &str,
     content: &str,
 ) -> Result<String, DispatchMessagePostError> {
-    let content = if content.trim().is_empty() { "\u{200B}" } else { content };
+    let content = if content.trim().is_empty() {
+        "\u{200B}"
+    } else {
+        content
+    };
     if let OutboundOperation::Edit { message_id } = message.operation {
-        return client.edit_message(channel, &message_id.get().to_string(), content).await;
+        return client
+            .edit_message(channel, &message_id.get().to_string(), content)
+            .await;
     }
     match (message.reference, message.create_nonce.as_deref()) {
-        (Some(reference), Some(nonce)) => client.post_message_with_reference_and_nonce(
-            channel, content, &reference.channel_id.get().to_string(), &reference.message_id.get().to_string(), nonce,
-        ).await,
-        (Some(reference), None) => client.post_message_with_reference(
-            channel, content, &reference.channel_id.get().to_string(), &reference.message_id.get().to_string(),
-        ).await,
-        (None, Some(nonce)) => client.post_message_with_nonce(channel, content, nonce).await,
+        (Some(reference), Some(nonce)) => {
+            client
+                .post_message_with_reference_and_nonce(
+                    channel,
+                    content,
+                    &reference.channel_id.get().to_string(),
+                    &reference.message_id.get().to_string(),
+                    nonce,
+                )
+                .await
+        }
+        (Some(reference), None) => {
+            client
+                .post_message_with_reference(
+                    channel,
+                    content,
+                    &reference.channel_id.get().to_string(),
+                    &reference.message_id.get().to_string(),
+                )
+                .await
+        }
+        (None, Some(nonce)) => {
+            client
+                .post_message_with_nonce(channel, content, nonce)
+                .await
+        }
         (None, None) => client.post_message(channel, content).await,
     }
 }
@@ -121,16 +183,21 @@ fn truncate_with_marker(content: &str) -> Cow<'_, str> {
     const MARKER: &str = "\n\n[… truncated]";
     let content_budget = DISCORD_SAFE_LIMIT_CHARS - discord_message_units(MARKER);
     let boundary = byte_index_at_discord_message_units(content, content_budget);
-    let cut = content[..boundary].rfind('\n').filter(|i| discord_message_units(&content[..*i]) >= content_budget.div_ceil(2)).unwrap_or(boundary);
+    let cut = content[..boundary]
+        .rfind('\n')
+        .filter(|i| discord_message_units(&content[..*i]) >= content_budget.div_ceil(2))
+        .unwrap_or(boundary);
     Cow::Owned(format!("{}{}", &content[..cut], MARKER))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::outbound::message::{DiscordOutboundMessage, OutboundReferenceContext};
-    use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
     use crate::domain::outbound::port::DispatchMessagePostErrorKind;
+    use crate::services::discord::outbound::message::{
+        DiscordOutboundMessage, OutboundReferenceContext,
+    };
+    use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
     use poise::serenity_prelude::ChannelId;
     use serenity::model::id::MessageId;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -178,7 +245,10 @@ mod tests {
             target_channel: &str,
             content: &str,
         ) -> Result<String, DispatchMessagePostError> {
-            self.posts.lock().unwrap().push((target_channel.to_owned(), content.to_owned()));
+            self.posts
+                .lock()
+                .unwrap()
+                .push((target_channel.to_owned(), content.to_owned()));
             let post_delay_ms = self.post_delay_ms.load(Ordering::SeqCst);
             if post_delay_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(post_delay_ms)).await;
@@ -391,7 +461,13 @@ mod tests {
                 DiscordOutboundPolicy::review_notification(),
             );
             let result = deliver_outbound(&client, &OutboundDeduper::new(), message).await;
-            assert!(matches!(result, DeliveryResult::Fallback { fallback_used: FallbackUsed::LengthCompacted, .. }));
+            assert!(matches!(
+                result,
+                DeliveryResult::Fallback {
+                    fallback_used: FallbackUsed::LengthCompacted,
+                    ..
+                }
+            ));
             let posts = client.posts();
             assert_eq!(posts.len(), 1);
             let content = &posts[0].1;
@@ -411,9 +487,15 @@ mod tests {
         let client = MockClient::default();
         let dedup = OutboundDeduper::new();
         let body = "🙂".repeat(1000);
-        let make = |content: String| DiscordOutboundMessage::new(
-            "inline", "same-event", content, ChannelId::new(123), DiscordOutboundPolicy::preserve_inline_content(),
-        );
+        let make = |content: String| {
+            DiscordOutboundMessage::new(
+                "inline",
+                "same-event",
+                content,
+                ChannelId::new(123),
+                DiscordOutboundPolicy::preserve_inline_content(),
+            )
+        };
         let rejected = deliver_outbound(&client, &dedup, make(format!("{body}x"))).await;
         assert!(matches!(rejected, DeliveryResult::PermanentFailure { .. }));
         assert!(client.posts().is_empty());

@@ -156,10 +156,16 @@ async fn image_delivery_distinguishes_discord_refusal_from_retry() {
         content_type: "image/png",
         data: b"image bytes",
     };
-    for (code, status) in [(403, "422 Unprocessable Entity"), (503, "500 Internal Server Error")] {
+    for (code, status) in [
+        (403, "422 Unprocessable Entity"),
+        (503, "500 Internal Server Error"),
+    ] {
         let api = await_within(
             MockDiscord::start_with(Arc::new(move |_, _| {
-                Some((code, serde_json::json!({"code":50001,"message":"test image rejection"})))
+                Some((
+                    code,
+                    serde_json::json!({"code":50001,"message":"test image rejection"}),
+                ))
             })),
             WAIT_CAP,
         )
@@ -177,7 +183,8 @@ async fn image_delivery_distinguishes_discord_refusal_from_retry() {
                 "message_outbox:41:deliver",
             ),
             WAIT_CAP,
-        ).await;
+        )
+        .await;
         assert_eq!(actual, status, "{body}");
         assert!(body.contains("test image rejection"), "{body}");
         let requests = api.requests_for(7001);

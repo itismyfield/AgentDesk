@@ -26,9 +26,7 @@ pub async fn send_command_confirmation_message(
         DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
     );
 
-    let raw_message_id = match deliver_outbound(&client, shared_outbound_deduper(), message)
-        .await
-    {
+    let raw_message_id = match deliver_outbound(&client, shared_outbound_deduper(), message).await {
         DeliveryResult::Sent { messages, .. } | DeliveryResult::Fallback { messages, .. } => {
             first_raw_message_id(&messages)
                 .ok_or_else(|| confirmation_error("confirmation delivery returned no message id"))?

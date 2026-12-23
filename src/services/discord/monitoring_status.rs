@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 
 use super::http::classify_discord_post_error;
 use super::outbound::delivery::{deliver_outbound, first_raw_message_id};
-use super::outbound::message::{OutboundOperation};
+use super::outbound::message::OutboundOperation;
 use super::outbound::{
     DeliveryResult, DiscordOutboundClient, DiscordOutboundMessage, DiscordOutboundPolicy,
     OutboundDeduper, shared_outbound_deduper,

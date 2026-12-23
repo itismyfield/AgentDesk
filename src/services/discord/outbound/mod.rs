@@ -40,9 +40,9 @@ pub use serenity_reference::recovery_notice;
 mod transport;
 pub mod turn_output_controller; // #3089 A1
 
+pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
 pub use crate::domain::outbound::port::DiscordOutboundClient;
 pub use crate::domain::outbound::result::{DeliveryResult, DiscordTransportReceipt};
-pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
 pub const DISCORD_SAFE_LIMIT_CHARS: usize = 1900;
 pub use message::DiscordOutboundMessage;
 pub use policy::DiscordOutboundPolicy;

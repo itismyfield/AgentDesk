@@ -129,10 +129,8 @@ pub struct HttpOutbound {
     pub discord_api_base: String,
 }
 
-pub(crate) type Deliver = fn(
-    HttpOutbound,
-    OutboundIntent,
-) -> Pin<Box<dyn Future<Output = DeliveryResult> + Send>>;
+pub(crate) type Deliver =
+    fn(HttpOutbound, OutboundIntent) -> Pin<Box<dyn Future<Output = DeliveryResult> + Send>>;
 
 pub type Edit = for<'a> fn(
     HttpOutbound,

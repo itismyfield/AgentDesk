@@ -77,9 +77,7 @@ pub struct OutboundDedupKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutboundTargetKey {
-    Channel {
-        channel: OutboundChannelId,
-    },
+    Channel { channel: OutboundChannelId },
 }
 
 impl OutboundTargetKey {

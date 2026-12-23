@@ -6,11 +6,11 @@ use serenity::{ChannelId, MessageId};
 use super::delivery::{deliver_outbound, first_raw_message_id};
 use super::message::{DiscordOutboundMessage, OutboundReferenceContext};
 use super::policy::DiscordOutboundPolicy;
-use super::transport::outbound_fingerprint;
 use super::shared_outbound_deduper;
+use super::transport::outbound_fingerprint;
 use crate::domain::outbound::result::DeliveryResult;
-use crate::services::discord::gateway::{SerenityOutboundClient, parse_message_id};
 use crate::services::discord::SharedData;
+use crate::services::discord::gateway::{SerenityOutboundClient, parse_message_id};
 
 pub mod recovery_notice;
 
@@ -93,14 +93,18 @@ fn delivery_message_id(result: DeliveryResult) -> Result<Option<MessageId>, Stri
         DeliveryResult::Sent { messages, .. }
         | DeliveryResult::Fallback { messages, .. }
         | DeliveryResult::Duplicate {
-            existing_messages: messages, ..
+            existing_messages: messages,
+            ..
         } => messages,
         DeliveryResult::Skip { .. } => return Ok(None),
         DeliveryResult::TransientFailure { reason }
         | DeliveryResult::PermanentFailure { reason }
         | DeliveryResult::ConfirmedMissing { reason } => return Err(reason),
     };
-    first_raw_message_id(&messages).as_deref().map(parse_message_id).transpose()
+    first_raw_message_id(&messages)
+        .as_deref()
+        .map(parse_message_id)
+        .transpose()
 }
 
 #[cfg(test)]
@@ -150,9 +154,7 @@ mod tests {
             assert!(mock.requests().is_empty());
             assert!(
                 client
-                    .post_message_with_reference_and_nonce(
-                        "7", "body", channel, message, "nonce"
-                    )
+                    .post_message_with_reference_and_nonce("7", "body", channel, message, "nonce")
                     .await
                     .is_err()
             );

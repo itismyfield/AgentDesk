@@ -6,6 +6,7 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, CreateMessage};
 use sqlx::PgPool;
 
+use super::transport::parse_channel_id;
 use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
 use crate::domain::bot_role::UtilityBotRole;
 pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
@@ -16,12 +17,11 @@ use crate::services::discord::http::{classify_discord_post_error, dispatch_chann
 use crate::services::discord::outbound::delivery::{
     deliver_outbound as deliver_v3_outbound, first_raw_message_id,
 };
-use crate::services::discord::outbound::message::{DiscordOutboundMessage};
+use crate::services::discord::outbound::message::DiscordOutboundMessage;
 use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
-use super::transport::parse_channel_id;
 use crate::services::discord::outbound::{
-    DISCORD_HARD_LIMIT_CHARS, DiscordOutboundClient, OutboundDedupClaim,
-    OutboundDedupReservation, OutboundDedupWait, OutboundDeduper, outbound_fingerprint,
+    DISCORD_HARD_LIMIT_CHARS, DiscordOutboundClient, OutboundDedupClaim, OutboundDedupReservation,
+    OutboundDedupWait, OutboundDeduper, outbound_fingerprint,
 };
 
 #[cfg(test)]
@@ -277,15 +277,7 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
             Ok(channel) => channel,
             Err(error) => return ManualDeliveryOutcome::from_post_error(error),
         };
-        deliver_manual_v3_text(
-            client,
-            dedup,
-            target,
-            content,
-            summary,
-            create_nonce,
-        )
-        .await
+        deliver_manual_v3_text(client, dedup, target, content, summary, create_nonce).await
     };
     finish_manual_delivery(reservation, result)
 }
@@ -392,8 +384,7 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
     create_nonce: Option<String>,
 ) -> ManualDeliveryOutcome {
     let policy = DiscordOutboundPolicy::preserve_inline_content().without_idempotency();
-    let mut outbound_msg =
-        DiscordOutboundMessage::new("manual", "manual", content, target, policy);
+    let mut outbound_msg = DiscordOutboundMessage::new("manual", "manual", content, target, policy);
     if let Some(nonce) = create_nonce {
         outbound_msg = outbound_msg.with_create_nonce(nonce);
     }

@@ -126,10 +126,16 @@ async fn oversize_manual_delivery_distinguishes_discord_refusal_from_retry() {
     let content = "x".repeat(2001);
     let channel = CHANNEL_ID.to_string();
     let target = format!("channel:{CHANNEL_ID}");
-    for (code, status) in [(403, "422 Unprocessable Entity"), (503, "500 Internal Server Error")] {
+    for (code, status) in [
+        (403, "422 Unprocessable Entity"),
+        (503, "500 Internal Server Error"),
+    ] {
         let api = await_within(
             MockDiscord::start_with(Arc::new(move |_, _| {
-                Some((code, serde_json::json!({"code":50001,"message":"test send rejection"})))
+                Some((
+                    code,
+                    serde_json::json!({"code":50001,"message":"test send rejection"}),
+                ))
             })),
             WAIT_CAP,
         )

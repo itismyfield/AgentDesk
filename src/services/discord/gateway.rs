@@ -7,23 +7,26 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
 use super::gateway_queue_owner::queued_intervention_request_owner;
+use super::http::classify_discord_post_error;
+use super::id_bridge::{conversation_from_discord, discord_message_from_ref};
 use super::outbound::delivery::{deliver_outbound, first_raw_message_id};
 use super::outbound::message::{
     DiscordOutboundMessage, OutboundOperation, OutboundReferenceContext,
 };
 use super::outbound::policy::DiscordOutboundPolicy;
-use super::outbound::{DiscordOutboundClient, parse_channel_id, post_serenity_message_with_nonce, shared_outbound_deduper};
+use super::outbound::{
+    DiscordOutboundClient, parse_channel_id, post_serenity_message_with_nonce,
+    shared_outbound_deduper,
+};
 use super::shared_state::{PortFuture, QueuedAdmission, QueuedRun};
 use super::turn_bridge::{auto_retry_with_history, release_retry_pending};
 use super::{
     Intervention, QueuedCardDisposition, QueuedCardTeardown, SharedData, formatting, queue_marker,
     queued_card_gate, rate_limit_wait, resolve_discord_bot_provider, validate_live_channel_routing,
 };
-use crate::domain::outbound::result::DeliveryResult;
 use crate::domain::conversation::MessageRef;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
-use super::id_bridge::{conversation_from_discord, discord_message_from_ref};
-use super::http::classify_discord_post_error;
+use crate::domain::outbound::result::DeliveryResult;
 use crate::services::provider::ProviderKind;
 use formatting::ReplaceLongMessageOutcome;
 
@@ -393,16 +396,9 @@ impl DiscordOutboundClient for SerenityOutboundClient {
         nonce: &str,
     ) -> Result<String, DispatchMessagePostError> {
         let channel_id = parse_channel_id(target_channel)?;
-        post_serenity_message_with_nonce(
-            &self.http,
-            &self.shared,
-            channel_id,
-            content,
-            None,
-            nonce,
-        )
-        .await
-        .map_err(classify_discord_post_error)
+        post_serenity_message_with_nonce(&self.http, &self.shared, channel_id, content, None, nonce)
+            .await
+            .map_err(classify_discord_post_error)
     }
 
     async fn post_message_with_reference_and_nonce(
@@ -640,10 +636,8 @@ impl TurnGateway for DiscordGateway {
             };
             let msg = gateway_outbound_message(channel_id, content)
                 .with_operation(OutboundOperation::Edit { message_id });
-            outbound_delivery_error(
-                deliver_outbound(&client, shared_outbound_deduper(), msg).await,
-            )
-            .map(|_| ())
+            outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
+                .map(|_| ())
         })
     }
 

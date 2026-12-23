@@ -66,7 +66,10 @@ pub(crate) struct OutboundReferenceContext {
 
 impl OutboundReferenceContext {
     pub(crate) fn reply_to(channel_id: ChannelId, message_id: MessageId) -> Self {
-        Self { channel_id, message_id }
+        Self {
+            channel_id,
+            message_id,
+        }
     }
 }
 
@@ -127,8 +130,10 @@ impl DiscordOutboundMessage {
 
     /// Structured dedup key derived from idempotency + target + operation.
     pub(crate) fn dedup_key(&self) -> OutboundDedupKey {
-        self.idempotency
-            .key_for(OutboundTargetKey::channel(self.target.get()), self.operation.into())
+        self.idempotency.key_for(
+            OutboundTargetKey::channel(self.target.get()),
+            self.operation.into(),
+        )
     }
 }
 
@@ -141,16 +146,30 @@ mod tests {
         for raw in [1, 42, u64::MAX] {
             let target = OutboundTargetKey::channel(raw);
             let intent = OutboundIntent::new(
-                "correlation", "event", "body", target, DiscordOutboundPolicy::review_notification(),
+                "correlation",
+                "event",
+                "body",
+                target,
+                DiscordOutboundPolicy::review_notification(),
             );
-            let message = DiscordOutboundMessage::from(intent)
-                .with_reference(OutboundReferenceContext::reply_to(ChannelId::new(raw), MessageId::new(raw)));
+            let message = DiscordOutboundMessage::from(intent).with_reference(
+                OutboundReferenceContext::reply_to(ChannelId::new(raw), MessageId::new(raw)),
+            );
             let key = serde_json::to_value(message.dedup_key()).unwrap();
             assert_eq!(message.target.get(), raw);
-            assert_eq!(key["target"], serde_json::json!({"kind": "channel", "channel": raw.to_string()}));
+            assert_eq!(
+                key["target"],
+                serde_json::json!({"kind": "channel", "channel": raw.to_string()})
+            );
             let reference = message.reference.unwrap();
-            assert_eq!(serde_json::to_value(reference.channel_id).unwrap(), raw.to_string());
-            assert_eq!(serde_json::to_value(reference.message_id).unwrap(), raw.to_string());
+            assert_eq!(
+                serde_json::to_value(reference.channel_id).unwrap(),
+                raw.to_string()
+            );
+            assert_eq!(
+                serde_json::to_value(reference.message_id).unwrap(),
+                raw.to_string()
+            );
         }
     }
 

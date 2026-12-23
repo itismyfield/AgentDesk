@@ -406,12 +406,7 @@ pub(super) fn write_confirmed_delivery_at(
     frontier: DeliveredCommit,
     receipt: ConfirmedDeliveryReceipt,
 ) -> Result<(), String> {
-    write_confirmed_delivery_at_with_lock_authority(
-        path,
-        frontier,
-        receipt,
-        None,
-    )
+    write_confirmed_delivery_at_with_lock_authority(path, frontier, receipt, None)
 }
 
 pub(super) fn write_confirmed_delivery_at_with_lock_authority(
