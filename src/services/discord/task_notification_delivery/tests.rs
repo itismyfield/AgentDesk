@@ -18,14 +18,14 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
             "Background command failed",
             "-# ❌ Background command failed",
         ),
-        ("stopped", "", "-# 🛑 Task stopped"),
-        ("completed", "", "-# ✅ Task completed"),
+        ("stopped", "", "-# 🛑 작업 멈춤"),
+        ("completed", "", "-# ✅ 작업 완료"),
         (
             "completed",
             "&lt;tool-use-id&gt; private",
-            "-# ✅ Task completed",
+            "-# ✅ 작업 완료",
         ),
-        ("", "", "-# 📋 Task notification"),
+        ("", "", "-# 📋 작업 알림"),
         (
             "completed",
             "Background command &quot;two\nlines&quot; ``` done",
@@ -41,6 +41,20 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
             ),
         );
         assert_eq!(event.footer_only_marker_content(), expected);
+    }
+    for (status, suffix, expected) in [
+        ("completed", "completed (exit code 0)", "✅ 끝남 · 빌드"),
+        ("failed", "failed with exit code 1", "❌ 실패 · 빌드 (코드 1)"),
+        ("failed", "failed with exit code 130", "🛑 멈춤 · 빌드"),
+        ("failed", "failed with exit code 137", "🛑 멈춤 · 빌드"),
+        ("failed", "failed with exit code 143", "🛑 멈춤 · 빌드"),
+        ("failed", "failed with exit code 144", "🛑 멈춤 · 빌드"),
+        ("failed", "failed with exit code 139", "❌ 실패 · 빌드 (코드 139)"),
+    ] {
+        let event = TaskCardEvent::from_task_prompt(4912, "claude", "fixture", &format!(
+            "<task-notification><status>{status}</status><summary>Background command &quot;빌드&quot; {suffix}</summary></task-notification>"));
+        assert_eq!(event.footer_only_marker_content(), format!("-# {expected}"));
+        assert_eq!(event.payload.render(1), format!("-# {expected}"));
     }
     let event = TaskCardEvent::from_task_prompt(
         4912,

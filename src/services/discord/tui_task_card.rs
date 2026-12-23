@@ -1293,10 +1293,10 @@ fn main() {}
         );
         assert_eq!(note.subagent_tokens.as_deref(), Some("66013"));
         let card = format_task_notification_card(&note, 0);
-        assert!(card.contains("5 tools"), "{card}");
-        assert!(card.ends_with("5 tools · ⏱ 8m 24s · 🪙 66k tok"), "{card}");
+        assert!(card.contains("도구 5회"), "{card}");
+        assert!(card.ends_with("도구 5회 · ⏱ 8m 24s · 🪙 66k 토큰"), "{card}");
         assert!(
-            !card.contains("999 tools") && !card.contains("889K"),
+            !card.contains("도구 999회") && !card.contains("889K"),
             "footer not poisoned: {card}"
         );
     }
@@ -1317,10 +1317,10 @@ fn main() {}
         assert_eq!(note.duration_ms.as_deref(), Some("504983"));
         let card = format_task_notification_card(&note, 0);
         assert!(
-            card.ends_with("5 tools · ⏱ 8m 24s · 🪙 66k tok"),
+            card.ends_with("도구 5회 · ⏱ 8m 24s · 🪙 66k 토큰"),
             "only structured usage supplies the token total: {card}"
         );
-        assert!(card.contains("5 tools"), "{card}");
+        assert!(card.contains("도구 5회"), "{card}");
         assert!(card.contains("⏱ 8m 24s"), "{card}");
     }
 

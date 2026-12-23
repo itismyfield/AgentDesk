@@ -18,7 +18,7 @@ async fn absorbed_remove_without_command_posts_once_across_restart() {
         ShadowProvider::Claude
     ));
 
-    let prompt = "계속 진행해 줘";
+    let prompt = "본문 속 <agent-message> 표식을 설명해 줘";
     append_value(
         &path,
         json!({"type":"queue-operation", "operation":"enqueue", "content":prompt}),
@@ -40,6 +40,7 @@ async fn absorbed_remove_without_command_posts_once_across_restart() {
             "peer",
             "<cross-session-message>peer message</cross-session-message>",
         ),
+        ("absorbed_mid_turn", "peer-note", r#"<agent-message from="child">메모</agent-message>"#),
         ("absorbed_mid_turn", "pending-input", prompt),
     ] {
         append_value(

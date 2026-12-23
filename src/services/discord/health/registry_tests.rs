@@ -347,12 +347,12 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
         (
             "PATCH /api/v10/channels/871401/messages/871411 ",
             "완료",
-            Some("Done (3 tools · 4s)"),
+            Some("도구 3회 · 4초"),
         ),
         (
             "PATCH /api/v10/channels/871401/messages/871412 ",
             "실패",
-            Some("3 tools · 4s"),
+            Some("도구 3회 · 4초"),
         ),
     ] {
         assert!(
@@ -360,7 +360,7 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
                 call.starts_with(path)
                     && call.contains(status)
                     && usage.is_none_or(|summary| call.contains(summary))
-                    && (status == "완료" || !call.contains("Done"))
+                    && (status == "완료" || !call.contains("완료"))
             }),
             "{calls:?}"
         );
@@ -975,7 +975,7 @@ mod subagent_card_regressions {
             assert_eq!(calls.len(), 4, "{calls:?}");
             assert!(calls[3].contains("/messages/871492") && calls[3].contains("완료"));
             assert!(
-                calls[3].contains(&format!("Done ({tools} tools")),
+                calls[3].contains(&format!("도구 {tools}회")),
                 "{calls:?}"
             );
             if rollout_first {
@@ -1648,7 +1648,7 @@ mod subagent_card_regressions {
             assert_eq!(calls.len(), 2, "{calls:?}");
             assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
             assert!(calls[1].starts_with("PATCH") && calls[1].contains("/messages/871491"));
-            assert!(calls[1].contains("완료") && calls[1].contains("Done (3 tools"));
+            assert!(calls[1].contains("완료") && calls[1].contains("도구 3회"));
             assert_eq!(
                 mock.requests_for(channel)
                     .iter()
