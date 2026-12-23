@@ -432,7 +432,7 @@ fn pane_command(
         && context.resume_start.is_none()
         && context.expected_native_session_id.is_none()
         && let Some(token) = turn.cancel.as_ref()
-        && let Some(instructions) = token.fallback_instructions(
+        && let Some((instructions, _)) = token.fallback_instructions_with_pairs(
             ProviderKind::Codex,
             settings.options.developer_instructions.as_deref(),
             turn.channel_id,
@@ -1000,6 +1000,9 @@ fn read_reply(
     session_id: String,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
+    if let Some(token) = turn.cancel.as_deref() {
+        token.observe_native_session(&session_id);
+    }
     let _ = sender.send(StreamMessage::Init {
         session_id: session_id.clone(),
         raw_session_id: Some(session_id.clone()),

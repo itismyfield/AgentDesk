@@ -27,7 +27,7 @@ tick job은 그대로 둔다. 끌 때 돌던 실행이 끝나며 켜짐으로 �
  "resource": {"guild": "<id>", "parents": ["<claude 채널>", "<codex 채널>"], "bot_set": ["<bot id>"]},
  "driver": ["/usr/bin/env", "python3", "-m", "scripts.e2e.continuous.smoke_driver", "--config", "<이 파일>"],
  "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex", "E-51/herdr"],
- "reservation": {"P": {"claude": {"turns": 3, "tokens": 300000, "time_s": 150}}},
+ "reservation": {"P": {"claude": {"turns": 4, "tokens": 400000, "time_s": 150}}},
  "budget": {"claude": {"daily_turns": 36, "daily_tokens": 2880000, "daily_time_s": 1800}},
  "occurrence_contracts": {"E-50": {"busy_basis": null, "placement": null, "operation": "clear_and_turns", "occurrence": 1}},
  "required_assertions": {"E-50": ["turns_delivered_once"]},
