@@ -3,7 +3,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::{ChannelId, Http};
 use sqlx::PgPool;
 
-use super::super::config::provider_settings::check_clear_owner;
+use super::super::session_owner::check_clear_owner;
 use super::clear_report::ClearReport;
 use crate::db::discord_audit::{self, Event};
 use crate::services::discord::SharedData;

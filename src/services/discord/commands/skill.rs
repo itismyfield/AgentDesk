@@ -117,7 +117,7 @@ async fn run_skill_slash_command(
         "stop" => {
             return super::control::run_stop(ctx).await;
         }
-        "pwd" => return super::session::run_pwd(ctx).await,
+        "pwd" => return super::pwd::run_pwd(ctx).await,
         "health" => return super::diagnostics::run_health(ctx).await,
         "status" => return super::diagnostics::run_status(ctx).await,
         "help" => {
