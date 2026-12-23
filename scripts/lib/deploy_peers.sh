@@ -368,10 +368,12 @@ echo \"\$port\"")"'')"; then
     peer_log_path="$peer_adk_rel/logs/deploy-release.cluster-${expected_repo_head}.$$.log"
     peer_manifest_path="$peer_adk_rel/runtime/release-source.json"
 
-    if [ -d "$ADK_REL/routines" ]; then
+    local routines="$ADK_REL/routines"
+    [ -z "${PARALLEL_PEER:-}" ] || routines="${ROUTINES_STAGED:-$routines}"
+    if [ -d "$routines" ]; then
         echo "▸ [peer:$peer] Syncing operator routine scripts..."
         if ! rsync -a --update -e "ssh -o ConnectTimeout=$DEPLOY_SSH_CONNECT_TIMEOUT" \
-            "$ADK_REL/routines/" "$peer:$peer_adk_rel/routines/"; then
+            "$routines/" "$peer:$peer_adk_rel/routines/"; then
             echo "✗ [peer:$peer] routine script sync failed"
             return 1
         fi
@@ -394,10 +396,12 @@ echo \"\$port\"")"'')"; then
     fi
     remote_deploy_command="${remote_cd_command} && AGENTDESK_REPO_DIR=\"\$PWD\" ${env_prelude} AGENTDESK_DEPLOY_LOG=$(printf '%q' "$peer_log_path") bash scripts/deploy-release.sh${quoted_args}"
 
+    if [ -n "${PARALLEL_PEER:-}" ]; then printf 'staged\n' >&3 || return 1; fi
     # shellcheck disable=SC2034
     PEER_LEG_LAUNCHED=1
     echo "▸ [peer:$peer] Running deploy-release.sh..."
-    if ! ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$peer" "bash -lc $(printf '%q' "$remote_deploy_command")"; then
+    if ! ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$peer" "bash -lc $(printf '%q' "$remote_deploy_command")" \
+        | sed '/^═══ Deploy Complete ═══$/s/^/[peer] /; /^═══ DEPLOY FAILED (exit=[0-9]*) ═══$/s/^/[peer] /'; then
         echo "✗ [peer:$peer] deploy-release.sh failed"
         if [ -n "$PEER_BINARY_ENV" ]; then
             _cleanup_peer_binary_on_peer "$peer" "$peer_adk_rel" "$PEER_BINARY_ENV"
@@ -444,5 +448,7 @@ _deploy_to_all_peers() {
         echo "✗ Cluster deploy: $failures peer(s) failed"
         return 1
     fi
-    echo "═══ Cluster Deploy Complete (all peer verdicts verified) ═══"
+    if [ "${SCHEMA_PEERS_FIRST_STATE:-}" != running ]; then
+        echo "═══ Cluster Deploy Complete (all peer verdicts verified) ═══"
+    fi
 }

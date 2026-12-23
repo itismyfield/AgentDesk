@@ -81,11 +81,19 @@ fn restarted_as<B: BindingEvents>(
 fn restart_count(run: impl Fn(u64) -> (&'static str, String)) -> (usize, bool) {
     let (harness, ids, bindings) = fixture(MAX_READERS + 2);
     executions(&harness, &bindings, &ids, run);
-    let (_, (mut writer, health, counts), _) = restarted(&harness, bindings);
+    let (mut sources, (mut writer, health, counts), _) = restarted(&harness, bindings.clone());
     let alarmed = active(&health).contains(&format!("tui_o:too_many_readers:{CHANNEL}"));
+    let count = *counts.lock().unwrap().last().unwrap();
+    if alarmed {
+        counts.lock().unwrap().clear();
+        let last = ids.last().unwrap();
+        bindings.commit(hop(LAST_HOP + 1, last, last));
+        sources.tend(&mut writer).unwrap();
+        assert_eq!(*counts.lock().unwrap(), [count]);
+    }
     let store = writer.store();
     assert!(ids.iter().all(|s| !store.cursor(s).unwrap().retired));
-    (*counts.lock().unwrap().last().unwrap(), alarmed)
+    (count, alarmed)
 }
 
 const LAST_HOP: u64 = MAX_READERS as u64 + 2;
@@ -223,11 +231,132 @@ fn replacement_health_reuses_the_committed_checkpoint_without_history_reads() {
     let alarmed = active(&health).contains(&format!("tui_o:too_many_readers:{CHANNEL}"));
     assert_eq!(
         (counts.lock().unwrap().last().copied(), alarmed),
-        (Some(ids.len()), true),
-        "reader health must include every open reader until the checkpoint catches up"
+        (Some(1), false),
+        "a binding notice alone is not evidence that replaced writers returned"
     );
     replacement_projection_preserves_full_checkpoint_proof(&ids[0], &ids[1]);
     replacement_projection_at_reported_history_size();
+}
+
+#[test]
+fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
+    let (harness, ids, bindings) = fixture(MAX_READERS + 2);
+    executions(&harness, &bindings, &ids, |seq| {
+        ("tmux", format!("execution-{seq}"))
+    });
+    let pending = |seq, pane: &str| {
+        let mut event = bound(
+            seq,
+            None,
+            BindingTarget::Pending {
+                payload_session_id: "waiting".into(),
+                payload_transcript_path: ids[0].path.with_file_name("waiting.jsonl"),
+            },
+            BindingCause::Startup,
+            None,
+        );
+        event.tmux_session = pane.into();
+        event
+    };
+    let last = ids.last().unwrap();
+    let rebound = |seq, pane: &str| {
+        let mut event = bound(
+            seq,
+            None,
+            BindingTarget::Source(last.clone()),
+            BindingCause::Startup,
+            None,
+        );
+        event.tmux_session = pane.into();
+        event
+    };
+    let reason = format!("tui_o:too_many_readers:{CHANNEL}");
+    let (mut sources, (mut writer, health, counts), mut deriver) =
+        restarted(&harness, bindings.clone());
+    assert_eq!(counts.lock().unwrap().last(), Some(&1));
+    bindings.commit(pending(LAST_HOP + 1, "tmux"));
+    let mut owed = VecDeque::new();
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.tend(&mut writer).unwrap();
+    assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(LAST_HOP));
+    assert_eq!(sources.reading_count(), ids.len());
+    assert!(!active(&health).contains(&reason));
+    bindings.commit(pending(LAST_HOP + 2, "pane-b"));
+    bindings.commit(rebound(LAST_HOP + 3, "tmux"));
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.tend(&mut writer).unwrap();
+    assert_eq!(
+        writer.store().binding_checkpoint().unwrap(),
+        Some(LAST_HOP + 1)
+    );
+    assert!(!active(&health).contains(&reason));
+    let late: Vec<_> = (0..MAX_READERS)
+        .map(|i| row(&format!("late-{i}"), "still writing"))
+        .collect();
+    for (source, data) in ids.iter().zip(&late) {
+        append(&source.path, &data[..data.len() / 2]);
+    }
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.tend(&mut writer).unwrap();
+    assert_eq!(counts.lock().unwrap().last(), Some(&(MAX_READERS + 1)));
+    assert!(active(&health).contains(&reason));
+    for (source, data) in ids.iter().zip(&late) {
+        append(&source.path, &data[data.len() / 2..]);
+    }
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.tend(&mut writer).unwrap();
+    assert!(active(&health).contains(&reason));
+    bindings.commit(rebound(LAST_HOP + 4, "pane-b"));
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.tend(&mut writer).unwrap();
+    assert_eq!(
+        writer.store().binding_checkpoint().unwrap(),
+        Some(LAST_HOP + 4)
+    );
+    assert_eq!(counts.lock().unwrap().last(), Some(&1));
+    assert!(!active(&health).contains(&reason));
+    let mut historical = writer.store().rotation().unwrap();
+    assert!(
+        historical
+            .successors
+            .values()
+            .all(|next| next.replaced_by.is_some())
+    );
+    for next in historical.successors.values_mut() {
+        next.replaced_by = None;
+    }
+    writer.store().write_rotation(&historical).unwrap();
+    drop((sources, writer));
+    for _ in 0..2 {
+        let (sources, (mut writer, health, counts), _) = restarted(&harness, bindings.clone());
+        assert!(
+            writer
+                .store()
+                .rotation()
+                .unwrap()
+                .successors
+                .values()
+                .all(|next| next.replaced_by.is_some())
+        );
+        assert_eq!(sources.reading_count(), ids.len());
+        assert_eq!(counts.lock().unwrap().last(), Some(&1));
+        assert!(!active(&health).contains(&reason));
+    }
 }
 
 /// A verified Codex pane where execution `n` bound only its own rollout, each under its own nonce,
@@ -348,7 +477,7 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
 
 fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &SourceId) {
     use crate::services::tui_o::store::rotation::{Rotation, Successor};
-    use crate::services::tui_o::writer::rotation::reader_count::project_replacements;
+    use crate::services::tui_o::writer::rotation::reader_count::ReplacementHistory;
 
     let scope = |mut event: BindingEvent, pane: &str, nonce: &str| {
         (event.tmux_session, event.execution_nonce) = (pane.into(), nonce.into());
@@ -401,8 +530,52 @@ fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &
     let late = resolution(3, 1, old);
     let at_hop = resolution(2, 1, old);
     let newest = scope(hop(4, old, new), "tmux", "new");
+    let adopt = scope(
+        bound(
+            4,
+            None,
+            BindingTarget::Source(new.clone()),
+            BindingCause::Startup,
+            None,
+        ),
+        "other",
+        "next",
+    );
+    let foreign = scope(adopt.clone(), "foreign", "next");
+    let repin = scope(hop(4, new, new), "other", "next");
+    let bad = scope(resolution(5, 3, new), "other", "wrong");
     type Case<'a> = (&'a str, u64, &'a [&'a BindingEvent], Option<u64>);
     let cases: &[Case<'_>] = &[
+        (
+            "not yet adopted",
+            3,
+            &[&first, &next, &waiting, &adopt],
+            None,
+        ),
+        (
+            "authoritative takeover",
+            4,
+            &[&first, &next, &waiting, &adopt],
+            Some(2),
+        ),
+        (
+            "foreign pane takeover",
+            4,
+            &[&first, &next, &waiting, &foreign],
+            None,
+        ),
+        (
+            "same-session repin",
+            4,
+            &[&first, &next, &waiting, &repin],
+            None,
+        ),
+        (
+            "bad resolution after takeover",
+            5,
+            &[&first, &next, &waiting, &adopt, &bad],
+            None,
+        ),
         ("future pending", 2, &[&first, &next, &waiting], Some(2)),
         (
             "unrelated pending",
@@ -450,14 +623,14 @@ fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &
                 ..Successor::from(new.clone())
             },
         );
-        project_replacements(&mut rotation, &history, checkpoint);
+        ReplacementHistory::new(history).project(&mut rotation, checkpoint);
         assert_eq!(rotation.successors[&key].replaced_by, expected, "{label}");
     }
 }
 
 fn replacement_projection_at_reported_history_size() {
     use crate::services::tui_o::store::rotation::{Rotation, Successor};
-    use crate::services::tui_o::writer::rotation::reader_count::project_replacements;
+    use crate::services::tui_o::writer::rotation::reader_count::ReplacementHistory;
 
     const SUCCESSORS: usize = 593;
     const PENDING: usize = 478;
@@ -521,8 +694,9 @@ fn replacement_projection_at_reported_history_size() {
         seen.execution_nonce = "new".into();
         history.push(seen);
     }
+    let count = history.len();
     let start = std::time::Instant::now();
-    project_replacements(&mut rotation, &history, CHECKPOINT);
+    ReplacementHistory::new(history).project(&mut rotation, CHECKPOINT);
     let elapsed = start.elapsed();
     assert_eq!(rotation.successors.len(), SUCCESSORS);
     assert!(
@@ -533,6 +707,6 @@ fn replacement_projection_at_reported_history_size() {
     );
     eprintln!(
         "replacement projection events={} successors={SUCCESSORS} elapsed={elapsed:?}",
-        history.len()
+        count
     );
 }
