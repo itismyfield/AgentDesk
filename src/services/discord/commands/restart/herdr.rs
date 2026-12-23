@@ -495,12 +495,20 @@ async fn resume_inner(
     if !epoch.unchanged() {
         return Err(HostedResumeError::TransitionBusy);
     }
-    let Selected::Target(target) = select(&shared, provider, channel).await else {
-        return Err(resume_refusal());
+    let agy = *provider == ProviderKind::Antigravity;
+    let target = match select(&shared, provider, channel).await {
+        Selected::Target(target) => target,
+        Selected::Vacant if agy => return Err(HostedResumeError::NoPreviousSession),
+        _ => return Err(resume_refusal()),
     };
     if target.dispatch.is_some() {
         return Err(HostedResumeError::ActiveTurn);
     }
+    let placed = target.record.location.as_ref().is_some_and(|location| {
+        location.host == "herdr"
+            && location.execution_node == request.execution_node
+            && location.endpoint_config_key == request.endpoint_key
+    });
     if target.row.session_id() != request.row_id
         || crate::domain::session_identity::tmux_name_from_session_key(&request.key).as_deref()
             != Some(&target.record.owner.logical_key)
@@ -508,11 +516,15 @@ async fn resume_inner(
             target.record.state,
             HostedState::Bound | HostedState::Retired
         )
-        || !target.record.location.as_ref().is_some_and(|location| {
-            location.host == "herdr"
-                && location.execution_node == request.execution_node
-                && location.endpoint_config_key == request.endpoint_key
-        })
+        || !(placed || agy && !target.live())
+        || agy
+            && crate::services::turn_host::expected_owner(
+                provider,
+                channel.get(),
+                Some(&request.key),
+            )
+            .as_ref()
+                != Some(&target.record.owner)
     {
         return Err(resume_refusal());
     }
@@ -524,6 +536,9 @@ async fn resume_inner(
     )
     .await
     .map_err(resume_close_error)?;
+    if agy {
+        return resume_agy(&shared, &target, &request, &epoch).await;
+    }
     let logical = target.record.owner.logical_key.clone();
     let expected_logical = logical.clone();
     let host_clear = tokio::task::spawn_blocking(move || {
@@ -621,6 +636,72 @@ async fn resume_inner(
     .map_err(resume_close_error)?;
     drop(gate);
     applied.0
+}
+
+async fn resume_agy(
+    shared: &SharedData,
+    target: &Target,
+    request: &HostedResumeRequest,
+    epoch: &Epoch,
+) -> Result<HostedResumeResult, HostedResumeError> {
+    use crate::services::{agy_acp::session_files, tui_o::writer::agy_delivery};
+    let database = |error: anyhow::Error| HostedResumeError::Database(error.to_string());
+    let clear = resume_plan::operator_clear_pg(&target.pool, &target.record.owner, request.row_id)
+        .await
+        .map_err(database)?;
+    let record = target.record.clone();
+    let (native, cwd) =
+        tokio::task::spawn_blocking(move || agy_delivery::recorded_conversation(&record))
+            .await
+            .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
+            .ok_or(HostedResumeError::NoPreviousSession)?;
+    let requested = request
+        .requested_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let real = |cwd: &str| std::fs::canonicalize(cwd).ok().filter(|cwd| cwd.is_dir());
+    if requested.is_some_and(|id| id != native)
+        || (request.requested_cwd.as_deref()).is_some_and(|wanted| real(wanted) != real(&cwd))
+    {
+        return Err(HostedResumeError::TargetTranscriptMissing(format!(
+            "this agy channel can only resume its recorded conversation {native} in {cwd}"
+        )));
+    }
+    if !session_files::is_native_session_id(&native) || real(&cwd).is_none() {
+        return Err(HostedResumeError::TargetTranscriptMissing(format!(
+            "the recorded agy conversation or its worktree is missing: {cwd}"
+        )));
+    }
+    if requested.is_none()
+        && request.current_session.as_ref() == Some(&native)
+        && request.current_cwd.as_ref() == Some(&cwd)
+    {
+        return Err(HostedResumeError::NoPreviousSession);
+    }
+    if !epoch.unchanged() {
+        return Err(HostedResumeError::TransitionBusy);
+    }
+    if !resume_plan::rebind_recorded_pg(
+        &target.pool,
+        request.row_id,
+        &target.record,
+        clear,
+        (&cwd, &native),
+    )
+    .await
+    .map_err(database)?
+    {
+        return Err(HostedResumeError::HostUnsupported(
+            "the stored agy session changed or another session holds its conversation".into(),
+        ));
+    }
+    crate::services::discord::rebind_channel_session(shared, request.channel, &cwd, &native).await;
+    Ok(HostedResumeResult {
+        cwd,
+        native,
+        auto_selected: requested.is_none(),
+    })
 }
 
 async fn prepare_resume_target(
