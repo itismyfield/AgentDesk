@@ -219,8 +219,8 @@ pub async fn recover_custody(
                         })
                         .zip(prompt.terminal_at)
                         .filter(|(started, ended)| started <= ended);
-                    let quota = if let (Some((_, ended)), Some(pool)) =
-                        (times, projection.usage_pool())
+                    let quota = if times.is_some()
+                        && let Some(pool) = projection.usage_pool()
                         && source.is_some_and(|source| source.default_usage_profile)
                         && crate::services::discord::runtime_store::usage_footer::enabled(
                             Some(pool),
@@ -231,7 +231,6 @@ pub async fn recover_custody(
                         crate::services::turn_summary_line::quota::antigravity::for_recorded_prompt(
                             pool,
                             prompt.output.model.as_ref().map(|model| model.id.as_str()),
-                            ended,
                         )
                         .await
                     } else {

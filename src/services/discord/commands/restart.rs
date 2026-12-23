@@ -70,17 +70,9 @@ pub(super) enum RestartSeedStatus {
     RetryFailed(String),
 }
 
-pub(in crate::services::discord) fn provider_supports_resume(provider: &ProviderKind) -> bool {
-    provider
-        .capabilities()
-        .is_some_and(|capabilities| capabilities.supports_resume)
-}
-
 fn restart_resume_note(provider: &ProviderKind, action: &RestartAction) -> String {
     match action {
-        RestartAction::ActiveSessionResumable { session_id }
-            if provider_supports_resume(provider) =>
-        {
+        RestartAction::ActiveSessionResumable { session_id } if provider.supports_resume() => {
             format!("대화 컨텍스트는 session_id `{session_id}`에서 `--resume`으로 이어집니다.")
         }
         RestartAction::ActiveSessionResumable { .. } => {
@@ -258,7 +250,7 @@ where
         provider,
         channel_id,
         command_name,
-        !provider_supports_resume(provider),
+        !provider.supports_resume(),
         false,
         true,
         Some((&transition, cancelled.as_ref())),

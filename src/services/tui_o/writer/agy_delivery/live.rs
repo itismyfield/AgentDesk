@@ -34,16 +34,19 @@ fn discord_body(body: &str) -> String {
     let mut copied = 0;
     let mut events = Parser::new(body).into_offset_iter();
     while let Some((event, range)) = events.next() {
-        let Event::Start(Tag::Link(LinkType::Inline, uri, _)) = event else {
+        let Event::Start(
+            Tag::Link(LinkType::Inline, uri, _) | Tag::Image(LinkType::Inline, uri, _),
+        ) = event
+        else {
             continue;
         };
         if !uri.starts_with("file://") {
             continue;
         }
         let mut label = String::new();
-        for (inner, _) in events.by_ref() {
+        for (inner, inner_range) in events.by_ref() {
             match inner {
-                Event::End(Tag::Link(..)) => break,
+                Event::End(_) if inner_range == range => break,
                 Event::Text(text) | Event::Code(text) => label.push_str(&text),
                 Event::HardBreak | Event::SoftBreak => label.push(' '),
                 _ => {}
@@ -57,6 +60,7 @@ fn discord_body(body: &str) -> String {
             && let Some(line) = position.split(['-', 'C']).next()
             && !line.is_empty()
             && line.bytes().all(|ch| ch.is_ascii_digit())
+            && !label.ends_with(&format!(":{line}"))
         {
             label.push(':');
             label.push_str(line);

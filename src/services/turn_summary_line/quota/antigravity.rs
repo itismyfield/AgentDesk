@@ -78,16 +78,14 @@ pub fn for_prompt(
 pub(crate) async fn for_recorded_prompt(
     pool: &sqlx::PgPool,
     model_id: Option<&str>,
-    ended: DateTime<Utc>,
 ) -> Option<Quota> {
     let model_id = model_id?;
     let profile = crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;
     let (data, fetched): (String, i64) = sqlx::query_as(
         "SELECT data, fetched_at FROM rate_limit_cache
-         WHERE provider = 'antigravity' AND profile_id = $1 AND fetched_at < $2",
+         WHERE provider = 'antigravity' AND profile_id = $1",
     )
     .bind(profile)
-    .bind(ended.timestamp())
     .fetch_optional(pool)
     .await
     .ok()??;
@@ -96,6 +94,6 @@ pub(crate) async fn for_recorded_prompt(
     Sample::observed(Some(profile), Some(data["buckets"].as_array()?), fetched)?.for_prompt(
         Some(profile),
         Some(model_id),
-        ended,
+        Utc::now(),
     )
 }

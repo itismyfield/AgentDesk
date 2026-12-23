@@ -114,7 +114,7 @@ fn model_picker_change_notice(
     } else {
         model_picker_submit_notice(saved, reset_pending)
     };
-    if (relaunch || !reset_pending) && super::commands::provider_supports_resume(provider) {
+    if (relaunch || !reset_pending) && provider.supports_resume() {
         notice.push_str(
             " 기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.",
         );

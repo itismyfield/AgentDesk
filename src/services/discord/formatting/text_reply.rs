@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use poise::{CreateReply, serenity_prelude as discord};
 
 use crate::services::discord::bot_runtime::Context;
+use crate::services::discord::http::dispatch_channel_message;
 
 pub fn response() -> discord::CreateInteractionResponseMessage {
     discord::CreateInteractionResponseMessage::new()
@@ -43,12 +44,9 @@ pub async fn send(ctx: Context<'_>, reply: CreateReply) -> discord::Result<Sent<
     let http = ctx.http();
     match ctx {
         poise::Context::Prefix(prefix) => {
-            let builder = reply
-                .to_prefix(prefix.msg.into())
-                .flags(discord::MessageFlags::SUPPRESS_EMBEDS);
-            Ok(Sent::Posted(
-                prefix.msg.channel_id.send_message(http, builder).await?.id,
-            ))
+            let builder = reply.to_prefix(prefix.msg.into());
+            let sent = dispatch_channel_message(http, prefix.msg.channel_id, builder).await?;
+            Ok(Sent::Posted(sent.id))
         }
         poise::Context::Application(app)
             if app.interaction_type == poise::CommandInteractionType::Autocomplete =>

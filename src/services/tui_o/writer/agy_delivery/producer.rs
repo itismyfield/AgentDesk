@@ -956,7 +956,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
                 self.channel,
                 self.overlay,
                 prompt.output.model.as_ref().map(|model| model.id.as_str()),
-                ended,
+                Utc::now(),
             )
             .await;
             let plan = self
