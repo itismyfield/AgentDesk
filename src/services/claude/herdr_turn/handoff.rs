@@ -474,7 +474,7 @@ pub(super) fn launch_planned(
             working_dir,
             (&session_id, resumed.as_ref()),
             decision.instructions(turn).as_deref(),
-            (turn.model, turn.effort),
+            (turn.model, turn.effort, turn.fast_mode),
             hook_endpoint,
             &auth,
         )
@@ -1883,6 +1883,7 @@ mod tests {
             system_prompt: None,
             model: None,
             effort: None,
+            fast_mode: None,
             hook_endpoint: None,
             cancel: Some(token),
         };

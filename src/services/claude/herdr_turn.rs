@@ -180,6 +180,7 @@ pub struct HerdrTurn<'a> {
     pub model: Option<&'a str>,
     /// The saved ultra choice takes effect when a Herdr pane starts.
     pub effort: Option<&'a str>,
+    pub fast_mode: Option<bool>,
     /// The hook receiver a launch reports to; only a launch needs it.
     pub hook_endpoint: Option<String>,
     pub cancel: Option<Arc<CancelToken>>,
