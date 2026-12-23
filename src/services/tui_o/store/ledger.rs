@@ -61,9 +61,6 @@ pub enum LedgerEntry {
     ToolImage {
         entry: Box<tool_images::ImageEntry>,
     },
-    ExactEvidence {
-        metadata: Box<crate::services::tui_o::exact_episode::EpisodeMetadata>,
-    },
     OperatorResume {
         rejected_serial: u64,
         approval_id: uuid::Uuid,
@@ -262,7 +259,6 @@ pub struct LedgerState {
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
     resolved: HashMap<SourceId, (u64, Option<Box<BoundaryEvidence>>)>,
     violation: Option<String>,
-    exact_evidence: Vec<crate::services::tui_o::exact_episode::EpisodeMetadata>,
     approvals: BTreeMap<u64, ResumeApproval>,
     input_notices: input_notices::NoticeState,
     tool_images: tool_images::ImageState,
@@ -569,12 +565,6 @@ impl LedgerState {
                         },
                     );
                 }
-            }
-            LedgerEntry::ExactEvidence { metadata } => {
-                if !metadata.supported() {
-                    self.violate("unsupported exact ledger evidence".into());
-                }
-                self.exact_evidence.push(*metadata);
             }
             LedgerEntry::ReplyTo { serial, anchor } => self.replay_reply_to(serial, anchor),
             LedgerEntry::OutputOrigin { serial, artifact } => {
