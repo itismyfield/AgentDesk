@@ -1275,7 +1275,7 @@ mod recorded_relay {
             let end = std::fs::metadata(dir.join(LOG)).unwrap().len();
             let all = rows(&dir, &id, end);
             let raw: Vec<_> = all.iter().filter_map(|row| match &row.record {
-                Record::Inbound { raw } => Some(raw.as_slice()), _ => None,
+                Record::Inbound { raw, .. } => Some(raw.as_slice()), _ => None,
             }).collect();
             assert_eq!(raw, [b"\xff\0\r\n".as_slice(), b"last"]);
             assert!(all.iter().any(|row| matches!(row.record, Record::Exit { code: Some(7), .. })));

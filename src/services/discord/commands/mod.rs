@@ -16,6 +16,8 @@ macro_rules! log_info_event {
     };
 }
 
+use crate::services::discord::text_reply;
+
 pub(in crate::services::discord) mod autocomplete;
 #[cfg(all(test, unix))]
 mod cancel_backstop_tests;
@@ -100,6 +102,7 @@ pub(in crate::services::discord) use node::{
 };
 pub(super) use receipt::cmd_usage;
 pub(super) use restart::cmd_restart;
+pub(in crate::services::discord) use restart::provider_supports_resume;
 pub(super) use session::{cmd_pwd, cmd_resume};
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
@@ -159,7 +162,7 @@ pub(in crate::services::discord) async fn enforce_slash_command_policy(
             risk = ?risk,
             "discord_command_denied"
         );
-        ctx.say(reply).await?;
+        text_reply::say(*ctx, reply).await?;
         return Ok(false);
     }
     Ok(true)

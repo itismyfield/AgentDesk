@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use std::path::PathBuf;
 
 use poise::CreateReply;
@@ -210,11 +211,10 @@ impl CommandContext for DiscordContext<'_> {
     }
     async fn reply(&self, content: String, ephemeral: bool) -> Result<(), Error> {
         if ephemeral {
-            self.0
-                .send(CreateReply::default().content(content).ephemeral(true))
+            text_reply::send(self.0, CreateReply::default().content(content).ephemeral(true))
                 .await?;
         } else {
-            self.0.say(content).await?;
+            text_reply::say(self.0, content).await?;
         }
         Ok(())
     }

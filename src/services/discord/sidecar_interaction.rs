@@ -9,6 +9,8 @@
 //! chosen `SidecarLauncher` action runs locally on the Mac that hosts this
 //! dcserver and over SSH on the other one.
 
+use crate::services::discord::text_reply;
+
 use std::future::Future;
 use std::io;
 use std::process::{Output, Stdio};
@@ -589,7 +591,7 @@ pub(super) async fn handle_sidecar_interaction(
             component
                 .edit_response(
                     ctx,
-                    serenity::EditInteractionResponse::new()
+                    text_reply::edit()
                         .content(body)
                         .components(Vec::new()),
                 )

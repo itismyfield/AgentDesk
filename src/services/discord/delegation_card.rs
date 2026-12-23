@@ -1,6 +1,8 @@
 //! Discord side of a delegation: the accept card with its `[상태]`/`[중단]` controls, and the
 //! click handler. Decisions live in `services::agents::delegation`.
 
+use crate::services::discord::text_reply;
+
 use poise::serenity_prelude as serenity;
 use serde_json::Value;
 
@@ -81,7 +83,7 @@ pub(super) async fn component(
         super::subagent_card::connect(ctx, component).await
     };
     component
-        .edit_response(ctx, serenity::EditInteractionResponse::new().content(reply))
+        .edit_response(ctx, text_reply::edit().content(reply))
         .await?;
     Ok(true)
 }

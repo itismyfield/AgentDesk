@@ -1633,6 +1633,60 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
     db.drop().await;
 }
 
+#[tokio::test]
+async fn recovering_historical_terminal_uses_recorded_eight_seconds_not_restart_clock() {
+    use crate::services::agy_acp::relay::{Action, Direction, Header, Record, fixture_log, output};
+    use serde_json::json;
+
+    for stamped in [true, false] {
+        let f = Fixture::new();
+        let root = f.root.path();
+        let dir = root.join("relay");
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let conversation = Uuid::new_v4().to_string();
+        let raw = |value| format!("{value}\n").into_bytes();
+        let end = "2024-01-01T15:00:04Z".parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        fixture_log(&dir, &header, |append| {
+            let cause = append(Record::Intent { epoch: 1, body: output::prompt_intent(f.key) });
+            let prompt = append(Record::Accepted { epoch: 1, action: Action {
+                key: output::prompt_action(f.key),
+                cause: cause.start,
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(1.into()),
+                raw: raw(json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
+                    "sessionId":conversation,"prompt":[{"type":"text","text":"original"}]}})),
+            } });
+            append(Record::WriteResult { accepted_start: prompt.start, complete: true });
+            append(Record::Inbound { terminal_at: None, raw: raw(json!({"jsonrpc":"2.0",
+                "method":"session/update","params":{"sessionId":conversation,"update":{
+                    "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}})) });
+            append(Record::Inbound { terminal_at: stamped.then_some(end),
+                raw: raw(json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})) });
+            append(Record::Seal);
+        });
+        let transcript = TranscriptSource {
+            session_key: "fixture".into(), logical_channel: 7, channel_name: None,
+            dispatch_id: None, user_text: "original".into(), channel_context: true,
+            started_at: (end - chrono::Duration::seconds(8)).to_rfc3339(),
+            default_usage_profile: false,
+        };
+        drop(LiveReplay::reserve_recorded(root, &f.gate, f.epoch(), f.lease,
+            (header.execution_nonce, &[], Some(&transcript)), None).unwrap());
+        record_custody_scan(root, [7]);
+        let port = Wire::default();
+        let effects = Effects::default();
+        for _ in 0..2 {
+            assert!(recover_custody(root, 7, (&dir, &header, None, None), &f.gate,
+                &port, &Delivery, &effects).await.unwrap());
+        }
+        let messages = port.messages.lock().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "answer");
+        assert_eq!(messages[1].content, if stamped { "-# ⏱️ 8초 (01/02 00:00)" } else { "-# ✅ 완료" });
+    }
+}
+
 async fn recover_permission_turn(source: Option<TranscriptSource>, effects: &Effects) -> String {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::session_host::HostRecovery;
@@ -1690,7 +1744,7 @@ esac"#])
         let mut prefix = crate::services::agy_acp::relay::Prefix::open(&relay_dir, &header).unwrap();
         'permission: loop {
             while let Some(entry) = prefix.next_until(end).unwrap() {
-                if let crate::services::agy_acp::relay::Record::Inbound { raw } = entry.record
+                if let crate::services::agy_acp::relay::Record::Inbound { raw, .. } = entry.record
                     && serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["method"]
                         == "session/request_permission"
                 {

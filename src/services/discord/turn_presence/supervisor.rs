@@ -939,7 +939,7 @@ impl Effects for LiveEffects {
     async fn notice(&self, channel: u64, text: String) -> Result<(), String> {
         let http = self.shared.serenity_http_or_token_fallback();
         let http = http.ok_or_else(|| "no http".to_string())?;
-        let said = ChannelId::new(channel).say(&*http, text).await;
+        let said = crate::services::discord::http::send_channel_message(&http, ChannelId::new(channel), &text).await;
         said.map(|_| ()).map_err(|error| error.to_string())
     }
 

@@ -40,6 +40,12 @@ pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };
 pub(crate) use steering::{SteerRequest, observe_steering_at_barrier};
+#[cfg(test)]
+pub(crate) fn fixture_log(dir: &Path, header: &Header, write: impl FnOnce(&mut dyn FnMut(Record) -> Span)) {
+    let mut log = journal::Journal::create(dir, header).unwrap();
+    write(&mut |record| log.append(&record).unwrap());
+}
+
 pub use transport::Controller;
 pub(crate) use transport::{
     cancel_execution, fence_steering, retire_idle, retire_quiet, submit_steering,
@@ -80,9 +86,10 @@ struct State {
 }
 
 impl State {
-    fn append(&mut self, record: Record) -> io::Result<Span> {
+    fn append(&mut self, mut record: Record) -> io::Result<Span> {
+        let frame = self.prompts.frame(&mut record);
         let pos = self.log.append(&record)?;
-        cancel::observe(&mut self.prompts, &record);
+        cancel::observe(&mut self.prompts, &record, frame.as_ref());
         self.idle
             .record(&record, pos.start, std::time::Instant::now());
         if matches!(record, Record::Inbound { .. } | Record::Intent { .. }) {
@@ -566,7 +573,7 @@ async fn capture(
         if size == 0 {
             return Ok(());
         }
-        shared.append(Record::Inbound { raw }).await?;
+        shared.append(Record::Inbound { raw, terminal_at: None }).await?;
     }
 }
 

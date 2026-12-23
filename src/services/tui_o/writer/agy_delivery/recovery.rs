@@ -204,13 +204,29 @@ pub async fn recover_custody(
                         StoreError::Rejected(format!("agy thinking edit held: {error:?}"))
                     })?;
                 if prompt.terminal.is_some() {
+                    let source = live.transcript.as_ref();
+                    let times = source
+                        .and_then(|source| {
+                            source.started_at.parse::<chrono::DateTime<chrono::Utc>>().ok()
+                                .or_else(|| crate::services::turn_summary_line::quota::legacy_started(&source.started_at))
+                        })
+                        .zip(prompt.terminal_at)
+                        .filter(|(started, ended)| started <= ended);
+                    let quota = match (times, projection.usage_pool()) {
+                        (Some((_, ended)), Some(pool)) if source.is_some_and(|s| s.default_usage_profile) => {
+                            super::producer::default_footer_quota(
+                                pool, channel, prompt.output.model.as_ref().map(|model| model.id.as_str()), ended,
+                            ).await
+                        }
+                        _ => None,
+                    };
                     let members = projection
                         .steering_members(key, execution)
                         .await
                         .map_err(StoreError::Rejected)?;
                     plan = Some(
                         activity
-                            .seal(&prompt, None, &members, None)
+                            .seal(&prompt, times, &members, quota)
                             .map_err(|error| {
                                 StoreError::Rejected(format!("agy source seal held: {error:?}"))
                             })?,

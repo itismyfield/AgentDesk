@@ -240,7 +240,7 @@ impl DiscordPort for GatewayPort {
         let nonce = self.nonce.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
         async move {
-            let message = serenity::CreateMessage::new()
+            let message = crate::services::discord::http::text_message()
                 .content(content)
                 .allowed_mentions(
                     crate::services::message_outbox::mentions::relay_allowed_mentions(),

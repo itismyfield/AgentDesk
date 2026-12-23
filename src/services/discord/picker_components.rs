@@ -1,3 +1,5 @@
+use crate::services::discord::text_reply;
+
 use poise::serenity_prelude as serenity;
 
 use super::Error;
@@ -20,7 +22,7 @@ pub(super) async fn ephemeral_reply(
         .create_response(
             ctx,
             serenity::CreateInteractionResponse::Message(
-                serenity::CreateInteractionResponseMessage::new()
+                text_reply::response()
                     .content(message)
                     .ephemeral(true),
             ),

@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use std::sync::Arc;
 
 use poise::CreateReply;
@@ -99,7 +100,7 @@ async fn create_model_picker_forum_post(
             &ctx.http,
             serenity::CreateForumPost::new(
                 format!("Model Picker • {}", provider.display_name()),
-                serenity::CreateMessage::new().content(format!(
+                crate::services::discord::http::text_message().content(format!(
                     "Interactive model picker for <#{}>",
                     target_channel_id.get()
                 )),
@@ -135,7 +136,7 @@ async fn run_model_command(ctx: Context<'_>) -> Result<(), Error> {
             provider = ctx.data().provider.as_str(),
             status = "unsupported",
         );
-        ctx.say("Model override is unavailable for this channel’s provider.")
+        text_reply::say(ctx, "Model override is unavailable for this channel’s provider.")
             .await?;
         return Ok(());
     }
@@ -157,7 +158,7 @@ async fn run_model_command(ctx: Context<'_>) -> Result<(), Error> {
                 user_id,
             )
             .await?;
-            ctx.send(CreateReply::default().ephemeral(true).content(format!(
+            text_reply::send(ctx, CreateReply::default().ephemeral(true).content(format!(
                 "This forum parent cannot host the picker directly. I sent it to <#{}>.",
                 posted.channel_id.get()
             )))

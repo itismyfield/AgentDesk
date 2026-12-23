@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use super::super::prompt_builder::system_prompt_audit;
 use super::super::{Context, Error, check_auth};
 use crate::db::provider_session_prompts;
@@ -105,7 +106,7 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
     )
     .await
     {
-        ctx.say("이 명령을 사용할 권한이 없어요.").await?;
+        text_reply::say(ctx, "이 명령을 사용할 권한이 없어요.").await?;
         return Ok(());
     }
     let channel = ctx.channel_id();
@@ -130,11 +131,11 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
     )
     .await?
     else {
-        ctx.say("현재 provider 세션이 없어요.").await?;
+        text_reply::say(ctx, "현재 provider 세션이 없어요.").await?;
         return Ok(());
     };
     if !provider.is_supported() {
-        ctx.say("이 provider의 시스템 프롬프트는 지원하지 않아요.")
+        text_reply::say(ctx, "이 provider의 시스템 프롬프트는 지원하지 않아요.")
             .await?;
         return Ok(());
     }
@@ -147,7 +148,7 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
     )
     .await?;
     for message in inspection.messages(&session, historical) {
-        ctx.send(
+        text_reply::send(ctx,
             poise::CreateReply::default()
                 .content(message)
                 .ephemeral(false),

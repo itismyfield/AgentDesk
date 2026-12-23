@@ -15,7 +15,7 @@ pub async fn send_long_message_ctx(ctx: Context<'_>, text: &str) -> Result<(), E
             total_chunks = 1usize,
             "discord send single"
         );
-        ctx.say(text).await?;
+        text_reply::say(ctx, text).await?;
         return Ok(());
     }
 
@@ -31,7 +31,7 @@ pub async fn send_long_message_ctx(ctx: Context<'_>, text: &str) -> Result<(), E
             "discord send chunk"
         );
         if i == 0 {
-            ctx.say(chunk).await?;
+            text_reply::say(ctx, chunk).await?;
         } else {
             tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
             super::super::http::dispatch_channel_message(
@@ -78,7 +78,7 @@ pub async fn send_long_message_reply_ctx(ctx: Context<'_>, text: &str) -> Result
         if i > 0 {
             tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
         }
-        ctx.send(reply).await?;
+        text_reply::send(ctx, reply).await?;
     }
 
     Ok(())

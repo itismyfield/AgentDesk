@@ -805,7 +805,19 @@ pub async fn footer_quota(
     model: Option<&str>,
     now: DateTime<Utc>,
 ) -> Option<Quota> {
-    if !overlay.is_default() || !usage_footer::enabled(Some(pool), channel).await {
+    if !overlay.is_default() {
+        return None;
+    }
+    default_footer_quota(pool, channel, model, now).await
+}
+
+pub(super) async fn default_footer_quota(
+    pool: &PgPool,
+    channel: u64,
+    model: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<Quota> {
+    if !usage_footer::enabled(Some(pool), channel).await {
         return None;
     }
     crate::services::turn_summary_line::quota::antigravity::for_prompt(
@@ -950,7 +962,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             let members = crate::services::agy_acp::steering::members(self.pool, key, execution)
                 .await
                 .map_err(problem)?;
-            let ended = Utc::now();
+            let ended = prompt.terminal_at.unwrap_or_else(Utc::now);
             let quota = footer_quota(
                 self.pool,
                 self.channel,

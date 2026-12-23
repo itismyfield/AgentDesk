@@ -52,10 +52,10 @@ pub(super) enum PromptStopProgress {
     Writing(tokio::sync::watch::Receiver<Progress>),
 }
 
-pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
-    let (sent, raw) = match record {
-        Record::Accepted { action, .. } => (true, &action.raw),
-        Record::Inbound { raw } => (false, raw),
+pub(super) fn observe(prompts: &mut Prompts, record: &Record, message: Option<&Value>) {
+    let sent = match record {
+        Record::Accepted { .. } => true,
+        Record::Inbound { .. } => false,
         Record::WriteResult { accepted_start, .. } => {
             if let Some(CancelWrite::Pending(start)) = &prompts.stopping
                 && start == accepted_start
@@ -66,7 +66,7 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
         }
         _ => return,
     };
-    let Ok(message) = serde_json::from_slice::<Value>(raw) else {
+    let Some(message) = message else {
         return;
     };
     if let Some(id) = message["id"].as_u64() {
@@ -97,13 +97,28 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
                     });
                 }
             }
-        } else if rpc::exact_prompt_terminal(&message) {
+        } else if rpc::exact_prompt_terminal(message) {
             prompts.active.remove(&id);
         }
     }
 }
 
 impl Prompts {
+    pub(super) fn frame(&self, record: &mut Record) -> Option<Value> {
+        match record {
+            Record::Accepted { action, .. } => serde_json::from_slice(&action.raw).ok(),
+            Record::Inbound { raw, terminal_at } => {
+                let frame: Value = serde_json::from_slice(raw).ok()?;
+                if frame["id"].as_u64().is_some_and(|id| self.active.contains_key(&id))
+                    && rpc::exact_prompt_terminal(&frame)
+                {
+                    *terminal_at = Some(chrono::Utc::now());
+                }
+                Some(frame)
+            }
+            _ => None,
+        }
+    }
     pub(super) fn owns_cancel(&self, id: u64) -> bool {
         self.stopping.is_some()
             && !self.active.is_empty()

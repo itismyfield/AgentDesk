@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use poise::CreateReply;
 
 use super::super::sidecar_interaction::{
@@ -23,7 +24,7 @@ pub(in crate::services::discord) async fn cmd_sidecar(ctx: Context<'_>) -> Resul
     };
     let components = build_sidecar_components(&devices, local_mac, None);
     if components.is_empty() {
-        ctx.send(
+        text_reply::send(ctx,
             CreateReply::default()
                 .ephemeral(true)
                 .content("등록된 Sidecar 호스트가 없습니다."),
@@ -32,8 +33,7 @@ pub(in crate::services::discord) async fn cmd_sidecar(ctx: Context<'_>) -> Resul
         return Ok(());
     }
 
-    let posted = ctx
-        .send(
+    let posted = text_reply::send(ctx,
             CreateReply::default()
                 .ephemeral(true)
                 .content(
@@ -42,9 +42,9 @@ pub(in crate::services::discord) async fn cmd_sidecar(ctx: Context<'_>) -> Resul
                 .components(components),
         )
         .await?
-        .into_message()
+        .id()
         .await?;
 
-    remember_sidecar_pending(posted.id, user_id, local_mac.map(str::to_owned), devices);
+    remember_sidecar_pending(posted, user_id, local_mac.map(str::to_owned), devices);
     Ok(())
 }
