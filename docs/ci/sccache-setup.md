@@ -165,15 +165,11 @@ action's post step inherits `continue-on-error`, so its `--show-stats` call cann
 the job either; the per-job `sccache stats` steps already end in `|| true`.
 
 An uncached build is slower: job and step `timeout-minutes` still apply, so a fallback
-run that exceeds them fails as a timeout, not silently. The `rust_tests` workers' ripgrep
-install has the same shape: `taiki-e/install-action` with `continue-on-error`, then the
-runner package manager (apt-get, brew or choco) with a `::warning`, then an unconditional
-`rg --version` that still fails the job if both installs failed.
+run that exceeds them fails as a timeout, not silently.
 
 `scripts/check-ci-runner-hardening.sh` (`validate_tool_download_fallbacks`) rejects a
-direct `mozilla-actions/sccache-action` step in `ci-pr.yml`, any change to the action's
-two steps or to the variables it clears, and a ripgrep install without its gated
-fallback and the `rg --version` check.
+direct `mozilla-actions/sccache-action` step in `ci-pr.yml` or any change to the sccache
+setup, its fallback, or the variables it clears.
 
 ### 2.4 Build token wrapper (campaign build path)
 

@@ -438,6 +438,15 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/nextest")
         self.assertEqual(upload["with"].get("compression-level"), 0)
 
+    def test_rust_test_jobs_do_not_install_or_require_ripgrep(self) -> None:
+        setup = yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text())["runs"]["steps"]
+        self.assertNotRegex(json.dumps(setup), r"\b(?:rg|ripgrep)\b")
+        for path, names in ((MAIN_WORKFLOW, ("rust_tests",)), (NIGHTLY_WORKFLOW, ("full_macos", "full_windows", "rust_tests"))):
+            jobs = yaml.safe_load(path.read_text())["jobs"]
+            for name in names:
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertNotRegex(json.dumps(jobs[name]["steps"]), r"\b(?:rg|ripgrep)\b")
+
     def test_pr_nextest_connection_matches_the_runner_postgres_port(self) -> None:
         action = yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8"))
         setup = next(step["run"] for step in action["runs"]["steps"]
@@ -2157,10 +2166,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
         worker_setup = (REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8")
-        no_ripgrep_fallback = re.sub(r"(?ms)^    - name: Install ripgrep from the OS package manager\n.*?(?=^    - name:)",
-                                    "", worker_setup, count=1)
-        self.assertNotEqual(no_ripgrep_fallback, worker_setup)
-        rejected = self.run_hardening_fixture(workflow, extra_files={str(PR_NEXTEST_SETUP): no_ripgrep_fallback})
+        no_pg_start = worker_setup.replace("./scripts/ci/postgres-service.sh start", "true")
+        self.assertNotEqual(no_pg_start, worker_setup)
+        rejected = self.run_hardening_fixture(workflow, extra_files={str(PR_NEXTEST_SETUP): no_pg_start})
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn(f"{PR_NEXTEST_SETUP} content hash mismatch", rejected.stderr)
 
@@ -2173,25 +2181,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
              "must preserve fail-closed giant-file selector and evidence wiring across every script-check shard"),
             ("lint", "Setup sccache", None, "", 'job lint must retain exactly one "Setup sccache" step using'),
         ))
-
-        # Exercise the workflow fallback independently of the pinned worker setup action.
-        main_worker = job_block(MAIN_WORKFLOW.read_text(encoding="utf-8"), "rust_tests")
-        install = step_block(main_worker, "Install ripgrep")
-        fallback = step_block(main_worker, "Install ripgrep from the OS package manager")
-        require = step_block(main_worker, "Require ripgrep")
-        prefix = (
-            "\n  ripgrep_probe:\n"
-            "    runs-on: ubuntu-24.04\n"
-            "    if: ${{ !github.event.pull_request.draft }}\n"
-            "    steps:\n"
-        )
-        for steps, reason in (
-            (install.replace("        id: ripgrep\n", "") + fallback + require, "must set an id and continue-on-error"),
-            (install + require, "must be followed by a warning package-manager fallback"),
-            (install + fallback, "must be followed by an unconditional rg --version step"),
-        ):
-            with self.subTest(diagnostic=reason):
-                self.assert_hardening_fixture_rejected(reason, workflow.rstrip() + "\n" + prefix + steps)
 
     def test_hardening_requires_main_hosted_sccache_fallback(self) -> None:
         jobs = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -2241,7 +2230,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, (
             ("rust_build", "Setup sccache", "        timeout-minutes: 3\n", "", "must retain exactly one"),
             ("reuse_pr_sweep", None, "        timeout-minutes: 2\n", "", "main must retain the exact PR sweep verifier"),
-            ("rust_tests", "Install ripgrep", "        timeout-minutes: 2\n", "", "main rust_tests must retain the full sweep job"),
+            ("rust_tests", "Verify archive and plan", "          BASH_ENV: /dev/null\n", "", "main rust_tests must retain the full sweep job"),
         ))
         self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, (
             ("test_non_lib", "Build uncached after setup timeout", None, "", "must retain exactly one"),
