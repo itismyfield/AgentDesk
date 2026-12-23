@@ -78,7 +78,7 @@ impl SubagentSource {
             }
     }
 
-    fn outcome(self) -> Option<&'static str> {
+    fn outcome(mut self) -> Option<&'static str> {
         use super::subagent_events::{Event, read_events};
         let mut offset = self.offset;
         loop {
@@ -93,10 +93,15 @@ impl SubagentSource {
                     agent,
                     notice_uuid,
                     success,
+                    waiting,
                     ..
                 } = event
                     && self.matches_end(tool.as_deref(), agent.as_deref(), notice_uuid.is_some())
                 {
+                    if waiting {
+                        self.resumed = false;
+                        continue;
+                    }
                     return Some(if success { "완료" } else { "실패" });
                 }
             }
