@@ -14,6 +14,7 @@ use poise::serenity_prelude::Http;
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::*;
@@ -85,7 +86,7 @@ struct Bots {
     http: Arc<Http>,
     started: UnboundedSender<Turn>,
     busy: Arc<AtomicBool>,
-    stalled: bool,
+    stalled: watch::Sender<bool>,
 }
 
 impl RoutineBotHttpPort for Bots {
@@ -131,9 +132,8 @@ impl RoutineBotHttpPort for Bots {
                 channel: request.channel_id,
                 prompt: request.prompt,
             })?;
-            if self.stalled {
-                std::future::pending::<()>().await;
-            }
+            let mut stalled = self.stalled.subscribe();
+            stalled.wait_for(|stalled| !stalled).await?;
             Ok(RoutineTurnStartOutcome { turn_id, status })
         })
     }
@@ -200,7 +200,7 @@ pub(super) struct World {
     pub site: Site,
     pub tools: tempfile::TempDir,
     pub node: &'static str,
-    pub stalled: bool,
+    pub stalled: watch::Sender<bool>,
     pub busy: Arc<AtomicBool>,
     pub deleted: Arc<AtomicU64>,
     pub parent: Option<u64>,
@@ -312,7 +312,7 @@ impl World {
             site,
             tools,
             node: "here",
-            stalled: false,
+            stalled: watch::Sender::new(false),
             busy: Arc::default(),
             deleted,
             parent: Some(4),
@@ -336,7 +336,7 @@ impl World {
             http: self.discord.http.clone(),
             started: self.started.clone(),
             busy: self.busy.clone(),
-            stalled: self.stalled,
+            stalled: self.stalled.clone(),
         })
     }
 

@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
+use tokio::sync::watch;
+
 use super::world::{PASSED, SOON, World, headless, pending, reasons, thread};
 use super::*;
 use crate::services::discord::pg_wakeup::FALLBACK;
@@ -138,11 +140,11 @@ async fn a_restart_never_starts_the_same_run_twice_pg() {
     world.project("code", thread()).await;
     world.add("code", "fix", "초안").await;
 
-    world.stalled = true;
+    world.stalled = watch::Sender::new(true);
     let killed = world.serve(FALLBACK);
     let handed = world.turn().await;
     drop(killed);
-    world.stalled = false;
+    world.stalled = watch::Sender::new(false);
     let killed = world.serve(FALLBACK);
     let turn = world.turn().await;
     assert_eq!(

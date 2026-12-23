@@ -145,7 +145,9 @@ impl Engine {
         let agent = by.agent.as_deref().unwrap_or_default();
         let threads: Vec<_> = thread_of(run).iter().map(u64::to_string).collect();
         let receipt = turns::find_origin_receipt(&self.pool, &origin(run), agent, &threads).await;
-        Ok(receipt?.is_some())
+        let over = receipt?.is_some();
+        let now = runs::get(&self.pool, run.id).await?;
+        Ok(over && now.check_after == run.check_after && now.verdict == run.verdict)
     }
 
     async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> Result<()> {

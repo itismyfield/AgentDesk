@@ -317,9 +317,15 @@ async fn a_turn_may_ask_a_person_and_look_again_later_pg() {
     world.decide(&question, Some("b")).await;
 
     let turn = world.turn().await;
+    let started = |run: &Value| run["state"] == "started";
+    world.until(&turn.run(), "run", started).await;
+    world.stalled.send_replace(true);
+    world.add("code", "early", "초안").await;
+    world.turn().await;
     let later = json!({"status": "pending", "check_after_s": 1, "reason": "아직 이릅니다"});
     world.report(&turn, later).await;
     world.leave(&turn).await;
+    world.stalled.send_replace(false);
     let again = world.turn().await;
     assert_eq!((again.run(), again.channel), (turn.run(), first.channel));
     let head = again.prompt.lines().next().unwrap();
