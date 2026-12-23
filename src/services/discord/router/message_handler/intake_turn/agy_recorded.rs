@@ -419,6 +419,8 @@ impl Start {
         error: String,
     ) -> StartResult {
         if matches!(self, Self::Headless(_))
+            || state.silent_turn
+            || state.delivery_bot.is_some()
             || crate::services::provider::cancel_requested(Some(cancel.as_ref()))
         {
             crate::services::discord::mailbox_finish::unwind_unstarted_turn(

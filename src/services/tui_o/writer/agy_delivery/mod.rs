@@ -316,13 +316,8 @@ impl<'a> Replay<'a> {
                     .await
             }
             Some(Stage::Settle) => {
-                let outcome = self.plan.outcome();
+                let plan = self.plan;
                 let transcript = state.live.as_ref().and_then(|live| live.transcript.clone());
-                let body = self.plan.done_body();
-                let seal = (
-                    &self.plan.stamp().recorded.steered[..],
-                    self.plan.fingerprint,
-                );
                 let live = state
                     .live
                     .as_ref()
@@ -330,14 +325,16 @@ impl<'a> Replay<'a> {
                 let execution = live.as_ref().map(|(execution, _)| *execution);
                 self.project(
                     async {
-                        if let Some((execution, inputs)) = &live {
+                        if plan.last_seq > 0
+                            && let Some((execution, inputs)) = &live
+                        {
                             projection
                                 .confirm_delivery(
                                     lease,
                                     (*execution, inputs, transcript.as_ref()),
-                                    outcome,
-                                    body,
-                                    seal,
+                                    plan.outcome(),
+                                    plan.done_body(),
+                                    (&plan.stamp().recorded.steered[..], plan.fingerprint),
                                 )
                                 .await?;
                         }
