@@ -1,4 +1,4 @@
-if run_check e2e "Check generated documentation at PR head"; then
+if run_check guards "Check generated documentation at PR head"; then
 if [[ ${GFP_EVENT_NAME:-} == pull_request ]]; then
 (
   worktree="${RUNNER_TEMP:+$RUNNER_TEMP/landing-regen-head}"
