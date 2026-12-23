@@ -505,38 +505,35 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         finally:
             driver._disarm_phase_deadline(previous)  # noqa: SLF001
 
-    @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
-    def test_phase_deadline_reports_selected_scenario(self):
+    def _expired_e50_report(self, cell, deadline_option, seconds):
         def expire_during_lease(*_args, **_kwargs):
             signal.raise_signal(signal.SIGALRM)
 
         with tempfile.TemporaryDirectory() as output, patch.object(driver.lease, "acquire", side_effect=expire_during_lease):
             argv = [
-                "run_tui_relay.py", "--cell", "claude-pipe", "--channel-id", "99",
+                "run_tui_relay.py", "--cell", cell, "--channel-id", "99",
                 "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                "--filter", "E-50", "--phase-deadline-s", "120", "--output", output,
+                "--filter", "E-50", deadline_option, str(seconds), "--output", output,
             ]
             with patch.object(sys, "argv", argv):
                 self.assertEqual(driver.main(), 1)
-            report = json.loads((Path(output) / "report.claude-pipe.json").read_text())
+            report = json.loads((Path(output) / f"report.{cell}.json").read_text())
         row, = report["scenarios"]
+        return row
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
+    def test_phase_deadline_reports_selected_scenario(self):
+        row = self._expired_e50_report("claude-pipe", "--phase-deadline-s", 120)
         self.assertIn("E-50 phase exceeded", row["reason"])
         self.assertNotIn("E-35", row["reason"])
         self.assertEqual(row["id"], "E-50")
 
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
     def test_e50_phase_deadline_is_sixty_seconds_per_scenario_turn(self):
         for cell, seconds in (("claude-pipe", 240), ("claude-herdr", 300)):
-            with self.subTest(cell=cell), tempfile.TemporaryDirectory() as output, \
-                    patch.object(driver, "_arm_phase_deadline", return_value=None) as arm, \
-                    patch.object(driver.lease, "acquire", side_effect=RuntimeError("stop after arming")):
-                argv = [
-                    "run_tui_relay.py", "--cell", cell, "--channel-id", "99",
-                    "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                    "--filter", "E-50", "--phase-deadline-per-turn-s", "60", "--output", output,
-                ]
-                with patch.object(sys, "argv", argv):
-                    driver.main()
-                self.assertEqual([call.args[0] for call in arm.call_args_list], [seconds])
+            with self.subTest(cell=cell):
+                row = self._expired_e50_report(cell, "--phase-deadline-per-turn-s", 60)
+                self.assertEqual(row["reason"], f"E-50 phase exceeded {seconds}s")
 
 
 if __name__ == "__main__":
