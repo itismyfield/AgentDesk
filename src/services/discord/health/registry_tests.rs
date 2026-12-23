@@ -687,7 +687,7 @@ mod subagent_card_regressions {
                     let body: Value =
                         serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
                     assert!(body.get("content").is_none(), "{call}");
-                    assert_eq!(body["flags"], 1 << 15, "{call}");
+                    assert_eq!(body["flags"], (1 << 15) | 4, "{call}");
                     let card = &body["components"][0];
                     let parts = &card["components"];
                     assert_eq!(
