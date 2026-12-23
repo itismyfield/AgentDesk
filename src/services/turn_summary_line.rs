@@ -1,12 +1,13 @@
 //! The same bounded terminal summary is shared by O and Legacy delivery.
 
+use crate::domain::provider_error::{claude_result_error, has_account_quota_marker};
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
 mod provider_error_presentation;
 pub(crate) use provider_error_presentation::codex_terminal_notice;
 pub use provider_error_presentation::{
-    PROVIDER_FAILURE_SUMMARY, claude_failure, explicit_account_limit, quota_summary,
+    PROVIDER_FAILURE_SUMMARY, explicit_account_limit, quota_summary,
 };
 pub mod quota;
 
@@ -16,6 +17,28 @@ pub enum Outcome {
     Cancelled,
     Failed,
     AccountLimited,
+}
+
+pub fn claude_failure(row: &serde_json::Value) -> Option<Outcome> {
+    let is_quota = match row["type"].as_str()? {
+        "assistant" if row["isApiErrorMessage"] == true => {
+            row["isSidechain"] != true
+                && row["message"]["stop_reason"] != "refusal"
+                && row["message"]["content"].as_array().is_some_and(|blocks| {
+                    blocks.iter().any(|block| {
+                        block["type"] == "text"
+                            && block["text"].as_str().is_some_and(has_account_quota_marker)
+                    })
+                })
+        }
+        "result" => has_account_quota_marker(&claude_result_error(row)?),
+        _ => return None,
+    };
+    Some(if is_quota {
+        Outcome::AccountLimited
+    } else {
+        Outcome::Failed
+    })
 }
 
 #[derive(Default)]

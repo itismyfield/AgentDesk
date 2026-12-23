@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::{
-    claude_result_error, has_account_quota_marker, is_codex_quota_code,
+    has_account_quota_marker, is_codex_quota_code,
 };
 
 mod quota_reset;
@@ -26,28 +26,6 @@ fn codex_account_limit(provider: &str, diagnostic: &str) -> bool {
         && diagnostic
             .split(|value: char| !(value.is_ascii_alphanumeric() || value == '_'))
             .any(is_codex_quota_code)
-}
-
-pub fn claude_failure(row: &serde_json::Value) -> Option<super::Outcome> {
-    let is_quota = match row["type"].as_str()? {
-        "assistant" if row["isApiErrorMessage"] == true => {
-            row["isSidechain"] != true
-                && row["message"]["stop_reason"] != "refusal"
-                && row["message"]["content"].as_array().is_some_and(|blocks| {
-                    blocks.iter().any(|block| {
-                        block["type"] == "text"
-                            && block["text"].as_str().is_some_and(has_account_quota_marker)
-                    })
-                })
-        }
-        "result" => has_account_quota_marker(&claude_result_error(row)?),
-        _ => return None,
-    };
-    Some(if is_quota {
-        super::Outcome::AccountLimited
-    } else {
-        super::Outcome::Failed
-    })
 }
 
 pub fn quota_summary(
