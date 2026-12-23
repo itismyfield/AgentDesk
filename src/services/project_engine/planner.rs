@@ -330,12 +330,13 @@ impl Engine {
                 continue;
             }
             let mut conn = self.pool.acquire().await?;
-            for session in runs::sessions(&mut conn, &project.id).await? {
+            let sessions = runs::sessions(&mut conn, &project.id).await?;
+            drop(conn);
+            for session in sessions {
                 if let Err(error) = internal_api::close_session(&session, "project stopped").await {
                     tracing::warn!(project = %project.id, %error, "project session not closed");
                 }
             }
-            drop(conn);
             runs::close_down(&self.pool, &project.id).await?;
         }
         Ok(())

@@ -150,9 +150,16 @@ pub(super) async fn sync_sub_issues(
         let Some(umbrella) = umbrella.filter(|_| project.status != ProjectStatus::Archived) else {
             continue;
         };
-        let mut listed = issue(adapter, CHILDREN, repo, umbrella).await?;
-        let children: Nodes<Child> = serde_json::from_value(listed["subIssues"].take())?;
-        for child in children.nodes {
+        let reading = async {
+            let mut listed = issue(adapter, CHILDREN, repo, umbrella).await?;
+            let children: Nodes<Child> = serde_json::from_value(listed["subIssues"].take())?;
+            anyhow::Ok(children.nodes)
+        };
+        let children = reading.await.unwrap_or_else(|error| {
+            tracing::warn!(project = %project.id, umbrella, %error, "umbrella issue not read");
+            Vec::new()
+        });
+        for child in children {
             if let Err(error) = follow(pool, workspaces, &project, &child).await {
                 let (project, issue) = (&project.id, child.number);
                 tracing::warn!(project, issue, %error, "sub-issue not followed");
@@ -308,27 +315,31 @@ async fn move_parents(pool: &PgPool, repo: &str, adapter: &dyn GitHubAdapter) ->
     .await?;
     for (uid, pending, home, umbrella) in moved {
         let number = pending["issue"].as_i64().unwrap_or_default();
-        let child = issue(adapter, PARENT, repo, number).await?;
-        let now = &child["parent"];
-        let (change, parent) = match home.zip(umbrella) {
-            Some((home, umbrella)) => (
-                ADOPT,
-                issue(adapter, PARENT, &home, umbrella).await?["id"].take(),
-            ),
-            None => (RELEASE, now["id"].clone()),
+        let moving = async {
+            let child = issue(adapter, PARENT, repo, number).await?;
+            let now = &child["parent"];
+            let (change, parent) = match home.zip(umbrella) {
+                Some((home, umbrella)) => (
+                    ADOPT,
+                    issue(adapter, PARENT, &home, umbrella).await?["id"].take(),
+                ),
+                None => (RELEASE, now["id"].clone()),
+            };
+            let left = change == RELEASE && now["number"] != pending["from"];
+            let ids = parent.as_str().zip(child["id"].as_str());
+            if let Some((parent, child)) = ids.filter(|_| !left) {
+                let fields = [("parent", parent.to_owned()), ("child", child.to_owned())];
+                graphql(adapter, change, &fields).await?;
+            }
+            let done = "UPDATE project_items SET pending_parent = NULL
+                        WHERE uid = $1 AND pending_parent = $2";
+            let done = sqlx::query(done).bind(uid).bind(&pending);
+            done.execute(pool).await?;
+            anyhow::Ok(())
         };
-        let left = change == RELEASE && now["number"] != pending["from"];
-        if let Some((parent, child)) = parent.as_str().zip(child["id"].as_str()).filter(|_| !left) {
-            let fields = [("parent", parent.to_owned()), ("child", child.to_owned())];
-            graphql(adapter, change, &fields).await?;
+        if let Err(error) = moving.await {
+            tracing::warn!(repo, issue = number, %error, "sub-issue not moved");
         }
-        let done =
-            "UPDATE project_items SET pending_parent = NULL WHERE uid = $1 AND pending_parent = $2";
-        sqlx::query(done)
-            .bind(uid)
-            .bind(pending)
-            .execute(pool)
-            .await?;
     }
     Ok(())
 }

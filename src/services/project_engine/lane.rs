@@ -86,7 +86,7 @@ pub(super) async fn settle(
         return end(pool, config, run, Outcome::Cancelled, "중단했습니다.").await;
     }
     let heard = work::feedback(&open.case, run).len();
-    let told = run.evidence["told"].as_u64();
+    let (told, said) = (run.evidence["told"].as_u64(), &run.evidence["say"]);
     let say = |say: &str, asked: bool| {
         let say = say.to_owned();
         mark(pool, config, run, move |run, _| {
@@ -99,9 +99,11 @@ pub(super) async fn settle(
     if late && !cancel && status != "pending" {
         return say("늦게 도착한 이유가 더 있습니다. 함께 고치세요.", asked).await;
     }
-    if told.is_none() || !run.evidence["say"].is_null() {
+    if told.is_none() || !said.is_null() {
         mark(pool, config, run, |run, _| {
-            run.evidence["say"] = Value::Null;
+            if run.evidence["say"] == *said {
+                run.evidence["say"] = Value::Null;
+            }
             run.evidence["told"] = json!(told.unwrap_or(heard as u64));
         })
         .await?;

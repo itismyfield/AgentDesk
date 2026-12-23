@@ -404,7 +404,7 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     let body = json!({"project": project, "pipeline": files});
     site.done("POST", "/projects", body).await;
     let mut kept = Vec::new();
-    for name in ["made", "given", "loose", "fresh"] {
+    for name in ["made", "given", "pinned", "loose", "fresh"] {
         let path = format!("/project-artifacts?name={name}");
         let stored = site.raw(Method::PUT, &path, true, Body::from(name)).await;
         let hash = stored.json()["artifact"]["hash"].take();
@@ -415,13 +415,15 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     site.done("PUT", "/projects/doc/stages/land/owner", owner)
         .await;
     let item = json!({
-        "id": "fix", "title": "고침", "priority": "1", "input": {"picture": kept[1].0},
+        "id": "fix", "title": "고침", "priority": "1", "input": {"picture": kept[2].0},
         "acceptance": [{"id": "done", "text": "된다"}]});
     site.done("POST", "/projects/doc/items", item).await;
     let start = json!({"stage": "land"});
     let run = site
         .done("POST", "/projects/doc/items/fix/runs", start)
         .await;
+    let changed = json!({"expected_revision": 1, "input": {"picture": kept[1].0}});
+    site.done("PATCH", "/projects/doc/items/fix", changed).await;
     let path = format!(
         "/project-runs/{}/result",
         run["run"]["id"].as_str().unwrap()
@@ -434,7 +436,7 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     logs.each_ref().map(|log| std::fs::write(log, "").unwrap());
     let old = SystemTime::now() - Duration::from_secs(15 * 86_400);
     let files = kept.iter().map(|(_, file)| file);
-    for file in files.clone().take(3).chain(&logs[..1]) {
+    for file in files.clone().take(4).chain(&logs[..1]) {
         let file = File::options().write(true).open(file).unwrap();
         file.set_modified(old).unwrap();
     }
@@ -449,8 +451,8 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
         .fetch_all(&site.pool)
         .await
         .unwrap();
-    assert_eq!(known, ["fresh", "given", "made"]);
+    assert_eq!(known, ["fresh", "given", "made", "pinned"]);
     let left: Vec<_> = files.chain(&logs).map(|file| file.exists()).collect();
-    assert_eq!(left, [true, true, false, true, false, true]);
+    assert_eq!(left, [true, true, true, false, true, false, true]);
     site.close().await;
 }

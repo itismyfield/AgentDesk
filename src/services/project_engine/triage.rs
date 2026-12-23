@@ -107,13 +107,11 @@ impl Engine {
 
     pub(super) async fn doubt(&self, config: &Config, open: &Open, plan: &Plan) {
         for waiting in &plan.waiting {
-            let mut past = open.case.runs.iter().rev();
-            let mut past = past
-                .by_ref()
-                .filter(|run| run.at(&waiting.stage, &waiting.key));
+            let past = open.case.runs.iter().rev();
+            let past = past.filter(|run| run.at(&waiting.stage, &waiting.key));
             let unposted =
                 |run: &&Run| run.executor == Executor::Decision && run.ended(Outcome::Errored);
-            let posts = past.by_ref().take_while(unposted).count();
+            let posts = past.take_while(unposted).count();
             let (about, text) = match waiting.reason {
                 "stuck" => ("stuck", "끝나지 않은 일감에 남은 일이 없습니다."),
                 "retry_after" if posts >= POSTS_BEFORE_ALERT => {

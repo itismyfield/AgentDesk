@@ -108,14 +108,15 @@ impl Case {
     }
 
     fn defer(&self, run: &mut Run, report: &Report) -> Option<Outcome> {
+        let lane = run.agent().is_some_and(|by| by.lane.is_some());
+        let unheard = lane && !run.evidence["say"].is_null();
         let stopping = run.evidence["cancel"] == true;
         let wait = report.check_after_s.filter(|by| !stopping || *by < CHECK_S);
-        let wait = wait.unwrap_or(CHECK_S);
-        run.check_after = Some(self.now + Duration::seconds(wait.into()));
+        let wait = Duration::seconds(wait.unwrap_or(CHECK_S).into());
+        run.check_after = (!unheard).then(|| self.now + wait);
         if report.started == Some(false) {
             run.resource_held = false;
             run.batch_id = None;
-            let lane = run.agent().is_some_and(|by| by.lane.is_some());
             return (lane && run.started_at.is_none()).then_some(Outcome::NotStarted);
         }
         run.state = State::Started;

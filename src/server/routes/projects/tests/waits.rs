@@ -89,8 +89,7 @@ async fn a_question_that_cannot_be_posted_is_tried_again_less_and_less_often_pg(
         world.sql(later, &question).await;
     }
     let question = world.question("code", "fix").await;
-    let closed = "UPDATE decision_requests SET closed_at = NOW() WHERE stage_run_id = $1";
-    world.sql(closed, &question).await;
+    world.dismiss(&question).await;
     world.status("code", "fix", "failed").await;
     world.close(server).await;
 }
@@ -147,35 +146,47 @@ async fn a_stopped_project_starts_nothing_until_it_resumes_pg() {
 async fn an_immediate_stop_ends_turns_and_lanes_and_closes_their_sessions_pg() {
     let mut world = World::open().await;
     let server = world.serve(SOON);
-    let mut resting = pending(json!({"session": "lane"}));
-    resting["check_after_s"] = json!(3600);
-    world.answers("lane-lane", &resting);
-    for (id, writer) in [("thread", thread()), ("lane", headless())] {
-        world.project(id, writer).await;
-        world.add(id, id, "초안").await;
-    }
+    world.project("thread", thread()).await;
+    world.add("thread", "thread", "초안").await;
     let turn = world.turn().await;
     let started = |run: &Value| run["state"] == "started";
     world.until(&turn.run(), "run", started).await;
-    world.reached("lane-lane", 1).await;
     let session = "INSERT INTO sessions (session_key, agent_id, status, thread_channel_id)
                    VALUES ('lab:thread', 'lab-agent', 'idle', $1)";
     let session = sqlx::query(session).bind(turn.channel.to_string());
     session.execute(&world.site.pool).await.unwrap();
-    for id in ["thread", "lane"] {
-        let path = format!("/projects/{id}");
+    let mut later = pending(json!({"session": "lane"}));
+    later["check_after_s"] = json!(3600);
+    let rests = |runs: &Value| !runs[0]["check_after"].is_null();
+    let told = |runs: &Value| runs[0]["evidence"]["cancel"] == true;
+    for id in ["thread", "resting", "called"] {
+        let (path, lane) = (format!("/projects/{id}"), format!("lane-{id}"));
+        let hold = format!("{lane}.hold");
+        if id != "thread" {
+            world.answers(&lane, &later);
+            world.flag(&hold);
+            world.project(id, headless()).await;
+            world.add(id, id, "초안").await;
+            world.called(&lane, 1).await;
+        }
+        if id == "resting" {
+            world.lift(&hold);
+            world.until("/project-runs", "runs", rests).await;
+        }
         let stop = json!({"mode": "immediate", "reason": "점검"});
         world.site.done("POST", &format!("{path}/stop"), stop).await;
+        if id == "called" {
+            world.until("/project-runs", "runs", told).await;
+            world.lift(&hold);
+        }
         let stopped = |project: &Value| project["control"] == "stopped";
         world.until(&path, "project", stopped).await;
         assert_eq!(world.trace(id, id, "running").await, ["make cancelled"]);
+        let calls = world.calls(&lane);
+        let modes: Vec<_> = calls.iter().map(|by| &by["mode"]).collect();
+        let whole = ["run", "cancel"].iter().filter(|_| id != "thread");
+        assert_eq!(modes, whole.collect::<Vec<_>>(), "{id}");
     }
-    let modes: Vec<_> = world
-        .calls("lane-lane")
-        .iter()
-        .map(|by| by["mode"].clone())
-        .collect();
-    assert_eq!(modes.last(), Some(&json!("cancel")));
     let open = "SELECT COUNT(*) FROM sessions WHERE status <> 'disconnected'";
     let open: i64 = sqlx::query_scalar(open)
         .fetch_one(&world.site.pool)
@@ -264,6 +275,27 @@ async fn a_tool_that_must_wait_lets_the_next_item_use_its_seat_pg() {
     assert_eq!(world.steps("code", "second").await, PASSED);
     world.lift("land-first.answer");
     assert_eq!(world.steps("code", "first").await, PASSED);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_tool_that_breaks_leaves_its_last_words_and_is_tried_again_pg() {
+    let world = World::open().await;
+    let server = world.serve(SOON);
+    world.file("land-fix.broken", "disk is full");
+    world.project("code", headless()).await;
+    world.add("code", "fix", "초안").await;
+    let item = world.waits("code", "fix", "retry_after").await;
+    let broken = world.runs(&item).await.pop().unwrap();
+    let why = broken["evidence"]["error"].as_str().unwrap();
+    assert!(why.ends_with("disk is full"), "{why}");
+    world.lift("land-fix.broken");
+    let later = "UPDATE stage_runs SET settled_at = settled_at - INTERVAL '1 hour' WHERE id = $1";
+    world.sql(later, &broken).await;
+    let steps = world.steps("code", "fix").await;
+    let whole = [&PASSED[..2], &["land errored"], &PASSED[2..]].concat();
+    assert_eq!(steps, whole);
+    world.called("land-fix", 2).await;
     world.close(server).await;
 }
 

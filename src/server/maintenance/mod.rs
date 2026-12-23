@@ -751,6 +751,7 @@ mod registry_membership_tests {
                 "storage.frame_evidence_prune",
                 "tui_o_nightly_replay",
                 "rate_limit.codex_footer_quota",
+                "storage.project_files",
             ]
         );
     }

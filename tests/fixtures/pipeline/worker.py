@@ -48,6 +48,9 @@ def main() -> None:
             calls.write(json.dumps(call) + "\n")
         while (HERE / f"{name}.hold").exists():
             time.sleep(0.01)
+        broken = HERE / f"{name}.broken"
+        if broken.exists():
+            sys.exit(broken.read_text(encoding="utf-8"))
         result = answer(job, run)
         if result is not None:
             results[run["run_id"]] = result

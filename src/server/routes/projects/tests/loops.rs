@@ -215,6 +215,22 @@ async fn a_moved_item_takes_its_issue_to_the_new_parent_pg() {
 }
 
 #[tokio::test]
+async fn an_issue_github_does_not_know_holds_back_no_other_pg() {
+    let world = World::open().await;
+    for id in ["a", "code"] {
+        world.project(id, headless()).await;
+    }
+    let lost = json!({"id": "lost", "title": "남는 일", "repo": "owner/repo", "issue_number": 8});
+    world.site.done("POST", "/projects/code/items", lost).await;
+    let to = json!({"to_project": "a", "expected_revision": 1, "reason": "옮긴다"});
+    let path = "/projects/code/items/lost/move";
+    world.site.done("POST", path, to).await;
+    assert!(world.sync("OPEN", "", "").await.is_empty());
+    world.status("code", "issue-7", "ready").await;
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn a_lane_session_is_followed_until_it_reports_pg() {
     let world = World::open().await;
     let server = world.serve(SOON);
@@ -274,6 +290,33 @@ async fn a_run_on_a_lost_node_waits_for_it_while_others_go_on_pg() {
     assert_eq!(world.steps("code", "fix").await, PASSED);
     world.called("land-fix", 2).await;
     world.close(back).await;
+}
+
+#[tokio::test]
+async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
+    let split = |source: &mut Value| {
+        source["projects"]["resources"]["far"] = json!(1);
+        let mut far = source["workspaces"]["lab"].clone();
+        far["nodes"] = json!(["there"]);
+        far["tools"]["lane"]["resource"] = json!("far");
+        source["workspaces"]["far"] = far;
+    };
+    let mut world = World::with(split).await;
+    let here = world.serve(SOON);
+    let far = |body: &mut Value| body["project"]["workspace_id"] = json!("far");
+    world.shaped("far", headless(), far).await;
+    world.add("far", "waits", "초안").await;
+    world.status("far", "waits", "running").await;
+    world.project("near", headless()).await;
+    world.add("near", "probe", "초안").await;
+    assert_eq!(world.steps("near", "probe").await, PASSED);
+    assert!(world.calls("lane-waits").is_empty());
+    world.node = "there";
+    let there = world.serve(SOON);
+    assert_eq!(world.steps("far", "waits").await, PASSED);
+    world.called("lane-waits", 1).await;
+    drop(there);
+    world.close(here).await;
 }
 
 #[tokio::test]

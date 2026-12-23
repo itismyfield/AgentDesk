@@ -91,6 +91,7 @@ async fn end(pool: &PgPool, config: &Config, run: &Run, outcome: Outcome, why: &
 async fn cancel(pool: &PgPool, config: &Config, run: &Run) -> Result<()> {
     mark(pool, config, run, |run, _| {
         run.evidence["cancel"] = json!(true);
+        run.evidence["say"] = json!("중단합니다. 하던 일을 멈추세요.");
         run.check_after = None;
     })
     .await

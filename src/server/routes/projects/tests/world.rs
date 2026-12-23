@@ -30,7 +30,7 @@ use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_tur
 use crate::github::GitHubAdapter;
 use crate::github::sync::sync_github_issues_for_repo_pg_with_adapter;
 use crate::server::routes::queue_api;
-use crate::services::discord::decisions::ask_for_run;
+use crate::services::discord::decisions::{ask_for_run, followup};
 use crate::services::discord::internal_api::with_scoped_for_tests;
 use crate::services::discord::pg_wakeup::{Topic, subscribe};
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
@@ -164,7 +164,8 @@ impl GitHubAdapter for GitHub {
             let found = args.find_map(|by| by.strip_prefix(name));
             found.unwrap_or_default().to_owned()
         };
-        let Some(parent) = self.parent else {
+        let known = field("number=") != "1";
+        let Some(parent) = self.parent.filter(|_| known) else {
             let lost = json!({"errors": [{"message": "try again"}]});
             return Box::pin(async move { Ok(lost.to_string()) });
         };
@@ -475,6 +476,15 @@ impl World {
             let said = self.choose(run, choice).await;
             assert!(matches!(said, Admission::Recorded(_)), "{said:?}");
         }
+    }
+
+    pub async fn dismiss(&self, run: &Value) {
+        let (pool, id) = (&self.site.pool, self.asked(run).await);
+        let owner = "SELECT capability_sha256 FROM decision_requests WHERE request_id = $1";
+        let owner = sqlx::query_scalar(owner).bind(id).fetch_one(pool).await;
+        let owner: String = owner.unwrap();
+        let closed = followup::close(pool, (id, &owner), "고르지 않음").await;
+        assert!(closed.unwrap());
     }
 
     pub async fn sql(&self, change: &'static str, run: &Value) {
