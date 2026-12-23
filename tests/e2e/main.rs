@@ -119,20 +119,6 @@ mod scenario {
                 let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
             }
             self.server.take();
-            let tmp = self.root.path().join("tmp");
-            if let Some(socket) = tmp
-                .metadata()
-                .ok()
-                .map(|meta| tmp.join(format!("tmux-{}/default", meta.uid())))
-                .filter(|socket| socket.exists())
-            {
-                let _ = Command::new("tmux")
-                    .env_clear()
-                    .arg("-S")
-                    .arg(socket)
-                    .arg("kill-server")
-                    .status();
-            }
             self.herdr.take();
             self.transport.abort();
             self.database.drop_database();
@@ -344,7 +330,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .as_object_mut()
                     .unwrap()
                     .remove("default_endpoint");
-                config["session_hosts"]["tmux_channels"] = json!([(CHANNEL_ID + 10).to_string()]);
                 config["agents"][0]["channels"][kind]
                     .as_object_mut()
                     .unwrap()

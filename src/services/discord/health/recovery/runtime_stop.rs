@@ -9,48 +9,6 @@ mod agy_acp_stop_tests;
 #[cfg(all(test, unix))]
 mod wake_tests;
 
-pub(super) fn preserve_cancel_should_skip_provider_interrupt_for_idle_tui(
-    provider: &ProviderKind,
-    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
-    tmux_ready_for_input: bool,
-    inflight_safe_to_clear: bool,
-) -> bool {
-    !cleanup_policy.should_cleanup_tmux()
-        && matches!(provider, ProviderKind::Claude)
-        && tmux_ready_for_input
-        && inflight_safe_to_clear
-}
-
-/// `legacy_name` is the session the stop judged legacy tmux; its host is not read again.
-fn preserve_cancel_can_skip_provider_interrupt_for_idle_tui(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    legacy_name: Option<&str>,
-    cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
-) -> bool {
-    let Some(tmux_session) = legacy_name.filter(|session| !session.trim().is_empty()) else {
-        return false;
-    };
-    if crate::services::tui_o::cutover::owns_output(channel_id.get()) {
-        return false;
-    }
-    let tmux_ready_for_input =
-        discord::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input(
-            provider,
-            channel_id.get(),
-            tmux_session,
-        );
-    let inflight_safe_to_clear =
-        discord::inflight_state_allows_idle_tmux_repair_for_channel(provider, channel_id.get())
-            .unwrap_or(false);
-    preserve_cancel_should_skip_provider_interrupt_for_idle_tui(
-        provider,
-        cleanup_policy,
-        tmux_ready_for_input,
-        inflight_safe_to_clear,
-    )
-}
-
 fn runtime_stop_wait_timeout() -> std::time::Duration {
     std::time::Duration::from_secs(3)
 }
@@ -87,86 +45,27 @@ pub(super) async fn stop_judged_channel_runtime(
     let should_clear_persistent_inflight = legacy && cleanup_policy.should_clear_inflight();
     let persistent_inflight_was_present = should_clear_persistent_inflight
         && discord::inflight::inflight_state_file_exists(&provider, channel_id.get());
-    let mut skipped_idle_provider_interrupt = false;
     let mut judged_termination = false;
-    let mut native_published = false;
 
     if let Some(stop) = stop.as_ref() {
-        // A refused host, or a turn that moved on since the verdict, is left unchanged.
-        let native = if !cleanup_requested {
-            stop.native(reason).await
-        } else {
-            None
-        };
-        let result = if let Some(native) = native {
-            native.notice(&shared).await;
-            let result = native.finish().await;
-            if result.token.is_none() {
-                let snapshot = shared.mailbox(channel_id).snapshot().await;
-                return RuntimeTurnStopResult::native_preserved(
-                    if snapshot.cancel_token.is_none() {
-                        "native-stop-completed"
-                    } else {
-                        native.lifecycle_path()
-                    },
-                    snapshot.queue_depth(),
-                    snapshot.cancel_token.is_none(),
-                );
-            }
-            native_published = true;
-            Some(result)
-        } else {
-            match stop.refused() {
-                false => {
-                    // A forced stop's intent precedes its cancel: the turn never ends on a plain one.
-                    if cleanup_requested {
-                        stop.intend_termination(cleanup_policy);
-                    }
-                    Some(stop.cancel().await).filter(|result| result.token.is_some())
-                }
-                true => None,
-            }
-        };
-        let Some(result) = result else {
+        if stop.refused() {
             return host_guard_preserved(&shared, channel_id).await;
-        };
+        }
+        if cleanup_requested {
+            stop.intend_termination(cleanup_policy);
+        }
+        let result = stop.cancel().await;
+        if result.token.is_none() {
+            return host_guard_preserved(&shared, channel_id).await;
+        }
         #[cfg(all(test, unix))]
         agy_acp_stop_tests::after_cancel(channel_id).await;
         // The cancel just published ends the judged execution; its receipt commits before this
         // stop's kill, so the pane death that kill causes cannot settle it as failed.
-        if !native_published {
-            let judged = Some(stop.token().as_ref());
-            discord::receipt_settle::stopped(
-                &shared,
-                &provider,
-                channel_id,
-                cleanup_policy,
-                judged,
-            )
+        let judged = Some(stop.token().as_ref());
+        discord::receipt_settle::stopped(&shared, &provider, channel_id, cleanup_policy, judged)
             .await;
-        }
-        let legacy_name = stop.legacy_name();
-        let skip_provider_interrupt = preserve_cancel_can_skip_provider_interrupt_for_idle_tui(
-            &provider,
-            channel_id,
-            legacy_name,
-            cleanup_policy,
-        );
-        let outcome = if native_published {
-            let mut outcome = stop.unstopped();
-            outcome.termination_recorded = true;
-            outcome
-        } else if skip_provider_interrupt {
-            tracing::info!(
-                target: "agentdesk::services::discord::health::recovery",
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                reason,
-                "preserve cancel skipped provider interrupt for idle Claude TUI turn"
-            );
-            skipped_idle_provider_interrupt = true;
-            stop.unstopped()
-        } else if !result.already_stopping || cleanup_requested {
+        let outcome = if !result.already_stopping || cleanup_requested {
             stop.stop(cleanup_policy, reason).await
         } else {
             stop.unstopped()
@@ -177,11 +76,6 @@ pub(super) async fn stop_judged_channel_runtime(
             let snapshot = shared.mailbox(channel_id).snapshot().await;
             discord::receipt_settle::stopped(&shared, &provider, channel_id, cleanup_policy, None)
                 .await;
-            let idle_inflight_cleared = if legacy && skipped_idle_provider_interrupt {
-                discord::clear_inflight_state(&provider, channel_id.get())
-            } else {
-                false
-            };
             return RuntimeTurnStopResult {
                 lifecycle_path: "canonical",
                 had_active_turn: true,
@@ -189,13 +83,12 @@ pub(super) async fn stop_judged_channel_runtime(
                 inflight: match outcome.may_clear_inflight() {
                     false => InflightDisposition::PreservedByHostGuard,
                     true => InflightDisposition::cleared_if(
-                        idle_inflight_cleared
-                            || (should_clear_persistent_inflight
-                                && clear_persistent_inflight_for_stop(
-                                    &provider,
-                                    channel_id,
-                                    persistent_inflight_was_present,
-                                )),
+                        should_clear_persistent_inflight
+                            && clear_persistent_inflight_for_stop(
+                                &provider,
+                                channel_id,
+                                persistent_inflight_was_present,
+                            ),
                     ),
                 },
                 termination_recorded,
@@ -219,29 +112,12 @@ pub(super) async fn stop_judged_channel_runtime(
         Ok(finish) => finish,
         Err(kept) => return kept,
     };
-    let mut termination_recorded = native_published && judged_termination;
-    // The finish removes only the judged token.
-    if let (Some(_), Some(stop)) = (finish.removed_token.as_ref(), stop.as_ref()) {
-        let skip_provider_interrupt = skipped_idle_provider_interrupt
-            || preserve_cancel_can_skip_provider_interrupt_for_idle_tui(
-                &provider,
-                channel_id,
-                stop.legacy_name(),
-                cleanup_policy,
-            );
-        if skip_provider_interrupt {
-            tracing::info!(
-                target: "agentdesk::services::discord::health::recovery",
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                reason,
-                "runtime fallback skipped provider interrupt for idle Claude TUI turn"
-            );
-            skipped_idle_provider_interrupt = true;
-        } else if !native_published {
-            termination_recorded = stop.stop(cleanup_policy, reason).await.termination_recorded;
-        }
-    }
+    let termination_recorded =
+        if let (Some(_), Some(stop)) = (finish.removed_token.as_ref(), stop.as_ref()) {
+            stop.stop(cleanup_policy, reason).await.termination_recorded
+        } else {
+            false
+        };
     apply_runtime_hard_stop_cleanup(
         &shared,
         &provider,
@@ -249,27 +125,18 @@ pub(super) async fn stop_judged_channel_runtime(
         &finish,
         owned_role_override,
         "runtime_stop_fallback",
-        (cleanup_requested, false),
+        false,
     )
     .await;
     let queue_depth = shared.mailbox(channel_id).snapshot().await.queue_depth();
     discord::mailbox_clear_recovery_marker(&shared, channel_id).await;
     discord::receipt_settle::stopped(&shared, &provider, channel_id, cleanup_policy, None).await;
-    let idle_inflight_cleared = if legacy && skipped_idle_provider_interrupt {
-        discord::clear_inflight_state(&provider, channel_id.get())
-    } else {
-        false
-    };
-    let persistent_inflight_cleared = idle_inflight_cleared
-        || if should_clear_persistent_inflight {
-            clear_persistent_inflight_for_stop(
-                &provider,
-                channel_id,
-                persistent_inflight_was_present,
-            )
-        } else {
-            false
-        };
+    let persistent_inflight_cleared = should_clear_persistent_inflight
+        && clear_persistent_inflight_for_stop(
+            &provider,
+            channel_id,
+            persistent_inflight_was_present,
+        );
 
     // #5176 — the runtime fallback is exactly where the zombie survived. It
     // stamps the turn `cancelled` and returns, and when no turn-bridge loop

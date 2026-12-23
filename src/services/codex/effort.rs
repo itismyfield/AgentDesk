@@ -17,11 +17,6 @@ pub(super) fn resolve(channel: Option<&str>, fallback: Option<&str>) -> Option<S
     select(channel, environment.as_deref(), fallback)
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(super) fn from_env() -> Option<String> {
-    resolve(None, None)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

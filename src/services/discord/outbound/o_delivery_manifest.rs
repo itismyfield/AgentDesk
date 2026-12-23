@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
 use tokio::time::Instant;
@@ -464,9 +464,7 @@ fn build_for_source(
         cursor.source,
         version,
         cursor.prefix_hash,
-        selected
-            .split_inclusive(|byte| *byte == b'\n')
-            .map(|line| Some(line.to_vec())),
+        selected,
         deadline,
         false,
     )
@@ -477,7 +475,7 @@ fn derive_lines(
     source: SourceId,
     version: u32,
     prefix: String,
-    lines: impl IntoIterator<Item = Option<Vec<u8>>>,
+    selected: &[u8],
     deadline: Instant,
     through_frame_end: bool,
 ) -> Option<Manifest> {
@@ -505,12 +503,11 @@ fn derive_lines(
     let mut saw_body = false;
     let mut unit_spans = HashMap::new();
     let mut consumed = HashMap::new();
-    for line in lines {
-        let line = line?;
+    for line in selected.split_inclusive(|byte| *byte == b'\n') {
         if Instant::now() >= deadline {
             return None;
         }
-        let value: serde_json::Value = serde_json::from_slice(&line).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(line).ok()?;
         if value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted" {
             return None;
         }
@@ -619,7 +616,7 @@ fn derive_lines(
             return None;
         }
         offset = record.end;
-        if manifest.completed && !through_frame_end {
+        if manifest.completed {
             manifest.range.1 = offset;
             break;
         }

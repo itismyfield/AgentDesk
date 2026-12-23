@@ -106,21 +106,6 @@ impl WorkerStartStage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WorkerRestartBudget {
-    pub(crate) max_restarts: u32,
-    pub(crate) window: Duration,
-    pub(crate) initial_backoff: Duration,
-    pub(crate) max_backoff: Duration,
-}
-
-pub(crate) const DEFAULT_WORKER_LOCAL_RESTART_BUDGET: WorkerRestartBudget = WorkerRestartBudget {
-    max_restarts: 5,
-    window: Duration::from_secs(600),
-    initial_backoff: Duration::from_secs(1),
-    max_backoff: Duration::from_secs(60),
-};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkerRestartPolicy {
     SkipWhenDisabled,
     /// The worker future owns its retry/backoff loop and should only end during
@@ -128,7 +113,6 @@ pub(crate) enum WorkerRestartPolicy {
     /// the next leader epoch; worker-local Tokio workers record a terminal
     /// supervision signal and do not auto-restart.
     LoopOwned,
-    RestartableWithBudget(WorkerRestartBudget),
     ManualProcessRestart,
 }
 
@@ -137,7 +121,6 @@ impl WorkerRestartPolicy {
         match self {
             Self::SkipWhenDisabled => "skip_when_disabled",
             Self::LoopOwned => "loop_owned",
-            Self::RestartableWithBudget(_) => "restartable_with_budget",
             Self::ManualProcessRestart => "manual_process_restart",
         }
     }

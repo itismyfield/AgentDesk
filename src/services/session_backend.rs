@@ -68,10 +68,10 @@ mod process_fixture {
         alive.store(false, Ordering::SeqCst);
     }
 
-    pub(super) fn registered_process(name: &str) -> Option<(u32, bool)> {
+    pub(super) fn registered_pid(name: &str) -> Option<u32> {
         let fixtures = FIXTURES.lock().unwrap();
-        let SessionHandle::TestProcess { pid, alive } = fixtures.get(name)?;
-        Some((*pid, alive.load(Ordering::SeqCst)))
+        let SessionHandle::TestProcess { pid, .. } = fixtures.get(name)?;
+        Some(*pid)
     }
 }
 
@@ -80,20 +80,12 @@ pub use process_fixture::{
     SessionHandle, insert_process_session, remove_process_session, terminate_process_handle,
 };
 
-fn registered_process(_name: &str) -> Option<(u32, bool)> {
+pub fn process_session_pid(_name: &str) -> Option<u32> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(process) = process_fixture::registered_process(_name) {
-        return Some(process);
+    if let Some(pid) = process_fixture::registered_pid(_name) {
+        return Some(pid);
     }
     None
-}
-
-pub fn process_session_pid(name: &str) -> Option<u32> {
-    registered_process(name).map(|(pid, _)| pid)
-}
-
-pub fn process_session_is_alive(name: &str) -> bool {
-    registered_process(name).is_some_and(|(_, alive)| alive)
 }
 
 /// The children of `wrapper_pid` that lead a process group of their own, with their

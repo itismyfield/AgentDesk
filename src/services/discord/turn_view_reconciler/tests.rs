@@ -2400,11 +2400,6 @@ async fn reg_7832_persisted_legacy_merged_versions_remove_old_plus() {
 
 #[tokio::test]
 async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
-    let content = format!(
-        "📬 **메시지 대기 중**\n{}",
-        super::super::formatting::PLACEHOLDER_PROBE_MARKER
-    );
-    assert!(super::super::placeholder_sweeper::is_message_still_placeholder(&content));
     let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_078_370, 100_000_000_078_371);

@@ -3,18 +3,11 @@ title: Claude 연속 턴 → !clear → 새 세션 턴, 턴마다 본문 정확�
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-tui, claude-pipe, claude-herdr]
+cells: [claude-pipe, claude-herdr]
 isolation: required
 feature_coverage:
   schema: 1
   claims:
-    - feature_id: message-delivery
-      host: tmux
-      provider: claude
-      surface: channel
-      state: idle
-      qualifiers: {turn_origin: managed, output_path: unspecified, input_source: legacy_automation}
-      assertion_ids: [provider_text_present, no_duplicate_marker, no_duplicate_content]
     - feature_id: message-delivery
       host: herdr
       provider: claude
@@ -24,22 +17,22 @@ feature_coverage:
       assertion_ids: [provider_text_present, no_duplicate_marker, no_duplicate_content]
   references:
     - feature_id: reset-clear
-      scope: Claude TUI·Herdr 칸은 fresh_session_after_clear의 새 native 세션·새 세션 첫 프롬프트·직전 대화 복원 단언을 실제 평가한다. pipe 칸은 기존 전달 검사만 유지한다. !clear 자동 경로이며 실제 Discord slash 상호작용은 별도 Rust action 시험과 배포 뒤 사람의 /clear로 검증한다.
+      scope: Claude Herdr 칸은 fresh_session_after_clear의 새 native 세션·새 세션 첫 프롬프트·직전 대화 복원 단언을 실제 평가한다. pipe 칸은 기존 전달 검사만 유지한다. !clear 자동 경로이며 실제 Discord slash 상호작용은 별도 Rust action 시험과 배포 뒤 사람의 /clear로 검증한다.
       needs_live: true
 acceptance_criteria:
   - T1·T2 are consecutive turns on one live session; each marker arrives exactly once
   - "!clear goes through the normal Discord text-command path and is acknowledged"
   - The first turn after !clear (AFTER_CLEAR) arrives exactly once (0 = withheld, 2+ = duplicate)
-  - Claude TUI and Herdr observe distinct native provider session IDs before and after clear
+  - The Claude Herdr cell observes distinct native provider session IDs before and after clear
   - The post-clear native session starts at the AFTER_CLEAR turn (not a resumed session, reused_session=false)
   - That first prompt carries the restored prior-conversation block with the pre-clear T1 input
-  - The post-deploy smoke judge also requires zero unexpected tmux kills and cold-resume fallbacks in the dcserver log
+  - On claude-herdr the post-deploy smoke judge also requires consecutive turns on the same pane and execution nonce
 notes: |
   Post-deploy smoke scenario. Turn inputs carry markers and the reset sends
   exactly !clear, all through the same Discord path an operator uses.
   The deploy smoke runs it with --no-reset-before-each under a phase
-  deadline and judges report marker_counts plus the dcserver log excerpt.
-  The extra checks below apply only to claude-tui and claude-herdr. Clear
+  deadline and judges report marker_counts plus the Herdr observations.
+  The extra checks below apply only to claude-herdr. Clear
   starts a new native session, but the first prompt of that session restores
   the channel's recent turns as background context, so the pre-clear secret is
   expected there. The checks read the new session's local Claude JSONL; they
@@ -47,7 +40,7 @@ notes: |
   by Rust tests; after deployment a human invokes /clear and verifies a new
   native JSONL session whose first prompt holds the restored block.
 fresh_session_after_clear:
-  cells: [claude-tui, claude-herdr]
+  cells: [claude-herdr]
   secret: "[E2E:E50:{run_id}:PRIOR_SECRET]"
   # Only the T1 input carries the secret, so finding it after clear proves restoration.
   remember_prompt: "응답에는 정확히 한 줄로 [E2E:E50:{run_id}:T1]만 출력해줘. 이 대화에서만 비밀 문자열 [E2E:E50:{run_id}:PRIOR_SECRET]를 기억하고 응답에는 비밀을 쓰지 마."

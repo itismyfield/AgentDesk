@@ -148,9 +148,6 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
         filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - 1800, 0),
     )
     .unwrap();
-    if let Some(watcher) = driver.shared.tmux_watchers.get(&channel) {
-        watcher.last_heartbeat_ts_ms.store(0, Ordering::Relaxed);
-    }
     let publisher = Publisher::new(channel.get());
     publisher.publish(ChannelProgress {
         debt: 0,
@@ -168,13 +165,6 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
         .snapshot_watcher_state_for_provider(&ProviderKind::Codex, channel.get())
         .await;
     let snapshot = snapshot.expect("registered watcher snapshot");
-    assert!(
-        driver
-            .shared
-            .tmux_watchers
-            .channel_binding(&channel)
-            .is_some()
-    );
     assert_eq!(
         snapshot.transcript_binding_stall == "o_drained_turn_open",
         open,
@@ -199,9 +189,6 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
         DRIVER_CHANNEL_ID,
     )
     .await;
-    let fake =
-        crate::services::provider_teardown::test_support::FakeTmux::install(DRIVER_TMUX_SESSION);
-    fake.enable_fixture_launch();
     inflight::clear_inflight_state(&ProviderKind::Claude, DRIVER_CHANNEL_ID);
     driver.inflight.provider = "codex".into();
     driver.inflight.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
@@ -737,9 +724,6 @@ async fn unowned_long_synthetic_case() {
         DRIVER_CHANNEL_ID,
     )
     .await;
-    let fake =
-        crate::services::provider_teardown::test_support::FakeTmux::install(DRIVER_TMUX_SESSION);
-    fake.enable_fixture_launch();
     *driver.queued_dispatches.lock().unwrap() = Some(0);
     let channel = ChannelId::new(DRIVER_CHANNEL_ID);
     let synthetic =

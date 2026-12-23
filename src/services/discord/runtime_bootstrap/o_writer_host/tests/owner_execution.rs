@@ -206,7 +206,7 @@ async fn origin(
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
     let binding =
-        json!({"host":"tmux","endpoint":local,"owner":owner,"root":root,"execution_nonce":nonce});
+        json!({"host":"herdr","endpoint":local,"owner":owner,"root":root,"execution_nonce":nonce});
     let permit = input_start::prepare(
         pool,
         input_start::StartRequest {

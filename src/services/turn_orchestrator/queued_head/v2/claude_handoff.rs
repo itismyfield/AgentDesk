@@ -101,42 +101,6 @@ impl Owner {
         self.commit(next)?;
         Ok(journal)
     }
-    pub fn handoff_pin(
-        &mut self,
-        id: &str,
-        front: &Front,
-        pin: serde_json::Value,
-    ) -> Result<bool, String> {
-        if !self
-            .front()
-            .is_some_and(|current| is_front(&current, front))
-        {
-            return Ok(false);
-        }
-        let mut next = self.snapshot.clone();
-        let Some(journal) = next
-            .unfinished_handoff
-            .as_mut()
-            .filter(|j| j.id == id && !j.ended)
-        else {
-            return Ok(false);
-        };
-        if journal.pin.as_ref().is_some_and(|old| old != &pin) {
-            return Err("handoff pane changed".into());
-        }
-        journal.pin = Some(pin);
-        self.commit(next)?;
-        Ok(true)
-    }
-    pub fn handoff_ended(&mut self, id: &str) -> Result<bool, String> {
-        let mut next = self.snapshot.clone();
-        let Some(journal) = next.unfinished_handoff.as_mut().filter(|j| j.id == id) else {
-            return Ok(false);
-        };
-        journal.ended = true;
-        self.commit(next)?;
-        Ok(true)
-    }
     pub fn handoff_notice_acked(&mut self, id: &str) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         if let Some(journal) = next.unfinished_handoff.as_mut().filter(|j| j.id == id) {
@@ -144,20 +108,6 @@ impl Owner {
             self.commit(next)?;
         }
         Ok(())
-    }
-    /// Drops the journal `id` once its original is no longer queued; whether no journal is left.
-    pub fn finish_handoff(&mut self, id: &str) -> Result<bool, String> {
-        let mut next = self.snapshot.clone();
-        let Some(journal) = &next.unfinished_handoff else {
-            return Ok(true);
-        };
-        let queued = (next.items.iter()).any(|item| sources::identity(item) == journal.original);
-        if journal.id != id || queued {
-            return Ok(false);
-        }
-        next.unfinished_handoff = None;
-        self.commit(next)?;
-        Ok(true)
     }
     /// A channel that left Herdr keeps no journal whose old pane ended or whose original is gone.
     #[cfg(unix)]
@@ -226,48 +176,6 @@ impl Owner {
         let journal = journal.clone();
         self.commit(next)?;
         Ok(Some(journal))
-    }
-    /// A front no journal covers whose host cannot be judged spends the ordinary start budget:
-    /// held once, `false`, then retained.
-    #[cfg(unix)]
-    pub fn unjudged_held(&mut self, front: &Front) -> Result<bool, String> {
-        if self.retain_held(front, "claude_handoff_unjudged")? {
-            return Ok(true);
-        }
-        self.hold_front(front)?;
-        Ok(false)
-    }
-    /// Persist the retry budget before releasing a failed wrapper; exhaustion uses start_failed.
-    #[cfg(unix)]
-    pub fn handoff_start_failed(
-        &mut self,
-        front: &Front,
-        number: u64,
-        pin: Option<serde_json::Value>,
-        now_ms: impl FnOnce() -> u64,
-    ) -> Result<bool, String> {
-        if self.handoff().is_none()
-            || self.snapshot.head_injection.is_some()
-            || self.claim_number != number
-            || !self.claimed(front.1.message_id, front)
-        {
-            return Ok(false);
-        }
-        let me = sources::identity(&front.1);
-        let journal = self.handoff().expect("checked journal");
-        let failures = journal.spent(&me).saturating_add(1);
-        if failures >= MAX_START_FAILURES {
-            return Ok(false);
-        }
-        let mut next = self.snapshot.clone();
-        let journal = next.unfinished_handoff.as_mut().expect("checked journal");
-        let deadline = now_ms().saturating_add(1_000u64 << failures.min(5));
-        journal.charge(me, failures, deadline);
-        self.commit(next)?;
-        self.revoke_front();
-        self.held = Some(front.1.message_id);
-        self.start_closing = pin;
-        Ok(true)
     }
 }
 

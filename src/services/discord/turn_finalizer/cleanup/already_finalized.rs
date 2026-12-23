@@ -1,7 +1,6 @@
 //! A late duplicate terminal's own active-state cleanup, and what that cleanup itself removed.
 use super::*;
 use crate::services::discord::inflight::GuardedClearOutcome;
-use crate::services::discord::turn_finalizer::{FinalizeOutcome, TurnFinalizer};
 
 /// What a late duplicate's cleanup removed itself: the episode's row and its mailbox token.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,21 +84,5 @@ pub(in crate::services::discord::turn_finalizer) async fn already_finalized_acti
     DuplicateCleanup {
         row_cleared,
         token_released: true,
-    }
-}
-
-impl TurnFinalizer {
-    /// A recovery's terminal under its committed claim snapshot, also naming what a late
-    /// duplicate's own cleanup removed, so the recovery knows whether it ended the row itself.
-    pub(in crate::services::discord) async fn submit_recovery_terminal(
-        &self,
-        key: TurnKey,
-        (provider, event, ctx): (ProviderKind, TerminalEvent, FinalizeContext),
-        claim_snapshot: Option<SyntheticClaimSnapshot>,
-        shared: Arc<SharedData>,
-    ) -> (FinalizeOutcome, DuplicateCleanup) {
-        let evidence = super::super::episode::TerminalEvidence::from_snapshot(claim_snapshot);
-        self.submit_cleaning(key, provider, event, ctx, evidence, shared)
-            .await
     }
 }

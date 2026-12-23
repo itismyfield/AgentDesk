@@ -111,9 +111,9 @@ class ChannelResetTests(unittest.TestCase):
                 root = Path(tmp)
                 before = self.seed(root, api.channel)
                 target = "042" if name == "noncanonical-channel" else api.channel
-                args = Namespace(cell="claude-tui", channel_id=target, thread_channel_id=None,
+                args = Namespace(cell="claude-pipe", channel_id=target, thread_channel_id=None,
                                  base_url=api.base_url, dry_run=False, reset_before_each=True,
-                                 queue_runtime_root=tmp, hard_reset_session_each=False, allow_destructive=False)
+                                 queue_runtime_root=tmp, allow_destructive=False)
                 scenario = {"id": "E-RESET", "agent_mode": "real_live", "coverage_class": "live",
                             "steps": [{"send_prompt": "first prompt"}], "assertions": []}
                 client = Mock()
@@ -147,8 +147,8 @@ class MatrixResetTeardownTests(unittest.TestCase):
              patch.object(driver.discord.DiscordClient, "send_prompt",
                           side_effect=send_error or OSError("unexpected hold input")) as send_prompt:
             result = matrix.run_foreign_active_restart_guard_scenario(
-                scenario, args=args, run_id="matrix-reset", channel_ids={"claude-tui": target, "codex-tui": "222"},
-                selected_cells=["claude-tui", "codex-tui"], pass_index=1)
+                scenario, args=args, run_id="matrix-reset", channel_ids={"claude-herdr": target, "codex-herdr": "222"},
+                selected_cells=["claude-herdr", "codex-herdr"], pass_index=1)
         return result, send_prompt
 
     def test_reset_refusal_never_cancels_a_hold_this_run_did_not_attempt(self):

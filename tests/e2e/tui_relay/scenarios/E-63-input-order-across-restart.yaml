@@ -3,7 +3,7 @@ title: Discord 입력 A·B가 busy 턴 중 재시작을 지나도 A → B 순서
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-tui]
+cells: [claude-herdr]
 isolation: required
 destructive: true
 acceptance_criteria:

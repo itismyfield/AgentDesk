@@ -1,29 +1,9 @@
 //! Tui session launch.
 
-#[cfg(unix)]
-pub(crate) mod first_writer_end;
-#[cfg(unix)]
 pub(super) mod prepared;
-#[cfg(unix)]
-pub(super) use first_writer_end::presence;
 
 use super::*;
-use crate::services::{session_host, tui_prompt_dedupe::binding_context::PreparedIncarnation};
-
-type ThreadLaunchPolicy = fn(u64) -> Option<String>;
-pub enum ResumePane<'a> {
-    Cold,
-    BeforeKey {
-        nonce: Option<&'a str>,
-        warm: bool,
-        selected: bool,
-    },
-}
-
-type ReserveThreadResume =
-    fn(u64, &str, &str, &std::path::Path, ResumePane<'_>) -> Result<(), String>;
-static THREAD_WRITER_POLICY: std::sync::OnceLock<(ThreadLaunchPolicy, ReserveThreadResume)> =
-    std::sync::OnceLock::new();
+use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
 #[cfg(unix)]
 fn launch_code_mode(
@@ -70,336 +50,6 @@ fn launch_code_mode(
             .is_some_and(|(agent, _, _)| agent.claude.code_mode)
     };
     Ok(enabled.then_some(true))
-}
-
-pub(crate) fn install_thread_writer_policy(
-    launch: ThreadLaunchPolicy,
-    reserve: ReserveThreadResume,
-) {
-    let _ = THREAD_WRITER_POLICY.set((launch, reserve));
-}
-
-/// The production Claude thread writer policy, for tests in crates that mount the writer.
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn install_claude_thread_writer_policy_for_test() {
-    use crate::services::tui_o::cutover::claude_thread;
-    install_thread_writer_policy(claude_thread::launch_policy, claude_thread::reserve_resume);
-}
-
-/// A cold launch with default settings for `channel_id`, for tests outside this module.
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn prepare_and_create_claude_tui_session_for_test(
-    tmux_session_name: &str,
-    working_dir: &str,
-    working_dir_path: &std::path::Path,
-    resolved_session_id: &str,
-    channel_id: u64,
-) -> Result<
-    (
-        String,
-        PreparedIncarnation,
-        crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
-    ),
-    String,
-> {
-    prepare_and_create_claude_tui_session(
-        tmux_session_name,
-        working_dir,
-        working_dir_path,
-        (resolved_session_id, None),
-        None,
-        Default::default(),
-        String::new(),
-        false,
-        "",
-        None,
-        &TeardownClearance::require_tmux(None, Some(channel_id), ProviderKind::Claude)?,
-        false,
-        None,
-    )
-}
-
-/// Prepare durable launch evidence before creating the hosted tmux session.
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-pub fn prepare_and_create_claude_tui_session(
-    tmux_session_name: &str,
-    working_dir: &str,
-    working_dir_path: &std::path::Path,
-    (resolved_session_id, transcript): (&str, Option<&std::path::Path>),
-    system_prompt: Option<&str>,
-    launch: crate::services::claude_tui::session::ClaudeTuiLaunchSettings<'_>,
-    hook_endpoint: String,
-    resume: bool,
-    auth_env_lines: &str,
-    claude_home: Option<&std::path::Path>,
-    permit: &crate::services::herdr_launch::TmuxCreatePermit,
-    respawn: bool,
-    publisher_observation: Option<
-        crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation,
-    >,
-) -> Result<
-    (
-        String,
-        PreparedIncarnation,
-        crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
-    ),
-    String,
-> {
-    let channel_id = permit.channel_for(ProviderKind::Claude)?;
-    // A launch that fails after its cleanup puts back the account markers, so the next launch still
-    // resumes the session under the account it ran on.
-    let publisher_observation = match publisher_observation {
-        Some(observation) => observation,
-        None => {
-            crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
-                tmux_session_name,
-            )?
-        }
-    };
-    let fence = publisher_observation.acquire()?;
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    let launch = crate::services::claude_tui::session::ClaudeTuiLaunchSettings {
-        code_mode: launch_code_mode(channel_id, resume, (resolved_session_id, transcript), None)?,
-        ..launch
-    };
-    if resume && let Some((channel, reserve)) = thread_resume_for(channel_id) {
-        let path = transcript.ok_or("missing resolved Claude thread transcript")?;
-        reserve(
-            channel,
-            tmux_session_name,
-            resolved_session_id,
-            path,
-            ResumePane::Cold,
-        )?;
-    }
-    let auth = crate::services::tmux_common::AuthMarkers::read(tmux_session_name);
-    crate::services::tmux_common::cleanup_session_temp_files_under_fence(
-        &fence,
-        tmux_session_name,
-    )?;
-    let mut restore = RestoreAuthOnFailure(Some((tmux_session_name, auth)));
-    write_tmux_owner_marker(tmux_session_name)?;
-    crate::services::tmux_common::write_tmux_runtime_kind_marker_under_fence(
-        &fence,
-        tmux_session_name,
-        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-    )?;
-    let owner_path = tmux_owner_path(tmux_session_name);
-    let mut prepared_session_files = None;
-    let launch_result = (|| -> Result<(_, PreparedIncarnation), String> {
-        let (prepared, command) = prepared::prepare(
-            prepared::Prepare {
-                tmux_session_name,
-                working_dir_path,
-                resolved_session_id,
-                system_prompt,
-                launch,
-                hook_endpoint,
-                resume,
-                auth_env_lines,
-                claude_home,
-                channel_id,
-            },
-            &mut prepared_session_files,
-            || session_host::record_tmux_host_marker(tmux_session_name),
-        )?;
-        // A returned session's dead pane is started again in place, never replaced.
-        fence.validate_tmux_publisher(tmux_session_name)?;
-        permit.verify(prepared.context.channel_id, ProviderKind::Claude)?;
-        let host = session_host::TmuxHost;
-        let result = if respawn {
-            host.respawn_dead_pane(tmux_session_name, Some(working_dir), &command)?
-        } else {
-            host.create_session(
-                tmux_session_name,
-                Some(working_dir),
-                &command,
-                &prepared.tmux_identity()?,
-            )?
-        };
-        Ok((result, prepared))
-    })();
-    let (tmux_result, incarnation) = match launch_result {
-        Ok(result) => result,
-        Err(error) => {
-            if let Some(files) = prepared_session_files.as_ref() {
-                files.cleanup_best_effort();
-            }
-            let _ = std::fs::remove_file(&owner_path);
-            return Err(error);
-        }
-    };
-    if !tmux_result.status.success() {
-        let stderr = String::from_utf8_lossy(&tmux_result.stderr);
-        if let Some(files) = prepared_session_files.as_ref() {
-            files.cleanup_best_effort();
-        }
-        let _ = std::fs::remove_file(&owner_path);
-        return Err(format!("tmux error: {}", stderr));
-    }
-    restore.0 = None;
-    Ok((owner_path, incarnation, fence))
-}
-
-fn thread_resume_for(channel: Option<u64>) -> Option<(u64, ReserveThreadResume)> {
-    let channel = channel?;
-    let (launch, reserve) = THREAD_WRITER_POLICY.get()?;
-    launch(channel).map(|_| (channel, *reserve))
-}
-
-/// Registers a reserved thread's pane before first input so hooks can run and the writer has
-/// a verified source. Rehydration from the launch script handles already-bound panes.
-#[cfg(unix)]
-pub fn register_reserved_thread_launch(
-    channel: Option<u64>,
-    tmux_session_name: &str,
-    prepared: &PreparedIncarnation,
-    source: (&str, &std::path::Path),
-) -> bool {
-    let Some((channel, _)) = thread_resume_for(channel) else {
-        return false;
-    };
-    crate::services::tui_prompt_dedupe::pane_registration::register_judged_claude_pane(
-        tmux_session_name,
-        channel,
-        tmux_launch_binding(source),
-        Some(&prepared.path),
-        None,
-    )
-}
-
-/// Publishes the launch's expected source before the owner pins its first input.
-/// An already published hook binding wins the registration's source comparison.
-#[cfg(unix)]
-pub(super) fn register_owned_tmux_launch(
-    tmux: &str,
-    nonce: &str,
-    (session, transcript): (&str, &std::path::Path),
-) {
-    use crate::services::claude_tui::source_verify::is_top_level_transcript;
-    use crate::services::tui_prompt_dedupe::binding_context::{context_path, execution_context};
-
-    let register = || {
-        let context = execution_context("claude", nonce)?;
-        let channel = context.channel_id.ok_or("launch channel missing")?;
-        if context.expected_native_session_id.as_deref() != Some(session)
-            || !matches!(context.launch_mode.as_str(), "fresh" | "resume")
-            || !context
-                .provider_root
-                .as_deref()
-                .is_some_and(|root| is_top_level_transcript(root, transcript, session))
-        {
-            return Err("launch source does not match context".into());
-        }
-        let path = context_path("claude", nonce).map_err(|error| error.to_string())?;
-        crate::services::tui_prompt_dedupe::pane_registration::register_owned_claude_launch(
-            tmux,
-            channel,
-            nonce,
-            tmux_launch_binding((session, transcript)),
-            &path,
-        )
-    };
-    match register() {
-        Ok(published) => tracing::info!(
-            tmux,
-            execution_nonce = nonce,
-            published,
-            "Claude first input launch binding checked"
-        ),
-        Err(reason) => {
-            tracing::warn!(tmux, execution_nonce = nonce, %reason, "Claude first input launch binding refused")
-        }
-    }
-}
-
-#[cfg(unix)]
-fn tmux_launch_binding(
-    (native_session_id, transcript): (&str, &std::path::Path),
-) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-    crate::services::tui_prompt_dedupe::TuiRuntimeBinding::claude(
-        transcript.display().to_string(),
-        Some(native_session_id.to_owned()),
-        std::fs::metadata(transcript).map_or(0, |m| m.len()),
-    )
-}
-
-pub(super) fn record_locked_turn(tmux: &str) {
-    debug_log(&format!("Claude TUI session turn lock acquired: {tmux}"));
-}
-
-pub fn reserve_thread_body_before_key(
-    channel: Option<u64>,
-    session: &str,
-    nonce: Option<&str>,
-    native: &str,
-    path: &std::path::Path,
-    warm: bool,
-) -> Result<(), String> {
-    let channel = channel
-        .or_else(|| crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(session));
-    let (Some(channel), Some((launch, reserve))) = (channel, THREAD_WRITER_POLICY.get()) else {
-        return Ok(());
-    };
-    let selected = launch(channel).is_some();
-    if warm && !selected {
-        return Ok(());
-    }
-    reserve(
-        channel,
-        session,
-        native,
-        path,
-        ResumePane::BeforeKey {
-            nonce,
-            warm,
-            selected,
-        },
-    )
-}
-
-/// Restores the account markers read before a launch's cleanup unless the launch disarms it.
-struct RestoreAuthOnFailure<'a>(Option<(&'a str, crate::services::tmux_common::AuthMarkers)>);
-
-impl Drop for RestoreAuthOnFailure<'_> {
-    fn drop(&mut self) {
-        if let Some((name, auth)) = self.0.take()
-            && let Err(error) = auth.restore(name)
-        {
-            warn_launch_evidence(
-                Some(name),
-                None,
-                &error,
-                "launch failure kept no account marker",
-            );
-        }
-    }
-}
-
-#[cfg(unix)]
-fn warn_launch_evidence(
-    tmux_session_name: Option<&str>,
-    channel: Option<u64>,
-    error: &dyn std::fmt::Display,
-    message: &str,
-) {
-    tracing::warn!(tmux_session_name, channel, %error, message);
-}
-
-/// A session returning from Herdr launches on tmux next: its marker names tmux first, read back.
-#[cfg(unix)]
-pub(crate) fn mark_returned_to_tmux(name: &str) -> Result<(), String> {
-    use crate::services::session_host::{
-        HostKindMarker, read_host_kind_marker, record_tmux_host_marker,
-    };
-    record_tmux_host_marker(name);
-    match read_host_kind_marker(name) {
-        HostKindMarker::Known(session_host::HostKind::Tmux) => Ok(()),
-        other => Err(format!(
-            "herdr return: the host marker of {name} reads {other:?}"
-        )),
-    }
 }
 
 #[cfg(unix)]
@@ -499,7 +149,7 @@ pub(crate) fn prepare_claude_herdr_launch(
     }
     Ok(HerdrLaunchCommand {
         cwd: working_dir_path.to_path_buf(),
-        command: format!("bash {}", shell_escape(&path.display().to_string())),
+        command: crate::services::claude_tui::session::launch_script_command(&path),
     })
 }
 
@@ -550,129 +200,6 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn binding_context_t7_claude_launch_fails_before_tmux() {
-        use super::prepare_and_create_claude_tui_session as launch;
-        let dir = "/private/tmp";
-        let cwd = std::path::Path::new(dir);
-        let id = "11111111-1111-4111-8111-111111111111";
-        crate::services::tui_prompt_dedupe::binding_context::tests::launch_failures(
-            |t| {
-                launch(
-                    t,
-                    dir,
-                    cwd,
-                    (id, None),
-                    None,
-                    Default::default(),
-                    "".into(),
-                    false,
-                    "",
-                    None,
-                    &super::TeardownClearance::require_tmux(
-                        None,
-                        None,
-                        super::ProviderKind::Claude,
-                    )?,
-                    false,
-                    None,
-                )
-                .map(|_| ())
-            },
-            crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
-        );
-    }
-}
-
-#[cfg(test)]
-mod herdr_off_tests {
-
-    // A channel configured for Herdr gets no tmux session whether or not its O writer is ready, and
-    // the guard reads no readiness; an unconfigured channel launches on tmux as before.
-    #[cfg(unix)]
-    #[test]
-    fn claude_launch_creates_no_tmux_for_a_herdr_configured_channel_ready_or_not() {
-        use super::prepare_and_create_claude_tui_session as launch;
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-        use crate::services::herdr_launch::{
-            HERDR_NOT_ADMITTED, force_writer_accepts, o_store_for_test,
-            readiness_reads_on_this_thread as reads,
-        };
-        use crate::services::tui_o::cutover::test_override::force_channels;
-        use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::tests};
-        use std::os::unix::fs::PermissionsExt;
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let (root, _env) = tests::fixture_after_shared_test_env_lock();
-        let executable = |name: &str, body: &str| {
-            let path = root.path().join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
-        executable(
-            "tmux",
-            "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/tmux.calls\"\n",
-        );
-        let claude = executable("claude", "#!/bin/bash\necho '2.1.0 (Claude Code)'\n");
-        let path = format!(
-            "{}:{}",
-            root.path().display(),
-            std::env::var("PATH").unwrap()
-        );
-        let _path = Guard::set_value_after_shared_test_env_lock("PATH", path.as_ref());
-        let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
-        let (store, era) = o_store_for_test(root.path(), &[46]);
-        let mut seeded = store.open_channel(&era, 46).unwrap().unwrap();
-        seeded.set_binding_checkpoint(3).unwrap();
-        let id = "11111111-1111-4111-8111-111111111111";
-        let dir = root.path().to_str().unwrap();
-        let run = |tmux: &str, channel| {
-            launch(
-                tmux,
-                dir,
-                root.path(),
-                (id, None),
-                None,
-                Default::default(),
-                "".into(),
-                false,
-                "",
-                None,
-                &super::TeardownClearance::require_tmux(
-                    None,
-                    Some(channel),
-                    super::ProviderKind::Claude,
-                )?,
-                false,
-                None,
-            )
-        };
-        let created = |tmux: &str| {
-            let calls = std::fs::read_to_string(root.path().join("tmux.calls")).unwrap_or_default();
-            calls.contains(&format!("new-session -d -s {tmux}"))
-        };
-
-        let _hosts = crate::config::session_hosts::force_for_test(
-            Some("mac-mini"),
-            &[(46, "mac-mini"), (47, "mac-mini")],
-        );
-        let _ready = force_channels(&[(46, ClaudeTui), (47, ClaudeTui)]);
-        let _writer = force_writer_accepts(Some(true));
-        for (tmux, channel) in [
-            ("AgentDesk-claude-ready", 46),
-            ("AgentDesk-claude-unready", 47),
-        ] {
-            let refused = run(tmux, channel);
-            assert_eq!(refused.err().as_deref(), Some(HERDR_NOT_ADMITTED), "{tmux}");
-            assert!(!created(tmux), "{tmux} must not reach tmux");
-        }
-        assert_eq!(reads(), 0, "the guard reads no O readiness");
-        run("AgentDesk-claude-unconfigured", 48).expect("an unconfigured channel stays on tmux");
-        assert!(created("AgentDesk-claude-unconfigured"));
-    }
 }
 
 #[cfg(all(test, unix))]
@@ -691,12 +218,12 @@ mod herdr_env_tests {
     }
 
     #[test]
-    fn herdr_launch_child_keeps_pane_identity_while_tmux_keeps_its_launch_env() {
+    fn herdr_launch_child_keeps_pane_identity() {
         crate::config::snapshot_reader_support::isolated(check_claude_launches);
     }
 
     fn check_claude_launches() {
-        use super::{prepare_and_create_claude_tui_session, prepare_claude_herdr_launch};
+        use super::prepare_claude_herdr_launch;
         use crate::config::TestEnvVarGuard as Guard;
         use crate::services::platform::with_provider_execution_context;
         use crate::services::provider_cli::ProviderExecutionContext;
@@ -718,7 +245,6 @@ mod herdr_env_tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             path
         };
-        executable("tmux", "#!/bin/bash\nexit 0\n");
         let dump = root.path().display();
         let claude = executable(
             "claude",
@@ -870,59 +396,6 @@ fi
         assert!(
             args.join("\n").contains(system_prompt),
             "an exec line inside an argument is left alone: {args:?}"
-        );
-
-        let run_tmux = |tag: &str, native: (&str, Option<&Path>), channel, inherited_mode| {
-            let name = format!("AgentDesk-claude-{tag}");
-            prepare_and_create_claude_tui_session(
-                &name,
-                &dump.to_string(),
-                root.path(),
-                native,
-                Some(PROMPT),
-                crate::services::claude_tui::session::ClaudeTuiLaunchSettings {
-                    model: Some(MODEL),
-                    effort: Some(EFFORT),
-                    ..Default::default()
-                },
-                "http://127.0.0.1:1".into(),
-                native.1.is_some(),
-                &auth,
-                None,
-                &super::TeardownClearance::require_tmux(None, channel, super::ProviderKind::Claude)
-                    .unwrap(),
-                false,
-                None,
-            )
-            .unwrap();
-            let script = crate::services::session_host::session_temp_path(
-                &name,
-                crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
-            );
-            run(tag, &format!("bash {script}"), inherited_mode)
-        };
-        let (status, (env, _)) = run_tmux("tmux", (id, None), None, false);
-        assert!(status.success(), "{status}");
-        assert!(!env.contains_key(CODE_MODE));
-        let kept: Vec<_> = PANE_ENV.iter().filter_map(|key| env.get(*key)).collect();
-        assert_eq!(
-            kept,
-            [
-                "1",
-                PANE_ID,
-                "pane-HERDR_BIN_PATH",
-                "/overlay/herdr.sock",
-                "pane-HERDR_SESSION",
-                "pane-HERDR_TAB_ID",
-                "pane-HERDR_WORKSPACE_ID",
-                "pane-HERDR_CONFIG_PATH"
-            ],
-            "the tmux launch environment is left as it was"
-        );
-        assert!(env.contains_key("AGENTDESK_BINDING_CONTEXT"));
-        assert_eq!(
-            env.get("CLAUDE_CONFIG_DIR"),
-            Some(&home.display().to_string())
         );
 
         let configure = |agentdesk: bool, other: bool| {
@@ -1124,10 +597,6 @@ invalid
                     ino,
                 }
             });
-            let native = (
-                id.as_str(),
-                source.as_ref().map(|source| source.path.as_path()),
-            );
             let selector = if record.is_some() {
                 "--resume"
             } else {
@@ -1151,7 +620,7 @@ invalid
                     &format!("AgentDesk-claude-herdr-{case}"),
                     channel,
                     Some(&id),
-                    native.1.is_some(),
+                    source.is_some(),
                 )
                 .unwrap();
                 let herdr = prepare_claude_herdr_launch(
@@ -1164,86 +633,73 @@ invalid
                     &auth,
                 )
                 .unwrap();
-                for (host, (status, (env, args))) in [
-                    (
-                        "herdr",
-                        run(&format!("herdr-{case}"), &herdr.command, inherited),
-                    ),
-                    (
-                        "tmux",
-                        run_tmux(&format!("tmux-{case}"), native, channel, inherited),
-                    ),
-                ] {
-                    let denied_resume = case == "resume-user-off";
-                    assert_eq!(
-                        status.code(),
-                        Some(i32::from(denied_resume)),
-                        "{host}-{case}"
-                    );
-                    assert_eq!(
-                        env.get(CODE_MODE).map(String::as_str),
-                        (flag_mode.is_none() && inherited).then_some("1"),
-                        "{host}-{case}"
-                    );
-                    let generic = root.path().join(format!("{host}-{case}.generic"));
-                    assert_eq!(
-                        std::fs::read_to_string(generic).unwrap().trim_end(),
-                        if managed_mode.or(flag_mode).unwrap_or(project_mode) {
-                            "1"
-                        } else {
-                            "0"
-                        },
-                        "{host}-{case}"
-                    );
-                    let argv: Vec<_> = args.iter().map(String::as_str).collect();
-                    let settings = argv.get(4).copied().expect("hook settings argument");
-                    let launch_settings: serde_json::Value =
-                        serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
-                    assert_eq!(
-                        launch_settings["env"]
-                            .get(CODE_MODE)
-                            .and_then(serde_json::Value::as_str),
-                        flag_mode.map(|mode| if mode { "1" } else { "0" }),
-                        "{host}-{case}"
-                    );
-                    assert_eq!(
-                        argv,
-                        [
-                            "--dangerously-skip-permissions",
-                            selector,
-                            id.as_str(),
-                            "--settings",
-                            settings,
-                            "--model",
-                            MODEL,
-                            "--append-system-prompt",
-                            PROMPT,
-                            "--effort",
-                            EFFORT,
-                        ],
-                        "{host}-{case}"
-                    );
-                    assert_eq!(
-                        env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
-                        home.to_str()
-                    );
-                    let output = root.path().join(format!("{host}-{case}.jsonl"));
-                    if denied_resume {
-                        assert!(!output.exists(), "{host}-{case}");
+                let tag = format!("herdr-{case}");
+                let (status, (env, args)) = run(&tag, &herdr.command, inherited);
+                let denied_resume = case == "resume-user-off";
+                assert_eq!(status.code(), Some(i32::from(denied_resume)), "{tag}");
+                assert_eq!(
+                    env.get(CODE_MODE).map(String::as_str),
+                    (flag_mode.is_none() && inherited).then_some("1"),
+                    "{tag}"
+                );
+                let generic = root.path().join(format!("{tag}.generic"));
+                assert_eq!(
+                    std::fs::read_to_string(generic).unwrap().trim_end(),
+                    if managed_mode.or(flag_mode).unwrap_or(project_mode) {
+                        "1"
                     } else {
-                        assert_eq!(
-                            crate::services::claude_tui::transcript_tail::recorded_code_mode(
-                                &output, &id, None
-                            )
-                            .unwrap(),
-                            Some(
-                                flag_mode.unwrap_or(inherited)
-                                    && user_mode != Some(false)
-                                    && managed_mode != Some(false)
-                            ),
-                            "{host}-{case}"
-                        );
-                    }
+                        "0"
+                    },
+                    "{tag}"
+                );
+                let argv: Vec<_> = args.iter().map(String::as_str).collect();
+                let settings = argv.get(4).copied().expect("hook settings argument");
+                let launch_settings: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+                assert_eq!(
+                    launch_settings["env"]
+                        .get(CODE_MODE)
+                        .and_then(serde_json::Value::as_str),
+                    flag_mode.map(|mode| if mode { "1" } else { "0" }),
+                    "{tag}"
+                );
+                assert_eq!(
+                    argv,
+                    [
+                        "--dangerously-skip-permissions",
+                        selector,
+                        id.as_str(),
+                        "--settings",
+                        settings,
+                        "--model",
+                        MODEL,
+                        "--append-system-prompt",
+                        PROMPT,
+                        "--effort",
+                        EFFORT,
+                    ],
+                    "{tag}"
+                );
+                assert_eq!(
+                    env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+                    home.to_str()
+                );
+                let output = root.path().join(format!("{tag}.jsonl"));
+                if denied_resume {
+                    assert!(!output.exists(), "{tag}");
+                } else {
+                    assert_eq!(
+                        crate::services::claude_tui::transcript_tail::recorded_code_mode(
+                            &output, &id, None
+                        )
+                        .unwrap(),
+                        Some(
+                            flag_mode.unwrap_or(inherited)
+                                && user_mode != Some(false)
+                                && managed_mode != Some(false)
+                        ),
+                        "{tag}"
+                    );
                 }
             });
             if managed_mode.is_some() {
@@ -1252,7 +708,3 @@ invalid
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "tui_session_launch_geometry_tests.rs"]
-mod guarded_geometry_tests;

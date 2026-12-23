@@ -28,7 +28,7 @@ impl std::fmt::Display for HoldReason {
 /// The host a channel's operation targets. It grants no execution; consumers match all three.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostDecision {
-    Tmux,
+    Unconfigured,
     Herdr {
         endpoint_key: String,
         execution_node: String,
@@ -41,19 +41,6 @@ impl HostDecision {
         Self::Herdr {
             endpoint_key: endpoint.key,
             execution_node: endpoint.execution_node,
-        }
-    }
-
-    /// For a consumer that leaves the tmux session as it is unless the decision is tmux.
-    pub fn tmux_refusal(&self) -> Option<String> {
-        match self {
-            Self::Tmux => None,
-            Self::Herdr { endpoint_key, .. } => Some(format!(
-                "Herdr 설정 채널(endpoint `{endpoint_key}`)이라 tmux 세션을 바꾸지 않아요"
-            )),
-            Self::Hold(reason) => Some(format!(
-                "실행 호스트를 확인하지 못해 tmux 세션을 바꾸지 않아요({reason})"
-            )),
         }
     }
 
@@ -113,7 +100,7 @@ pub async fn host_decision_for_rows(pool: &PgPool, channel: u64) -> HostDecision
         match host_decision_for_key(Some(pool), &key, provider.as_ref(), channel).await {
             hold @ HostDecision::Hold(_) => return hold,
             herdr @ HostDecision::Herdr { .. } => decided = herdr,
-            HostDecision::Tmux => {}
+            HostDecision::Unconfigured => {}
         }
     }
     decided
@@ -157,7 +144,7 @@ impl From<ThreadLaunch> for HostDecision {
     fn from(launch: ThreadLaunch) -> Self {
         match launch {
             ThreadLaunch::Herdr { endpoint, .. } => Self::herdr(endpoint),
-            ThreadLaunch::Tmux => Self::Tmux,
+            ThreadLaunch::Unconfigured => Self::Unconfigured,
             ThreadLaunch::Hold(reason) => Self::Hold(reason),
         }
     }

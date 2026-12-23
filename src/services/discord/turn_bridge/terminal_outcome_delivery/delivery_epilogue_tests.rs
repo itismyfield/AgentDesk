@@ -49,9 +49,6 @@ impl<'a> MakeWriter<'a> for CapturingWriter {
     }
 }
 
-/// Hard bound on the manual-poll sweep. Expiry is a FAILURE, never a quiet
-/// green: a driver that stops making progress must look like a broken witness.
-const DRIVER_POLL_BUDGET: usize = 4_096;
 /// Polls `future` at most `polls` times and reports whether it completed. The
 /// budget is a hard bound: running out is reported to the caller as "did not
 /// complete", and every caller turns that into a FAILURE rather than a pass.
@@ -65,13 +62,6 @@ fn poll_at_most<F: Future>(future: &mut Pin<Box<F>>, polls: usize) -> bool {
     false
 }
 
-/// #5191 S1-prep baseline. A replace that is NOT committed preserves the turn
-/// for retry, and `bridge_epilogue_marks_watcher_delivered` therefore refuses to
-/// mark the watcher — the marker stays false end to end.
-///
-/// S1-fix must keep this false: a claim taken before the fork has to be ROLLED
-/// BACK here. If it ever reports true, the watcher is permanently suppressed for
-/// a turn that was never delivered, which is the slice's absolute-line failure.
 #[tokio::test]
 async fn driver_uncommitted_terminal_replace_leaves_the_watcher_unmarked_5191() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
@@ -91,58 +81,6 @@ async fn driver_uncommitted_terminal_replace_leaves_the_watcher_unmarked_5191() 
         !output.terminal_delivery_committed,
         "a failed replace does not commit the terminal delivery"
     );
-    assert!(
-        !driver.marker(),
-        "an undelivered turn must never suppress the watcher"
-    );
-}
-
-/// #5191 S1-prep: the driver can drive an UNWIND out of the production publish
-/// and observe the marker afterwards. That capability is the whole reason this
-/// harness exists ahead of S1-fix — the P0 witness (a claim leaking through a
-/// panic and permanently suppressing the watcher) is unreachable without it.
-///
-/// The baseline value is `false` because nothing claims the marker yet. After
-/// S1-fix the claim sets it true before the publish and the guard's `Drop` must
-/// restore it to false along this same unwind; the assertion text stays, the
-/// mechanism under it changes.
-#[tokio::test]
-async fn driver_publish_panic_unwinds_and_leaves_the_watcher_unmarked_5191() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::PanicMidPublish, 1);
-    let (ctx, state) = driver.parts();
-    let mut future = Box::pin(run_terminal_outcome_delivery(ctx, state));
-
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        poll_at_most(&mut future, DRIVER_POLL_BUDGET)
-    }));
-
-    let payload = unwound.expect_err("the production publish must unwind the driven future");
-    let message = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or_default()
-        .to_string();
-    assert!(
-        message.contains(DRIVER_PUBLISH_PANIC),
-        "the unwind must come from inside the publish, not from the harness; payload={message}"
-    );
-    assert_eq!(
-        driver.publish_entries().len(),
-        1,
-        "the unwind must happen at the publish seam"
-    );
-    assert_eq!(
-        driver.completed_publications(),
-        0,
-        "the panicking publish never resolved, so nothing landed"
-    );
-    assert!(
-        !driver.marker(),
-        "an unwound turn must never leave the watcher suppressed"
-    );
-    drop(future);
 }
 
 mod rest_delivery_tests;
@@ -218,17 +156,12 @@ async fn o_delegated_cancelled_partial_body_is_not_replaced() {
     }
 }
 
-/// A /stop whose turn runs on a host that is not legacy tmux leaves the turn's inflight row for
-/// its owner through the completion postlude; a legacy or process turn's row is cleared there.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_stopped_turn_on_another_host_keeps_its_inflight_row() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    for host in ["process", "legacy", "herdr"] {
+    for host in ["process", "unmarked", "herdr"] {
         let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
-        // The legacy stop's tmux reads go to a private socket directory with no server.
-        let sockets = tempfile::TempDir::new().unwrap();
-        let _tmux = driver.isolate_tmux_env(sockets.path());
         driver.inflight.runtime_kind = Some(ClaudeTui);
         crate::services::discord::inflight::save_inflight_state(&driver.inflight)
             .expect("seed the TUI-kind row");
@@ -255,6 +188,6 @@ async fn a_stopped_turn_on_another_host_keeps_its_inflight_row() {
         let provider = driver.inflight.provider_kind().expect("the row's provider");
         let load = crate::services::discord::inflight::load_inflight_state_read_only;
         let row = load(&provider, driver.inflight.channel_id);
-        assert_eq!(row.is_some(), host == "herdr", "{host}");
+        assert_eq!(row.is_some(), host != "process", "{host}");
     }
 }
