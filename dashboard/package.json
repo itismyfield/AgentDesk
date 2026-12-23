@@ -9,10 +9,9 @@
     "dev": "vite",
     "lint": "node scripts/check-hooks.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "npm run typecheck && npm run lint:hooks && vite build",
+    "build": "npm run typecheck && npm run lint && vite build",
     "preview": "vite preview",
-    "test": "npm run lint:hooks && node --test scripts/react-hooks-fixture-check.mjs && vitest run",
-    "lint:hooks": "node scripts/react-hooks-gate.mjs"
+    "test": "npm run lint && vitest run"
   },
   "dependencies": {
     "@a2ui/react": "0.17.0",

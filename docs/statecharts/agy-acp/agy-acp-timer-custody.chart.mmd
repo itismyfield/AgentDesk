@@ -1,0 +1,13 @@
+stateDiagram-v2
+  [*] --> Working
+  Working --> Working: new tool call invalidates usage and quiet window
+  Working --> Parked: recheck after quiet, record marker with outstanding prompts
+  Parked --> Parked: finish publishing parent
+  Parked --> Working: queued input, no unpublished output, timer carries over
+  Parked --> Due: timer produces text or activity
+  Due --> Locked: parent published and mailbox available
+  Locked --> Claimed: session row claimed by nonce
+  Claimed --> Due: crash before journal reservation
+  Claimed --> Reserved: reserve under transition lock
+  Reserved --> Settled: inherited replies drained or later boundary
+  Settled --> Working: waiting input proceeds

@@ -1,5 +1,6 @@
 //! Delivery and terminal replay for a verified agy seal. The channel actor must opt in explicitly.
 
+#[cfg(unix)]
 pub mod boot_recovery;
 #[cfg(unix)]
 mod live;
@@ -308,7 +309,12 @@ impl<'a> Replay<'a> {
                         .deliver(port, gate_lease, piece, index as u64, false, bot)
                         .await;
                 }
-                self.commit(|state| state.ended = Some(Stage::Footer))
+                let next = if self.plan.footer.payload.is_empty() {
+                    Stage::Settle
+                } else {
+                    Stage::Footer
+                };
+                self.commit(|state| state.ended = Some(next))
             }
             Some(Stage::Footer) => {
                 let serial = self.plan.body.len() as u64;
@@ -763,6 +769,7 @@ mod agy_delivery_tests;
 #[cfg(all(test, unix))]
 pub(crate) mod recovery_tests {
     use super::*;
+    pub(crate) use agy_delivery_tests::check_timer_settlement;
 
     pub(crate) async fn check_resume_footer(
         root: &std::path::Path,
