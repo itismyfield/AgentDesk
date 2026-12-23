@@ -247,6 +247,27 @@ pub async fn persist_native_completion_cas_db(
     })
 }
 
+pub async fn persist_ticketless_run_pg(
+    pool: &PgPool,
+    entry: PersistSessionTranscript<'_>,
+    closed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<()> {
+    let Some(mut prepared) = prepare_persist_entry_pg(pool, &entry).await? else {
+        return Ok(());
+    };
+    prepared.channel_context = false;
+    let mut tx = pool.begin().await?;
+    if write_turn_pg_on(&mut *tx, &prepared, false).await? {
+        sqlx::query("UPDATE session_transcripts SET created_at = $2 WHERE turn_id = $1")
+            .bind(&prepared.turn_id)
+            .bind(closed_at)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// `channel_context` false stores the turn as completion evidence that its channel's
 /// recent-context and snapshot reads never return; a stored exclusion is never lifted.
 pub async fn persist_turn_db_in_context(
