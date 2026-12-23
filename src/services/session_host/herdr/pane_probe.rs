@@ -2,16 +2,20 @@
 //! foreground child of the root shell whose exec-time environment names the launch's nonce.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::contract::{ForegroundProcesses, ServerWitness, Witnessed};
 use super::observe::RestoreUnverified;
 use super::provenance::{self, ProcessStart, StartIdentity};
 use crate::db::dispatched_sessions::hosted_execution::{ExpectedExecution, ProcessStamp};
+use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
 use crate::services::herdr_launch::HERDR_PROVIDER_ENV;
-use crate::services::tui_prompt_dedupe::binding_context::context_names_execution;
+use crate::services::tui_prompt_dedupe::binding_context::{
+    SpawnNonceMarker, context_names_execution, stored_spawn_nonce,
+};
 
 /// How long a new pane is watched for its provider process, and how often.
 pub const PROVIDER_WINDOW: Duration = Duration::from_secs(15);
@@ -271,9 +275,134 @@ impl ProcessOs for HostOs {
     }
 }
 
+impl ServerWitness {
+    pub fn identity_text(&self) -> String {
+        let start = start_text(self.start);
+        format!("{}#{}#{start}", self.socket.display(), self.pid)
+    }
+}
+
+pub(crate) fn stored_nonce_exists(logical_key: &str) -> Result<bool, EvidenceGap> {
+    match stored_spawn_nonce(logical_key) {
+        SpawnNonceMarker::Absent => Ok(false),
+        SpawnNonceMarker::Known(_) => Ok(true),
+        SpawnNonceMarker::Unreadable => Err(EvidenceGap::NonceMissing),
+    }
+}
+
+pub(super) enum ActiveRecord {
+    Absent,
+    Unattributed,
+    Session(String),
+}
+
+pub(super) fn active_record(pid: u32, started: Option<SystemTime>, home: &Path) -> ActiveRecord {
+    let bytes = match std::fs::read(home.join("sessions").join(format!("{pid}.json"))) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ActiveRecord::Absent,
+        Err(_) => return ActiveRecord::Unattributed,
+    };
+    let session = || {
+        let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let own = value["pid"].as_u64() == Some(u64::from(pid));
+        let written = UNIX_EPOCH + Duration::from_millis(value["startedAt"].as_u64()?);
+        let current = started.is_none_or(|started| written + START_SLACK >= started);
+        let session = uuid::Uuid::parse_str(value["sessionId"].as_str()?).ok()?;
+        (own && current).then(|| session.to_string())
+    };
+    session().map_or(ActiveRecord::Unattributed, ActiveRecord::Session)
+}
+
+pub(crate) fn current_conversation(
+    provider: &str,
+    pid: u32,
+    home: &Path,
+    adopted: &str,
+) -> Option<String> {
+    match provider {
+        "claude" => match active_record(pid, None, home) {
+            ActiveRecord::Absent => Some(adopted.to_owned()),
+            ActiveRecord::Unattributed => None,
+            ActiveRecord::Session(session) => Some(session),
+        },
+        _ => codex_transcript(pid, home).map(|(session, _)| session),
+    }
+}
+
+pub(super) fn codex_transcript(pid: u32, home: &Path) -> Option<(String, PathBuf)> {
+    let sessions = std::fs::canonicalize(home.join("sessions")).ok()?;
+    let rollouts: BTreeSet<PathBuf> = open_files(pid)?
+        .into_iter()
+        .filter(|path| path.starts_with(&sessions))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+        })
+        .collect();
+    let mut parents = rollouts.into_iter().filter_map(|path| {
+        let meta = read_rollout_session_meta(&path).filter(|meta| !meta.is_subagent())?;
+        let session = uuid::Uuid::parse_str(meta.id.as_deref()?).ok()?;
+        Some((session.to_string(), path))
+    });
+    let parent = parents.next()?;
+    parents.next().is_none().then_some(parent)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn process_cwd(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    Some(
+        entries
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .collect(),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn process_cwd(pid: u32) -> Option<PathBuf> {
+    lsof_names(pid, &["-d", "cwd"])?.pop()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
+    lsof_names(pid, &[])
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lsof_names(pid: u32, extra: &[&str]) -> Option<Vec<PathBuf>> {
+    use crate::services::process;
+    use std::process::{Command, Stdio};
+    let mut command = Command::new("lsof");
+    command
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-Fn"])
+        .args(extra)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    process::configure_child_process_group(&mut command);
+    let child = command.spawn().ok()?;
+    let output =
+        process::wait_with_output_timeout(child, Duration::from_secs(5), "external session files")
+            .ok()?;
+    let listed = String::from_utf8(output.stdout).ok()?;
+    Some(
+        listed
+            .lines()
+            .filter_map(|line| line.strip_prefix('n'))
+            .map(PathBuf::from)
+            .collect(),
+    )
+}
+
 pub(crate) struct ProbeRequest<'a> {
     pub provider: &'a str,
     pub nonce: &'a str,
+    pub external: bool,
     /// No process that started before this can be the launch's provider.
     pub launched_at: SystemTime,
     /// The server the launch was sent to; every pane reading must come from it.
@@ -436,7 +565,10 @@ fn attempt(
         binding_nonce: request.nonce.to_string(),
         root: stamp(root, root_start),
         provider_process: stamp(provider, provider_start),
-        provenance: format!("herdr_launch:ppid+env;exec={exec}"),
+        provenance: match request.external {
+            true => format!("external_adoption:ppid+env;exec={exec}"),
+            false => format!("herdr_launch:ppid+env;exec={exec}"),
+        },
     })
 }
 
@@ -531,6 +663,14 @@ fn check_environment(
         .iter()
         .filter_map(|entry| entry.strip_prefix(CONTEXT_ENV))
         .collect();
+    if request.external {
+        return match paths.as_slice() {
+            [] => Ok(()),
+            _ => Err(EvidenceGap::OtherNonce(
+                "an AgentDesk binding context".into(),
+            )),
+        };
+    }
     let path = match paths.as_slice() {
         [] => return Err(EvidenceGap::NonceMissing),
         [path] => Path::new(path),

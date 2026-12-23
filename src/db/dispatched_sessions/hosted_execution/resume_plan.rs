@@ -1,6 +1,10 @@
 //! The approved target and original plan survive replacement of the hosted row's nonce.
 use super::*;
+use crate::db::dispatched_sessions::provider_session_claim::{
+    lock_provider_session, provider_session_bound_elsewhere_pg,
+};
 use crate::db::session_transcripts::channel_clear_fence_tx;
+use crate::domain::provider::ProviderKind;
 
 #[derive(Clone)]
 pub(crate) struct Preparation {
@@ -86,15 +90,10 @@ pub async fn operator_target_available_pg(
     provider: &str,
     native: &str,
 ) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT 1 FROM sessions WHERE id <> $1 AND provider = $2
-                            AND ($3 = claude_session_id OR $3 = raw_provider_session_id))",
-    )
-    .bind(row_id)
-    .bind(provider)
-    .bind(native)
-    .fetch_one(pool)
-    .await
+    let provider = ProviderKind::from_str(provider);
+    provider_session_bound_elsewhere_pg(pool, Some(row_id), provider.as_ref(), native)
+        .await
+        .map(|bound| !bound)
 }
 
 pub async fn save_operator_target_pg(
@@ -112,6 +111,14 @@ pub async fn save_operator_target_pg(
     if clear.generation != target.clear_generation {
         return Ok(false);
     }
+    let provider = ProviderKind::from_str(&target.owner.provider);
+    let native = &target.source.session_id;
+    lock_provider_session(&mut tx, native).await?;
+    if provider_session_bound_elsewhere_pg(&mut *tx, Some(row_id), provider.as_ref(), native)
+        .await?
+    {
+        return Ok(false);
+    }
     let updated = sqlx::query(
         "UPDATE sessions s SET status = 'disconnected', cwd = $3,
              claude_session_id = $4, raw_provider_session_id = $4,
@@ -119,17 +126,13 @@ pub async fn save_operator_target_pg(
              raw_provider_transcript_watermark_session_id = NULL,
              raw_provider_transcript_growth_proven = FALSE
          WHERE s.id = $1 AND s.hosted_execution = $2 AND s.active_dispatch_id IS NULL
-           AND (s.provider_resume_fence->>'token') IS NOT DISTINCT FROM $5
-           AND NOT EXISTS (
-                SELECT 1 FROM sessions other WHERE other.id <> s.id AND other.provider = $6
-                  AND ($4 = other.claude_session_id OR $4 = other.raw_provider_session_id))",
+           AND (s.provider_resume_fence->>'token') IS NOT DISTINCT FROM $5",
     )
     .bind(row_id)
     .bind(serde_json::to_value(retired)?)
     .bind(&target.cwd)
     .bind(&target.source.session_id)
     .bind(target.clear_token.map(|token| token.to_string()))
-    .bind(&target.owner.provider)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {

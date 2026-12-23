@@ -645,6 +645,9 @@ pub(super) async fn ensure_provider_worktree_isolation(
     provider: &ProviderKind,
     channel_name: Option<&str>,
 ) -> ProviderWorktreeIsolationOutcome {
+    if crate::services::session_host::adopted::by_channel(channel_id.get()).is_some() {
+        return ProviderWorktreeIsolationOutcome::default();
+    }
     if let Some(workspace) =
         crate::services::agent_recovery::inherit_workspace(&channel_id.get().to_string())
     {

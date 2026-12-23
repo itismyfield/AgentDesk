@@ -1,0 +1,8 @@
+[
+  "column:sessions.external_source_key",
+  "constraint:sessions_external_source_requires_bound",
+  "index:sessions_external_source_uidx",
+  "index:sessions_external_provider_session_uidx",
+  "function:sessions_external_delete_fence",
+  "trigger:sessions:trg_sessions_external_delete_fence"
+]

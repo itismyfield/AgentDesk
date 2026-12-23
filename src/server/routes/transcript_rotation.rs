@@ -81,7 +81,7 @@ async fn target(state: &AppState, key: &str) -> Result<Target, AppError> {
         .ok_or_else(|| AppError::not_found("session not found"))?;
     let session: Session = sqlx::query_as(
         "SELECT channel_id, discord_token_hash, instance_id FROM sessions
-         WHERE id = $1 AND provider = 'claude'",
+         WHERE id = $1 AND provider = 'claude' AND hosted_execution->'ownership' IS NULL",
     )
     .bind(session_row_id)
     .fetch_optional(pool)

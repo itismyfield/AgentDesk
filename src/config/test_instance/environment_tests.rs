@@ -987,6 +987,7 @@ mod login_admission_tests {
             runtime_root: root.display().to_string(),
         };
         let record = HostedExecution {
+            ownership: Default::default(),
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.into(),

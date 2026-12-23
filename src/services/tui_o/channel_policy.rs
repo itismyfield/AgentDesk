@@ -456,7 +456,7 @@ impl BootChannels {
     }
 
     /// Whether the boot config binds `channel` as a TUI, so its body is O's whether selected or not.
-    pub(crate) fn tui_bound(&self, channel: u64) -> bool {
+    pub fn tui_bound(&self, channel: u64) -> bool {
         self.tui_bindings.contains(&channel)
     }
 
@@ -519,6 +519,11 @@ impl BootChannels {
 
     pub(super) fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
         let policy = self.writer_policy_channel(channel);
+        if let Some(permit) = self.execution(channel).and_then(|view| view.verified())
+            && permit.external().is_some()
+        {
+            return Some((policy, permit.executor.clone(), true));
+        }
         let site = self.sites.get(&policy)?;
         let home = match site {
             Site::Home => self.configured_id()?,

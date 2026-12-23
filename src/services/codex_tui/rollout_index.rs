@@ -68,6 +68,16 @@ pub struct RolloutSessionMeta {
 }
 
 impl RolloutSessionMeta {
+    fn parent(&self) -> Option<&str> {
+        let spawned = || {
+            self.source
+                .as_ref()?
+                .pointer("/subagent/thread_spawn/parent_thread_id")?
+                .as_str()
+        };
+        self.parent_thread_id.as_deref().or_else(spawned)
+    }
+
     pub fn is_subagent(&self) -> bool {
         self.source
             .as_ref()
@@ -191,6 +201,42 @@ pub fn archived_rollout(path: &Path) -> bool {
 /// (uncached) read used on the cold path and when the cache is disabled.
 pub fn read_rollout_session_meta(path: &Path) -> Option<RolloutSessionMeta> {
     session_meta_from_header(std::fs::File::open(path).ok()?)
+}
+
+pub fn descendants(root: &Path, session_id: &str) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let rollouts = cached_indexed_rollouts(root);
+    let headers: HashMap<_, _> = rollouts
+        .iter()
+        .map(|rollout| (rollout.path.as_path(), rollout.meta.is_some()))
+        .collect();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if is_rollout_jsonl(&path) && headers.get(path.as_path()) != Some(&true) {
+                std::fs::File::open(&path)?.read(&mut [0; 1])?;
+            }
+        }
+    }
+    let mut held = vec![session_id.to_owned()];
+    let mut found = Vec::new();
+    let mut next = 0;
+    while let Some(parent) = held.get(next).cloned() {
+        next += 1;
+        for rollout in &rollouts {
+            if let Some(meta) = &rollout.meta
+                && let Some(id) = &meta.id
+                && meta.parent() == Some(parent.as_str())
+                && !held.contains(id)
+            {
+                held.push(id.clone());
+                found.push((id.clone(), rollout.path.clone()));
+            }
+        }
+    }
+    Ok(found)
 }
 
 pub fn rollout_is_subagent(path: &Path) -> bool {
