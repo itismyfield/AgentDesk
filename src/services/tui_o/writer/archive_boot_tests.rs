@@ -464,6 +464,101 @@ mod retired_native {
         }
     }
 
+    #[derive(Default)]
+    struct Unsaved {
+        registrations: Vec<crate::services::tui_o::writer::input_facts::native::Registration>,
+        offered: std::sync::Mutex<Vec<(u64, u64)>>,
+        saved: std::sync::atomic::AtomicBool,
+    }
+
+    impl EvidencePort for Unsaved {
+        fn snapshot(&self, origin: NoticeOrigin) -> Reply<'_, Snapshot> {
+            Box::pin(async move {
+                let mut snapshot = Unregistered::default().snapshot(origin).await?;
+                snapshot.registrations = self.registrations.clone().into();
+                Ok(snapshot)
+            })
+        }
+
+        fn offer(
+            &self,
+            _: Observation,
+            _: Observation,
+            _: usize,
+            _: NoticeOrigin,
+        ) -> Reply<'_, bool> {
+            Box::pin(async { Ok(false) })
+        }
+
+        fn save_ticketless(
+            &self,
+            _: &NoticeOrigin,
+            runs: Vec<(u64, u64)>,
+            _: &Arc<tokio::sync::Mutex<u64>>,
+        ) -> bool {
+            self.offered.lock().unwrap().extend(runs);
+            self.saved.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn retry(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_replaced_source_stays_open_until_its_ticketless_run_is_saved() {
+        use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
+
+        let f = Fixture::new();
+        f.register("own", "own prompt");
+        let mut registrations = f.history.native_evidence_registrations().unwrap();
+        let own = Arc::make_mut(&mut registrations[0]);
+        let mut key = own.ticket.key.to_value();
+        key["identity"]["primary"] = json!(9001);
+        own.ticket.key = key.into();
+        own.receipts = vec!["own".into()];
+        let port = Arc::new(Unsaved {
+            registrations,
+            ..Unsaved::default()
+        });
+        let native = NativePort {
+            inner: port.clone(),
+        };
+
+        let notice = json!({"type":"user", "uuid":"notice", "message":{
+            "content":"<task-notification><task-id>bg</task-id></task-notification>"}});
+        let mut run = format!("{notice}\n").into_bytes();
+        run.extend(row("answer", "notice reply"));
+        run.extend(format!("{}\n", close()).into_bytes());
+        let whole = [(0_u64, run.len() as u64)];
+        let (h, path, parent, bindings) = started(&run);
+        let (_, child) = transcript(&path, "next.jsonl", "s2", &row("next", "next reply"));
+        bindings.commit(rotate(2, &parent, &child, BindingCause::Clear));
+        for (restarted, saved) in [(false, false), (true, false), (true, true)] {
+            port.offered.lock().unwrap().clear();
+            port.saved.store(saved, std::sync::atomic::Ordering::SeqCst);
+            let mut writer = h.writer();
+            let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone())
+                .with_native_inputs(true);
+            let mut units = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+            let mut owed = VecDeque::new();
+            sources.resume(&mut writer, &mut units, &mut owed).unwrap();
+            sources.follow(&mut writer).unwrap();
+            sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+            sources.offer_native(&native).await;
+            assert_eq!(
+                *port.offered.lock().unwrap(),
+                whole,
+                "restarted={restarted}"
+            );
+            sources.tend(&mut writer).unwrap();
+            tokio::time::advance(RETIRE_QUIET).await;
+            sources.tend(&mut writer).unwrap();
+            let retired = writer.store().cursor(&parent).unwrap().retired;
+            assert_eq!(retired, saved, "restarted={restarted}");
+        }
+    }
+
     async fn retired_fork(gc: bool, case: &str) {
         use crate::services::tui_o::{
             store::{rotation::Boundary, spool::source_key},

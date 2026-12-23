@@ -387,8 +387,9 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
 
 mod ticketless_run {
     use super::super::native_redesign_red::r3_boot;
-    use super::super::terminal::{bound_herdr_session, effect_fixture};
+    use super::super::terminal::{bound_herdr_session, effect_fixture_at};
     use super::super::*;
+    use super::OwnedRuntimeRoot;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::inflight;
     use adk_runtime::services::transcript_view::{
@@ -403,6 +404,39 @@ mod ticketless_run {
 
     const AGENT: &str = "ticketless-agent";
     const FRAME: &str = "한국어 원본 입력";
+
+    struct Rig {
+        pool: sqlx::PgPool,
+        db: TestPostgresDb,
+        authority: OwnedRuntimeRoot,
+        root: PathBuf,
+        _runtime: crate::config::TestRuntimeRootGuard,
+    }
+
+    impl Rig {
+        async fn new() -> Self {
+            let runtime = crate::config::TestRuntimeRootGuard::new();
+            let root = runtime.path().canonicalize().unwrap();
+            let db = TestPostgresDb::create().await;
+            Self {
+                pool: db.connect_and_migrate().await,
+                db,
+                authority: adk_runtime::services::dcserver_singleton::acquire_for_tests(&root)
+                    .unwrap(),
+                root,
+                _runtime: runtime,
+            }
+        }
+
+        fn boot(&self, generation: u64) -> Arc<SharedData> {
+            r3_boot(&self.root, &self.authority, &self.pool, generation)
+        }
+
+        async fn close(self) {
+            self.pool.close().await;
+            self.db.drop().await;
+        }
+    }
 
     struct Script {
         path: PathBuf,
@@ -422,15 +456,39 @@ mod ticketless_run {
         }
 
         fn notice(&mut self, id: &str) {
+            self.notify(id, "<summary>Background command completed</summary>");
+        }
+
+        fn notify(&mut self, id: &str, outcome: &str) {
             self.row(json!({
             "parentUuid":null, "isSidechain":false, "promptId":format!("prompt-{id}"), "type":"user",
             "message":{"role":"user","content":format!(
-                "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>toolu_{id}</tool-use-id>\n<status>completed</status>\n<summary>Background command completed</summary>\n</task-notification>"
+                "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>toolu_{id}</tool-use-id>\n<status>completed</status>\n{outcome}\n</task-notification>"
             )},
             "uuid":id, "permissionMode":"auto", "origin":{"kind":"task-notification"},
             "promptSource":"system", "turnOrigin":"task_notification", "userType":"external",
             "entrypoint":"cli", "version":"2.1.355"
         }));
+        }
+
+        fn tool(&mut self, id: &str, name: &str) {
+            self.row(json!({
+                "type":"assistant", "uuid":id, "apiBlockIndex":0,
+                "message":{"id":id, "role":"assistant", "stop_reason":"tool_use", "content":[
+                    {"type":"tool_use", "id":format!("toolu_{id}"), "name":name, "input":{"command":id}}]}
+            }));
+            self.row(json!({
+                "type":"user", "uuid":format!("{id}-result"), "message":{"role":"user", "content":[
+                    {"type":"tool_result", "tool_use_id":format!("toolu_{id}"), "content":"ok"}]}
+            }));
+        }
+
+        fn own(&mut self) {
+            self.queue("enqueue", json!({"content":FRAME}));
+            self.queue("dequeue", json!({}));
+            self.row(json!({"type":"user", "uuid":"own", "message":{"content":FRAME}}));
+            self.answer("own-answer", "user reply");
+            self.close();
         }
 
         fn answer(&mut self, id: &str, text: &str) {
@@ -500,7 +558,7 @@ mod ticketless_run {
         shared: &Arc<SharedData>,
         pool: &sqlx::PgPool,
         root: &Path,
-        channel: u64,
+        (channel, message): (u64, u64),
     ) -> (Fixture, Script, String) {
         let target = json!({"host":"herdr", "owner":"fixture-pane", "root":root, "execution_nonce":"incarnation-1"});
         bound_herdr_session(shared, channel, &target).await;
@@ -518,7 +576,8 @@ mod ticketless_run {
         .await
         .unwrap();
         let path = root.join(format!("{channel}.json"));
-        let (fixture, _, _) = effect_fixture(shared, &path, channel, true, target).await;
+        let (fixture, _, _) =
+            effect_fixture_at(shared, &path, channel, message, true, target).await;
         b2b_active(&fixture, shared).await;
         let mut row = b2b_row(&fixture);
         row.session_key = Some(key);
@@ -534,23 +593,15 @@ mod ticketless_run {
 
     #[tokio::test]
     async fn ticketless_runs_are_stored_once_at_their_own_time_across_a_restart_pg() {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let root = runtime.path().canonicalize().unwrap();
-        let authority =
-            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let shared = r3_boot(&root, &authority, &pool, 1);
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
         let channel = 10_376_001;
-        let dir = root.join("runtime");
-        let (fixture, mut script, user_turn) = joined_turn(&shared, &pool, &dir, channel).await;
+        let (fixture, mut script, user_turn) =
+            joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
         let run = |id: &str| format!("claude-run:{channel}:{id}");
 
-        script.queue("enqueue", json!({"content":FRAME}));
-        script.queue("dequeue", json!({}));
-        script.row(json!({"type":"user", "uuid":"own", "message":{"content":FRAME}}));
-        script.answer("own-answer", "user reply");
-        script.close();
+        script.own();
         let mut capture = SupplyCapture::new(&fixture, &dir.join("live-writer"), true);
         poll_until_stored(&mut capture, &shared, &pool, &user_turn).await;
         let user_row = stored(&pool).await.remove(0);
@@ -594,7 +645,7 @@ mod ticketless_run {
         script.answer("fire-answer", "scheduled reply");
         let scheduled = script.close();
 
-        let shared = r3_boot(&root, &authority, &pool, 2);
+        let shared = rig.boot(2);
         let mut capture = SupplyCapture::resume_at(
             &fixture,
             &dir.join("restarted-writer"),
@@ -644,22 +695,17 @@ mod ticketless_run {
         }
         let newest_first: Vec<_> = rows.iter().rev().map(|row| row.0.clone()).collect();
         assert_eq!(listed, newest_first);
-        pool.close().await;
-        db.drop().await;
+        rig.close().await;
     }
 
     #[tokio::test]
     async fn a_ticketless_run_ends_where_a_registered_input_joins_it_pg() {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let root = runtime.path().canonicalize().unwrap();
-        let authority =
-            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let shared = r3_boot(&root, &authority, &pool, 1);
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
         let channel = 10_376_002;
-        let dir = root.join("runtime");
-        let (fixture, mut script, user_turn) = joined_turn(&shared, &pool, &dir, channel).await;
+        let (fixture, mut script, user_turn) =
+            joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
 
         script.notice("notice");
         script.answer("front", "front reply");
@@ -696,7 +742,137 @@ mod ticketless_run {
                 (user_turn, "back reply".to_string()),
             ]
         );
-        pool.close().await;
-        db.drop().await;
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_run_older_than_the_first_registered_input_is_never_stored_again_pg() {
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
+        let channel = 10_376_003;
+        let sent = Utc::now() - chrono::Duration::minutes(8);
+        let message = ((sent.timestamp_millis() - 1_420_070_400_000) as u64) << 22;
+        let (fixture, mut script, user_turn) =
+            joined_turn(&shared, &pool, &dir, (channel, message)).await;
+        let run = |id: &str| format!("claude-run:{channel}:{id}");
+
+        script.row(json!({"type":"user", "uuid":"old", "message":{"content":"이전 입력"}}));
+        script.answer("old-answer", "old reply");
+        let closed = script.close();
+        let old_turn = crate::db::turns::discord_turn_id(channel, 7);
+        sqlx::query(
+            "INSERT INTO session_transcripts
+                 (turn_id, channel_id, user_message, assistant_message, created_at)
+             VALUES ($1, $2, '이전 입력', 'old reply', $3)",
+        )
+        .bind(&old_turn)
+        .bind(channel.to_string())
+        .bind(closed)
+        .execute(&pool)
+        .await
+        .unwrap();
+        script.rows = 240;
+        script.own();
+        script.notified("notice");
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("old-writer"), true);
+        poll_until_stored(&mut capture, &shared, &pool, &user_turn).await;
+        poll_until_stored(&mut capture, &shared, &pool, &run("notice")).await;
+
+        let prefix = std::fs::read(&script.path).unwrap();
+        drop(capture);
+        drop(shared);
+        script.notified("next");
+        let shared = rig.boot(2);
+        let mut capture = SupplyCapture::resume_at(
+            &fixture,
+            &dir.join("old-restarted-writer"),
+            true,
+            prefix.len() as u64,
+            hex::encode(Sha256::digest(&prefix)),
+        );
+        poll_until_stored(&mut capture, &shared, &pool, &run("next")).await;
+        let turns: Vec<_> = stored(&pool).await.into_iter().map(|row| row.0).collect();
+        assert_eq!(turns, [old_turn, run("notice"), run("next"), user_turn]);
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_after_sixteen_mebibytes_of_progress_is_stored_pg() {
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
+        let channel = 10_376_004;
+        let (fixture, mut script, _) =
+            joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
+        script.own();
+        script.notice("long");
+        for second in 0..17 {
+            script.row(json!({
+                "type":"progress", "uuid":format!("progress-{second}"),
+                "parentToolUseID":"toolu_long", "data":{"type":"bash_progress", "output":"",
+                    "fullOutput":"x".repeat(1 << 20), "elapsedTimeSeconds":second}
+            }));
+        }
+        script.answer("long-answer", "long reply");
+        script.close();
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("long-writer"), true);
+        for _ in 0..20 {
+            read(&mut capture);
+        }
+        let turn = format!("claude-run:{channel}:long");
+        poll_until_stored(&mut capture, &shared, &pool, &turn).await;
+        let rows = stored(&pool).await;
+        let row = rows.iter().find(|row| row.0 == turn).unwrap();
+        assert_eq!((row.1.as_str(), row.2.as_str()), ("", "long reply"));
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn runs_that_only_call_tools_are_stored_with_their_calls_pg() {
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
+        let channel = 10_376_005;
+        let (fixture, mut script, _) =
+            joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
+        let run = |id: &str| format!("claude-run:{channel}:{id}");
+        script.own();
+        script.notice("command");
+        script.tool("command-call", "Bash");
+        script.close();
+        script.row(json!({"type":"user", "uuid":"status", "message":{"content":"/status"}}));
+        script.row(json!({"type":"system", "subtype":"local_command", "parentUuid":"status"}));
+        script.notify(
+            "agent",
+            "<summary>Agent \"review\" completed</summary>\n<result>리뷰 끝</result>\n<usage><total_tokens>5</total_tokens></usage>",
+        );
+        script.tool("agent-call", "Read");
+        script.close();
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("tool-writer"), true);
+        poll_until_stored(&mut capture, &shared, &pool, &run("agent")).await;
+        let rows: Vec<(String, String, String, Value)> = sqlx::query_as(
+            "SELECT turn_id, user_message, assistant_message, events_json
+             FROM session_transcripts WHERE turn_id LIKE 'claude-run:%' ORDER BY created_at",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let calls: Vec<_> = rows
+            .iter()
+            .map(|(turn, input, reply, events)| {
+                let tools: Vec<_> = events
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|event| event["tool_name"].as_str())
+                    .collect();
+                (turn.clone(), format!("{input}{reply}"), tools)
+            })
+            .collect();
+        let expected = [("command", "Bash"), ("agent", "Read")]
+            .map(|(id, tool)| (run(id), String::new(), vec![tool]));
+        assert_eq!(calls, expected);
+        rig.close().await;
     }
 }
