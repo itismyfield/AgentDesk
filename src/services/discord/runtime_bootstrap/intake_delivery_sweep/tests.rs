@@ -146,9 +146,7 @@ async fn wait_for_spawned_settlement_waiters(pool: &PgPool, expected: i64) {
         loop {
             let blocked: i64 = sqlx::query_scalar(
                 "SELECT count(*)::bigint FROM pg_stat_activity
-                  WHERE wait_event_type = 'Lock'
-                    AND query LIKE 'SELECT id FROM public.intake_outbox%'
-                    AND query LIKE '%status = ''spawned'' FOR UPDATE%'",
+                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
             )
             .fetch_one(pool)
             .await
