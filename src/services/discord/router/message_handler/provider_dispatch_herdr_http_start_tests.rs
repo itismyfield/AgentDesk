@@ -456,6 +456,42 @@ fn external_herdr_http_start_executes_once_pg() {
 }
 
 #[test]
+fn external_http_start_after_restart_without_cached_session_name_pg() {
+    let fx = Fixture::new("http-restart-unnamed", None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::new(&fx, &started);
+    let mut config = serde_json::to_value(&*crate::config_live_reload::current().unwrap()).unwrap();
+    config["agents"][0]["channels"]["claude"]["workspace"] = json!(fx.cwd.path());
+    crate::config_live_reload::install(serde_json::from_value(config).unwrap());
+    answer_input(&fx, &intake, &started);
+    let fallback = FallbackCount::new();
+    intake.runtime.block_on(async {
+        let app = app(&fx, &intake).await;
+        for (n, rest_fails) in [(1, false), (2, true)] {
+            if rest_fails {
+                intake.mock.fail_channel(CHANNEL);
+            }
+            let channel = ChannelId::new(CHANNEL);
+            intake.shared.core.lock().await.sessions.remove(&channel);
+            let origin = format!("restart-unnamed-{n}");
+            let (status, body) = call(&app, "start", &origin).await;
+            assert_eq!(status, StatusCode::OK, "rest_fails={rest_fails}: {body}");
+            completed(&intake, n).await;
+            let sends = fx.rig.sends();
+            assert_eq!(sends.len(), before + 2 * n);
+            assert!(sends[before..].iter().all(|send| send["pane_id"] == PANE));
+        }
+        assert!(intake.mock.failed_channel_reads() > 0);
+        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+        fallback.assert_none();
+    });
+}
+
+#[test]
 fn routine_long_prompt_accepts_once_and_replays_after_claim_closes_pg() {
     use crate::services::routines::{
         NewRoutine, RoutineScriptLoader, RoutineStore,

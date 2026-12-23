@@ -198,9 +198,19 @@ async fn start_reserved_headless_turn_admitted(
         .as_ref()
         .and_then(|(_, name)| name.as_deref())
         .filter(|_| early_channel_name.is_none());
+    let resolved_channel_name_for_session = channel_name_hint
+        .clone()
+        .or(early_channel_name)
+        .or_else(|| early_resolved_channel_name.clone())
+        .or_else(|| {
+            super::super::super::adk_session::registered_channel_fallback_name(
+                channel_id, &provider,
+            )
+        });
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
     let initial_mode = if early_thread_parent.is_some()
-        || early_channel_name.is_some()
-        || channel_name_hint.is_some()
+        || resolved_channel_name_for_session.is_some()
+        || !matches!(parent_policy(channel_id.get()), PolicyHost::Unconfigured)
     {
         crate::services::turn_host::ExecutionMode::for_channel(&provider, channel_id.get())
     } else {
@@ -239,15 +249,6 @@ async fn start_reserved_headless_turn_admitted(
     shared.record_channel_speaker(channel_id, request_owner, request_owner_name, is_dm);
     let live_events = &shared.ui.placeholder_live_events;
     live_events.observe_panel_channel_kind(channel_id, is_dm_hint, None);
-    let resolved_channel_name_for_session = channel_name_hint
-        .clone()
-        .or(early_channel_name)
-        .or_else(|| early_resolved_channel_name.clone())
-        .or_else(|| {
-            super::super::super::adk_session::registered_channel_fallback_name(
-                channel_id, &provider,
-            )
-        });
     #[cfg(unix)]
     if owner.is_none()
         && custody != StartCustody::Exact
