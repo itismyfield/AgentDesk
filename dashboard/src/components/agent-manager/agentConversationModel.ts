@@ -47,19 +47,19 @@ function sessionInChannel(session: DispatchedSession, channel: ConversationChann
   return thread ? thread === channel.channel_id : parseChannelNameFromSessionKey(session.session_key.replace(/^.*\//, "")) === channel.name;
 }
 
-export function workingSessions(sessions: DispatchedSession[], channel: ConversationChannel | null, now = Date.now()): DispatchedSession[] {
-  return sessions.filter((session) => {
-    if (!BUSY.has(recordedStatus(session))) return false;
-    if (session.last_seen_at !== null && now - session.last_seen_at >= STALE_ACTIVE_TURN_MS) return false;
-    return !channel || sessionInChannel(session, channel);
-  });
+function isBusy(session: DispatchedSession, now: number): boolean {
+  if (BUSY.has(session.status)) return true;
+  return BUSY.has(recordedStatus(session)) && (session.last_seen_at === null || now - session.last_seen_at < STALE_ACTIVE_TURN_MS);
 }
 
-export function sessionsActivity(sessions: DispatchedSession[]): string {
-  return sessions.map((session) => {
-    const status = recordedStatus(session);
-    return [session.session_key, status, BUSY.has(status) ? session.session_info : session.last_seen_at].join("|");
-  }).sort().join("\n");
+export function workingSessions(sessions: DispatchedSession[], channel: ConversationChannel | null, now = Date.now()): DispatchedSession[] {
+  return sessions.filter((session) => isBusy(session, now) && (!channel || sessionInChannel(session, channel)));
+}
+
+export function sessionsActivity(sessions: DispatchedSession[], now = Date.now()): string {
+  return sessions.map((session) => (
+    isBusy(session, now) ? `${session.session_key}|busy|${session.session_info}` : `${session.session_key}|${session.status}|${session.last_seen_at}`
+  )).sort().join("\n");
 }
 
 export function useAgentConversation(
