@@ -459,6 +459,9 @@ async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply(
         let (shown, stored) = turn.shown_and_stored();
         assert_eq!(shown, expected);
         assert_eq!(stored, Some(format!("Part one. Part two.{tail}")));
+        let saved = std::fs::read(turn.turn.dir().join("100.json")).unwrap();
+        let journal: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(journal["version"], 6, "v5 readers reject posted offsets");
     }
 }
 

@@ -231,6 +231,7 @@ sleep() {
 }
 
 if python3 - "$SCRIPT_DIR" "$TMP_ROOT" <<'PY_ACP'
+import hashlib
 import json
 from pathlib import Path
 import os
@@ -296,7 +297,20 @@ reader(journal_versions=[])
 assert "journal" in incompatible(root, str(binary))
 row.update(ended="Complete", footer={"message": 11, "bot": 12}, attempt=None, recorded={"terminal": "Failed"})
 state.write_text(json.dumps(row))
-assert incompatible(root, "/nonexistent-backup") is None
+reader(steering=False)
+assert incompatible(root, str(binary)) is None
+
+row["version"] = 6
+row["recorded"] = {"terminal": {"Done": {
+    "conversation": str(uuid.uuid4()), "body": "A",
+    "sha256": list(hashlib.sha256(b"A").digest()), "split_version": 2, "posted": 1}}}
+row["live"]["cards"] = [{"pending": None}]
+state.write_text(json.dumps(row))
+reader()
+assert "journal" in incompatible(root, str(binary))
+reader(journal_versions=[6], steering=False)
+assert incompatible(root, str(binary)) is None
+reader(journal_versions=[])
 row["live"]["cards"] = [{"pending": {"payload": "still owed"}}]
 state.write_text(json.dumps(row))
 assert "journal" in incompatible(root, str(binary))
@@ -310,9 +324,12 @@ for version in (1, 2, 3):
     reader(journal_versions=[])
     legacy.update(ended="Complete", footer=row["footer"], attempt=None)
     if version == 3:
-        legacy["recorded"] = row["recorded"]
+        legacy["recorded"] = {"terminal": "Failed"}
     state.write_text(json.dumps(legacy))
-    assert incompatible(root, "/nonexistent-backup") is None
+    assert "journal" in incompatible(root, str(binary))
+    reader(journal_versions=[version], steering=False)
+    assert incompatible(root, str(binary)) is None
+    reader(journal_versions=[])
 state.write_text("{")
 try:
     incompatible(root, str(binary))
