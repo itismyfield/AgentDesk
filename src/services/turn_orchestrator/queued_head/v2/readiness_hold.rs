@@ -81,7 +81,13 @@ impl SnapshotV2 {
                 Some(reason.to_owned()),
             );
             self.remember_routine_withdrawal(bind.receipt.clone(), rejection);
-            self.owe(original.message_id, origins, TerminalOutcome::Failed, now, None);
+            self.owe(
+                original.message_id,
+                origins,
+                TerminalOutcome::Failed,
+                now,
+                None,
+            );
             return true;
         }
         automatic_headless_receipt(context)

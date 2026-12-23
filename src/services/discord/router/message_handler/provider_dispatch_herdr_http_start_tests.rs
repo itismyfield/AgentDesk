@@ -532,7 +532,7 @@ fn routine_long_prompt_accepts_once_and_replays_after_claim_closes_pg() {
         assert_eq!(saved["metadata"], metadata);
         assert_eq!(saved["preserve_prompt_whitespace"], true);
 
-        let admission = RoutineInputClaim::for_test(store.clone(), run_id);
+        let admission = RoutineInputClaim::routine(store.clone(), run_id);
         assert!(admission.check().await.is_err());
         let target = registry.input_target("claude", CHANNEL, false).await.unwrap();
         let repeated = discord::OWNER_ADOPTS_FOR_TEST.scope(true, registry.start_agent_turn(

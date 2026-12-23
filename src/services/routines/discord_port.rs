@@ -13,20 +13,27 @@ pub struct RoutineInputTarget {
     pub owner_http: Arc<Http>,
 }
 
-pub struct RoutineInputClaim {
-    pub(super) store: RoutineStore,
-    pub(super) run_id: String,
-}
+type InputLive = dyn Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync;
+
+pub struct RoutineInputClaim(Box<InputLive>);
 
 impl RoutineInputClaim {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(store: RoutineStore, run_id: String) -> Self {
-        Self { store, run_id }
+    pub fn new(
+        live: impl Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Box::new(live))
+    }
+
+    pub fn routine(store: RoutineStore, run_id: String) -> Self {
+        Self::new(move || {
+            let (store, run_id) = (store.clone(), run_id.clone());
+            Box::pin(async move { store.input_admission_live(&run_id).await })
+        })
     }
 
     pub async fn check(&self) -> Result<()> {
-        if !self.store.input_admission_live(&self.run_id).await? {
-            anyhow::bail!("routine input claim is no longer live");
+        if !(self.0)().await? {
+            anyhow::bail!("input claim is no longer live");
         }
         Ok(())
     }

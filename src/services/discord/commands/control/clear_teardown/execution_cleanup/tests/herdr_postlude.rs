@@ -179,7 +179,10 @@ async fn child_clear(
     let relation = force_relation_for_test(channel, Relation::Child { parent });
     let hash = &shared.token_hash;
     let provider = shared.provider.as_str();
-    let parent_key = format!("{provider}/{hash}/{}:AgentDesk-{provider}-parent", herdr::NODE);
+    let parent_key = format!(
+        "{provider}/{hash}/{}:AgentDesk-{provider}-parent",
+        herdr::NODE
+    );
     let mut child = rig.record_as((hash, key), herdr::HostedState::Bound, provider);
     child.owner.channel_id = channel.to_string();
     child.source_ref.channel = channel.to_string();
@@ -227,9 +230,16 @@ async fn child_clear(
         .execute(pool)
         .await
         .unwrap();
-    rig.show_child_tab(logical, herdr::EXECUTION, matches!(selector, Selector::Child | Selector::AgyChild));
+    rig.show_child_tab(
+        logical,
+        herdr::EXECUTION,
+        matches!(selector, Selector::Child | Selector::AgyChild),
+    );
     if selector == Selector::AgyChild {
-        assert!(crate::services::discord::herdr_terminate::root_replaced::local(shared, &child).is_err());
+        assert!(
+            crate::services::discord::herdr_terminate::root_replaced::local(shared, &child)
+                .is_err()
+        );
     }
     assert_eq!(clear(shared, channel, key).await, HerdrEnd::Ended);
     assert_eq!(
@@ -271,13 +281,14 @@ async fn child_clear(
     let mut guard = Some(shared.session_transition_locks.acquire(id).await.unwrap());
     let mut resumed = ClearReport::default();
     let recovery = crate::services::discord::commands::control::herdr_recovery::clear(
-            shared,
-            &shared.provider,
-            id,
-            &mut guard,
-            &mut resumed,
-            None,
-        ).await;
+        shared,
+        &shared.provider,
+        id,
+        &mut guard,
+        &mut resumed,
+        None,
+    )
+    .await;
     assert_eq!(recovery, shared.provider == ProviderKind::Claude);
     if recovery {
         assert!(resumed.conversation_reset && !resumed.end_unconfirmed);
@@ -294,7 +305,10 @@ async fn child_clear(
         rig.writes(),
         vec![(herdr::SINGLE_PANE_TERMINATION.to_owned(), pane)]
     );
-    let missing = format!("{provider}/{hash}/{}:AgentDesk-{provider}-missing", herdr::NODE);
+    let missing = format!(
+        "{provider}/{hash}/{}:AgentDesk-{provider}-missing",
+        herdr::NODE
+    );
     assert_eq!(
         clear(shared, channel, &missing).await,
         HerdrEnd::NoExecution
