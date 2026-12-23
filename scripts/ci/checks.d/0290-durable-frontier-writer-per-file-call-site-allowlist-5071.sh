@@ -1,4 +1,4 @@
-if run_check census "Durable frontier writer per-file call-site allowlist (#5071)"; then
+if run_check guards "Durable frontier writer per-file call-site allowlist (#5071)"; then
 # Built for #5071 T1 S7, which changes the recovery path's durable behaviour.
 # Nothing in the repo pinned WHERE these writer symbols are called from, so this
 # fixes an exact per-file count for each of them over all of src/ before that

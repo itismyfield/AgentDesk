@@ -261,7 +261,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
 
     def test_process_rejects_destructive_ratchet_block_deletion(self) -> None:
         text = registry_text(REPO_ROOT)
-        header = 'if run_check census "Destructive call-site per-file ratchet (#5071 T3-A4)"; then\n'
+        header = 'if run_check guards "Destructive call-site per-file ratchet (#5071 T3-A4)"; then\n'
         before, separator, after = text.partition(header)
         self.assertTrue(separator)
         block, separator, after = after.partition("\nfi\n")
