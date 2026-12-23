@@ -34,7 +34,6 @@ if [ -n "${ADK_BUILD_TOKEN_HOLDER:-}" ]; then
         exit 73
     fi
 fi
-# --- macOS: always run detached (decouple from the invoking shell/session) ---
 # On macOS the deploy restarts the release dcserver mid-run. When invoked from a
 # tmux/agent session's shell, that restart can perturb the caller and, worse,
 # tie the deploy's lifetime to a session that is itself being restarted. Re-exec
@@ -43,7 +42,9 @@ fi
 # AGENTDESK_DEPLOY_NO_DETACH=1 (e.g. to stream logs in the foreground).
 if [[ "$(uname)" == "Darwin" \
       && "${AGENTDESK_DEPLOY_DETACHED:-0}" != "1" \
-      && "${AGENTDESK_DEPLOY_NO_DETACH:-0}" != "1" ]]; then
+      && "${AGENTDESK_DEPLOY_NO_DETACH:-0}" != "1" \
+      && "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" != "1" \
+      && -z "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" ]]; then
     _adk_deploy_log="${AGENTDESK_DEPLOY_LOG:-$HOME/.adk/release/logs/deploy-release.$$.log}"
     mkdir -p "$(dirname "$_adk_deploy_log")" 2>/dev/null || true
     AGENTDESK_DEPLOY_DETACHED=1 nohup "$0" "$@" >"$_adk_deploy_log" 2>&1 </dev/null &
