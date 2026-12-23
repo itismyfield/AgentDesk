@@ -207,6 +207,7 @@ fn extract_one_tag(haystack: &str, name: &str) -> Option<String> {
 }
 
 mod completion_card;
+pub(super) use completion_card::notice_title;
 pub use completion_card::{format_legacy, format_task_notification_card};
 
 /// Quoted reports retain a completion card; Monitor events keep their legacy card bytes.
@@ -235,8 +236,7 @@ pub fn status_icon(status: &str) -> &'static str {
 
 /// Render the `result` body: a JSON aggregate is summarized by shape; otherwise
 /// a free-form Markdown body is reduced to a short preview.
-fn render_result_preview(result: &str, latest: bool) -> String {
-    let prefix = if latest { "Latest: " } else { "" };
+fn render_result_preview(result: &str, prefix: &str) -> String {
     if let Some(summary) = summarize_json_result(result) {
         return format!("{prefix}{summary}");
     }
@@ -1294,7 +1294,10 @@ fn main() {}
         assert_eq!(note.subagent_tokens.as_deref(), Some("66013"));
         let card = format_task_notification_card(&note, 0);
         assert!(card.contains("도구 5회"), "{card}");
-        assert!(card.ends_with("도구 5회 · ⏱ 8m 24s · 🪙 66k 토큰"), "{card}");
+        assert!(
+            card.ends_with("도구 5회 · ⏱ 8m 24s · 🪙 66k 토큰"),
+            "{card}"
+        );
         assert!(
             !card.contains("도구 999회") && !card.contains("889K"),
             "footer not poisoned: {card}"

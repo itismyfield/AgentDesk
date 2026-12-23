@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use serenity::{ChannelId, ChannelType, MessageId};
 use tokio::sync::Mutex;
 
-use super::placeholder_live_events::{render_subagent_done_summary, render_subagent_usage};
+use super::placeholder_live_events::render_subagent_usage;
 use super::session_runtime::timed_channel_read;
 use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
@@ -590,12 +590,7 @@ impl Agent {
             let elapsed = (Utc::now() - run.source.launched).to_std().ok();
             let mut summary = summary.unwrap_or_default();
             summary.duration_secs = summary.duration_secs.or(elapsed.map(|time| time.as_secs()));
-            let detail = if status == "완료" {
-                render_subagent_done_summary(&summary)
-            } else {
-                render_subagent_usage(&summary)
-            }
-            .unwrap_or_default();
+            let detail = render_subagent_usage(&summary).unwrap_or_default();
             let exists = run.show(http, status, detail).await?;
             if confirmed || !exists {
                 run.forget();

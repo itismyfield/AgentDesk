@@ -40,7 +40,11 @@ async fn absorbed_remove_without_command_posts_once_across_restart() {
             "peer",
             "<cross-session-message>peer message</cross-session-message>",
         ),
-        ("absorbed_mid_turn", "peer-note", r#"<agent-message from="child">메모</agent-message>"#),
+        (
+            "absorbed_mid_turn",
+            "peer-note",
+            r#"<agent-message from="child">메모</agent-message>"#,
+        ),
         ("absorbed_mid_turn", "pending-input", prompt),
     ] {
         append_value(

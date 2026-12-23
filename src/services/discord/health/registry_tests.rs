@@ -974,10 +974,7 @@ mod subagent_card_regressions {
             let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 4, "{calls:?}");
             assert!(calls[3].contains("/messages/871492") && calls[3].contains("완료"));
-            assert!(
-                calls[3].contains(&format!("도구 {tools}회")),
-                "{calls:?}"
-            );
+            assert!(calls[3].contains(&format!("도구 {tools}회")), "{calls:?}");
             if rollout_first {
                 writeln!(parent, "{}", completion("late", "first", FINAL, 3)).unwrap();
                 assert!(tick(&mut tail, &mock, channel, parent.path()).await);
