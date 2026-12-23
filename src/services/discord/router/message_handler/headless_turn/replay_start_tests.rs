@@ -927,3 +927,43 @@ fn headless_turn_start_delivers_3200_korean_chars_without_truncation_pg() {
 
 #[path = "replay_start_origin_tests.rs"]
 mod origin_tests;
+
+#[test]
+fn agy_standby_http_start_refuses_without_queueing_pg() {
+    if !child(concat!(
+        module_path!(),
+        "::agy_standby_http_start_refuses_without_queueing_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        let channel = ChannelId::new(10_203_004);
+        let provider = ProviderKind::Antigravity;
+        let host = Host::with_provider(&[channel], true, provider.clone()).await;
+        let boot = crate::services::discord::catch_up::classification_order_tests::agy_boot(
+            channel.get(),
+            "mini",
+        );
+        let result = Box::pin(start_reserved_headless_turn_admitted(
+            host.shared.http.cached_serenity_ctx.get().unwrap(),
+            channel,
+            "headless",
+            "caller",
+            UserId::new(7),
+            &host.shared,
+            "test-token",
+            Some("api"),
+            None,
+            Some(Host::channel_name(&provider, channel)),
+            Some(false),
+            crate::services::discord::router::reserve_headless_turn().http_start(),
+            None,
+            false,
+        )).await;
+        let mailbox = crate::services::discord::mailbox_snapshot(&host.shared,channel).await;
+        assert_eq!((matches!(&result, Err(HeadlessTurnStartError::Internal(reason)) if reason.contains("book")), mailbox.intervention_queue.len()),(true,0),"{result:?}");
+        assert_eq!(host.starts(),0);
+        drop(boot);
+        host.close().await;
+    });
+}
