@@ -198,9 +198,13 @@ async fn start_reserved_headless_turn_admitted(
         .as_ref()
         .and_then(|(_, name)| name.as_deref())
         .filter(|_| early_channel_name.is_none());
+    let registered_name = || {
+        super::super::super::adk_session::registered_channel_fallback_name(channel_id, &provider)
+    };
     let initial_mode = if early_thread_parent.is_some()
         || early_channel_name.is_some()
         || channel_name_hint.is_some()
+        || registered_name().is_some()
     {
         crate::services::turn_host::ExecutionMode::for_channel(&provider, channel_id.get())
     } else {
@@ -243,11 +247,7 @@ async fn start_reserved_headless_turn_admitted(
         .clone()
         .or(early_channel_name)
         .or_else(|| early_resolved_channel_name.clone())
-        .or_else(|| {
-            super::super::super::adk_session::registered_channel_fallback_name(
-                channel_id, &provider,
-            )
-        });
+        .or_else(registered_name);
     #[cfg(unix)]
     if owner.is_none()
         && custody != StartCustody::Exact
