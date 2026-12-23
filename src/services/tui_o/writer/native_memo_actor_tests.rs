@@ -381,6 +381,14 @@ async fn idle_tick_hook_bind_wakes_and_posts_once_in_source_order() {
     halt(stop, task).await;
 }
 
+fn answers(h: &Harness) -> Vec<String> {
+    h.port
+        .posts()
+        .into_iter()
+        .filter(|post| !post.starts_with("응답 복구 중 이미 끝난 턴의 진행 표시 "))
+        .collect()
+}
+
 #[tokio::test(start_paused = true)]
 async fn expired_spool_waits_for_initial_and_changed_native_observations() {
     use crate::services::tui_o::store::{SPOOL_DIR, spool::source_key};
@@ -403,7 +411,7 @@ async fn expired_spool_waits_for_initial_and_changed_native_observations() {
         let (stop, task) = spawn_with(writer, ShadowProvider::Claude, bindings.clone());
         polls(3).await;
         halt(stop, task).await;
-        assert_eq!(h.port.posts(), ["old answer"]);
+        assert_eq!(answers(&h), ["old answer"]);
         assert_eq!(h.channel().retained_segments(&old), 1);
         let original = std::fs::read(&path).unwrap();
         let prefix = format!("{}-", source_key(&old));
@@ -458,7 +466,7 @@ async fn expired_spool_waits_for_initial_and_changed_native_observations() {
             1,
             "native stamp is deferred, first_pending={first_pending}"
         );
-        assert_eq!(h.port.posts(), ["old answer", "next answer"]);
+        assert_eq!(answers(&h), ["old answer", "next answer"]);
         let snapshots = port.snapshots.load(Ordering::SeqCst);
         let protected_ledger = std::fs::read(ledger_path(&h)).unwrap();
 
@@ -489,7 +497,7 @@ async fn expired_spool_waits_for_initial_and_changed_native_observations() {
                 .unwrap()
                 .starts_with(&protected_ledger)
         );
-        assert_eq!(h.port.posts(), ["old answer", "next answer"]);
+        assert_eq!(answers(&h), ["old answer", "next answer"]);
         halt(stop, task).await;
     }
 }
@@ -514,7 +522,7 @@ async fn a_full_spool_collects_the_ended_source_so_the_next_answer_posts() {
     let (stop, task) = spawn_with(writer, ShadowProvider::Claude, bindings.clone());
     polls(6).await;
     halt(stop, task).await;
-    let old_posts = h.port.posts();
+    let old_posts = answers(&h);
     assert_eq!(old_posts.concat().matches('o').count(), 4096);
     assert_eq!(h.channel().retained_segments(&old), 1);
 
@@ -548,7 +556,7 @@ async fn a_full_spool_collects_the_ended_source_so_the_next_answer_posts() {
     assert_eq!(h.channel().retained_segments(&old), 0);
     assert_eq!(h.channel().retained_segments(&next), 1);
     assert_eq!(
-        h.port.posts(),
+        answers(&h),
         [old_posts, vec!["next answer".into()]].concat()
     );
     halt(stop, task).await;

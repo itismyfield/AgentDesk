@@ -1002,6 +1002,10 @@ async fn seven_day_spool_gc_is_historical_source_only_and_keeps_ledger_and_origi
             &latest.path,
             &[row("novel", "novel answer"), turn_end()].concat(),
         );
+        actor
+            .refresh_for_test(ShadowProvider::Claude)
+            .await
+            .unwrap();
         actor.read_sources_for_test();
         actor.deliver_owed_for_test(&publisher).await;
         assert_eq!(
@@ -1254,6 +1258,10 @@ async fn a_full_single_segment_can_be_collected_to_accept_a_pending_active_batch
         actor.writer_mut_for_test().store().cursor(&source).unwrap(),
         &before
     );
+    actor
+        .refresh_for_test(ShadowProvider::Claude)
+        .await
+        .unwrap();
     actor.read_sources_for_test();
     actor.deliver_owed_for_test(&Publisher::new(CHANNEL)).await;
     assert_eq!(h.port.posts(), [body, "pending answer".into()]);
@@ -1284,6 +1292,10 @@ async fn a_waiting_binding_prevents_age_gc_from_using_an_outdated_current_source
     ));
     actor.collect_settled_for_test();
     assert!(actor.writer_mut_for_test().store().retained_segments(&old) > 0);
+    actor
+        .refresh_for_test(ShadowProvider::Claude)
+        .await
+        .unwrap();
     actor.read_sources_for_test();
     actor.collect_settled_for_test();
     assert!(actor.writer_mut_for_test().store().retained_segments(&old) > 0);
