@@ -263,3 +263,33 @@ fn a_dequeue_pairs_only_with_one_adjacent_exact_prompt_across_polls() {
         assert_eq!(facts.owed_inputs(), owed - usize::from(first == "answer"));
     }
 }
+
+#[test]
+fn busy_dequeue_fallback_settles_one_matching_prompt() {
+    let trimmed = closed_with(&[
+        user("previous", "ongoing"),
+        enqueue("lost"),
+        enqueue(" answer "),
+        queue("dequeue", None, None),
+        user("right", "answer"),
+        idle(),
+        queue("remove", Some("lost"), Some("delivered_to_agent")),
+    ]);
+    let duplicate = closed_with(&[
+        user("previous", "ongoing"),
+        enqueue("lost"),
+        enqueue("answer"),
+        enqueue("answer"),
+        queue("dequeue", None, None),
+        user("right", "answer"),
+        idle(),
+    ]);
+    assert_eq!(
+        (
+            trimmed.pending_receipt(),
+            trimmed.owed_inputs(),
+            duplicate.owed_inputs()
+        ),
+        (false, 0, 2)
+    );
+}

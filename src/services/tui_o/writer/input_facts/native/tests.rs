@@ -613,3 +613,33 @@ fn consecutive_refusals_settle_both_joined_prompts() {
         ["u1#safety_classifier", "u2#safety_classifier"]
     );
 }
+
+#[test]
+fn native_8487_dequeue_preserves_receipted_execution() {
+    for closed in [true, false] {
+        let f = Fixture::new();
+        let first = f.register_as("first", "first", true);
+        let second = f.register("second", "second");
+        f.receipt(&first, "u1", "first");
+        f.receipt(&second, "u2", "second");
+        f.append(&[queue("enqueue", "first"), user("u1", "first")]);
+        if closed {
+            f.append(&[close()]);
+        }
+        f.append(&[
+            queue("enqueue", "second"),
+            queue("dequeue", ""),
+            user("u2", "second"),
+        ]);
+        assert!(
+            !f.read().iter().any(|e| {
+                e.ticket == first && e.disposition == Disposition::WithdrawnNotExecuted
+            })
+        );
+        f.append(&[close()]);
+        let results = f.read();
+        let evidence = results.iter().find(|e| e.ticket == first).unwrap();
+        assert_eq!(evidence.disposition, Disposition::Executed);
+        assert_eq!(evidence.membership_row.as_deref(), Some("u1"));
+    }
+}
