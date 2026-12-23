@@ -272,7 +272,7 @@ fn read_run(
     Ok(CompletionPayload {
         body,
         closed_at,
-        record_id: None,
+        record_ids: Vec::new(),
         events: tools.transcript_events,
         usage: TurnTokenUsage {
             input_tokens: state.accum_input_tokens,
@@ -439,7 +439,7 @@ pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     #[serde(skip)]
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(skip)]
-    record_id: Option<String>,
+    record_ids: Vec<String>,
     #[serde(skip)]
     verified: bool,
     #[serde(skip)]
@@ -462,7 +462,7 @@ impl CompletionPayload {
             return Err("native completion exceeds capture budget".into());
         }
         Ok(Self {
-            record_id: evidence.membership_row.clone(),
+            record_ids: evidence.membership_row.iter().cloned().collect(),
             ..Self::capture_range(source, run, evidence.range)?
         })
     }
@@ -564,7 +564,7 @@ impl CompletionPayload {
             if persist_native_completion_cas_db(
                 shared.pg_pool.as_ref(),
                 entry,
-                self.record_id.as_deref(),
+                &self.record_ids,
                 !row.routine_presentation.isolated_run(),
                 expected,
             )

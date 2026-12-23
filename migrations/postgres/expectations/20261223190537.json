@@ -1,4 +1,5 @@
 [
-  "column:session_transcripts.record_id",
-  "index:idx_session_transcripts_record_id"
+  "column:session_transcripts.record_ids",
+  "index:idx_session_transcripts_record_ids",
+  "index:idx_session_transcripts_unnumbered"
 ]
