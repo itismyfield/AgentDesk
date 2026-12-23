@@ -72,7 +72,11 @@ impl Plan {
             fingerprint: self.fingerprint,
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
-            version: if self.recorded.footer.is_some() { 5 } else { 3 },
+            version: match self.recorded.terminal {
+                Terminal::Done { posted: 1.., .. } => 6,
+                _ if self.recorded.footer.is_some() => 5,
+                _ => 3,
+            },
             last_seq: self.last_seq,
             pieces: self.body.len(),
         }
