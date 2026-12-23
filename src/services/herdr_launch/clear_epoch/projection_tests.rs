@@ -33,11 +33,13 @@ async fn clear_waits_for_pane_projection_after_authorized_create_pg() {
         clear_epoch::test_support::Point::Projecting,
         move || {
             projecting.send(()).unwrap();
-            resumed
-                .lock()
-                .unwrap()
-                .recv_timeout(wait)
-                .expect("projection barrier is released");
+            tokio::task::block_in_place(|| {
+                resumed
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(wait)
+                    .expect("projection barrier is released");
+            });
         },
     );
     let host = Arc::new(FakeHost::created("projected-pane"));
