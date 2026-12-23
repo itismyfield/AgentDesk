@@ -3,10 +3,8 @@
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::mpsc;
 
-use super::{
-    ClaudeRecord, HerdrTurnLines, SourceFileIdentity, StreamLineState,
-    process_claude_transcript_line, start_offset,
-};
+use super::{ClaudeRecord, HerdrTurnLines, SourceFileIdentity, start_offset};
+use crate::services::agent_protocol::claude_record::OpenPrompts;
 use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
 
 /// A turn's provider terminal as `HerdrTurnLines` accepts it, and the record range it read.
@@ -89,8 +87,7 @@ fn closed_read(
     len: u64,
 ) -> Option<(Option<TurnRead>, u64)> {
     let mut replay = submitted_at.map(Replay::new);
-    let (mut last, mut closed) = (None::<StreamLineState>, None);
-    let (tx, rx) = mpsc::channel();
+    let (mut last, mut closed) = (None::<OpenPrompts>, None);
     let clean_tail = read_records(file, len, false, |start, end, line| {
         if let Some(replay) = &mut replay {
             replay.observe(start, end, line, true);
@@ -103,13 +100,11 @@ fn closed_read(
             return;
         }
         if row.root_prompt() {
-            last = Some(StreamLineState::new());
+            last = Some(OpenPrompts::default());
             closed = None;
         }
         if let Some(turn) = &mut last {
-            process_claude_transcript_line(line, &tx, turn);
-            rx.try_iter().for_each(drop);
-            if turn.turn_ended {
+            if row.turn_end() || turn.refusal_ends(row, None) {
                 closed = Some(end);
                 last = None;
             }
