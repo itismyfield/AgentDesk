@@ -41,6 +41,10 @@ impl ProviderKind {
         self.catalog_entry().map(|entry| entry.capabilities)
     }
 
+    pub fn supports_resume(&self) -> bool {
+        self.capabilities().is_some_and(|caps| caps.supports_resume)
+    }
+
     pub fn execution_adapter(&self) -> Option<ProviderExecutionAdapter> {
         self.catalog_entry().map(|entry| entry.execution_adapter)
     }

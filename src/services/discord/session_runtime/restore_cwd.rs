@@ -494,8 +494,8 @@ pub async fn restore_thread_worktree_path_from_db(
     channel_name: &str,
     channel_id: u64,
     deadline: Option<Instant>,
-) -> Option<String> {
-    let restored = find_cwd(
+) -> Option<RestoredCwd> {
+    find_cwd(
         pg_pool?,
         token_hash,
         provider,
@@ -504,6 +504,5 @@ pub async fn restore_thread_worktree_path_from_db(
         deadline,
         true,
     )
-    .await?;
-    Some(restored.path)
+    .await
 }

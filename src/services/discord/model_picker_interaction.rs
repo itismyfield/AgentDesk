@@ -1,3 +1,5 @@
+use crate::services::discord::text_reply;
+
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
@@ -16,7 +18,7 @@ pub(super) fn build_model_picker_saved_response(
     content: impl Into<String>,
 ) -> serenity::CreateInteractionResponse {
     serenity::CreateInteractionResponse::UpdateMessage(
-        serenity::CreateInteractionResponseMessage::new()
+        text_reply::response()
             .content(content)
             .embeds(Vec::new())
             .components(Vec::new()),
@@ -41,7 +43,7 @@ fn model_picker_save_result_response(
     match result {
         Ok(notice) => build_model_picker_saved_response(notice),
         Err(error) => serenity::CreateInteractionResponse::Message(
-            serenity::CreateInteractionResponseMessage::new()
+            text_reply::response()
                 .content(format!("모델 설정을 저장하지 못했습니다: {error}"))
                 .ephemeral(true),
         ),
@@ -79,6 +81,9 @@ async fn persist_model_picker_notice(
         Some(_) => false,
         None => false,
     };
+    if !changed {
+        return Ok(model_picker_no_change_notice());
+    }
     let saved = next.as_ref().and_then(|model| model.as_deref());
     let key = channel.get().to_string();
     let relaunch = shared
@@ -87,19 +92,34 @@ async fn persist_model_picker_notice(
         .await
         .channel_relaunch_pending
         .contains(&key);
-    Ok(if changed && relaunch {
+    Ok(model_picker_change_notice(
+        provider,
+        saved,
+        relaunch,
+        shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel),
+    ))
+}
+
+fn model_picker_change_notice(
+    provider: &crate::services::provider::ProviderKind,
+    saved: Option<&str>,
+    relaunch: bool,
+    reset_pending: bool,
+) -> String {
+    let mut notice = if relaunch {
         model_picker_relaunch_notice(saved)
-    } else if changed {
-        model_picker_submit_notice(
-            saved,
-            shared
-                .overrides
-                .model_session_reset_pending
-                .contains(&channel),
-        )
     } else {
-        model_picker_no_change_notice()
-    })
+        model_picker_submit_notice(saved, reset_pending)
+    };
+    if (relaunch || !reset_pending) && provider.supports_resume() {
+        notice.push_str(
+            " 기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.",
+        );
+    }
+    notice
 }
 
 fn model_picker_submit_notice(saved_model: Option<&str>, reset_pending: bool) -> String {
@@ -379,6 +399,11 @@ mod truthful_tests {
             content.contains("`sonnet`") && content.contains("새 세션"),
             "{content}"
         );
+        assert!(
+            content.contains("/restart") && content.contains("바로"),
+            "{content}"
+        );
+        assert_eq!(response["data"]["flags"], 4);
         assert!(!pending_at_save);
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         assert_eq!(
@@ -412,6 +437,36 @@ mod truthful_tests {
         assert!(model_picker_submit_notice(None, false).contains("새 세션"));
     }
     #[test]
+    fn restart_hint_tracks_resume_capability_without_overriding_reset_warning() {
+        use crate::services::provider::ProviderKind;
+        for provider in [
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Antigravity,
+        ] {
+            for relaunch in [false, true] {
+                assert!(
+                    model_picker_change_notice(&provider, None, relaunch, false)
+                        .contains("/restart")
+                );
+            }
+            let reset = model_picker_change_notice(&provider, None, false, true);
+            assert!(reset.contains("맥락 소실") && !reset.contains("/restart"));
+        }
+        let legacy = ProviderKind::Unsupported("claude".into());
+        for reset in [false, true] {
+            assert_eq!(
+                model_picker_change_notice(&legacy, None, false, reset),
+                model_picker_submit_notice(None, reset)
+            );
+        }
+        assert_eq!(
+            model_picker_change_notice(&legacy, None, true, false),
+            model_picker_relaunch_notice(None)
+        );
+    }
+
+    #[test]
     fn truthful_failed_save_response_is_failure_and_keeps_session_state() {
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let root = tempfile::tempdir().unwrap();
@@ -441,7 +496,7 @@ mod truthful_tests {
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
         assert_eq!(response["type"], 4);
         let flags = response["data"]["flags"].as_u64().unwrap();
-        assert_eq!(flags & 64, 64, "{response}");
+        assert_eq!(flags, 68, "{response}");
         let content = response["data"]["content"].as_str().unwrap();
         assert!(content.contains("저장하지 못했습니다"), "{response}");
         assert!(!content.contains("저장했습니다"), "{response}");

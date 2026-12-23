@@ -13,6 +13,8 @@ use super::{
     response_sanitizer::subagent_notification_card,
 };
 
+pub mod text_reply;
+
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 type Context<'a> = poise::Context<'a, super::Data, Error>;
 const STREAMING_PLACEHOLDER_MARGIN: usize = 10;

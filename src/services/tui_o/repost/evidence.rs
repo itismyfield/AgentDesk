@@ -9,7 +9,7 @@ use crate::services::tui_o::repost::o_piece_attempts::AttemptRow;
 use crate::services::tui_o::repost::o_piece_delivery::{DeliveryRow, PieceKey};
 
 /// Bumped when attribution rules change, so evidence judged by other rules is not reused.
-pub(crate) const MATCHER_VERSION: i32 = 2;
+pub(crate) const MATCHER_VERSION: i32 = 3;
 /// The first pass starts no sooner than this after the earlier send was seen settled.
 pub const FIRST_PASS_AFTER: Duration = Duration::from_secs(10);
 /// The second starts no sooner than this after the first completed, so read time adds to it.

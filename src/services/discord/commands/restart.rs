@@ -1,3 +1,4 @@
+use crate::services::discord::text_reply;
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
@@ -69,17 +70,9 @@ pub(super) enum RestartSeedStatus {
     RetryFailed(String),
 }
 
-fn provider_supports_resume(provider: &ProviderKind) -> bool {
-    provider
-        .capabilities()
-        .is_some_and(|capabilities| capabilities.supports_resume)
-}
-
 fn restart_resume_note(provider: &ProviderKind, action: &RestartAction) -> String {
     match action {
-        RestartAction::ActiveSessionResumable { session_id }
-            if provider_supports_resume(provider) =>
-        {
+        RestartAction::ActiveSessionResumable { session_id } if provider.supports_resume() => {
             format!("대화 컨텍스트는 session_id `{session_id}`에서 `--resume`으로 이어집니다.")
         }
         RestartAction::ActiveSessionResumable { .. } => {
@@ -248,7 +241,7 @@ where
         shared,
         provider,
         channel_id,
-        !provider_supports_resume(provider),
+        !provider.supports_resume(),
         false,
         Some((&transition, cancelled.as_ref())),
     )
@@ -348,7 +341,7 @@ async fn run_restart(ctx: Context<'_>, command_name: &'static str) -> Result<(),
     if !super::enforce_slash_command_policy(&ctx, command_name).await? {
         return Ok(());
     }
-    let say = |text: String| async move { ctx.say(text).await.map(|_| ()).map_err(Error::from) };
+    let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     let serenity_ctx = ctx.serenity_context();
     restart_channel(
         &serenity_ctx.http,
