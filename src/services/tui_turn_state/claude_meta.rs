@@ -183,7 +183,7 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
             return Some(metadata && (close_confirmed || (!require_close && !closed)));
         }
         let closing = row.kind.reply_close();
-        if !closing && !row.idle_metadata() {
+        if !closing && !row.preserves_turn_end() {
             if !row.opens_turn() {
                 row.note_unlisted();
             }
@@ -288,15 +288,6 @@ impl IdleCompaction {
                 || compact_stdout(text))
     }
 
-    /// Unknown bookkeeping can preserve an existing end, but cannot supply one.
-    pub(crate) fn bookkeeping(row: ClaudeRecord<'_>) -> bool {
-        if row.opens_turn() {
-            return false;
-        }
-        row.note_unlisted();
-        true
-    }
-
     pub(crate) fn step(&mut self, row: ClaudeRecord<'_>) -> CompactionStep {
         use CompactionStep as Step;
         if row.sidechain {
@@ -341,13 +332,13 @@ impl IdleCompaction {
                 Step::ManualClosed
             }
             Self::Quiet { after_mode }
-                if (*after_mode && row.kind == Kind::PermissionMode) || Self::bookkeeping(row) =>
+                if (*after_mode && row.kind == Kind::PermissionMode) || row.bookkeeping() =>
             {
                 *after_mode = row.kind == Kind::Mode;
                 Step::Quiet
             }
             Self::Boundary { .. } | Self::Summary { .. } | Self::Command { .. }
-                if row.kind != Kind::User && Self::bookkeeping(row) =>
+                if row.kind != Kind::User && row.bookkeeping() =>
             {
                 Step::Inside
             }
@@ -511,6 +502,18 @@ impl<'a> ClaudeRecord<'a> {
             && !self.requests_tool()
     }
 
+    pub(crate) fn bookkeeping(self) -> bool {
+        if self.opens_turn() {
+            return false;
+        }
+        self.note_unlisted();
+        true
+    }
+
+    pub(crate) fn preserves_turn_end(self) -> bool {
+        self.idle_metadata() || (self.kind == Kind::Other && self.bookkeeping())
+    }
+
     pub(crate) fn idle_metadata(self) -> bool {
         use Kind::*;
         match self.kind {
@@ -609,38 +612,6 @@ fn walk(
         MalformedJsonlLinePolicy::FallbackToPrevious,
         false,
     )
-}
-
-/// A root notification prompt owns the current turn until a terminal or a new prompt.
-pub fn native_notification_turn_open(path: &Path) -> bool {
-    if crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some() {
-        return false;
-    }
-    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
-        for record in window
-            .lines
-            .iter()
-            .rev()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        {
-            let row = ClaudeRecord::new(&record);
-            if row.sidechain {
-                continue;
-            }
-            if row.completed_reply() || row.turn_state() == Some(TuiTurnState::Idle) {
-                return Some(false);
-            }
-            if row.native_notification() {
-                return Some(true);
-            }
-            if row.kind == Kind::User && !row.meta && row.blocks_of("tool_result").next().is_none()
-            {
-                return Some(false);
-            }
-        }
-        window.window_covers_file.then_some(false)
-    })
-    .unwrap_or(false)
 }
 
 /// A torn line cannot show a tool call, so past the markers it only ends the walk.

@@ -165,13 +165,13 @@ _post_deploy_smoke_wedge_scan_from_file() {
                        or .s == "stale_thread_proof"
                        or .s == "orphan_pending_token")
                | "marker=stall-state provider=\(.pv) channel=\(.ch) state=\(.s)" ]) as $markers
-          | ([ $mailboxes[] | select(.s == "queue_blocked")
-               | "obs=queue_blocked provider=\(.pv) channel=\(.ch)" ]) as $queue_observations
+          | ([ $mailboxes[] | select(.s == "queue_blocked" or .s == "queue_parked")
+               | "obs=\(.s) provider=\(.pv) channel=\(.ch)" ]) as $queue_observations
           | ([ $mailboxes[] | select(.s == "unpaired_active_token")
                | "obs=unpaired_active_token provider=\(.pv) channel=\(.ch)" ]) as $unpaired_active_token_observations
           | ([ $mailboxes[]
                | select(.s | IN("healthy", "active_foreground_stream", "explicit_background_work",
-                               "queue_blocked", "tmux_alive_relay_dead", "stale_thread_proof",
+                               "queue_blocked", "queue_parked", "tmux_alive_relay_dead", "stale_thread_proof",
                                "orphan_pending_token", "unpaired_active_token") | not)
                | "obs=unknown_stall_state provider=\(.pv) channel=\(.ch) stall=\(.s)" ]) as $unknown_observations
           | ([ "recovered=\(.fully_recovered)",

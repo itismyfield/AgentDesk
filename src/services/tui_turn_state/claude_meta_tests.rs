@@ -229,7 +229,7 @@ fn a_closed_reply_survives_route_and_data_flow_metadata() {
     for (extra, expected) in [
         (&[][..], Idle),
         (&[incomplete][..], Idle),
-        (&[r#"{"type":"unlisted-test-metadata"}"#][..], Unknown),
+        (&[r#"{"type":"unlisted-test-metadata"}"#][..], Idle),
         (&[r#"{"type":"api-request"}"#][..], Unknown),
     ] {
         let tail = [META[4], route, flow, recap];
@@ -456,11 +456,6 @@ fn classified_records_keep_user_tool_and_terminal_evidence_separate() {
         assert_eq!(row.completed_reply(), completed, "{wire}");
         assert_eq!(row.idle_metadata(), metadata, "{wire}");
     }
-
-    let file = transcript(&[&[END_TURN, &meta, TOOL_RESULT, PERMISSION_MODE]]);
-    assert!(native_notification_turn_open(file.path()));
-    let file = transcript(&[&[END_TURN, &meta, TOOL_RESULT, PROMPT, PERMISSION_MODE]]);
-    assert!(!native_notification_turn_open(file.path()));
 }
 
 #[test]
@@ -492,4 +487,31 @@ fn prompt_extractors_keep_role_checks_and_scheduled_meta_exception() {
     );
     row["isCompactSummary"] = json!(true);
     assert!(extract_claude_writer_input_with_entry_id(&row).is_none());
+}
+
+#[test]
+fn provider_drift_suffix_preserves_only_completed_turns() {
+    use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
+    let suffix: Vec<_> =
+        include_str!("../../../tests/fixtures/claude_closed_bookkeeping_suffix.jsonl")
+            .lines()
+            .collect();
+    let read = |prefix: &[&str], tail: &[&str]| read_both(&[prefix, tail].concat());
+    assert_eq!(read(&[END_TURN], &suffix), (Idle, Idle));
+    let unknown_system = r#"{"type":"system","subtype":"future-bookkeeping"}"#;
+    assert_eq!(read(&[END_TURN, unknown_system], &suffix), (Idle, Idle));
+    let metadata = &suffix[1..];
+    assert_eq!(read(&[], metadata), (Unknown, Unknown));
+    assert_eq!(read(&[END_TURN], metadata), (Idle, Unknown));
+    let old = [&[END_TURN], suffix.as_slice()].concat();
+    for (opener, expected) in [
+        (PROMPT, (Unknown, UserSubmitted)),
+        (TEXT, (Unknown, Unknown)),
+        (TOOL_USE, (Streaming, Streaming)),
+        (TOOL_RESULT, (Unknown, UserSubmitted)),
+        (r#"{"type":"api-request"}"#, (Unknown, Unknown)),
+    ] {
+        let rows = [old.as_slice(), &[opener], metadata].concat();
+        assert_eq!(read_both(&rows), expected, "{opener}");
+    }
 }

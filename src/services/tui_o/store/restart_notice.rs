@@ -86,11 +86,6 @@ pub fn record(root: &Path, intent: &Intent) -> Result<(), String> {
     record_once(root, intent, &bytes).map(|_| ())
 }
 
-/// The same immutable episode slot is shared by the writer and the direct attempt.
-pub fn reserve_direct(root: &Path, intent: &Intent) -> Result<bool, String> {
-    record_once(root, intent, DIRECT_RESERVATION)
-}
-
 fn record_once(root: &Path, intent: &Intent, bytes: &[u8]) -> Result<bool, String> {
     let write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let target = path(root, intent);

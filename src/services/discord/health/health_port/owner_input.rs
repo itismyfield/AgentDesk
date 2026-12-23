@@ -114,7 +114,3 @@ static ACTOR: OnceLock<&'static dyn OwnerInputActor> = OnceLock::new();
 pub fn install_owner_input_actor(actor: &'static dyn OwnerInputActor) {
     ACTOR.get_or_init(|| actor);
 }
-
-pub fn owner_input_actor() -> &'static dyn OwnerInputActor {
-    *ACTOR.get().expect("owner input actor installed by Discord")
-}

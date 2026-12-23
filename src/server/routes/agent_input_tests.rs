@@ -1477,10 +1477,12 @@ mod dashboard_response_types {
         bindings.response::<crate::receipt::ReceiptData>();
         bindings.response::<crate::receipt::TokenAnalyticsData>();
         bindings.response::<super::super::provider_auth_profiles::ProviderAuthProfilesResponse>();
-        bindings.response::<crate::services::provider_cli::ProviderCliStatusResponse>();
+        bindings.response::<super::super::provider_cli_api::ProviderCliStatusResponse>();
         bindings.response::<super::super::prompt_audit::projection::PromptResponse>();
         bindings.response::<super::super::prompt_audit::anchors::AnchorResponse>();
         bindings.response::<crate::services::agents::serialization::AgentTranscriptsResponse>();
+        bindings.response::<adk_runtime::services::transcript_view::TranscriptView>();
+        bindings.visit::<crate::db::session_transcripts::SessionTranscriptEvent>();
         bindings.response::<crate::services::agents::serialization::AgentTimelineResponse>();
         bindings.response::<super::super::agents::AgentTurnResponse>();
         bindings.response::<super::super::agents::AgentTurnStopResponse>();

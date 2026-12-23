@@ -1,23 +1,13 @@
 //! Recover O threads through the same Discord parent proof used by live intake.
 use std::collections::BTreeSet;
 
-use poise::serenity_prelude::{GuildChannel, GuildId, GuildPagination, Message};
+use poise::serenity_prelude::{GuildId, GuildPagination, Message};
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
-
-async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<GuildChannel> {
-    match guild.get_active_threads(http).await {
-        Ok(result) => result.threads,
-        Err(error) => {
-            tracing::debug!(%guild, %error, "catch-up could not list active O threads");
-            Vec::new()
-        }
-    }
-}
 
 async fn discovery_guilds(
     http: &Arc<serenity::Http>,
@@ -89,7 +79,7 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
         .map(|ctx| ctx.cache.guilds())
         .unwrap_or_default();
     for guild in discovery_guilds(http, cached_guilds).await {
-        for thread in active_threads(http, guild).await {
+        for thread in super::super::thread_api::active_threads(http, guild).await {
             if thread.guild_id == guild
                 && VerifiedSurface::checked_parent(&thread).is_some_and(|id| parents.contains(&id))
                 && !has_foreign_owner(foreign_channels, thread.id)

@@ -245,7 +245,7 @@ impl LedgerEntry {
     /// finalizes right away, so it never needs the watcher far-backstop.
     fn orphan(key: TurnKey, provider: ProviderKind) -> Self {
         let immediate = CompletionAdmissionPlan::Immediate;
-        Self::registered(key, provider, RelayOwnerKind::None, None, immediate, None)
+        Self::registered(key, provider, RelayOwnerKind::None, immediate, None)
     }
 }
 
@@ -379,20 +379,6 @@ impl SharedData {
                 current,
                 Some(id),
             )
-    }
-
-    pub fn try_pin_native_row(
-        &self,
-        channel: u64,
-    ) -> Result<(impl Drop + Send + use<>, inflight::InflightTurnState), String> {
-        let provider = &ProviderKind::Claude;
-        let root = inflight::inflight_runtime_root().ok_or("native runtime root missing")?;
-        let path = inflight::inflight_state_path(&root, provider, channel);
-        let pin = inflight::try_lock_inflight_state_path(&path)?;
-        let row = inflight::load_inflight_state_read_only_result(provider, channel)?
-            .filter(|row| row.born_generation == self.restart.current_generation)
-            .ok_or("native row missing")?;
-        Ok((pin, row))
     }
 
     pub fn retire_native_row(

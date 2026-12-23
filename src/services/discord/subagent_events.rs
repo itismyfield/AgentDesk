@@ -26,6 +26,7 @@ pub enum Event {
         notice_uuid: Option<String>,
         at: DateTime<Utc>,
         success: bool,
+        waiting: bool,
         summary: Option<SubagentSummary>,
     },
 }
@@ -112,6 +113,7 @@ fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<E
                     notice_uuid: None,
                     at,
                     success,
+                    waiting: false,
                     summary,
                 }),
                 _ => {}
@@ -169,7 +171,6 @@ fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<E
             .ends_with(" is waiting on its own background work")
     });
     if note.kind() == "subagent"
-        && !waiting
         && let Some(status) = note.status.filter(|s| notification_is_terminal(s))
     {
         events.push(Event::End {
@@ -181,6 +182,7 @@ fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<E
                 .map(str::to_owned),
             at,
             success: !notification_is_error(&status),
+            waiting,
             summary: Some(SubagentSummary {
                 tool_count: note.tool_uses.and_then(|n| n.parse().ok()),
                 tokens: note.subagent_tokens.and_then(|n| n.parse().ok()),

@@ -275,29 +275,10 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     let health_registry_for_client_start = health_registry.clone();
 
     let restored_model_overrides = restored_model_overrides(&bot_settings);
-    let restored_node_overrides: Vec<(ChannelId, String)> = bot_settings
-        .channel_node_overrides
-        .iter()
-        .filter_map(|(channel_id, instance_id)| {
-            channel_id
-                .parse::<u64>()
-                .ok()
-                .map(|id| (ChannelId::new(id), instance_id.clone()))
-        })
-        .collect();
-    health::inspect_channel_home_seed_at_boot(
-        &health_registry,
-        &provider,
-        &token_hash,
-        pg_pool.as_ref(),
-        &restored_node_overrides,
-    )
-    .await;
     let restored_fast_mode_channels =
         restored_fast_mode_enabled_channels_for_provider(&bot_settings, &provider);
     let restored_fast_mode_reset_entries = restored_fast_mode_reset_entries(&bot_settings);
     let restored_fast_mode_reset_channels = restored_fast_mode_reset_channels(&bot_settings);
-    let restored_codex_goals_reset_channels = restored_codex_goals_reset_channels(&bot_settings);
 
     owner_execution::prepare(&provider, pg_pool.as_ref()).await;
     let shared = run_bot_build_shared_data(
@@ -320,11 +301,9 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         },
         RestoredSessionState {
             model_overrides: &restored_model_overrides,
-            node_overrides: &restored_node_overrides,
             fast_mode_channels: &restored_fast_mode_channels,
             fast_mode_reset_entries: &restored_fast_mode_reset_entries,
             fast_mode_reset_channels: &restored_fast_mode_reset_channels,
-            codex_goals_reset_channels: &restored_codex_goals_reset_channels,
         },
     );
     if let Some(root) = replay_restart {
@@ -692,15 +671,6 @@ mod bootstrap_tests {
         settings
             .channel_fast_mode_reset_pending
             .insert("bad-reset-entry".to_string());
-        settings
-            .channel_codex_goals_reset_pending
-            .insert("900".to_string());
-        settings
-            .channel_codex_goals_reset_pending
-            .insert("850".to_string());
-        settings
-            .channel_codex_goals_reset_pending
-            .insert("bad-reset".to_string());
 
         assert_eq!(
             sorted_channel_ids(restored_fast_mode_enabled_channels_for_provider(
@@ -721,10 +691,6 @@ mod bootstrap_tests {
         assert_eq!(
             sorted_channel_ids(restored_fast_mode_reset_channels(&settings)),
             vec![400, 500]
-        );
-        assert_eq!(
-            sorted_channel_ids(restored_codex_goals_reset_channels(&settings)),
-            vec![850, 900]
         );
     }
 
@@ -875,13 +841,11 @@ mod bootstrap_tests {
     fn bootstrap_session_reset_pending_excludes_restored_model_overrides() {
         let model_only_channel = ChannelId::new(123);
         let fast_mode_reset_channel = ChannelId::new(456);
-        let goals_reset_channel = ChannelId::new(789);
         let restored_model_overrides = vec![(model_only_channel, "gpt-5.5".to_string())];
 
         let pending = bootstrap_session_reset_pending_channels(
             &restored_model_overrides,
             &[fast_mode_reset_channel],
-            &[goals_reset_channel],
         );
 
         assert!(
@@ -889,7 +853,6 @@ mod bootstrap_tests {
             "restoring a persisted model override must not force a fresh provider session"
         );
         assert!(pending.contains(&fast_mode_reset_channel));
-        assert!(pending.contains(&goals_reset_channel));
     }
 
     #[test]
@@ -1069,11 +1032,9 @@ mod restart_lifecycle_characterization_tests {
             },
             RestoredSessionState {
                 model_overrides: &[],
-                node_overrides: &[],
                 fast_mode_channels: &[],
                 fast_mode_reset_entries: &[],
                 fast_mode_reset_channels: &[],
-                codex_goals_reset_channels: &[],
             },
         )
     }

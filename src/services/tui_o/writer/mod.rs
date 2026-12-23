@@ -13,8 +13,6 @@ pub mod confirm;
 mod deferred;
 pub mod deliver;
 mod diagnostics;
-#[cfg(unix)]
-pub mod ended_body;
 pub mod host;
 pub mod input_facts;
 pub mod input_notices;
@@ -37,11 +35,12 @@ mod stale_notice;
 pub use replay::ReplaySummary;
 pub mod resume;
 pub mod rotation;
-pub mod round_trip;
 pub(crate) mod suspension;
 mod tool_cards;
 #[cfg(unix)]
-pub(crate) use tool_cards::{render_activity_thought, render_activity_tool};
+pub(crate) use tool_cards::render_activity_thought;
+#[cfg(unix)]
+pub use tool_cards::render_activity_tool;
 pub(crate) mod tool_images;
 mod tool_results;
 pub(crate) mod turn_summary;

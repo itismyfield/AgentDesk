@@ -348,15 +348,6 @@ impl Readiness {
         self.writer_state(channel) == WriterState::Ready
     }
 
-    /// Rotated-away sources the channel's running actor has not retired, as its last poll read
-    /// them; `None` when no actor runs, its store could not be read or Herdr is not configured.
-    fn rotation_unsettled(&self, channel: u64) -> Option<usize> {
-        let live = locked(&self.live);
-        let unsettled = &live.get(&channel)?.unsettled;
-        unsettled.has_changed().ok()?;
-        *unsettled.borrow()
-    }
-
     /// Running actor's owed view, cloned under the map lock; `None` without an actor.
     pub fn undelivered(&self, channel: u64) -> Option<OwedView> {
         let live = locked(&self.live);
@@ -555,15 +546,6 @@ pub(crate) fn live_writer_can_resume(channel: u64) -> Option<bool> {
     locked(&PROCESS.live)
         .get(&channel)
         .map(|live| live.gate.current() != GatewayOwnership::Lost && live.running())
-}
-
-/// [`Readiness::rotation_unsettled`] of this process's writer.
-pub(crate) fn rotation_unsettled(channel: u64) -> Option<usize> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(forced) = FORCED_UNSETTLED.with(std::cell::Cell::get) {
-        return forced;
-    }
-    PROCESS.rotation_unsettled(channel)
 }
 
 #[cfg(any(test, feature = "test-support"))]

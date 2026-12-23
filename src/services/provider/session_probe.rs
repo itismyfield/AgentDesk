@@ -4,7 +4,6 @@
 use super::ProviderKind;
 #[cfg(unix)]
 use super::tmux_session_fallback_ready_for_input;
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::{
     HostKind, HostKindResolution, HostLiveness, HostSessionRef, host_for,
 };
@@ -147,19 +146,6 @@ pub(crate) struct SessionObservation {
     pub liveness: SessionLiveness,
 }
 
-impl SessionObservation {
-    /// Legacy bool: only tmux `Alive`/`Missing` collapse; the rest is `None`,
-    /// never a dead session.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn legacy_tmux_alive(self) -> Option<bool> {
-        match (self.host, self.liveness) {
-            (Some(HostKind::Tmux), SessionLiveness::Alive) => Some(true),
-            (Some(HostKind::Tmux), SessionLiveness::Missing) => Some(false),
-            _ => None,
-        }
-    }
-}
-
 /// The session a probe looks at, taken from resolved host evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionProbeTarget {
@@ -225,47 +211,6 @@ fn observe_host_liveness(session: HostSessionRef<'_>) -> SessionLiveness {
     host_for(session.kind).liveness(session).into()
 }
 
-/// Why no bool probe was built for a target.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SessionProbeRefusal {
-    /// The provider keeps its legacy tmux alias only.
-    /// No bool probe exists for this host; the caller defers instead of
-    /// assuming death.
-    Unobservable(Option<HostKind>),
-}
-
-impl SessionProbe {
-    /// Common entry: bool callbacks only for a verified tmux or process target.
-    /// A failed tmux probe reads alive, so a poll waits instead of ending as dead.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn for_target(
-        target: &SessionProbeTarget,
-        provider: ProviderKind,
-        runtime_kind: Option<RuntimeHandoffKind>,
-    ) -> Result<Self, SessionProbeRefusal> {
-        match target {
-            SessionProbeTarget::Tmux(name) => {
-                let legacy = Self::tmux_with_runtime(name.clone(), provider, runtime_kind);
-                let observed = target.clone();
-                Ok(Self {
-                    is_alive: Box::new(move || {
-                        observe_session_liveness(&observed)
-                            .legacy_tmux_alive()
-                            .unwrap_or(true)
-                    }),
-                    is_ready_for_input: legacy.is_ready_for_input,
-                })
-            }
-            SessionProbeTarget::Process(name) => Ok(
-                crate::services::session_backend::process_session_probe(name),
-            ),
-            SessionProbeTarget::Herdr | SessionProbeTarget::Unknown => {
-                Err(SessionProbeRefusal::Unobservable(target.host_kind()))
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,25 +231,6 @@ mod tests {
             source: HostKindSource::DurableRuntimeKind,
         };
         SessionProbeTarget::from_resolution(name, resolution)
-    }
-
-    #[test]
-    fn tmux_alive_and_missing_collapse_like_the_legacy_bool() {
-        for (injected, liveness, legacy) in [
-            (HostLiveness::Live, SessionLiveness::Alive, true),
-            (HostLiveness::DeadOrAbsent, SessionLiveness::Missing, false),
-        ] {
-            let name = "session-probe-tmux-collapse";
-            let _guard = InjectedLivenessGuard::set(HostSessionRef::tmux(name), injected);
-            let observed = observe_session_liveness(&tmux(name));
-            assert_eq!(observed.host, Some(HostKind::Tmux));
-            assert_eq!(observed.liveness, liveness);
-            assert_eq!(observed.legacy_tmux_alive(), Some(legacy));
-        }
-        // Real probes: a blank name short-circuits without spawning tmux.
-        let blank = observe_session_liveness(&tmux(""));
-        let legacy = SessionProbe::tmux_with_runtime(String::new(), ProviderKind::Claude, None);
-        assert_eq!(blank.legacy_tmux_alive(), Some((legacy.is_alive)()));
     }
 
     #[test]
@@ -340,14 +266,6 @@ mod tests {
                 (host, liveness),
                 "{target:?}"
             );
-            assert_eq!(observed.legacy_tmux_alive(), None, "{target:?}");
-        }
-        for target in [resolved_herdr(name), SessionProbeTarget::Unknown] {
-            let refused = SessionProbe::for_target(&target, ProviderKind::Claude, None).err();
-            assert_eq!(
-                refused,
-                Some(SessionProbeRefusal::Unobservable(target.host_kind()))
-            );
         }
     }
 
@@ -381,42 +299,5 @@ mod tests {
         }
         assert_eq!(injected_liveness(HostSessionRef::tmux(legacy)), None);
         assert_eq!(injected_liveness(HostSessionRef::tmux(injected)), None);
-    }
-
-    #[test]
-    fn common_tmux_probe_keeps_polling_through_a_failed_probe() {
-        // With no output file the poll asks `is_alive` first, then honours cancel.
-        let poll = |liveness| {
-            let name = "session-probe-common-poll";
-            let _guard = InjectedLivenessGuard::set(HostSessionRef::tmux(name), liveness);
-            let probe = SessionProbe::for_target(&tmux(name), ProviderKind::Claude, None).unwrap();
-            let cancel = std::sync::Arc::new(crate::services::provider::CancelToken::new());
-            cancel
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            crate::services::provider::poll_output_file_until_result(
-                "/nonexistent/agentdesk-session-probe-common-poll.jsonl",
-                0,
-                Some(cancel),
-                &mut (),
-                probe.is_alive,
-                probe.is_ready_for_input,
-                |_| {},
-                |_, _| true,
-                |_| false,
-                |_| true,
-                |_| {},
-                |_| {},
-            )
-            .unwrap()
-        };
-        assert!(matches!(
-            poll(HostLiveness::ProbeError),
-            crate::services::provider::ReadOutputResult::Cancelled { .. }
-        ));
-        assert!(matches!(
-            poll(HostLiveness::DeadOrAbsent),
-            crate::services::provider::ReadOutputResult::SessionDied { .. }
-        ));
     }
 }
