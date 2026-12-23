@@ -203,6 +203,8 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     assert_eq!(first["pipeline"]["definition"], pipeline("checked"));
     let tools = site.get("/workspaces/lab/tools").await;
     assert_eq!(tools["tools"]["paint"]["paid"]["usd"], 2.0);
+    assert_eq!(tools["tools"]["paint"]["params"], json!({}));
+    assert_eq!(tools["tools"]["film"]["params"]["sound"], json!([true, false]));
     assert_eq!(site.get("/workspaces").await["workspaces"][0]["id"], "lab");
     site.close().await;
 }
@@ -220,9 +222,17 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
             "dry_run": dry_run,
         })
     };
+    sqlx::query("INSERT INTO project_items (uid, project_id, id, title, status, pipeline_revision_id, eval)
+        SELECT gen_random_uuid(), 'doc', s, s, s, CASE WHEN s IN ('running','done') THEN r.id END,
+               CASE WHEN s = 'draft' THEN '{}'::jsonb END
+        FROM project_pipeline_revisions r CROSS JOIN unnest(ARRAY['running','ready','cancelled','done','draft']) s
+        WHERE r.project_id = 'doc'")
+        .execute(&site.pool).await.unwrap();
     let preview = site.done("PUT", path, save(1, true)).await;
-    let impact = json!({"dry_run": true, "revision": 1, "moved_items": 0, "repinned_items": 0});
+    let impact = json!({"dry_run": true, "revision": 1, "new_definition_items": 1, "old_definition_items": 1});
     assert_eq!(preview, impact);
+    let history = site.get("/projects/doc/pipeline/revisions").await;
+    assert_eq!(history["revisions"].as_array().unwrap().len(), 1);
     site.send("PUT", path, save(0, true))
         .await
         .refused(409, "pipeline_revision_conflict");
@@ -234,7 +244,7 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
         StatusCode::OK => (one, two),
         _ => (two, one),
     };
-    assert_eq!(won.json()["revision"], 2);
+    assert_eq!(won.json(), json!({"dry_run":false,"revision":2,"new_definition_items":1,"old_definition_items":1}));
     let lost = lost.refused(409, "pipeline_revision_conflict");
     let current = json!({
         "reason": "pipeline_revision_conflict", "expected_revision": 1, "current_revision": 2,
@@ -372,5 +382,35 @@ async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
         .raw(Method::GET, "/project-artifacts/x", false, Body::empty())
         .await;
     missing.refused(404, "artifact_missing");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_refused_save_leaves_the_revision_pg() {
+    let site = Site::open().await;
+    let project = json!({"id":"doc","workspace_id":"lab","name":"문서"});
+    let definition = pipeline("checked");
+    site.done("POST", "/projects", json!({"project":project,"pipeline":definition})).await;
+    let path = "/projects/doc/pipeline";
+    let save = json!({"definition":definition,"expected_revision":1,"reason":"검증"});
+    for (field, value) in [
+        ("/stages/0/run/tool", json!("absent")),
+        ("/stages/1/pass/0/measure", json!("absent")),
+        ("/stages/0/run", json!({"tool":"write","with":{"extra":true}})),
+        ("/stages/0/run", json!({"tool":"write","extra":true})),
+    ] {
+        let mut bad = save.clone();
+        *bad["definition"].pointer_mut(field).unwrap() = value;
+        site.send("PUT", path, bad).await.refused(422,"pipeline_invalid");
+    }
+    let mut bad = save.clone();
+    bad["reason"] = json!(" ");
+    site.send("PUT",path,bad.clone()).await.refused(422,"reason_missing");
+    bad.as_object_mut().unwrap().remove("reason");
+    site.send("PUT",path,bad).await.refused(400,"invalid_body");
+    site.raw(Method::PUT,path,false,Body::from(save.to_string())).await.refused(403,"actor_required");
+    let result = site.get(path).await;
+    assert_eq!(result["pipeline"]["revision"],1);
+    assert_eq!(result["pipeline"]["definition"],definition);
     site.close().await;
 }

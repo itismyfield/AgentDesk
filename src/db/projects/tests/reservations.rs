@@ -245,3 +245,17 @@ async fn a_tool_whose_folder_moved_is_not_started_from_an_old_reservation_pg() {
     assert_eq!(reason(&refused), "tool_changed");
     lab.close().await;
 }
+
+#[tokio::test]
+async fn a_reservation_survives_an_added_parameter_choice_pg() {
+    let mut lab = Lab::new().await;
+    lab.project("docs", "hurried").await;
+    let uid = lab.add("docs", "guide", &[]).await.unwrap().uid;
+    let reserved = lab.plan(uid).await.1.remove(0);
+    let tool = lab.workspaces.get_mut("lab").unwrap().tools.get_mut("batch").unwrap();
+    let mut updated = json!(&tool);
+    updated["params"]["urgent"] = json!([true, false]);
+    *tool = serde_json::from_value(updated).unwrap();
+    lab.take(reserved.id).await.unwrap();
+    lab.close().await;
+}
