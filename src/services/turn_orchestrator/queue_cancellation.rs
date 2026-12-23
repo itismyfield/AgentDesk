@@ -24,21 +24,6 @@ impl TakeNextSoftResult {
     }
 }
 
-pub fn has_soft_intervention_at(
-    queue: &mut Vec<Intervention>,
-    now: Instant,
-) -> SoftInterventionProbe {
-    // #3177: no age-based eviction — only the overflow cap bounds the queue.
-    let _ = now;
-    // #4260 defensive refactor: surface overflow events instead of a bare
-    // drain; the only live caller is on a queue CLONE (see overflow.rs docs).
-    let queue_exit_events = super::drain_head_overflow(queue);
-    SoftInterventionProbe {
-        has_pending: queue.iter().any(|item| item.mode == InterventionMode::Soft),
-        queue_exit_events,
-    }
-}
-
 pub(crate) fn has_soft_intervention(queue: &mut Vec<Intervention>) -> HasPendingSoftQueueResult {
     let queue_exit_events = super::prune_interventions(queue);
     HasPendingSoftQueueResult {

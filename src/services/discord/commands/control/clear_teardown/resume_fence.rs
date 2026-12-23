@@ -17,7 +17,6 @@ pub(in crate::services::discord) async fn set_channel(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
-    explicit_key: Option<&str>,
     report: &mut ClearReport,
 ) {
     // Only a tmux host goes without the fence: a held host may still store a Herdr execution.
@@ -34,12 +33,9 @@ pub(in crate::services::discord) async fn set_channel(
         report.fail("provider_resume_fence", "postgres pool unavailable");
         return;
     };
-    let resolved = if explicit_key.is_some() {
-        None
-    } else {
+    let Some(key) =
         super::super::resolve_session_key_for_clear(http, shared, channel, provider).await
-    };
-    let Some(key) = super::super::choose_clear_session_key(explicit_key, resolved) else {
+    else {
         report.fail(
             "provider_resume_fence",
             "no session key resolved for the channel",

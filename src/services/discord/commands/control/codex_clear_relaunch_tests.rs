@@ -486,29 +486,7 @@ PY
         split_tick: bool,
         observed: &mut Vec<String>,
     ) -> BindingContext {
-        let path = context
-            .provider_root
-            .as_ref()
-            .unwrap()
-            .join(format!("rollout-{NEW_NATIVE_ID}.jsonl"));
-        let envelope = HookBindingEnvelope {
-            context: CapturedContext::Captured(context.clone().into()),
-            observed: ObservedHookProcess::default(),
-        };
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
-        let outcome = observe_binding_hook(
-            "codex",
-            "session-start",
-            Some(NEW_NATIVE_ID),
-            Some(NEW_NATIVE_ID),
-            &json!({"session_id":NEW_NATIVE_ID,"transcript_path":path,"source":"startup"}),
-            &headers,
-        );
-        // Only a verified launch records ownership; the others keep the legacy publication.
-        if context.source_policy.as_deref() == Some("verified") {
-            assert_eq!(outcome, IngressOutcome::Durable(DurableKind::Adopted));
-        }
+        let path = publish_source(&context, NEW_NATIVE_ID);
         let fold = p5::codex::read_ownership(&context).ok();
         let binding = dedupe::runtime_binding_for_tmux_session(CANARY_TMUX);
         let allowed = dedupe::codex_verified_source_allowed(
@@ -778,23 +756,7 @@ async fn clear_and_first_input_at_tick(
         )
         .expect("the fixture installs an explicit empty O boot list")
     );
-    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-        |method, path| {
-            (method == axum::http::Method::GET
-                && path.ends_with(&format!("/channels/{CANARY_CHANNEL}")))
-            .then(|| {
-                json!({
-                    "id": CANARY_CHANNEL.to_string(), "type": 0,
-                    "name": "adk-codex-tui-e2e", "guild_id": "42000",
-                    "position": 0, "permission_overwrites": [], "nsfw": false,
-                    "parent_id": null
-                })
-            })
-        },
-    ))
-    .await;
-    crate::services::discord::internal_api::init(api.port, None);
-    Arc::get_mut(&mut fixture.shared).unwrap().api_port = api.port;
+    let api = absent_launch_tests::auxiliary_tests::recorder(&mut fixture).await;
     let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(format!(
         "http://127.0.0.1:{}",
         api.port
@@ -1161,4 +1123,30 @@ pub(in crate::services::discord) fn assert_one_completed_response(sent: &[String
         "E51_SETTLED finals={finals} summaries=1 last_body={} summary={}",
         last.0, summaries[0]
     );
+}
+
+fn publish_source(context: &BindingContext, native: &str) -> PathBuf {
+    let path = context
+        .provider_root
+        .as_ref()
+        .unwrap()
+        .join(format!("rollout-{native}.jsonl"));
+    let envelope = HookBindingEnvelope {
+        context: CapturedContext::Captured(context.clone().into()),
+        observed: ObservedHookProcess::default(),
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
+    let outcome = observe_binding_hook(
+        "codex",
+        "session-start",
+        Some(native),
+        Some(native),
+        &json!({"session_id":native,"transcript_path":path,"source":"startup"}),
+        &headers,
+    );
+    if context.source_policy.as_deref() == Some("verified") {
+        assert_eq!(outcome, IngressOutcome::Durable(DurableKind::Adopted));
+    }
+    path
 }

@@ -3,11 +3,10 @@
 use std::sync::Arc;
 
 use futures::FutureExt;
-use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 
 use super::intent;
-use super::tmux::{self, Restart, Step};
+use super::tmux::{self, Restart};
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::codex::herdr_turn::restart_intent::live_source;
 use crate::services::discord::SharedData;
@@ -70,7 +69,7 @@ pub(in crate::services::discord) async fn notice(
                 Restart::Restarted {
                     continues: true, ..
                 }
-                | Restart::Admitting { .. } => {
+                | Restart::Admitting => {
                     " 중단한 작업은 자동으로 이어갑니다."
                 }
                 _ => "",
@@ -110,11 +109,7 @@ struct Save {
 }
 
 struct Saved(Result<(), String>);
-impl Released for Saved {
-    fn released(self) -> BoxFuture<'static, Self> {
-        Box::pin(async move { self })
-    }
-}
+impl Released for Saved {}
 
 /// Runs once the exact execution is retired: the provider session stays for the next launch to
 /// resume, and the level is saved before any launch can read it.
@@ -231,18 +226,9 @@ async fn restart(
         };
         return (done, Some(saved));
     }
-    let restart = match tmux::advance(shared, provider, channel, &operation).await {
-        Step::Admitted { told } => Restart::Restarted {
-            continues: true,
-            told,
-        },
-        Step::Admitting { told } => Restart::Admitting { told },
-        Step::Unproven(reason) => Restart::Unfinished(format!(
-            "옛 TUI의 종료 지점을 아직 기록하지 못했습니다({reason}). 기록되는 대로 이어갑니다"
-        )),
-        Step::Cancelled => Restart::Unfinished("자동 이어하기가 취소되었습니다".into()),
-        Step::Refused(reason) => Restart::Unfinished(reason),
-    };
+    let restart = tmux::advance(shared, provider, channel, &operation)
+        .await
+        .into();
     (restart, Some(saved))
 }
 

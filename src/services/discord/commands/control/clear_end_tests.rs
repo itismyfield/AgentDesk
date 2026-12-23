@@ -367,7 +367,7 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
     let archive = ArchiveMock::start(channel.get()).await;
     let http = &archive.discord.http;
     let preserved = reset_channel_provider_state(
-        http, &shared, &provider, channel, "relaunch", false, false, true, None,
+        http, &shared, &provider, channel, "relaunch", false, true, None,
     )
     .await;
     assert!(matches!(preserved, ManagedReset::Applied(_)));
@@ -384,7 +384,6 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
         channel,
         "model session reset pending",
         true,
-        false,
         false,
         None,
     )
@@ -407,7 +406,6 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
         "model session reset pending",
         true,
         false,
-        false,
         None,
     )
     .await;
@@ -421,7 +419,6 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
         channel,
         "model session reset pending",
         true,
-        false,
         false,
         None,
     )
@@ -520,7 +517,7 @@ async fn reset_closes_only_the_exact_ended_session_link_pg() {
         };
 
         let reset = reset_channel_provider_state(
-            &http, &shared, &provider, channel, "/reset", true, false, false, start,
+            &http, &shared, &provider, channel, "/reset", true, false, start,
         )
         .await;
         let recorded = occupancy(&pool, &managed.key, &dispatch).await;

@@ -337,7 +337,7 @@ interaction tokens or ephemeral visibility.
 | `src/services/discord/commands/fast_mode.rs` (`cmd_fast`) | `/fast` ACK | excluded |
 | `src/services/discord/commands/help.rs:77, 83` | `/help` ACK | excluded |
 | `src/services/discord/commands/mod.rs:93` | shared command reply helper | excluded |
-| `src/services/discord/commands/skill.rs:141, 158, 161, 187, 206, 209, 247, 314, 321, 330` | `/skill` family ACK | excluded |
+| `src/services/discord/commands/skill.rs` (`run_skill_slash_command`) | `/skill` family ACK | excluded |
 | `src/services/discord/commands/control.rs` (`cmd_stop`, `cmd_cancel_queued`, `cmd_clear`) | `/stop`, `/cancel-queued`, `/clear` ACK | excluded |
 | `src/services/discord/commands/config.rs` (`cmd_allowall`) | `/allowall` ACK | excluded |
 | `src/services/discord/commands/model_picker.rs:60, 132` | `/model` picker | excluded |
@@ -354,7 +354,7 @@ fallback policy). Excluded by #1175.
 |---|---|---|
 | `src/services/discord/discord_io.rs` (`send_file_to_channel`) | CLI `--discord-sendfile` | excluded — attachment is the payload |
 | `src/services/discord/outbound/manual_delivery.rs` (`post_text_attachment`) | command-bot oversize fallback | excluded — command-bot oversize manual delivery uploads the full original body rather than truncating it |
-| `src/services/discord/commands/skill.rs:273, 339` | skill announce | excluded |
+| `src/services/discord/commands/skill.rs` (`send_command_confirmation_message`) | skill announce | excluded |
 
 Total attachments-bucket: **7 callsites**.
 

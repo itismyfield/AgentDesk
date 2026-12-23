@@ -230,7 +230,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
             .session_id = Some("sid".into());
         tmux.take_calls();
         let reset = reset_channel_provider_state(
-            &http, &shared, &provider, channel, "/restart", true, false, true, None,
+            &http, &shared, &provider, channel, "/restart", true, true, None,
         );
         let reset = reset.await;
         let refused = matches!(&reset, ManagedReset::Refused(reason) if reason.contains(&name));

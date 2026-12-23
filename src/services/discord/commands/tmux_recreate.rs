@@ -134,17 +134,6 @@ pub(in crate::services::discord) async fn relaunch_channel_tmux_keeping_session(
 }
 
 #[cfg(not(unix))]
-pub(in crate::services::discord) async fn end_channel_tmux_keeping_session(
-    _: &std::sync::Arc<SharedData>,
-    _: &ProviderKind,
-    _: serenity::ChannelId,
-    _: &str,
-    _: &str,
-) -> Relaunch {
-    Relaunch::Refused("tmux is unix only".to_string())
-}
-
-#[cfg(not(unix))]
 pub(super) async fn recreate_channel_tmux(
     _: &SharedData,
     _: &ProviderKind,

@@ -110,13 +110,7 @@ pub(in super::super) fn record_herdr_clear(channel: u64, execution: &HostedExecu
     let written = session_host::with_tmux_source_authority(&owner.logical_key, |authority| {
         write_herdr_clear(channel, execution, authority.session())
     });
-    match written {
-        Ok(Appended::Durable) => {}
-        Ok(Appended::PublishedUnsynced(error)) => {
-            tracing::warn!(channel, error, "Herdr clear end published unsynced");
-        }
-        Err(reason) => tracing::warn!(channel, reason, "Herdr clear end not recorded"),
-    }
+    report_write(written, channel, &owner.logical_key, "Herdr clear");
 }
 
 fn write_herdr_clear(
@@ -146,19 +140,13 @@ fn write_herdr_clear(
     }) {
         return Ok(Appended::Durable);
     }
-    clear_end::append(
+    append(
         &root,
-        ClearEnd {
-            channel,
-            provider: "claude".into(),
-            tmux_session: pane.into(),
-            execution_nonce: nonce.clone(),
-            source,
-            binding_seq,
-            host: Some(host),
-            ended_at: Utc::now(),
-            basis: "confirmed_clear".into(),
-        },
+        channel,
+        pane,
+        nonce,
+        (source, binding_seq),
+        Some(host),
     )
 }
 
@@ -189,23 +177,7 @@ async fn commit(captured: Captured) {
     }
     let written =
         session_host::with_tmux_source_authority(&captured.tmux, |_| write_under(&captured));
-    match written {
-        Ok(Appended::Durable) => {}
-        Ok(Appended::PublishedUnsynced(error)) => {
-            tracing::warn!(
-                tmux_session = captured.tmux,
-                error,
-                "clear end published unsynced"
-            );
-        }
-        Err(reason) => {
-            tracing::warn!(
-                tmux_session = captured.tmux,
-                reason,
-                "clear end not recorded"
-            );
-        }
-    }
+    report_write(written, captured.channel, &captured.tmux, "clear");
 }
 
 fn write_under(captured: &Captured) -> Result<Appended, String> {
@@ -222,16 +194,49 @@ fn write_under(captured: &Captured) -> Result<Appended, String> {
         return Err("pane bound again after the capture".into());
     }
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    let record = ClearEnd {
-        channel: captured.channel,
-        provider: "claude".into(),
-        tmux_session: captured.tmux.clone(),
-        execution_nonce: captured.nonce.clone(),
-        source: captured.source.clone(),
-        binding_seq: captured.binding_seq,
-        host: binding_context::stable_host_identity(),
-        ended_at: Utc::now(),
-        basis: "confirmed_clear".into(),
-    };
-    clear_end::append(&root, record)
+    append(
+        &root,
+        captured.channel,
+        &captured.tmux,
+        &captured.nonce,
+        (captured.source.clone(), captured.binding_seq),
+        binding_context::stable_host_identity(),
+    )
+}
+
+fn report_write(written: Result<Appended, String>, channel: u64, tmux_session: &str, action: &str) {
+    match written {
+        Ok(Appended::Durable) => {}
+        Ok(Appended::PublishedUnsynced(error)) => tracing::warn!(
+            channel,
+            tmux_session,
+            error,
+            "{action} end published unsynced"
+        ),
+        Err(reason) => tracing::warn!(channel, tmux_session, reason, "{action} end not recorded"),
+    }
+}
+
+fn append(
+    root: &std::path::Path,
+    channel: u64,
+    pane: &str,
+    nonce: &str,
+    (source, binding_seq): (SourceId, u64),
+    host: Option<String>,
+) -> Result<Appended, String> {
+    clear_end::append(
+        root,
+        ClearEnd {
+            channel,
+            provider: "claude".into(),
+            tmux_session: pane.into(),
+            execution_nonce: nonce.into(),
+            source,
+            binding_seq,
+            host,
+            ended_at: Utc::now(),
+            basis: "confirmed_clear".into(),
+        },
+    )
 }

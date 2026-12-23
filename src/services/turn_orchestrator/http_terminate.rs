@@ -10,7 +10,9 @@ use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 /// A postlude's outcome, finished once the exclusion is gone: work that must not run while the
 /// channel is excluded, such as a drain of the queue the termination kept.
 pub trait Released: Send + Sized + 'static {
-    fn released(self) -> BoxFuture<'static, Self>;
+    fn released(self) -> BoxFuture<'static, Self> {
+        Box::pin(async move { self })
+    }
 }
 
 /// The selected owner and row dispatch. HTTP force also binds the captured dispatch; restart

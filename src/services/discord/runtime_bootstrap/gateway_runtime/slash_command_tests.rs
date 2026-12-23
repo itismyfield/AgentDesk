@@ -544,7 +544,7 @@ fn registered_cwd_autocomplete_only_shows_the_authorized_current_channel() {
 
 #[test]
 fn registered_session_autocomplete_reads_scoped_transcripts_and_caps_results_pg() {
-    isolated(session_catalog_fixture(Network::default(), false));
+    isolated(session_catalog_fixture(Network::default(), false, false));
 }
 
 #[test]
@@ -555,10 +555,17 @@ fn slow_session_discovery_returns_partial_results_before_the_shared_deadline_pg(
             ..Default::default()
         },
         true,
+        false,
     ));
 }
 
-async fn session_catalog_fixture(network: Network, slow: bool) {
+#[cfg(unix)]
+#[test]
+fn registered_resume_autocomplete_finds_nameless_herdr_channel_by_row_identity_pg() {
+    isolated(session_catalog_fixture(Network::default(), false, true));
+}
+
+async fn session_catalog_fixture(network: Network, slow: bool, hosted: bool) {
     let database = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
     let root = tempfile::tempdir().unwrap();
@@ -606,9 +613,57 @@ async fn session_catalog_fixture(network: Network, slow: bool) {
     )
     .await
     .unwrap();
-    sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, cwd) VALUES ($1, 'claude', 'disconnected', $2, $3)")
-            .bind(key).bind(discord_mock::CHANNEL_ID.to_string()).bind(cwd.to_str().unwrap())
-            .execute(&pool).await.unwrap();
+    let _hosts = hosted.then(|| {
+        crate::config::session_hosts::force_for_test(
+            Some("resume-autocomplete-node"),
+            &[(discord_mock::CHANNEL_ID, "resume-autocomplete-node")],
+        )
+    });
+    if hosted {
+        crate::services::discord::inflight::seed_session_row_hashed(
+            &pool,
+            &key,
+            discord_mock::CHANNEL_ID,
+            &data.shared.token_hash,
+            None,
+        )
+        .await;
+        sqlx::query("UPDATE sessions SET cwd = $2, status = 'disconnected' WHERE session_key = $1")
+            .bind(&key)
+            .bind(cwd.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        data.shared.core.lock().await.sessions.clear();
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        assert!(
+            crate::services::discord::adk_session::build_adk_session_key(
+                &data.shared,
+                channel,
+                &data.provider,
+                None
+            )
+            .await
+            .is_none()
+        );
+        assert_eq!(
+            crate::services::discord::session_locator::current_row(
+                &pool,
+                &data.shared.token_hash,
+                &data.provider,
+                channel.get()
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+            key
+        );
+    } else {
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, cwd) VALUES ($1, 'claude', 'disconnected', $2, $3)")
+                .bind(key).bind(discord_mock::CHANNEL_ID.to_string()).bind(cwd.to_str().unwrap())
+                .execute(&pool).await.unwrap();
+    }
     let rig = Rig::network("example-cc", network).await;
     let _delay = slow.then(|| {
         crate::services::session_resume::catalog::delay_previews_for_tests(
