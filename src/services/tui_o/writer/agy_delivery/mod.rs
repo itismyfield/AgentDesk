@@ -16,7 +16,7 @@ mod producer;
 #[cfg(unix)]
 pub use producer::{
     ApprovedTurn, Placement, ProduceFailure, can_reattach, footer_quota, prepare_recorded,
-    produce_recorded, recorded_resume_selector,
+    produce_recorded, recorded_conversation, recorded_resume_selector,
 };
 
 #[cfg(unix)]
@@ -143,6 +143,10 @@ pub enum Effect {
 }
 
 pub trait Projection {
+    fn usage_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
     fn recorded_prompt_ended(&self, _: TurnLease) {}
 
     fn steering_members(

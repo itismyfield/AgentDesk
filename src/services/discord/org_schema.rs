@@ -560,10 +560,15 @@ pub fn org_binds_provider(provider: &ProviderKind) -> bool {
             .any(|binding| matches(binding.provider.as_deref()))
 }
 
-pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
-    let Some(schema) = load_org_schema() else {
-        return Vec::new();
-    };
+pub(crate) fn try_registered_channel_bindings() -> Option<Vec<RegisteredChannelBinding>> {
+    let path = org_schema_path()?;
+    if path
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Some(Vec::new());
+    }
+    let schema = crate::services::org_catalog::load_runtime_document_at(Some(&path))?;
 
     let mut bindings = Vec::new();
     if let Some(by_id) = schema
@@ -597,7 +602,7 @@ pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
     }
 
     bindings.sort_by_key(|binding| binding.channel_id);
-    bindings
+    Some(bindings)
 }
 
 /// Look up the provider for a channel name suffix from org schema suffix_map.

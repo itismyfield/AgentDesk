@@ -45,7 +45,7 @@ pub async fn post_serenity_message_with_nonce(
     nonce: &str,
     enforce_nonce: bool,
 ) -> Result<String, serenity::Error> {
-    let mut message = serenity::CreateMessage::new()
+    let mut message = crate::services::discord::http::text_message()
         .content(content)
         .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
         .enforce_nonce(enforce_nonce)

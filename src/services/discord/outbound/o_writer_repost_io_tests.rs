@@ -235,10 +235,13 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
         );
     }
 
-    let content = "첫 줄 😀\n```rust\nfn main() {}\n```".to_owned();
+    let content = "https://example.org/ 첫 줄 😀\n```rust\nfn main() {}\n```".to_owned();
     let footer = format!("재확인 후 추가 전달 {MARKER}");
+    let built = serde_json::to_value(envelope().message()).unwrap();
+    let seen = json!({"id":"9001", "channel_id": CHANNEL.to_string(), "author":{"id":"42"},
+        "content":content, "components":built["components"]});
     let mock = Mock::start(vec![
-        created(Some(&footer)),
+        reply("200 OK", &[], &seen.to_string()),
         created(Some(&footer)),
         created(None),
         created(None),
@@ -259,7 +262,7 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
         .proxy(mock.base.clone())
         .ratelimiter_disabled(true)
         .build();
-    let legacy_message = serenity::CreateMessage::new()
+    let legacy_message = crate::services::discord::http::text_message()
         .content(content.clone())
         .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
     // The mock's reply is not a full Message, so only the request it recorded matters here.
@@ -281,7 +284,10 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     );
     assert_eq!(repost["nonce"], json!(ids.nonce()));
     assert_eq!(repost["enforce_nonce"], json!(true));
-    assert_eq!(repost["embeds"][0]["footer"]["text"], json!(footer));
+    assert_eq!(repost["flags"], 4);
+    assert_eq!(repost["embeds"], json!([]));
+    assert_eq!(repost["components"][0]["components"][0]["disabled"], true);
+    assert!(additional.carries_marker_for_test(&created_messages[1]));
 
     // The first post is Legacy's body plus the nonce, nothing else.
     let mut expected: Value = serde_json::from_slice(&bodies[3]).unwrap();
@@ -295,6 +301,111 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     assert!(additional.carries_marker_for_test(&created_messages[0]));
     assert!(!additional.carries_marker_for_test(&created_messages[2]));
     assert!(original.carries_marker_for_test(&created_messages[2]));
+}
+
+#[tokio::test]
+async fn repost_history_trusts_only_an_intact_piece_button() {
+    use crate::services::tui_o::repost::identity::{
+        IDENTITY_VERSION, SPLIT_VERSION, marker, payload_sha256,
+    };
+    use crate::services::tui_o::repost::io::probe::{
+        ProbeRead,
+        evidence::{EvidenceScope, RunScope},
+        matcher::{Attribution, AttributionSnapshot, RecoveryKind, match_observations},
+    };
+    use crate::services::tui_o::repost::o_piece_delivery::{AdmittedBy, DeliveryRow, PieceKey};
+    use crate::services::tui_o::repost::send::REPOST_NOTE;
+    use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
+
+    let piece = |native_key: String| {
+        PieceKey::new(
+            UnitKey {
+                channel_id: CHANNEL,
+                provider: ShadowProvider::Claude,
+                kind: UnitKind::Body,
+                native_key,
+            },
+            0,
+        )
+        .unwrap()
+    };
+    let budget = 2048 - REPOST_NOTE.chars().count() - marker(&piece("x".into())).chars().count();
+    let key = piece("🦦".repeat(budget));
+    let marker = marker(&key);
+    let ids = RepostIds::for_piece(&marker).unwrap();
+    assert!(RepostIds::for_piece(&format!("{marker}x")).is_none());
+    let content = "https://example.org/article";
+    let message =
+        RepostEnvelope::additional_for_test(CHANNEL, content.into(), ids.clone()).message();
+    let wire = serde_json::to_value(message).unwrap();
+    let rows = &wire["components"];
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["components"][0]["type"], 2);
+    let other = RepostIds::for_piece("another piece").unwrap();
+    let own_id = rows[0]["components"][0]["custom_id"].as_str().unwrap();
+    let other_id = own_id.replace(ids.nonce(), other.nonce());
+    let mut page = Vec::new();
+    for (content, custom_id, nonce) in [
+        (content, own_id, Some(ids.nonce())),
+        (content, own_id, None),
+        (content, &own_id[..own_id.len() - 1], Some(ids.nonce())),
+        (content, "", Some(ids.nonce())),
+        (content, other_id.as_str(), Some(ids.nonce())),
+        (content, own_id, Some("wrong-returned-nonce")),
+        ("another answer", other_id.as_str(), None),
+    ] {
+        let mut rows = rows.clone();
+        rows[0]["components"][0]["custom_id"] = json!(custom_id);
+        page.push(
+            json!({"id":(9001 + page.len()).to_string(),"channel_id":CHANNEL.to_string(),
+            "author":{"id":"42"},"content":content,"nonce":nonce,"components":rows}),
+        );
+    }
+    let mock = Mock::start(vec![reply("200 OK", &[], &json!(page).to_string())]).await;
+    let seen = ProbeRead::history(&mock.port(), CHANNEL, None, 10)
+        .await
+        .unwrap();
+    let run = RunScope {
+        holder: "holder".into(),
+        run: "run".into(),
+        credentials: "cred".into(),
+        evidence_generation: 1,
+    };
+    let row = DeliveryRow {
+        key,
+        payload: content.into(),
+        payload_sha256: payload_sha256(content),
+        identity_version: IDENTITY_VERSION,
+        split_version: SPLIT_VERSION,
+        original_anchor: 9,
+        sender_id: 42,
+        admitted_by: AdmittedBy::Uncertain,
+        origin_serial: 3,
+        origin_node: run.holder.clone(),
+        failure: None,
+        conflict_sha256: None,
+        revision: 3,
+    };
+    let scope = EvidenceScope::of(&row, &[], &run).unwrap();
+    let known = AttributionSnapshot::Known {
+        receipts: Default::default(),
+        same_payload: vec![],
+    };
+    let mut result = Attribution::default();
+    match_observations(&scope, &known, &seen, &mut result);
+    assert_eq!(
+        result.found.keys().copied().collect::<Vec<_>>(),
+        [9001, 9002]
+    );
+    for receipt in result.found.values() {
+        assert_eq!(receipt.recovery, RecoveryKind::Reposted);
+        assert_eq!(receipt.observed_marker.as_deref(), Some(marker.as_str()));
+    }
+    assert_eq!(
+        result.damaged.into_iter().collect::<Vec<_>>(),
+        (9003..=9006).collect::<Vec<_>>()
+    );
+    assert!(result.unreadable.is_empty());
 }
 
 /// A success whose rate header is finite but far too large for the bucket's clock stays a

@@ -174,11 +174,43 @@ pub async fn recover_custody(
                         .apply_translations(&mut translations)
                         .map_err(failed("thinking edit held"))?;
                 } else {
+                    let source = live.transcript.as_ref();
+                    let times = source
+                        .and_then(|source| {
+                            source
+                                .started_at
+                                .parse::<chrono::DateTime<chrono::Utc>>()
+                                .ok()
+                                .or_else(|| {
+                                    crate::services::turn_summary_line::quota::legacy_started(
+                                        &source.started_at,
+                                    )
+                                })
+                        })
+                        .zip(prompt.terminal_at)
+                        .filter(|(started, ended)| started <= ended);
+                    let quota = if times.is_some()
+                        && let Some(pool) = projection.usage_pool()
+                        && source.is_some_and(|source| source.default_usage_profile)
+                        && crate::services::discord::runtime_store::usage_footer::enabled(
+                            Some(pool),
+                            channel,
+                        )
+                        .await
+                    {
+                        crate::services::turn_summary_line::quota::antigravity::for_recorded_prompt(
+                            pool,
+                            prompt.output.model.as_ref().map(|model| model.id.as_str()),
+                        )
+                        .await
+                    } else {
+                        None
+                    };
                     let members = projection
                         .steering_members(key, execution)
                         .await
                         .map_err(StoreError::Rejected)?;
-                    let sealed = activity.seal(&prompt, None, &members, None);
+                    let sealed = activity.seal(&prompt, times, &members, quota);
                     plan = Some(sealed.map_err(failed("source seal held"))?);
                 }
             } else {

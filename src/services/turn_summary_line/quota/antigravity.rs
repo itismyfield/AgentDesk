@@ -73,3 +73,27 @@ pub fn for_prompt(
         .as_ref()?
         .for_prompt(account, model_id, now)
 }
+
+#[cfg(unix)]
+pub(crate) async fn for_recorded_prompt(
+    pool: &sqlx::PgPool,
+    model_id: Option<&str>,
+) -> Option<Quota> {
+    let model_id = model_id?;
+    let profile = crate::services::provider_auth_profile::DEFAULT_PROFILE_ID;
+    let (data, fetched): (String, i64) = sqlx::query_as(
+        "SELECT data, fetched_at FROM rate_limit_cache
+         WHERE provider = 'antigravity' AND profile_id = $1",
+    )
+    .bind(profile)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let data: Value = serde_json::from_str(&data).ok()?;
+    let fetched = DateTime::from_timestamp(fetched, 0)?;
+    Sample::observed(Some(profile), Some(data["buckets"].as_array()?), fetched)?.for_prompt(
+        Some(profile),
+        Some(model_id),
+        Utc::now(),
+    )
+}
