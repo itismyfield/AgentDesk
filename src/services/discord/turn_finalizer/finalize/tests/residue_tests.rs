@@ -69,10 +69,6 @@ fn seed_inflight_row(channel_id: ChannelId) -> std::path::PathBuf {
 }
 
 async fn reconcile_once(shared: &Arc<SharedData>) {
-    #[cfg(unix)]
-    let tmp = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    let _tmux = crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture(&tmp);
     let mut ledger = HashMap::new();
     let mut pending_admission = HashMap::new();
     reconcile::reconcile(&mut ledger, &mut pending_admission, shared).await;
@@ -101,12 +97,9 @@ async fn seed_owner(
     queued_user_msg_id: u64,
     token: Arc<CancelToken>,
 ) -> Arc<CancelToken> {
-    token.bind_unmanaged_session_name(&format!("AgentDesk-claude-measured-residue-{channel_id}"));
     #[cfg(unix)]
     {
-        let tmp = tempfile::tempdir().unwrap();
-        let _tmux =
-            crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture(&tmp);
+        crate::services::discord::turn_finalizer::test_support::register_ended_process(&token);
         assert_eq!(
             crate::services::discord::host_liveness::tui_structurally_idle(
                 &ProviderKind::Claude,
@@ -377,9 +370,6 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
             let terminal_snapshot = terminal_snapshot(terminal_user_msg_id, &nonce);
             let key =
                 TurnKey::new(channel_id, terminal_user_msg_id, 0).with_episode_nonce(Some(&nonce));
-            let tmp = tempfile::tempdir().unwrap();
-            let tmux =
-                crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture(&tmp);
             let finalizer = &shared.turn_finalizer;
             finalizer.register_start_with_completion_admission(
                 key,
@@ -428,8 +418,7 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
             assert_eq!(residue.reason(), "active_owner_identity_mismatch");
             drop(residue);
 
-            let tmux_name = token.tmux_session_name().unwrap();
-            *token.tmux_binding.lock().unwrap() = None;
+            token.bind_unmanaged_session_name("AgentDesk-claude-unmeasured-residue");
             tokio::time::advance(std::time::Duration::from_secs(601)).await;
             assert!(!finalizer.has_live_watcher_pending(channel_id, 0).await);
             let held = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
@@ -445,12 +434,11 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
                     .guarded_finish_residues()
                     .contains_key(&channel_id)
             );
-            token.bind_unmanaged_session_name(&tmux_name);
+            *token.tmux_binding.lock().unwrap() = None;
             let raw = tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
                 .await
                 .unwrap()
                 .unwrap();
-            drop(tmux);
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert!(

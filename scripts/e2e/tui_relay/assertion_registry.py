@@ -16,7 +16,6 @@ ASSERTION_OPTIONS = {
     "completion_chrome_after_body": {"body_marker", "required"}, "relay_bodies_after_local_control": {"containing", "exact"},
     "fixture_task_notification": {"source", "kind", "status"}, "fixture_finalized": {"finalized", "result_text_source", "active_turn"},
     "fixture_task_complete_finalized": {"result_text_source", "turn_id"}, "fixture_state": {"followup_probe_accepted"},
-    "no_duplicate_marker_with_known_gap": {"marker", "known_gap"},
     "deliver_result": {"delivery", "inject_veto"}, "completion_per_turn": {"exact", "marker"},
     "turn_summary_after_body": {"body_marker", "header", "before_marker", "tool_label", "output_owner"}, "autonomous_background_turn": {"armed_marker", "auto_marker"},
     "run_marker_counts": {"native_user", "relay_body"},

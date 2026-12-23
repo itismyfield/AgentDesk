@@ -32,19 +32,6 @@ impl Case {
         Self::Conflict,
     ];
 
-    /// A found legacy row, or no row yet with no other trace, keeps main's path.
-    pub fn admitted(self) -> bool {
-        matches!(self, Self::Stored(Stored::Legacy | Stored::Missing))
-    }
-
-    /// Whether a sessions row exists for the case.
-    pub fn has_row(self) -> bool {
-        !matches!(
-            self,
-            Self::Stored(Stored::Missing | Stored::MissingHerdrMarker)
-        )
-    }
-
     pub async fn seed(self, pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64) {
         match self {
             Self::Stored(stored) => seed(pool, key, tmux_name, channel_id, stored).await,

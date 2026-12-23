@@ -6,8 +6,8 @@ fn env_runtime_fixtures_finish_in_parallel() {
 
     // The PG classifier reads each exact child ID from a single-line literal.
     let fixtures = [
-        "services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::witnessless_reclaim_records_the_i20_violation_and_a_witnessed_one_does_not",
-        "services::discord::dl_turn_bridge_test_host::codex_replacement_tests::thread_wrapper_ready_keeps_the_parent_watcher_and_child_delivery_separate",
+        "launch::ke_turn_tests::turn_lifecycle_queue_truth::policy_observability::cancel_observability_emits_unknown_noop_direct_fallback",
+        "services::discord::dl_turn_bridge_test_host::codex_replacement_tests::codex_runtime_ready_row_absent_still_cannot_claim_a_watcher",
     ];
     let expected_summary = format!("{} passed; 0 failed; 0 ignored", fixtures.len());
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();

@@ -29,7 +29,7 @@ from tui_relay import assertions  # noqa: E402
 
 DEFAULT_CONFIG = Path.home() / ".adk" / "release" / "config" / "agentdesk.yaml"
 DEFAULT_SCENARIOS = Path("tests/e2e/tui_relay/scenarios")
-DEFAULT_CELLS = tuple(c for c in cell_driver.SUPPORTED_CELLS if not c.endswith("-herdr"))
+DEFAULT_CELLS = cell_driver.SUPPORTED_CELLS
 
 
 def parse_args() -> argparse.Namespace:
@@ -48,7 +48,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cells", default=",".join(DEFAULT_CELLS))
     parser.add_argument("--phase-deadline-s", type=int, default=None, help="Exclusive E-36 phase: 3540 seconds.")
     parser.add_argument("--herdr-isolated-server", action="store_true")
-    parser.add_argument("--herdr-endpoint", help="Endpoint key for selected Herdr cells; they reuse the TUI worker channels.")
+    parser.add_argument("--herdr-endpoint", help="Endpoint key for selected Herdr cells.")
     parser.add_argument("--herdr-status-bin", default="agentdesk")
     parser.add_argument("--filter", default=None)
     parser.add_argument("--output", default=None)
@@ -81,11 +81,6 @@ def parse_args() -> argparse.Namespace:
         "--queue-runtime-root",
         default=str(Path.home() / ".adk" / "release" / "runtime"),
         help="ADK runtime root used to truncate on-disk relay queues during reset.",
-    )
-    parser.add_argument(
-        "--hard-reset-session-each",
-        action="store_true",
-        help="Pass through to cell driver; only use for dedicated E2E cells.",
     )
     parser.add_argument(
         "--turn-start-timeout-s",
@@ -280,8 +275,6 @@ def run_cell(
         cmd.append("--allow-destructive")
     if not args.reset_before_each:
         cmd.append("--no-reset-before-each")
-    if args.hard_reset_session_each:
-        cmd.append("--hard-reset-session-each")
 
     print(f"[matrix] pass={pass_index} cell={cell} channel={channel_id}")
     print("[matrix] command=" + " ".join(cmd))
@@ -1482,7 +1475,6 @@ def run_foreign_active_restart_guard_scenario(
             poll_interval_s=float(hold_cfg.get("busy_poll_interval_s", 2)),
         )
 
-        # Attempt the codex-tui destructive restart: drive ONLY the refusal guard.
         # restart_dcserver_for_e2e is intentionally NOT called — the guard is the
         # "refuses before restart" gate, and skipping the real kickstart is the
         # safety boundary that keeps this destructive scenario inert.
@@ -1641,8 +1633,6 @@ def main() -> int:
         print(f"[matrix] invalid --filter: {error}", file=sys.stderr)
         return 2
     cells = parse_cells(args.cells)
-    if any(c.endswith("-herdr") and c.replace("-herdr", "-tui") in cells for c in cells):
-        raise ValueError("Herdr and tmux cells must not share one channel in a matrix run")
     channel_ids = load_channel_ids(Path(args.config).expanduser(), cells)
     validate_channel_bindings(channel_ids)
     for selected_cell in cells:

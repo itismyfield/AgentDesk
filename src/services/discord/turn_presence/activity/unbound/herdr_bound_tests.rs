@@ -6,9 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, test_support::record,
 };
 use crate::services::discord::adk_session;
-use crate::services::discord::turn_presence::activity::tests::{
-    bind_turn_mode_transcript, log_turn_source, settled_reason,
-};
+use crate::services::discord::turn_presence::activity::tests::{log_turn_source, settled_reason};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::unbound::live::marker_path;
 use crate::services::discord::turn_presence::activity::{Activity, reading_now};
@@ -160,7 +158,6 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
         Case::OtherNonce => admit_herdr_execution(&name, "another-execution"),
         _ => admit_herdr_execution(&name, "restarted"),
     }
-    let provider = ProviderKind::Claude;
     // A retired or never created run leaves no binding; were it judged Bound it would read no turn.
     let _turn = if matches!(case, Case::Retired | Case::Missing) {
         crate::services::tui_o::turn_mode::TestConfirmation::new(id)
@@ -175,9 +172,8 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
         if case != Case::Open {
             writeln!(file, r#"{{"type":"system","subtype":"turn_duration"}}"#).unwrap();
         }
-        let turn = bind_turn_mode_transcript(&rig.shared, &provider, id, &name, &path);
+        let turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         publish_restarted_source(id, &name, &path);
-        assert!(rig.shared.tmux_watchers.remove(&channel).is_some());
         turn
     };
     settle_and_take(&rig, case).await
@@ -227,7 +223,7 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     admit_herdr_execution(&name, "restarted");
     let provider = ProviderKind::Claude;
     let admitted = || {
-        crate::services::discord::turn_presence::activity::unbound::herdr_bound::admitted(
+        crate::services::discord::turn_presence::activity::admitted_session(
             &rig.shared,
             &provider,
             rig.channel,
@@ -446,7 +442,7 @@ async fn thread_rest(
 // A Herdr Legacy row, a local nameless history and a thread registered only through a parent no
 // cache knows yet all drain at boot without a notice.
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_channel_with_only_ended_session_evidence_drains_without_notice_pg() {
+async fn restarted_channel_with_only_archived_session_evidence_keeps_queue_held_pg() {
     let provider = ProviderKind::Claude;
     let mut results = Vec::new();
     let rows = [
@@ -496,118 +492,39 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
             (reason, taken, notice.notice_count()),
         ));
     }
-    let drained = (Activity::Idle, "no_session");
-    let settled = ("no_session", true, 0);
-    assert_eq!(
-        results,
-        [
-            ((true, false, false), drained, settled),
-            ((false, false, false), drained, settled),
-            ((false, true, true), drained, settled),
-        ]
-    );
+    for ((_, thread, fetched), (boot, _), (_, taken, _)) in results {
+        assert_eq!(boot, Activity::Unknown);
+        assert!(!taken);
+        assert_eq!(thread, fetched);
+    }
 }
 
-// A change only PG holds after an Idle was published, a Legacy row turning active, reaches the
-// next tick; the old Idle is not published again.
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_legacy_row_turning_active_in_pg_alone_is_read_next_tick_pg() {
+async fn restarted_herdr_legacy_row_holds_even_without_active_dispatch_pg() {
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-    let rig = Rig::new_on(make, 71_340_420, true, false).await;
+    let rig = Rig::new_on(make, 71_340_421, true, false).await;
     let name = rig.name();
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     rig.history(&name);
     let key = seed_legacy(&rig, &name).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
-    let boot = tick(&rig).await;
-    assert_eq!((boot.activity, boot.reason), (Activity::Idle, "no_session"));
-    sqlx::query("UPDATE sessions SET status = 'turn_active' WHERE session_key = $1")
-        .bind(&key)
-        .execute(rig.shared.pg_pool.as_ref().unwrap())
-        .await
-        .unwrap();
-    let next = tick(&rig).await;
-    assert_ne!(
-        next.activity,
-        Activity::Idle,
-        "PG-only change reused old Idle"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn restarted_herdr_legacy_idle_row_drains_and_holds_when_active_pg() {
-    use crate::services::platform::tmux::session_inventory::test_support::ChannelCommand;
-    use std::os::unix::fs::PermissionsExt;
-
-    let id = 71_340_421;
-    let rig = Rig::new_on(
-        crate::services::discord::make_shared_data_for_tests_with_storage,
-        id,
-        true,
-        false,
-    )
-    .await;
-    let name = rig.name();
-    rig.shared.core.lock().await.sessions.remove(&rig.channel);
-    rig.history(&name);
-    let key = seed_legacy(&rig, &name).await;
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let pool = rig.shared.pg_pool.as_ref().unwrap();
-    let executable = rig.root.path().join("legacy-live-inventory");
-    std::fs::write(&executable, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _inventory = ChannelCommand::new(id, executable.clone());
-    let cases = [
-        ("idle", None, Activity::Idle),
-        ("aborted", None, Activity::Idle),
-        ("turn_active", None, Activity::Unknown),
-        ("idle", Some("dispatch"), Activity::Unknown),
-    ];
-    let mut observed = Vec::new();
-    for (status, dispatch, expected) in cases {
+    for (status, dispatch) in [
+        ("idle", None),
+        ("aborted", None),
+        ("turn_active", None),
+        ("idle", Some("dispatch")),
+    ] {
         sqlx::query(
             "UPDATE sessions SET status = $2, active_dispatch_id = $3 WHERE session_key = $1",
         )
         .bind(&key)
         .bind(status)
         .bind(dispatch)
-        .execute(pool)
+        .execute(rig.pool())
         .await
         .unwrap();
-        let result = tick(&rig).await;
-        observed.push((
-            status,
-            dispatch,
-            result.activity,
-            (expected == Activity::Idle).then_some(result.reason),
-        ));
+        assert_eq!(tick(&rig).await.activity, Activity::Unknown);
     }
-    sqlx::query("UPDATE sessions SET active_dispatch_id = NULL WHERE session_key = $1")
-        .bind(&key)
-        .execute(pool)
-        .await
-        .unwrap();
-    let command = format!(
-        "#!/bin/sh\nprintf '%s\\n' {}\n",
-        crate::services::process::shell_escape(&name)
-    );
-    std::fs::write(&executable, command).unwrap();
-    let live = tick(&rig).await;
-
-    assert_eq!(
-        observed,
-        cases.map(|(status, dispatch, activity)| (
-            status,
-            dispatch,
-            activity,
-            (activity == Activity::Idle).then_some("no_session"),
-        ))
-    );
-    assert_eq!(
-        (live.activity, live.reason),
-        (Activity::Unknown, "watcher_unbound"),
-        "live legacy session"
-    );
 }
 
 /// A thread with only a nameless history, registered only through its parent, stays on Hold
@@ -811,7 +728,6 @@ fn presence_runtime(id: u64) -> tokio::runtime::Runtime {
 fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_pg() {
     use crate::logging::pg_census::test_access::acquire_census;
     use crate::services::discord::{
-        host_defer_gate::{MirrorHost, mirror_evict_admitted, with_mirror_timeout_summary},
         pg_wakeup::{FALLBACK, Topic, subscribe},
         recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared,
         turn_presence::{activity::activity_now, supervisor::tests::LiveSupervisor},
@@ -852,43 +768,24 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         admit_herdr_execution(&name, "restarted");
         publish_restarted_source(id, &name, &path);
-        let mirror = provider.build_tmux_session_name(&format!("s1e-{}", id + 1));
-        ended_markers(&mirror);
         let (dispatch, counts) = acquire_census();
         let _capture = tracing::dispatcher::set_default(&dispatch);
-        let pass = |scheduled: bool, deferred: bool| {
-            let mirror = mirror.clone();
+        let pass = || {
             let shared = shared.clone();
             let dispatch = dispatch.clone();
             tokio::task::spawn_blocking(move || {
                 let _capture = tracing::dispatcher::set_default(&dispatch);
-                let provider = ProviderKind::Claude;
-                let check = || {
-                    let host = mirror_evict_admitted(&shared, &provider, &mirror, Some(id + 1));
-                    if deferred {
-                        assert!(matches!(host, MirrorHost::Deferred));
-                    } else {
-                        assert!(matches!(host, MirrorHost::Tmux(_)));
-                    }
-                };
-                if scheduled {
-                    with_mirror_timeout_summary(&provider, || {
-                        reconnect_restarted_herdr_with_shared(&shared, &provider);
-                        check();
-                    });
-                } else {
-                    check();
-                }
+                reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
             })
         };
         assert_eq!(settled_reason(&shared,&provider,id).await,"closed");
-        pass(true, false).await.unwrap();
+        pass().await.unwrap();
         let worker = LiveSupervisor::new(shared.clone(), provider.clone(), id);
         let at = Instant::now();
         let tick = LiveSupervisor::SUPERVISOR_TICK;
         worker.tick_at(at).await;
         assert_eq!(worker.state()["reason"], "closed");
-        let labels = ["turn_presence.supervisor", "turn_presence.rehydrate", "host_defer.mirror.rehydrate"];
+        let labels = ["turn_presence.supervisor", "turn_presence.rehydrate"];
         let warm = labels.map(&counts);
         assert!(warm.iter().all(|n| *n > 0), "{warm:?}");
         let before = total.load(Ordering::SeqCst);
@@ -896,7 +793,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
             worker.tick_at(at + tick * i).await;
             assert_eq!(worker.state()["reason"], "closed");
             if i % 2 == 0 {
-                pass(true, false).await.unwrap();
+                pass().await.unwrap();
             }
         }
         let delta_acquires = total.load(Ordering::SeqCst) - before;
@@ -905,21 +802,6 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         let reads = counts("turn_presence.read");
         assert_eq!(activity_now(&shared, &provider, rig.channel).await.reason, "closed");
         assert!(counts("turn_presence.read") > reads);
-        let mirror_reads=counts(labels[2]);
-        pass(false, false).await.unwrap();
-        assert!(counts("host_defer.mirror") > 0);
-        std::fs::write(marker_path(&mirror, "spawn_nonce"), "next").unwrap();
-        pass(true, false).await.unwrap();
-        assert!(counts(labels[2]) > mirror_reads);
-        let mirror_after_epoch=counts(labels[2]);
-        let inflight = crate::services::discord::inflight::inflight_state_path(
-            &crate::services::discord::inflight::inflight_runtime_root().unwrap(), &provider, id+1,
-        );
-        std::fs::create_dir_all(inflight.parent().unwrap()).unwrap();
-        std::fs::write(&inflight, b"{").unwrap();
-        pass(true, true).await.unwrap();
-        std::fs::remove_file(inflight).unwrap();
-        pass(true, false).await.unwrap();
         let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file, r#"{{"type":"user","uuid":"b","message":{{"content":"next"}}}}"#).unwrap();
         let mut tx = pool.begin().await.unwrap();
@@ -963,8 +845,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         }
         worker.tick_at(at + tick * 8 + FALLBACK).await;
         assert_ne!(worker.state()["reason"], "open");
-        pass(true, false).await.unwrap();
+        pass().await.unwrap();
         assert!(counts(labels[1]) > warm[1]);
-        assert!(counts(labels[2]) > mirror_after_epoch);
     });
 }

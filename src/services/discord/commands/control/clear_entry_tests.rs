@@ -55,8 +55,8 @@ impl Fault {
             Self::Boundary(Trap::First) => Some(LANDED),
             Self::MarkerRemoval { .. } | Self::Publish(_) | Self::Boundary(_) => Some(FAILED),
             Self::UnreadableSnapshot => Some(FAILED),
-            Self::ActiveMarker("unknown") => Some(STOP),
-            Self::ActiveMarker(_) => None,
+            Self::ActiveMarker("herdr") => None,
+            Self::ActiveMarker(_) => Some(STOP),
             Self::Clean | Self::CorruptMarker | Self::CorruptSnapshot | Self::ExternalMeta => None,
         }
     }
@@ -1677,7 +1677,9 @@ async fn run_v2_clear(entry: Entry) {
 
         let replies = rig.clear(entry, channel).await;
 
-        let expected = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 3건을 비웠어요.");
+        let expected = format!(
+            "{SESSION_CLEARED_RESPONSE}\n대기 메시지 3건을 비웠어요.\n⚠️ 이전 세션 프로세스의 종료를 확인하지 못했어요."
+        );
         assert_eq!(replies, [expected], "{entry:?}, live owner={adopted}");
         let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(after["version"], 2);
@@ -1741,6 +1743,7 @@ async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
 mod safety_refusal_choice {
     use super::*;
     use crate::services::discord::safety_refusal_card::refused;
+    use crate::services::provider_hosting::ForcedHosting;
     use std::sync::atomic::AtomicU64;
 
     static WOKEN: AtomicU64 = AtomicU64::new(0);
@@ -1829,6 +1832,7 @@ mod safety_refusal_choice {
     #[tokio::test]
     async fn owner_choice_controls_the_session_once_pg() {
         let mut rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+        let hosting = ForcedHosting::non_terminal("claude");
         let shared = Arc::get_mut(&mut rig.data.shared).unwrap();
         shared.router_ports.owner_wake = |_, channel| WOKEN.store(channel.get(), Ordering::SeqCst);
         rig.shared().settings.write().await.allowed_user_ids.push(2);
@@ -1857,6 +1861,7 @@ mod safety_refusal_choice {
         let [clear, _] = card(&rig, failed).await;
         let reply = click(&rig, failed, &clear, OWNER).await;
         assert!(reply.contains("직접 `/clear`"), "{reply}");
+        drop(hosting);
         rig.finish().await;
     }
 
@@ -1933,6 +1938,7 @@ mod safety_refusal_choice {
     #[tokio::test]
     async fn only_a_confirmed_slash_clear_forgets_refusals_pg() {
         let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+        let hosting = ForcedHosting::non_terminal("claude");
         for (n, fault, forgets) in [(48, Fault::Clean, true), (49, Fault::Publish(2), false)] {
             let (channel, _) = rig.channel(n, fault).await;
             let [_, proceed] = card(&rig, channel).await;
@@ -1942,6 +1948,7 @@ mod safety_refusal_choice {
             assert_eq!(reply.contains("만료"), forgets, "{reply}");
             assert!(refused(channel.get(), "after", Some(rig.api.http.clone())).is_none());
         }
+        drop(hosting);
         rig.finish().await;
     }
 }

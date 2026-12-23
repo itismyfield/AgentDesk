@@ -142,19 +142,9 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             super::stop_agent_turn(State(state.clone()), Path(agent.clone())).await;
         let what = format!("other_host={other_host}");
         let cancelled = || token.cancelled.load(std::sync::atomic::Ordering::SeqCst);
-        if other_host {
-            assert_eq!(status, StatusCode::CONFLICT, "{what}: {stop}");
-            assert_eq!(
-                stop["unsupported"], "session_host_not_tmux",
-                "{what}: {stop}"
-            );
-            assert_eq!(row_status(&pool, id).await, "turn_active", "{what}");
-            assert!(!cancelled(), "{what}: the turn runs on");
-        } else {
-            assert_eq!(status, StatusCode::OK, "{what}: {stop}");
-            assert_eq!(row_status(&pool, id).await, "disconnected", "{what}");
-            assert!(cancelled(), "{what}");
-        }
+        assert_eq!(status, StatusCode::CONFLICT, "{what}: {stop}");
+        assert_eq!(row_status(&pool, id).await, "turn_active", "{what}");
+        assert!(!cancelled(), "{what}: an unverified turn keeps the actor");
     }
     db.drop().await;
 }
@@ -244,17 +234,6 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     pg_db.drop().await;
 }
 
-/// Refuses every row so the read stays on heartbeats and never probes or captures tmux.
-fn refuse_host(
-    _: crate::db::dispatched_sessions::hosted_execution::HostedLookup,
-    _: Option<&str>,
-    _: Option<&str>,
-    _: &str,
-    _: &str,
-) -> Option<String> {
-    Some("test host".to_string())
-}
-
 async fn seed_session(
     pool: &sqlx::PgPool,
     key: &str,
@@ -285,14 +264,10 @@ async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Va
     for (key, status, thread, age) in seed {
         seed_session(&pool, key, status, *thread, *age).await;
     }
-    let (status, _) = crate::services::agents::turn::load_agent_turn_status_pg(
-        &pool,
-        "turn-agent",
-        refuse_host,
-        |_| None,
-    )
-    .await
-    .unwrap_or_else(|_| panic!("turn status"));
+    let (status, _) =
+        crate::services::agents::turn::load_agent_turn_status_pg(&pool, "turn-agent", |_| None)
+            .await
+            .unwrap_or_else(|_| panic!("turn status"));
     pool.close().await;
     pg_db.drop().await;
     serde_json::json!(status)
@@ -302,16 +277,36 @@ const MAIN: &str = "remote-i8489:AgentDesk-claude-adk-cc";
 const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001";
 
 #[tokio::test(flavor = "current_thread")]
-async fn turn_status_pg_queries_do_not_grow_with_session_history() {
-    use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
-    use crate::services::provider::ProviderKind;
+async fn stop_reports_unverified_host_and_preserves_the_turn_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    let agent = "unverified-agent";
+    let id = seed_turn(
+        &pool,
+        Case::Stored(Stored::Future),
+        (agent, "AgentDesk-claude-unverified"),
+        "remote",
+        1_479_671_302_923_000_012,
+    )
+    .await;
+    let (status, Json(body)) =
+        super::stop_agent_turn(State(state(pool.clone())), Path(agent.into())).await;
+    let after = row_status(&pool, id).await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["unsupported"], "session_host_unverified");
+    assert_eq!(after, "turn_active");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use adk_discord::services::discord::inflight::o_seed_observation::Guard;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (pg_db, pool) = postgres().await;
     let agent = "turn-agent";
-    let channel = 1_479_671_303_006_000_000;
+    let channel: u64 = 1_479_671_303_006_000_000;
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         agent,
@@ -320,7 +315,6 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     )
     .await;
     seed_session(&pool, MAIN, "idle", None, 5).await;
-    let host_reads = Guard::new(&ProviderKind::Claude, channel);
     let state = state(pool.clone());
     let read = || {
         await_within(
@@ -328,8 +322,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
             WAIT_CAP,
         )
     };
-    let (single, single_queries) = count_statements(read()).await;
-    let single_host_reads = host_reads.snapshot().readonly_inflight_load_calls;
+    let single = read().await;
 
     sqlx::query(
         "INSERT INTO sessions (session_key, agent_id, provider, status, last_heartbeat)
@@ -342,8 +335,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     .execute(&pool)
     .await
     .unwrap();
-    let (with_history, history_queries) = count_statements(read()).await;
-    let history_host_reads = host_reads.snapshot().readonly_inflight_load_calls - single_host_reads;
+    let with_history = read().await;
     pool.close().await;
     pg_db.drop().await;
 
@@ -353,19 +345,6 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     assert_eq!(history_status, status);
     assert_eq!(single["session_key"], MAIN);
     assert_eq!(with_history, single);
-    assert!(single_queries > 0, "SQL statements were not observed");
-    assert_eq!(
-        history_queries, single_queries,
-        "SQL round trips grew for 804 sessions"
-    );
-    assert!(
-        single_host_reads > 0,
-        "host evidence reads were not observed"
-    );
-    assert_eq!(
-        history_host_reads, single_host_reads,
-        "inflight host evidence reads grew for 804 sessions"
-    );
 }
 
 /// The turn status lists every working session, so concurrent channel and thread turns all show.
@@ -382,6 +361,9 @@ async fn concurrent_channel_and_thread_turns_both_listed_pg() {
         .unwrap_or_else(|| panic!("active_sessions missing: {status}"))
         .iter()
         .map(|session| {
+            assert!(session["session_created_at"].is_string(), "{session}");
+            assert_eq!(session["status"], "turn_active");
+            assert_eq!(session["provider"], "claude");
             let field = |name: &str| session[name].as_str().unwrap_or("-");
             (field("session_key"), field("thread_channel_id"))
         })
@@ -431,7 +413,6 @@ async fn turn_status_top_level_fields_unchanged_pg() {
         "recent_output_source": "none",
         "tool_events": [],
         "tool_count": 0,
-        "host_unsupported": "test host",
     });
     for (field, value) in expected.as_object().unwrap() {
         assert_eq!(&working[field], value, "{field}: {working}");

@@ -59,40 +59,12 @@ where
         transitions: transition::Transitions::new(transitions, stop.clone()),
         notice: None,
         waiting: Waiting::default(),
-        scope_hold: None,
-        boot_previous_nonce: None,
         clock: (
             tokio::time::Instant::now(),
             utc.unwrap_or_else(chrono::Utc::now),
         ),
     };
     let selection = actor.writer.suspension.clone();
-    let restore = provider == ShadowProvider::Codex;
-    if restore {
-        match selection.restore_current(actor.writer.store()) {
-            Ok(restored) => {
-                if !restored
-                    && crate::services::tui_prompt_dedupe::clear_relaunch::fresh_scope_eligible(
-                        actor.writer.channel(),
-                    )
-                {
-                    actor.boot_previous_nonce = actor
-                        .writer
-                        .store()
-                        .fresh_selection()
-                        .ok()
-                        .flatten()
-                        .map(|record| record.nonce);
-                }
-            }
-            Err(error) => {
-                actor.writer.stop(WriterAlarm::Halted {
-                    detail: format!("fresh selection restore: {error:?}"),
-                });
-                return actor.writer.stop_cause().cloned();
-            }
-        }
-    }
     let mut boot_backlog = Some(writer::restart_end::BootBacklog::new(
         actor.writer.store(),
         provider,
@@ -134,28 +106,6 @@ where
             actor.writer.wake_repost();
         }
         actor.writer.retry_cycle = Some(writer::local_retry::RetryCycle::default());
-        match actor.rescope() {
-            fresh_resume::Rescope::Changed => {
-                tick.rescoped();
-                unsettled_cache = UnsettledCache::default();
-                actor.writer.wake_repost();
-                quiescent = false;
-                sources_resumed = false;
-                resumed.send_replace(false);
-            }
-            fresh_resume::Rescope::Busy => {
-                quiescent = false;
-                next = None;
-                actor.writer.retry_cycle = None;
-                // Later source reads can take the same lock, so defer the whole poll.
-                tokio::select! {
-                    () = tokio::time::sleep(POLL_INTERVAL) => {},
-                    changed = stop.changed() => if changed.is_err() { break },
-                }
-                continue;
-            }
-            fresh_resume::Rescope::Unchanged => {}
-        }
         if actor.writer.is_stopped() {
             break;
         }
@@ -250,7 +200,6 @@ where
                     actor.writer.stale_backlog =
                         Some(boot.finish(actor.writer.store(), selection.clone()));
                 }
-                actor.boot_previous_nonce = None;
                 actor.project_operator_resumes();
                 fresh = actor.persist_notice_evidence();
                 if !actor.writer.is_stopped() {
@@ -371,8 +320,6 @@ where
             actor.writer.stop(alarm);
         }
         progress.publish(position);
-        #[cfg(any(test, feature = "test-support"))]
-        fresh_resume::note_work(actor.owed.len(), actor.deriver.has_unsealed());
         // A writer that stopped in this poll ends now, so its readiness drops before the next poll.
         if actor.writer.is_stopped() {
             break;
@@ -401,7 +348,6 @@ where
             && !position.unsealed
             && !(notice_pending && actor.writer.stale_backlog.is_some())
             && !actor.replay_deferred
-            && actor.scope_hold.is_none()
             && actor.sources.quiescent_for_stamp()
             && !actor.transitions.pending();
     }

@@ -1,4 +1,3 @@
-use super::super::stop_host::tests::{Fixture, generating_turn, run};
 use super::*;
 
 const STREAMING_FOOTER: &str =
@@ -6,34 +5,17 @@ const STREAMING_FOOTER: &str =
 
 #[test]
 fn claude_tui_token_stop_spares_a_modal_before_the_first_reply() {
-    let fx = Fixture::new();
     let modal = format!("  1. Allow once\n  2. Deny\n{STREAMING_FOOTER}");
-    run(async {
-        for (name, pane) in [("modal", &modal)] {
-            let session = format!("AgentDesk-claude-token-veto-{name}");
-            let (token, path) = generating_turn(&fx, &session);
-            let user =
-                serde_json::json!({"type": "user", "message": {"role": "user", "content": "go"}});
-            std::fs::write(&path, format!("{user}\n")).unwrap();
-            fx.pane(pane);
-            let stop =
-                interrupt_claude_turn_session_preserving(&token, Some(session.clone()), "!stop");
-            assert!(!stop.await.sent_keys, "{name}");
-            crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&session);
-        }
-    });
+    assert!(!claude_tui_stop_pane_evidence(&modal).1);
 }
 
-fn with_bound_turn(
-    session: &str,
-    check: impl FnOnce(&Fixture, SourceBinding, &str, &mut std::fs::File),
-) {
+fn with_bound_turn(session: &str, check: impl FnOnce(&std::path::Path, &str, &mut std::fs::File)) {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::tui_o::shadow::{ShadowProvider, SourceId, capture::file_identity};
+    use crate::services::tui_o::shadow::capture::file_identity;
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context, binding_events};
     use std::io::Write;
 
-    let fx = Fixture::new();
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let _dedupe = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let channel_id = 1;
@@ -97,51 +79,20 @@ fn with_bound_turn(
         .open(&path)
         .unwrap();
     writeln!(transcript, "{}", serde_json::json!({"type":"user","uuid":"root","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"role":"user","content":"go"}})).unwrap();
-    let source = SourceBinding {
-        channel_id,
-        provider: ShadowProvider::Claude,
-        source: SourceId {
-            session_id: "parent".into(),
-            path,
-            dev,
-            ino,
-        },
-    };
-    check(
-        &fx,
-        source,
-        &context.context.execution_nonce,
-        &mut transcript,
-    );
+    check(&path, &context.context.execution_nonce, &mut transcript);
     dedupe::clear_tmux_runtime_binding(session);
 }
 
 #[test]
 fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
-    use std::io::Write;
     let session = "AgentDesk-claude-owned-stop";
-    with_bound_turn(session, |fx, owned, _, transcript| {
-        writeln!(transcript, "{}", serde_json::json!({"type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[]}})).unwrap();
-        fx.pane(STREAMING_FOOTER);
-        run(async {
-            for (replaced, unread, sent) in [(0, true, false), (0, false, true), (1, false, false)]
-            {
-                fx.reject_capture(unread);
-                let mut source = owned.clone();
-                source.source.ino += replaced;
-                let stop = interrupt_owned_claude_session(
-                    session.to_owned(),
-                    "!stop",
-                    Arc::new(|| true),
-                    source,
-                );
-                assert_eq!(
-                    stop.await.sent_keys,
-                    sent,
-                    "replaced={replaced} unread={unread}"
-                );
-            }
-        });
+    with_bound_turn(session, |path, _, _| {
+        let identity = ClaudeStopTurnIdentity::capture(path.to_str().unwrap()).unwrap();
+        assert!(identity.still_current());
+        let content = std::fs::read(path).unwrap();
+        std::fs::rename(path, path.with_extension("retired")).unwrap();
+        std::fs::write(path, content).unwrap();
+        assert!(!identity.still_current());
     });
 }
 
@@ -155,8 +106,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
     use std::io::Write;
 
     let session = "AgentDesk-claude-streaming-stop";
-    with_bound_turn(session, |fx, owned, nonce, transcript| {
-        let path = &owned.source.path;
+    with_bound_turn(session, |path, nonce, transcript| {
         writeln!(transcript, "{}", serde_json::json!({
             "type":"assistant","sessionId":"parent","timestamp":chrono::Utc::now(),
             "message":{"content":[{"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}]}
@@ -183,23 +133,6 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         assert_eq!(evidence.phase(None), Ambiguous);
         assert_eq!(evidence.phase(Some("─\n❯ my draft\n─")), ActiveGeneration);
         assert_eq!(evidence.phase(Some("1. Allow once\n2. Deny")), Ambiguous);
-        fx.pane(screen);
-        run(async {
-            let stop = interrupt_owned_claude_session(
-                session.to_owned(),
-                "!stop",
-                Arc::new(|| true),
-                owned.clone(),
-            );
-            assert!(stop.await.sent_keys);
-        });
-        assert_eq!(
-            fx.calls()
-                .into_iter()
-                .filter(|call| call.starts_with("send-keys "))
-                .collect::<Vec<_>>(),
-            [format!("send-keys -t ={session}: Escape")]
-        );
         writeln!(
             transcript,
             "{}",

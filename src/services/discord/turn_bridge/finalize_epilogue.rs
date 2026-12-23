@@ -13,24 +13,6 @@
 
 use super::*;
 
-pub fn resume_pinned_watcher(
-    watchers: &crate::services::discord::TmuxWatcherRegistry,
-    pin: Option<&WatcherClaimIncarnation>,
-    offset: u64,
-) -> bool {
-    pin.and_then(|pin| {
-        pin.adopt_if_current(watchers, |pin| {
-            let Ok(mut resume) = pin.resume_offset.lock() else {
-                return false;
-            };
-            *resume = Some(offset);
-            pin.paused.store(false, Ordering::Release);
-            true
-        })
-    })
-    .unwrap_or(false)
-}
-
 /// Finalization epilogue: decrement the finalizing-turns counters (symmetric
 /// with the `fetch_add` at turn start) and, if this turn had queued follow-ups,
 /// drain exactly one next turn under the same guards/order as before
@@ -49,9 +31,6 @@ pub async fn finalize_and_drain_queued_turns(
     channel_id: ChannelId,
     provider: ProviderKind,
     request_owner_name: String,
-    tmux_last_offset: Option<u64>,
-    watcher_delivery_pin: Option<WatcherClaimIncarnation>,
-    owns_channel_effects: bool,
 ) {
     // Finalization complete — decrement counters
     shared_owned
@@ -207,13 +186,6 @@ pub async fn finalize_and_drain_queued_turns(
             tracing::info!(
                 "  [{ts}] 📦 preserving queued command(s): missing live Discord context — scheduling deferred drain"
             );
-            if owns_channel_effects && let Some(offset) = tmux_last_offset {
-                resume_pinned_watcher(
-                    &shared_owned.tmux_watchers,
-                    watcher_delivery_pin.as_ref(),
-                    offset,
-                );
-            }
             super::super::schedule_deferred_idle_queue_kickoff(
                 shared_owned.clone(),
                 provider.clone(),
@@ -236,7 +208,6 @@ mod tests {
     type TestGatewayFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
     struct FailingQueuedDispatchGateway;
-    struct DisconnectedGateway;
 
     struct RecordingFailingQueuedDispatchGateway {
         dispatched_message_ids: Arc<std::sync::Mutex<Vec<MessageId>>>,
@@ -308,65 +279,6 @@ mod tests {
 
         fn bot_owner_provider(&self) -> Option<ProviderKind> {
             Some(ProviderKind::Claude)
-        }
-    }
-
-    impl TurnGateway for DisconnectedGateway {
-        fn send_message<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _content: &'a str,
-        ) -> TestGatewayFuture<'a, Result<MessageId, String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn edit_message<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _message_id: MessageId,
-            _content: &'a str,
-        ) -> TestGatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn replace_message_with_outcome<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _message_id: MessageId,
-            _content: &'a str,
-        ) -> TestGatewayFuture<'a, Result<ReplaceLongMessageOutcome, String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn schedule_retry_with_history<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _user_message_id: MessageId,
-            _user_text: &'a str,
-        ) -> TestGatewayFuture<'a, ()> {
-            Box::pin(async {})
-        }
-        fn dispatch_queued_turn<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-            _intervention: &'a Intervention,
-            _request_owner_name: &'a str,
-            _has_more_queued_turns: bool,
-            _dispatch_lease: Option<Arc<crate::services::turn_orchestrator::DispatchLease>>,
-        ) -> TestGatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn validate_live_routing<'a>(
-            &'a self,
-            _channel_id: ChannelId,
-        ) -> TestGatewayFuture<'a, Result<(), String>> {
-            Box::pin(async { unreachable!() })
-        }
-        fn requester_mention(&self) -> Option<String> {
-            None
-        }
-        fn can_chain_locally(&self) -> bool {
-            false
-        }
-        fn bot_owner_provider(&self) -> Option<ProviderKind> {
-            None
         }
     }
 
@@ -466,66 +378,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn disconnected_gateway_watcher_resume_requires_completion_ownership() {
-        let tmp = tempfile::tempdir().expect("runtime root");
-        let _root_guard = crate::config::set_agentdesk_root_for_test(tmp.path());
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                for (owns_channel_effects, expected_offset, expected_paused, channel_raw) in [
-                    (false, None, true, 5_464_300),
-                    (true, Some(7_777), false, 5_464_301),
-                ] {
-                    let shared = crate::services::discord::make_shared_data_for_tests();
-                    let channel_id = ChannelId::new(channel_raw);
-                    let resume_offset = Arc::new(std::sync::Mutex::new(None));
-                    let paused = Arc::new(std::sync::atomic::AtomicBool::new(true));
-                    shared.tmux_watchers.insert(
-                        channel_id,
-                        TmuxWatcherHandle {
-                            tmux_session_name: "disconnected-owner".to_string(),
-                            output_path: "/tmp/disconnected-owner.jsonl".to_string(),
-                            paused: paused.clone(),
-                            resume_offset: resume_offset.clone(),
-                            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                            pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-                            turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                            last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
-                                super::super::tmux_watcher_now_ms(),
-                            )),
-                        },
-                    );
-                    shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
-                    shared.restart.global_finalizing.store(1, Ordering::Relaxed);
-                    let pin = WatcherClaimIncarnation::from_handle(
-                        channel_id,
-                        &shared.tmux_watchers.get(&channel_id).unwrap(),
-                    );
-                    finalize_and_drain_queued_turns(
-                        shared,
-                        true,
-                        false,
-                        Arc::new(DisconnectedGateway),
-                        channel_id,
-                        ProviderKind::Claude,
-                        "requester".to_string(),
-                        Some(7_777),
-                        Some(pin),
-                        owns_channel_effects,
-                    )
-                    .await;
-                    assert_eq!(
-                        *resume_offset.lock().expect("resume offset"),
-                        expected_offset
-                    );
-                    assert_eq!(paused.load(Ordering::Relaxed), expected_paused);
-                }
-            });
-    }
-
     #[tokio::test]
     async fn busy_host_keeps_the_original_queued_before_finalizer_dispatch_4270() {
         let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -557,9 +409,6 @@ mod tests {
             channel,
             provider,
             "requester".to_owned(),
-            None,
-            None,
-            true,
         )
         .await;
         assert!(dispatched_message_ids.lock().unwrap().is_empty());
@@ -611,9 +460,6 @@ mod tests {
                     channel_id,
                     provider.clone(),
                     "requester".to_string(),
-                    None,
-                    None,
-                    true,
                 )
                 .await;
                 let blocked_snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
@@ -648,9 +494,6 @@ mod tests {
                     channel_id,
                     provider,
                     "requester".to_string(),
-                    None,
-                    None,
-                    true,
                 )
                 .await;
                 assert_eq!(
@@ -722,9 +565,6 @@ mod tests {
                     channel_id,
                     provider,
                     "requester".to_string(),
-                    None,
-                    None,
-                    true,
                 )
                 .await;
 
@@ -773,9 +613,6 @@ mod tests {
                     channel_id,
                     provider,
                     "requester".to_string(),
-                    None,
-                    None,
-                    true,
                 )
                 .await;
 
@@ -796,13 +633,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn a_held_turn_mode_transcript_keeps_the_finalizer_from_dequeuing() {
-        use crate::services::discord::turn_presence::activity::tests::{
-            BindingRoot, ReadyPane, bind_turn_mode_transcript, settled_reason,
-        };
-        let _runtime = crate::config::TestRuntimeRootGuard::new();
-        let root = tempfile::tempdir().unwrap();
-        let _binding = BindingRoot::enter(root.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        use crate::services::discord::turn_presence::activity::tests::settled_reason;
+        use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
         let provider = ProviderKind::Claude;
         let user = r#"{"type":"user","uuid":"a","message":{"content":"direct"}}"#;
         let end = r#"{"type":"system","subtype":"turn_duration"}"#;
@@ -816,41 +648,38 @@ mod tests {
             (6_100_033, format!("{user}\n{end}\n"), "closed"),
             (6_100_034, String::new(), "binding_unreadable"),
         ];
-        // The queue as the mailbox and the disk hold it: items, dispatch marker and lease.
-        let held = |channel_id: ChannelId| {
-            let shared = shared.clone();
-            async move {
-                let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
-                let dir = crate::services::discord::runtime_store::discord_pending_queue_root()
-                    .unwrap()
-                    .join(ProviderKind::Claude.as_str())
-                    .join(&shared.token_hash);
-                let disk = ["json", "dispatch"].map(|ext| {
-                    std::fs::read_to_string(dir.join(format!("{}.{ext}", channel_id.get()))).ok()
-                });
-                let ids: Vec<_> = snapshot
-                    .intervention_queue
-                    .iter()
-                    .map(|i| i.message_id)
-                    .collect();
-                let marker = (
-                    snapshot.pending_user_dispatch,
-                    snapshot.pending_user_dispatch_source_ids,
-                    snapshot.pending_user_dispatch_lease_held_by_caller,
-                );
-                (ids, marker, disk)
-            }
-        };
         let mut observed = Vec::new();
-        let (mut confirmations, mut ready) = (Vec::new(), Vec::new());
         for (channel, transcript, reason) in &cases {
-            let path = root.path().join(format!("{channel}.jsonl"));
+            let rig = Rig::hosted_for(*channel, &provider).await;
+            let shared = rig.shared.clone();
+            let path = rig.root.path().join(format!("{channel}.jsonl"));
             std::fs::write(&path, transcript).unwrap();
-            let session = format!("finalize-{channel}");
-            ready.push(ReadyPane::mark(&session));
-            confirmations.push(bind_turn_mode_transcript(
-                &shared, &provider, *channel, &session, &path,
-            ));
+            let _confirmation = rig.bind_transcript(&provider, &path).await;
+            let held = |channel_id: ChannelId| {
+                let shared = shared.clone();
+                async move {
+                    let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
+                    let dir = crate::services::discord::runtime_store::discord_pending_queue_root()
+                        .unwrap()
+                        .join(ProviderKind::Claude.as_str())
+                        .join(&shared.token_hash);
+                    let disk = ["json", "dispatch"].map(|ext| {
+                        std::fs::read_to_string(dir.join(format!("{}.{ext}", channel_id.get())))
+                            .ok()
+                    });
+                    let ids: Vec<_> = snapshot
+                        .intervention_queue
+                        .iter()
+                        .map(|i| i.message_id)
+                        .collect();
+                    let marker = (
+                        snapshot.pending_user_dispatch,
+                        snapshot.pending_user_dispatch_source_ids,
+                        snapshot.pending_user_dispatch_lease_held_by_caller,
+                    );
+                    (ids, marker, disk)
+                }
+            };
             if transcript.is_empty() {
                 std::fs::rename(&path, path.with_extension("moved")).unwrap();
             }
@@ -877,9 +706,6 @@ mod tests {
                     channel_id,
                     provider.clone(),
                     "requester".to_string(),
-                    None,
-                    None,
-                    true,
                 )
             };
             finalize().await;

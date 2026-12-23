@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::discord::turn_view_reconciler::{
     TurnViewDelivery, TurnViewIdentity, TurnViewOwner, TurnViewReconciler, TurnViewTarget,
+    note_intake_turn_completed_via_shared,
 };
 use poise::serenity_prelude::MessageId;
 
@@ -74,7 +75,7 @@ async fn idle_completes_only_its_injections_and_preserves_anchor_and_queue_lifec
         MessageId::new(1515631448300000013),
     );
     let reconciler = &shared.turn_view_reconciler;
-    let owner = TurnViewOwner::new(1, "ordinary-turn");
+    let owner = TurnViewOwner::for_message(anchor.channel_id, anchor.message_id, 1);
     for item in [anchor, synthetic] {
         assert!(
             reconciler
@@ -149,15 +150,14 @@ async fn idle_completes_only_its_injections_and_preserves_anchor_and_queue_lifec
         "idle must touch only this channel's listed message ids"
     );
     assert!(
-        reconciler
-            .note_turn_completed(
-                &shared,
-                anchor,
-                owner,
-                TurnViewIdentity::Test("ordinary"),
-                "fixture_complete",
-            )
-            .await
+        note_intake_turn_completed_via_shared(
+            &shared,
+            anchor.channel_id,
+            anchor.message_id,
+            1,
+            "fixture_complete",
+        )
+        .await
     );
     assert!(
         reconciler

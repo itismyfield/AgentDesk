@@ -56,13 +56,8 @@ async fn drive(
     let (mut tool, mut prev_tool, mut tool_name, mut tool_summary) = (tool, None, None, None);
     let (mut tool_used, mut post_tool, mut frozen, mut tmux_offset) =
         (tool.is_some(), false, Vec::new(), None);
-    let (
-        mut watcher_channel,
-        mut watcher_owns,
-        mut watcher_available,
-        mut watcher_pin,
-        mut standby,
-    ) = (channel, false, false, None, false);
+    let (mut watcher_channel, mut watcher_owns, mut watcher_available, mut standby) =
+        (channel, false, false, false);
     let (mut panel, mut generation, mut expected_message) = (None, 0, (18, 0));
     let (mut pending, mut created, mut pending_open, mut pending_retarget, mut active) =
         (None, None, None, None, None);
@@ -106,7 +101,7 @@ async fn drive(
         watcher_owner_channel_id: &mut watcher_channel,
         watcher_owns_assistant_relay: &mut watcher_owns,
         watcher_relay_available_for_turn: &mut watcher_available,
-        watcher_delivery_pin: &mut watcher_pin,
+
         standby_relay_owns_output: &mut standby,
         status_panel_msg_id: &mut panel,
         status_panel_generation: &mut generation,

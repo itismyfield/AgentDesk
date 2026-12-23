@@ -1,9 +1,7 @@
 //! End the stored incarnation under its local transition, without clear's queue mutations.
 use crate::services::cluster::intake_router_hook::owner_record::cleanup::{self, Record, Response};
 use crate::services::discord::{self as discord, SharedData};
-use crate::services::session_host::{
-    SessionPresence, current_tmux_owner_marker, try_with_tmux_source_authority,
-};
+use crate::services::session_host::{current_tmux_owner_marker, try_with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use poise::serenity_prelude::ChannelId;
 use std::{future::Future, sync::Arc};
@@ -51,6 +49,9 @@ where
             _ => return Response::NeedsOperator,
         }
     } else {
+        if original["host"] != "process" {
+            return Response::NeedsOperator;
+        }
         match validate_native(row, original) {
             Ok(()) => true,
             Err(Response::IdentityChanged)
@@ -143,7 +144,7 @@ where
             return Response::NeedsOperator;
         }
     }
-    if !matches!(native["host"].as_str(), Some("tmux" | "process")) {
+    if native["host"] != "process" {
         return Response::NeedsOperator;
     }
     if native["root"] != current_tmux_owner_marker() || native["endpoint"] != row.owner_instance_id
@@ -158,10 +159,7 @@ where
         SpawnNonceMarker::Absent => {
             #[cfg(unix)]
             {
-                use crate::services::{platform::tmux, session_host::SessionPresence};
-                return if tmux::session_presence(owner) == SessionPresence::Missing
-                    && crate::services::session_backend::process_session_pid(owner).is_none()
-                {
+                return if crate::services::session_backend::process_session_pid(owner).is_none() {
                     archive_completed(shared, row).await
                 } else {
                     Response::IdentityChanged
@@ -269,30 +267,6 @@ async fn normal_end(
 ) -> Response {
     let transition = Some(transition);
     #[cfg(unix)]
-    let channel: u64 = row.raw_channel_id.parse().unwrap();
-    #[cfg(unix)]
-    let herdr = crate::services::discord::admin_host_guard::host_decision_of(
-        shared,
-        &shared.provider,
-        channel,
-    )
-    .await
-    .is_herdr();
-    #[cfg(unix)]
-    let claude = super::clear_end_record::capture_for(
-        &shared.provider,
-        (channel, herdr),
-        owner,
-        &transition,
-    );
-    #[cfg(unix)]
-    let codex = super::codex_end_record::capture_for(
-        &shared.provider,
-        (channel, herdr),
-        owner,
-        &transition,
-    );
-    #[cfg(unix)]
     let fence =
         match crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::try_acquire(owner)
         {
@@ -310,16 +284,8 @@ async fn normal_end(
                 .ok_or(Response::NeedsOperator)?,
         );
         validation?;
-        let ended = super::super::managed_reset::end_under_source(
-            authority,
-            #[cfg(unix)]
-            &fence,
-        );
-        // A confirmed vacant slot still carries the exact old launch files after a host restart.
-        if !ended.tmux_unconfirmed
-            && !ended.reset
-            && crate::services::session_backend::process_session_pid(owner).is_none()
-        {
+        let removed = super::super::managed_reset::end_process(authority.session());
+        if !removed && crate::services::session_backend::process_session_pid(owner).is_none() {
             crate::services::tmux_common::cleanup_session_temp_files_under_source_authority(
                 authority,
                 owner,
@@ -328,22 +294,15 @@ async fn normal_end(
             )
             .map_err(|_| Response::Retry)?;
         }
-        Ok(ended)
+        Ok(())
     });
-    let ended = match ended {
-        Some(Ok(ended)) => ended,
+    match ended {
+        Some(Ok(())) => (),
         Some(Err(response)) => return response,
         None => return Response::Retry,
     };
     #[cfg(unix)]
     drop(fence);
-    if ended.tmux_unconfirmed {
-        return Response::Retry;
-    }
-    #[cfg(unix)]
-    super::clear_end_record::commit_confirmed(claude, (ended.reset, ended.tmux_unconfirmed)).await;
-    #[cfg(unix)]
-    super::codex_end_record::commit_confirmed(codex, (ended.reset, ended.tmux_unconfirmed)).await;
     let archived = archive_completed(shared, row).await;
     if archived != Response::Ended {
         return archived;
@@ -388,13 +347,9 @@ async fn inflight_ready(
     if state.terminal_delivery_completed() {
         return Ok(Some(state));
     }
-    #[cfg(unix)]
-    let gone = crate::services::platform::tmux::session_presence(native["owner"].as_str().unwrap())
-        == SessionPresence::Missing
+    let gone = native["host"] == "process"
         && crate::services::session_backend::process_session_pid(native["owner"].as_str().unwrap())
             .is_none();
-    #[cfg(not(unix))]
-    let gone = false;
     if fenced && disposition == "withheld" && (gone || native_completed(shared, &state)?) {
         return Ok(Some(state));
     }

@@ -738,19 +738,18 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
     use crate::services::tui_o::writer::host::{HostParts, Readiness, start};
     let herdr = &mut Herdr::new("o-resume");
     let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
-    // Legacy's pane started an empty session before O took the channel.
-    let legacy = uuid();
-    let legacy_path = herdr.ingress.path(&legacy);
-    std::fs::write(&legacy_path, b"").unwrap();
+    let baseline = uuid();
+    let baseline_path = herdr.ingress.path(&baseline);
+    std::fs::write(&baseline_path, b"").unwrap();
     dedupe::register_tmux_channel(&logical, channel);
     dedupe::register_launched_tmux_runtime_binding(
         &logical,
         TuiRuntimeBinding {
             runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: legacy_path.display().to_string(),
+            output_path: baseline_path.display().to_string(),
             relay_output_path: None,
             input_fifo_path: None,
-            session_id: Some(legacy.clone()),
+            session_id: Some(baseline),
             last_offset: 0,
             relay_last_offset: None,
         },
@@ -863,95 +862,141 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
     polls(2);
 }
 
-fn drift_warning(logical: &str, run: impl FnOnce()) -> bool {
-    let logs = crate::logging::tests::capture_logs_with_default_filter(run);
-    logs.lines().any(|line| {
-        line.contains("WARN") && line.contains("tui_prompt_relay") && line.contains(logical)
-    })
-}
-
-/// Repeated idle polls of `herdr`'s pane through its provider's real source phase on its Herdr
-/// host: no drift warn or repair, no tmux watcher and no legacy body for that pane.
 fn idle_polls_leave_the_herdr_source(
     herdr: &Herdr,
     shared: &Arc<crate::services::discord::SharedData>,
 ) {
     use super::super::source_tick::{claude_source_phase, codex_source_phase};
-    use crate::services::discord::idle_relay_drift::DRIFT_TEST_LOCK;
     let logical = herdr.logical();
-    let _drift = DRIFT_TEST_LOCK.blocking_lock();
     let _hosts =
         crate::config::session_hosts::force_for_test(None, &[(herdr.channel, "test-node")]);
-    let warned = drift_warning(logical, || {
-        for _ in 0..3 {
-            let polled = herdr.rt.block_on(async {
-                if herdr.owner.provider == ProviderKind::Codex.as_str() {
-                    let mut next =
-                        tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
-                    let found = codex_source_phase(shared, &mut next).await;
-                    found
-                        .into_iter()
-                        .map(|found| found.tmux_session_name)
-                        .collect::<Vec<_>>()
-                } else {
-                    let found = claude_source_phase(shared).await;
-                    found
-                        .into_iter()
-                        .map(|found| found.tmux_session_name)
-                        .collect::<Vec<_>>()
-                }
-            });
-            assert!(!polled.iter().any(|name| name == logical), "{polled:?}");
-        }
-    });
-    assert!(!warned, "Herdr idle poll reported drift");
-    let watcher = shared.tmux_watchers.owner_channel_for_tmux_session(logical);
-    assert_eq!(watcher, None, "no tmux watcher is made for the Herdr pane");
+    let bound = herdr.bound();
+    let provenance = herdr.log();
+    for _ in 0..3 {
+        let polled = herdr.rt.block_on(async {
+            if herdr.owner.provider == ProviderKind::Codex.as_str() {
+                let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
+                codex_source_phase(shared, &mut next)
+                    .await
+                    .into_iter()
+                    .map(|source| source.tmux_session_name)
+                    .collect::<Vec<_>>()
+            } else {
+                claude_source_phase(shared)
+                    .await
+                    .into_iter()
+                    .map(|source| source.tmux_session_name)
+                    .collect::<Vec<_>>()
+            }
+        });
+        assert!(!polled.iter().any(|name| name == logical), "{polled:?}");
+        assert_eq!(herdr.bound(), bound);
+        assert_eq!(herdr.log(), provenance);
+    }
 }
 
 #[test]
-fn an_idle_poll_reads_only_the_admitted_herdr_source_as_no_drift_pg() {
+fn an_idle_poll_requires_the_exact_admitted_herdr_source_and_episode_pg() {
     use super::super::RelayEmissionKind::{ObservedPrompt, Poll};
-    use crate::services::discord::idle_relay_drift::DRIFT_TEST_LOCK;
+    use crate::services::discord::inflight::{self, InflightTurnState, TurnSource};
     use poise::serenity_prelude::ChannelId;
+
     let herdr = &mut Herdr::new("idle-poll");
-    let a = uuid();
-    herdr.ingress.transcript(&a);
-    let nonce = herdr.launch(&a);
-    let attached = herdr.launched(&nonce, &a, &herdr.pane(&nonce, |_| {}));
+    let session = uuid();
+    let transcript = herdr.ingress.transcript(&session);
+    let nonce = herdr.launch(&session);
+    let attached = herdr.launched(&nonce, &session, &herdr.pane(&nonce, |_| {}));
     assert!(matches!(
         attached,
         HerdrSourceAttach::Published { bound: true, .. }
     ));
-    let shared = crate::services::discord::make_shared_data_for_tests();
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(herdr.pool.clone()));
     idle_polls_leave_the_herdr_source(herdr, &shared);
-    let _drift = DRIFT_TEST_LOCK.blocking_lock();
     let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
     let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "test-node")]);
     let owner = |kind| {
-        let claude = &ProviderKind::Claude;
-        super::super::owner_channel_for_tmux_session(&shared, claude, &logical, kind)
+        super::super::owner_channel_for_tmux_session(&shared, &ProviderKind::Claude, &logical, kind)
     };
-    let poll_warns = || drift_warning(&logical, || assert_eq!(owner(Poll), None));
     assert_eq!(owner(ObservedPrompt), Some(ChannelId::new(channel)));
+    assert_eq!(owner(Poll), None);
+    let before = herdr.log();
     withhold_herdr_execution(&logical, Some(&nonce));
-    assert!(!poll_warns());
-    dedupe::install_herdr_execution(&logical, "another-execution");
-    admit_herdr_execution(&logical, "another-execution");
-    assert!(!poll_warns());
-    dedupe::release_herdr_execution(&logical, "another-execution");
-    let marker = crate::services::session_host::session_temp_path(&logical, "host_kind");
-    std::fs::write(marker, "herdr").unwrap();
-    assert!(!poll_warns());
+    assert_eq!(owner(Poll), None);
+    dedupe::release_herdr_execution(&logical, &nonce);
+    let other_nonce = uuid::Uuid::new_v4().simple().to_string();
+    dedupe::install_herdr_execution(&logical, &other_nonce);
+    admit_herdr_execution(&logical, &other_nonce);
+    assert_eq!(owner(Poll), None);
+    assert_eq!(herdr.log(), before);
+    dedupe::release_herdr_execution(&logical, &other_nonce);
     dedupe::install_herdr_execution(&logical, &nonce);
     admit_herdr_execution(&logical, &nonce);
-    drop(hosts);
-    let _tmux = crate::config::session_hosts::force_for_test(None, &[]);
-    assert!(
-        poll_warns(),
-        "a missing tmux registry owner must still warn"
+
+    let HostedLookup::Found(observation) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner))
+    else {
+        panic!("attached execution requires a canonical hosted row");
+    };
+    let mut row = InflightTurnState::new(
+        ProviderKind::Claude,
+        channel,
+        None,
+        1,
+        channel + 1,
+        channel + 1,
+        "original input".into(),
+        Some(session),
+        Some(logical.clone()),
+        Some(transcript.display().to_string()),
+        None,
+        0,
     );
+    row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+    row.turn_source = TurnSource::ExternalInput;
+    row.turn_nonce = Some("existing-episode".into());
+    row.hosted_record_id = Some(observation.session_id());
+    row.hosted_execution_nonce = Some("another-execution".into());
+    inflight::save_inflight_state(&row).unwrap();
+    assert_eq!(owner(Poll), None);
+    row.hosted_execution_nonce = Some(nonce);
+    inflight::save_inflight_state(&row).unwrap();
+    assert_eq!(owner(Poll), Some(ChannelId::new(channel)));
+
+    let marker = std::path::PathBuf::from(
+        crate::services::session_host::session_temp_path_read_only(&logical, "spawn_nonce"),
+    );
+    let current = std::fs::read(&marker).unwrap();
+    let owned = herdr.bound().unwrap();
+    let recorded = herdr.log();
+    let write_marker = |bytes: Option<&[u8]>| {
+        crate::services::session_host::with_tmux_source_authority(&logical, |_| match bytes {
+            Some(bytes) => std::fs::write(&marker, bytes),
+            None => std::fs::remove_file(&marker),
+        })
+        .unwrap();
+    };
+    let replacement = uuid::Uuid::new_v4().simple().to_string();
+    for (shape, bytes) in [
+        ("successor", Some(replacement.as_bytes())),
+        ("unreadable", Some(&[0xff][..])),
+        ("missing", None),
+    ] {
+        write_marker(bytes);
+        assert_eq!(
+            owner(Poll),
+            None,
+            "{shape} must not offer the previous transcript"
+        );
+        assert_eq!(herdr.log(), recorded);
+        write_marker(Some(&current));
+        assert_eq!(herdr.bound(), Some(owned.clone()));
+        assert_eq!(owner(Poll), Some(ChannelId::new(channel)));
+    }
+
+    drop(hosts);
+    let _unconfigured = crate::config::session_hosts::force_for_test(None, &[]);
     assert_eq!(owner(ObservedPrompt), None);
+    assert_eq!(owner(Poll), None);
 }
 
 // A Codex pane whose launch published its source and the real attach admitted it is read the same
@@ -1095,22 +1140,15 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     assert_eq!(posted.len(), 2, "{posted:?}");
     assert_eq!(posted[0], "codex answer");
     crate::services::turn_summary_line::assert_completed_footer(&posted[1]);
-    let _drift = crate::services::discord::idle_relay_drift::DRIFT_TEST_LOCK.blocking_lock();
-    let _tmux = crate::config::session_hosts::force_for_test(None, &[]);
-    let warned = drift_warning(&logical, || {
-        let candidates = herdr.rt.block_on(async {
-            let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
-            super::super::source_tick::codex_source_phase(&shared, &mut next).await
-        });
-        assert!(
-            !candidates
-                .iter()
-                .any(|candidate| candidate.tmux_session_name == logical)
-        );
+    let _unconfigured = crate::config::session_hosts::force_for_test(None, &[]);
+    let candidates = herdr.rt.block_on(async {
+        let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
+        super::super::source_tick::codex_source_phase(&shared, &mut next).await
     });
     assert!(
-        warned,
-        "a missing Codex tmux registry owner must still warn"
+        !candidates
+            .iter()
+            .any(|source| source.tmux_session_name == logical)
     );
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     polls(2);

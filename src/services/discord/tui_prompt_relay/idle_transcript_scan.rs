@@ -380,17 +380,6 @@ pub(super) fn scan_codex_records(
     }
 }
 
-/// Where a Codex native turn's prompt record ends, read from the rollout itself.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum CodexTurnPrompt {
-    /// End offset of the turn's first user record carrying the prompt.
-    Found(u64),
-    /// The turn or its prompt record is not written yet.
-    NotYet,
-    /// The rollout names no turns (an older Codex), so callers keep the text search.
-    Unsupported,
-}
-
 /// The turn a `task_started` or `turn_context` record opens: `Some(None)` when it names none.
 fn codex_record_opened_turn(json: &serde_json::Value) -> Option<Option<String>> {
     let opens = json
@@ -429,43 +418,6 @@ fn visit_complete_codex_records(
             return Ok(());
         }
     }
-}
-
-/// Resolves native turn `native_turn`'s first `prompt_text` record from the rollout start.
-pub(super) fn resolve_codex_turn_prompt_end(
-    rollout_path: &Path,
-    native_turn: &str,
-    prompt_text: &str,
-) -> Result<CodexTurnPrompt, String> {
-    let target = prompt_text.trim();
-    let (mut current, mut named_turn, mut user_record, mut found) = (None, false, false, None);
-    visit_complete_codex_records(rollout_path, |end, json| {
-        if let Some(opened) = codex_record_opened_turn(json) {
-            named_turn |= opened.is_some();
-            current = opened;
-            return false;
-        }
-        let Some((prompt, _, record)) =
-            crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt_with_evidence(
-                json,
-            )
-        else {
-            return false;
-        };
-        user_record = true;
-        named_turn |= record.turn_id.is_some();
-        if record.turn_id.as_deref().or(current.as_deref()) == Some(native_turn)
-            && prompt.trim() == target
-        {
-            found = Some(end);
-        }
-        found.is_some()
-    })?;
-    Ok(match found {
-        Some(end) => CodexTurnPrompt::Found(end),
-        None if user_record && !named_turn => CodexTurnPrompt::Unsupported,
-        None => CodexTurnPrompt::NotYet,
-    })
 }
 
 /// The native turn open at `offset`: the last turn a record ending at or before it named.

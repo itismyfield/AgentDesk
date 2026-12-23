@@ -36,7 +36,7 @@ pub(crate) fn raw_provider_resume_selector(ids: &ProviderSessionIds) -> Option<&
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn selected_provider_resume_selector_with_claude_home<'a>(
+fn selected_provider_resume_selector_with_claude_home<'a>(
     ids: &'a ProviderSessionIds,
     claude_home: Option<&std::path::Path>,
 ) -> Option<&'a str> {

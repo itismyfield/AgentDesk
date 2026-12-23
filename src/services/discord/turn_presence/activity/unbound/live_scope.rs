@@ -95,10 +95,7 @@ impl Snapshot {
             };
             if trace.process.is_some()
                 || !runtime_matches
-                || !matches!(
-                    trace.marker,
-                    HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux)
-                )
+                || !matches!(trace.marker, HostKindMarker::Absent)
             {
                 return Scope::Hold("foreign_candidate_trace");
             }
@@ -176,32 +173,23 @@ impl Snapshot {
             result: Scope::Hold(reason),
         };
         let Some(name) = name else {
-            let registered =
-                self.files.fallback.iter().any(|r| {
-                    r.channel_id == self.channel.get() && r.owner_provider == self.provider
-                });
             let child = self.child_session_free
                 && self.files.pristine_child.is_some()
                 && registered_tui(&self.config, registration, &self.provider)
+                && crate::services::session_host::thread_host::reattach_route(self.channel.get())
+                    .is_some()
                 && self
                     .ownership
                     .as_ref()
                     .is_some_and(|owners| owners.recovery_reads_valid(std::iter::empty()));
-            let id = self.channel.get();
-            let local =
-                registered && local_registration(&self.config, id, registration, &self.provider);
-            return if (local || child)
+            return if child
                 && candidates.is_some_and(|c| c.names.is_empty())
                 && self.exact == HostedLookup::Missing
                 && self.canonical == HostedLookup::Missing
             {
                 HostScope {
-                    result: if child {
-                        Scope::LocalNamelessChild
-                    } else {
-                        Scope::LocalNameless
-                    },
-                    ..hold("unused")
+                    result: Scope::HerdrFirstCreate,
+                    ..hold("current_unresolved")
                 }
             } else {
                 hold("current_unresolved")
@@ -215,10 +203,7 @@ impl Snapshot {
                 return hold("probe_failed");
             }
             if trace.process.is_some()
-                || !matches!(
-                    trace.marker,
-                    HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux)
-                )
+                || !matches!(trace.marker, HostKindMarker::Absent)
                 || matches!(trace.runtime, Ok(Some(RuntimeHandoffKind::ProcessBackend)))
             {
                 return hold("foreign_candidate_trace");

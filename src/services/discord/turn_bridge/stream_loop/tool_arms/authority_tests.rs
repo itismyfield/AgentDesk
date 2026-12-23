@@ -53,24 +53,6 @@ fn transient_terminal_tool_result_fence_requeues_the_exact_frame_at_front() {
     ));
 }
 
-/// The demonstrated post-save damage that moved `any_tool_used` /
-/// `has_post_tool_text` OUT of the exclusion list and INTO the re-seed, driven
-/// through production code at every link — no hand-wired staging:
-///
-/// 1. `persist_watcher_stream_progress_locked` (the real watcher writer) stamps
-///    both flags `true` on the durable row. It writes them unconditionally and
-///    touches no relay-owner field, so the strict fence's `authority_changed`
-///    check does not trip.
-/// 2. The real `fence_tool_visible_mutation` saves and returns `Saved`, and
-///    the merge keeps the durable `true` because the loop's `false` equals the
-///    baseline (`apply_local_change_if_durable_unchanged` needs
-///    `local != before`). `inflight_state` now says `true`.
-/// 3. The real `run_bridge_stream_tick` runs its `authority_preflight`, whose
-///    `stage_tick_state_for_guard!` pushes the loop locals back into the row.
-/// 4. Without the re-seed those locals are still `false` while the baseline is
-///    `true`, so `local != before && durable == before` fires and the durable
-///    row is REWOUND to `false` — structurally the same rewind this module
-///    already records for `response_sent_offset`.
 #[tokio::test(flavor = "current_thread")]
 async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_tick() {
     let temp = tempfile::TempDir::new().expect("runtime root");
@@ -95,26 +77,15 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
         inflight_state.current_msg_len,
     );
 
-    assert_eq!(
-        crate::services::discord::inflight::persist_watcher_stream_progress_locked(
-            &ProviderKind::Codex,
-            channel.get(),
-            Some(&expected),
-            "AgentDesk-codex-r8-restart",
-            crate::services::discord::inflight::WatcherStreamProgressPatch {
-                current_msg_id: None,
-                full_response: "base".to_string(),
-                response_sent_offset: 0,
-                current_tool_line: None,
-                prev_tool_status: None,
-                task_notification_kind: None,
-                any_tool_used: true,
-                has_post_tool_text: true,
-                streaming_rollover_frozen_msg_ids: Vec::new(),
-            },
-        ),
-        crate::services::discord::inflight::WatcherProgressOutcome::Saved,
-    );
+    let mut stamped = crate::services::discord::inflight::load_inflight_state(
+        &ProviderKind::Codex,
+        channel.get(),
+    )
+    .expect("bridge-owned row is durable");
+    stamped.any_tool_used = true;
+    stamped.has_post_tool_text = true;
+    crate::services::discord::inflight::save_inflight_state(&stamped)
+        .expect("stamp the tool flags on the durable row");
 
     let shared = crate::services::discord::make_shared_data_for_tests();
     let gateway: std::sync::Arc<dyn TurnGateway> =
@@ -172,29 +143,6 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
     let mut last_status_panel_text = String::new();
     let mut watcher_owns_assistant_relay = false;
     let mut watcher_relay_available_for_turn = false;
-    let tick_delivery_pin = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    shared.tmux_watchers.insert(
-        channel,
-        crate::services::discord::TmuxWatcherHandle {
-            tmux_session_name: "AgentDesk-tool-flag-tick-pin".into(),
-            output_path: "/tmp/tool-flag-tick-pin.jsonl".into(),
-            paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            resume_offset: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            pause_epoch: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            turn_delivered: std::sync::Arc::clone(&tick_delivery_pin),
-            last_heartbeat_ts_ms: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(
-                crate::services::discord::tmux_watcher_now_ms(),
-            )),
-        },
-    );
-    inflight_state
-        .set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
-    inflight_state.set_watcher_owner_channel_id(channel.get());
-    crate::services::discord::inflight::save_inflight_state(&inflight_state)
-        .expect("publish watcher-owned tick row");
-    baseline.clone_from(&inflight_state);
-    let mut watcher_delivery_pin = None;
     let mut standby_relay_owns_output = false;
     let mut watcher_owner_channel_id = ChannelId::new(1);
     let mut streaming_rollover_frozen_msg_ids: Vec<MessageId> = Vec::new();
@@ -256,7 +204,6 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
             last_status_panel_text: &mut last_status_panel_text,
             watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
             watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
-            watcher_delivery_pin: &mut watcher_delivery_pin,
             standby_relay_owns_output: &mut standby_relay_owns_output,
             watcher_owner_channel_id: &mut watcher_owner_channel_id,
             full_response: &mut full_response,
@@ -311,13 +258,6 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
         (true, true),
         "and the mechanism that prevents the rewind is the fence's re-seed",
     );
-    assert!(std::sync::Arc::ptr_eq(
-        &watcher_delivery_pin
-            .as_ref()
-            .expect("the real tick writes its detached pin back to caller-owned state")
-            .turn_delivered,
-        &tick_delivery_pin,
-    ));
 }
 
 #[cfg(unix)]

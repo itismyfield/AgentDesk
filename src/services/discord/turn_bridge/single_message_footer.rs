@@ -259,23 +259,25 @@ pub async fn complete_bridge_terminal_footer_or_status_panel<G: TurnGateway + ?S
         tmux_session_name.map(str::to_string),
         permits_channel_effects,
         provider_failure,
-        move |tmux_session_name| async move {
-            // #4353: `super::super::tmux` is cfg(unix). No tmux pane means nothing
-            // can be pending in one.
-            #[cfg(unix)]
-            {
-                super::super::tmux::sniff_background_agent_pending_for_completion(
-                    provider,
-                    tmux_session_name.as_deref(),
-                    true,
-                )
-                .await
+        move |session| async move {
+            let Some(session) = session.filter(|name| !name.trim().is_empty()) else {
+                return false;
+            };
+            if *provider != ProviderKind::Claude {
+                return false;
             }
-            #[cfg(not(unix))]
-            {
-                let _ = tmux_session_name;
-                false
-            }
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                tokio::task::spawn_blocking(move || {
+                    let snapshot = crate::services::claude_tui::activity::observe(&session);
+                    !snapshot.current()
+                        || snapshot.background
+                            != crate::services::claude_tui::activity::Background::Clear
+                }),
+            )
+            .await
+            .unwrap_or(Ok(true))
+            .unwrap_or(true)
         },
     )
     .await

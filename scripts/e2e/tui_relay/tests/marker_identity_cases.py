@@ -21,7 +21,7 @@ from tui_relay import test_post_deploy_turn_smoke as fixtures
 
 
 class MarkerIdentity(unittest.TestCase):
-    RUNS = ("20261109T133911Z-72704-E-50-claude-tui", "20261109T153810Z-25439-E-50-claude-tui")
+    RUNS = ("20261109T133911Z-72704-E-50-claude-pipe", "20261109T153810Z-25439-E-50-claude-pipe")
 
     def test_saved_e50_send_receipts_use_ordered_synthetic_message_ids(self):
         report = json.loads((fixtures.SAVED / fixtures.SAVED_PASS).read_text(encoding="utf-8"))
@@ -39,7 +39,7 @@ class MarkerIdentity(unittest.TestCase):
             self.assertEqual(wait_timeout.marker_identity(run), wait_timeout.marker_identity(run))
 
     def test_real_yaml_prompt_wait_assertions_counts_and_judge_agree(self):
-        for scenario_id, cell in (("E-50", "claude-tui"), ("E-51", "codex-tui")):
+        for scenario_id, cell in (("E-50", "claude-pipe"), ("E-51", "codex-pipe")):
             for run in self.RUNS:
                 with self.subTest(scenario=scenario_id, run=run):
                     original = next(s for s in driver.load_scenarios(fixtures.SCENARIOS, cell=cell)
@@ -48,15 +48,16 @@ class MarkerIdentity(unittest.TestCase):
                     client = fixtures.LiveShapedDiscord(provider=driver.cell_provider(cell))
                     expected = smoke.expected_markers(fixtures.SCENARIOS, scenario_id, run)
                     accepted = []
-                    real_wait = driver.wait_for_discord_text_with_tui_idle_draft_guard
+                    real_wait = client.wait_for_message
 
-                    def wait(**kwargs):
-                        accepted.append(kwargs["needle"])
-                        return real_wait(**kwargs)
+                    def wait(channel_id, *, predicate, **kwargs):
+                        found, observed = real_wait(channel_id, predicate=predicate, **kwargs)
+                        accepted.extend(marker for marker in expected if found and marker in found["content"])
+                        return found, observed
 
                     with patch.object(fixtures, "RUN_ID", run), \
                          patch.object(fixtures, "LiveShapedDiscord", return_value=client), \
-                         patch.object(driver, "wait_for_discord_text_with_tui_idle_draft_guard", side_effect=wait):
+                         patch.object(client, "wait_for_message", side_effect=wait):
                         result = fixtures.run_live_shaped(scenario_id, cell)
                     self.assertEqual(result["status"], "pass", result.get("reason"))
                     self.assertEqual(result["run_id"], run)
@@ -87,8 +88,8 @@ class MarkerIdentity(unittest.TestCase):
 
 
 class MarkerMismatch(unittest.TestCase):
-    EXPECTED = "[E2E:E50:1a2b3c4d5e6f-20261109T153810Z-25439-E-50-claude-tui:T1]"
-    ACTUAL = "[E2E:E50:20261109T153810Z-72704-E-50-claude-tui:T1]"
+    EXPECTED = "[E2E:E50:1a2b3c4d5e6f-20261109T153810Z-25439-E-50-claude-pipe:T1]"
+    ACTUAL = "[E2E:E50:20261109T153810Z-72704-E-50-claude-pipe:T1]"
 
     def diagnostic(self, content=None, *, message_id="11", author=None, health=None, notice=False):
         window = assertions.Window(setup_marker_id="1")
@@ -100,12 +101,11 @@ class MarkerMismatch(unittest.TestCase):
             window.add({"id": message_id, "content": content,
                         "author": {"id": author or assertions.provider_bot_id("claude"), "bot": True}})
         with patch.object(driver, "_target_mailbox_debug_snapshot", return_value=health or {
-                "target_mailboxes": [{"busy_reasons": [], "queue_depth": 0}]}), \
-             patch.object(driver.tmux, "capture_pane", return_value=""):
+                "target_mailboxes": [{"busy_reasons": [], "queue_depth": 0}]}):
             return driver._collect_wait_timeout_diagnostics(
-                base_url="http://offline.invalid", channel_id="42", cell="claude-tui",
-                scenario={"id": "E-50"}, thread_channel_id=None, after_id="10",
-                wait_kind="relay", needle=self.EXPECTED, prompt=None, window=window)
+                base_url="http://offline.invalid", channel_id="42", cell="claude-pipe",
+                scenario={"id": "E-50"}, after_id="10",
+                wait_kind="relay", needle=self.EXPECTED, window=window)
 
     def test_old_run_response_records_expected_and_actual_markers(self):
         diagnostic = self.diagnostic(self.ACTUAL)
@@ -126,7 +126,7 @@ class MarkerMismatch(unittest.TestCase):
             {"busy_reasons": ["relay active"]}]} )["classification"], "direct_input_notified_provider_or_relay_still_busy")
 
     def test_wrong_run_response_survives_driver_report_collection(self):
-        scenario = next(s for s in driver.load_scenarios(fixtures.SCENARIOS, cell="claude-tui") if s["id"] == "E-50")
+        scenario = next(s for s in driver.load_scenarios(fixtures.SCENARIOS, cell="claude-pipe") if s["id"] == "E-50")
 
         class WrongRunDiscord(fixtures.LiveShapedDiscord):
             def _post(self, content, *, author):
@@ -134,16 +134,14 @@ class MarkerMismatch(unittest.TestCase):
                     content = re.sub(r"(\[E2E:E50:)[^:\]]+(:T1\])", r"\g<1>previous-run\2", content)
                 return super()._post(content, author=author)
 
-        args = Namespace(cell="claude-tui", channel_id="42", dry_run=False, reset_before_each=False,
-                         hard_reset_session_each=False, allow_destructive=False, final_refetches=1,
+        args = Namespace(cell="claude-pipe", channel_id="42", dry_run=False, reset_before_each=False,
+                         allow_destructive=False, final_refetches=1,
                          final_refetch_interval_s=0, required_agent_mode="real_live", required_coverage_class="live")
         clock = [0.0]
         with patch.object(driver.time, "sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
              patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]), \
              patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}), \
-             patch.object(driver, "_raise_if_tui_prompt_stuck_while_idle"), \
-             patch.object(driver, "_target_mailbox_debug_snapshot", return_value={"target_mailboxes": [{"queue_depth": 0}]}), \
-             patch.object(driver.tmux, "capture_pane", return_value=""):
+             patch.object(driver, "_target_mailbox_debug_snapshot", return_value={"target_mailboxes": [{"queue_depth": 0}]}):
             result = driver.run_scenario(scenario, args=args, client=WrongRunDiscord(), run_id=fixtures.RUN_ID)
         self.assertEqual(result["status"], "fail", result)
         self.assertEqual(result["run_id"], fixtures.RUN_ID)
@@ -190,10 +188,10 @@ class MarkerMismatch(unittest.TestCase):
         self.assertEqual(diagnostic["actual_markers"], sorted([self.ACTUAL, second]))
 
     def test_mismatch_remains_a_smoke_failure(self):
-        result = fixtures.run_live_shaped("E-50", "claude-tui")
+        result = fixtures.run_live_shaped("E-50", "claude-pipe")
         result.update(status="fail", reason="marker wait timed out", wait_timeouts=[self.diagnostic(self.ACTUAL)])
         result["marker_counts"] = dict.fromkeys(result["marker_counts"], 0)
-        passed, detail = fixtures.verdict(result, "E-50", "claude-tui", "turns-clean.dcserver.log")
+        passed, detail = fixtures.verdict(result, "E-50", "claude-pipe", "turns-clean.dcserver.log")
         self.assertFalse(passed)
         self.assertIn("T1 body not delivered", detail)
 

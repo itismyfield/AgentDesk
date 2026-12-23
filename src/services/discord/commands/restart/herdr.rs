@@ -527,14 +527,11 @@ async fn resume_inner(
     let logical = target.record.owner.logical_key.clone();
     let expected_logical = logical.clone();
     let host_clear = tokio::task::spawn_blocking(move || {
-        use crate::services::session_host::{
-            HostKind, HostKindMarker, HostPresence, HostSessionRef, InteractiveSessionHost,
-            TmuxHost, read_host_kind_marker,
-        };
+        use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
         matches!(
             read_host_kind_marker(&logical),
             HostKindMarker::Absent | HostKindMarker::Known(HostKind::Herdr)
-        ) && TmuxHost.presence(HostSessionRef::tmux(&logical)) == HostPresence::Missing
+        )
     })
     .await
     .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?;

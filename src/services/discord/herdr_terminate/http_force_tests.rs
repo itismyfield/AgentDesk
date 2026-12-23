@@ -204,7 +204,6 @@ impl Node {
                     &ProviderKind::Claude,
                     name,
                 );
-                crate::services::session_host::record_tmux_host_marker(name);
                 let switches = rig.bind_legacy(&pool, &shared.token_hash, &key).await;
                 (key, switches)
             }

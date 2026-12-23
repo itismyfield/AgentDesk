@@ -607,10 +607,7 @@ try:
     raw = bytearray()
     seq = 0
     while scripted or seq < len(steps):
-        if scripted and PROVIDER == "codex" and script["pane_env"] == "TMUX_PANE" and seq == 0:
-            prompt = args[-1]
-        else:
-            prompt = read_frame(raw)
+        prompt = read_frame(raw)
         seq += 1
         if scripted:
             current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()),

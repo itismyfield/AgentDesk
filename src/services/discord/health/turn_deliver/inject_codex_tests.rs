@@ -15,67 +15,7 @@ use crate::services::provider::ProviderKind;
 
 const TURN: &str = "turn-open";
 
-/// Scripted Codex `tmux` of 80x24, never attached: a paste draws the buffer into the composer and
-/// Enter records its full input as the native response/completed pair of the open turn.
-const FAKE_TMUX: &str = r##"#!/bin/sh
-d='@D@'
-echo "$*" >> "$d/log"
-screen_query() {
-  python3 - "$d" "$1" <<'PYSCREEN'
-import pathlib, re, sys
-p = pathlib.Path(sys.argv[1])
-f = p / ('cap.pasted' if (p / 'pasted').exists() else 'cap.before')
-rows = f.read_text().splitlines()[-24:]
-rows = [''] * (24-len(rows)) + rows
-plain = [re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', row) for row in rows]
-y = next((i for i in range(23,-1,-1) if plain[i].startswith('›')),0)
-print(f'pane-codex|7504|80|24|2|{y}|0' if sys.argv[2] == 'meta' else '\n'.join(rows))
-PYSCREEN
-}
-case "$2" in
-display-message) case "$*" in *'#{pane_id}|#{pane_pid}|#{pane_width}'*) screen_query meta ;; *) echo "0,,80,24" ;; esac ;;
-capture-pane) case "$*" in *' -S '*)
-  if [ -f "$d/pasted" ]; then cat "$d/cap.pasted"; else cat "$d/cap.before"; fi ;;
-  *) screen_query view ;; esac ;;
-load-buffer) for last do :; done; cp "$last" "$d/buffer" ;;
-paste-buffer|send-keys)
-  shift; echo "$*" >> "$d/keys"
-  case "$1" in
-  paste-buffer*)
-    touch "$d/pasted"
-    { printf '\n\342\200\272 %s\n' "$(head -n 1 "$d/buffer")"
-      awk 'NR > 1 { print "  " $0 }' "$d/buffer"
-      printf '\n  tab to queue message    95%% context left\n'; } > "$d/cap.pasted" ;;
-  send-keys*)
-    rm -f "$d/pasted"
-    [ -f "$d/skip_receipt" ] && exit 0
-    python3 - "$d" <<'PY'
-import json, pathlib, sys
-d = pathlib.Path(sys.argv[1])
-counter = d / "receipt.count"
-number = int(counter.read_text()) + 1 if counter.exists() else 1
-counter.write_text(str(number))
-row = f"native-user-{number}"
-(d / "receipt.id").write_text(row)
-body = (d / "buffer").read_text()
-if (d / "defer.receipt").exists():
-    sys.exit(0)
-response = {"type": "response_item", "payload": {"type": "message", "role": "user",
-    "content": [{"type": "input_text", "text": body}],
-    "internal_chat_message_metadata_passthrough": {"turn_id": "turn-open"}}}
-completed = {"type": "event_msg", "payload": {"type": "item_completed", "turn_id": "turn-open",
-    "item": {"type": "UserMessage", "id": row,
-        "content": [{"type": "text", "text": body, "text_elements": []}]}}}
-with (d / "rollout.jsonl").open("a") as stream:
-    for record in (response, completed):
-        stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-PY
-    [ -f "$d/fail.enter" ] && exit 1
-    ;;
-  esac ;;
-esac
-exit 0
-"##;
+const RETIRED_EXECUTOR: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '@D@/log'\nexit 1\n";
 
 fn record(json: serde_json::Value) -> String {
     format!("{json}\n")
@@ -110,6 +50,7 @@ fn steerable() -> String {
 pub(super) struct CodexPane {
     pub(super) dir: tempfile::TempDir,
     pub(super) channel: u64,
+    hosted: Option<super::inject_tests::HostedPaneRig>,
 }
 
 impl CodexPane {
@@ -119,11 +60,12 @@ impl CodexPane {
         let pane = Self {
             dir: tempfile::tempdir_in(root).unwrap(),
             channel,
+            hosted: None,
         };
         pane.set("rollout.jsonl", rollout);
         pane.show("busy_empty.ansi");
         let program = pane.path("tmux");
-        let script = FAKE_TMUX.replace("@D@", &pane.dir.path().display().to_string());
+        let script = RETIRED_EXECUTOR.replace("@D@", &pane.dir.path().display().to_string());
         pane.set("tmux", &script);
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let session = pane.session();
@@ -158,6 +100,59 @@ impl CodexPane {
         pane
     }
 
+    async fn bind_hosted(&mut self, shared: &crate::services::discord::SharedData) {
+        let host = super::inject_tests::HostedPaneRig::bind(
+            shared.pg_pool.as_ref().unwrap(),
+            &shared.token_hash,
+            &ProviderKind::Codex,
+            self.channel,
+            &self.session(),
+        )
+        .await;
+        host.screen(&fs::read_to_string(self.path("cap.before")).unwrap());
+        let dir = self.dir.path().to_owned();
+        let mut body = String::new();
+        let mut count = 0;
+        host.on_send(move |params| {
+            use std::io::Write;
+            let append = |file: &str, value: &str| {
+                let mut out = fs::OpenOptions::new().create(true).append(true).open(dir.join(file)).unwrap();
+                writeln!(out, "{value}").unwrap();
+            };
+            if let Some(text) = params["text"].as_str() {
+                body = text.strip_prefix("\u{1b}[200~")
+                    .and_then(|text| text.strip_suffix("\u{1b}[201~")).unwrap_or(text).to_string();
+                fs::write(dir.join("buffer"), &body).unwrap();
+                append("keys", "paste-buffer");
+            } else if params["keys"] == serde_json::json!(["enter"]) {
+                append("keys", "send-keys");
+                count += 1;
+                let id = format!("native-user-{count}");
+                if dir.join("skip_receipt").exists() {
+                    return;
+                }
+                fs::write(dir.join("receipt.id"), &id).unwrap();
+                if !dir.join("defer.receipt").exists() {
+                    let response = serde_json::json!({"type":"response_item", "payload":{
+                        "type":"message", "role":"user", "content":[{"type":"input_text", "text":body}],
+                        "internal_chat_message_metadata_passthrough":{"turn_id":TURN}}});
+                    let completed = serde_json::json!({"type":"event_msg", "payload":{
+                        "type":"item_completed", "turn_id":TURN, "item":{"type":"UserMessage", "id":id,
+                        "content":[{"type":"text", "text":body, "text_elements":[]}]}}});
+                    append("rollout.jsonl", &response.to_string());
+                    append("rollout.jsonl", &completed.to_string());
+                }
+            }
+        });
+        self.hosted = Some(host);
+    }
+
+    fn host_calls(&self) -> usize {
+        self.hosted
+            .as_ref()
+            .map_or(0, super::inject_tests::HostedPaneRig::calls)
+    }
+
     pub(super) fn session(&self) -> String {
         ProviderKind::Codex.build_tmux_session_name(&format!("inject-{}", self.channel))
     }
@@ -168,6 +163,11 @@ impl CodexPane {
 
     fn set(&self, name: &str, value: &str) {
         fs::write(self.path(name), value).unwrap();
+        if name == "fail.enter"
+            && let Some(host) = &self.hosted
+        {
+            host.unanswered_after(1);
+        }
     }
 
     /// The pane before any paste shows this captured Codex screen.
@@ -267,7 +267,8 @@ async fn codex_injection_reads_native_with_a_separate_relay_pg() {
     let pool = pg_db.connect_and_migrate().await;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
     let ch = 5_845_231;
-    let pane = CodexPane::new(ch, &steerable(), RuntimeHandoffKind::CodexTui);
+    let mut pane = CodexPane::new(ch, &steerable(), RuntimeHandoffKind::CodexTui);
+    pane.bind_hosted(&shared).await;
     pane.set(
         "relay.jsonl",
         "{\"type\":\"assistant\",\"message\":{\"content\":\"relay only\"}}\n",
@@ -304,7 +305,8 @@ async fn codex_listed_channel_uses_production_enablement_pg() {
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
     let ch = 5_845_251;
     let _gate = crate::services::discord::router::busy_inject_support::open_gate(ch);
-    let pane = CodexPane::new(ch, &steerable(), RuntimeHandoffKind::CodexTui);
+    let mut pane = CodexPane::new(ch, &steerable(), RuntimeHandoffKind::CodexTui);
+    pane.bind_hosted(&shared).await;
     assert_eq!(
         pane.attempt(&shared).await,
         InjectAttempt::Injected { turn_id: None }
@@ -329,9 +331,8 @@ async fn codex_listed_channel_uses_production_enablement_pg() {
     assert_eq!(completed[0]["payload"]["item"]["id"], pane.receipt_id());
 }
 
-/// A listed Herdr-hosted channel opens the queued head gate, yet Codex input there stays refused.
 #[tokio::test(flavor = "current_thread")]
-async fn codex_input_on_a_listed_herdr_channel_stays_refused() {
+async fn codex_listed_channel_without_bound_execution_stays_refused() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let ch = 5_340_851;
@@ -345,7 +346,7 @@ async fn codex_input_on_a_listed_herdr_channel_stays_refused() {
     let _held = transition.try_lock_owned().expect("transition free");
     assert_eq!(
         (pane.attempt(&shared).await, pane.tmux_calls()),
-        (InjectAttempt::NotSent("provider_unsupported"), 0)
+        (InjectAttempt::NotSent("session_unresolved"), 0)
     );
 }
 
@@ -369,11 +370,12 @@ impl QueuedCodex {
         let native = format!("queued-codex-{channel}");
         let meta = record(serde_json::json!({"type":"session_meta", "payload":{
             "id":native, "cwd":"/tmp"}}));
-        let pane = CodexPane::new(
+        let mut pane = CodexPane::new(
             channel,
             &(meta + &steerable()),
             RuntimeHandoffKind::CodexTui,
         );
+        pane.bind_hosted(&shared).await;
         let mut binding =
             crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&pane.session())
                 .unwrap();
@@ -548,7 +550,7 @@ async fn queued_codex_unknown_restart_waits_for_complete_receipt_without_retypin
         "unknown",
         "restart must preserve the possibly sent attempt before any retry"
     );
-    let calls = f.pane.tmux_calls();
+    let calls = f.pane.host_calls();
     assert_eq!(
         f.attempt().await,
         InjectAttempt::HandbackFailed("queued_head_unknown")
@@ -563,7 +565,7 @@ async fn queued_codex_unknown_restart_waits_for_complete_receipt_without_retypin
     );
     assert_eq!(fs::read(f.disk_path()).unwrap(), before);
     assert_eq!(
-        f.pane.tmux_calls(),
+        f.pane.host_calls(),
         calls,
         "Unknown never re-enters the pane"
     );
@@ -573,7 +575,7 @@ async fn queued_codex_unknown_restart_waits_for_complete_receipt_without_retypin
         InjectAttempt::NotSent("queued_head_reconciled")
     );
     assert_eq!(
-        f.pane.tmux_calls(),
+        f.pane.host_calls(),
         calls,
         "receipt reconciliation never types"
     );
@@ -619,10 +621,10 @@ async fn queued_codex_v2_explicit_clear_discards_retained_input_and_marker_pg() 
     )
     .unwrap();
     let marker_bytes = fs::read(&marker).unwrap();
-    let calls = f.pane.tmux_calls();
+    let calls = f.pane.host_calls();
     let _ = f.attempt().await;
     assert_eq!(
-        f.pane.tmux_calls(),
+        f.pane.host_calls(),
         calls,
         "V2 read-only entry must not type"
     );
@@ -651,7 +653,7 @@ async fn queued_codex_proof_filters_recorded_identity_before_receipt_pg() {
     f.leave_unknown().await;
     f.append(&f.late_receipt());
     let original = f.disk();
-    let calls = f.pane.tmux_calls();
+    let calls = f.pane.host_calls();
     for field in ["session_id", "transcript", "file"] {
         let mut changed = original.clone();
         changed["head_injection"]["attempt"][field] = match field {
@@ -675,7 +677,7 @@ async fn queued_codex_proof_filters_recorded_identity_before_receipt_pg() {
         InjectAttempt::NotSent("queued_head_reconciled"),
         "the same complete receipt proves the unmodified recorded identity"
     );
-    assert_eq!(f.pane.tmux_calls(), calls, "proof checks must never retype");
+    assert_eq!(f.pane.host_calls(), calls, "proof checks must never retype");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -725,7 +727,7 @@ async fn queued_codex_same_owner_serializes_two_inputs_across_effect_pg() {
             > 0
     );
     assert_eq!(
-        f.pane.tmux_calls(),
+        f.pane.host_calls(),
         0,
         "attempt is durable before any pane I/O"
     );
@@ -779,7 +781,6 @@ async fn queued_codex_same_owner_serializes_two_inputs_across_effect_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn queued_codex_preserves_each_gate_and_live_discord_catchup_scope_pg() {
-    use poise::serenity_prelude::MessageId;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = QueuedCodex::new(7_272_105).await;
     test_hook::set_queued_head(f.pane.channel, false);
@@ -791,28 +792,11 @@ async fn queued_codex_preserves_each_gate_and_live_discord_catchup_scope_pg() {
     test_hook::set(f.pane.channel, InjectMode::All, f.pane.path("tmux"));
     test_hook::set_queued_head(f.pane.channel, true);
     assert_eq!(f.attempt().await, InjectAttempt::NotSent("queued_gate_off"));
-    test_hook::enable_codex(f.pane.channel);
-    let guard = crate::services::discord::inject_disposition::claim_source(
-        &ProviderKind::Codex,
-        f.head.message_id,
-        std::time::Instant::now(),
-    )
-    .unwrap();
-    let live = inject::Origin::Discord {
-        message: MessageId::new(f.head.message_id.get()),
-        handback: Box::new((f.head.clone(), "queued-codex-live".into())),
-        name: "system".into(),
-        guard,
-    };
-    assert_eq!(
-        super::inject_human_input(&f.shared, &f.request(), live).await,
-        InjectAttempt::NotSent("queue_nonempty")
-    );
-    assert_eq!(f.pane.tmux_calls(), 0);
+    assert_eq!(f.pane.host_calls(), 0);
     assert_eq!(
         f.disk().as_array().unwrap().len(),
         1,
-        "live input did not reserve a queued attempt"
+        "a closed gate did not reserve a queued attempt"
     );
 }
 
@@ -824,7 +808,8 @@ async fn codex_missing_receipt_does_not_fail_or_lock_the_next_input_pg() {
     let pool = pg_db.connect_and_migrate().await;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
     let ch = 7_386_201;
-    let pane = CodexPane::new(ch, &steerable(), RuntimeHandoffKind::CodexTui);
+    let mut pane = CodexPane::new(ch, &steerable(), RuntimeHandoffKind::CodexTui);
+    pane.bind_hosted(&shared).await;
     test_hook::enable_codex(ch);
     pane.set("skip_receipt", "");
     assert_eq!(
@@ -865,7 +850,8 @@ async fn codex_obligated_input_keeps_reply_episode_and_optional_message_id_pg() 
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = 7_504_304;
-    let pane = CodexPane::new(channel, &steerable(), RuntimeHandoffKind::CodexTui);
+    let mut pane = CodexPane::new(channel, &steerable(), RuntimeHandoffKind::CodexTui);
+    pane.bind_hosted(&shared).await;
     test_hook::enable_codex(channel);
     let session = pane.session();
     let mut holder = load_inflight_state_read_only(&ProviderKind::Codex, channel).unwrap();

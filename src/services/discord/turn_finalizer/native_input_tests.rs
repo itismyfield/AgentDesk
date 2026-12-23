@@ -374,7 +374,6 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
                     provider.clone(),
                     crate::services::discord::inflight::RelayOwnerKind::None,
                     crate::services::discord::turn_finalizer::CompletionAdmissionPlan::Immediate,
-                    None,
                 ),
             )]);
             let mut pending = HashMap::new();

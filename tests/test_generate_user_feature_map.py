@@ -44,7 +44,7 @@ def host_row(feature_id, **fields):
 
 def applicable():
     return {
-        "host": "tmux", "provider": "claude", "surface": "channel", "state": "idle",
+        "host": "herdr", "provider": "claude", "surface": "channel", "state": "idle",
         "qualifiers": {
             "turn_origin": "managed", "output_path": "legacy",
             "input_source": "legacy_automation",
@@ -85,7 +85,7 @@ class FeatureMapTests(unittest.TestCase):
         app.pop("required_assertion_ids")
         self.scenario = {
             "id": "E-900", "agent_mode": "real_live", "coverage_class": "live",
-            "cells": ["claude-tui"], "steps": [{"send_discord_prompt": "marker"}],
+            "cells": ["claude-herdr"], "steps": [{"send_discord_prompt": "marker"}],
             "assertions": [{"provider_text_present": "marker"}],
             "feature_coverage": {
                 "schema": 1,
@@ -239,8 +239,8 @@ class FeatureMapTests(unittest.TestCase):
                 self.rejected("qualifier|source|schema")
 
     def test_cells_subset_rejects_host_provider_outside_scenario(self):
-        self.rows["features"][0]["applicable"][0]["host"] = "herdr"
-        self.scenario["feature_coverage"]["claims"][0]["host"] = "herdr"
+        self.rows["features"][0]["applicable"][0]["provider"] = "codex"
+        self.scenario["feature_coverage"]["claims"][0]["provider"] = "codex"
         self.rejected("cells")
 
     def test_pipe_and_empty_cells_do_not_imply_tui_coverage(self):

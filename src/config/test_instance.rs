@@ -23,14 +23,14 @@ pub struct TestInstance {
     pub(crate) head: String,
     #[cfg(unix)]
     pub(crate) worktree: PathBuf,
-    pub tmux: TmuxHost,
+    pub tmux: TestTmuxHost,
     pub herdr: HerdrHost,
     environment: environment::Environment,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct TmuxHost {
+pub struct TestTmuxHost {
     pub socket: PathBuf,
     pub(crate) tmpdir: PathBuf,
     pub prefix: String,
@@ -247,7 +247,7 @@ fn load_instance_declaration(
     {
         return Err(rejected("declaration.identity"));
     }
-    let tmux: TmuxHost = serde_json::from_value(manifest["hosts"]["tmux"].clone())
+    let tmux: TestTmuxHost = serde_json::from_value(manifest["hosts"]["tmux"].clone())
         .map_err(|_| rejected("declaration.tmux"))?;
     let herdr: HerdrHost = serde_json::from_value(manifest["hosts"]["herdr"].clone())
         .map_err(|_| rejected("declaration.herdr"))?;

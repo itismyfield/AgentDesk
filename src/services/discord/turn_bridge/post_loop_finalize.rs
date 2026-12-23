@@ -44,7 +44,6 @@ pub(super) struct PostLoopFinalizeContext {
     pub(super) standby_relay_owns_output: bool,
     pub(super) watcher_owns_assistant_relay: bool,
     pub(super) watcher_relay_available_for_turn: bool,
-    pub(super) bridge_entry_watcher_owner_epoch_current: bool,
     pub(super) response_sent_offset: usize,
     pub(super) tmux_last_offset: Option<u64>,
     pub(super) watcher_owner_channel_id: ChannelId,
@@ -83,10 +82,7 @@ pub(super) struct PostLoopFinalizeOutput {
     pub(super) bridge_relay_delegated_to_watcher: bool,
     pub(super) bridge_output_owner: Option<BridgeOutputOwner>,
     pub(super) final_session_status: &'static str,
-    pub(super) can_chain_locally: bool,
     pub(super) has_queued_turns: bool,
-    #[cfg(unix)]
-    pub(super) bridge_tui_gate_outcome_early: Option<super::super::tmux::TuiCompletionGateOutcome>,
 }
 
 pub(super) async fn run_post_loop_finalize(
@@ -120,7 +116,6 @@ pub(super) async fn run_post_loop_finalize(
     let standby_relay_owns_output = ctx.standby_relay_owns_output;
     let watcher_owns_assistant_relay = ctx.watcher_owns_assistant_relay;
     let watcher_relay_available_for_turn = ctx.watcher_relay_available_for_turn;
-    let bridge_entry_watcher_owner_epoch_current = ctx.bridge_entry_watcher_owner_epoch_current;
     let response_sent_offset = ctx.response_sent_offset;
     let tmux_last_offset = ctx.tmux_last_offset;
     let watcher_owner_channel_id = ctx.watcher_owner_channel_id;
@@ -337,28 +332,9 @@ pub(super) async fn run_post_loop_finalize(
     }
     let is_prompt_too_long = full_response.contains("__prompt too long__");
     let terminal_error_path = cancelled || is_prompt_too_long || transport_error || recovery_retry;
-    // A bridge rebuilt from durable state must honor the row's existing relay
-    // owner while that exact entry epoch remains current. A later handoff
-    // invalidates it before owner kind can cycle back through Watcher (ABA).
-    let recovered_watcher_owns_output =
-        watcher_handoff::recovered_watcher_owns_output_at_bridge_entry(
-            bridge_entry_watcher_owner_epoch_current,
-            watcher_owns_assistant_relay,
-            watcher_relay_available_for_turn,
-            terminal_error_path,
-        );
     let response_unsent = response_portion_after_offset(&full_response, response_sent_offset);
     let response_pending_trimmed_empty = response_unsent.trim().is_empty();
-    let bridge_relay_delegated_to_watcher = recovered_watcher_owns_output
-        || should_delegate_bridge_relay_to_watcher(
-            watcher_owns_assistant_relay,
-            watcher_relay_available_for_turn,
-            !response_pending_trimmed_empty,
-            cancelled,
-            is_prompt_too_long,
-            transport_error,
-            recovery_retry,
-        );
+    let bridge_relay_delegated_to_watcher = false;
     let bridge_output_owner = classify_bridge_output_owner(
         standby_relay_owns_output
             && !cancelled
@@ -371,8 +347,6 @@ pub(super) async fn run_post_loop_finalize(
     // preserved verbatim; adds the delegated-watcher quadrant) — see
     // `watcher_handoff::emit_bridge_empty_terminal_response_visibility`.
     watcher_handoff::emit_bridge_empty_terminal_response_visibility(
-        shared_owned.as_ref(),
-        watcher_owner_channel_id,
         bridge_output_owner,
         terminal_error_path,
         &provider,
@@ -429,7 +403,6 @@ pub(super) async fn run_post_loop_finalize(
         .await;
     }
 
-    let can_chain_locally = gateway.can_chain_locally();
     // Mark this turn as finalizing — deferred restart must wait until we finish
     // sending the Discord response and cleaning up state.
     shared_owned
@@ -440,28 +413,6 @@ pub(super) async fn run_post_loop_finalize(
         .restart
         .global_finalizing
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // #2293/#2780 — hoist the TUI completion gate BEFORE the visible
-    // completion/status cleanup so we can still suppress `응답 완료` when
-    // the pane has not quiesced. Do NOT use this gate as a mailbox
-    // correctness primitive: the bounded 3s probe is best-effort
-    // observability, and blocking `mailbox_finish_turn` here strands
-    // later user messages behind a stale active turn. The hosted-TUI
-    // pre-submit guard below is the correctness barrier that prevents
-    // follow-up input from being injected into a still-busy pane.
-    // #3038: the early TUI completion gate (eligibility filter + bounded
-    // quiescence probe) is extracted to `early_tui_completion.rs`. The outcome
-    // is reused by the late gate, so its exact Unix-only binding stays here.
-    #[cfg(unix)]
-    let bridge_tui_gate_outcome_early = early_tui_completion::run_early_tui_completion_gate(
-        cancelled,
-        is_prompt_too_long,
-        transport_error,
-        recovery_retry,
-        &inflight_state,
-        &provider,
-        channel_id,
-    )
-    .await;
     // TUI-direct owns its captured mailbox actor until terminal publication
     // and projection settle. Admission flags alone only defer queue eligibility;
     // submitting Complete here would still cancel its token before transport.
@@ -606,10 +557,7 @@ pub(super) async fn run_post_loop_finalize(
         bridge_relay_delegated_to_watcher,
         bridge_output_owner,
         final_session_status,
-        can_chain_locally,
         has_queued_turns,
-        #[cfg(unix)]
-        bridge_tui_gate_outcome_early,
     }
 }
 

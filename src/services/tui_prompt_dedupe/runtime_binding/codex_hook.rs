@@ -18,14 +18,8 @@ pub fn register_launched_tmux_runtime_binding_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     binding: TuiRuntimeBinding,
 ) -> bool {
-    let published =
-        publish_runtime_binding(authority, binding, None, CauseSource::Launch, Record::Stat)
-            .is_some_and(Persisted::published);
-    #[cfg(unix)]
-    if published {
-        crate::services::codex_tui::execution_end::producer::binding_published_under(authority);
-    }
-    published
+    publish_runtime_binding(authority, binding, None, CauseSource::Launch, Record::Stat)
+        .is_some_and(Persisted::published)
 }
 
 /// A Herdr Codex pane before its first prompt: the hook that records its source finds a Codex pane
@@ -604,21 +598,6 @@ pub fn codex_tail_source_retired(
             true
         }
     }
-}
-
-/// Runs `publish` unless a hook replaced `binding`'s source; the check and `publish` share one authority.
-pub fn publish_unless_codex_tail_retired(
-    binding: &TuiRuntimeBinding,
-    tmux_session_name: &str,
-    publish: impl FnOnce(),
-) -> bool {
-    with_tmux_source_authority(tmux_session_name, |authority| {
-        let publishes = !codex_tail_source_retired(authority, binding);
-        if publishes {
-            publish();
-        }
-        publishes
-    })
 }
 
 /// Restore completes a hook source whose event is durable but whose marker was never written.

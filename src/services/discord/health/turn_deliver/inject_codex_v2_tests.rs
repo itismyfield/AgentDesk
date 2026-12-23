@@ -13,7 +13,8 @@ async fn queued_codex_v2_real_entry_uses_permit_adapter_and_native_receipt_pg() 
     let transcript = f.pane.dir.path().join("rollout.jsonl");
     let meta = fs::metadata(&transcript).unwrap();
     let attempt = serde_json::json!({"nonce":"7272301a", "provider":"codex",
-        "target":{"host":"tmux","owner":f.pane.session(),"root":"/tmp","execution_nonce":"turn-open"},
+        "target":{"host":"herdr","owner":f.pane.session(),"root":_root.path().display().to_string(),
+            "execution_nonce":f.pane.hosted.as_ref().unwrap().nonce()},
         "source":{"kind":"existing","session_id":format!("queued-codex-{}",f.pane.channel),
             "transcript":transcript.display().to_string(),"file":[meta.dev(),meta.ino()],"offset":meta.len()}});
     mailbox

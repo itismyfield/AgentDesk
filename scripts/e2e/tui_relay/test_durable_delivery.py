@@ -313,13 +313,12 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
     def _args(self, root: str) -> Namespace:
         return Namespace(
             base_url="http://agentdesk.test",
-            cell="claude-tui",
+            cell="claude-pipe",
             channel_id="99",
             thread_channel_id=None,
             reset_before_each=True,
             dry_run=False,
             queue_runtime_root=root,
-            hard_reset_session_each=False,
             allow_destructive=False,
             required_agent_mode=None,
             required_coverage_class=None,
@@ -330,7 +329,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             "id": "E-35",
             "agent_mode": "none",
             "coverage_class": "live",
-            "cells": ["claude-tui"],
+            "cells": ["claude-pipe"],
             "durable_delivery_probe": True,
             "steps": [{"send_discord_prompt": "marker"}],
             "assertions": [],
@@ -358,7 +357,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         ) as read_detail, patch.object(
             driver.lease,
             "_read_lease",
-            return_value={"run_id": "claude-tui-fixture", "acquired_at": 1.0},
+            return_value={"run_id": "claude-pipe-fixture", "acquired_at": 1.0},
         ), patch.object(driver, "reset_channel_state") as reset, patch.object(
             driver, "run_one_cell", return_value={}
         ) as run_one:
@@ -402,10 +401,10 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         ), patch.object(driver.lease, "_read_lease", return_value=None):
             result = driver.durable_probe_safety_gate(
                 base_url="http://agentdesk.test",
-                cell="claude-tui",
+                cell="claude-pipe",
                 channel_id="99",
                 runtime_root=Path(root),
-                lease_run_id="claude-tui-fixture",
+                lease_run_id="claude-pipe-fixture",
             )
         self.assertEqual(result["status"], "unevaluable", result)
         self.assertIn("E2E cell lease is not held by this probe", result["reasons"])
@@ -464,6 +463,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             base_url = "http://agentdesk.test"
             def send_control(self, _channel, _content): return {"message_id": "100"}
             def fetch_messages(self, _channel, **_kwargs): return []
+            def wait_for_message(self, _channel, **_kwargs): return {"id": "222"}, []
 
             def send(self, _channel, _content):
                 state["prompt_sent_after_recheck_race"] = True
@@ -481,10 +481,6 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.object(
             driver, "durable_probe_safety_gate", return_value=idle
         ) as gate, patch.object(driver.time, "sleep"), patch.object(
-            driver,
-            "wait_for_discord_text_with_tui_idle_draft_guard",
-            return_value=({"id": "222"}, []),
-        ), patch.object(
             driver.durable_delivery,
             "poll_records",
             return_value={"status": "evaluated", "reason": "fixture"},
@@ -516,13 +512,13 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as output, patch.object(driver.lease, "acquire", side_effect=expire_during_lease):
             argv = [
-                "run_tui_relay.py", "--cell", "claude-tui", "--channel-id", "99",
+                "run_tui_relay.py", "--cell", "claude-pipe", "--channel-id", "99",
                 "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
                 "--filter", "E-50", "--phase-deadline-s", "120", "--output", output,
             ]
             with patch.object(sys, "argv", argv):
                 self.assertEqual(driver.main(), 1)
-            report = json.loads((Path(output) / "report.claude-tui.json").read_text())
+            report = json.loads((Path(output) / "report.claude-pipe.json").read_text())
         row, = report["scenarios"]
         self.assertIn("E-50 phase exceeded", row["reason"])
         self.assertNotIn("E-35", row["reason"])
@@ -538,7 +534,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
                 patch.object(driver, "_arm_phase_deadline", side_effect=arm), \
                 patch.object(driver.lease, "acquire", side_effect=RuntimeError("stop after arming")):
             argv = [
-                "run_tui_relay.py", "--cell", "claude-tui", "--channel-id", "99",
+                "run_tui_relay.py", "--cell", "claude-pipe", "--channel-id", "99",
                 "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
                 "--filter", "E-50", "--phase-deadline-per-turn-s", "60", "--output", output,
             ]

@@ -144,9 +144,6 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
     let channel = rig.channel;
     let provider = ProviderKind::Codex;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
-    // Both presence and cleanup use the default socket under the fixture's isolated TMUX_TMPDIR.
-    let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
-    let trace = ChannelProbeTrace::new(channel.get());
     let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
     let socket = HerdrRig::start();
     let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
@@ -253,7 +250,6 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
             "the drained input must leave the durable queue"
         );
     });
-    assert!(trace.calls() > 0, "the real absence inventory gate ran");
     let logical = &fixture.execution.owner.logical_key;
     assert!(!marker_path(logical, tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT).exists());
     assert_eq!(

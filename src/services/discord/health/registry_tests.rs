@@ -799,6 +799,7 @@ mod subagent_card_regressions {
         const PARENT_CARD: u64 = 871_507;
         const SOURCE_CARD: u64 = 871_508;
         let _root = crate::config::TestRuntimeRootGuard::new();
+        let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
         let future =
             ((chrono::Utc::now().timestamp_millis() + 3_600_000 - 1_420_070_400_000) as u64) << 22;
         for clearing in [SOURCE, PARENT] {
