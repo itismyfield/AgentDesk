@@ -93,24 +93,6 @@ pub struct Owner {
     drive_changes: tokio::sync::watch::Sender<()>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum DriveBlock {
-    HeadInjection,
-    StartClosing,
-    EffortRestart,
-    #[cfg(unix)]
-    OutstandingClaim,
-    #[cfg(unix)]
-    RetryWait,
-}
-
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug)]
-pub struct FrontState {
-    pub source: (u64, u64),
-    pub blocked: Option<DriveBlock>,
-}
-
 #[cfg(unix)]
 pub struct DriveState {
     pub source: Option<(u64, u64)>,

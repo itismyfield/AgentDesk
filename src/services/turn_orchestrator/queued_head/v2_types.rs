@@ -31,6 +31,24 @@ pub mod previous_v2;
 pub(crate) mod retry_wait;
 pub mod rotation;
 
+#[derive(Clone, Copy, Debug)]
+pub enum DriveBlock {
+    HeadInjection,
+    StartClosing,
+    EffortRestart,
+    #[cfg(unix)]
+    OutstandingClaim,
+    #[cfg(unix)]
+    RetryWait,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+pub struct FrontState {
+    pub source: (u64, u64),
+    pub blocked: Option<DriveBlock>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(remote = "SnapshotV2")]
 pub struct SnapshotV2 {

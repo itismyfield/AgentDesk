@@ -13,7 +13,7 @@ use tokio::time::{Instant, sleep_until};
 use super::hold_once;
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::logging::observation::Change;
-use crate::services::turn_orchestrator::queued_head::v2::DriveBlock;
+use crate::services::turn_orchestrator::queued_head::v2_types::DriveBlock;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 
