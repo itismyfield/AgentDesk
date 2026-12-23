@@ -1096,6 +1096,33 @@ mod subagent_card_regressions {
         );
     }
 
+    #[test]
+    fn subagent_card_seek_keeps_since_launch_before_the_final_read_window() {
+        use adk_discord::services::discord::subagent_events::{Event, read_events};
+
+        let mut parent = tempfile::NamedTempFile::new().unwrap();
+        append_history(&mut parent, "2026-12-05T12:08:00Z");
+        let began = parent.as_file().metadata().unwrap().len();
+        launch(&mut parent);
+        append(
+            &mut parent,
+            "large",
+            AT,
+            json!({"output":"x".repeat(300_000)}),
+        );
+        notice(&mut parent, "finished", "first", AT, "completed");
+        let since = AT.parse().unwrap();
+        let first = read_events(parent.path(), None, since).unwrap();
+        assert!(0 < first.start && first.start <= began && first.modified.is_none());
+        assert!(matches!(&first.events[..], [Event::Start { tool, .. }] if tool == "first"));
+        let second = read_events(parent.path(), Some(first.next), since).unwrap();
+        assert!(second.modified.is_some());
+        assert!(matches!(
+            &second.events[..],
+            [Event::End { success: true, .. }]
+        ));
+    }
+
     #[tokio::test]
     async fn subagent_card_restart_keeps_pre_since_card_and_applies_its_late_notice() {
         use crate::services::discord::status_panel_orphan_store as store;
