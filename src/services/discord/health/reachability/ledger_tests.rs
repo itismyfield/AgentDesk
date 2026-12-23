@@ -9,6 +9,17 @@ use tempfile::TempDir;
 use super::*;
 use crate::services::discord::health::reachability::obligation::ObligationReason;
 
+#[test]
+fn retired_receipt_counter_is_absent_on_new_ledgers_and_preserved_on_rewrite() {
+    let mut wire = serde_json::to_value(LedgerCounters::default()).unwrap();
+    assert!(wire.get("retired_receipt_covered").is_none());
+    for count in [0, 7] {
+        wire["retired_receipt_covered"] = serde_json::json!(count);
+        let restored: LedgerCounters = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(restored).unwrap(), wire);
+    }
+}
+
 fn identity(dev: u64, ino: u64) -> TranscriptFileId {
     TranscriptFileId { dev, ino }
 }

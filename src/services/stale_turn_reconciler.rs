@@ -56,6 +56,7 @@ pub struct PreconditionDiagnostic {
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct StaleTurnCandidate {
     session_key: String,
+    channel_id: Option<String>,
     provider: String,
     status: String,
     active_dispatch_id: Option<String>,
@@ -308,7 +309,7 @@ async fn load_busy_session_pg(
     session_key: &str,
 ) -> Result<Option<StaleTurnCandidate>> {
     sqlx::query_as::<_, StaleTurnCandidate>(
-        "SELECT session_key,
+        "SELECT session_key, channel_id,
                 COALESCE(provider, 'claude') AS provider,
                 status,
                 active_dispatch_id,
@@ -361,12 +362,13 @@ async fn destructive_warrant_bind(
     registry: Option<SweepWarrantPort<'_>>,
     session_key: &str,
     provider: &str,
+    channel_id: Option<&str>,
     site: AxisBSite,
 ) -> bool {
     match registry {
         Some(registry) => {
             registry
-                .automatic_stale_sweep_warrants(session_key, provider, site)
+                .automatic_stale_sweep_warrants(session_key, provider, channel_id, site)
                 .await
         }
         None => site.is_stale_sweep(),
@@ -404,6 +406,7 @@ where
                     registry,
                     &candidate.session_key,
                     &candidate.provider,
+                    candidate.channel_id.as_deref(),
                     site,
                 )
                 .await
@@ -463,7 +466,7 @@ async fn load_stale_turn_candidates_pg(
     session_key: Option<&str>,
 ) -> Result<Vec<StaleTurnCandidate>> {
     sqlx::query_as::<_, StaleTurnCandidate>(
-        "SELECT session_key,
+        "SELECT session_key, channel_id,
                 COALESCE(provider, 'claude') AS provider,
                 status,
                 active_dispatch_id,
@@ -534,6 +537,7 @@ async fn reconcile_candidate_pg(pool: &PgPool, candidate: &StaleTurnCandidate) -
             AND COALESCE(BTRIM(active_dispatch_id), '') =
                 COALESCE(BTRIM($5::TEXT), '')
             AND last_heartbeat IS NOT DISTINCT FROM $6
+            AND channel_id IS NOT DISTINCT FROM $7
             AND last_heartbeat < NOW() - ($1::BIGINT * INTERVAL '1 second')",
     )
     .bind(STALE_TURN_GRACE.as_secs() as i64)
@@ -542,6 +546,7 @@ async fn reconcile_candidate_pg(pool: &PgPool, candidate: &StaleTurnCandidate) -
     .bind(&candidate.status)
     .bind(&candidate.active_dispatch_id)
     .bind(candidate.last_heartbeat)
+    .bind(&candidate.channel_id)
     .execute(pool)
     .await
     .map(|result| result.rows_affected() as usize)

@@ -29,7 +29,6 @@ fn oversized_observation_stays_incomplete_after_reaching_eof() {
         let verdict = observe_relay_verdict(RelayVerdictProbe {
             provider: Some(&provider),
             channel_id: 6372,
-            row_output_path: None,
             registry_output_path: Some(transcript.to_str().unwrap()),
             pane_idle_confirmed: true,
             placeholder_present: false,
@@ -126,7 +125,6 @@ fn reachable_grace_keeps_pending_on_the_wire() {
 fn project(case: &Case, now: u64) -> RelayVerdict {
     let (in_band, coverage) = evaluate_reachability(ReachabilityInputs {
         provider: &provider(),
-        divergence: case.divergence,
         ledger: case.ledger.as_ref(),
         ledger_present: case.ledger_present,
         ledger_observed_at_epoch_ms: case.ledger_observed_at_epoch_ms,

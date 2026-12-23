@@ -15,7 +15,6 @@ use crate::services::provider::ProviderKind;
 use super::super::session_enrichment::ExecutorWitness;
 use super::coverage::{CoverageProvenanceCounts, CoverageReport};
 use super::discovery::TranscriptStat;
-use super::divergence::{CoordinateObservation, RowCoordinateDivergence, divergence};
 use super::ledger::{
     LedgerIncarnation, LedgerObligation, ReachabilityLedger, ledger_file_exists, ledger_path,
     read_ledger_snapshot_at,
@@ -206,7 +205,6 @@ fn unknown_reason_str(reason: ReachabilityUnknownReason) -> &'static str {
 
 fn transport_evidence_str(evidence: TransportUnknownEvidence) -> &'static str {
     match evidence {
-        TransportUnknownEvidence::UnreleasedDeliveryLease => "unreleased_delivery_lease",
         TransportUnknownEvidence::RestartBoundaryCrossed => "restart_boundary_crossed",
         TransportUnknownEvidence::PlaceholderPresent => "placeholder_present",
     }
@@ -228,8 +226,6 @@ pub(in crate::services::discord) enum TranscriptLiveness {
 /// The Tier A materials one classification consumes; nothing here opens a file.
 pub(in crate::services::discord) struct ReachabilityInputs<'a> {
     pub provider: &'a ProviderKind,
-    /// Row ↔ independently-resolved coordinate comparison.
-    pub divergence: RowCoordinateDivergence,
     /// The durable ledger for this channel, or `None` when unreadable.
     /// `ledger_present` distinguishes "never written" from "will not parse"
     /// (4987 §-1.4 counterexample 7).
@@ -335,15 +331,10 @@ fn evaluate_reachability(inputs: ReachabilityInputs<'_>) -> (ReachabilityVerdict
     (verdict, coverage)
 }
 
-/// Tier A verdict: divergence, store readability, never-observed, truncation, expiry, transcript,
-/// then the obligation ladder; a rowless active turn is graded last and yields to a stronger one.
 fn classify_with_coverage(
     inputs: ReachabilityInputs<'_>,
     coverage: &mut CoverageReport,
 ) -> ReachabilityVerdict {
-    if let Some(reason) = inputs.divergence.unknown_reason() {
-        return ReachabilityVerdict::unknown(reason, 0);
-    }
     if matches!(inputs.receipts, ReceiptIndexRead::Unknown(_))
         || (inputs.ledger.is_none() && inputs.ledger_present)
     {
@@ -509,9 +500,6 @@ pub(in crate::services::discord) struct RelayVerdictProbe<'a> {
     /// nothing here is readable without one, so this composes to `Unknown`.
     pub provider: Option<&'a ProviderKind>,
     pub channel_id: u64,
-    /// The in-flight row's transcript path, handed to `super::divergence` as a
-    /// comparison operand and nothing else (I14).
-    pub row_output_path: Option<&'a str>,
     /// The registry's independently resolved transcript path.
     pub registry_output_path: Option<&'a str>,
     /// 4987 §-1.4's second alive witness: pane up with nothing pending, so a
@@ -633,11 +621,6 @@ pub(in crate::services::discord) fn reachability_ledger_operand_exists(
 pub(in crate::services::discord) fn observe_relay_health(
     probe: RelayVerdictProbe<'_>,
 ) -> (RelayVerdict, IdleOutputEvidence) {
-    let divergence_outcome = divergence(
-        CoordinateObservation::observe(probe.row_output_path),
-        CoordinateObservation::observe(probe.registry_output_path),
-    );
-
     let Some(provider) = probe.provider else {
         // No provider owns this channel, so nothing can even be located.
         return (
@@ -671,7 +654,6 @@ pub(in crate::services::discord) fn observe_relay_health(
 
     let (in_band, coverage) = evaluate_reachability(ReachabilityInputs {
         provider,
-        divergence: divergence_outcome,
         ledger: ledger.as_ref(),
         ledger_present,
         ledger_observed_at_epoch_ms,

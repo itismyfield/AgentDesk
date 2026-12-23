@@ -1825,7 +1825,7 @@ async fn nameless_force_kill_refused_by_its_inflight_name_writes_nothing_pg() {
         };
         let kill = crate::services::turn_lifecycle::force_kill_turn;
         let lifecycle = kill(
-            Some(&registry),
+            Some(registry.as_ref()),
             &target,
             "operator cleanup",
             "force_kill_api",

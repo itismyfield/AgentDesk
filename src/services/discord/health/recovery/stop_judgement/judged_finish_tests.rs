@@ -185,7 +185,13 @@ impl Channel {
 
     async fn force_kill(&self) -> TurnLifecycleStopResult {
         let kill = crate::services::turn_lifecycle::force_kill_turn;
-        kill(Some(&self.registry), &self.target(), "rs13", "rs13_force").await
+        kill(
+            Some(self.registry.as_ref()),
+            &self.target(),
+            "rs13",
+            "rs13_force",
+        )
+        .await
     }
 }
 
@@ -240,7 +246,7 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
         let fx = Channel::new(5_340_131_000).await;
         let target = fx.target();
         let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
-        let stop = stop(Some(&fx.registry), &target, "rs13");
+        let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
         let race = async {
             let next = fx.admit_successor_after_cancel().await;
             let handle = fx.shared.mailbox(fx.channel);
@@ -271,7 +277,7 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
         let row = file_state(&Channel::row_path(fx.channel));
         let target = fx.target();
         let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
-        let stop = stop(Some(&fx.registry), &target, "rs13");
+        let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
         let unanswered = async {
             fx.wait_judged_cancelled().await;
             fx.shared.mailboxes.insert_unreachable_for_test(fx.channel);
@@ -298,7 +304,7 @@ fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
         let fx = Channel::new(5_340_134_000).await;
         let target = fx.target();
         let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
-        let stop = stop(Some(&fx.registry), &target, "rs13");
+        let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
         let race = async {
             let next = fx.admit_successor_after_cancel().await;
             let (handle, channel) = (fx.shared.mailbox(fx.channel), fx.channel);
@@ -372,7 +378,7 @@ fn c1_lookup_stop_keeps_runtime_when_live_receiver_drops_judgement_reply() {
             tmux_name: String::new(),
         };
         let result = crate::services::turn_lifecycle::stop_turn_preserving_queue(
-            Some(&fx.registry),
+            Some(fx.registry.as_ref()),
             &target,
             "live-receiver-reply-lost",
         )
@@ -432,7 +438,7 @@ fn a_lookup_stop_finishes_only_the_turn_it_judged() {
                 tmux_name: String::new(),
             };
             let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
-            let result = stop(Some(&fx.registry), &target, "rs13").await;
+            let result = stop(Some(fx.registry.as_ref()), &target, "rs13").await;
 
             let next = next.lock().unwrap().take();
             match next {

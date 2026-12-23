@@ -19,13 +19,11 @@ use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
 use super::reachability::composite::{
-    RelayVerdictProbe, observe_relay_verdict, reachability_ledger_operand_exists,
-    relay_verdict_source,
+    observe_relay_verdict, reachability_ledger_operand_exists, relay_verdict_source,
 };
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
 use super::redaction;
-use super::relay_snapshot::{RelayHealthBuildInput, build_relay_health_snapshot};
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
 use crate::services::discord::relay_health::{
@@ -34,7 +32,7 @@ use crate::services::discord::relay_health::{
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
-use relay_probe::{RelayPolaritySinks, detail_executor_witness, relay_verdict_probe_operands};
+use relay_probe::{RelayPolaritySinks, detail_executor_witness, relay_verdict_probe};
 
 mod status;
 pub use status::HealthStatus;
@@ -63,8 +61,6 @@ pub struct WatcherStateSnapshot {
     /// Bytes present in the capture file but not yet confirmed as relayed.
     /// `null` when `last_capture_offset` is unknown.
     pub unread_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "super::TailObservation::is_unmeasured")]
-    pub(in crate::services::discord) tail_observation: super::TailObservation,
     pub desynced: bool,
     /// Process-local watcher reattach/reconnect count for this channel.
     pub reconnect_count: u64,
@@ -350,12 +346,8 @@ async fn watcher_state_snapshot_for_shared(
         session.tmux_session.as_deref(),
         mailbox_cancel_tmux_session.as_deref(),
     );
-    let has_thread_proof = shared.dispatch.thread_parents.contains_key(&channel)
-        || shared
-            .dispatch
-            .thread_parents
-            .iter()
-            .any(|entry| *entry.value() == channel);
+    let (thread, parent) = thread_pair(&shared, channel);
+    let has_thread_proof = thread.is_some() || parent.is_some();
     if !session.attached
         && matches!(
             session.coord_observation,
@@ -371,7 +363,6 @@ async fn watcher_state_snapshot_for_shared(
     let tmux_session_alive =
         SessionEnrichment::probe_tmux_session_alive(authoritative_tmux_session.as_deref()).await;
     let desynced = session.desynced;
-    let active_turn = relay_active_turn(&mailbox_snapshot);
     let (relay_thread_proof, _) = health_observation::relay_thread_proof_for_channel(
         &shared,
         channel,
@@ -379,16 +370,12 @@ async fn watcher_state_snapshot_for_shared(
         None,
     )
     .await;
-    let relay_health = build_relay_health_snapshot(RelayHealthBuildInput {
-        provider: provider_name.to_string(),
-        channel_id: channel.get(),
-        mailbox_has_cancel_token,
-        mailbox_active_user_msg_id,
-        mailbox_turn_started_at_ms: mailbox_snapshot
-            .turn_started_at
-            .map(|started_at| started_at.timestamp_millis()),
-        queue_depth: mailbox_snapshot.queue_depth(),
-        queue_parked: provider_kind.as_ref().is_some_and(|provider| {
+    let relay_health = health_observation::channel_relay_health(
+        provider_name,
+        channel,
+        &mailbox_snapshot,
+        &session,
+        provider_kind.as_ref().is_some_and(|provider| {
             discord::queue_dispatch::only_parked_inputs(
                 &shared,
                 provider,
@@ -396,24 +383,9 @@ async fn watcher_state_snapshot_for_shared(
                 &mailbox_snapshot,
             )
         }),
-        watcher_attached: session.attached,
-        watcher_attached_stale: session.watcher_attached_stale,
-        watcher_owner_channel_id: session.watcher_owner_channel_id,
-        tmux_session: authoritative_tmux_session.clone(),
-        tmux_alive: tmux_session_alive,
-        delivery_active: session.bridge_active,
-        watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel.get())
-            && !session.watcher_attached_stale,
-        last_relay_ts_ms: session.last_relay_ts_ms,
-        last_relay_offset: session.last_relay_offset,
-        last_capture_offset: session.last_capture_offset,
-        unread_bytes: session.unread_bytes,
-        desynced,
-        thread_proof: relay_thread_proof,
-        active_turn,
-        last_outbound_activity_ms: (session.last_relay_ts_ms > 0)
-            .then_some(session.last_relay_ts_ms),
-    });
+        (authoritative_tmux_session.clone(), tmux_session_alive),
+        relay_thread_proof,
+    );
     let relay_stall_state = transcript_binding_stall::classify_relay_stall(&relay_health);
     trace_relay_health_classification(&relay_health, relay_stall_state);
     // #4408 phase-2 (I1): resolve the relay tail's bound transcript/session. The
@@ -441,27 +413,16 @@ async fn watcher_state_snapshot_for_shared(
         if !reachability_ledger_operand_exists(provider, channel.get()) {
             return None;
         }
-        let operands = relay_verdict_probe_operands(
+        let probe = relay_verdict_probe(
+            Some(provider),
+            channel,
+            &session,
             detail_executor_witness(tmux_session_alive, authoritative_tmux_session.as_deref()),
             &relay_health,
             process_started_at_unix,
         );
-        Some((
-            observe_relay_verdict(RelayVerdictProbe {
-                provider: Some(provider),
-                channel_id: channel.get(),
-                row_output_path: None,
-                registry_output_path: session.watcher_output_path.as_deref(),
-                pane_idle_confirmed: operands.pane_idle_confirmed,
-                placeholder_present: operands.placeholder_present,
-                executor: operands.executor,
-                now_epoch_ms: operands.now_epoch_ms,
-                process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
-            })
-            .in_band()
-            .clone(),
-            operands.now_epoch_ms.min(i64::MAX as u64) as i64,
-        ))
+        let now_epoch_ms = probe.now_epoch_ms.min(i64::MAX as u64) as i64;
+        Some((observe_relay_verdict(probe).in_band().clone(), now_epoch_ms))
     });
     Some(WatcherStateSnapshot {
         provider: provider_name.to_string(),
@@ -472,7 +433,6 @@ async fn watcher_state_snapshot_for_shared(
         last_relay_ts_ms: session.last_relay_ts_ms,
         last_capture_offset: session.last_capture_offset,
         unread_bytes: session.unread_bytes,
-        tail_observation: session.tail_observation,
         desynced,
         reconnect_count: session.reconnect_count,
         tmux_session_alive,
@@ -603,7 +563,7 @@ async fn build_health_snapshot_inner(
             fully_recovered = false;
         }
         provider_active_turns =
-            provider_active_turns.saturating_add(count_active_turns(&provider_probe));
+            provider_active_turns.saturating_add(provider_probe.snapshot.active_turns);
         degraded_reasons.extend(provider_probe.degraded_reasons);
         provider_entries.push(provider_probe.snapshot);
     }
@@ -613,22 +573,18 @@ async fn build_health_snapshot_inner(
         &mut status,
         &mut degraded_reasons,
     );
-    let global_active = if let Some(p) = providers.first() {
-        p.shared
-            .restart
-            .global_active
-            .load(std::sync::atomic::Ordering::Relaxed)
-    } else {
-        0
-    };
-    let global_finalizing = if let Some(p) = providers.first() {
-        p.shared
-            .restart
-            .global_finalizing
-            .load(std::sync::atomic::Ordering::Relaxed)
-    } else {
-        0
-    };
+    let (global_active, global_finalizing) = providers.first().map_or((0, 0), |p| {
+        (
+            p.shared
+                .restart
+                .global_active
+                .load(std::sync::atomic::Ordering::Relaxed),
+            p.shared
+                .restart
+                .global_finalizing
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    });
     let (global_active, global_counter_degraded_reason) =
         observe_global_active_invariant(global_active, provider_active_turns, global_finalizing);
     if let Some(reason) = global_counter_degraded_reason {
@@ -676,14 +632,6 @@ async fn build_health_snapshot_inner(
         persisted_queues,
     }
     .require_providers()
-}
-
-fn count_active_turns(provider_probe: &provider_probe::ProviderProbe) -> usize {
-    provider_probe
-        .mailbox_snapshots
-        .values()
-        .filter(|snapshot| snapshot.cancel_token.is_some())
-        .count()
 }
 
 /// Observe the `global_active` invariant instead of silently papering over it
