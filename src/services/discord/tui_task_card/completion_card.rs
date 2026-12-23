@@ -164,9 +164,7 @@ fn named_title(icon: &'static str, summary: &str) -> Option<(&'static str, Strin
     let action = match (icon, ending) {
         ("✅", "completed (exit code 0)") if kind == "Background command" => done,
         ("✅", "completed" | "finished") => done,
-        ("🛑", "stopped" | "killed" | "interrupted" | "terminated" | "cancelled" | "canceled") => {
-            "멈춤"
-        }
+        ("🛑", _) => "멈춤",
         ("❌", "failed") => "실패",
         _ => return None,
     };

@@ -1,6 +1,7 @@
 //! Footer-only background completion marker rendering and durable handoff.
 
 use super::{TaskCardEvent, TaskCardPayload};
+use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;
 use crate::services::message_outbox::{self, OutboxMessage};
 
 const FOOTER_ONLY_MARKER_DETAIL_LIMIT: usize = 600;
@@ -31,7 +32,7 @@ impl TaskCardEvent {
         let summary = super::clean_line(&summary);
         let (icon, detail) = card::notice_title(&status, &summary);
         let content = format!("-# {icon} {}", card::sanitize_oneline(&detail));
-        card::clamp_discord_message_content(&card::truncate_chars_ascii(
+        prepend_inline_operational_alert_origin(&card::truncate_chars_ascii(
             &content,
             FOOTER_ONLY_MARKER_DETAIL_LIMIT,
         ))
