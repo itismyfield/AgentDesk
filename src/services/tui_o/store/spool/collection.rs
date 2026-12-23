@@ -4,6 +4,24 @@ use std::time::{Duration, SystemTime};
 
 const SPOOL_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+impl super::super::rotation::SourceLink {
+    pub(in crate::services::tui_o) fn spool_gc_start(&self) -> Option<(u64, u64)> {
+        let super::super::rotation::Boundary::Owed { from } = self.boundary else {
+            return None;
+        };
+        self.hot_candidate
+            .as_ref()
+            .is_none_or(|hot| self.parent.as_ref() == Some(&hot.parent))
+            .then_some((self.seq, from))
+    }
+
+    pub(in crate::services::tui_o) fn spool_parents(&self) -> impl Iterator<Item = &SourceId> {
+        self.parent
+            .iter()
+            .chain(self.hot_candidate.iter().map(|hot| &hot.parent))
+    }
+}
+
 impl ChannelStore {
     pub(in crate::services::tui_o) fn retained_spools(
         &self,
@@ -29,14 +47,8 @@ impl ChannelStore {
         };
         let rotation = self.rotation_unlocked()?;
         let pinned = rotation.links.values().any(|link| {
-            link.parent.as_ref() == Some(source)
-                || link
-                    .hot_candidate
-                    .as_ref()
-                    .is_some_and(|candidate| &candidate.parent == source)
-                || (&link.source == source
-                    && (link.hot_candidate.is_some()
-                        || !matches!(link.boundary, super::super::rotation::Boundary::Owed { .. })))
+            link.spool_parents().any(|parent| parent == source)
+                || (&link.source == source && link.spool_gc_start().is_none())
         });
         Ok((!pinned).then_some(guard))
     }

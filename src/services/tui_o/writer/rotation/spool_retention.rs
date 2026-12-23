@@ -28,16 +28,8 @@ impl<B: BindingEvents> Sources<B> {
         archive_ready: bool,
     ) -> Vec<(SourceId, usize, Option<ReplayScope>)> {
         let caught_up = archive_ready && self.retention_caught_up();
-        let parents: HashSet<_> = self
-            .rotation
-            .links
-            .values()
-            .flat_map(|link| {
-                link.parent
-                    .iter()
-                    .chain(link.hot_candidate.iter().map(|hot| &hot.parent))
-            })
-            .collect();
+        let links = self.rotation.links.values();
+        let parents: HashSet<_> = links.flat_map(SourceLink::spool_parents).collect();
         let readers: HashMap<_, _> = self.readers.iter().map(|r| (&r.source, r)).collect();
         let mut next = None;
         let mut candidates = Vec::new();
@@ -50,11 +42,9 @@ impl<B: BindingEvents> Sources<B> {
                 continue;
             }
             let link = self.rotation.link(source);
-            if link.is_some_and(|l| {
-                !matches!(l.boundary, Boundary::Owed { .. }) || l.hot_candidate.is_some()
-            }) {
+            let Some((seq, from)) = link.map_or(Some((0, 0)), SourceLink::spool_gc_start) else {
                 continue;
-            }
+            };
             let reader = readers.get(source).copied();
             let partial = reader.is_some_and(|r| {
                 !r.parked && (r.retired_watch.is_some() || !deriver.has_unsealed())
@@ -83,11 +73,7 @@ impl<B: BindingEvents> Sources<B> {
                     .is_none_or(|end| end <= cursor.captured_through);
             let scope = archive
                 .then(|| {
-                    let seq_from = link.map_or(Some((0, 0)), |link| match link.boundary {
-                        Boundary::Owed { from } => Some((link.seq, from)),
-                        _ => None,
-                    })?;
-                    let scope = (seq_from.0, seq_from.1, deriver.replay_projection());
+                    let scope = (seq, from, deriver.replay_projection());
                     if reader.is_none() || !self.resume_selected(source) {
                         return (link.is_none_or(|link| link.parent.is_none())
                             && store.full_spool_proof(source, scope))
