@@ -2146,7 +2146,7 @@ fn status_panel_subagent_summary_attaches_only_to_matching_slot() {
 
     // The matching subagent gets the Done summary and is marked done.
     assert!(
-        finisher_line.contains("Done (12 tools · 5k tokens · 30s)"),
+        finisher_line.contains("완료 (도구 12회 · 5k 토큰 · 30초)"),
         "matching subagent must carry the Done summary, got: {finisher_line}"
     );
     assert!(
@@ -2158,7 +2158,7 @@ fn status_panel_subagent_summary_attaches_only_to_matching_slot() {
     // done/fail marker. The unrelated block + the aggregate must never mis-route
     // here via the last-unfinished fallback.
     assert!(
-        !worker_line.contains("Done ("),
+        !worker_line.contains("완료 ("),
         "running subagent must not get a stray Done summary, got: {worker_line}"
     );
     assert!(
@@ -2275,7 +2275,7 @@ fn status_events_json_async_launch_ack_does_not_close_background_subagent() {
         .find(|line| line.contains("bgworker Launch ack record reconstruction"))
         .unwrap_or_else(|| panic!("background subagent slot missing in: {rendered}"));
     assert!(
-        !line.contains('✓') && !line.contains('✗') && !line.contains("Done ("),
+        !line.contains('✓') && !line.contains('✗') && !line.contains("완료 ("),
         "background subagent must stay running on async launch ack, got: {line}"
     );
 }
@@ -2352,7 +2352,7 @@ fn status_panel_async_agent_subagent_survives_turn_boundary_after_launch_ack() {
         "the carried background subagent must still render under Subagents: {next_turn}"
     );
     assert!(
-        !line.contains('✓') && !line.contains('✗') && !line.contains("Done ("),
+        !line.contains('✓') && !line.contains('✗') && !line.contains("완료 ("),
         "the carried background subagent is still running (no terminal marker): {line}"
     );
 }
@@ -2400,7 +2400,7 @@ fn status_panel_async_completion_with_accounting_still_finalizes_subagent() {
         .expect("completed subagent should render in the completion footer");
     let line = footer_line_containing(&block, "asyncworker Completion accounting");
     assert!(
-        line.contains("Done (12 tools · 5k tokens · 30s)") && line.contains('✓'),
+        line.contains("완료 (도구 12회 · 5k 토큰 · 30초)") && line.contains('✓'),
         "completion with accounting must still finalize, got: {line}"
     );
 }
@@ -2470,7 +2470,7 @@ fn status_panel_background_ack_only_unmatched_id_waits_for_matching_completion()
         .expect("completed background subagent should render in the completion footer");
     let done_line = footer_line_containing(&block, "bgworker Background fallback guard");
     assert!(
-        done_line.contains("Done (3 tools · 1.2k tokens · 42s)"),
+        done_line.contains("완료 (도구 3회 · 1.2k 토큰 · 42초)"),
         "matching summary completion must attach accounting, got: {done_line}"
     );
     assert!(
@@ -2556,7 +2556,7 @@ fn status_panel_batched_multi_subagent_summaries_land_on_own_slots() {
     // A's aggregate lands on A's slot (tuA), B's on B's slot (tuB) — NOT both on
     // the first block.
     assert!(
-        alpha_line.contains("Done (12 tools · 5k tokens · 30s)"),
+        alpha_line.contains("완료 (도구 12회 · 5k 토큰 · 30초)"),
         "alpha must carry its OWN summary, got: {alpha_line}"
     );
     assert!(
@@ -2564,7 +2564,7 @@ fn status_panel_batched_multi_subagent_summaries_land_on_own_slots() {
         "alpha must be marked done, got: {alpha_line}"
     );
     assert!(
-        beta_line.contains("Done (81 tools · 28.8k tokens · 19m)"),
+        beta_line.contains("완료 (도구 81회 · 28.8k 토큰 · 19분)"),
         "beta must carry its OWN summary, got: {beta_line}"
     );
     assert!(
@@ -2641,7 +2641,7 @@ fn status_panel_batched_record_level_aggregate_closes_all_parallel_subagents() {
         );
     }
     assert!(
-        footer_line_containing(&block, "alpha Scout A").contains("Done (7 tools"),
+        footer_line_containing(&block, "alpha Scout A").contains("완료 (도구 7회"),
         "record-level aggregate belongs to the first id-bearing block, got: {block}"
     );
     // The unrelated ordinary tool result must not fabricate a subagent entry.
