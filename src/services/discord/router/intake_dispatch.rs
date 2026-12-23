@@ -69,7 +69,12 @@ pub(crate) use skill::dispatch_skill_intake;
 pub(crate) enum IntakeOrigin {
     LiveMessage,
     /// A queue item, carrying the route it resolved before it was queued.
-    QueuedDrain(Option<crate::services::turn_orchestrator::QueuedRoute>),
+    QueuedDrain(
+        (
+            std::time::Instant,
+            Option<crate::services::turn_orchestrator::QueuedRoute>,
+        ),
+    ),
     SlashSkill,
     RawAttachment,
 }
