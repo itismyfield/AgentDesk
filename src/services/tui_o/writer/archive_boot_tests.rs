@@ -634,9 +634,11 @@ mod retired_native {
             );
             actor.collect_settled_for_test();
             let store = actor.writer_mut_for_test().store();
+            assert_eq!(store.retained_segments(&parent), usize::from(!gc));
             assert_eq!(
-                [&child, &parent].map(|source| store.retained_segments(source)),
-                [0, usize::from(!gc)]
+                store.retained_segments(&child),
+                0,
+                "settled fork retained after {case}, parent GC={gc}"
             );
         }
         if case == "missing" {
@@ -677,6 +679,7 @@ mod retired_native {
         assert_eq!(saved["open_holes"], json!([]));
         drop(h.alarms.taken());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
+        let delivered = h.port.posts();
         for removed in [false, true] {
             if removed {
                 std::fs::remove_file(&path).unwrap();
@@ -685,6 +688,7 @@ mod retired_native {
             assert!(sources.quiescent_for_rescope());
             sources.capture(&mut writer, &mut units, &mut owed).unwrap();
             assert!(sources.quiescent_for_stamp() && owed.is_empty());
+            assert_eq!(h.port.posts(), delivered);
             let mut actor = Actor::new_for_test(writer, units, sources, bindings.clone());
             assert_eq!(actor.undelivered_for_test(1).unwrap().binding_pending, 0);
             assert!(
