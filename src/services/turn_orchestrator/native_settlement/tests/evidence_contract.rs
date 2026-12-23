@@ -961,6 +961,36 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
 }
 
 #[tokio::test]
+async fn native_retry_protects_a_refused_queue_entry_until_acknowledgment() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let channel = 905412;
+    let (mailbox, key, item) = reserve_sources(&root, channel, "refused", &[42]).await;
+    let mut store = open_native(&root, channel);
+    let epoch = store.settlement().epoch();
+    store
+        .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ())
+        .await
+        .unwrap();
+    let attempt = native_id("refused");
+    fixtures::commit(
+        &mut store,
+        SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
+            attempt: attempt.clone(),
+            reason: "no first key".into(),
+        }),
+    )
+    .unwrap();
+    assert!(matches!(
+        store.settlement().attempt(&attempt).unwrap().phase,
+        AttemptPhase::NotSent { .. }
+    ));
+    assert!(store.settlement().native_retry_pending());
+    fixtures::commit(&mut store, SettlementEvent::AckNativeRefusal(attempt)).unwrap();
+    assert!(!store.settlement().native_retry_pending());
+}
+
+#[tokio::test]
 async fn keyed_native_refusal_cannot_cross_a_committed_clear_fence() {
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
