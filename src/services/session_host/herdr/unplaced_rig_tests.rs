@@ -1370,13 +1370,19 @@ async fn unplaced_child(created: bool) {
         install_pending_pg(&rig.pool, &row, pending).await.unwrap(),
         HostedCasOutcome::Written
     );
+    let host = rig.host();
+    let permit = host.create_permit(&endpoint).await.unwrap();
+    host.grants()
+        .save(permit.grant_for_test(&nonce))
+        .await
+        .unwrap();
     if created {
         let pane = rig.state().workspace(&workspace_marker(KEY, &nonce));
         rig.state().run(&pane, &context);
-        assert_eq!(rig.resolve(&rig.host(), &nonce).await, Resolution::Adopted);
+        assert_eq!(rig.resolve(&host, &nonce).await, Resolution::Adopted);
         assert_eq!(rig.record().await.location.unwrap().pane_id, pane);
     } else {
-        assert_eq!(rig.resolve(&rig.host(), &nonce).await, Resolution::Retired);
+        assert_eq!(rig.resolve(&host, &nonce).await, Resolution::Retired);
         let record = rig.record().await;
         assert_eq!(record.execution_nonce, nonce);
         assert_eq!(record.state, HostedState::Retired);

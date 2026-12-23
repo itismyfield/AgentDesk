@@ -7,6 +7,23 @@ use std::time::SystemTime;
 
 // The composed Discord scenario keeps the production socket launch adapter and scripts only OS/peer reads.
 impl SocketHerdrLaunchHost {
+    pub(crate) fn with_own_process_policy_for_test(mut self) -> Self {
+        let socket = self.endpoints[0].0.socket_path().to_owned();
+        super::tests::policy_fixture(
+            &mut self,
+            &socket,
+            Arc::new(std::sync::atomic::AtomicU32::new(std::process::id())),
+            |_| {
+                crate::services::session_host::herdr::provenance::process_start_for_test(
+                    std::process::id(),
+                )
+                .unwrap()
+                .identity
+            },
+        );
+        self
+    }
+
     pub(crate) fn socket_rig_for_test(endpoint: HerdrEndpoint, os: Box<dyn ProcessOs>) -> Self {
         let mut host = Self::new(vec![endpoint], HerdrSocketConfig::default());
         host.os = os;

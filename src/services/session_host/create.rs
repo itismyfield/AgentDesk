@@ -250,9 +250,24 @@ mod tests {
     struct Replying(
         HerdrCreateOutcome,
         Mutex<Vec<(UserDefaultCreateRequest, bool)>>,
+        crate::services::herdr_launch::policy::fixture::Grants,
     );
 
     impl HerdrLaunchHost for Replying {
+        fn create_permit<'a>(
+            &'a self,
+            endpoint: &'a HerdrLaunchEndpoint,
+        ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+            crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
+        }
+        fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+            Ok(crate::services::herdr_launch::policy::fixture::witness(
+                endpoint, 1,
+            ))
+        }
+        fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+            &self.2
+        }
         fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
             let seen = (request.clone(), create_in_effect());
             self.1.lock().unwrap().push(seen);
@@ -311,7 +326,7 @@ mod tests {
             ),
         ];
         for (reply, creation) in cases {
-            let host = Replying(reply.clone(), Mutex::default());
+            let host = Replying(reply.clone(), Mutex::default(), Default::default());
             let herdr = host_for(HostKind::Herdr);
             let outcome = herdr.create(HostCreate::herdr_user_default(&host, &request, &permit));
             assert_eq!(outcome.creation, creation, "{reply:?}");
@@ -439,6 +454,7 @@ mod tests {
                 let host = Arc::new(Replying(
                     HerdrCreateOutcome::NotSent("unused".into()),
                     Mutex::default(),
+                    Default::default(),
                 ));
                 let launch = HerdrLaunch {
                     child: None,
@@ -499,6 +515,7 @@ mod tests {
                     pane_id: "pane-a".into(),
                 },
                 Mutex::default(),
+                Default::default(),
             ));
             let launch = || HerdrLaunch {
                 child: None,
@@ -564,7 +581,7 @@ mod tests {
             let reply = HerdrCreateOutcome::Created {
                 pane_id: "w1:p1".into(),
             };
-            let host = Replying(reply, Mutex::default());
+            let host = Replying(reply, Mutex::default(), Default::default());
             let planned = request(&relay);
             let other_server = UserDefaultCreateRequest {
                 permit: fixture_permit(&planned.endpoint, 2),

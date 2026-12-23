@@ -51,8 +51,6 @@ pub(super) fn start(seconds: u64) -> ProcessStart {
     }
 }
 
-/// E7 that reads `Off` for whatever server a fresh connection reaches.
-
 fn stamp(pid: u32, seconds: u64) -> ProcessStamp {
     ProcessStamp {
         pid,
@@ -286,7 +284,9 @@ impl P11TerminationRig {
             .identity;
         move || {
             let os: Arc<dyn ProcessOs> = os.clone();
-            let registry = HerdrRegistry::build(&boot).with_reads((Ok(witness.clone()), os));
+            let registry = HerdrRegistry::build(&boot)
+                .with_own_process_policy_for_test()
+                .with_reads((Ok(witness.clone()), os));
             std::mem::forget(herdr_registry::force_for_test(registry));
             std::mem::forget(crate::services::herdr_launch::force_writer_accepts(Some(
                 true,

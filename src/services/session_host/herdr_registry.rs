@@ -173,6 +173,14 @@ impl HerdrRegistry {
         self
     }
 
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    pub fn with_own_process_policy_for_test(mut self) -> Self {
+        self.launch = self
+            .launch
+            .map(SocketHerdrLaunchHost::with_own_process_policy_for_test);
+        self
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_reads(self, reads: TestReads) -> Self {
         Self {

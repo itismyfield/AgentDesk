@@ -302,7 +302,11 @@ async fn herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that
             &probed[0].execution_nonce,
             &probed[0].witness
         ),
-        (&location, &execution_nonce, &ServerWitness::for_test(1))
+        (
+            &location,
+            &execution_nonce,
+            &host.current_witness(&endpoint()).unwrap()
+        )
     );
     let presence = crate::services::tui_prompt_dedupe::binding_context::context_presence(
         "claude",
