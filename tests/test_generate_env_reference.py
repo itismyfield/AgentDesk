@@ -363,6 +363,7 @@ class RepositoryTests(SourceTreeFixture):
         reference = gen.render(variables)
         project = {name for name in variables if name.startswith(gen.PROJECT_PREFIXES)}
         retired = {
+            "ADK_API_URL",
             "AGENTDESK_CODEX_FIRST_EVENT_TIMEOUT_SECS",
             "AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR",
             "AGENTDESK_RELAY_CIRCUIT_STAMP",
@@ -374,7 +375,7 @@ class RepositoryTests(SourceTreeFixture):
         self.assertIsNone(re.search(r"\.rs:\d", reference))
         self.assertEqual(project & retired, set())
         required_project = set("""
-            ADK_API_URL ADK_BUSY_INJECT ADK_BUSY_INJECT_DISCORD_CHANNELS
+            ADK_BUSY_INJECT ADK_BUSY_INJECT_DISCORD_CHANNELS
             ADK_FORCE_LOCAL_MEMORY ADK_HERDR_ADMISSION ADK_IMSG_OBLIGATIONS ADK_INTAKE_ROUTING_MODE
             ADK_MACHINE_RESOURCE_RETENTION_DAYS ADK_OBSERVABILITY_COUNTER_SNAPSHOT_RETENTION_DAYS
             ADK_OBSERVABILITY_EVENTS_PATH ADK_OBSERVABILITY_EVENT_RETENTION_DAYS

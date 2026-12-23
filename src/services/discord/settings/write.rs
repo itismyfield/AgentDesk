@@ -517,8 +517,9 @@ mod runtime_settings_tests {
 
     #[test]
     fn file_only_credentials_do_not_launch_a_bot_or_resolve_a_token() {
-        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let path = bot_settings_path().unwrap();
+        assert!(path.starts_with(root.path()));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let key = discord_token_hash("fixture-bot");
         fs::write(path, serde_json::json!({
@@ -593,14 +594,21 @@ mod runtime_settings_tests {
                 assert!(loaded.allowed_tools.is_empty());
             } else {
                 assert!(loaded.allowed_channel_ids.is_empty());
-                assert_eq!(loaded.allowed_tools, DiscordBotSettings::default().allowed_tools);
+                assert_eq!(
+                    loaded.allowed_tools,
+                    DiscordBotSettings::default().allowed_tools
+                );
             }
             loaded.try_save_bot_settings(token).unwrap();
             for settings in [&loaded, &load_bot_settings(token)] {
                 assert_eq!(settings.channel_model_overrides["42"], "model-a");
                 assert_eq!(settings.channel_effort_levels["42"], "high");
                 assert!(settings.channel_fast_modes["codex:42"]);
-                assert!(settings.channel_fast_mode_reset_pending.contains("codex:42"));
+                assert!(
+                    settings
+                        .channel_fast_mode_reset_pending
+                        .contains("codex:42")
+                );
                 assert!(settings.channel_relaunch_pending.contains("42"));
             }
             let managed = token == "managed-bot";

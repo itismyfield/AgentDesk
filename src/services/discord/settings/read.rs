@@ -137,12 +137,9 @@ fn bot_settings_from_entries(
     configured: Option<&agentdesk_config::ResolvedDiscordBotConfig>,
     legacy: LegacyBotSettingsEntry,
 ) -> DiscordBotSettings {
-    let auth = configured.map(|bot| bot.auth.clone()).unwrap_or_default();
-    let provider = configured
-        .and_then(|bot| bot.provider.clone())
-        .unwrap_or(ProviderKind::Claude);
-    let allowed_tools = auth
-        .allowed_tools
+    let provider = configured.and_then(|bot| bot.provider.clone());
+    let allowed_tools = configured
+        .and_then(|bot| bot.auth.allowed_tools.as_ref().cloned())
         .map(|tools| normalize_allowed_tools(&tools))
         .unwrap_or_else(|| {
             DEFAULT_ALLOWED_TOOLS
@@ -153,33 +150,64 @@ fn bot_settings_from_entries(
 
     DiscordBotSettings {
         agent: configured.and_then(|bot| bot.agent.clone()),
-        provider,
+        provider: provider.unwrap_or(ProviderKind::Claude),
         allowed_tools,
-        allowed_channel_ids: auth.allowed_channel_ids.unwrap_or_default(),
-        require_mention_channel_ids: auth.require_mention_channel_ids.unwrap_or_default(),
+        allowed_channel_ids: Option::unwrap_or_default(
+            configured.and_then(|bot| bot.auth.allowed_channel_ids.clone()),
+        ),
+        require_mention_channel_ids: Option::unwrap_or_default(
+            configured.and_then(|bot| bot.auth.require_mention_channel_ids.clone()),
+        ),
         channel_model_overrides: legacy.channel_model_overrides,
         channel_fast_modes: legacy.channel_fast_modes,
         channel_fast_mode_reset_pending: legacy.channel_fast_mode_reset_pending,
         channel_relaunch_pending: legacy.channel_relaunch_pending,
         channel_effort_levels: legacy.channel_effort_levels,
         owner_user_id: configured.and_then(|bot| bot.owner_id),
-        allowed_user_ids: auth.allowed_user_ids.unwrap_or_default(),
-        allow_all_users: auth.allow_all_users.unwrap_or_default(),
-        allowed_bot_ids: auth.allowed_bot_ids.unwrap_or_default(),
+        allowed_user_ids: Option::unwrap_or_default(
+            configured.and_then(|bot| bot.auth.allowed_user_ids.clone()),
+        ),
+        allow_all_users: configured.is_some_and(|bot| bot.auth.allow_all_users == Some(true)),
+        allowed_bot_ids: Option::unwrap_or_default(
+            configured.and_then(|bot| bot.auth.allowed_bot_ids.clone()),
+        ),
     }
 }
 
 pub fn load_discord_bot_launch_configs() -> Vec<DiscordBotLaunchConfig> {
-    if let Some(config) = agentdesk_config::load_agentdesk_config() {
-        let agent_bot_names = agentdesk_config::agent_bot_names(&config);
-        let configured = agentdesk_config::resolve_discord_bot_configs(&config);
+    let config = agentdesk_config::load_agentdesk_config();
+    let (configured, agent_bot_names) = bot_launch_inputs(config.as_ref());
+    bot_launch_configs(&configured, &agent_bot_names)
+}
+
+fn bot_launch_inputs(
+    config: Option<&crate::config::Config>,
+) -> (
+    Vec<agentdesk_config::ResolvedDiscordBotConfig>,
+    std::collections::HashSet<String>,
+) {
+    let Some(config) = config else {
+        return Default::default();
+    };
+    let names = agentdesk_config::agent_bot_names(config);
+    (agentdesk_config::resolve_discord_bot_configs(config), names)
+}
+
+fn bot_launch_configs(
+    configured: &[agentdesk_config::ResolvedDiscordBotConfig],
+    agent_bot_names: &std::collections::HashSet<String>,
+) -> Vec<DiscordBotLaunchConfig> {
+    if !configured.is_empty() {
         let mut configs = configured
             .iter()
             .filter(|bot| agent_bot_names.contains(&bot.name))
-            .map(|bot| DiscordBotLaunchConfig {
-                hash_key: discord_token_hash(&bot.token),
-                token: bot.token.clone(),
-                provider: bot.provider.clone().unwrap_or(ProviderKind::Claude),
+            .map(|bot| {
+                let provider = bot.provider.clone().unwrap_or(ProviderKind::Claude);
+                DiscordBotLaunchConfig {
+                    hash_key: discord_token_hash(&bot.token),
+                    token: bot.token.clone(),
+                    provider,
+                }
             })
             .collect::<Vec<_>>();
         configs.sort_by(|left, right| left.hash_key.cmp(&right.hash_key));
