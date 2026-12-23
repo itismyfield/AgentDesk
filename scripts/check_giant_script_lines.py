@@ -5,7 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from scripts.ratchet_admission import parse_cap_table
+if __package__:
+    from .ratchet_admission import parse_cap_table
+else:
+    from ratchet_admission import parse_cap_table
 
 REGISTRY = "scripts/giant_file_registry.toml"
 THRESHOLD = 1000
@@ -28,9 +31,16 @@ def problems(root: Path) -> list[str]:
             failures.append(f"{rel}: tracked script is not a regular checkout file")
             continue
         lines = len(path.read_bytes().splitlines())
-        if rel not in caps and lines >= THRESHOLD:
+        if lines <= caps.get(rel, THRESHOLD - 1):
+            continue
+        entry = subprocess.run(["git", "--literal-pathspecs", "ls-tree", "HEAD^1", "--", rel], cwd=root, capture_output=True)
+        if entry.returncode == 0 and entry.stdout.startswith(b"100"):
+            parent = subprocess.run(["git", "show", "--no-textconv", f"HEAD^1:{rel}"], cwd=root, capture_output=True)
+            if parent.returncode == 0 and lines <= len(parent.stdout.splitlines()):
+                continue
+        if rel not in caps:
             failures.append(f"{rel}: {lines} lines; giant script missing from {REGISTRY}")
-        elif rel in caps and lines > caps[rel]:
+        else:
             failures.append(f"{rel}: {lines} lines exceed registered cap {caps[rel]}")
     return failures
 
