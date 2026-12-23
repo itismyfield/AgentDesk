@@ -484,10 +484,14 @@ mod ticketless_run {
         }
 
         fn own(&mut self) {
+            self.joined("own");
+        }
+
+        fn joined(&mut self, id: &str) {
             self.queue("enqueue", json!({"content":FRAME}));
             self.queue("dequeue", json!({}));
-            self.row(json!({"type":"user", "uuid":"own", "message":{"content":FRAME}}));
-            self.answer("own-answer", "user reply");
+            self.row(json!({"type":"user", "uuid":id, "message":{"content":FRAME}}));
+            self.answer(&format!("{id}-answer"), "user reply");
             self.close();
         }
 
@@ -584,7 +588,7 @@ mod ticketless_run {
     ) -> (Fixture, Script, String) {
         let target = json!({"host":"herdr", "owner":"fixture-pane", "root":root, "execution_nonce":"incarnation-1"});
         bound_herdr_session(shared, channel, &target).await;
-        sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)")
+        sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING")
             .bind(AGENT)
             .execute(pool)
             .await
@@ -606,6 +610,57 @@ mod ticketless_run {
         inflight::save_inflight_state(&row).unwrap();
         let turn = crate::db::turns::discord_turn_id(channel, row.user_msg_id);
         (fixture, script, turn)
+    }
+
+    async fn stored_by_an_older_build(
+        script: &mut Script,
+        pool: &sqlx::PgPool,
+        channel: u64,
+    ) -> String {
+        script.row(json!({"type":"user", "uuid":"old", "message":{"content":"이전 입력"}}));
+        script.answer("old-answer", "old reply");
+        let closed = script.close();
+        let turn = crate::db::turns::discord_turn_id(channel, 7);
+        sqlx::query(
+            "INSERT INTO session_transcripts
+                 (turn_id, channel_id, user_message, assistant_message, created_at)
+             VALUES ($1, $2, '이전 입력', 'old reply', $3)",
+        )
+        .bind(&turn)
+        .bind(channel.to_string())
+        .bind(closed)
+        .execute(pool)
+        .await
+        .unwrap();
+        turn
+    }
+
+    fn resume_into(capture: &SupplyCapture, path: &Path) {
+        use crate::services::tui_o::writer::binding::{BindingCause, BindingRecord, BindingTarget};
+        let mut events = capture.bindings.events.lock().unwrap();
+        let mut event = events[0].clone();
+        event.seq += 1;
+        let BindingRecord::Bound {
+            old, new, cause, ..
+        } = &mut event.record
+        else {
+            panic!("the first event binds a file");
+        };
+        let BindingTarget::Source(left) = new.clone() else {
+            panic!("the first event names its file");
+        };
+        let metadata = path.metadata().unwrap();
+        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
+        *new = BindingTarget::Source(crate::services::tui_o::shadow::SourceId {
+            path: path.to_path_buf(),
+            dev,
+            ino,
+            ..left.clone()
+        });
+        (*old, *cause) = (Some(left), BindingCause::Resume);
+        let seq = event.seq;
+        events.push(event);
+        capture.bindings.notice.send_replace(seq);
     }
 
     #[tokio::test]
@@ -774,21 +829,7 @@ mod ticketless_run {
         let mut script = empty_script(&dir, channel);
         let run = |id: &str| format!("claude-run:{channel}:{id}");
 
-        script.row(json!({"type":"user", "uuid":"old", "message":{"content":"이전 입력"}}));
-        script.answer("old-answer", "old reply");
-        let closed = script.close();
-        let old_turn = crate::db::turns::discord_turn_id(channel, 7);
-        sqlx::query(
-            "INSERT INTO session_transcripts
-                 (turn_id, channel_id, user_message, assistant_message, created_at)
-             VALUES ($1, $2, '이전 입력', 'old reply', $3)",
-        )
-        .bind(&old_turn)
-        .bind(channel.to_string())
-        .bind(closed)
-        .execute(&pool)
-        .await
-        .unwrap();
+        let old_turn = stored_by_an_older_build(&mut script, &pool, channel).await;
         let (fixture, mut script, user_turn) =
             joined_after(&shared, &pool, &dir, (channel, message), script).await;
         script.rows = 240;
@@ -836,6 +877,78 @@ mod ticketless_run {
             .map(|row| row.2)
             .collect();
         assert_eq!(replies, ["routine reply"]);
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_synthetic_input_repeats_no_old_turn_and_loses_no_unsaved_notice_pg() {
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
+        let channel = 10_376_013;
+        let run = |id: &str| format!("claude-run:{channel}:{id}");
+        let mut script = empty_script(&dir, channel);
+        let old_turn = stored_by_an_older_build(&mut script, &pool, channel).await;
+        script.notified("unsaved");
+        let synthetic = (1_u64 << 63) + channel;
+        let (fixture, mut script, own_turn) =
+            joined_after(&shared, &pool, &dir, (channel, synthetic), script).await;
+        script.own();
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("synthetic-writer"), true);
+        poll_until_stored(&mut capture, &shared, &pool, &own_turn).await;
+        poll_until_stored(&mut capture, &shared, &pool, &run("unsaved")).await;
+
+        let prefix = std::fs::read(&script.path).unwrap();
+        drop(capture);
+        drop(shared);
+        script.notified("next");
+        let shared = rig.boot(2);
+        let mut capture = SupplyCapture::resume_at(
+            &fixture,
+            &dir.join("synthetic-restarted-writer"),
+            true,
+            prefix.len() as u64,
+            hex::encode(Sha256::digest(&prefix)),
+        );
+        poll_until_stored(&mut capture, &shared, &pool, &run("next")).await;
+        let turns: Vec<_> = stored(&pool).await.into_iter().map(|row| row.0).collect();
+        assert_eq!(turns, [old_turn, run("unsaved"), run("next"), own_turn]);
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_channel_that_resumes_another_channels_session_repeats_no_answer_pg() {
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
+        let (first, second) = (10_376_014, 10_376_015);
+        let (fixture, mut script, first_turn) =
+            joined_turn(&shared, &pool, &dir, (first, first + 1)).await;
+        script.own();
+        script.notified("notice");
+        let noticed = format!("claude-run:{first}:notice");
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("first-writer"), true);
+        poll_until_stored(&mut capture, &shared, &pool, &first_turn).await;
+        poll_until_stored(&mut capture, &shared, &pool, &noticed).await;
+        drop(capture);
+
+        let sent = Utc::now() - chrono::Duration::minutes(20);
+        let message = ((sent.timestamp_millis() - 1_420_070_400_000) as u64) << 22;
+        let (fixture, mut before, second_turn) =
+            joined_turn(&shared, &pool, &dir, (second, message)).await;
+        before.joined("before");
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("second-writer"), true);
+        poll_until_stored(&mut capture, &shared, &pool, &second_turn).await;
+        resume_into(&capture, &script.path);
+        script.notified("after");
+        let after = format!("claude-run:{second}:after");
+        poll_until_stored(&mut capture, &shared, &pool, &after).await;
+
+        let mut turns: Vec<_> = stored(&pool).await.into_iter().map(|row| row.0).collect();
+        let mut once = [first_turn, noticed, second_turn, after];
+        turns.sort();
+        once.sort();
+        assert_eq!(turns, once);
         rig.close().await;
     }
 
