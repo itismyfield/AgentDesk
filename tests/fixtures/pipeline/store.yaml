@@ -7,10 +7,10 @@ workspaces:
     tools_dir: ~/tools/lab
     tools:
       write: {argv: [write.sh]}
-      film: {argv: [film.sh]}
+      film: {params: {sound: [true, false]}, argv: [film.sh]}
       join: {argv: [join.sh], resource: land}
       check: {argv: [check.sh], measures: [score]}
-      batch: {argv: [land.sh, --batch], resource: land, batch_max: 4}
+      batch: {params: {urgent: [true]}, argv: [land.sh, --batch], resource: land, batch_max: 4}
       paint: {argv: [paint.sh], paid: {usd: 2.0}}
 pipelines:
   video:

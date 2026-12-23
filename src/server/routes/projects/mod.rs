@@ -4,7 +4,7 @@ pub(super) mod runs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::{Extension, Json};
 use poise::serenity_prelude::{self as serenity, ChannelId};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres};
@@ -28,7 +28,7 @@ use crate::db::projects::{
     self, Cause, Project, ProjectError, ProjectInput, StopMode, conflict, control, evals, events,
     invalid, missing, pipelines,
 };
-use crate::domain::pipeline::{Catalog, Owner};
+use crate::domain::pipeline::{Catalog, Owner, Tool};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::{
@@ -206,10 +206,20 @@ pub async fn workspaces(scope: Scope) -> Reply {
     ok(json!({"workspaces": listed.collect::<Vec<_>>()}))
 }
 
-pub async fn tools(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
-    let tools = &scope.workspace(&id)?.tools;
-    let resources = &scope.config.projects.resources;
-    Ok(ok(json!({"tools": tools, "resources": resources})))
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorkspaceToolsResponse<'a> {
+    tools: &'a BTreeMap<String, Tool>,
+    resources: &'a BTreeMap<String, u32>,
+}
+
+pub async fn tools(scope: Scope, Path(id): Path<String>) -> AppResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    Ok(Json(WorkspaceToolsResponse {
+        tools: &scope.workspace(&id)?.tools,
+        resources: &scope.config.projects.resources,
+    })
+    .into_response())
 }
 
 pub async fn list(scope: Scope) -> AppResult<Reply> {
@@ -277,18 +287,40 @@ async fn current(scope: &Scope, id: &str) -> AppResult<pipelines::Revision> {
     current.map_err(error)
 }
 
-pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
-    Ok(ok(json!({"pipeline": current(&scope, &id).await?})))
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PipelineResponse {
+    pipeline: pipelines::Revision,
 }
 
-pub async fn revisions(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
-    let listed = pipelines::history(&scope.pool, &id).await.map_err(error)?;
-    Ok(ok(json!({"revisions": listed})))
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PipelineRevisionsResponse {
+    revisions: Vec<pipelines::Revision>,
 }
 
-pub async fn revision(scope: Scope, Path((id, n)): Path<(String, i64)>) -> AppResult<Reply> {
+pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
+    Ok(Json(PipelineResponse {
+        pipeline: current(&scope, &id).await?,
+    }))
+}
+
+pub async fn revisions(
+    scope: Scope,
+    Path(id): Path<String>,
+) -> AppResult<Json<PipelineRevisionsResponse>> {
+    let revisions = pipelines::history(&scope.pool, &id).await.map_err(error)?;
+    Ok(Json(PipelineRevisionsResponse { revisions }))
+}
+
+pub async fn revision(
+    scope: Scope,
+    Path((id, n)): Path<(String, i64)>,
+) -> AppResult<Json<PipelineResponse>> {
     let found = pipelines::get(&mut *scope.conn().await?, &id, n).await;
-    Ok(ok(json!({"pipeline": found.map_err(error)?})))
+    Ok(Json(PipelineResponse {
+        pipeline: found.map_err(error)?,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -306,17 +338,14 @@ pub async fn save(
     Author(actor): Author,
     Path(id): Path<String>,
     body: Body<Save>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<pipelines::Saved>> {
     let body = strict_body(body)?;
     let project = scope.project(&id).await?;
     scope.check(&project.workspace_id, &body.definition).await?;
     let reason = explained(&body.reason)?;
     let (wanted, definition) = ((body.expected_revision, body.dry_run), &body.definition);
     let saved = pipelines::save(&scope.pool, &id, wanted, definition, &actor, reason).await;
-    Ok(ok(json!({
-        "dry_run": body.dry_run, "revision": saved.map_err(error)?.pipeline_revision,
-        "moved_items": 0, "repinned_items": 0,
-    })))
+    Ok(Json(saved.map_err(error)?))
 }
 
 fn explained(reason: &str) -> AppResult<&str> {
