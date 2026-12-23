@@ -183,7 +183,7 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
             return Some(metadata && (close_confirmed || (!require_close && !closed)));
         }
         let closing = row.kind.reply_close();
-        if !closing && !row.idle_metadata() {
+        if !closing && !row.preserves_turn_end() {
             if !row.opens_turn() {
                 row.note_unlisted();
             }
@@ -509,6 +509,10 @@ impl<'a> ClaudeRecord<'a> {
         self.kind == Kind::Assistant
             && self.message["stop_reason"] == "end_turn"
             && !self.requests_tool()
+    }
+
+    pub(crate) fn preserves_turn_end(self) -> bool {
+        self.idle_metadata() || (self.kind == Kind::Other && IdleCompaction::bookkeeping(self))
     }
 
     pub(crate) fn idle_metadata(self) -> bool {

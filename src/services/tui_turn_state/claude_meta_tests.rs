@@ -503,6 +503,8 @@ fn provider_drift_suffix_preserves_only_completed_turns() {
             .collect();
     let read = |prefix: &[&str], tail: &[&str]| read_both(&[prefix, tail].concat());
     assert_eq!(read(&[END_TURN], &suffix), (Idle, Idle));
+    let unknown_system = r#"{"type":"system","subtype":"future-bookkeeping"}"#;
+    assert_eq!(read(&[END_TURN, unknown_system], &suffix), (Idle, Idle));
     let metadata = &suffix[1..];
     assert_eq!(read(&[], metadata), (Unknown, Unknown));
     assert_eq!(read(&[END_TURN], metadata), (Idle, Unknown));
