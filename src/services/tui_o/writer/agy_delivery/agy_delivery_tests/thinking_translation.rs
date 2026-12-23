@@ -507,6 +507,48 @@ async fn resumed_turn_translates_restart_backlog_and_resumed_thought_once() {
     }
 }
 
+#[tokio::test]
+async fn first_recovery_after_terminal_translates_both_existing_and_new_receipts() {
+    let (release, waiting) = tokio::sync::watch::channel(false);
+    let _live = translate_with(post(async move |Json(body): Json<Value>| {
+        let mut waiting = waiting.clone();
+        waiting.wait_for(|released| *released).await.unwrap();
+        let second = body["prompt"].as_str().unwrap().contains(SECOND);
+        Json(json!({"content": if second { SECOND_KO } else { KOREAN }}))
+    }))
+    .await;
+    let mut turn = Resumed::new().await;
+    let original = messages(&turn.port)[0].0;
+    turn.effects.queued.set(true);
+    turn.write_second().await;
+    turn.proceed();
+    await_within(&mut turn.running, WAIT_CAP)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        turn.recorded("Part one. Part two.")
+            .await
+            .terminal
+            .is_some()
+    );
+    await_within(turn.settle(), WAIT_CAP).await;
+    assert_eq!(
+        (turn.effects.releases.get(), turn.effects.claims.get()),
+        (1, 1)
+    );
+    assert_eq!(turn.thoughts(), [ENGLISH, SECOND]);
+    let mut expected = messages(&turn.port);
+    assert_eq!(expected[0].0, original);
+    assert_eq!(expected[2].1, "Part one. Part two.");
+    expected[0].1 = thought(KOREAN);
+    expected[1].1 = thought(SECOND_KO);
+    release.send(true).unwrap();
+    turn.shows(KOREAN).await;
+    turn.shows(SECOND_KO).await;
+    assert_eq!(messages(&turn.port), expected);
+}
+
 async fn delayed_translation(
     slow: &'static str,
     translated: &'static str,
