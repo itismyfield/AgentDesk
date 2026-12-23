@@ -46,6 +46,7 @@ class TurnSummaryTests(unittest.TestCase):
         "-# ⏱️ 1초 (19:14) · high, fast",
         "-# ⏹ 중단 · 12초 (19:06) · Claude Opus 4.7 (high) · 📦 41%",
         "-# ⚠️ 오류 (19:07)",
+        "-# ⏱️ 52초 (19:09)\n-# 5h 0% (0h 9m, 23:00)\n-# (최근 대화 3개를 읽어들였습니다)",
     )
 
     def test_canonical_outcome_duration_and_context_matrix_is_recognized(self):

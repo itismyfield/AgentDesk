@@ -111,7 +111,7 @@ async fn persist_context_boundary_tx(
     }
     sqlx::query(concat!(
         "WITH frontier AS (
-             SELECT COALESCE(MAX(id), 0) AS through_id, $2::jsonb->>'kind' <> 'resume_failed' AS clearing
+             SELECT COALESCE(MAX(id), 0) AS through_id, $2::jsonb->>'kind' = 'cleared' AS clearing
              FROM session_transcripts WHERE channel_id = $1
          )
          INSERT INTO channel_session_clear_boundaries AS boundary
@@ -135,7 +135,7 @@ async fn persist_context_boundary_tx(
                    'previous_session', COALESCE(NULLIF(EXCLUDED.recent_context->'previous_session', 'null'::jsonb),
                                                 boundary.recent_context->'previous_session'))
                || CASE WHEN EXCLUDED.clear_generation = 0
-                        AND (boundary.recent_context->>'kind' <> 'resume_failed'
+                        AND (boundary.recent_context->>'kind' = 'cleared'
                              OR boundary.recent_context->>'carry_clear' = 'true')
                        THEN jsonb_build_object('carry_clear', true) ELSE '{}'::jsonb END
                ELSE '{}'::jsonb END"
@@ -178,7 +178,7 @@ pub async fn fetch_recent_channel_prompt_context(
              WHERE transcript.channel_id = $1 AND transcript.channel_context
                AND BTRIM(transcript.user_message) <> ''
                AND BTRIM(transcript.assistant_message) <> ''
-               AND CASE WHEN scope.recent_context->>'kind' <> 'resume_failed'
+               AND CASE WHEN scope.recent_context->>'kind' = 'cleared'
                           OR scope.recent_context->>'carry_clear' = 'true'
                    THEN transcript.id <= scope.cleared_through_id
                    ELSE (scope.cleared_through_id IS NULL OR transcript.id > scope.cleared_through_id)

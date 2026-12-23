@@ -171,3 +171,25 @@ fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
     assert!(old.derive_with_version(&start, 11).is_empty());
     assert!(old.derive_with_version(&own, 11).is_empty());
 }
+
+#[test]
+fn only_the_first_turn_after_a_context_restore_reports_its_pair_count() {
+    const RESTORED: u64 = 8_452_007;
+    let at = |seconds| {
+        (chrono::Utc::now() + chrono::Duration::seconds(seconds))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let mut derive =
+        UnitDeriver::new(RESTORED, ShadowProvider::Codex).with_turn_summary(inputs(None));
+    let mut turn = |id: &str, seconds: i64| {
+        derive.derive(&event("task_started", Some(id), Some(&at(seconds))));
+        derive.derive(&codex_body(&format!("{id}-answer")));
+        let work = derive.derive(&event("task_complete", Some(id), Some(&at(seconds + 1))));
+        summaries(&work)[0].payload.clone()
+    };
+    crate::services::turn_summary_line::recovery::publish("codex", RESTORED, 3);
+    let line = "\n-# (최근 대화 3개를 읽어들였습니다)";
+    assert!(!turn("older", -60).contains(line));
+    assert!(turn("first", 10).ends_with(line));
+    assert!(!turn("second", 20).contains("최근 대화"));
+}
