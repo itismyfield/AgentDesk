@@ -1664,3 +1664,85 @@ mod s1a {
         }
     }
 }
+
+#[tokio::test]
+async fn dashboard_tracks_turn_presence_despite_stale_last_tool_pg() {
+    use crate::server::routes::{api_transport_tests::pg_route_state, domains};
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+    use adk_discord::services::discord::turn_presence::supervisor::{
+        Supervisor,
+        tests::{BUSY, Fake, IDLE, tick_settled},
+    };
+
+    const CHANNEL: u64 = 7_651_001;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = CHANNEL.to_string();
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "presence", Some(&channel), None)
+        .await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, instance_id, agent_id, provider, thread_channel_id,
+                               status, last_heartbeat, last_tool_at)
+         VALUES ('remote7651:AgentDesk-claude-pane', 'fixture', 'presence', 'claude', $1,
+                 'turn_active', NOW(), NOW() - INTERVAL '1 day')",
+    )
+    .bind(channel)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = pg_route_state(pool, None);
+    let app = domains::runtime::router(state.clone())
+        .merge(domains::agents::router(state.clone()))
+        .with_state(state);
+    let _confirmed = TestConfirmation::new(CHANNEL);
+    let source = Fake::new(&[CHANNEL], BUSY);
+    let mut supervisor = Supervisor::new(source.clone());
+    supervisor.presence(CHANNEL);
+    let mut observed = Vec::new();
+    for reading in [BUSY, IDLE] {
+        source.set(CHANNEL, reading);
+        tick_settled(&supervisor, CHANNEL).await;
+        let mut values = Vec::new();
+        for uri in [
+            "/agents",
+            "/agents/presence/turn",
+            "/sessions",
+            "/dispatched-sessions?view=live",
+            "/agents/diag/presence",
+        ] {
+            let (status, body) = get(&app, uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri} {body}");
+            values.push(body);
+        }
+        observed.push(json!([
+            values[0]["agents"][0]["visual_status_code"],
+            values[1]["turn_presence"]["activity"],
+            values[1]["status"],
+            values[2]["sessions"][0]["status"],
+            values[3]["sessions"][0]["status"],
+            values[4]["visual_status_code"],
+        ]));
+    }
+    assert_eq!(
+        observed,
+        [
+            json!([
+                "active",
+                "busy",
+                "turn_active",
+                "turn_active",
+                "turn_active",
+                "active"
+            ]),
+            json!([
+                "idle-no-pending",
+                "idle",
+                "idle",
+                "idle",
+                "idle",
+                "idle-no-pending"
+            ]),
+        ]
+    );
+}

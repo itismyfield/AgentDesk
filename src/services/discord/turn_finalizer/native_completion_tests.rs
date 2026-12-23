@@ -2513,7 +2513,7 @@ async fn native_claude_tool_offsets_persist_pg() {
 async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::turn_view_reconciler::{
-        note_intake_turn_cleared, note_intake_turn_completed, sweep_orphan_tui_anchor_reactions,
+        note_intake_turn_cleared, note_intake_turn_completed,
     };
     use crate::services::tui_o::cutover::test_override::force_channels;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
@@ -2563,11 +2563,6 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
     assert!(refused(row.channel_id, "after", Some(api.http.clone())).is_none());
     let cleared = on_disk(row.channel_id).is_none();
     for _ in 0..3 {
-        await_within(
-            sweep_orphan_tui_anchor_reactions(&shared, &ProviderKind::Claude),
-            WAIT_CAP,
-        )
-        .await;
         // A late watcher commit can carry the captured turn after the native row is gone.
         assert!(
             await_within(

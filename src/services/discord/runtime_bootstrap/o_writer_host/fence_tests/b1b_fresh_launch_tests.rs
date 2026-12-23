@@ -170,7 +170,7 @@ pub(in crate::services::discord::runtime_bootstrap::o_writer_host) fn input() ->
             turn_kind: TurnKind::Foreground,
             preserve_on_cancel: false,
         },
-        IntakeOrigin::QueuedDrain(None),
+        IntakeOrigin::QueuedDrain((std::time::Instant::now(), None)),
     )
 }
 

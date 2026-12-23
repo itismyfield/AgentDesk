@@ -158,7 +158,6 @@ pub(super) async fn actual_fresh_exit(
                     effort: None,
                     allowed_tools: &[],
                     fast_mode: None,
-                    goals: None,
                     compact_token_limit: None,
                     cancel: Some(actor.clone()),
                     bootstrap: false,
