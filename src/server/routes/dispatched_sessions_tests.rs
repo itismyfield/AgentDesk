@@ -2355,6 +2355,15 @@ impl ExternalPane {
         }
         record
     }
+
+    fn talks_in(root: &std::path::Path, sid: &str) -> std::path::PathBuf {
+        use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
+        let active = root.join("sessions").join(format!("{PROVIDER}.json"));
+        std::fs::create_dir_all(active.parent().unwrap()).unwrap();
+        let row = serde_json::json!({"pid": PROVIDER, "startedAt": 1_002_500, "sessionId": sid});
+        std::fs::write(&active, row.to_string()).unwrap();
+        active
+    }
 }
 
 struct ExternalProgram {
@@ -2470,10 +2479,18 @@ fn an_external_claude_is_named_only_by_its_own_process() {
 
     external.run(Ok(outside.clone()), &["claude"]);
     assert_eq!(pane(), Ok(SID.to_owned()));
-    assert_eq!(
-        external.probe(ExternalTarget::Session(SID)),
-        Ok(SID.to_owned())
-    );
+    let spelled = uuid::Uuid::parse_str(SID).unwrap();
+    for wanted in [
+        SID.to_owned(),
+        spelled.simple().to_string(),
+        spelled.urn().to_string(),
+    ] {
+        assert_eq!(
+            external.probe(ExternalTarget::Session(&wanted)),
+            Ok(SID.to_owned()),
+            "{wanted}"
+        );
+    }
     assert_eq!(
         external.probe(ExternalTarget::Session(OTHER)),
         Err(ProbeRefusal::SessionNotUnique),
@@ -2513,9 +2530,11 @@ fn an_external_claude_is_named_only_by_its_own_process() {
 
 #[test]
 fn an_external_codex_child_rollout_is_never_its_parent() {
+    use crate::services::codex_tui::rollout_index::{cached_indexed_rollouts, descendants};
     use crate::services::session_host::herdr::external_probe::{ExternalTarget, ProbeRefusal};
     use crate::services::session_host::herdr_socket_rig_tests::PANE;
     use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
 
     const PARENT: &str = "82650000-0000-4000-8000-000000000011";
     const CHILD: &str = "82650000-0000-4000-8000-000000000012";
@@ -2541,13 +2560,28 @@ fn an_external_codex_child_rollout_is_never_its_parent() {
     assert_eq!(pane(), Err(ProbeRefusal::TranscriptUnproven));
     let _parent = open(PARENT, None);
     assert_eq!(pane(), Ok(PARENT.to_owned()));
+
+    let root = home.join("sessions");
+    let child = day.join(format!("rollout-{CHILD}.jsonl"));
+    let mode = |mode| {
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    std::fs::write(&child, std::fs::read(&child).unwrap()).unwrap();
+    mode(0o000);
+    cached_indexed_rollouts(&root);
+    assert!(descendants(&root, PARENT).is_err(), "an unreadable child");
+    mode(0o644);
+    assert_eq!(
+        descendants(&root, PARENT).unwrap(),
+        vec![(CHILD.to_owned(), child)],
+        "a child read again after a failed read"
+    );
 }
 
 #[test]
 fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
     use crate::db::dispatched_sessions::hosted_execution::external::{AdoptRow, adopt_external_pg};
     use crate::services::session_host::HerdrMutation;
-    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
     use crate::services::tui_o::ownership::execution;
 
     const THREAD: u64 = 826_571;
@@ -2585,6 +2619,7 @@ fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
             let read =
                 || execution::read_observation(&pool, "claude", THREAD, EXTERNAL_NODE, || Ok(true));
 
+            let active = ExternalPane::talks_in(&root, SID);
             assert!(matches!(read().await, Ok(Some(_))));
             external.rig.serve_as(&[8]);
             assert!(
@@ -2594,16 +2629,20 @@ fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
             external.rig.serve_as(&[7]);
             assert!(matches!(read().await, Ok(Some(_))));
 
-            let sessions = root.join("sessions");
-            std::fs::create_dir_all(&sessions).unwrap();
-            let moved = serde_json::json!({"pid": PROVIDER, "startedAt": 1_002_500,
-                "sessionId": "82650000-0000-4000-8000-000000000072"});
-            std::fs::write(sessions.join(format!("{PROVIDER}.json")), moved.to_string()).unwrap();
+            let target = session_host::herdr_endpoints().target(&record).unwrap();
+            target.pin(HerdrMutation::Cancel).unwrap();
+            std::fs::remove_file(active).unwrap();
+            assert!(
+                matches!(read().await, Err(error) if error.temporary),
+                "nothing names the conversation the process runs"
+            );
+            assert!(target.pin(HerdrMutation::Cancel).is_err());
+
+            ExternalPane::talks_in(&root, "82650000-0000-4000-8000-000000000072");
             assert!(
                 matches!(read().await, Ok(Some(_))),
                 "its output still drains"
             );
-            let target = session_host::herdr_endpoints().target(&record).unwrap();
             assert!(
                 target.pin(HerdrMutation::Cancel).is_err(),
                 "no key reaches another conversation"
@@ -2650,6 +2689,81 @@ async fn a_pane_of_a_managed_execution_is_never_adopted_pg() {
 }
 
 const NONCE_P: &str = "82650000000000000000000000000071";
+
+#[tokio::test]
+async fn an_input_routed_before_the_release_is_not_kept_after_it_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::external::{
+        AdoptRow, adopt_external_pg, load_external_by_thread_pg,
+    };
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        custody, output::tests::payload, plan::retire_external,
+    };
+
+    const SID: &str = "82650000-0000-4000-8000-000000000093";
+    const THREAD: u64 = 826_593;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
+    let transcript = root.join(format!("projects/work/{SID}.jsonl"));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    sqlx::query(
+        "INSERT INTO agents(id, name, provider) VALUES('custody-agent', 'custody', 'claude')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let record = adopted_record(&root, &transcript, (THREAD, SID, NONCE_P));
+    let row = AdoptRow {
+        session_key: "claude/hash/test-node:released",
+        agent_id: None,
+        cwd: "/work",
+        record: &record,
+    };
+    adopt_external_pg(&pool, row, async { Ok(()) })
+        .await
+        .unwrap()
+        .unwrap();
+    let thread = THREAD.to_string();
+    let stage = |message: &'static str| {
+        let (pool, thread) = (pool.clone(), thread.clone());
+        async move {
+            let input = payload(&thread, message, EXTERNAL_NODE);
+            let request = custody::StageRequest {
+                payload: &input,
+                home_revision: 0,
+                wait_generation: Some(1),
+                grace_seconds: 0,
+            };
+            custody::stage(&pool, request).await
+        }
+    };
+    let kept = || {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT count(*) FILTER (WHERE routing_state = 'held'),
+                    count(*) FILTER (WHERE user_msg_id = '90002')
+             FROM intake_outbox WHERE channel_id = $1",
+        )
+        .bind(&thread)
+        .fetch_one(&pool)
+    };
+
+    stage("90001").await.unwrap();
+    assert_eq!(kept().await.unwrap(), (1, 0), "a bound thread takes input");
+    let observed = load_external_by_thread_pg(&pool, &thread)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retire_external(&pool, &observed, NONCE_P, "unbound").await,
+        Ok(true)
+    );
+    assert!(stage("90002").await.is_err());
+    assert_eq!(kept().await.unwrap(), (0, 0), "nothing waits for a release");
+    pool.close().await;
+    db.drop().await;
+}
 
 #[test]
 fn adopted_parent_child_output_exactly_once() {
@@ -2716,6 +2830,7 @@ fn adopted_parent_child_output_exactly_once() {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
             let external = ExternalPane::start();
+            ExternalPane::talks_in(&root, SID);
             let record = external.runs(adopted_record(&root, &transcript, (THREAD, SID, NONCE)));
             let rival = external.runs(adopted_record(&root, &transcript, (NEXT, SID, RIVAL_NONCE)));
             let adopt = |record: &HostedExecution| {

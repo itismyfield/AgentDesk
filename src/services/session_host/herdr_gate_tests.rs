@@ -309,8 +309,19 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
     };
     use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
     use crate::services::session_host::adopted as registered;
-    const TRANSCRIPT: &str = "/home/operator/.claude/projects/work/s.jsonl";
+    const SID: &str = "82650000-0000-4000-8000-000000000021";
+    const NEXT: &str = "82650000-0000-4000-8000-000000000022";
     let rig = &rig();
+    let home = crate::config::runtime_root().unwrap().join("claude-home");
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    let talks_in = |sid: &str| {
+        let row = json!({"pid": PROVIDER, "startedAt": 1_002_500, "sessionId": sid});
+        let active = home.join("sessions").join(format!("{PROVIDER}.json"));
+        std::fs::write(active, row.to_string()).unwrap();
+    };
+    talks_in(SID);
+    let transcript = home.join(format!("projects/work/{SID}.jsonl"));
+    let transcript = transcript.display().to_string();
     std::fs::remove_file(marker_path()).unwrap();
     use crate::db::dispatched_sessions::hosted_execution::HostedOwnership;
     use crate::db::dispatched_sessions::hosted_execution::{AdoptedSource, ExternalAdoption};
@@ -321,13 +332,13 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
     };
     let mut adopted = stored(&rig.server, HostedState::Bound);
     adopted.expected.as_mut().unwrap().provenance = "external_adoption:ppid+env;exec=?".into();
-    adopted.source_ref.initial_source = Some(TRANSCRIPT.into());
+    adopted.source_ref.initial_source = Some(transcript.clone());
     adopted.ownership = HostedOwnership::ExternalOwned(ExternalAdoption {
-        provider_session_id: "s".into(),
-        transcript_path: TRANSCRIPT.into(),
+        provider_session_id: SID.into(),
+        transcript_path: transcript.clone(),
         parent: AdoptedSource {
-            session_id: "s".into(),
-            path: TRANSCRIPT.into(),
+            session_id: SID.into(),
+            path: transcript,
             file: (1, 1),
             delivery_start: 0,
             prefix_hash: "hash".into(),
@@ -427,6 +438,16 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
     assert_eq!(rig.server.sends().len(), sent + 3, "no write after closing");
     closing.reopen();
     drop(closing);
+
+    herdr(&external).pin(Mutation::Cancel).unwrap();
+    talks_in(NEXT);
+    let _ = herdr(&external).interrupt();
+    assert_eq!(
+        rig.server.sends().len(),
+        sent + 3,
+        "the pane moved to another conversation after the key was judged"
+    );
+    talks_in(SID);
 
     herdr(&external).pin(Mutation::Cancel).unwrap();
     runtime.block_on(async {
