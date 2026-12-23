@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use serenity::{ChannelId, ChannelType, MessageId};
 use tokio::sync::Mutex;
 
-use super::placeholder_live_events::render_subagent_done_summary;
+use super::placeholder_live_events::{render_subagent_done_summary, render_subagent_usage};
 use super::session_runtime::timed_channel_read;
 use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
@@ -162,7 +162,9 @@ pub(super) async fn has_output_starter(
     if read.ok().and_then(|read| read.guild()?.owner_id) != Some(bot) {
         return false;
     }
-    super::thread_api::has_output_starter(http, bot, parent, thread).await
+    super::thread_api::starter_source(http, bot, parent, thread)
+        .await
+        .is_some()
 }
 
 pub(super) fn start_observing() {
@@ -251,6 +253,7 @@ struct Agent {
 }
 
 struct View {
+    source: ChannelId,
     title: String,
     status: &'static str,
     detail: String,
@@ -261,7 +264,9 @@ impl View {
     fn message(&self) -> DiscordMessage {
         let (title, status, detail) = (&self.title, self.status, &self.detail);
         let text = format!("**{title}**\n-# {LABEL} · {status} · {detail}");
-        let button = self.connected.map(connect_row);
+        let button = self
+            .connected
+            .map(|connected| connect_row(format!("{CONNECT}:{}", self.source), connected));
         status_panel_orphan_store::subagent_message(&text, status, button)
     }
 
@@ -383,10 +388,13 @@ impl Tail {
                     ..Agent::default()
                 });
                 child.refresh(http, path, &agent).await?;
-                if resumed {
-                    child.finish(http, "알 수 없음", None).await?;
+                if resumed && child.running.is_some() {
+                    child.finish(http, "알 수 없음", None, true).await?;
                 }
                 if child.running.is_none() {
+                    if let Some(run) = child.early.take() {
+                        run.forget();
+                    }
                     let description = if description.is_none() && child.description.is_empty() {
                         let (path, agent) = (path.to_owned(), agent.clone());
                         tokio::task::spawn_blocking(move || child_description(&path, &agent))
@@ -437,8 +445,7 @@ impl Tail {
                 let Some(child) = id.and_then(|id| self.agents.get_mut(id)) else {
                     return Ok(());
                 };
-                let early = child.early.as_ref().filter(|_| waiting);
-                let Some(run) = child.running.as_ref().or(early) else {
+                let Some(run) = child.running.as_ref().or(child.early.as_ref()) else {
                     return Ok(());
                 };
                 if at < run.source.launched
@@ -457,9 +464,8 @@ impl Tail {
                     return child.wait(http).await;
                 }
                 child
-                    .finish(http, terminal_status(success), summary)
+                    .finish(http, terminal_status(success), summary, true)
                     .await?;
-                child.early = None;
                 self.completed_notice_ids.extend(notice_uuid);
             }
         }
@@ -481,6 +487,16 @@ impl Running {
         let mut view = self.view.lock().await;
         (view.status, view.detail) = (status, detail);
         view.edit(http, (self.channel, self.message)).await
+    }
+
+    fn forget(&self) {
+        if let Some(hash) = &self.token_hash {
+            status_panel_orphan_store::forget_subagent_card(
+                hash,
+                self.channel.get(),
+                self.message.get(),
+            );
+        }
     }
 
     fn record(&self) {
@@ -517,7 +533,9 @@ impl Agent {
             .map_err(std::io::Error::other)?;
             run.child = child;
             if let Some(success) = status {
-                return self.finish(http, terminal_status(success), None).await;
+                return self
+                    .finish(http, terminal_status(success), None, false)
+                    .await;
             }
         }
         Ok(())
@@ -528,21 +546,26 @@ impl Agent {
         http: &serenity::Http,
         status: &'static str,
         summary: Option<SubagentSummary>,
+        confirmed: bool,
     ) -> serenity::Result<()> {
-        if let Some(run) = &self.running {
+        if let Some(run) = self.running.as_ref().or(self.early.as_ref()) {
             let elapsed = (Utc::now() - run.source.launched).to_std().ok();
             let mut summary = summary.unwrap_or_default();
             summary.duration_secs = summary.duration_secs.or(elapsed.map(|time| time.as_secs()));
-            let detail = render_subagent_done_summary(&summary).unwrap_or_default();
-            run.show(http, status, detail).await?;
-            if let Some(hash) = &run.token_hash {
-                status_panel_orphan_store::forget_subagent_card(
-                    hash,
-                    run.channel.get(),
-                    run.message.get(),
-                );
+            let detail = if status == "완료" {
+                render_subagent_done_summary(&summary)
+            } else {
+                render_subagent_usage(&summary)
             }
-            self.early = self.running.take();
+            .unwrap_or_default();
+            let exists = run.show(http, status, detail).await?;
+            if confirmed || !exists {
+                run.forget();
+                self.running = None;
+                self.early = None;
+            } else {
+                self.early = self.running.take();
+            }
             self.final_flush = true;
         }
         Ok(())
@@ -570,11 +593,7 @@ impl Agent {
     ) -> serenity::Result<(ChannelId, MessageId, SharedView)> {
         let mut target = http.get_channel(source).await?;
         if let serenity::Channel::Guild(channel) = &target
-            && matches!(
-                channel.kind,
-                ChannelType::PublicThread | ChannelType::NewsThread
-            )
-            && let Some(parent) = channel.parent_id
+            && let Some(parent) = super::thread_api::card_parent(channel)
         {
             let candidate = http.get_channel(parent).await?;
             if matches!(&candidate, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News))
@@ -586,6 +605,7 @@ impl Agent {
         let can_connect = matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
         let title = [self.description.as_str(), LABEL][usize::from(self.description.is_empty())];
         let view = View {
+            source,
             title: title.to_owned(),
             status: "진행 중",
             detail: started(launched),
@@ -604,8 +624,8 @@ fn started(at: DateTime<Utc>) -> String {
     format!("<t:{}:R>", at.timestamp())
 }
 
-fn connect_row(connected: bool) -> Value {
-    let button = serenity::CreateButton::new(CONNECT)
+fn connect_row(id: impl Into<String>, connected: bool) -> Value {
+    let button = serenity::CreateButton::new(id)
         .label(["스레드 연결", "연결됨"][usize::from(connected)])
         .disabled(connected);
     json!({"type": 1, "components": [button]})
@@ -621,7 +641,10 @@ async fn join(http: &serenity::Http, id: CardId, thread: ChannelId, user: sereni
             return view.edit(http, id).await.map(drop);
         }
         let mut old = super::http::channel_message_value(http, id.0, id.1).await?;
-        let row = connect_row(true);
+        let Some((marker, _)) = super::thread_api::connect_button(&old["components"], id.0) else {
+            return Ok(());
+        };
+        let row = connect_row(marker, true);
         match old.pointer_mut("/components/0/components/1") {
             Some(slot) => *slot = row,
             None => old["components"] = json!([row]),

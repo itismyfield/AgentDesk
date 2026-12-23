@@ -778,9 +778,10 @@ pub mod selector_cleanup_tests {
             assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
             assert!(!ids.raw_provider_transcript_growth_proven);
 
-            reset_provider_session_pg(&pool, "host:raw-selector-clear-by-key", false)
+            let cleared = reset_provider_session_pg(&pool, "host:raw-selector-clear-by-key", false)
                 .await
                 .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
+            assert!(cleared.is_some());
             let ids = load_provider_session_ids_pg(
                 &pool,
                 "host:raw-selector-clear-by-key",
@@ -1370,10 +1371,10 @@ pub async fn reset_provider_session_pg(
     pool: &PgPool,
     session_key: &str,
     close_row: bool,
-) -> Result<u64, String> {
+) -> Result<Option<SelectorClear>, String> {
     let (tx, cleared) = clear_session_id_by_key_pg(pool, session_key, close_row).await?;
     tx.commit().await.map_err(|error| error.to_string())?;
-    Ok(u64::from(cleared.is_some()))
+    Ok(cleared)
 }
 
 pub async fn clear_session_id_by_key_pg<'a>(

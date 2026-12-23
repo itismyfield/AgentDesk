@@ -51,7 +51,9 @@ pub(super) async fn component(
 ) -> Result<bool, Error> {
     let delegation = parse_click(&component.data.custom_id);
     #[cfg(unix)]
-    let connect = component.data.custom_id == super::subagent_card::CONNECT;
+    let connect =
+        super::thread_api::connect_source(&component.data.custom_id, component.channel_id)
+            .is_some();
     #[cfg(not(unix))]
     let connect = false;
     if delegation.is_none() && !connect {

@@ -20,19 +20,22 @@ pub async fn finish_provider_reset(
     api_port: u16,
     key: &str,
     close_row: bool,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let Some(pool) = pool else {
         clear_provider_session_id(key, api_port).await;
-        return Ok(());
+        return Ok(None);
     };
     let clear = crate::db::dispatched_sessions::reset_provider_session_pg;
     let affected = clear(pool, key, close_row).await?;
-    if (!close_row || affected == 0)
+    let cleared = |row: crate::db::dispatched_sessions::SelectorClear| row.shared.or(row.raw);
+    let found = affected.is_some();
+    let previous = affected.and_then(cleared);
+    if (!close_row || !found)
         && let Some(legacy_key) = legacy_session_key_from_namespaced(key)
     {
-        clear(pool, &legacy_key, close_row).await?;
+        return Ok(previous.or(clear(pool, &legacy_key, close_row).await?.and_then(cleared)));
     }
-    Ok(())
+    Ok(previous)
 }
 
 /// Save a provider session selector to DB so it survives dcserver restarts.
