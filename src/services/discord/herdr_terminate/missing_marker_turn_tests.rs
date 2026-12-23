@@ -322,6 +322,7 @@ fn mm_retire_wakes_held_writer_and_normal_input_delivers_without_deadlock_pg() {
                 system_prompt: None,
                 model: None,
                 effort: None,
+                fast_mode: None,
                 hook_endpoint: Some(url),
                 cancel: Some(cancel.clone()),
             },
