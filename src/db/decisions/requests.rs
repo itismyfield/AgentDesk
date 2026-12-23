@@ -43,6 +43,7 @@ pub struct NewRequest<'a> {
     pub expires_at: Option<DateTime<Utc>>,
     pub campaign_wait: Option<&'a CampaignWait>,
     pub recipient: Option<&'a str>,
+    pub stage_run_id: Option<Uuid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,8 +95,8 @@ pub async fn create_on_tx(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
              title, context, record_only, images, uploads, expires_at, campaign_wait,
-             recipient_user_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+             recipient_user_id, stage_run_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -114,6 +115,7 @@ pub async fn create_on_tx(
     .bind(new.expires_at)
     .bind(new.campaign_wait.map(sqlx::types::Json))
     .bind(new.recipient)
+    .bind(new.stage_run_id)
     .execute(&mut **tx)
     .await?;
     if inserted.rows_affected() == 0 {
