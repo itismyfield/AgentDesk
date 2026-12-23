@@ -1301,6 +1301,8 @@ impl MigrationDrain {
             }
             SettlementEvent::CompactDrain | SettlementEvent::Delivery(_) => true,
             #[cfg(unix)]
+            SettlementEvent::SweepReplays(_) => true,
+            #[cfg(unix)]
             SettlementEvent::StageSourceGrant { .. }
             | SettlementEvent::BindExactSource { .. }
             | SettlementEvent::SealSource { .. }
@@ -1845,12 +1847,18 @@ impl ChannelStore {
         if original.channel_id != Some(state.channel) {
             return Err(StoreError::Refused(Refusal::ForeignSource));
         }
-        let epoch = state.epoch();
+        if self.settlement().unconfirmed_clear().is_some() {
+            return Err(StoreError::Refused(Refusal::AdmissionHeld));
+        }
+        self.sweep_replays(mailbox, now).await?;
+        let epoch = self.settlement().epoch();
         let namespace = self.namespace.clone();
         let expected = mailbox
             .v2_native_reservation(key, original, &namespace)
             .await
             .map_err(StoreError::Reservation)?;
+        self.retain_replays(mailbox, key, &expected.followers, now)
+            .await?;
         let attempt = self
             .plan_reserved_first_key(
                 epoch,
@@ -1890,6 +1898,9 @@ impl ChannelStore {
         owning_episode: Option<Episode>,
     ) -> Result<AttemptId, StoreError> {
         let state = self.settlement();
+        if let Some((_, refusal)) = state.committed.replays(key, followers).next() {
+            return Err(StoreError::Refused(refusal));
+        }
         let digest = Sha256::digest(frame.as_bytes()).into();
         let attribution = Attribution::live(
             state.channel(),
@@ -1900,20 +1911,6 @@ impl ChannelStore {
             digest,
             format!("{:x}", Sha256::digest(frame.trim().as_bytes())),
         );
-        for input in attribution.originals() {
-            state
-                .committed
-                .check_floor(input)
-                .map_err(StoreError::Refused)?;
-            if state
-                .committed
-                .inputs
-                .get(&input)
-                .is_some_and(InputRecord::sent)
-            {
-                return Err(StoreError::Refused(Refusal::KeyAlreadyIssued));
-            }
-        }
         let (attempt, ticket) = attribution.ids(&self.namespace);
         let plan = SettlementEvent::Plan {
             attempt: attempt.clone(),
@@ -1925,12 +1922,63 @@ impl ChannelStore {
         Ok(attempt)
     }
 
+    #[cfg(unix)]
+    async fn retain_replays(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        key: &AttemptRef,
+        followers: &[QueueIdentity],
+        now: u64,
+    ) -> Result<(), StoreError> {
+        let committed = &self.settlement().committed;
+        let refused: Vec<_> = committed.replays(key, followers).collect();
+        let Some((_, first)) = refused.first().cloned() else {
+            return Ok(());
+        };
+        let refused: Vec<_> = (refused.into_iter())
+            .map(|(input, refusal)| (input, format!("{refusal:?}")))
+            .collect();
+        let key = key.clone();
+        mailbox
+            .v2_request(move |slot| {
+                slot.as_mut()
+                    .ok_or("V2 not adopted")?
+                    .retain_settled(&key, &refused, now)
+            })
+            .await
+            .map_err(StoreError::Reservation)?;
+        Err(StoreError::Refused(first))
+    }
+
+    #[cfg(unix)]
+    async fn sweep_replays(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        let evidence = mailbox
+            .v2_request(move |slot| {
+                slot.as_mut()
+                    .map(|owner| owner.replay_evidence(now))
+                    .transpose()
+            })
+            .await
+            .map_err(StoreError::Reservation)?;
+        let Some(evidence) = evidence else {
+            return Ok(());
+        };
+        let draining = self.settlement().committed.migration_drain.is_some();
+        self.commit_event(SettlementEvent::SweepReplays(evidence.clone()))
+            .await?;
+        if draining {
+            self.commit_event(SettlementEvent::SweepReplays(evidence))
+                .await?;
+        }
+        Ok(())
+    }
+
     pub async fn authorize_first_key(&mut self, attempt: &AttemptId) -> Result<(), StoreError> {
-        if self
-            .settlement()
-            .clear_fence()
-            .is_some_and(|clear| !clear.confirmed())
-        {
+        if self.settlement().unconfirmed_clear().is_some() {
             return Err(StoreError::Refused(Refusal::AdmissionHeld));
         }
         let current = self
@@ -1992,6 +2040,13 @@ impl ChannelStore {
         mailbox: &ChannelMailboxHandle,
         selected: Option<u64>,
     ) -> Result<(), StoreError> {
+        if self
+            .settlement()
+            .unconfirmed_clear()
+            .is_some_and(|clear| selected.is_none_or(|input| clear.protects_input(input)))
+        {
+            return Err(StoreError::Refused(Refusal::AdmissionHeld));
+        }
         let key = mailbox
             .v2_request(move |slot| {
                 slot.as_mut()
@@ -2001,9 +2056,42 @@ impl ChannelStore {
             })
             .await
             .map_err(StoreError::Reservation)?;
-        let Some(key) = key else {
+        match key {
+            Some(key) => self.release_unissued(mailbox, &key).await,
+            None => Ok(()),
+        }
+    }
+
+    #[cfg(unix)]
+    pub async fn release_unissued(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        key: &AttemptRef,
+    ) -> Result<(), StoreError> {
+        if self.settlement().pending.is_some() {
+            self.resume_publication().await?;
+        }
+        let captured = self.settlement().unconfirmed_clear().is_some_and(|clear| {
+            let queue = clear.fence().queue.as_ref();
+            queue.and_then(|queue| queue.reservation()) == Some(key)
+        });
+        if captured {
             return Ok(());
-        };
+        }
+        let key = key.clone();
+        let named =
+            |attempt: &Attempt| (attempt.attribution.as_ref()).is_some_and(|attr| attr.key == key);
+        if !self.settlement().attempts().any(|(_, a)| named(a)) {
+            return mailbox
+                .v2_request(move |slot| {
+                    slot.as_mut()
+                        .ok_or("native queue owner unavailable")?
+                        .release_reserved(&key)
+                        .map(drop)
+                })
+                .await
+                .map_err(StoreError::Reservation);
+        }
         let Some((id, members, ticket, restored, abandoned)) =
             self.settlement().attempts().find_map(|(id, attempt)| {
                 let attr = attempt.attribution.as_ref()?;
@@ -2119,6 +2207,14 @@ impl ChannelStore {
         &mut self,
         mailbox: &ChannelMailboxHandle,
     ) -> Result<(), StoreError> {
+        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        if let Err(error) = self.sweep_replays(mailbox, now).await {
+            tracing::warn!(
+                channel_id = self.settlement().channel(),
+                ?error,
+                "expired replay evidence remains after boot"
+            );
+        }
         let live = self
             .settlement()
             .attempts()
