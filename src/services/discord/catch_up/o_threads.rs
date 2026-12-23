@@ -52,8 +52,9 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
         return;
     };
     let kind = match provider {
-        ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-        ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
+        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
+        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
+        ProviderKind::Antigravity if boot.agy_acp_enabled() && boot.agy_home() => None,
         _ => return,
     };
     let Some(http) = api.discord_http() else {
@@ -63,9 +64,12 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
     let parents = candidates
         .values()
         .filter(|candidate| {
-            boot.channels().contains(&candidate.channel_id.get())
-                && boot.kind(candidate.channel_id.get()) == Some(kind)
-                && candidate_allowed(&settings, provider, candidate, foreign_channels)
+            let id = candidate.channel_id.get();
+            let selected = match kind {
+                Some(kind) => boot.channels().contains(&id) && boot.kind(id) == Some(kind),
+                None => boot.agy_channels().contains(&id),
+            };
+            selected && candidate_allowed(&settings, provider, candidate, foreign_channels)
         })
         .map(|candidate| candidate.channel_id.get())
         .collect::<HashSet<_>>();
@@ -83,7 +87,10 @@ pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
             if thread.guild_id == guild
                 && VerifiedSurface::checked_parent(&thread).is_some_and(|id| parents.contains(&id))
                 && !has_foreign_owner(foreign_channels, thread.id)
-                && cutover::record_thread_child(&thread, false)
+                && match kind {
+                    Some(_) => cutover::record_thread_child(&thread, false),
+                    None => boot.record_agy_thread(&thread),
+                }
             {
                 insert_configured_catch_up_candidate(
                     candidates,
@@ -105,6 +112,16 @@ pub(super) fn has_foreign_owner(foreign_channels: &HashSet<u64>, channel_id: Cha
             .is_some_and(|parent| foreign_channels.contains(&parent))
 }
 
+pub(super) fn agy_parent(channel: u64) -> Option<u64> {
+    cutover::with_boot_channels(|boot| {
+        Some(
+            boot.filter(|b| b.agy_acp_enabled())?
+                .agy_target(channel)?
+                .logical_channel(),
+        )
+    })
+}
+
 pub(super) fn candidate_allowed(
     settings: &DiscordBotSettings,
     provider: &ProviderKind,
@@ -115,7 +132,7 @@ pub(super) fn candidate_allowed(
         return false;
     }
     let channel = candidate.channel_id.get();
-    let parent = cutover::writer_policy_channel(channel);
+    let parent = agy_parent(channel).unwrap_or_else(|| cutover::writer_policy_channel(channel));
     if crate::config::remote_agents::binding(channel).is_some()
         || crate::config::remote_agents::binding(parent).is_some()
         || super::super::session_runtime::known_thread_parent(candidate.channel_id)
@@ -151,8 +168,10 @@ pub(super) fn candidate_allowed(
 
 pub(super) fn has_attachments(message: &Message) -> bool {
     !message.attachments.is_empty()
-        && cutover::boot_snapshot()
-            .is_some_and(|boot| boot.kind(message.channel_id.get()).is_some())
+        && (agy_parent(message.channel_id.get()).is_some()
+            || cutover::with_boot_channels(|boot| {
+                boot.is_some_and(|b| b.kind(message.channel_id.get()).is_some())
+            }))
 }
 
 /// Classification needs a nonempty surface for attachment-only human messages.

@@ -318,6 +318,7 @@ fn write_role_map(root: &std::path::Path, provider: &ProviderKind, channel_id: C
 type ScriptedHistoryFetches = Mutex<VecDeque<Result<Vec<serenity::Message>, String>>>;
 
 struct TestCatchUpApi {
+    expired: Mutex<Vec<(ChannelId, u64)>>,
     current_user_id: Option<u64>,
     messages: Vec<serenity::Message>,
     phase2_messages: Option<Vec<serenity::Message>>,
@@ -332,6 +333,7 @@ struct TestCatchUpApi {
 impl TestCatchUpApi {
     fn new(messages: Vec<serenity::Message>) -> Self {
         Self {
+            expired: Mutex::default(),
             current_user_id: Some(CURRENT_BOT_ID),
             messages,
             phase2_messages: None,
@@ -435,6 +437,10 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         Box::pin(async move {
             let _ = (channel_id, message_id);
         })
+    }
+
+    fn agy_expired(&self, channel: ChannelId, mid: u64) -> BoxFuture<'_, ()> {
+        Box::pin(async move { self.expired.lock().unwrap().push((channel, mid)) })
     }
 
     fn record_too_old_dead_letter<'a>(
@@ -1200,3 +1206,186 @@ pub(in crate::services::discord) mod injected_catch_up_tests;
 
 #[path = "slash_message_tests.rs"]
 mod slash_message_tests;
+
+pub(in crate::services::discord) fn agy_boot(
+    channel: u64,
+    local: &str,
+) -> crate::services::tui_o::cutover::test_override::ChannelsGuard {
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster":{"enabled":true,"instance_id":local,"gateway_preferred_instance_id":"book"},
+        "agents":[{"id":"one","name":"One","channels":{"agy":channel.to_string()}}],
+        "agy_acp":{"enabled":true},
+        "tui_o":{"writer":{"channels":[channel],"all_tui":false}}
+    }))
+    .unwrap();
+    crate::services::agy_acp::install(&config);
+    test_override::force_boot(BootChannels::validate(&config).unwrap())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
+    use crate::db::turns::{
+        TerminalOutcome, TurnReceipt, discord_delivery_origin, discord_turn_id, record_turn_receipt,
+    };
+    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg"
+    )) {
+        return;
+    }
+    let root = scoped_runtime_root();
+    let channel = ChannelId::new(10_203_001);
+    let provider = ProviderKind::Antigravity;
+    let _boot = agy_boot(channel.get(), "book");
+    let db =
+        crate::db::dispatch_test_db::DispatchPostgresTestDb::create("agy_handback", "agy handback")
+            .await;
+    let pool = db.connect_and_migrate().await;
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared.settings.write().await.owner_user_id = Some(HUMAN_ID);
+    let expired = message_id_with_age(1, Duration::from_secs(25 * 3600));
+    let done = message_id_with_age(2, Duration::from_secs(3700));
+    let pending = message_id_with_age(3, Duration::from_secs(3600));
+    write_checkpoint(root.path(), &provider, channel, expired.get() - 1);
+    record_turn_receipt(
+        &pool,
+        &TurnReceipt {
+            turn_id: &discord_turn_id(channel.get(), done.get()),
+            channel_id: &channel.to_string(),
+            agent_id: None,
+            provider: provider.as_str(),
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &[discord_delivery_origin(channel.get(), done.get())],
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
+    let api = TestCatchUpApi::new(
+        [pending, done, expired]
+            .into_iter()
+            .map(|id| discord_message(channel, id, HUMAN_ID, false, &format!("request {id}")))
+            .collect(),
+    );
+    for _ in 0..2 {
+        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+        assert_eq!(queued_sources(&shared, channel).await, [pending]);
+        assert_eq!(*api.expired.lock().unwrap(), [(channel, expired.get())]);
+        assert_eq!(
+            api.dead_letters.lock().unwrap()[0].message_id,
+            Some(expired.to_string())
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg() {
+    use super::{SerenityCatchUpDiscordApi, o_threads};
+    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg"
+    )) {
+        return;
+    }
+    let root = scoped_runtime_root();
+    let parent = 10_203_002;
+    let thread = ChannelId::new(message_id_with_age(1, Duration::from_secs(7200)).get());
+    write_role_map(
+        root.path(),
+        &ProviderKind::Antigravity,
+        ChannelId::new(parent),
+    );
+    let _boot = agy_boot(parent, "book");
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "agy_attachment",
+        "agy attachment",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Antigravity;
+    let mut candidates = std::collections::BTreeMap::new();
+    super::insert_configured_catch_up_candidate(
+        &mut candidates,
+        &provider,
+        &provider,
+        parent,
+        None,
+    );
+    let guild = serde_json::json!({"id":"42","name":"fixture","owner":true,"permissions":"0","features":[]});
+    let threads = serde_json::json!({"threads":[{"id":thread.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11}],"members":[],"has_more":false});
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+        if uri.path().ends_with("/threads/active") {
+            axum::Json(threads)
+        } else {
+            axum::Json(serde_json::json!([guild]))
+        }
+    });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", socket.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let http = Arc::new(
+        serenity::HttpBuilder::new("fixture")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    let api = SerenityCatchUpDiscordApi { http: &http };
+    o_threads::collect(&api, &shared, &provider, &HashSet::new(), &mut candidates).await;
+    server.abort();
+    let child = &candidates[&thread.get()];
+    assert!(o_threads::candidate_allowed(
+        &shared.settings.read().await.clone(),
+        &provider,
+        child,
+        &HashSet::new()
+    ));
+    let mut msg = discord_message(
+        thread,
+        message_id_with_age(2, Duration::from_secs(3600)),
+        HUMAN_ID,
+        false,
+        "",
+    );
+    msg.attachments.push(serde_json::from_value(serde_json::json!({
+        "id":"99","filename":"note.txt","size":10,"url":"https://example.invalid/note.txt","proxy_url":"https://example.invalid/note.txt"
+    })).unwrap());
+    assert_eq!(o_threads::classification_text("", &msg), "note.txt");
+    shared.settings.write().await.owner_user_id = Some(HUMAN_ID);
+    super::super::router::message_handler::TEST_DOWNLOADS.with(|served| {
+        served
+            .borrow_mut()
+            .insert(msg.attachments[0].url.clone(), b"attachment".to_vec());
+    });
+    let mid = msg.id;
+    let fake = TestCatchUpApi::new(vec![msg]).with_phase2_messages(Vec::new());
+    let context = super::SweepContext {
+        deps: CatchUpDeps::new(&fake, &shared, &provider),
+        scan_wall_time: chrono::Utc::now(),
+        scan_instant: Instant::now(),
+        max_age: Duration::from_secs(300),
+        current_bot_user_id: Some(CURRENT_BOT_ID),
+        foreign_channels: HashSet::new(),
+    };
+    let bots = super::SweepBotIds::resolve(&context).await;
+    super::phase1_sweep::scan_channel(
+        &context,
+        child,
+        &mut super::SweepState::default(),
+        &mut None,
+        &bots,
+    )
+    .await;
+    assert_eq!(queued_sources(&shared, thread).await, [mid]);
+    let mailbox = super::super::mailbox_snapshot(&shared, thread).await;
+    assert_eq!(mailbox.intervention_queue[0].pending_uploads.len(), 1);
+    pool.close().await;
+    db.drop().await;
+    assert!(fake.dead_letters.lock().unwrap().is_empty());
+}

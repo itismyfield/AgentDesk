@@ -195,6 +195,15 @@ impl Request<'_> {
         bypass_unsupported: bool,
         #[cfg(unix)] local_channel: Option<ChannelId>,
     ) -> Option<HerdrRefusal> {
+        if self.provider == &ProviderKind::Antigravity
+            && crate::services::tui_o::cutover::intake_route::unread_writer(
+                self.provider.as_str(),
+                self.channel.get(),
+            )
+            .is_some()
+        {
+            return Some(HerdrRefusal::OWriterNotReady);
+        }
         #[cfg(unix)]
         if !bypass_unsupported
             && let Some(logical) = local_channel
