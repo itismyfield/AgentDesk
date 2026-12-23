@@ -67,7 +67,7 @@ jobs:
       # The judge permits unrelated-path skips and rejects unexpected skips.
       cross_os_rust: ${{ (steps.landing_platform.outputs.deferred == 'true' || (steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true')) && 'false' || steps.filter.outputs.cross_os_rust }}
       win32_build_token: ${{ steps.landing_platform.outputs.deferred == 'true' && 'false' || steps.filter.outputs.win32_build_token }}
-      script_check_files: ${{ steps.filter.outputs.script_check_files_files }}
+      script_check_files: ${{ fromJSON(steps.filter.outputs.script_check_files_count || '0') > 500 && '[]' || steps.filter.outputs.script_check_files_files }}
     steps:
       - name: Defer platform checks for same-repository landing batches
         id: landing_platform

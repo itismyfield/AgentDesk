@@ -201,6 +201,19 @@ impl<S> ForceKillVerdict<S> {
     }
 }
 
+fn force_kill_channel_matches(
+    channel: ChannelId,
+    source_channel: Option<&String>,
+    stored_channel: Option<&String>,
+) -> bool {
+    let names_channel = |id: &String| id.trim().parse() == Ok(channel.get());
+    if let Some(stored) = stored_channel {
+        names_channel(stored)
+    } else {
+        source_channel.is_some_and(names_channel)
+    }
+}
+
 pub async fn force_kill_verdict<R: TurnStopPort>(
     registry: Option<&R>,
     target: &TurnLifecycleTarget,
@@ -218,12 +231,8 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
                 .await
                 .ok()??;
             let [.., stored_channel] = &selected.identity;
-            let names_channel = |id: &String| id.trim().parse() == Ok(channel.get());
             if selected.hosted.is_some()
-                || ![&source.2, stored_channel]
-                    .into_iter()
-                    .flatten()
-                    .any(names_channel)
+                || !force_kill_channel_matches(channel, source.2.as_ref(), stored_channel.as_ref())
                 || source
                     .3
                     .as_deref()
@@ -556,6 +565,19 @@ mod policy_observability_tests {
             }),
             "force_kill_cancel"
         );
+    }
+
+    #[test]
+    fn force_kill_channel_matches_rejects_mismatched_stored_channel() {
+        let ch_a = serenity::model::id::ChannelId::new(100);
+        let a = "100".to_string();
+        let b = "200".to_string();
+        assert!(!super::force_kill_channel_matches(ch_a, Some(&a), Some(&b)));
+        assert!(super::force_kill_channel_matches(ch_a, Some(&a), Some(&a)));
+        assert!(super::force_kill_channel_matches(ch_a, None, Some(&a)));
+        assert!(super::force_kill_channel_matches(ch_a, Some(&a), None));
+        assert!(!super::force_kill_channel_matches(ch_a, Some(&b), None));
+        assert!(!super::force_kill_channel_matches(ch_a, None, None));
     }
 }
 
