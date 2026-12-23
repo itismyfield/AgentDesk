@@ -221,6 +221,10 @@ impl Run {
         self.state != State::Settled
     }
 
+    pub(super) fn fits(&self, digest: &str) -> bool {
+        self.input_digest.is_empty() || self.input_digest == digest
+    }
+
     pub fn accepted(&self) -> bool {
         self.accepted_by.is_some() && self.revoked_at.is_none()
     }

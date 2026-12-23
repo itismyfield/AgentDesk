@@ -90,6 +90,18 @@ fn project_router() -> Router<Site> {
             "/projects/{id}/items/{item}/actions",
             post(projects::items::act),
         )
+        .route(
+            "/projects/{id}/items/{item}/runs",
+            post(projects::items::start),
+        )
+        .route(
+            "/projects/{id}/items/{item}/ask",
+            post(projects::items::ask),
+        )
+        .route(
+            "/projects/{id}/evals",
+            get(projects::runs::evaluated).post(projects::runs::evaluate),
+        )
         .route("/projects/{id}/stop", post(projects::stop))
         .route("/projects/{id}/resume", post(projects::resume))
         .route("/projects/{id}/stages/{stage}/owner", put(projects::own))
@@ -108,6 +120,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         pool,
         state.config.clone(),
         state.cluster_instance_id.clone(),
+        state.health_registry.clone().map(|bots| bots as _),
     );
     protected_api_domain(
         Router::new()

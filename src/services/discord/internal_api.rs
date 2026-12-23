@@ -103,6 +103,18 @@ fn timing_header() -> reqwest::header::HeaderMap {
     headers
 }
 
+async fn send(method: Method, path: &str) -> Result<reqwest::Response, String> {
+    let ctx = load_context()?;
+    client()
+        .request(method, api_url(&ctx, path))
+        .header(reqwest::header::ORIGIN, api_origin(&ctx))
+        .header(reqwest::header::REFERER, api_origin(&ctx))
+        .headers(timing_header())
+        .send()
+        .await
+        .map_err(|error| format!("direct runtime API {path}: {error}"))
+}
+
 async fn request_query<Q>(method: Method, path: &str, query: &Q) -> Result<Value, String>
 where
     Q: Serialize + ?Sized,
@@ -149,6 +161,40 @@ pub async fn stop_delegation(
 ) -> Result<Value, String> {
     let path = format!("/api/turns/{channel_id}/cancel");
     request_body(Method::POST, &path, fence).await
+}
+
+pub async fn end_channel_turn(channel: u64) -> Result<bool, String> {
+    let response = send(Method::POST, &format!("/api/turns/{channel}/cancel")).await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    read_response(response).await.map(|_| true)
+}
+
+pub async fn close_session(session_key: &str, reason: &str) -> Result<Value, String> {
+    let key = crate::services::session_forwarding::encode_path_segment(session_key);
+    let path = format!("/api/sessions/{key}/force-kill");
+    request_body(
+        Method::POST,
+        &path,
+        &serde_json::json!({ "reason": reason }),
+    )
+    .await
+}
+
+pub async fn artifact(hash: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let path = format!("/api/project-artifacts/{hash}");
+    let failed = |error: reqwest::Error| format!("direct runtime API {path}: {error}");
+    let response = send(Method::GET, &path).await?;
+    let mut response = response.error_for_status().map_err(failed)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > limit {
+            return Err(format!("{hash} is larger than {limit} bytes"));
+        }
+    }
+    Ok(bytes)
 }
 
 pub async fn hook_session(

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Duration, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
@@ -15,15 +15,16 @@ use super::{
     share, write,
 };
 use crate::config::WorkspaceConfig;
+use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, ItemStatus, Owner, Plan, Run, Stage, StageView,
     State,
 };
 
 const TOKEN: &str = "token";
-const TOOL_HASH: &str = "tool_hash";
+pub const TOOL_HASH: &str = "tool_hash";
 
-pub type Load<'a> = dyn Fn(&Stage, &Candidate) -> Result<usize, &'static str> + Sync + 'a;
+pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str> + Sync + 'a;
 
 #[derive(Clone, Copy)]
 pub struct Seat<'a> {
@@ -37,7 +38,7 @@ pub const NO_SEAT: Seat<'static> = Seat {
     owner: Owner::Server,
     only: None,
     seat: false,
-    load: &|_, _| Err("seat"),
+    load: &|_, _, _| Err("seat"),
 };
 
 pub struct Open {
@@ -201,7 +202,7 @@ impl Open {
         let running = self.project.control == Control::Running;
         let live = running && self.project.status == ProjectStatus::Active;
         let held = matches!(self.item.status, Cancelled | Draft | Waiting);
-        if !live || held || self.item.eval.is_some() {
+        if !live || held || self.item.eval.is_some() && seat.only.is_none() {
             return Plan::default();
         }
         if self.workspace.is_none() {
@@ -209,9 +210,15 @@ impl Open {
             self.item.status_reason = Some(json!({"waiting": reason}));
             return Plan::default();
         }
+        let sample = self.item.eval.is_some();
+        let ours = BTreeMap::new();
         let plan = self.case.plan(&Desk {
             owner: seat.owner,
-            owners: &self.project.stage_owners,
+            owners: if sample {
+                &ours
+            } else {
+                &self.project.stage_owners
+            },
             only: seat.only,
             seat: seat.seat && !self.blocked,
             load: seat.load,
@@ -230,7 +237,7 @@ impl Open {
         if !plan.waiting.is_empty() {
             reason.insert("waiting".to_owned(), json!(plan.waiting));
         }
-        if !plan.shadow.is_empty() {
+        if !plan.shadow.is_empty() && !sample {
             reason.insert("shadow".to_owned(), json!(plan.shadow));
         }
         if self.blocked {
@@ -361,6 +368,60 @@ pub async fn views(
     Ok(opened.into_iter().map(Open::view).collect())
 }
 
+pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> Result<Vec<Open>> {
+    let mut conn = pool.acquire().await?;
+    let mut opened = Vec::new();
+    for project in super::list(pool).await? {
+        let active = project.status == ProjectStatus::Active;
+        let items: Vec<Json<Item>> = sqlx::query_scalar(
+            "SELECT to_jsonb(i) FROM project_items i
+             WHERE project_id = $1 AND ($2 AND status IN ('ready', 'running', 'needs_decision')
+                 OR EXISTS (SELECT 1 FROM stage_runs r
+                            WHERE r.item_uid = i.uid AND r.state <> 'settled'))
+             ORDER BY eval IS NOT NULL, priority NULLS LAST, roi DESC NULLS LAST,
+                 (SELECT COUNT(*) FROM project_item_deps e WHERE e.depends_on_uid = i.uid) DESC, id",
+        )
+        .bind(&project.id)
+        .bind(active && project.control == Control::Running)
+        .fetch_all(&mut *conn)
+        .await?;
+        let items = items.into_iter().map(|item| item.0).collect();
+        match load(&mut conn, &project, items, workspaces).await {
+            Ok(found) => opened.extend(found),
+            Err(error) => tracing::warn!(project = %project.id, %error, "project not read"),
+        }
+    }
+    Ok(opened)
+}
+
+pub async fn look(pool: &PgPool, workspaces: &Workspaces, run: Uuid) -> Result<Open> {
+    let uid = item_of(pool, run).await?;
+    let mut tx = pool.begin().await?;
+    let open = open(&mut tx, uid, false, workspaces).await?;
+    tx.rollback().await?;
+    Ok(open)
+}
+
+pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
+    let rows: Vec<(Json<Run>, String)> = sqlx::query_as(concat!(
+        "SELECT to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex')),
+                w.workspace_id
+         FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+         JOIN projects p ON p.id = i.project_id
+         JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
+         JOIN projects w ON w.id = v.project_id
+         WHERE r.owner = 'server' AND (r.node_id IS NULL OR r.node_id = $1)
+           AND (r.executor->>'type' = 'tool' OR r.executor->>'lane' IS NOT NULL)
+           AND (r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
+        due!(),
+        ") ORDER BY i.priority NULLS LAST, r.reserved_at"
+    ))
+    .bind(node)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(run, by)| (run.0, by)).collect())
+}
+
 pub async fn plan(
     pool: &PgPool,
     workspaces: &Workspaces,
@@ -392,7 +453,7 @@ pub async fn next(
         let seat = Seat {
             owner,
             seat: true,
-            load: &|_, _| Ok(0),
+            load: &|_, _, _| Ok(0),
             ..NO_SEAT
         };
         let plan = open.replan(seat);
@@ -425,7 +486,7 @@ pub async fn claim(
         owner: Owner::Coord,
         only: Some((stage, key)),
         seat: true,
-        load: &|_, _| Ok(0),
+        load: &|_, _, _| Ok(0),
     });
     let run = open
         .case
@@ -464,11 +525,46 @@ pub async fn change<T>(
     Ok((done, plan))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asked {
+    pub stage: String,
+    #[serde(default)]
+    pub key: String,
+    pub question: String,
+    pub options: Vec<AskOption>,
+}
+
+pub async fn ask(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    uid: Uuid,
+    asked: Asked,
+    actor: &str,
+) -> Result<Run> {
+    let ask = |open: &mut Open| {
+        open.project.editable()?;
+        let place = (&*asked.stage, &*asked.key);
+        Ok(open.case.ask(place, asked.question, asked.options)?)
+    };
+    let (id, _) = change(pool, workspaces, uid, false, actor, ask).await?;
+    get(pool, id).await
+}
+
 pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<Uuid>> {
     let rows = sqlx::query_scalar(
         "SELECT uid FROM project_items i WHERE project_id = $1 AND EXISTS (
              SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
          ORDER BY uid",
+    );
+    Ok(rows.bind(project).fetch_all(conn).await?)
+}
+
+pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<String>> {
+    let rows = sqlx::query_scalar(
+        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
+         JOIN sessions s ON r.evidence->>'thread_id' IN (s.thread_channel_id, s.channel_id)
+         WHERE i.project_id = $1 AND s.status NOT IN ('disconnected', 'aborted')",
     );
     Ok(rows.bind(project).fetch_all(conn).await?)
 }
@@ -480,7 +576,9 @@ pub async fn close_down(pool: &PgPool, id: &str) -> Result<()> {
     }
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
-    if project.control != Control::Stopping || !busy(&mut tx, id).await?.is_empty() {
+    let busy = busy(&mut tx, id).await?;
+    let sessions = sessions(&mut tx, id).await?;
+    if project.control != Control::Stopping || !busy.is_empty() || !sessions.is_empty() {
         return Ok(());
     }
     project.control = Control::Stopped;

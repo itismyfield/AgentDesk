@@ -1,5 +1,5 @@
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::error::Result;
@@ -220,22 +220,53 @@ pub async fn repin(
     let project = lock(&mut tx, project).await?;
     project.editable()?;
     let uid = items::uid(&mut tx, &project.id, item).await?;
-    let mut item = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
+    let plan = pin(&mut tx, workspaces, &project, uid, actor, reason).await?;
+    tx.commit().await?;
+    Ok(plan)
+}
+
+pub async fn restart(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    (project, item): (&str, &str),
+    redo: &Action,
+    actor: &str,
+) -> Result<Plan> {
+    let mut tx = pool.begin().await?;
+    let project = lock(&mut tx, project).await?;
+    let uid = items::uid(&mut tx, &project.id, item).await?;
+    let mut open = open(&mut tx, uid, true, workspaces).await?;
+    open.notes.push(("item_action", json!(redo)));
+    redo.apply(&mut open)?;
+    open.save(&mut tx, actor).await?;
+    let plan = pin(&mut tx, workspaces, &project, uid, actor, redo.reason()).await?;
+    tx.commit().await?;
+    Ok(plan)
+}
+
+async fn pin(
+    tx: &mut PgConnection,
+    workspaces: &Workspaces,
+    project: &Project,
+    uid: Uuid,
+    actor: &str,
+    reason: &str,
+) -> Result<Plan> {
+    let mut item = items::locked(tx, &project.id, &[uid]).await?.remove(0);
     if item.pipeline_revision_id.is_none() {
         return Err(conflict(
             "item_not_started",
             "아직 시작하지 않아 고정한 정의가 없습니다.",
         ));
     }
-    let revision = pipelines::get(&mut tx, &project.id, project.pipeline_revision).await?;
+    let revision = pipelines::get(tx, &project.id, project.pipeline_revision).await?;
     item.pipeline_revision_id = Some(revision.id);
     item.pinned_spec = Some(item.spec.clone());
-    items::write(&mut tx, &item).await?;
-    let mut open = open(&mut tx, uid, true, workspaces).await?;
+    items::write(tx, &item).await?;
+    let mut open = open(tx, uid, true, workspaces).await?;
     let plan = open.replan(super::runs::NO_SEAT);
-    open.save(&mut tx, actor).await?;
+    open.save(tx, actor).await?;
     let pinned = json!({"revision": project.pipeline_revision, "reason": reason});
-    record(&mut tx, item.at(), "item_repinned", actor, pinned).await?;
-    tx.commit().await?;
+    record(tx, item.at(), "item_repinned", actor, pinned).await?;
     Ok(plan)
 }
