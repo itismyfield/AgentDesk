@@ -919,13 +919,13 @@ fi
 # --------------------------------------------------------------------------
 
 # Test 4h-1: Foreign text with `ok` followed by FAILED must let FAILED win.
-#     Regression: r1 leftmost `ok` in `/Users/ok-dev/cache:` stole FAILED.
+
 write_ids alpha::beta >/dev/null
 cat >"$LEDGER" <<'EOF'
 always | alpha::beta | lane=demo | #5227 | regression test: mid-segment ok must not shadow end FAILED
 EOF
 
-FOREIGN_OK_THEN_FAILED_RUN="test alpha::beta ... /Users/ok-dev/cache: FAILED
+FOREIGN_OK_THEN_FAILED_RUN="test alpha::beta ... /Users/example/ok/cache: FAILED
 $(summary_line 0 1 0)
 
 $(failures_block alpha::beta)

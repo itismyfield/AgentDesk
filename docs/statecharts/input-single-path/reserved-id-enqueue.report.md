@@ -2,7 +2,7 @@
 
 Model base and review base: `0b9af5833990e6ee41d3428fa2d37ba5289c22e9`, including
 #8077 `08d5ac88be45e5e1af7d46696c69b2ee02def1b6`. Native execution evidence is
-recorded in `/home/adk/adk/lane-runs/i8091/report-4.md` for the containing commit.
+recorded in `/home/example/adk/lane-runs/i8091/report-4.md` for the containing commit.
 Held custody, existing restore calls and wake policy retain their existing behavior.
 
 ## Contract and model
@@ -51,7 +51,7 @@ RED configuration rather than describing the fixed production path.
 ## Entry-point inventory
 
 Paths below are relative to `src/services/`. Raw `git grep` output is retained in
-`/home/adk/adk/lane-runs/i8091/logs/entrypoints-3.txt`. Calls inside test modules
+`/home/example/adk/lane-runs/i8091/logs/entrypoints-3.txt`. Calls inside test modules
 are omitted: `foreign_row.rs:90`, `catch_up.rs:631`, `queue_effects.rs:320` and
 `discord/mod_tests/followup_retry_requeue_tests.rs` (module `followup_retry_requeue_tests`)
 begin relevant test modules.

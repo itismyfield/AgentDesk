@@ -1,5 +1,5 @@
 use adk_runtime::services::analytics::routing_audit::RoutingDecisionTrace;
-use adk_runtime::services::transcript_view::TranscriptView;
+use adk_runtime::services::transcript_view::{TranscriptChannelSummary, TranscriptView};
 use serde::Serialize;
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -97,4 +97,8 @@ pub struct AgentTimelineResponse {
 pub struct AgentTranscriptsResponse {
     pub agent_id: String,
     pub transcripts: Vec<TranscriptView>,
+    pub next_before: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<TranscriptChannelSummary>>,
 }

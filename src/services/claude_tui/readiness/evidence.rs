@@ -346,11 +346,11 @@ mod tests {
     #[test]
     fn first_local_command_after_session_metadata_proves_readiness() {
         let metadata = concat!(
-            r#"{"type":"last-prompt","sessionId":"010fc561-79d3-414b-86db-2c86b8acb843"}"#,
+            r#"{"type":"last-prompt","sessionId":"00000000-0000-4000-8000-000091090004"}"#,
             "\n",
-            r#"{"type":"mode","mode":"normal","sessionId":"010fc561-79d3-414b-86db-2c86b8acb843"}"#,
+            r#"{"type":"mode","mode":"normal","sessionId":"00000000-0000-4000-8000-000091090004"}"#,
             "\n",
-            r#"{"type":"permission-mode","permissionMode":"default","sessionId":"010fc561-79d3-414b-86db-2c86b8acb843"}"#,
+            r#"{"type":"permission-mode","permissionMode":"default","sessionId":"00000000-0000-4000-8000-000091090004"}"#,
             "\n",
         );
         assert_eq!(end_of(metadata), End::None);

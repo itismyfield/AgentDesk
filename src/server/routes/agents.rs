@@ -1,4 +1,3 @@
-use adk_runtime::services::transcript_view::list_transcripts_pg;
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -18,7 +17,6 @@ use crate::services::agents::query::{
 };
 use crate::services::agents::serialization::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
-    AgentTranscriptsResponse,
 };
 use crate::services::agents::turn::{
     AgentTurnStatus, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
@@ -27,6 +25,7 @@ use crate::services::agents::turn::{
 };
 use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
 use crate::services::discord::command_audit::CommandActor;
+use crate::services::discord::health::turn_busy;
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
 };
@@ -39,11 +38,6 @@ use crate::utils::api::bad_request;
 #[derive(Debug, Deserialize)]
 pub struct TimelineQuery {
     pub limit: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct TranscriptQuery {
-    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -176,9 +170,8 @@ pub async fn agent_diag(
         child_inventory.effective_active_children(session.active_children);
     let visual = derive_visual_status(
         session.status.as_deref(),
-        session.last_tool_at,
+        turn_busy(session.runtime_channel_id.as_deref()),
         effective_active_children,
-        now,
     );
     let oldest_child_spawned_at = child_inventory
         .alive
@@ -377,7 +370,7 @@ pub async fn agent_turn(
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     let refusal = crate::services::discord::admin_host_guard::row_snapshot_refusal;
-    match load_agent_turn_status_pg(pool, &id, refusal).await {
+    match load_agent_turn_status_pg(pool, &id, refusal, turn_busy).await {
         Ok((status, bindings)) => Ok((
             StatusCode::OK,
             Json(json!(AgentTurnResponse {
@@ -681,32 +674,8 @@ pub async fn agent_timeline(
     }
 }
 
-/// GET /api/agents/:id/transcripts?limit=10
-pub async fn agent_transcripts(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<TranscriptQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = require_db_pool(state.pg_pool_ref())?;
-    match agent_exists_pg(pool, &id).await {
-        Ok(true) => {}
-        Ok(false) => return Err(AppError::not_found("agent not found")),
-        Err(e) => {
-            return Err(AppError::database(format!("query: {e}")));
-        }
-    }
-
-    match list_transcripts_pg(pool, &id, params.limit.unwrap_or(8)).await {
-        Ok(transcripts) => Ok((
-            StatusCode::OK,
-            Json(json!(AgentTranscriptsResponse {
-                agent_id: id,
-                transcripts,
-            })),
-        )),
-        Err(e) => Err(AppError::database(format!("transcripts: {e}"))),
-    }
-}
+mod transcripts;
+pub use transcripts::{agent_transcript_detail, agent_transcripts};
 
 #[derive(Debug, Deserialize)]
 pub struct AgentMessageBody {

@@ -67,7 +67,7 @@ export TLA2TOOLS=~/.local/share/tla2tools/tla2tools-1.7.4.jar JAVA=/opt/homebrew
 ~/.claude/skills/statechart/scripts/statechart docs/statecharts/session-activity/SessionActivity.tla --config docs/statecharts/session-activity/ActivityProposed.cfg --view docs/statecharts/session-activity/activity.view.mjs --out /tmp/i8081-activity-new
 ```
 
-Final raw wrapper output, TLC logs/counterexamples, exact commands/exits/times and frozen model hashes are under `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8081/sc-out/final-v7/`. Earlier v1-v6 outputs are superseded. The graph hides only transitions that stay in the same displayed label. Configs over 500 model states have no complete chart; red ones retain the shortest bug-path charts. The source model and reports remain the complete checked scope.
+Final raw wrapper output, TLC logs/counterexamples, exact commands/exits/times and frozen model hashes are under `/Users/example/.adk/release/lane-runs/hl-20260925/i8081/sc-out/final-v7/`. Earlier v1-v6 outputs are superseded. The graph hides only transitions that stay in the same displayed label. Configs over 500 model states have no complete chart; red ones retain the shortest bug-path charts. The source model and reports remain the complete checked scope.
 
 This design model is not product DoD completion. No PG, cargo build, runtime probe or production test binary ran. Narrow/wrapped-pane fixtures, actual generation-progress shape, old-incarnation rejection, multi-tool/multi-child source association, lost hook reconciliation and async Task classification remain implementation acceptance work.
 

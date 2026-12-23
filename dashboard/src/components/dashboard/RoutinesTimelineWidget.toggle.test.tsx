@@ -283,7 +283,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
   }
 
   it("draws the 24-hour window and the seven-day board with one now line each and no Korean in English", async () => {
-    await mountEnglish([{ ...routine("rt-en", "enabled"), agent_id: "personal-obiseo" }, { ...routine("rt-off", "paused") }]);
+    await mountEnglish([{ ...routine("rt-en", "enabled"), agent_id: "personal-alpha" }, { ...routine("rt-off", "paused") }]);
 
     expect(timeline().dataset.testid).toBe("routines-run-window");
     expect(timeline().querySelectorAll("[data-timeline-row]")).toHaveLength(1);
