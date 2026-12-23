@@ -870,12 +870,13 @@ mod retired_selector {
                 .lock_owned()
                 .await;
             let contender = async {
-                assert!(
-                    crate::services::herdr_launch::clear_epoch::Launching::for_launch(
-                        &record.owner
-                    )
-                    .is_err()
-                );
+                while crate::services::herdr_launch::clear_epoch::Launching::for_launch(
+                    &record.owner,
+                )
+                .is_ok()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
                 drop(startup);
                 drop(transition);
                 let _guard = seeded
