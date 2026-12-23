@@ -696,6 +696,37 @@ fn process_watcher_lines_suppresses_cumulative_codex_wrapper_result_usage() {
 }
 
 #[test]
+fn claude_output_counts_one_latest_snapshot_per_request_in_live_and_reparsed_turns() {
+    let row = |request: Option<&str>, count: u64| {
+        let mut row = serde_json::json!({"type":"assistant","message":{"model":"fixture",
+            "usage":{"input_tokens":count+1,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":count},
+            "content":[]}});
+        if let Some(id) = request {
+            row["requestId"] = id.into();
+        }
+        format!("{row}\n")
+    };
+    let mut log = row(Some("previous-turn"), 80);
+    let start = log.len() as u64;
+    for (id, count) in [(Some("a"), 4), (Some("b"), 5), (Some("a"), 12),
+        (Some("a"), 9), (Some("a"), 9), (None, 6), (None, 6)] {
+        log.push_str(&row(id, count));
+    }
+    log.push_str("{\"type\":\"result\",\"usage\":{\"output_tokens\":500}}\n");
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    std::io::Write::write_all(&mut file, log.as_bytes()).unwrap();
+    let (_, reparsed) = crate::services::session_backend::extract_turn_analytics_from_output_range(
+        file.path().to_str().unwrap(), start, None);
+    let mut state = StreamLineState::new();
+    let outcome = process_watcher_lines_for_turn(&mut log, &mut state, &mut String::new(),
+        &mut WatcherToolState::new(), Some(0), Some(start));
+    assert!(outcome.found_result);
+    let usage = reparsed.unwrap();
+    assert_eq!((state.accum_output_tokens, usage.output_tokens), (26, 26));
+    assert_eq!((usage.input_tokens, usage.cache_read_tokens, usage.cache_create_tokens), (7, 3, 2));
+}
+
+#[test]
 fn process_watcher_lines_keeps_per_call_terminal_usage_fallback() {
     let mut buffer = concat!(
         "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"assistant reply\"}]}}\n",
