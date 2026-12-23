@@ -57,7 +57,6 @@ export type HomeAgentState = "working" | "background" | "resting" | "noSession" 
 /** Display and sort order. `unknown` only appears when the session list failed to load. */
 export const AGENT_STATES: HomeAgentState[] = ["working", "background", "resting", "noSession", "unknown"];
 
-export const STALE_SESSION_IDLE_MS = 7 * 24 * 60 * 60 * 1_000;
 export const STALE_ACTIVE_TURN_MS = 6 * 60 * 60 * 1_000;
 
 export interface HomeAgent {
@@ -69,7 +68,6 @@ export interface HomeAgent {
   seenAt: number | null;
   /** Underlying unlinked session when this entry represents a session without `linked_agent_id`. */
   unlinkedSession?: DispatchedSession;
-  /** True when an unlinked session is stalled (7+ days idle or zombie stale turn). */
   stalled?: boolean;
   /** Activity timestamp used for recency sorting within the same state bucket. */
   activityAt?: number | null;
@@ -114,15 +112,10 @@ export function unlinkedSessionTitle(session: DispatchedSession): string {
   return parent.slice(parent.lastIndexOf("/") + 1) || session.session_key;
 }
 
-/** Stalled unlinked session: 7+ days idle, or an active/waiting turn silent for 6+ hours. */
 export function isStaleUnlinkedSession(session: DispatchedSession, now = Date.now()): boolean {
-  if (session.linked_agent_id || session.status === "disconnected") return false;
+  if (session.linked_agent_id || !(TURN_STATUSES.has(session.status) || session.status === "awaiting_bg")) return false;
   const last = sessionLastSeenMs(session);
-  if (last === null) return false;
-  if (TURN_STATUSES.has(session.status) || session.status === "awaiting_bg") {
-    return now - last >= STALE_ACTIVE_TURN_MS;
-  }
-  return now - last >= STALE_SESSION_IDLE_MS;
+  return last !== null && now - last >= STALE_ACTIVE_TURN_MS;
 }
 
 function sortBucket(entry: HomeAgent): number {
@@ -220,9 +213,8 @@ export function buildHomeAgents(
   const realAgents = agents.filter((agent) => !agent.id.startsWith("dispatched:") && (!isTestAgent(agent) || agent.status === "working"));
   const unlinkedAgents: Agent[] = normalizedSessions
     .filter((session) => {
-      if (session.linked_agent_id || session.status === "disconnected") return false;
-      const activeOrWaiting = TURN_STATUSES.has(session.status) || session.status === "awaiting_bg" || session.status === "awaiting_user";
-      return activeOrWaiting || isStaleUnlinkedSession(session, now);
+      if (session.linked_agent_id) return false;
+      return TURN_STATUSES.has(session.status) || session.status === "awaiting_bg" || session.status === "awaiting_user";
     })
     .map((session) => {
       const title = unlinkedSessionTitle(session);
@@ -270,10 +262,7 @@ export function agentLine(entry: HomeAgent, tr: Tr, isKo: boolean): string {
   const when = seenAt === null ? null : formatRelativeTime(seenAt, isKo);
   if (stalled && unlinkedSession) {
     const last = sessionLastSeenMs(unlinkedSession);
-    const age = last !== null && Date.now() - last >= STALE_SESSION_IDLE_MS
-      ? tr("7일 넘게 멈춤", "Idle 7+ days")
-      : tr("멈춤 의심", "Suspected stall");
-    return join(age, firstLine(unlinkedSession.session_info) ?? (last !== null ? formatRelativeTime(last, isKo) : null));
+    return join(tr("멈춤 의심", "Suspected stall"), firstLine(unlinkedSession.session_info) ?? (last !== null ? formatRelativeTime(last, isKo) : null));
   }
   if (state === "noSession" && when) return tr(`세션 없음 · 마지막 세션 ${when}`, `No session · last session ${when}`);
   return join(agentStateLabel(state, tr), info ?? when);
@@ -696,15 +685,12 @@ export function buildTriageAlerts({
   for (const session of sessions) {
     if (!isStaleUnlinkedSession(session, now)) continue;
     const last = sessionLastSeenMs(session);
-    const ageLabel = last !== null && now - last >= STALE_SESSION_IDLE_MS
-      ? tr("7일 넘게 멈춤", "Idle 7+ days")
-      : tr("장기 멈춤 턴", "Stale turn");
     alerts.push({
       key: `stale:${session.session_key}`,
       kind: "stale-session",
       tone: "warn",
       chip: tr("멈춘 세션", "Stalled"),
-      title: `${unlinkedSessionTitle(session)} · ${ageLabel}`,
+      title: `${unlinkedSessionTitle(session)} · ${tr("장기 멈춤 턴", "Stale turn")}`,
       detail: join(
         session.provider,
         last !== null ? tr(`마지막 신호 ${formatRelativeTime(last, isKo)}`, `Last signal ${formatRelativeTime(last, isKo)}`) : null,
