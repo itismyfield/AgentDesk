@@ -224,7 +224,7 @@ enum Wake {
     Replaced,
 }
 
-fn transcript(root: &Path, name: &str) -> SourceId {
+pub(super) fn transcript(root: &Path, name: &str) -> SourceId {
     let path = root.join(name);
     std::fs::write(&path, b"{}\n").unwrap();
     let session = uuid::Uuid::new_v4().to_string();
@@ -232,7 +232,14 @@ fn transcript(root: &Path, name: &str) -> SourceId {
 }
 
 /// Appends a `/clear` bind of one execution to the durable log, as a restarted process reads it.
-fn bind(root: &Path, channel: u64, pane: &str, seq: u64, old: Option<&SourceId>, new: &SourceId) {
+pub(super) fn bind(
+    root: &Path,
+    channel: u64,
+    pane: &str,
+    seq: u64,
+    old: Option<&SourceId>,
+    new: &SourceId,
+) {
     let event = binding_event(
         channel,
         pane,
