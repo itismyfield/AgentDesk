@@ -38,7 +38,6 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::services::cluster::node_registry;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::health::health_port::{AxisBSite, stale_sweep_port};
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;
@@ -134,15 +133,6 @@ pub(crate) async fn run(
     startup_preflight::run();
     let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
-    let startup_pool = startup_pg_pool.as_ref().or(pg_pool.as_ref());
-    if let Some(pool) = startup_pool {
-        crate::services::stale_turn_reconciler::reconcile_stale_turns_pg(
-            pool,
-            stale_sweep_port(health_registry.as_deref()),
-            AxisBSite::BootReconcileSweep,
-        )
-        .await?;
-    }
     drop(startup_pg_pool);
 
     let mut worker_registry = worker_registry::SupervisedWorkerRegistry::new(

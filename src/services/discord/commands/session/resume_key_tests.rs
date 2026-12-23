@@ -68,13 +68,10 @@ fn workspace_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
 
 #[test]
 fn skill_pwd_restores_configured_workspace_before_replying() {
-    use crate::services::discord::commands::cancel_backstop_tests::{
-        invoke_real_slash_action_with_options, missing_tmux,
-    };
+    use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action_with_options;
     let (root, workspace) = workspace_fixture();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-    let _tmux = missing_tmux(&root);
     let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
     assert_eq!(
         crate::services::discord::settings::resolve_workspace(channel, None).as_deref(),

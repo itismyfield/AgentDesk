@@ -56,37 +56,10 @@ pub async fn start(channel_id: u64) -> DiscordRecorder {
     start_with(channel_id, false).await
 }
 
-/// Also hands each request's content to `check` as it arrives.
-pub async fn start_watching(
-    channel_id: u64,
-    check: BodyCheck,
-    gone_messages: bool,
-) -> DiscordRecorder {
-    serve(channel_id, gone_messages, None, Some(check)).await
-}
-
-/// Answers every PATCH with 404 Unknown Message, as Discord does for a deleted message.
-pub(in crate::services::discord) async fn start_rejecting_edits(
-    channel_id: u64,
-) -> DiscordRecorder {
-    serve(channel_id, false, Some(UNKNOWN_MESSAGE), None).await
-}
-
-/// Answers every PATCH with 403/50005, as Discord does for another author's message.
-pub(in crate::services::discord) async fn start_rejecting_foreign_edits(
-    channel_id: u64,
-) -> DiscordRecorder {
-    serve(channel_id, false, Some(FOREIGN_AUTHOR), None).await
-}
-
 type Rejection = (StatusCode, &'static str);
 const UNKNOWN_MESSAGE: Rejection = (
     StatusCode::NOT_FOUND,
     r#"{"message":"Unknown Message","code":10008}"#,
-);
-const FOREIGN_AUTHOR: Rejection = (
-    StatusCode::FORBIDDEN,
-    r#"{"message":"Cannot edit a message authored by another user","code":50005}"#,
 );
 
 /// `gone_messages` answers every GET with 404, so a probed anchor reads as deleted.

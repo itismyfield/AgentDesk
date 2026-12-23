@@ -200,12 +200,6 @@ impl DerefMut for ReapingChild {
 }
 
 impl ReapingChild {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn mark_reaped(&mut self) {
-        // A raw wait consumed this PID; never poll the numeric PID again after reuse.
-        drop(self.child.take());
-    }
-
     pub(crate) fn track_reap(
         &mut self,
         wait: Option<impl Fn(&mut Child) -> io::Result<Option<ExitStatus>> + Send + Sync + 'static>,

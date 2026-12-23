@@ -5,8 +5,8 @@ use std::path::Path;
 use poise::serenity_prelude::ChannelId;
 
 use super::delivery_record::{
-    DeliveredCommit, current_generation_durable_frontier_at,
-    current_generation_durable_frontier_end_at, current_generation_mtime_ns, delivery_record_path,
+    current_generation_durable_frontier_at, current_generation_durable_frontier_end_at,
+    current_generation_mtime_ns, delivery_record_path,
 };
 use crate::services::provider::ProviderKind;
 
@@ -54,19 +54,6 @@ pub(in crate::services::discord) fn current_generation_delivered_anchor(
     let path = delivery_record_path(provider, channel.get())?;
     let current_gen = current_generation_mtime_ns(tmux_session_name);
     current_generation_delivered_anchor_at(&path, current_gen, current_transcript_eof)
-}
-
-/// Read the current-generation durable frontier for relay dedup and recovery.
-/// Missing, malformed, stale, or out-of-bounds records return `None`.
-pub(in crate::services::discord) fn delivered_frontier_current_generation(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    tmux_session_name: &str,
-    current_transcript_eof: Option<u64>,
-) -> Option<DeliveredCommit> {
-    let path = delivery_record_path(provider, channel.get())?;
-    let current_gen = current_generation_mtime_ns(tmux_session_name);
-    current_generation_durable_frontier_at(&path, current_gen, current_transcript_eof)
 }
 
 /// The current-generation durable frontier END, or `0` (the safe `max` floor) when unusable.

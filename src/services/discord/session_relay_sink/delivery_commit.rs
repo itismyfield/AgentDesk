@@ -63,7 +63,7 @@ impl SessionBoundDiscordRelaySink {
         {
             return false;
         }
-        crate::services::discord::tmux::advance_watcher_confirmed_end(
+        crate::services::discord::outbound::delivery_record::advance_watcher_confirmed_end(
             shared,
             provider,
             ChannelId::new(channel_id),
@@ -121,7 +121,7 @@ impl SessionBoundDiscordRelaySink {
             );
             return false;
         }
-        crate::services::discord::tmux::advance_watcher_confirmed_end(
+        crate::services::discord::outbound::delivery_record::advance_watcher_confirmed_end(
             shared,
             provider,
             ChannelId::new(channel_id),

@@ -2,13 +2,9 @@
 
 use super::*;
 use crate::services::session_host::{self, TmuxSourceAuthority};
-use crate::services::tmux_common as tc;
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext, SpawnNonceMarker};
 
-pub mod clear_relaunch;
 mod disposition_cache;
-mod hold_detail;
-pub use hold_detail::codex_verified_hold_detail;
 
 #[derive(Clone)]
 pub(super) struct PinnedIncarnation(Box<BindingContext>);
@@ -158,41 +154,6 @@ pub fn codex_verified_input_blocked(tmux: &str) -> bool {
     })
 }
 
-pub fn codex_verified_hold_reason(tmux: &str) -> &'static str {
-    session_host::with_tmux_source_authority(tmux, |authority| {
-        if clear_relaunch::open_under(authority) {
-            return "cleared_awaiting_launch";
-        }
-        let SpawnNonceMarker::Known(nonce) =
-            binding_context::observe_spawn_nonce_marker(authority.session())
-        else {
-            return "verified_unavailable";
-        };
-        let Ok(context) = binding_context::execution_context("codex", &nonce) else {
-            return "verified_unavailable";
-        };
-        if context.execution_nonce != nonce
-            || context.tmux_session != authority.session()
-            || context.owner_runtime_root != session_host::current_tmux_owner_marker()
-        {
-            return "verified_unavailable";
-        }
-        if context.source_policy.as_deref() != Some("verified") {
-            return "binding_missing";
-        }
-        if !binding_events::codex::read_ownership(&context)
-            .is_ok_and(|fold| fold.verified.is_some() && fold.pending.is_empty())
-        {
-            return "verified_unavailable";
-        }
-        let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-        if !state.runtime_by_tmux.contains_key(tmux) {
-            return "binding_missing";
-        }
-        "source_identity_mismatch"
-    })
-}
-
 pub fn codex_verified_channel_requires_proof(channel: u64) -> bool {
     verified_panes(channel)
         .into_iter()
@@ -301,4 +262,48 @@ fn verified_panes(channel: u64) -> Vec<String> {
         panes.push(crate::services::codex_tui::canary::CANARY_TMUX.to_owned());
     }
     panes
+}
+
+pub(crate) fn herdr_bootstrap_pin(channel: u64) -> Result<String, &'static str> {
+    use crate::services::codex_tui::canary::CANARY_TMUX;
+    if !crate::services::herdr_launch::herdr_canary(channel) {
+        return Err("not_herdr_canary");
+    }
+    if verified_panes(channel) != [CANARY_TMUX] {
+        return Err("pane_registered");
+    }
+    session_host::with_tmux_source_authority(CANARY_TMUX, |authority| {
+        if binding_context::observe_spawn_nonce_marker(CANARY_TMUX) != SpawnNonceMarker::Absent {
+            return Err("spawn_nonce_present");
+        }
+        let ext = session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT;
+        for path in [
+            session_host::session_temp_path_read_only(CANARY_TMUX, ext),
+            session_host::legacy_tmp_session_path(CANARY_TMUX, ext),
+        ] {
+            match std::fs::read(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(bytes)
+                    if serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(
+                        &bytes,
+                    )
+                    .is_ok_and(|marker| !marker.contains_key("codex_ownership")) => {}
+                _ => return Err("rollout_owned"),
+            }
+        }
+        let context = binding_events::codex::context_for_nonce(channel, CANARY_TMUX, None)
+            .map_err(|_| "pin_unreadable")?
+            .ok_or("no_verified_pin")?;
+        if context.owner_runtime_root != session_host::current_tmux_owner_marker()
+            || context.host != binding_context::stable_host_identity()
+            || context.source_policy.as_deref() != Some("verified")
+            || !matches!(
+                disposition(authority),
+                SourcePolicyState::VerifiedUnavailable
+            )
+        {
+            return Err("source_not_pin_blocked");
+        }
+        Ok(context.execution_nonce)
+    })
 }

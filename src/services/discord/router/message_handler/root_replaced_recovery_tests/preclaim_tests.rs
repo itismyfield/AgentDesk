@@ -102,9 +102,6 @@ impl HerdrTurnPorts for ClaimedPorts<'_> {
     ) -> Result<(), String> {
         self.inner.confirm_bound(expected, record, target)
     }
-    fn earlier_tmux<'a>(&self, logical: &'a str) -> Box<dyn EarlierExecution + 'a> {
-        self.inner.earlier_tmux(logical)
-    }
     fn auth_overlay(&self, logical: &str) -> Result<ProviderAuthOverlay, String> {
         self.inner.auth_overlay(logical)
     }

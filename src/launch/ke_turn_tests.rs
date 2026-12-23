@@ -1,8 +1,4 @@
 //! ROOT-declared KE turn tests that reach ROOT discord health, routes or inflight lookups.
-#[path = "../services/session_resume/host_rebind_tests.rs"]
-mod session_resume_host_rebind;
-#[path = "../services/stale_turn_reconciler/root_lookup_tests.rs"]
-mod stale_turn_reconciler_root_lookup;
 #[cfg(unix)]
 #[path = "../services/turn_lifecycle/host_guard_tests.rs"]
 mod turn_lifecycle_host_guard;

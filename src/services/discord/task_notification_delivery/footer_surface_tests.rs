@@ -13,7 +13,6 @@ fn stream_event(task_id: &str, summary: &str) -> TaskCardEvent {
         &StreamLineState::new(),
     )
     .expect("the real stream parser must recognize a body-free completion context");
-    assert!(context.footer_only_marker_event_key().is_some());
     let event = context.to_event(CHANNEL, "claude", "inline-contract-session");
     assert!(event.supports_footer_deferral());
     let TaskCardPayload::Task(note) = &event.payload else {

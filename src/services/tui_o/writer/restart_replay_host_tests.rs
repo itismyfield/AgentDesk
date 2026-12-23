@@ -217,7 +217,6 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
     let events = boot::events();
     for stage in [
         "recover",
-        "wait_metadata",
         "port",
         "hosted",
         "resume",

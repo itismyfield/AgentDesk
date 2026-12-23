@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 /// A pane stays the same across handoff and SID rehydration, but not a respawn.
 #[derive(Debug, PartialEq, Eq)]
-pub struct PaneIdentity {
+pub struct ReceiptSourceIdentity {
     runtime_kind: RuntimeHandoffKind,
     output_path: String,
     nonce: SpawnNonceMarker,
 }
-impl PaneIdentity {
+impl ReceiptSourceIdentity {
     fn from_binding(session: &str, binding: &TuiRuntimeBinding) -> Option<Self> {
         let nonce = binding_context::observe_spawn_nonce_marker(session);
         (nonce != SpawnNonceMarker::Unreadable).then(|| Self {
@@ -36,7 +36,7 @@ impl PaneIdentity {
 #[derive(Debug)]
 pub struct UserReceipt {
     session: String,
-    pane: Arc<PaneIdentity>,
+    pane: Arc<ReceiptSourceIdentity>,
     sid: String,
     file: Option<File>,
     offset: u64,
@@ -71,7 +71,7 @@ impl UserReceipt {
         })
     }
 
-    pub(crate) fn pane_identity(&self) -> Arc<PaneIdentity> {
+    pub(crate) fn pane_identity(&self) -> Arc<ReceiptSourceIdentity> {
         self.pane.clone()
     }
 
@@ -96,7 +96,8 @@ impl UserReceipt {
                 else {
                     return Ok(None);
                 };
-                let Some(pane) = PaneIdentity::from_binding(&self.session, &current) else {
+                let Some(pane) = ReceiptSourceIdentity::from_binding(&self.session, &current)
+                else {
                     return Ok(None);
                 };
                 if &pane != self.pane.as_ref()
@@ -201,7 +202,7 @@ impl UserReceipt {
         if record["sessionId"].as_str() != Some(self.sid.as_str())
             || !exact
             || !same_file(self.file.as_ref().ok_or(())?, &self.pane.output_path)
-            || PaneIdentity::from_binding(&self.session, current).as_ref()
+            || ReceiptSourceIdentity::from_binding(&self.session, current).as_ref()
                 != Some(self.pane.as_ref())
         {
             return Err(());
@@ -254,13 +255,23 @@ impl UserReceipt {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn before_fresh_for_test(
+        session: &str,
+        prompt: &str,
+        path: &str,
+        sid: &str,
+    ) -> Option<Self> {
+        Self::before_fresh(session, prompt, path, sid)
+    }
+
     fn snapshot(
         session: &str,
         prompt: &str,
         binding: TuiRuntimeBinding,
         allow_missing: bool,
     ) -> Option<Self> {
-        let pane = Arc::new(PaneIdentity::from_binding(session, &binding)?);
+        let pane = Arc::new(ReceiptSourceIdentity::from_binding(session, &binding)?);
         let sid = binding.session_id.clone()?;
         let (file, offset) = match open(&binding.output_path) {
             Ok(mut file) => {
@@ -301,7 +312,7 @@ impl UserReceipt {
             else {
                 return;
             };
-            if PaneIdentity::from_binding(&self.session, &current).as_ref()
+            if ReceiptSourceIdentity::from_binding(&self.session, &current).as_ref()
                 != Some(self.pane.as_ref())
             {
                 return;
@@ -457,7 +468,7 @@ impl UserReceipt {
             else {
                 return false;
             };
-            if PaneIdentity::from_binding(&self.session, &current).as_ref()
+            if ReceiptSourceIdentity::from_binding(&self.session, &current).as_ref()
                 != Some(self.pane.as_ref())
             {
                 return false;
@@ -542,7 +553,7 @@ pub fn revalidate_native_pin(pin: &crate::services::provider::native_stop::Nativ
                     tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(
                         authority,
                     )?;
-                let pane = PaneIdentity::from_binding(&pin.tmux_session, &binding)?;
+                let pane = ReceiptSourceIdentity::from_binding(&pin.tmux_session, &binding)?;
                 let SpawnNonceMarker::Known(nonce) = pane.nonce else {
                     return None;
                 };
@@ -720,23 +731,13 @@ mod tests {
             json!({"type":"user", "sessionId":"receipt-sid", "message":{"content":"my input"}})
         )
         .unwrap();
-        let (sender, _rx) = std::sync::mpsc::channel();
-        crate::services::claude::emit_claude_tui_watcher_handoff(
-            &sender,
-            path.to_str().unwrap(),
-            &session,
-            &path,
-        );
-        assert!(
-            tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)
-                .unwrap()
-                .session_id
-                .is_none()
-        );
+        let mut handoff = binding.clone();
+        handoff.session_id = None;
+        tui_prompt_dedupe::register_tmux_runtime_binding(&session, handoff);
         receipt.seal();
         assert!(
             receipt.confirmed(),
-            "same pane receipt survives actual handoff before seal"
+            "same pane receipt survives missing session id before seal"
         );
         tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding);
         assert!(

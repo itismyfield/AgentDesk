@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::db::campaigns::issue_sync::DriftEntry;
-use crate::db::campaigns::priority::{LaunchEntry, StallEntry};
+use crate::db::campaigns::priority::{GateEntry, LaunchEntry, StallEntry};
 use crate::db::campaigns::stale::{OpenIssueWithoutNode, StaleNode};
 use crate::db::campaigns::{Campaign, NodeLiveStatus};
 
@@ -62,4 +62,5 @@ pub(crate) struct CampaignDetailResponse<'a> {
     pub(super) stale: &'a [StaleNode],
     pub(super) launch_order: Vec<LaunchEntry<'a>>,
     pub(super) priority_stall: Vec<StallEntry<'a>>,
+    pub(super) gates: Vec<GateEntry<'a>>,
 }

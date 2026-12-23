@@ -111,3 +111,24 @@ mod login_tests {
         crate::config::test_instance::test_support::assert_single_test_passed(&output, selector);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::lists_background;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_matching_background_session_blocks_a_resume() {
+        let foreground = json!([
+            {"kind":"interactive","sessionId":"the-target"},
+            {"kind":"background","sessionId":"another-session"}
+        ]);
+        assert_eq!(lists_background(&foreground, "the-target"), Ok(false));
+        let background = json!([
+            {"kind":"interactive","sessionId":"the-target"},
+            {"kind":"background","sessionId":" THE-TARGET "}
+        ]);
+        assert_eq!(lists_background(&background, "the-target"), Ok(true));
+        assert!(lists_background(&json!([{"kind":"background"}]), "the-target").is_err());
+    }
+}

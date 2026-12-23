@@ -213,6 +213,7 @@ fn automatic_readiness_refusal_owes_failure_without_resend_notice() {
             assert_eq!(owed[0].origins, [origin]);
             assert_eq!(owed[0].outcome, TerminalOutcome::Failed);
             assert_eq!(owed[0].message_id, original.message_id);
+            assert!(owed[0].retained_reason.is_none());
         }
         if expected_origin == Some("run-1") {
             let saved = &owner.snapshot.routine_withdrawals[&ticket().receipt(&original)];

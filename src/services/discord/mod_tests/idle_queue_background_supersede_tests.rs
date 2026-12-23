@@ -110,7 +110,7 @@ async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token
     // A background turn (monitor relay / TUI loop) holds the slot.
     let background_token = Arc::new(CancelToken::new());
     assert!(
-        mailbox_try_start_turn_kinded(
+        mailbox_ops::mailbox_try_start_turn_kinded(
             &shared,
             channel_id,
             background_token.clone(),

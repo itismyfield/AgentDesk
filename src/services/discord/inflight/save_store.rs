@@ -31,8 +31,6 @@ mod coordinate_replay_tests;
 mod delivery_rewind;
 #[path = "save_store/identity_gate.rs"]
 pub mod identity_gate;
-#[path = "save_store/rebind_adoption.rs"]
-mod rebind_adoption;
 
 pub use self::delivery_rewind::save_inflight_delivery_rewind_if_matches_identity;
 pub use self::identity_gate::{
@@ -51,24 +49,15 @@ pub use self::identity_gate::{
     save_stream_tick_state_preserving_current_message_races,
     stamp_runtime_handoff_if_matches_identity, touch_inflight_state_if_matches_identity,
 };
-pub use self::rebind_adoption::{
-    save_existing_inflight_rebind_adoption_if_matches_episode,
-    save_existing_inflight_rebind_adoption_if_matches_identity,
-    save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_episode,
-    save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity,
-};
 pub use super::store::GuardedSaveOutcome;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use self::identity_gate::save_inflight_state_if_matches_identity_in_root;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::identity_gate::{
     patch_bridge_entry_state_if_identity_unchanged_in_root,
     save_inflight_state_if_identity_matches_allow_output_restamp_in_root,
     save_inflight_state_if_identity_unchanged_in_root,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use self::identity_gate::{
-    save_existing_inflight_rebind_adoption_with_offset_rebase_if_matches_identity_in_root,
-    save_inflight_state_if_matches_identity_in_root,
 };
 #[cfg(test)]
 #[path = "save_store/bridge_entry_guard_tests.rs"]
@@ -571,12 +560,8 @@ pub fn is_synthetic_create_state(state: &InflightTurnState) -> bool {
             state.turn_source,
             TurnSource::MonitorTriggered | TurnSource::ExternalAdopted
         );
-    let watcher = state.turn_source == TurnSource::ExternalInput
-        && state.request_owner_user_id == 0
-        && state.user_msg_id == 0
-        && state.effective_relay_owner_kind() == RelayOwnerKind::Watcher;
     let tui_direct = state.turn_source == TurnSource::ExternalInput && state.has_synthetic_owner();
-    rebind || watcher || tui_direct
+    rebind || tui_direct
 }
 
 impl InflightTurnState {
@@ -628,34 +613,6 @@ fn final_name_is_occupied_with_metadata(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-/// Create-new whose caller runs `fence` under the row's sidecar lock; `fence` publishes through the
-/// given writer, which does not take the lock again, so a fence may take the tmux source authority.
-pub fn save_inflight_state_create_new_fenced(
-    state: &mut InflightTurnState,
-    fence: impl FnOnce(
-        &mut InflightTurnState,
-        &dyn Fn(&InflightTurnState) -> Result<(), CreateNewInflightError>,
-    ) -> Result<(), CreateNewInflightError>,
-) -> Result<(), CreateNewInflightError> {
-    let Some(root) = inflight_runtime_root() else {
-        return Err(CreateNewInflightError::Internal(
-            "Home directory not found".to_string(),
-        ));
-    };
-    let path = create_new_state_path(&root, state)?;
-    let (provider, channel_id) = (state.provider.clone(), state.channel_id);
-    let _lock = lock_inflight_state_path(&path).map_err(CreateNewInflightError::Internal)?;
-    fence(state, &|state| {
-        if state.provider != provider || state.channel_id != channel_id {
-            return Err(CreateNewInflightError::Internal(
-                "fenced create-new moved the row off its sidecar lock".to_string(),
-            ));
-        }
-        let metadata = |path: &Path| fs::symlink_metadata(path);
-        create_new_under_lock(&root, &path, state, metadata, create_new_atomic_write)
-    })
 }
 
 fn create_new_state_path(
