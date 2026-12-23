@@ -979,7 +979,7 @@ impl Owner {
         })
     }
 
-    pub(super) fn admit_with_context(
+    pub(crate) fn admit_with_context(
         &mut self,
         original: &PendingQueueItem,
         ticket: Ticket,
