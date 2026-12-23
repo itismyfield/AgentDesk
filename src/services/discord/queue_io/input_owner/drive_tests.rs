@@ -256,7 +256,7 @@ async fn a_front_whose_reservation_was_refused_waits_for_the_next_wake() {
     wake(drive.clone());
     assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
     assert_eq!(handed.load(Ordering::SeqCst), 1);
-    let waiting = front_wait(&mailbox, channel).await.unwrap();
+    let waiting = front_wait(&mailbox.snapshot().await, channel).unwrap();
     assert_eq!(waiting.message_id, original(channel, 0).message_id);
     assert_eq!(waiting.state.as_deref(), Some("WriterBusy"));
 }

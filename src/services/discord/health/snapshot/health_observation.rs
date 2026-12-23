@@ -21,7 +21,7 @@ use super::{
     DiscordHealthSnapshot, HealthStatus, relay_active_turn, trace_relay_health_classification,
 };
 #[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::hold_once::{self, FrontWait};
+use crate::services::discord::queue_io::input_owner::hold_once;
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
@@ -198,13 +198,7 @@ pub(super) async fn channel_entries<'s>(
         )
     }));
     #[cfg(unix)]
-    let fronts = join_all(
-        (loaded.iter())
-            .filter(|_| include_mailbox_details)
-            .map(|(channel, ..)| front_wait_by(&entry.shared, *channel, deadline)),
-    );
-    #[cfg(unix)]
-    let (second, fronts, pending_finalizer) = tokio::join!(reads, fronts, async {
+    let (second, pending_finalizer) = tokio::join!(reads, async {
         if !loaded.is_empty() {
             timeout_at(
                 deadline,
@@ -219,8 +213,6 @@ pub(super) async fn channel_entries<'s>(
     });
     #[cfg(not(unix))]
     let second = reads.await;
-    #[cfg(unix)]
-    let mut fronts = fronts.into_iter();
     for ((channel, snapshot, session), (relay_thread_proof, failure)) in
         loaded.into_iter().zip(second)
     {
@@ -237,13 +229,6 @@ pub(super) async fn channel_entries<'s>(
                 "thread_proof",
             ));
         }
-        #[cfg(unix)]
-        let front_wait = fronts.next().and_then(|front| {
-            front.unwrap_or_else(|_| {
-                read_failures.push(MailboxReadFailure::new(&entry.name, channel, "front_wait"));
-                None
-            })
-        });
         let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
         let queue_depth = snapshot.queue_depth();
         let mailbox_active_user_msg_id =
@@ -348,7 +333,7 @@ pub(super) async fn channel_entries<'s>(
                 // The owner's queue, as a cancel's `queued_remaining` counts it.
                 queue_depth: snapshot.queue_depth(),
                 #[cfg(unix)]
-                front_wait,
+                front_wait: hold_once::front_wait(snapshot, channel.get()),
                 queue_holds_input: queue_holds_input(
                     held.as_ref().and_then(Option::as_ref),
                     channel,
@@ -372,18 +357,6 @@ pub(super) async fn channel_entries<'s>(
             });
         }
     }
-}
-
-#[cfg(unix)]
-async fn front_wait_by(
-    shared: &SharedData,
-    channel: ChannelId,
-    deadline: Instant,
-) -> Result<Option<FrontWait>, tokio::time::error::Elapsed> {
-    let Some(handle) = shared.mailbox_peek(channel) else {
-        return Ok(None);
-    };
-    timeout_at(deadline, hold_once::front_wait(&handle, channel.get())).await
 }
 
 /// A fresh read of `channel`'s actor ending by `deadline`; a channel with no actor reads idle.

@@ -164,7 +164,7 @@ fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
     let registry = HealthRegistry::new();
     main_runtime().block_on(async {
         let shared = provider(&registry, "claude").await;
-        let channel = channel(6_871_360_000, 1);
+        let (channel, stalled) = (channel(6_871_360_000, 1), channel(6_871_360_000, 2));
         let claude = ProviderKind::Claude;
         let persistence = discord::queue_dispatch::persistence_context(&shared, &claude, channel);
         let handle = shared.mailboxes.handle(channel);
@@ -202,9 +202,12 @@ fn health_detail_names_the_reserved_front_and_not_the_input_before_it() {
             slot.as_mut().unwrap().reserve(attempt, payload).map(drop)
         });
         reserved.await.unwrap();
+        shared.mailboxes.insert_silent_for_test(stalled);
         let (stuck, _) = detail(&registry).await;
         let second = json!({"message_id":12,"queued_generation":5,"state":"HeadInjection"});
         assert_eq!(front(&stuck), (second, json!(1)));
+        let unanswered = vec![failed("claude", stalled, "snapshot")];
+        assert_eq!(read_failures(&stuck), unanswered);
     });
 }
 

@@ -157,6 +157,11 @@ impl ChannelMailboxState {
         Some((self.v2_len()?, owner.snapshot.holds_input()))
     }
 
+    #[cfg(unix)]
+    pub(crate) fn v2_front(&self) -> Option<FrontState> {
+        self.queued_head.v2.as_ref()?.front_state()
+    }
+
     /// The depth a checked purge may report: the waiting items while the owner's last save is
     /// settled. A save still pending published a candidate the snapshot does not count.
     #[cfg(unix)]

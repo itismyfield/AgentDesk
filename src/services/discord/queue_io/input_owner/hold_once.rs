@@ -9,7 +9,9 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use super::drive::Front;
 use super::refusal::{Cause, Failure, Refusal};
 use crate::logging::observation::{self, Change};
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSignal};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, ChannelMailboxSnapshot, RecoveryDoneSignal,
+};
 
 /// Why a front is held, without the paths, nonces, times or wording an error string carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,22 +78,20 @@ pub struct FrontWait {
     pub state: Option<String>,
 }
 
-pub async fn front_wait(mailbox: &ChannelMailboxHandle, channel: u64) -> Option<FrontWait> {
-    let read = mailbox.v2_request(|slot| Ok(slot.as_ref().and_then(|o| o.drive_state(false))));
-    let state = read.await.ok().flatten()?;
-    let source = state.source?;
+pub fn front_wait(snapshot: &ChannelMailboxSnapshot, channel: u64) -> Option<FrontWait> {
+    let front = snapshot.v2_front?;
     let held = || {
         let recent = recent();
         let hold = recent.get(&channel)?;
-        ((hold.message, hold.queued_generation) == source).then(|| match hold.reason.0 {
+        ((hold.message, hold.queued_generation) == front.source).then(|| match hold.reason.0 {
             Refusal::BeforeKey(cause) => format!("{cause:?}"),
             Refusal::Unknown => "Unknown".to_owned(),
         })
     };
     Some(FrontWait {
-        message_id: source.0,
-        queued_generation: source.1,
-        state: (state.blocked.map(|block| format!("{block:?}"))).or_else(held),
+        message_id: front.source.0,
+        queued_generation: front.source.1,
+        state: (front.blocked.map(|block| format!("{block:?}"))).or_else(held),
     })
 }
 
