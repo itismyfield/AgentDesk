@@ -28,7 +28,7 @@ class ScriptChecks(unittest.TestCase):
                 self.assertEqual(sweep.invoke("pr"), "")
 
     def check(self, changed="notes.md", command="echo 'FAIL: src/large.rs 948>943' >&2",
-              fragment="0006-cap.sh", extra="", **override):
+              fragment="0006-cap.sh", extra="", inputs="src/large.rs migrations/postgres/**", **override):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         env = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull}
 
@@ -46,8 +46,9 @@ class ScriptChecks(unittest.TestCase):
                      "ci/checks.d/0970-production-pr-cap.sh"):
             src = Path(__file__).resolve().parents[1] / "scripts" / name
             shutil.copy(src, root / "scripts" / name)
-        (checks / fragment).write_text('if run_check guards "Cap"; then\nbash scripts/check.sh\n' + extra +
-                                           '"$PYTHON" -m unittest tests.test_unused\nfi\n')
+        declaration = f"# self-test-inputs: {inputs}\n" if inputs else ""
+        (checks / fragment).write_text('if run_check guards "Cap"; then\n' + declaration +
+                                       'bash scripts/check.sh\n' + extra + 'fi\n')
         (root / "scripts/check.sh").write_text(command + "\nexit 1\n")
         git("add", ".")
         git("commit", "-qm", "base")
@@ -74,6 +75,23 @@ class ScriptChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("BASE_FAIL_WAIVERS: 1", result.stdout)
 
+    def test_hidden_input_or_unknown_scope(self):
+        for args in (dict(changed="migrations/postgres/0001_initial_schema.sql"), dict(inputs="")):
+            with self.subTest(args=args):
+                result = self.check(**args)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("FAILED_CHECKS: Cap", result.stdout)
+                self.assertIn("BASE_FAIL_WAIVERS: 0", result.stdout)
+
+    def test_waiver_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary"
+            result = self.check("src/db/campaigns/tests.rs", command="echo 'FAIL: tests cap' >&2",
+                                inputs="@script-tests", GITHUB_STEP_SUMMARY=str(summary))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("BASE_FAIL_WAIVED: Cap", summary.read_text())
+            self.assertNotIn("FAIL", summary.read_text().replace("BASE_FAIL_WAIVED", ""))
+
     def test_production_cap(self):
         result = self.check("src/new.rs", SCRIPT_CHECK_SHARD="census")
         self.assertIn("CAP: FAIL", result.stdout)
@@ -90,6 +108,7 @@ class ScriptChecks(unittest.TestCase):
     def test_unmatched_failure(self):
         for args in (dict(command="test -f notes.md || exit 0; echo FAIL"),
                      dict(command="echo FAIL; git rev-parse HEAD"),
+                     dict(command='test "$GITHUB_EVENT_NAME" = pull_request || exit 0; echo FAIL'),
                      dict(command="echo FAIL; test -z \"$SCRIPT_CHECK_SHARD\" || echo original >&2"),
                      dict(fragment="0997-network.sh"), dict(extra="bash scripts/second.sh\n"),
                      dict(command="echo silent"), dict(GFP_BASE_SHA=""), dict(GFP_HEAD_SHA="0" * 40),
