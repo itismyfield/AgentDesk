@@ -163,3 +163,80 @@ fn claude_slash_windows_are_modal_and_live_composers_are_not() {
         assert_eq!((seen, wrong), (12, vec![]));
     }
 }
+
+#[test]
+fn claude_narrow_windows_and_named_composers_from_real_captures() {
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use std::collections::BTreeMap;
+    let windows = include_str!("../../../../tests/fixtures/tui_input/claude-2.1.357-narrow-windows.txt");
+    let mut panes = BTreeMap::new();
+    for entry in windows.strip_prefix("=== ").unwrap().split("=== ") {
+        let (name, pane) = entry.split_once('\n').unwrap();
+        assert!(panes.insert(name, pane).is_none(), "duplicate: {name}");
+    }
+    assert_eq!(panes.len(), 50);
+    let capture = |name: &str| panes.get(name).copied().unwrap_or_else(|| panic!("missing: {name}"));
+    let verdict = |name: &str, pane: &str, active: bool| {
+        let raw = screen::controls(pane);
+        let measured = screen::ModalScan::Submit.measured_controls(pane);
+        assert_eq!(
+            [
+                screen::modal(pane),
+                screen::focus_modal(pane),
+                screen::ModalScan::Clear.blocked(pane),
+                raw.selector,
+                raw.modal,
+                measured.selector,
+                measured.modal,
+                judge_pane(ShadowProvider::Claude, pane) == PaneVerdict::Modal,
+            ],
+            [active; 8],
+            "{name}"
+        );
+        measured.matched_line
+    };
+    let live = |name: &str, body: Option<&str>| {
+        let pane = capture(name);
+        assert_eq!(verdict(name, pane, false), None, "{name}");
+        assert_eq!(
+            screen::read(pane).composer,
+            body.map_or(Composer::Empty, |s| Composer::Text(vec![s.to_owned()])),
+            "{name}"
+        );
+        assert_eq!(screen::typed_body(pane).as_deref(), body, "{name}");
+    };
+    for width in [43, 60, 76] {
+        for kind in [
+            "help", "hooks", "mcp", "memory", "permissions", "plugin", "resume", "rewind", "skills",
+            "status", "tasks", "usage",
+        ] {
+            let name = format!("w{width}-{kind}");
+            let matched = match (width, kind) {
+                (_, "memory") | (76, "plugin") => "Enter to select",
+                (_, "rewind") => "Esc to cancel",
+                _ => "Overlay panel",
+            };
+            assert_eq!(verdict(&name, capture(&name), true), Some(matched), "{name}");
+        }
+        for kind in ["idle", "agents", "context"] {
+            live(&format!("w{width}-{kind}"), None);
+        }
+    }
+    for (name, body) in [
+        ("nm-idle", None),
+        ("nm43-idle", None),
+        ("nm-typed", Some("붙여 둔 글입니다")),
+        ("nm43-typed", Some("붙여 둔 글입니다")),
+        ("stop-nm", Some("하나부터 스물까지 한 줄에 하나씩 세어 줘")),
+    ] {
+        live(name, body);
+    }
+    let pane = capture("w43-idle");
+    let bar = "▔".repeat(43);
+    assert_eq!(verdict("bar < bottom", &format!("{bar}\n{pane}"), false), None);
+    assert_eq!(
+        verdict("bottom < bar", &format!("{pane}{bar}\n"), true),
+        Some("Overlay panel")
+    );
+}
