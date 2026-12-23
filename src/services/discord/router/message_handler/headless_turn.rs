@@ -1,4 +1,6 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
+#[cfg(unix)]
+use super::intake_turn::replay_start::SetupError;
 use super::provider_dispatch::producer_panic;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
@@ -901,7 +903,12 @@ async fn start_reserved_headless_turn_admitted(
         Ok(recorded) => recorded,
         Err(error) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-            return Err(error);
+            if let SetupError::AlreadySettled(_) = error {
+                return Ok(HeadlessTurnStartOutcome::consumed(
+                    reservation.turn_id(channel_id),
+                ));
+            }
+            return Err(HeadlessTurnStartError::Conflict(error.to_string()));
         }
     };
     #[cfg(unix)]

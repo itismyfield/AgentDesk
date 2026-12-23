@@ -234,6 +234,14 @@ impl State {
             .filter(|live| !self.sealed() && self.last_seq == 0 && live.cards.is_empty())
     }
 
+    #[cfg(unix)]
+    pub(crate) fn unsent_failure(&self) -> bool {
+        self.sealed()
+            && self.last_seq == 0
+            && self.ended == Some(Stage::Complete)
+            && self.live.as_ref().is_some_and(|live| live.cards.is_empty())
+    }
+
     pub(crate) fn cards_settled(&self) -> bool {
         self.live
             .as_ref()
@@ -478,6 +486,7 @@ impl<'a> Journal<'a> {
         only_new: bool,
     ) -> Result<Self, StoreError> {
         let (path, lock, saved) = Self::locked(dir, lease.key)?;
+        let saved = saved.filter(|state| !(only_new && state.unsent_failure()));
         let fresh = saved.is_none();
         if only_new && !fresh {
             return Err(StoreError::Rejected(

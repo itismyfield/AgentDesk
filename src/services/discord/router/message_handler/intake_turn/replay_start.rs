@@ -7,6 +7,8 @@ use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, PreparedEffectProjection, ReplayStart, StartStop,
 };
+#[cfg(unix)]
+use crate::services::tui_o::writer::agy_delivery::SettledInput;
 
 pub(in crate::services::discord::router::message_handler) mod common;
 
@@ -154,6 +156,8 @@ pub(super) async fn stop(
 pub(in crate::services::discord::router::message_handler) enum SetupError {
     #[error("agy previous output still has custody")]
     PreviousTurnOpen,
+    #[error("agy input already settled: {0:?}")]
+    AlreadySettled(SettledInput),
     #[error("{0}")]
     Failed(String),
 }
@@ -225,7 +229,25 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
     let provider = ProviderKind::Antigravity;
     let channel = state.channel_id;
     let id = state.effective_busy_followup_retry_user_msg_id();
+    let consumed = match state.intake_outbox_id() {
+        Some(_) => IntakeExecution::Executed,
+        None => IntakeExecution::ConsumedProtected,
+    };
     let (decision, reason) = match &error {
+        SetupError::AlreadySettled(settled) => {
+            tracing::warn!(channel, id = state.user_msg_id, %error, "agy input is not run again");
+            crate::services::discord::mailbox_finish::unwind_unstarted_turn(
+                shared,
+                ChannelId::new(channel),
+                cancel,
+            )
+            .await;
+            if *settled == SettledInput::Cleared {
+                let text = "⚠ 이 입력은 이전 실행이 결과 없이 정리돼 다시 실행하지 않았습니다. 필요하면 다시 보내 주세요.";
+                notify(ChannelId::new(channel), None, text.into()).await?;
+            }
+            return Ok(consumed);
+        }
         SetupError::PreviousTurnOpen => (None, "앞 턴이 아직 끝나지 않음"),
         SetupError::Failed(detail) => (
             Some(retry::record_attempt(
