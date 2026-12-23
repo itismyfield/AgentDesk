@@ -245,6 +245,17 @@ fn a_new_commit_behind_the_same_pr_runs_ci_again() {
     }
 }
 
+#[test]
+fn a_new_commit_that_needs_no_deploy_is_verified_again() {
+    let mut flow = Flow::new("code", 0);
+    let quiet = json!({"status": "ok", "outputs": {"rollout": {"required": false}}});
+    let rollout = |flow: &mut Flow, id: Uuid| flow.run(id).at("deploy", "").then(|| quiet.clone());
+    assert_eq!(flow.drive(rollout), ItemStatus::Done);
+    flow.case.redo("implement", "", "다시").unwrap();
+    assert_eq!(flow.drive(rollout), ItemStatus::Done);
+    assert_eq!((flow.works("deploy"), flow.works("verify")), (2, 2));
+}
+
 fn stuck_at_deploy() -> (Flow, Uuid, Uuid) {
     let mut flow = until(Flow::new("code", 0), "deploy");
     let deploy = flow.only("deploy");
