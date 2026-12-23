@@ -608,13 +608,14 @@ class Plan(Fixture):
             self.assertEqual([o for o in ci["overrides"] if "retries" in o or "flaky-result" in o], [])
             self.assertEqual(cfg["default"]["retries"], 0)
 
-    def test_worker_config_preserves_the_two_narrow_serial_groups(self):
+    def test_worker_config_preserves_the_three_narrow_serial_groups(self):
         import tomllib
 
         base = tomllib.loads(BASE_CONFIG)
         groups = [o for o in base["profile"]["ci"]["overrides"] if "test-group" in o]
-        self.assertEqual(base["test-groups"], {"serial-pg": {"max-threads": 1}, "serial-other": {"max-threads": 1}})
-        self.assertEqual([o["test-group"] for o in groups], ["serial-pg", "serial-other"])
+        names = ["serial-pg-a", "serial-pg-b", "serial-other"]
+        self.assertEqual(base["test-groups"], {name: {"max-threads": 1} for name in names})
+        self.assertEqual([o["test-group"] for o in groups], names)
         for override in groups:
             self.assertNotEqual(override["filter"], "all()")
             self.assertIn("test(/_pg$/)", override["filter"])
@@ -624,24 +625,38 @@ class Plan(Fixture):
             self.assertEqual(cfg["test-groups"], base["test-groups"])
             self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], groups)
 
-    def test_base_config_splits_serial_tests_by_pg_and_keeps_parallel_tests_out(self):
-        from nextest_base_config import base_config
+    def test_base_config_splits_serial_pg_tests_by_module_and_keeps_parallel_tests_out(self):
+        import tomllib
 
-        pg = {(BIN, "services::discord::router::a_pg"), (BIN, "services::discord::commands::b_pg"),
-              ("adk-discord", "services::discord::turn_bridge::c_pg"), ("adk-runtime", "services::tmux::d_pg")}
-        other = {(BIN, "services::discord::router::a"), (BIN, "voice::b_pg_shape"),
-                 ("adk-discord", "services::discord::c"), ("adk-runtime", "services::tui_input::d")}
-        parallel = {(BIN, "services::store::e_pg"), ("adk-store", "db::f_pg"),
+        from nextest_base_config import _filter_ids, base_config
+
+        discord = "services::discord::"
+        pg_a = {(BIN, f"{discord}{module}::tests::a_pg") for module in (
+            "router", "commands", "dl_turn_presence_test_host", "dl_herdr_terminate_test_host", "tui_prompt_relay")}
+        pg_b = {(BIN, f"{discord}{module}::tests::b_pg") for module in (
+            "runtime_bootstrap", "dl_turn_finalizer_unix_test_host", "dl_recovery_engine_unix_test_host")}
+        pg_b |= {(BIN, "ke_assembly_test_host::slot_reset_host_pg_tests::b_pg"),
+                 ("adk-discord", f"{discord}turn_bridge::b_pg"), ("adk-discord", f"{discord}router::b_pg"),
+                 ("adk-engine", f"{discord}b_pg"), ("adk-runtime", "services::tmux::b_pg"),
+                 ("adk-store", "db::tui_o::b_pg"), ("adk-store", "db::herdr::b_pg")}
+        other = {(BIN, f"{discord}router::a"), (BIN, "voice::b_pg_shape"),
+                 ("adk-discord", f"{discord}c"), ("adk-runtime", "services::tui_input::d")}
+        parallel = {(BIN, "services::store::e_pg"), (BIN, f"{discord}router_ports::e_pg"), ("adk-store", "db::f_pg"),
                     ("adk-base", "utils::dag::g"), ("adk-runtime", "services::task_completion_v1::h")}
-        _, serial, _ = base_config(BASE_CONFIG, pg | other | parallel)
-        self.assertEqual(list(serial), [pg, other])
+        universe = pg_a | pg_b | other | parallel
+        _, serial, _ = base_config(BASE_CONFIG, universe)
+        self.assertEqual(list(serial), [pg_a, pg_b, other])
+        filters = {o["test-group"]: o["filter"] for o in tomllib.loads(BASE_CONFIG)["profile"]["ci"]["overrides"]
+                   if "test-group" in o}
+        self.assertEqual(_filter_ids(filters["serial-pg-b"], universe), pg_a | pg_b)
 
     def test_plan_balances_each_serial_group_on_its_own(self):
-        pg = {f"services::discord::router::p{i}_pg": 100 for i in range(2)}
+        pg_a = {f"services::discord::router::p{i}_pg": 100 for i in range(2)}
+        pg_b = {f"services::discord::runtime_bootstrap::p{i}_pg": 40 for i in range(4)}
         other = {f"services::discord::router::o{i}": 60 for i in range(4)}
-        times = pg | other
+        times = pg_a | pg_b | other
         plan = self.plan_ok(list(times), workers=2, timings=[junit([(n, "", s) for n, s in times.items()])])
-        for group, seconds in ((pg, 100), (other, 120)):
+        for group, seconds in ((pg_a, 100), (pg_b, 80), (other, 120)):
             self.assertEqual([sum(group.get(n, 0) for _, n in w["tests"]) for w in plan["workers"]], [seconds] * 2)
         expected = round(120 + 2 * nci.PER_TEST_OVERHEAD, 3)
         self.assertEqual([w["expected_seconds"] for w in plan["workers"]], [expected] * 2)
