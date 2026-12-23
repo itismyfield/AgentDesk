@@ -14,6 +14,7 @@ use super::{SourceAnomalyKind as Kind, SourceId};
 const TAIL_GUARD_BYTES: u64 = 4096;
 /// A record still missing its newline past this size halts the source instead of growing memory.
 pub const MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CAPTURED_ROW_BYTES: usize = MAX_PARTIAL_BYTES + super::MAX_READ_BYTES as usize;
 /// Capacity a capture may keep after consuming a completed row.
 const RETAINED_PARTIAL_BYTES: usize = 64 * 1024;
 

@@ -204,7 +204,7 @@ mod projection {
     use super::*;
     use crate::services::agent_protocol::claude_record::OpenPrompts;
     use crate::services::tui_o::shadow::capture::{
-        MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
+        MAX_CAPTURED_ROW_BYTES, PrefixConsumer, SourceCapture,
     };
     use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
     use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
@@ -682,8 +682,8 @@ mod projection {
                 return;
             }
             for part in bytes.split_inclusive(|b| *b == b'\n') {
-                if self.partial.len() + part.len() > MAX_PARTIAL_BYTES {
-                    self.error = Some("native prefix record exceeds the partial cap".into());
+                if self.partial.len() + part.len() > MAX_CAPTURED_ROW_BYTES {
+                    self.error = Some("native prefix record exceeds the captured row limit".into());
                     self.partial.clear();
                     break;
                 }

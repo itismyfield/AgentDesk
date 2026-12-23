@@ -530,29 +530,6 @@ impl NativeSources {
             .settle(source, key, || projection.memberships(&stamp.registrations))
     }
 
-    fn save_ticketless(
-        &self,
-        port: &super::super::actor::native_input::NativePort,
-        origin: &NoticeOrigin,
-        registrations: &[super::super::input_facts::native::Registration],
-    ) -> bool {
-        let source = &origin.record.source;
-        let waiting = (registrations.iter()).any(|r| r.candidate && r.ticket.source.is_none());
-        let Some(seed) = self.seeds.get(source).filter(|_| !waiting) else {
-            return true;
-        };
-        let received = registrations.iter().filter(|r| !r.receipts.is_empty());
-        let first_input = received.filter_map(|r| anchor_of(&r.ticket)).min();
-        let done = first_input.is_none_or(|first_input| {
-            let runs = self.anchors.ticketless(source);
-            (port.inner).save_ticketless(origin, first_input, runs, &seed.saved)
-        });
-        if done && let Ok(mut saved) = seed.saved.try_lock() {
-            *saved = seed.closed_through();
-        }
-        done
-    }
-
     fn append(&mut self, source: &SourceId, record: &CapturedRecord) {
         if let Some(seed) = self.seeds.get_mut(source) {
             seed.append(record);
@@ -915,6 +892,30 @@ impl<B: BindingEvents> Sources<B> {
                 unsettled.insert(source.clone());
                 continue;
             };
+            let settle = |snapshot: &super::super::actor::native_input::Snapshot| {
+                let registrations = &snapshot.registrations;
+                let generation = (registrations, snapshot.registry_revisions.as_slice());
+                if !native.settle_anchors(scope, &source, generation) {
+                    return None;
+                }
+                let seed = native.seeds.get(&source)?;
+                let received = registrations.iter().filter(|r| !r.receipts.is_empty());
+                let first = received.filter_map(|r| anchor_of(&r.ticket)).min();
+                if registrations
+                    .iter()
+                    .any(|r| r.candidate && (r.ticket.source.is_none() || first.is_none()))
+                {
+                    return Some(true);
+                }
+                let done = first.is_none_or(|id| {
+                    let runs = native.anchors.ticketless(&source);
+                    port.inner.save_ticketless(&origin, id, runs, &seed.saved)
+                });
+                if done && let Ok(mut saved) = seed.saved.try_lock() {
+                    *saved = seed.closed_through();
+                }
+                Some(done)
+            };
             if !has_open_barrier
                 && observed.receipts.is_empty()
                 && observed.evidence.is_empty()
@@ -923,15 +924,11 @@ impl<B: BindingEvents> Sources<B> {
                 && binding_tail != u64::MAX
                 && self.native_tail() == binding_tail
             {
-                let settled = native.settle_anchors(
-                    scope,
-                    &source,
-                    (&kept.registrations, &kept.registry_revisions),
-                );
-                let quiet = settled && native.save_ticketless(port, &origin, &kept.registrations);
-                if settled && !quiet {
+                let settled = settle(&kept);
+                if settled == Some(false) {
                     unsettled.insert(source.clone());
                 }
+                let quiet = settled == Some(true);
                 if quiet && Fingerprint::path(&source).ok().as_ref() == Some(&capture) {
                     next.quiet(&kept.registry_revisions);
                 }
@@ -951,9 +948,6 @@ impl<B: BindingEvents> Sources<B> {
                 });
                 continue;
             }
-            let Some(native) = self.native.as_ref() else {
-                continue;
-            };
             let mut index = 0;
             while let Some(receipt) = observed.receipts.get(index) {
                 let ticket = receipt.identity().1;
@@ -1028,12 +1022,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 (observed, barriers) = fresh;
             }
-            let settled = native.settle_anchors(
-                scope,
-                &source,
-                (&kept.registrations, &kept.registry_revisions),
-            );
-            if (settled && !native.save_ticketless(port, &origin, &kept.registrations))
+            if settle(&kept) == Some(false)
                 || !observed.evidence.is_empty()
                 || !barriers.is_empty()
                 || (has_open_barrier && self.native_idle(&source))

@@ -25,7 +25,10 @@ use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 use crate::services::tui_o::writer::input_facts::native::{Evidence, classify, typed};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_o::{
-    shadow::{IDENTITY_VERSION, MAX_READ_BYTES, ShadowProvider, capture::MAX_PARTIAL_BYTES},
+    shadow::{
+        IDENTITY_VERSION, ShadowProvider,
+        capture::{MAX_CAPTURED_ROW_BYTES, MAX_PARTIAL_BYTES},
+    },
     writer::pieces::UnitDeriver,
 };
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
@@ -257,9 +260,7 @@ fn read_run(
     let mut kept = 0;
     while input.limit() > 0 {
         line.clear();
-        let mut row = input
-            .by_ref()
-            .take(MAX_PARTIAL_BYTES as u64 + MAX_READ_BYTES);
+        let mut row = input.by_ref().take(MAX_CAPTURED_ROW_BYTES as u64);
         if row.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
             return Err("native completion range read short".into());
         }
