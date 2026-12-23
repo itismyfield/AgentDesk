@@ -2,8 +2,8 @@
 //! proven-unsent original still asks for a plain resend.
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::queue_io::input_owner::notice::drain;
-use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
@@ -75,50 +75,87 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
     let id = BASE + 2;
     let mock = MockDiscord::start_with(std::sync::Arc::new(move |_, path| {
         let resource = format!("/api/v10/channels/{CHANNEL}");
-        if let Some(message) = path.strip_prefix(&format!("{resource}/messages/")).and_then(|v| v.parse::<u64>().ok()) {
+        let message = path.strip_prefix(&format!("{resource}/messages/")).and_then(|v| v.parse::<u64>().ok());
+        if let Some(message) = message {
             let content = if message == id {
                 format!("첫  줄\n🙂 @everyone <@123> {}감춰진끝", "한".repeat(80))
-            } else { "둘째  요청\nAuthorization: Bearer confidential\n||숨긴 글||".into() };
+            } else {
+                "둘째  요청\nAuthorization: Bearer confidential\n||숨긴 글||".into()
+            };
             Some((200, message_json(message, CHANNEL, 7, &content, "2026-11-01T00:00:00Z")))
         } else if path == resource {
-            Some((200, json!({"id": CHANNEL, "type": 11, "parent_id": "111", "guild_id": "42", "name": "thread"})))
-        } else { None }
+            let thread = json!({"id": CHANNEL, "type": 11, "parent_id": "111", "guild_id": "42", "name": "thread"});
+            Some((200, thread))
+        } else {
+            None
+        }
     })).await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let _rest = crate::services::discord::shared_state::test_rest::install(mock.http.clone());
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, Some(&shared)).await.unwrap(), 1);
+    assert_eq!(
+        drain(&pool, &handle, "claude", CHANNEL, Some(&shared))
+            .await
+            .unwrap(),
+        1
+    );
     let posted = posts(&pool, CHANNEL).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(posted[0].contains(OPAQUE), "{posted:?}");
     assert!(!posted[0].contains(RESEND), "{posted:?}");
-    assert!(posted[0].contains(&format!("원문: 첫 줄 🙂 ＠everyone ‹＠123› {}...", "한".repeat(72 - "첫 줄 🙂 @everyone <@123> ".chars().count()))));
-    assert!(posted[0].contains(&format!("...\n원본 메시지: <https://discord.com/channels/42/{CHANNEL}/{id}>")));
+    assert!(posted[0].contains(&format!(
+        "원문: 첫 줄 🙂 ＠everyone ‹＠123› {}...",
+        "한".repeat(72 - "첫 줄 🙂 @everyone <@123> ".chars().count())
+    )));
+    assert!(posted[0].contains(&format!(
+        "...\n원본 메시지: <https://discord.com/channels/42/{CHANNEL}/{id}>"
+    )));
     assert!(!posted[0].contains("감춰진끝") && !posted[0].contains("quoted"));
 
     // The same owed entry proven unsent keeps the resend wording.
     let mut known = retained[0].clone();
     known["disposition"] = json!("known_not_sent");
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    super::enqueue(&pool, "claude", CHANNEL + 1, "opaque", &known, Some((&mock.http, until)))
-        .await
-        .unwrap();
+    super::enqueue(
+        &pool,
+        "claude",
+        CHANNEL + 1,
+        "opaque",
+        &known,
+        Some((&mock.http, until)),
+    )
+    .await
+    .unwrap();
     let posted = posts(&pool, CHANNEL + 1).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(posted[0].contains(RESEND), "{posted:?}");
     assert!(!posted[0].contains(OPAQUE), "{posted:?}");
     assert!(!posted[0].contains("원문:") && !posted[0].contains("원본 메시지:"));
-    handle.v2_admit_ticket(item(3, &[3], None), "opaque-3".into()).await.unwrap();
-    handle.v2_request(|slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        owner.hold_readiness(&owner.front().ok_or("no front")?, "missing_launch", 1_000)?;
-        owner.tick(11_000)?;
-        Ok(())
-    }).await.unwrap();
-    assert_eq!(drain(&pool, &handle, "claude", CHANNEL, Some(&shared)).await.unwrap(), 1);
+    handle
+        .v2_admit_ticket(item(3, &[3], None), "opaque-3".into())
+        .await
+        .unwrap();
+    handle
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.hold_readiness(&owner.front().ok_or("no front")?, "missing_launch", 1_000)?;
+            owner.tick(11_000)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        drain(&pool, &handle, "claude", CHANNEL, Some(&shared))
+            .await
+            .unwrap(),
+        1
+    );
     let posted = posts(&pool, CHANNEL).await;
     assert!(posted[1].contains("원문은 보관하지 않으며") && posted[1].contains("원문: 둘째 요청"));
     assert!(!posted[1].contains("confidential") && !posted[1].contains("숨긴 글"));
-    assert!(posted[1].contains(&format!("https://discord.com/channels/42/{CHANNEL}/{}", id + 1)));
+    assert!(posted[1].contains(&format!(
+        "https://discord.com/channels/42/{CHANNEL}/{}",
+        id + 1
+    )));
 }
 #[tokio::test(flavor = "current_thread")]
 async fn input_hold_notice_is_one_row_per_hold_with_resend_guidance_pg() {

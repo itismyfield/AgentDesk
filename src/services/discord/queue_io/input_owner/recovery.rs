@@ -16,9 +16,8 @@ pub async fn recover(
         handle,
         (path, namespace),
         Some(history),
-        pool,
+        pool.map(|pool| (pool, None)),
         (provider, channel, now),
-        None,
     )
     .await
 }
@@ -27,9 +26,8 @@ pub async fn recover_owner(
     handle: &ChannelMailboxHandle,
     (path, namespace): (std::path::PathBuf, String),
     history: Option<Registry>,
-    pool: Option<&sqlx::PgPool>,
+    notices: Option<(&sqlx::PgPool, Option<&crate::services::discord::SharedData>)>,
     (provider, channel, now): (&str, u64, u64),
-    runtime: Option<&crate::services::discord::SharedData>,
 ) -> Result<usize, String> {
     let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
     handle.v2_ensure(path, namespace).await?;
@@ -37,7 +35,7 @@ pub async fn recover_owner(
         .v2_request(move |slot| slot.as_mut().ok_or("no input owner")?.boot_tick(now))
         .await?;
     // A Decision original whose event failed leaves before the requeue could put it back.
-    if let Some(pool) = pool {
+    if let Some((pool, _)) = notices {
         crate::services::discord::decision_drain::settle_channel(pool, handle, channel).await;
     }
     // Settle retained custody before the notice drain.
@@ -60,8 +58,10 @@ pub async fn recover_owner(
         }
     }
     // The drain also settles the receipts a removal committed before the restart still owes.
-    match pool {
-        Some(pool) => super::notice::drain(pool, handle, provider, channel, runtime).await,
+    match notices {
+        Some((pool, runtime)) => {
+            super::notice::drain(pool, handle, provider, channel, runtime).await
+        }
         None => Ok(0),
     }
 }

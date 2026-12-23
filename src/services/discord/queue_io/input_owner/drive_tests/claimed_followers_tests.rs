@@ -273,7 +273,7 @@ async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String)
     let id = ChannelId::new(channel);
     let registry = ChannelMailboxRegistry::default();
     let restored = registry.handle(id);
-    recovery::recover_owner(&restored, queue, None, None, ("claude", channel, now), None)
+    recovery::recover_owner(&restored, queue, None, None, ("claude", channel, now))
         .await
         .unwrap();
     let recovered = snapshot(&restored).await;

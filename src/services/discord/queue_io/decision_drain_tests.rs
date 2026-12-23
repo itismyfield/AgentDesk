@@ -500,7 +500,10 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
     });
     assert_eq!(requeued.await, Ok(0));
     let drain = crate::services::discord::queue_io::input_owner::notice::drain;
-    assert_eq!(drain(&rig.pool, &restarted, "claude", CHANNEL, None).await, Ok(0));
+    assert_eq!(
+        drain(&rig.pool, &restarted, "claude", CHANNEL, None).await,
+        Ok(0)
+    );
     assert_eq!(rig.notices().await, 0);
     let queue = restarted.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
     let queue = queue.await.unwrap();
@@ -558,7 +561,10 @@ async fn decision_failure_discards_its_original_and_keeps_other_inputs_pg() {
     // Its kept original left the owner, body included, and stays gone after a restart; the other
     // user's unconfirmed original is still kept.
     for owner in [rig.mailbox.clone(), Rig::adopt(&rig.file).await] {
-        assert_eq!(drain(&rig.pool, &owner, "claude", CHANNEL, None).await, Ok(0));
+        assert_eq!(
+            drain(&rig.pool, &owner, "claude", CHANNEL, None).await,
+            Ok(0)
+        );
         let queue = owner.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
         let queue = queue.await.unwrap();
         let kept: Vec<u64> = (queue["retained_inputs"].as_array().unwrap().iter())

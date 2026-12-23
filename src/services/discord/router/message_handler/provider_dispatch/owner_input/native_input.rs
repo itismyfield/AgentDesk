@@ -219,7 +219,11 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
         };
         let mailbox = shared.mailbox(channel);
         let at = (shared.provider.as_str(), channel.get(), now);
-        recovery::recover_owner(&mailbox, queue, history, shared.pg_pool.as_ref(), at, Some(shared)).await?;
+        let notices = shared
+            .pg_pool
+            .as_ref()
+            .map(|pool| (pool, Some(shared.as_ref())));
+        recovery::recover_owner(&mailbox, queue, history, notices, at).await?;
         if let Some(owners) = owners {
             let owner = owners.channel(channel.get()).await?;
             owners.recover_source_grants(channel.get(), &owner).await?;
