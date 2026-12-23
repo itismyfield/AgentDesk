@@ -68,29 +68,29 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
 
 #[tokio::test]
 async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
-    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const SMALL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mMwBAAAMwAyxxqb7AAAAABJRU5ErkJggg==";
+    const WHOLE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     let world = World::open().await;
     let server = world.serve(FALLBACK);
-    let pixel = STANDARD.decode(PIXEL).unwrap();
-    let put = async |name: &str| {
-        let picture = [&pixel[..], name.as_bytes()].concat();
-        let path = world.tools.path().join(name);
-        std::fs::write(&path, &picture).unwrap();
+    let [preview, picture] = [SMALL, WHOLE].map(|by| STANDARD.decode(by).unwrap());
+    let put = async |bytes: &[u8]| {
+        let path = world.tools.path().join("result");
+        std::fs::write(&path, bytes).unwrap();
         let put = "agentdesk project artifact put --agent lab-agent --media image/png";
         let (_, stored) = world.cli(&format!("{put} {}", path.display())).await;
-        let hash = stored["artifact"]["hash"].as_str().unwrap().to_owned();
-        (hash, picture)
+        stored["artifact"]["hash"].as_str().unwrap().to_owned()
     };
-    let (drawn, _) = put("drawn").await;
-    let (small, preview) = put("small").await;
-    let (whole, picture) = put("whole").await;
-    let (blind, _) = put("blind").await;
+    let (small, whole) = (put(&preview).await, put(&picture).await);
+    let (drawn, words) = (put(b"drawn").await, put(b"words").await);
     let nowhere = format!("sha256:{}", "0".repeat(64));
-    let drafts = json!([
-        {"outputs": {"doc": drawn}, "preview": small},
-        {"outputs": {"doc": whole}},
-        {"outputs": {"doc": blind}, "preview": nowhere}]);
-    world.answers("lane-art", &json!({"status": "ok", "candidates": drafts}));
+    let seen = json!({"outputs": {"doc": drawn}, "preview": small});
+    let text = json!({"outputs": {"doc": words}});
+    let lost = json!({"outputs": {"doc": words}, "preview": nowhere});
+    let art = json!([seen, {"outputs": {"doc": whole}}, lost]);
+    for (id, drafts) in [("art", art), ("text", json!([text, seen]))] {
+        let report = json!({"status": "ok", "candidates": drafts});
+        world.answers(&format!("lane-{id}"), &report);
+    }
     let by_a_person = |body: &mut Value| {
         body["pipeline"]["stages"] = json!([
             {"id": "make", "name": "구현", "run": {"agent": "writer", "brief": "그린다"},
@@ -102,6 +102,7 @@ async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
     };
     world.shaped("code", headless(), by_a_person).await;
     world.add("code", "art", "제목").await;
+    world.add("code", "text", "제목").await;
 
     let place = |choice: &str, hash: &str| format!("option:{choice}-{}", &hash[7..15]);
     let shown = async |question: &Value| {
@@ -109,11 +110,11 @@ async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
         let places = request.images.into_iter().map(|by| by.place.unwrap());
         places.zip(request.uploads).collect::<BTreeMap<_, _>>()
     };
+    let first = (place("pick", &drawn), preview);
+    let question = world.question("code", "text").await;
+    assert_eq!(shown(&question).await, BTreeMap::from([first.clone()]));
     let question = world.question("code", "art").await;
-    let each = [
-        (place("pick", &drawn), preview),
-        (place("pick", &whole), picture.clone()),
-    ];
+    let each = [first, (place("pick", &whole), picture.clone())];
     assert_eq!(shown(&question).await, BTreeMap::from(each));
     world.decide(&question, Some("again")).await;
 
@@ -136,14 +137,22 @@ async fn a_question_that_cannot_be_posted_is_tried_again_less_and_less_often_pg(
     let world = World::open().await;
     let server = world.serve(SOON);
     world.shaped("code", headless(), strict).await;
+    let channel = async |id: Option<&str>| {
+        let change = "UPDATE agents SET discord_channel_id = $1 WHERE id = 'lab-agent'";
+        let changed = sqlx::query(change).bind(id).execute(&world.site.pool);
+        changed.await.unwrap();
+    };
+    channel(None).await;
     world.add("code", "fix", "제목").await;
     for minutes in [1, 5, 15, 60] {
-        let question = world.question("code", "fix").await;
-        world.decide(&question, None).await;
+        if minutes > 1 {
+            let question = world.question("code", "fix").await;
+            world.decide(&question, None).await;
+        }
         let item = world.waits("code", "fix", "retry_after").await;
         let until = at(&item["status_reason"]["waiting"][0]["until"]);
         let ended = world.runs(&item).await.pop().unwrap();
-        assert_eq!(ended["id"], question["id"]);
+        assert_eq!(ended["outcome"], "errored");
         let paused = until - at(&ended["settled_at"]);
         assert_eq!(paused, TimeDelta::minutes(minutes));
         let told = async || {
@@ -157,7 +166,8 @@ async fn a_question_that_cannot_be_posted_is_tried_again_less_and_less_often_pg(
         poll_within(told, WAIT_CAP, "one alert").await.unwrap();
         let later =
             "UPDATE stage_runs SET settled_at = settled_at - INTERVAL '1 hour' WHERE id = $1";
-        world.sql(later, &question).await;
+        channel(Some("4242")).await;
+        world.sql(later, &ended).await;
     }
     let question = world.question("code", "fix").await;
     world.dismiss(&question).await;

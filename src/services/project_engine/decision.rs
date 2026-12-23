@@ -51,7 +51,11 @@ impl Engine {
                 .fetch_optional(&self.pool)
                 .await?;
         let Some(request) = bound else {
-            return self.ask(config, open, run).await;
+            let Err(error) = self.ask(config, open, run).await else {
+                return Ok(());
+            };
+            let why = format!("결정 글을 맡기지 못했습니다: {error}");
+            return end(&self.pool, config, run, Outcome::Errored, &why).await;
         };
         let mut tx = self.pool.begin().await?;
         let ending = end_if_decided(&mut tx, request).await?;

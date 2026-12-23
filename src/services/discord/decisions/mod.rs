@@ -179,10 +179,14 @@ pub(crate) async fn store(
 }
 
 pub(crate) async fn ask_for_run(pool: &PgPool, question: Question) -> Result<(), String> {
-    let images = question.images.iter().map(|(key, bytes)| {
-        serde_json::json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
+    let images = tokio::task::spawn_blocking(move || {
+        let read = |by: &&(String, Vec<u8>)| images::image_format(&by.1).is_some();
+        let placed = question.images.iter().filter(read).map(|(key, bytes)| {
+            serde_json::json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
+        });
+        placed.collect()
     });
-    let mut ask = Ask {
+    let ask = Ask {
         agent_id: question.agent_id,
         target: None,
         record_only: true,
@@ -192,18 +196,14 @@ pub(crate) async fn ask_for_run(pool: &PgPool, question: Question) -> Result<(),
         idempotency_key: None,
         title: question.title,
         context: question.context,
-        images: images.collect(),
+        images: images.await.map_err(|error| error.to_string())?,
         options: question.options,
         campaign_wait: None,
         stage_run_id: Some(question.run_id),
     };
     let channels = (question.channel_id, question.channel_id);
     let capability = hex::encode(rand::random::<[u8; 32]>());
-    let mut stored = store(pool, &ask, channels, &capability).await;
-    if matches!(stored, Err(AskError::Invalid(images::RULE))) {
-        ask.images = images::empty();
-        stored = store(pool, &ask, channels, &capability).await;
-    }
+    let stored = store(pool, &ask, channels, &capability).await;
     stored.map(drop).map_err(|error| format!("{error:?}"))
 }
 
