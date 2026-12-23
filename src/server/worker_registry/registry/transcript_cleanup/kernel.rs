@@ -471,6 +471,7 @@ enum TranscriptProvider {
 
 pub(super) fn cleanup(
     home: &Path,
+    _runtime_root: &Path,
     now: SystemTime,
     stopping: impl Fn() -> bool,
     protection: impl FnOnce() -> (Option<TranscriptProtection>, Option<TranscriptProtection>),
@@ -652,17 +653,18 @@ mod tests {
             ids: HashSet::from([old_id]),
         };
         assert!(found.iter().all(|item| protected(item, &protection)));
-        let guarded = cleanup(&home, now, || false, || (None, None));
+        let guarded = cleanup(&home, &home, now, || false, || (None, None));
         assert_eq!(
             (guarded.codex_deleted_files, guarded.agy_deleted_dirs),
             (0, 0)
         );
-        let guarded = cleanup(&home, now, || false, || both(protection.clone()));
+        let guarded = cleanup(&home, &home, now, || false, || both(protection.clone()));
         assert_eq!(
             (guarded.codex_deleted_files, guarded.agy_deleted_dirs),
             (0, 0)
         );
         let deleted = cleanup(
+            &home,
             &home,
             now,
             || false,
@@ -723,6 +725,7 @@ mod tests {
         let mut snapshots = 0;
         let report = cleanup(
             &home,
+            &home,
             now,
             || false,
             || {
@@ -765,6 +768,7 @@ mod tests {
         }
         let report = cleanup(
             &home,
+            &home,
             now,
             || false,
             || both(TranscriptProtection::default()),
@@ -794,6 +798,7 @@ mod tests {
         }
         let external = home.join("added-link");
         let report = cleanup(
+            &home,
             &home,
             now,
             || false,
@@ -825,6 +830,7 @@ mod tests {
         let now = SystemTime::now();
         stamp(&file, now - Duration::from_secs(31 * 86_400));
         let report = cleanup(
+            &home,
             &home,
             now,
             || false,
@@ -864,6 +870,7 @@ mod tests {
         });
         let report = cleanup(
             &home,
+            &home,
             now,
             || false,
             || {
@@ -894,6 +901,7 @@ mod tests {
         let mut lookups = 0;
         let report = cleanup(
             &home,
+            &home,
             now,
             || false,
             || {
@@ -919,6 +927,7 @@ mod tests {
         let stale = now - Duration::from_secs(31 * 86_400);
         stamp(&path, stale);
         let report = cleanup(
+            &home,
             &home,
             now,
             || false,
@@ -948,6 +957,7 @@ mod tests {
         }
         let mut reads = 0;
         let report = cleanup(
+            &home,
             &home,
             now,
             || false,

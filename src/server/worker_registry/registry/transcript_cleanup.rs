@@ -65,6 +65,7 @@ pub(super) async fn run<F>(
             };
             let report = kernel::cleanup(
                 &home,
+                &runtime_root,
                 SystemTime::now(),
                 || shutdown.load(Ordering::Acquire),
                 lookup,
@@ -185,6 +186,78 @@ fn foreign_windows_rollout_id(path: &str) -> Option<Uuid> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn expires_only_old_finished_relays_and_idle_channel_tmp() {
+        use adk_runtime::services::agy_acp::relay::{Header, Relay, launch};
+        use std::fs;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let root = home.join("rt");
+        fs::create_dir_all(root.join("ar")).unwrap();
+        let prepare = |channel| {
+            let nonce = Uuid::new_v4();
+            let mut header = Header::new(channel, nonce, "fixture".into());
+            header.owner_node = Some("local".into());
+            let base = root.join("ar").join(nonce.simple().to_string());
+            fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+            let spec = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(base.join("spec.json"))
+                .unwrap();
+            serde_json::to_writer(
+                spec,
+                &serde_json::json!({
+                    "header":header,"dir":base.join("relay"),"program":"/bin/true",
+                    "args":[],"cwd":home,"env":[],"unset_env":[]
+                }),
+            )
+            .unwrap();
+            let tmp = root.join(format!("agy_acp/{channel}/tmp"));
+            fs::create_dir_all(&tmp).unwrap();
+            let scratch = tmp.join("scratch");
+            fs::write(&scratch, b"old").unwrap();
+            (base, header, scratch)
+        };
+        let (closed, _, old) = prepare(41);
+        let (active, header, busy) = prepare(42);
+        let (unknown, _, ambiguous) = prepare(43);
+        let (recent, _, fresh) = prepare(44);
+        let (bound, _, _) = prepare(45);
+        let _listener = Relay::create(&active.join("relay"), header).unwrap();
+        for base in [&closed, &recent, &bound] {
+            launch::serve(&base.join("spec.json")).await.unwrap();
+        }
+        let now = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        let sibling = old.with_file_name("recent");
+        fs::write(&sibling, b"new").unwrap();
+        for path in [&recent, &fresh, &sibling] {
+            fs::File::open(path).unwrap().set_modified(now).unwrap();
+        }
+        kernel::cleanup(
+            &home,
+            &root,
+            now,
+            || false,
+            || {
+                (
+                    None,
+                    local_path_protection(Default::default(), [bound.join("relay/relay.log")]),
+                )
+            },
+        );
+        for kept in [
+            active, busy, unknown, ambiguous, recent, fresh, sibling, bound,
+        ] {
+            assert!(kept.exists(), "lost {}", kept.display());
+        }
+        assert!(!closed.exists(), "expired sealed relay survived");
+        assert!(!old.exists(), "expired idle scratch file survived");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn due_at_boot_and_at_each_day() {
         let first = tokio::time::Instant::now();
@@ -285,6 +358,7 @@ mod tests {
         fs::write(&bound_path, b"").unwrap();
         std::os::unix::fs::symlink(&bound_path, &source).unwrap();
         let report = kernel::cleanup(
+            &home,
             &home,
             now,
             || false,
@@ -418,7 +492,7 @@ mod tests {
         .await;
         let held = &evidence.0.as_ref().unwrap().ids;
         assert!(held.contains(&recent_closed));
-        let report = kernel::cleanup(&home, now, || false, || evidence);
+        let report = kernel::cleanup(&home, &home, now, || false, || evidence);
         assert!(
             !archive(stale).exists(),
             "expired idle row still protects its archive"
@@ -515,7 +589,7 @@ mod tests {
         .await;
         assert!(snapshot.0.is_some());
         assert!(snapshot.1.as_ref().unwrap().ids.contains(&active));
-        let report = kernel::cleanup(&home_path, now, || false, || snapshot);
+        let report = kernel::cleanup(&home_path, &home_path, now, || false, || snapshot);
         assert_eq!(
             (report.codex_deleted_files, report.agy_deleted_dirs),
             (1, 1)
