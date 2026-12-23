@@ -1,6 +1,6 @@
 import { ArrowDown, ChevronRight } from "lucide-react";
-import { Fragment, Suspense, lazy, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ConversationChannel, ConversationTurn } from "../../api/agentActivity";
+import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ConversationChannel, ConversationPage, ConversationTurn } from "../../api/agentActivity";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
@@ -241,18 +241,18 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
   );
 }
 
-function ChannelConversation({ agent, name, channelId, channels, places, sessions, onChannels, isKo, tr }: {
+function ChannelConversation({ agent, name, channelId, channels, places, sessions, onPage, isKo, tr }: {
   agent: Agent;
   name: string;
   channelId: string | null;
   channels: ConversationChannel[];
   places: Map<string, string>;
   sessions: DispatchedSession[] | null;
-  onChannels: (channels: ConversationChannel[]) => void;
+  onPage: (page: ConversationPage) => void;
   isKo: boolean;
   tr: Tr;
 }) {
-  const { turns, failed, retry, ...older } = useAgentConversation(agent.id, channelId, sessions && sessionsActivity(sessions), onChannels);
+  const { turns, failed, retry, ...older } = useAgentConversation(agent.id, channelId, sessions && sessionsActivity(sessions), onPage);
   const channel = channels.find((entry) => entry.channel_id === channelId) ?? null;
   const working = workingSessions(sessions ?? [], channel);
   const problem = failed ? (
@@ -299,7 +299,14 @@ export default function AgentConversation({ agent, shared, locale, isKo, tr }: {
   const [channels, setChannels] = useState<ConversationChannel[]>([]);
   const own = useAgentDetailShared(!shared, false);
   const { sessions } = useAgentSessions(agent.id, (shared ?? own).bindings);
-  const names = useDiscordChannels(channels.filter(threadParentName).slice(0, NAMED_THREADS).map((channel) => channel.channel_id));
+  const [read, setRead] = useState<ReadonlySet<string | null>>(new Set());
+  const onPage = useCallback((page: ConversationPage) => {
+    if (page.channels) setChannels(page.channels);
+    setRead((current) => new Set([...current, ...page.transcripts.map((turn) => turn.channel_id)]));
+  }, []);
+  const names = useDiscordChannels(
+    channels.filter(threadParentName).map((channel) => channel.channel_id).filter((id, index) => index < NAMED_THREADS || read.has(id)),
+  );
   const places = useMemo(
     () => new Map(channels.map((channel) => [channel.channel_id, channelTitle(channel, names[channel.channel_id], tr)])),
     [channels, names, tr],
@@ -336,7 +343,7 @@ export default function AgentConversation({ agent, shared, locale, isKo, tr }: {
         channels={channels}
         places={places}
         sessions={sessions?.live ?? null}
-        onChannels={setChannels}
+        onPage={onPage}
         isKo={isKo}
         tr={tr}
       />

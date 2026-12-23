@@ -126,10 +126,11 @@ describe("AgentConversation", () => {
   it("reads new turns only when the agent's sessions change, and counts them for a reader further up", async () => {
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(2_000);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
-    mocks.page.mockResolvedValueOnce(page(span(12, 3))).mockResolvedValueOnce(page(span(12, 3))).mockResolvedValue(page(span(14, 5)));
+    mocks.page.mockResolvedValue(page(span(12, 3)));
     await render();
     await settle(60_000);
-    expect(mocks.page).toHaveBeenCalledTimes(1);
+    expect(mocks.page).toHaveBeenCalledTimes(3);
+    mocks.page.mockReset().mockResolvedValueOnce(page(span(12, 3))).mockResolvedValue(page(span(14, 5)));
 
     log().scrollTop = 0;
     act(() => { log().dispatchEvent(new Event("scroll")); });
@@ -146,9 +147,9 @@ describe("AgentConversation", () => {
     expect(order().at(-1)).toBe(12);
     await settle(10_000);
     await settle(1);
-    expect(asked().slice(1)).toEqual([{ limit: 10, channelId: null, before: null }, { limit: 10, channelId: null, before: null }]);
+    expect(asked()).toEqual([{ limit: 10, channelId: null, before: null }, { limit: 10, channelId: null, before: null }]);
     await settle(60_000);
-    expect(mocks.page).toHaveBeenCalledTimes(3);
+    expect(mocks.page).toHaveBeenCalledTimes(2);
     expect(order()).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     expect(button(/새 대화 2개/)).toBeTruthy();
     expect(container.textContent).not.toContain("작업 중");
@@ -230,6 +231,19 @@ describe("following the agent's sessions", () => {
     await render();
     expect(container.textContent).toContain("작업 중");
     expect(container.textContent).toContain("첫 요청");
+  });
+
+  it("shows a turn that ended before the agent's sessions were first read", async () => {
+    mocks.sessions.current = undefined;
+    mocks.page.mockResolvedValueOnce(page(span(12, 3))).mockResolvedValue(page(span(13, 4)));
+    await render();
+    await settle(30_000);
+    expect(order().at(-1)).toBe(12);
+    mocks.sessions.current = { live: [session()] };
+    await render();
+    await settle(2_000);
+    await settle(1);
+    expect(order().at(-1)).toBe(13);
   });
 
   it("does not see a change while the same request keeps running", () => {

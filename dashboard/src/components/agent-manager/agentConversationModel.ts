@@ -66,7 +66,7 @@ export function useAgentConversation(
   agentId: string,
   channelId: string | null,
   activity: string | null,
-  onChannels: (channels: ConversationChannel[]) => void,
+  onPage: (page: ConversationPage) => void,
 ) {
   const [talk, setTalk] = useState<Talk | null>(null);
   const newest = useMutation({
@@ -75,13 +75,16 @@ export function useAgentConversation(
     mutationFn: () => getAgentConversation(agentId, { limit: FIRST_TURNS, channelId, before: null }),
     onSuccess: (page) => {
       setTalk((current) => withNewest(current, page));
-      onChannels(page.channels ?? []);
+      onPage(page);
     },
   });
   const older = useMutation({
     networkMode: "always",
     mutationFn: (before: string) => getAgentConversation(agentId, { limit: OLDER_TURNS, channelId, before }),
-    onSuccess: (page, before) => setTalk((current) => current && withOlder(current, page, before)),
+    onSuccess: (page, before) => {
+      setTalk((current) => current && withOlder(current, page, before));
+      onPage(page);
+    },
   });
   const { mutate: readNewest } = newest;
   const { mutate: readOlder } = older;
@@ -92,9 +95,7 @@ export function useAgentConversation(
   const followed = useRef<string | null>(null);
   useEffect(() => {
     if (activity === null || followed.current === activity) return undefined;
-    const opening = followed.current === null;
     followed.current = activity;
-    if (opening) return undefined;
     const timers = SAVED_AFTER_MS.map((ms) => window.setTimeout(readNewest, ms));
     return () => timers.forEach((timer) => window.clearTimeout(timer));
   }, [activity, readNewest]);
