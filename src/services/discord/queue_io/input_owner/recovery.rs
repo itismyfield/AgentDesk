@@ -26,7 +26,7 @@ pub async fn recover_owner(
     handle: &ChannelMailboxHandle,
     (path, namespace): (std::path::PathBuf, String),
     history: Option<Registry>,
-    notices: Option<(&sqlx::PgPool, Option<&crate::services::discord::SharedData>)>,
+    notices: Option<(&sqlx::PgPool, Option<super::notice::HttpSource<'_>>)>,
     (provider, channel, now): (&str, u64, u64),
 ) -> Result<usize, String> {
     let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
@@ -59,9 +59,7 @@ pub async fn recover_owner(
     }
     // The drain also settles the receipts a removal committed before the restart still owes.
     match notices {
-        Some((pool, runtime)) => {
-            super::notice::drain(pool, handle, provider, channel, runtime).await
-        }
+        Some((pool, http)) => super::notice::drain(pool, handle, provider, channel, http).await,
         None => Ok(0),
     }
 }

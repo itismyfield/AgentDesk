@@ -402,7 +402,8 @@ pub(in crate::services::discord) fn owner_drive(
             let runtime = notice_runtime.clone();
             Box::pin(async move {
                 let drain = crate::services::discord::queue_io::input_owner::notice::drain;
-                let drain = drain(&pool, &mailbox, &provider, channel, runtime.as_deref()).await;
+                let http = || runtime.as_ref()?.serenity_http_or_token_fallback();
+                let drain = drain(&pool, &mailbox, &provider, channel, Some(&http)).await;
                 if let Err(error) = drain {
                     tracing::warn!(channel_id = channel, %error, "owner notices stay owed");
                 }

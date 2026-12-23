@@ -1,10 +1,12 @@
 //! Each retained or refused original owes one outbox notice; a local submit or a missing receipt
 //! owes none.
-use crate::services::discord::SharedData;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use poise::serenity_prelude::Http;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio::time::{Duration, Instant};
+
+pub type HttpSource<'a> = &'a (dyn Fn() -> Option<Arc<Http>> + Sync);
 
 /// Posts every owed retained notice and marks the attempted ones; the outbox's persistent dedupe
 /// keeps a repeat after a crash, a restart or an attemptless entry to one post.
@@ -13,15 +15,15 @@ pub async fn drain(
     handle: &ChannelMailboxHandle,
     provider: &str,
     channel: u64,
-    runtime: Option<&SharedData>,
+    http: Option<HttpSource<'_>>,
 ) -> Result<usize, String> {
     // A closed Decision original leaves here, before its record could owe a resend notice; one
     // whose removal failed keeps its notice back until the next drain.
     let held = crate::services::discord::decision_drain::settle_channel(pool, handle, channel);
     let batch = owed(handle, held.await).await?;
-    let http = runtime
+    let http = http
         .filter(|_| !batch.1.is_empty())
-        .and_then(SharedData::serenity_http_or_token_fallback);
+        .and_then(|source| source());
     if batch.1.iter().any(|entry| {
         entry["input"]["attempt"].is_null()
             && entry["reason"]["reason"]

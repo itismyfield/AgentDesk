@@ -92,8 +92,9 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
     })).await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let _rest = crate::services::discord::shared_state::test_rest::install(mock.http.clone());
+    let http = || shared.serenity_http_or_token_fallback();
     assert_eq!(
-        drain(&pool, &handle, "claude", CHANNEL, Some(&shared))
+        drain(&pool, &handle, "claude", CHANNEL, Some(&http))
             .await
             .unwrap(),
         1
@@ -144,7 +145,7 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
         .await
         .unwrap();
     assert_eq!(
-        drain(&pool, &handle, "claude", CHANNEL, Some(&shared))
+        drain(&pool, &handle, "claude", CHANNEL, Some(&http))
             .await
             .unwrap(),
         1
