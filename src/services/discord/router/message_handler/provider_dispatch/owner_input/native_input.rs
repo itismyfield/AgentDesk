@@ -200,7 +200,7 @@ mod tests;
 /// A restarted owner re-adopts the channel's V2 queue, settles a head whose window passed,
 /// projects history and posts owed notices, then wakes its drive.
 pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
-    use crate::services::discord::queue_io::input_owner::recovery;
+    use crate::services::discord::queue_io::input_owner::{notice::HttpSource, recovery};
     use crate::services::tui_input::human_frame::history::v2::Registry;
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
     let queue = crate::services::turn_orchestrator::v2_queue;
@@ -219,7 +219,10 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
         };
         let mailbox = shared.mailbox(channel);
         let at = (shared.provider.as_str(), channel.get(), now);
-        recovery::recover_owner(&mailbox, queue, history, shared.pg_pool.as_ref(), at).await?;
+        let http = || shared.serenity_http_or_token_fallback();
+        let notices = shared.pg_pool.as_ref();
+        let notices = notices.map(|pool| (pool, Some(&http as HttpSource<'_>)));
+        recovery::recover_owner(&mailbox, queue, history, notices, at).await?;
         if let Some(owners) = owners {
             let owner = owners.channel(channel.get()).await?;
             owners.recover_source_grants(channel.get(), &owner).await?;

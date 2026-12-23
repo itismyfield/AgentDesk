@@ -2,21 +2,27 @@
 title: "agy thought card translation"
 ---
 stateDiagram-v2
-  [*] --> EnglishPending: completed English thought
-  EnglishPending --> EnglishPosted: POST confirmed
-  EnglishPending --> KoreanDesired: valid Korean arrives while turn open
-  KoreanDesired --> KoreanEditPending: English POST confirmed
-  EnglishPosted --> KoreanEditPending: valid Korean arrives while turn open
+  [*] --> EnglishPending: completed visible thought
+  EnglishPending --> EnglishPosted: original POST confirmed
+  EnglishPending --> KoreanDesired: valid result before confirmation
+  KoreanDesired --> KoreanEditPending: original POST confirmed
+  EnglishPosted --> KoreanEditPending: save valid result while open
   KoreanEditPending --> KoreanPosted: same message PATCH confirmed
-  KoreanPosted --> KoreanPosted: English recapture or restarted writer
+  KoreanPosted --> KoreanPosted: recapture or restart
 
-  state "Translation and turn closure" as Translation {
-    [*] --> RequestInFlight: configured and eligible
-    RequestInFlight --> TranslationReceived: translation arrives
-    RequestInFlight --> EnglishUnchanged: request fails or times out
-    TranslationReceived --> EnglishUnchanged: invalid or turn already sealed
-    TranslationReceived --> ExistingCardEdit: valid and turn open
+  state "Optional translation" as Translation {
+    [*] --> RequestNeeded: configured and eligible
+    RequestNeeded --> RequestInFlight: live capture or terminal observation
+    RequestInFlight --> RequestNeeded: restart before result was saved
+    RequestInFlight --> TranslationReceived: translation completes
+    RequestInFlight --> EnglishUnchanged: failure or timeout
+    TranslationReceived --> EnglishUnchanged: invalid result
+    TranslationReceived --> ExistingCardEdit: turn open
+    TranslationReceived --> CheckReceipt: turn completed normally
+    CheckReceipt --> ExistingCardEdit: original message and owner still match
+    CheckReceipt --> EnglishUnchanged: guard fails
   }
 
-  Open --> Sealed: terminal observed; no wait for HTTP
-  Sealed --> Delivered: existing pending card writes settle
+  Open --> Sealed: enroll pending and posted thoughts without waiting
+  Sealed --> Delivered: settle original cards and deliver body and footer
+  Delivered --> Delivered: optional late edit outside the sealed journal
