@@ -293,13 +293,8 @@ _clean_release_build_cache_after_staging() {
     [ "${AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP:-0}" != "1" ] || return 0
     [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "${PEER_BINARY_ACCEPTED:-0}" != 1 ] || return 0
 
-    local -a clean_cmd
+    local -a clean_cmd=(cargo clean --profile "$DEPLOY_BUILD_PROFILE")
     echo "▸ Cleaning ${DEPLOY_BUILD_PROFILE} build cache after staging binary (under build token)..."
-    if [ "$DEPLOY_BUILD_PROFILE" = "release" ]; then
-        clean_cmd=(cargo clean --release)
-    else
-        clean_cmd=(cargo clean --profile "$DEPLOY_BUILD_PROFILE")
-    fi
     # Cleanup is optional, so a busy token costs a short wait and a skip, not the deploy.
     if (cd "$REPO" && ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=60 python3 scripts/build_token.py -- "${clean_cmd[@]}"); then
         echo "  ✓ ${DEPLOY_BUILD_PROFILE} build cache cleaned"
@@ -339,10 +334,7 @@ _cleanup_on_exit() {
             fi
             ;;
     esac
-    if [ -n "${PARALLEL_PEER:-}" ]; then
-        cat <&7 >/dev/null || true
-        exec 7<&-
-    fi
+    if [ -n "${PARALLEL_PEER:-}" ]; then cat <&7 >/dev/null || true; exec 7<&-; fi
     if [ -n "${SOURCE_PROVENANCE_PENDING:-}" ]; then cat <&6 >/dev/null || true; exec 6<&-; fi
     if [ -n "${STAGED_BINARY:-}" ]; then
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
@@ -554,20 +546,12 @@ if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; th
     export ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS="${ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS:-$DEPLOY_LOCK_TIMEOUT_SECS}"
     SOURCE_RECORD="$(mktemp "${TMPDIR:-/tmp}/agentdesk-release-source.XXXXXX")"
     RELEASE_RUST_TARGET="$(cd "$REPO" && rustc -vV | sed -n 's/^host: //p')"
-    if [ "$DEPLOY_BUILD_PROFILE" = "release" ]; then
-        echo "▸ Building release binary..."
-        # Recheck under the token: unwrapped/residual builders are still unsafe (#5818).
-        (cd "$REPO" && python3 "$SCRIPT_DIR/build_token.py" \
-            --release-source "$SOURCE_BINARY" "$SOURCE_RECORD" "$RELEASE_RUST_TARGET" -- bash -c \
-            '. "$1"; shift; _preflight_resource_contention || exit 1; exec "$@"' \
-            bash "$SCRIPT_DIR/_defaults.sh" cargo build --release --bin agentdesk)
-    else
-        echo "▸ Building ${DEPLOY_BUILD_PROFILE} binary (opt-in fast deploy profile)..."
-        (cd "$REPO" && python3 "$SCRIPT_DIR/build_token.py" \
-            --release-source "$SOURCE_BINARY" "$SOURCE_RECORD" "$RELEASE_RUST_TARGET" -- bash -c \
-            '. "$1"; shift; _preflight_resource_contention || exit 1; exec "$@"' \
-            bash "$SCRIPT_DIR/_defaults.sh" cargo build --profile "$DEPLOY_BUILD_PROFILE" --bin agentdesk)
-    fi
+    echo "▸ Building ${DEPLOY_BUILD_PROFILE} binary..."
+    # Recheck under the token: unwrapped/residual builders are still unsafe (#5818).
+    (cd "$REPO" && python3 "$SCRIPT_DIR/build_token.py" \
+        --release-source "$SOURCE_BINARY" "$SOURCE_RECORD" "$RELEASE_RUST_TARGET" -- bash -c \
+        '. "$1"; shift; _preflight_resource_contention || exit 1; exec "$@"' \
+        bash "$SCRIPT_DIR/_defaults.sh" cargo build --profile "$DEPLOY_BUILD_PROFILE" --bin agentdesk)
     # Cargo tracks embedded migration inputs via build.rs. The freshness gate
     # below is mtime-based, and a successful current-HEAD cargo build can still
     # reuse an existing artifact, so align the mtime after build.

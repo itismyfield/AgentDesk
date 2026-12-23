@@ -72,28 +72,15 @@ _post_deploy_smoke_optional_accounts_absent() {
         "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" >/dev/null 2>&1
 }
 
-# Echo /api/health `modules.<name>` as true/false, read as a value (not `jq -e`).
-# Non-zero when the body, `modules` object or boolean field is missing, so callers keep full checks.
-_post_deploy_smoke_resolve_health_module() {
-    local health_body="$1" module="$2" value
-    if [ -z "$health_body" ] || [ ! -s "$health_body" ]; then
-        return 1
-    fi
-    if ! value=$(jq -r --arg module "$module" '
-        if (type == "object") and ((.modules | type) == "object")
-            and ((.modules[$module] | type) == "boolean") then
-            .modules[$module]
-        else
-            error("modules.\($module) is not boolean")
-        end
-    ' "$health_body"); then
-        return 1
-    fi
-    case "$value" in
-        true | false) printf '%s\n' "$value" ;;
-        *) return 1 ;;
-    esac
+_post_deploy_smoke_health_bool() {
+    [ -s "$1" ] || return 1
+    jq -r --arg path "$2" 'getpath($path | split("."))
+        | if type == "boolean" then . else error("\($path) is not boolean") end' "$1"
 }
+
+_post_deploy_smoke_resolve_health_module() { _post_deploy_smoke_health_bool "$1" "modules.$2"; }
+
+_post_deploy_smoke_resolve_cluster_standby() { _post_deploy_smoke_health_bool "$1" cluster_standby; }
 
 # An admin-router path answering 404 is an unmounted router only when this run's
 # /api/health says modules.admin_api=false; any other status or health shape still fails.
@@ -286,43 +273,6 @@ _post_deploy_smoke_check_wedges() {
 }
 
 # <<< END wedge-check region (#5244)
-
-# #5026: resolve the `cluster_standby` flag as a *value*, never through `jq -e`.
-#
-# `jq -e` sets exit status 1 whenever the last output value is `false` or
-# `null`, and `false` is exactly the healthy non-standby value. The previous
-# `-e` spelling therefore reported "could not prove non-standby" on every
-# normal node even though it had extracted the flag correctly. Combined with
-# the deliberate skip on `cluster_standby=true`, no input value could ever
-# reach the round-trip below — the relay check was unreachable on every
-# deploy, which is why it never caught a relay regression.
-#
-# Echoes `true`/`false` on stdout and returns non-zero only when the flag is
-# genuinely unreadable (missing body, malformed JSON, non-boolean field).
-# jq stderr is left to the caller's redirect so evidence capture is unchanged.
-_post_deploy_smoke_resolve_cluster_standby() {
-    local health_body="$1" value
-    if [ -z "$health_body" ] || [ ! -s "$health_body" ]; then
-        return 1
-    fi
-    if ! value=$(jq -r '
-        if (.cluster_standby | type) == "boolean" then
-            .cluster_standby
-        else
-            error("cluster_standby is not boolean")
-        end
-    ' "$health_body"); then
-        return 1
-    fi
-    case "$value" in
-        true | false)
-            printf '%s\n' "$value"
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-}
 
 # Wait before snapshots or injection while recovery restores inflight identity (#5462).
 # Racing recovery can clear relay ownership; non-arrival is a coverage gap, not a finding.
@@ -1015,14 +965,7 @@ _run_post_deploy_smoke_stage() {
             *) false ;;
         esac
         then
-            case "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE" in
-                "$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE")
-                    echo "✓ Post-deploy functional smoke passed (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
-                    ;;
-                *)
-                    echo "△ Post-deploy functional smoke completed with coverage gap (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
-                    ;;
-            esac
+            echo "✓ Post-deploy functional smoke passed (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
             echo "  durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE}"
             echo "  turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
         else

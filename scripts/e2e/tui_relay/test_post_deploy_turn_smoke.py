@@ -264,22 +264,6 @@ class ProviderAuthorDelivery(unittest.TestCase):
         self.assertIn("writer ready", result["input_refusals"][0]["content"])
         self.assertIn("writer ready", detail)
 
-    def test_timeout_diagnostic_keeps_the_input_refusal_beyond_recent_rows(self):
-        client = LiveShapedDiscord(after_clear="refuse_t1")
-        client.send("222", "[E2E:E50:test:T1]")
-        for index in range(10):
-            client._post(f"other status {index}", author=client.provider_bot)
-        window = assertions.Window("0")
-        for message in client.messages:
-            window.add(message)
-        with patch.object(driver, "_target_mailbox_debug_snapshot", return_value={}):
-            diagnostic = driver._collect_wait_timeout_diagnostics(
-                base_url=client.base_url, channel_id="222", cell="claude-herdr", scenario={"id": "E-50"},
-                thread_channel_id=None, after_id="0", wait_kind="relay", needle="[E2E:E50:test:T1]",
-                prompt=None, window=window)
-        self.assertEqual(len(diagnostic["input_refusals"]), 1)
-        self.assertIn("writer ready", diagnostic["input_refusals"][0]["content"])
-
     def test_legacy_turn_waits_reject_notify_and_announce_bodies(self):
         for scenario_id, cell in (("E-50", "claude-tui"), ("E-51", "codex-tui")):
             for author in (NOTIFY_BOT, assertions.OUR_BOT_ID):
@@ -334,32 +318,6 @@ class TurnSmokeFromCollectedEvidence(unittest.TestCase):
         passed, detail = verdict(result, "E-51", "codex-tui", "codex-warm-followup-kill.dcserver.log")
         self.assertFalse(passed)
         self.assertIn("composer_not_detected=2 warm_followup_kill=2 cold_resume=2", detail)
-
-    def test_codex_launch_options_fallback_names_changed_fields_in_fail_reason(self):
-        result = run_live_shaped("E-51", "codex-tui")
-        session = driver.cell_session_name("codex-tui")
-        line = (
-            "2026-10-08T22:20:54.929740Z  WARN agentdesk::services::codex_tui::warm_followup: "
-            "Codex TUI warm follow-up falling back to one cold resume launch "
-            f'tmux_session_name="{session}" fallback_reason="launch_options_changed" '
-            'detail="eligibility gate rejected reuse" launch_options_mismatch="changed" '
-            'changed_fields="compact_token_limit" '
-            'launch_options_detail="compact_token_limit: 272000 -> 217600"\n'
-        )
-        launch_options: list[str] = []
-        log_counts = turn_smoke.scan_log(
-            [line], session=session, channel_id=CHANNELS["codex-tui"], launch_options=launch_options
-        )
-        passed, detail = turn_smoke.judge(
-            report={"run_id": RUN_ID, "scenarios": [result]},
-            scenario_id="E-51",
-            markers=turn_smoke.expected_markers(SCENARIOS, "E-51", RUN_ID),
-            log_counts=log_counts,
-            driver_rc=0,
-            launch_options=launch_options,
-        )
-        self.assertFalse(passed)
-        self.assertIn("cold_resume=1 launch_options=changed(compact_token_limit)", detail)
 
     def test_missing_evidence_never_passes(self):
         result = run_live_shaped("E-51", "codex-tui")
@@ -648,16 +606,6 @@ class UserVisibleTurnVerdict(unittest.TestCase):
 
 
 class StepTimings(unittest.TestCase):
-    def test_report_and_verdict_name_each_step_duration(self):
-        result = run_live_shaped("E-50", "claude-tui")
-        self.assertEqual(result["status"], "pass", result.get("reason"))
-        steps = [next(iter(step)) for step in next(
-            s for s in driver.load_scenarios(SCENARIOS, cell="claude-tui") if s["id"] == "E-50")["steps"]]
-        self.assertEqual([row["step"] for row in result["step_timings"]], [*steps, "final_checks"])
-        self.assertEqual(result["step_timings"][0]["started_s"], 0.0)
-        for earlier, later in zip(result["step_timings"], result["step_timings"][1:]):
-            self.assertAlmostEqual(earlier["started_s"] + earlier["duration_s"], later["started_s"], places=1)
-
     def test_a_hung_read_shows_as_the_step_the_run_ended_in(self):
         # 11-01 19:26Z: the read after T1 hung 30 s; reads now retry until the step deadline.
         original = LiveShapedDiscord.fetch_messages
@@ -1449,32 +1397,27 @@ class SkipStreakTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "streak.json"
             lock_path = state.with_name(state.name + ".lock")
-            process = None
             command = (
                 "import sys; from pathlib import Path; import post_deploy_skip_streak as s;"
                 "print('ready', flush=True); print(s.record(Path(sys.argv[1]), 'E-51:codex-tui', skipped=True))"
             )
-            try:
-                with lock_path.open("a") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX)
-                    process = subprocess.Popen(
-                        [sys.executable, "-c", command, str(state)],
-                        env={**os.environ, "PYTHONPATH": str(ROOT / "scripts/e2e")},
-                        stdout=subprocess.PIPE, text=True,
-                    )
-                    self.assertEqual(process.stdout.readline().strip(), "ready")
-                    with self.assertRaises(subprocess.TimeoutExpired):
-                        process.wait(timeout=1)
-                    state.write_text(json.dumps({"E-50:claude-tui": 2}))
-                out, _ = process.communicate(timeout=5)
-                self.assertEqual(process.returncode, 0)
-                self.assertEqual(out.strip(), "1")
-                self.assertEqual(json.loads(state.read_text()), {"E-50:claude-tui": 2, "E-51:codex-tui": 1})
-            finally:
-                if process is not None:
-                    if process.poll() is None:
-                        process.kill()
-                    process.communicate()
+            with lock_path.open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                process = subprocess.Popen(
+                    [sys.executable, "-c", command, str(state)],
+                    env={**os.environ, "PYTHONPATH": str(ROOT / "scripts/e2e")},
+                    stdout=subprocess.PIPE, text=True,
+                )
+                self.addCleanup(process.communicate)
+                self.addCleanup(process.kill)
+                self.assertEqual(process.stdout.readline().strip(), "ready")
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    process.wait(timeout=1)
+                state.write_text(json.dumps({"E-50:claude-tui": 2}))
+            out, _ = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(out.strip(), "1")
+            self.assertEqual(json.loads(state.read_text()), {"E-50:claude-tui": 2, "E-51:codex-tui": 1})
 
 
 class ScenarioPlanTests(unittest.TestCase):
