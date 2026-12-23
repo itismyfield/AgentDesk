@@ -33,7 +33,11 @@ type NonceMessages = std::collections::HashMap<(u64, u64, String), Value>;
 type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SlashEndpoint { Callback, Followup, Original }
+enum SlashEndpoint {
+    Callback,
+    Followup,
+    Original,
+}
 
 #[derive(Debug)]
 pub(super) struct SlashExchange {
@@ -191,7 +195,12 @@ impl DiscordMockState {
                     Some((token, SlashEndpoint::Callback, exchange.bot))
                 } else if path == format!("/api/v10/webhooks/{}/{token}", exchange.bot) {
                     Some((token, SlashEndpoint::Followup, exchange.bot))
-                } else if path == format!("/api/v10/webhooks/{}/{token}/messages/@original", exchange.bot) {
+                } else if path
+                    == format!(
+                        "/api/v10/webhooks/{}/{token}/messages/@original",
+                        exchange.bot
+                    )
+                {
                     Some((token, SlashEndpoint::Original, exchange.bot))
                 } else {
                     None
@@ -212,14 +221,22 @@ impl DiscordMockState {
         let mut exchanges = self.slash.lock().unwrap();
         let exchange = exchanges.get_mut(token).expect("registered slash exchange");
         if endpoint == SlashEndpoint::Original
-            && let Some(original) = exchange.original.clone() {
+            && let Some(original) = exchange.original.clone()
+        {
             exchange.reply = Some(original["id"].as_str().unwrap().into());
             return Json(original).into_response();
         }
-        if endpoint == SlashEndpoint::Callback && let Some(payload) = &payload {
+        if endpoint == SlashEndpoint::Callback
+            && let Some(payload) = &payload
+        {
             let data = &payload["data"];
-            if payload["type"] == 4 && !exchange.deferred && exchange.original.is_none()
-                && data["components"].as_array().is_some_and(|rows| !rows.is_empty()) {
+            if payload["type"] == 4
+                && !exchange.deferred
+                && exchange.original.is_none()
+                && data["components"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+            {
                 let mut card = discord_message_json(self.message_id(), "");
                 card["channel_id"] = json!(exchange.channel.to_string());
                 card["author"] = discord_user_json(exchange.bot, "queue-bot", true);
@@ -229,11 +246,22 @@ impl DiscordMockState {
                 exchange.original = Some(card);
                 return StatusCode::NO_CONTENT.into_response();
             }
-            if payload["type"] == 7 && exchange.reply.is_none() && let Some(card) = &mut exchange.original {
-                for field in ["content","embeds","components"] {
-                    if let Some(value) = data.get(field) { card[field] = value.clone(); }
+            if payload["type"] == 7
+                && exchange.reply.is_none()
+                && let Some(card) = &mut exchange.original
+            {
+                for field in ["content", "embeds", "components"] {
+                    if let Some(value) = data.get(field) {
+                        card[field] = value.clone();
+                    }
                 }
-                self.history.lock().unwrap().iter_mut().find(|m|m["id"]==card["id"]).unwrap().clone_from(card);
+                self.history
+                    .lock()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|m| m["id"] == card["id"])
+                    .unwrap()
+                    .clone_from(card);
                 exchange.reply = Some(card["content"].as_str().unwrap().into());
                 return StatusCode::NO_CONTENT.into_response();
             }
@@ -536,7 +564,8 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
     let path = request.uri().path();
     if let Some((token, endpoint, bot)) = state.slash_route(path)
         && ((endpoint == SlashEndpoint::Original && method == Method::GET)
-            || (endpoint != SlashEndpoint::Original && method == Method::POST)) {
+            || (endpoint != SlashEndpoint::Original && method == Method::POST))
+    {
         if request.headers().get("authorization").is_some_and(|auth| {
             let sent = auth
                 .to_str()

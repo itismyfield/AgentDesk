@@ -2098,39 +2098,79 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_model_save_does_not_refuse_three_followups_pg() {
-        await_within(async {
-            let markers = ["warm8688","one8688","two8688","three8688"];
-            let steps: serde_json::Map<String,Value> = markers.iter().map(|m|
-                (m.to_string(),json!({"answer":format!("received-{m}")}))).collect();
-            let t = Scenario::start("model8688", Value::Object(steps)).await;
-            let id = t.slash("model","picker8688").await;
-            let warm = t.send(markers[0]);
-            t.visible("received-warm8688").await;
-            t.upgrade_completed(&warm).await;
-            let card = t.mock.history.lock().unwrap().iter().find(|m|m["id"]==id).unwrap().clone();
-            let menu = &card["components"][0]["components"][0];
-            assert!(menu["options"].as_array().unwrap().iter().any(|o|o["value"]=="sonnet"));
-            let selected = t.model_component("select8688",&card,json!({
-                "component_type":3,"custom_id":menu["custom_id"],"values":["sonnet"]
-            })).await;
-            let save = selected["components"][1]["components"].as_array().unwrap()
-                .iter().find(|button|button["label"]=="저장").unwrap();
-            assert_eq!(save["disabled"], false);
-            let saved = t.model_component("save8688",&selected,json!({
-                "component_type":2,"custom_id":save["custom_id"]
-            })).await;
-            let notice = saved["content"].as_str().unwrap();
-            assert!(notice.contains("sonnet") && (notice.contains("새 세션") || notice.contains("재기동")), "{notice}");
-            for marker in &markers[1..] {
-                let input = t.send(marker);
-                t.visible(&format!("received-{marker}")).await;
-                t.upgrade_completed(&input).await;
-            }
-            t.assert_inputs(&markers);
-            assert_eq!(t.count("model session reset pending"),0);
-            assert_eq!(t.count("적용하지 않았"),0);
-            assert_eq!(t.count(notice),1);
-        },WAIT_CAP).await;
+        await_within(
+            async {
+                let markers = ["warm8688", "one8688", "two8688", "three8688"];
+                let steps: serde_json::Map<String, Value> = markers
+                    .iter()
+                    .map(|m| (m.to_string(), json!({"answer":format!("received-{m}")})))
+                    .collect();
+                let t = Scenario::start("model8688", Value::Object(steps)).await;
+                let id = t.slash("model", "picker8688").await;
+                let warm = t.send(markers[0]);
+                t.visible("received-warm8688").await;
+                t.upgrade_completed(&warm).await;
+                let card = t
+                    .mock
+                    .history
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|m| m["id"] == id)
+                    .unwrap()
+                    .clone();
+                let menu = &card["components"][0]["components"][0];
+                assert!(
+                    menu["options"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|o| o["value"] == "sonnet")
+                );
+                let selected = t
+                    .model_component(
+                        "select8688",
+                        &card,
+                        json!({
+                            "component_type":3,"custom_id":menu["custom_id"],"values":["sonnet"]
+                        }),
+                    )
+                    .await;
+                let save = selected["components"][1]["components"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|button| button["label"] == "저장")
+                    .unwrap();
+                assert_eq!(save["disabled"], false);
+                let saved = t
+                    .model_component(
+                        "save8688",
+                        &selected,
+                        json!({
+                            "component_type":2,"custom_id":save["custom_id"]
+                        }),
+                    )
+                    .await;
+                let notice = saved["content"].as_str().unwrap();
+                assert!(
+                    notice.contains("sonnet")
+                        && (notice.contains("새 세션") || notice.contains("재기동")),
+                    "{notice}"
+                );
+                for marker in &markers[1..] {
+                    let input = t.send(marker);
+                    t.visible(&format!("received-{marker}")).await;
+                    t.upgrade_completed(&input).await;
+                }
+                t.assert_inputs(&markers);
+                assert_eq!(t.count("model session reset pending"), 0);
+                assert_eq!(t.count("적용하지 않았"), 0);
+                assert_eq!(t.count(notice), 1);
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2229,14 +2269,28 @@ mod fake_discord {
                 t.assert_inputs(&["in1-9969", "in2-9969"]);
                 assert_eq!(t.count("out1-9969"), 1);
                 assert_eq!(t.count("out2-9969"), 1);
-                for event in &inputs { t.upgrade_completed(event).await; }
-                t.until("both replay footers", || t.summaries()==2).await;
-                let delivered: Vec<_> = t.receipts("inputs").iter().map(|input| {
-                    let body = input["current"].as_str().unwrap();
-                    ["in1-9969","in2-9969"].into_iter().filter(|marker| body.contains(*marker)).collect::<Vec<_>>()
-                }).collect();
-                let wire = std::fs::read_to_string(t.evidence.join("fake-discord-events.jsonl")).unwrap();
-                json!([t.assert_observed_binding(bundle), delivered, replay_writes(&wire, &inputs)])
+                for event in &inputs {
+                    t.upgrade_completed(event).await;
+                }
+                t.until("both replay footers", || t.summaries() == 2).await;
+                let delivered: Vec<_> = t
+                    .receipts("inputs")
+                    .iter()
+                    .map(|input| {
+                        let body = input["current"].as_str().unwrap();
+                        ["in1-9969", "in2-9969"]
+                            .into_iter()
+                            .filter(|marker| body.contains(*marker))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                let wire =
+                    std::fs::read_to_string(t.evidence.join("fake-discord-events.jsonl")).unwrap();
+                json!([
+                    t.assert_observed_binding(bundle),
+                    delivered,
+                    replay_writes(&wire, &inputs)
+                ])
             },
             WAIT_CAP,
         )
@@ -2244,28 +2298,61 @@ mod fake_discord {
     }
 
     fn replay_writes(wire: &str, inputs: &[Value]) -> Vec<Value> {
-        let mut ids: Vec<u64> = inputs.iter().map(|input| input["d"]["id"].as_str().unwrap().parse().unwrap()).collect();
+        let mut ids: Vec<u64> = inputs
+            .iter()
+            .map(|input| input["d"]["id"].as_str().unwrap().parse().unwrap())
+            .collect();
         let mut stable = |id: u64| {
-            if let Some(i) = ids.iter().position(|known| *known == id) { i } else { ids.push(id); ids.len()-1 }
+            if let Some(i) = ids.iter().position(|known| *known == id) {
+                i
+            } else {
+                ids.push(id);
+                ids.len() - 1
+            }
         };
         let mut writes = Vec::new();
-        for line in wire.split_inclusive('\n').filter(|line| line.ends_with('\n')) {
+        for line in wire
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+        {
             let row: Value = serde_json::from_str(line).unwrap();
             let event = &row["event"];
-            if let Some(op) = ["post","edit"].into_iter().find(|key| event.get(key).is_some()) {
+            if let Some(op) = ["post", "edit"]
+                .into_iter()
+                .find(|key| event.get(key).is_some())
+            {
                 let payload = &event[op];
-                let text: Vec<_> = payload["content"].as_str().unwrap_or_default().lines().map(|line| {
-                    if line.starts_with("-# ⏱") { "-# ⏱" } else if line.starts_with("-# ✅") { "-# ✅" } else { line }
-                }).collect();
+                let text: Vec<_> = payload["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .lines()
+                    .map(|line| {
+                        if line.starts_with("-# ⏱") {
+                            "-# ⏱"
+                        } else if line.starts_with("-# ✅") {
+                            "-# ✅"
+                        } else {
+                            line
+                        }
+                    })
+                    .collect();
                 let id = stable(event["id"].as_u64().unwrap());
-                let reply = payload.pointer("/message_reference/message_id").and_then(Value::as_str).map(|s| stable(s.parse().unwrap()));
-                writes.push(json!([op,id,reply,text]));
-            } else if let (Some(method @ ("PUT"|"DELETE")), Some((_,tail))) = (event["method"].as_str(), event["uri"].as_str().and_then(|s|s.split_once("/messages/")))
-                && let Some((message,reaction)) = tail.split_once("/reactions/") {
-                writes.push(json!([method,stable(message.parse().unwrap()),reaction]));
+                let reply = payload
+                    .pointer("/message_reference/message_id")
+                    .and_then(Value::as_str)
+                    .map(|s| stable(s.parse().unwrap()));
+                writes.push(json!([op, id, reply, text]));
+            } else if let (Some(method @ ("PUT" | "DELETE")), Some((_, tail))) = (
+                event["method"].as_str(),
+                event["uri"]
+                    .as_str()
+                    .and_then(|s| s.split_once("/messages/")),
+            ) && let Some((message, reaction)) = tail.split_once("/reactions/")
+            {
+                writes.push(json!([method, stable(message.parse().unwrap()), reaction]));
             }
         }
-        assert!(writes.iter().any(|w|w[0]=="post") && writes.iter().any(|w|w[0]=="PUT"));
+        assert!(writes.iter().any(|w| w[0] == "post") && writes.iter().any(|w| w[0] == "PUT"));
         writes
     }
 
