@@ -82,6 +82,9 @@ pub trait ProcessOs: Send + Sync {
     fn has_children(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
+    fn argv(&self, _pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+        Err(RestoreUnverified::ProcessUnreadable)
+    }
     fn exists(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
         Err(RestoreUnverified::ProcessUnreadable)
     }
@@ -192,6 +195,9 @@ impl ProcessOs for HostOs {
         Ok(parents
             .iter()
             .any(|(&child, &parent)| child != pid && parent == pid))
+    }
+    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+        provenance::process_argv(pid)
     }
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         #[cfg(unix)]
