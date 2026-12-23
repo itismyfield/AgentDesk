@@ -125,12 +125,38 @@ pub struct Subscription {
     hub: Arc<Hub>,
     source: SubscriptionSource,
     seen: u64,
+    sampled: Instant,
 }
 
+pub type PoolKey = (String, u16, String);
+
 impl Subscription {
+    pub fn is_fresh(&self, seen: u64, at: Instant, now: Instant) -> bool {
+        self.generation() == seen && now.saturating_duration_since(at) < FALLBACK
+    }
+    pub fn unchanged(&self) -> bool {
+        self.is_fresh(self.seen, self.sampled, Instant::now())
+    }
+    pub fn pool_key(pool: &sqlx::PgPool) -> PoolKey {
+        let options = pool.connect_options();
+        let db = options
+            .get_database()
+            .unwrap_or_else(|| options.get_username());
+        (
+            options.get_host().to_owned(),
+            options.get_port(),
+            db.to_owned(),
+        )
+    }
+
     fn new(hub: Arc<Hub>, source: SubscriptionSource) -> Self {
         let seen = source.signal(&hub).generation.load(Ordering::Acquire);
-        Self { hub, source, seen }
+        Self {
+            hub,
+            source,
+            seen,
+            sampled: Instant::now(),
+        }
     }
 
     pub fn into_stream(self) -> impl futures::Stream<Item = ()> + Send {
@@ -141,6 +167,7 @@ impl Subscription {
     }
 
     pub fn begin_read(&mut self) {
+        self.sampled = Instant::now();
         self.seen = self.generation();
     }
 

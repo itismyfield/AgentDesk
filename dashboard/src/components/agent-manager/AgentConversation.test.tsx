@@ -248,9 +248,14 @@ describe("following the agent's sessions", () => {
 
   it("does not see a change while the same request keeps running", () => {
     const running = session({ status_raw: "turn_active" });
-    expect(sessionsActivity([{ ...running, last_seen_at: NOON + 30_000 }])).toBe(sessionsActivity([running]));
-    expect(sessionsActivity([{ ...running, session_info: "다음 요청" }])).not.toBe(sessionsActivity([running]));
-    expect(sessionsActivity([session({ last_seen_at: NOON + 1 })])).not.toBe(sessionsActivity([session()]));
+    expect(sessionsActivity([{ ...running, last_seen_at: NOON + 30_000 }], NOON)).toBe(sessionsActivity([running], NOON));
+    expect(sessionsActivity([{ ...running, session_info: "다음 요청" }], NOON)).not.toBe(sessionsActivity([running], NOON));
+    expect(sessionsActivity([session({ last_seen_at: NOON + 1 })], NOON)).not.toBe(sessionsActivity([session()], NOON));
+  });
+
+  it("sees the end of work the session picked up again by itself", () => {
+    const resumed = session({ status: "turn_active", status_raw: "idle" });
+    expect(sessionsActivity([session()], NOON)).not.toBe(sessionsActivity([resumed], NOON));
   });
 
   it("keeps every turn it has shown as new ones arrive one by one", () => {
@@ -271,5 +276,10 @@ describe("workingSessions", () => {
     expect(workingSessions(all, MAIN, NOON).map((s) => s.id)).toEqual(["s1"]);
     expect(workingSessions(all, THREAD, NOON).map((s) => s.id)).toEqual(["s2"]);
     expect(workingSessions(all, null, NOON + 6 * 3_600_000)).toEqual([]);
+  });
+
+  it("counts a session the server sees working now, whatever was recorded last", () => {
+    const resumed = session({ status: "turn_active", status_raw: "idle" });
+    expect(workingSessions([resumed], MAIN, NOON + 6 * 3_600_000)).toEqual([resumed]);
   });
 });
