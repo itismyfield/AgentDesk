@@ -436,7 +436,7 @@ mod tests {
         append(&path, &[reply.clone(), end.clone()]);
         // The stopped turn's own input took the composer and left only its prompt behind.
         assert_eq!(
-            run_ready(logical, &path, &target, &plan, None),
+            run_ready(true, logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         let prompt = json!({"type":"user","message":{"role":"user","content":"[User: a] 멈춰"}});
@@ -465,7 +465,7 @@ mod tests {
         assert!(crate::services::claude_tui::readiness::observe(logical, Some(&path)).is_some());
         let sends = rig.sends().len();
         assert_eq!(
-            run_ready(logical, &path, &target, &plan, None),
+            run_ready(true, logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         assert_eq!(rig.sends().len(), sends + 2, "the first input goes in");
@@ -479,7 +479,7 @@ mod tests {
         );
         append(&path, &[reply, end]);
         assert_eq!(
-            run_ready(logical, &path, &target, &plan, None),
+            run_ready(true, logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         assert_eq!(rig.sends().len(), sends + 4, "the second input goes in");
@@ -630,7 +630,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            run_ready(logical, &path, &target, &plan, None),
+            run_ready(true, logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         let sent = "[User: a] 멈춰";
@@ -653,9 +653,9 @@ mod tests {
         let sends = rig.sends().len();
         rig.answer("pane.read", pane);
         let recheck = crate::services::claude::herdr_turn::first_input::held_input_screen(
-            logical, &target, false, false, NONCE, &path,
+            true, logical, &target, false, false, NONCE, &path,
         );
-        let run = run_ready(logical, &path, &target, &plan, None);
+        let run = run_ready(true, logical, &path, &target, &plan, None);
         wait.with(|budget| budget.set(None));
         (recheck, run, rig.sends().len() - sends)
     }
@@ -706,7 +706,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            run_ready(logical, &path, &target, &plan, None),
+            run_ready(true, logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         let sent = "[User: a] 멈춰";
@@ -750,14 +750,14 @@ mod tests {
         };
         let before = reads(&rig);
         assert!(matches!(
-            run_ready(logical, &path, &target, &plan, Some(&cancel)),
+            run_ready(true, logical, &path, &target, &plan, Some(&cancel)),
             InputRun::Cancelled { .. }
         ));
         assert_eq!((reads(&rig), rig.sends().len()), (before, sends));
 
         rig.answer_after_send("pane.read", screen(""));
         assert_eq!(
-            run_ready(logical, &path, &target, &plan, None),
+            run_ready(true, logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         assert_eq!(
@@ -855,7 +855,7 @@ mod tests {
             TuiInputAction::Enter,
         ];
         assert_eq!(
-            run_ready(&logical, &path, &target, &plan, None),
+            run_ready(true, &logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         let prompt = json!({"type":"user","message":{"role":"user","content":"[User: a] 멈춰"}});
@@ -875,7 +875,7 @@ mod tests {
 
         let sends = rig.sends().len();
         assert_eq!(
-            run_ready(&logical, &path, &target, &plan, None),
+            run_ready(true, &logical, &path, &target, &plan, None),
             InputRun::Applied,
             "the first input after the stop"
         );
@@ -887,7 +887,7 @@ mod tests {
         );
         rows(&[reply, end]);
         assert_eq!(
-            run_ready(&logical, &path, &target, &plan, None),
+            run_ready(true, &logical, &path, &target, &plan, None),
             InputRun::Applied,
             "the second input after the stop"
         );

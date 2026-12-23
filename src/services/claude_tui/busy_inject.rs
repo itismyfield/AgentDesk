@@ -172,7 +172,7 @@ pub(crate) fn typed_body(capture: &str) -> Option<String> {
     screen::typed_body(capture)
 }
 
-pub(crate) use screen::{ModalScan, interrupt_footer};
+pub(crate) use screen::ModalScan;
 
 pub use screen::Screen;
 
