@@ -1732,6 +1732,131 @@ async fn postgres_campaign_priority_orders_ready_nodes_and_survives_legacy_put_p
     fixture.drop().await;
 }
 
+fn depends(mut node: Value, inputs: &[&str]) -> Value {
+    node["dependencies"] = json!(inputs);
+    node
+}
+
+fn gate(id: &str, required: &[&str], satisfied: &[&str], awaiting_human: bool) -> Value {
+    json!({"node_id": id, "required_inputs": required, "satisfied_inputs": satisfied,
+           "awaiting_human": awaiting_human})
+}
+
+/// Completed, but its dependents must not start yet.
+fn unsettled(id: &str, field: &str, value: &str) -> Value {
+    let mut node = node(id, "completed");
+    node[field] = json!(value);
+    node
+}
+
+async fn detail(app: &Router, id: &str) -> Value {
+    let (status, detail) = request(app, Method::GET, &format!("/campaigns/{id}"), None, true).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    detail
+}
+
+#[tokio::test]
+async fn postgres_campaign_detail_exposes_gate_inputs_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let inputs = ["held", "done", "busy", "dropped"];
+    let nodes = vec![
+        node("done", "completed"),
+        node("dropped", "skipped"),
+        node("busy", "running"),
+        unsettled("held", "post_merge_hold", "verification still needed"),
+        depends(node("waits", "pending"), &inputs),
+        depends(node("clear", "running"), &["dropped"]),
+    ];
+    create(&app, "gates", nodes).await;
+    assert_eq!(
+        detail(&app, "gates").await["gates"],
+        json!([
+            gate("waits", &inputs, &["done", "dropped"], false),
+            gate("clear", &["dropped"], &["dropped"], false),
+        ])
+    );
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_campaign_gates_agree_with_launch_order_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let mut nodes = vec![
+        node("done", "completed"),
+        node("dropped", "skipped"),
+        node("busy", "running"),
+        node("failed", "failed"),
+        unsettled("held", "post_merge_hold", "verification still needed"),
+        unsettled("repair", "phase", "repair"),
+    ];
+    for input in nodes.clone() {
+        let input = input["id"].as_str().unwrap();
+        let id = format!("after-{input}");
+        nodes.push(depends(node(&id, "pending"), &["base", input]));
+    }
+    nodes.push(node("base", "completed"));
+    create(&app, "gates", nodes).await;
+    let detail = detail(&app, "gates").await;
+    let ids = |entries: &[Value]| -> Vec<Value> {
+        let ids = entries.iter().map(|entry| entry["node_id"].clone());
+        ids.collect()
+    };
+    let mut released = detail["gates"].as_array().unwrap().clone();
+    released.retain(|gate| gate["required_inputs"] == gate["satisfied_inputs"]);
+    assert_eq!(ids(&released), ["after-done", "after-dropped"]);
+    let launched = detail["launch_order"].as_array().unwrap();
+    assert_eq!(ids(launched), ids(&released));
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_campaign_gates_mark_human_waits_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let undecided = uuid::Uuid::new_v4().to_string();
+    let nodes = vec![
+        node("done", "completed"),
+        blocked("person", "human", "operator approves the rollout"),
+        blocked("choice", "decision", &undecided),
+        depends(blocked("review", "human", "operator reads it"), &["done"]),
+        depends(blocked("timer", "time", FUTURE), &["done"]),
+        blocked("clock", "time", FUTURE),
+    ];
+    create(&app, "gates", nodes).await;
+    let active = detail(&app, "gates").await;
+    assert_eq!(
+        active["gates"],
+        json!([
+            gate("person", &[], &[], true),
+            gate("choice", &[], &[], true),
+            gate("review", &["done"], &["done"], true),
+            gate("timer", &["done"], &["done"], false),
+        ])
+    );
+    let mut paused = active["campaign"].clone();
+    paused["expected_revision"] = json!(1);
+    paused["status"] = json!("paused");
+    let (status, saved) = request(&app, Method::PUT, "/campaigns/gates", Some(paused), true).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        detail(&app, "gates").await["gates"],
+        json!([
+            gate("review", &["done"], &["done"], false),
+            gate("timer", &["done"], &["done"], false),
+        ]),
+        "a paused campaign keeps its inputs and waits for nobody"
+    );
+    pool.close().await;
+    fixture.drop().await;
+}
+
 #[tokio::test]
 async fn postgres_campaign_node_limit_warns_once_and_rearms_pg() {
     use crate::services::observability::events::test_capture;
