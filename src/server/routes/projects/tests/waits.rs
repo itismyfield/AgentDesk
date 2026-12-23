@@ -8,6 +8,8 @@ use crate::services::discord::pg_wakeup::FALLBACK;
 use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db;
 use crate::test_support::wait::{WAIT_CAP, poll_within};
 
+const OVERDUE: &str = "UPDATE stage_runs SET deadline_at = NOW() WHERE id = $1";
+
 fn strict(body: &mut Value) {
     body["project"]["max_active_items"] = json!(1);
     let stages = &mut body["pipeline"]["stages"];
@@ -223,6 +225,35 @@ async fn a_turn_that_ends_without_a_report_is_asked_once_pg() {
 }
 
 #[tokio::test]
+async fn a_turn_may_ask_a_person_and_look_again_later_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "초안").await;
+    let first = world.turn().await;
+    let ask = json!({"status": "needs_decision", "question": "어느 쪽으로 갈까요?", "options": [
+        {"key": "a", "label": "첫째"}, {"key": "b", "label": "둘째"}]});
+    world.report(&first, ask).await;
+    let question = world.question("code", "fix").await;
+    world.decide(&question, Some("b")).await;
+
+    let turn = world.turn().await;
+    let later = json!({"status": "pending", "check_after_s": 1, "reason": "아직 이릅니다"});
+    world.report(&turn, later).await;
+    world.leave(&turn).await;
+    let again = world.turn().await;
+    assert_eq!((again.run(), again.channel), (turn.run(), first.channel));
+    let head = again.prompt.lines().next().unwrap();
+    assert!(head.starts_with("다시 확인할 시각입니다"), "{head}");
+    assert_eq!(reasons(&world.write(&again).await), ["둘째"]);
+    let steps = world.steps("code", "fix").await;
+    let whole = [&["make needs_decision", "make granted"][..], &PASSED].concat();
+    assert_eq!(steps, whole);
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn turns_beyond_the_limit_wait_their_turn_pg() {
     let one = |source: &mut Value| source["projects"]["max_agent_runs"] = json!(1);
     let mut world = World::with(one).await;
@@ -384,12 +415,7 @@ async fn a_run_past_its_time_is_questioned_once_and_may_still_finish_pg() {
     let turn = world.turn().await;
     let started = |run: &Value| run["state"] == "started";
     let run = world.until(&turn.run(), "run", started).await;
-    world
-        .sql(
-            "UPDATE stage_runs SET deadline_at = NOW() WHERE id = $1",
-            &run,
-        )
-        .await;
+    world.sql(OVERDUE, &run).await;
     let question = world.question("code", "fix").await;
     assert_eq!(
         (&question["kind"], &question["target_run_id"]),
@@ -400,6 +426,71 @@ async fn a_run_past_its_time_is_questioned_once_and_may_still_finish_pg() {
     let steps = world.steps("code", "fix").await;
     let whole = [&["make passed", "make superseded"][..], &PASSED[1..]].concat();
     assert_eq!(steps, whole);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_agent_decides_about_a_stuck_run_only_after_its_evaluation_pg() {
+    const WHY: &str = "착지할 수 없는 변경입니다";
+    let rule = |source: &mut Value| source["projects"]["judge_eval"] = json!({"min_samples": 6});
+    let mut world = World::with(rule).await;
+    let server = world.serve(SOON);
+    let watched = |body: &mut Value| {
+        body["pipeline"]["roles"]["triage"] = json!([thread()]);
+        body["pipeline"]["stages"][2]["timeout_min"] = json!(30);
+    };
+    let picks =
+        |pick: &Value| json!({"status": "ok", "pick": pick, "stage": "make", "reason": WHY});
+    world.flag("land-fix.hold");
+    world.shaped("code", thread(), watched).await;
+    world.add("code", "fix", "초안").await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+    world.called("land-fix", 1).await;
+    let item = world.status("code", "fix", "running").await;
+    let stuck = world.runs(&item).await.pop().unwrap();
+    world.sql(OVERDUE, &stuck).await;
+    let question = world.question("code", "fix").await;
+    assert_eq!(question["target_run_id"], stuck["id"]);
+    world.decide(&question, Some("retry")).await;
+    world.called("land-fix", 2).await;
+
+    let sample = |pick: &str| {
+        json!({
+            "item": {"title": pick, "acceptance": [{"id": "done", "text": "된다"}]},
+            "reports": {"make": {"status": "ok", "outputs": {"doc": {"text": "초안"}}}},
+            "stuck": "디스크가 찼습니다", "expected": pick})
+    };
+    let samples = [vec![sample("return_to"); 5], vec![sample("retry_stage")]].concat();
+    let asked = json!({"stage": "land", "candidate": thread(), "samples": samples});
+    let evals = "/projects/code/evals";
+    world.site.done("POST", evals, asked).await;
+    for _ in 0..6 {
+        let turn = world.turn().await;
+        let work = world.work(&turn).await;
+        assert_eq!(work["why"], json!(["디스크가 찼습니다"]));
+        world.report(&turn, picks(&work["item"]["title"])).await;
+    }
+    let passed = |evals: &Value| evals[0]["payload"]["agreement"] == 1.0;
+    world.until(evals, "evals", passed).await;
+
+    let item = world.status("code", "fix", "running").await;
+    let stuck = world.runs(&item).await.pop().unwrap();
+    world.sql(OVERDUE, &stuck).await;
+    let turn = world.turn().await;
+    let why = &world.work(&turn).await["why"][0];
+    assert_eq!(*why, "정한 시간 30분을 넘겼습니다.");
+    world.report(&turn, picks(&json!("return_to"))).await;
+    let turn = world.turn().await;
+    let path = format!("/project-runs/{}", stuck["id"].as_str().unwrap());
+    let ended = |run: &Value| run["outcome"] == "cancelled";
+    world.until(&path, "run", ended).await;
+    world.lift("land-fix.hold");
+    assert_eq!(reasons(&world.write(&turn).await), [WHY]);
+    let stopped = ["land cancelled", "land granted"];
+    let begun = ["make rejected", "check passed"];
+    let whole = [&begun[..], &stopped, &stopped, &PASSED].concat();
+    assert_eq!(world.steps("code", "fix").await, whole);
     world.close(server).await;
 }
 

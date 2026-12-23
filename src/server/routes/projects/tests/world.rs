@@ -523,15 +523,23 @@ impl World {
         path.to_str().unwrap().to_owned()
     }
 
-    pub async fn write(&self, turn: &Turn) -> Value {
+    pub async fn work(&self, turn: &Turn) -> Value {
         let (_, mut shown) = self.cli(turn.told("run show")).await;
-        let work = shown["work"].take();
-        let text = [vec!["초안"], reasons(&work)].concat().join(" ");
-        let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
+        shown["work"].take()
+    }
+
+    pub async fn report(&self, turn: &Turn, report: Value) {
         let report = self.file("report.json", &report.to_string());
         let line = turn.told("run submit").replace("<JSON 파일>", &report);
         let (status, reply) = self.cli(&line).await;
         assert_eq!((status, &reply["accepted"]), (200, &json!(true)), "{reply}");
+    }
+
+    pub async fn write(&self, turn: &Turn) -> Value {
+        let work = self.work(turn).await;
+        let text = [vec!["초안"], reasons(&work)].concat().join(" ");
+        let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
+        self.report(turn, report).await;
         work
     }
 
