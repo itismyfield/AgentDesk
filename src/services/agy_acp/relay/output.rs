@@ -399,6 +399,7 @@ impl TurnOutput {
 pub struct SessionOutput<'a> {
     session: Cow<'a, str>,
     pending: BTreeMap<u64, (String, Option<String>)>,
+    earlier_prompts: BTreeSet<u64>,
     options: ModelOptions,
     requested_model: Option<String>,
     pub turn: TurnOutput,
@@ -442,20 +443,23 @@ impl<'a> SessionOutput<'a> {
         match rpc::parse(raw) {
             Some(Request { id, method, params }) if sent => {
                 let Some(id) = id.as_u64() else { return };
-                if (config_only
-                    && !matches!(
-                        method.as_str(),
-                        "session/new" | "session/resume" | "session/set_config_option"
-                    ))
-                    || (method != "session/new" && params["sessionId"] != self.session.as_ref())
-                {
+                if method != "session/new" && params["sessionId"] != self.session.as_ref() {
                     return;
                 }
-                if method == "session/prompt" && !self.prompting() {
-                    self.turn.reset(self.selected_model());
-                }
-                if method == "session/prompt" {
-                    self.turn.step = Step::Fresh;
+                match method.as_str() {
+                    "session/new" | "session/resume" | "session/set_config_option" => {}
+                    "session/prompt" if config_only => {
+                        self.earlier_prompts.insert(id);
+                        return;
+                    }
+                    _ if config_only => return,
+                    "session/prompt" => {
+                        if !self.prompting() {
+                            self.turn.reset(self.selected_model());
+                        }
+                        self.turn.step = Step::Fresh;
+                    }
+                    _ => {}
                 }
                 let model = (method == "session/set_config_option"
                     && params["configId"] == "model")
@@ -476,7 +480,12 @@ impl<'a> SessionOutput<'a> {
                 }
             }
             Some(Response { id, outcome }) if !sent => {
-                let Some((method, model)) = self.pending.remove(&id) else {
+                self.earlier_prompts.remove(&id);
+                let pending = self.pending.remove(&id);
+                if self.earlier_prompts.is_empty() && !self.prompting() {
+                    self.turn.open_tools.clear();
+                }
+                let Some((method, model)) = pending else {
                     return;
                 };
                 let Ok(result) = outcome else { return };
