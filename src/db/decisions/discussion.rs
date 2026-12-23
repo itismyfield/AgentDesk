@@ -45,6 +45,15 @@ pub async fn rendered(pool: &PgPool, id: Uuid, text: &str) -> Result<(), sqlx::E
         .map(drop)
 }
 
+pub async fn draft(pool: &PgPool, id: Uuid, picks: &[i16]) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE decision_publications SET draft = $2 WHERE request_id = $1")
+        .bind(id)
+        .bind(picks)
+        .execute(pool)
+        .await
+        .map(drop)
+}
+
 pub async fn moderated(
     pool: &PgPool,
     id: Uuid,
@@ -124,7 +133,7 @@ pub enum Source {
 pub enum Admission {
     Recorded(Uuid),
     Repeated { event_id: Uuid, same_text: bool },
-    AlreadySelected(i16),
+    AlreadySelected(Vec<i16>),
     Closed,
     NotPublished,
 }
@@ -133,7 +142,7 @@ pub async fn admit(
     pool: &PgPool,
     request: &RequestRow,
     (actor, source): (u64, Source),
-    ordinal: Option<i16>,
+    picks: Option<&[i16]>,
     text: &str,
 ) -> Result<Admission, sqlx::Error> {
     let id = request.request_id;
@@ -143,7 +152,7 @@ pub async fn admit(
         Source::Discord(message) => ("discord", Some(message.to_string())),
         Source::Dashboard { .. } => ("dashboard", None),
     };
-    let (kind, key, origin) = match (ordinal, source) {
+    let (kind, key, origin) = match (picks, source) {
         (Some(_), _) => (
             "selection",
             format!("selection:{id}"),
@@ -165,8 +174,8 @@ pub async fn admit(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    let (selected, closed, published): (Option<i16>, bool, bool) = sqlx::query_as(
-        "SELECT (SELECT s.option_ordinal FROM decision_input_events s
+    let (selected, closed, published): (Option<Vec<i16>>, bool, bool) = sqlx::query_as(
+        "SELECT (SELECT s.option_ordinals FROM decision_input_events s
                         WHERE s.request_id = r.request_id AND s.kind = 'selection'),
                 r.closed_at IS NOT NULL, COALESCE(p.state = 'disabled', FALSE)
          FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
@@ -190,8 +199,8 @@ pub async fn admit(
             same_text,
         });
     }
-    if let Some(ordinal) = selected {
-        return Ok(Admission::AlreadySelected(ordinal));
+    if let Some(held) = selected {
+        return Ok(Admission::AlreadySelected(held));
     }
     if closed {
         return Ok(Admission::Closed);
@@ -203,10 +212,12 @@ pub async fn admit(
         "WITH admitted AS (
              INSERT INTO decision_input_events
                  (event_id, kind, source_key, origin, requester_agent_id, logical_channel_id,
-                  actor_user_id, text_sha256, request_id, option_ordinal, pending_text,
+                  actor_user_id, text_sha256, request_id, option_ordinals, pending_text,
                   source_message_id, source)
              SELECT $1, $2, $3, $4, requester_agent_id, target_channel_id, $5, $6, request_id,
-                    $8, $9, $10, $11
+                    CASE WHEN $8::SMALLINT[] IS NOT NULL
+                         THEN ARRAY(SELECT DISTINCT unnest($8::SMALLINT[]) ORDER BY 1) END,
+                    $9, $10, $11
              FROM decision_requests WHERE request_id = $7
              RETURNING event_id
          )
@@ -221,7 +232,7 @@ pub async fn admit(
     .bind(actor.to_string())
     .bind(digest)
     .bind(id)
-    .bind(ordinal)
+    .bind(picks)
     .bind(text)
     .bind(message)
     .bind(name)
@@ -254,7 +265,7 @@ pub async fn end_if_decided(
     };
     let chosen: Option<(Option<String>, String)> = sqlx::query_as(
         "SELECT o.option_key, o.label FROM decision_input_events e
-         JOIN decision_options o ON o.request_id = e.request_id AND o.ordinal = e.option_ordinal
+         JOIN decision_options o ON o.request_id = e.request_id AND o.ordinal = ANY(e.option_ordinals)
          WHERE e.request_id = $1 AND e.kind = 'selection'",
     )
     .bind(id)
