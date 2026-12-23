@@ -53,7 +53,7 @@ expected_shards.each do |job_id, shard|
     next
   end
   %w[if continue-on-error].each { |key| errors << "#{label} Run script checks must not set #{key}" if run.key?(key) }
-  debug_env = shard == "cargo" ? {"CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"} : {}
+  debug_env = %w[cargo windows].include?(shard) ? {"CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"} : {}
   expected_env = base_env.merge("SCRIPT_CHECK_SHARD" => shard).merge(debug_env).merge(GeneratedArtifactSteps.env(shard))
   tail = GeneratedArtifactSteps.tail(shard, "main", upload_action)
   if !tail.empty? && steps.drop(steps.index(run) + 1) != tail

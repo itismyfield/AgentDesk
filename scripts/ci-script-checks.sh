@@ -25,9 +25,14 @@ report_failed_tests() {
 
 # Keep the unittest command lines intact for callers that extract their modules.
 # The child keeps its original traps and stdout; wait for tee before reading the log.
+cleanup_script_check_dir() {
+  rm -f -- "$script_check_dir"/{stderr,per_check,inventory,ended} \
+    "$script_check_dir"/w-*/{stdout,stderr,stdout.shown,stderr.shown,summary,failed}
+  rmdir -- "$script_check_dir"/w-*/t "$script_check_dir"/w-* "$script_check_dir" 2>/dev/null || true
+}
 capture_script_check_stderr() {
   script_check_dir=$(mktemp -d "${TMPDIR:-/tmp}/sc.XXXXXX")
-  trap 'rm -rf -- "$script_check_dir"' EXIT
+  trap cleanup_script_check_dir EXIT
   local -a stages
   if SCRIPT_CHECK_CAPTURE_PARENT=$$ SCRIPT_CHECK_CAPTURE_DIR="$script_check_dir" \
       "$BASH" "${BASH_SOURCE[0]}" "$@" 2>&1 >&3 3>&- | tee "$script_check_dir/stderr" >&2 3>&-; then
@@ -266,21 +271,19 @@ run_check() {
     return 1
   fi
   [ -n "$script_check_title" ] || load_script_check_inputs
-  local title inputs
+  local title inputs skip=""
+  while IFS=$'\t' read -r title inputs; do
+    [ "$title" != "$2" ] || skip="=== $2 ==="$'\n'"skipped: 입력 변경 없음 ($inputs)"
+  done <<< "$script_check_skips"
   if [ -n "$script_check_self_tests_only" ] && ! script_check_contains "$2" "$script_check_self_tests"; then
-    printf 'skipped: current-source check in self-test-only run (%s)\n' "$2"
+    skip="skipped: current-source check in self-test-only run ($2)"
+  fi
+  if [ -n "${script_check_select_fragment:-}" ]; then
+    CURRENT_CHECK="$2" selected_shard="$1" selected_skip="$skip"
     return 1
   fi
-  while IFS=$'\t' read -r title inputs; do
-    if [ "$title" = "$2" ]; then
-      script_check_selected=1
-      banner "$2"
-      printf 'skipped: 입력 변경 없음 (%s)\n' "$inputs"
-      return 1
-    fi
-  done <<< "$script_check_skips"
-  if [ -n "${script_check_select_fragment:-}" ]; then
-    CURRENT_CHECK="$2" selected_shard="$1"
+  if [ -n "$skip" ]; then
+    printf '%s\n' "$skip"
     return 1
   fi
   script_check_selected=1
@@ -367,17 +370,20 @@ script_check_groups_busy() {
 }
 
 start_check_worker() {
-  local dir="$script_check_dir/w-$1" summary=""
+  local dir="$script_check_dir/w-$1" summary="" stream
   mkdir -p "$dir/t"
-  : > "$dir/stdout"
-  : > "$dir/stderr"
+  for stream in stdout stderr stdout.shown stderr.shown; do : > "$dir/$stream"; done
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || summary="$dir/summary"
   set -m
-  TMPDIR="$dir/t" GITHUB_STEP_SUMMARY="$summary" SCRIPT_CHECK_WORKER_PARENT=$$ \
-    SCRIPT_CHECK_SHARD="$SCRIPT_CHECK_SHARD" "$BASH" \
-    -c 'source "$1" "$2" "$3" "$4"' script-check-worker "${BASH_SOURCE[0]}" \
-    "${check_queue[$1]}" "$dir" "${check_shards[$1]}" \
-    </dev/null >"$dir/stdout" 2>"$dir/stderr" 5<&- 6<&- &
+  (
+    rc=0
+    SCRIPT_CHECK_WORKER_PARENT="$("$BASH" -c 'echo "$PPID"')" TMPDIR="$dir/t" \
+      GITHUB_STEP_SUMMARY="$summary" SCRIPT_CHECK_SHARD="$SCRIPT_CHECK_SHARD" "$BASH" \
+      -c 'source "$1" "$2" "$3" "$4"' script-check-worker "${BASH_SOURCE[0]}" \
+      "${check_queue[$1]}" "$dir" "${check_shards[$1]}" \
+      </dev/null >"$dir/stdout" 2>"$dir/stderr" 9>&- || rc=$?
+    printf '%s %s\n' "$1" "$rc" >&9
+  ) &
   check_pids[$1]=$!
   set +m
 }
@@ -389,8 +395,26 @@ stop_check_workers() {
   exit "$1"
 }
 
+follow_check_worker() {
+  local dir="$script_check_dir/w-$1"
+  [ "${#follow_tees[@]}" -eq 0 ] || return 0
+  set -m
+  tail -n +1 -f "$dir/stdout" 9>&- | tee "$dir/stdout.shown" 9>&- &
+  follow_tees+=("$!") follow_tails+=("$(jobs -p %%)")
+  tail -n +1 -f "$dir/stderr" 9>&- | tee "$dir/stderr.shown" >&2 9>&- &
+  follow_tees+=("$!") follow_tails+=("$(jobs -p %%)")
+  set +m
+}
+
 finish_check_worker() {
   local dir="$script_check_dir/w-$1" rc="${check_statuses[$1]}" failed
+  if [ "${#follow_tees[@]}" -gt 0 ]; then
+    kill -s TERM "${follow_tails[@]}" 2>/dev/null || true
+    wait "${follow_tees[@]}" 2>/dev/null || true
+    follow_tees=() follow_tails=()
+  fi
+  tail -c "+$(($(wc -c < "$dir/stdout.shown") + 1))" "$dir/stdout"
+  tail -c "+$(($(wc -c < "$dir/stderr.shown") + 1))" "$dir/stderr" >&2
   if [ -s "$dir/summary" ]; then
     cat "$dir/summary" >> "$GITHUB_STEP_SUMMARY" || true
   fi
@@ -404,70 +428,68 @@ finish_check_worker() {
       check_stop=1
     fi
   fi
-  rm -rf -- "$dir" || true
 }
 
 run_check_queue() {
-  local total=${#check_queue[@]} jobs="${SCRIPT_CHECK_JOBS:-4}" head=0 streaming="" idx live busy running
-  local -a check_pids=() check_statuses=()
+  local total=${#check_queue[@]} jobs="${SCRIPT_CHECK_JOBS:-4}" head=0 running=0 idx busy ended_rc
+  local -a check_pids=() check_statuses=() follow_tees=() follow_tails=()
   if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
     CURRENT_CHECK="check queue"
     echo "ERROR: invalid SCRIPT_CHECK_JOBS '$jobs' (expected positive integer)" >&2
     exit 1
   fi
   : > "$script_check_dir/per_check"
+  mkfifo "$script_check_dir/ended"
+  exec 9<>"$script_check_dir/ended"
   if [ "$total" -gt 1 ] && [ "$jobs" -gt 1 ]; then
     export SCRIPT_CHECK_INNER_JOBS="${SCRIPT_CHECK_INNER_JOBS:-2}"
     ! command -v rustup >/dev/null 2>&1 || rustc --version >/dev/null 2>&1 || true
   fi
   trap 'stop_check_workers 130' INT
   trap 'stop_check_workers 143' TERM
-  while [ "$head" -lt "$total" ]; do
-    live="$(jobs -pr)" busy=" " running=0
+  while :; do
+    busy=" "
     for ((idx = head; idx < total; idx++)); do
-      if [ -z "${check_pids[$idx]:-}" ] || [ -n "${check_statuses[$idx]:-}" ]; then continue; fi
-      if script_check_contains "${check_pids[$idx]}" "$live"; then
-        running=$((running + 1)) busy+="${check_groups[$idx]} "
-      else
-        check_statuses[$idx]=0
-        wait "${check_pids[$idx]}" || check_statuses[$idx]=$?
-      fi
-    done
-    for ((idx = head; idx < total; idx++)); do
-      if [ -n "$check_stop" ] || [ "$running" -ge "$jobs" ]; then break; fi
-      [ -z "${check_pids[$idx]:-}" ] || continue
-      if ! script_check_groups_busy "${check_groups[$idx]}" "$busy"; then
-        start_check_worker "$idx"
-        running=$((running + 1))
+      if [ -n "${check_skips[$idx]}${check_statuses[$idx]:-}" ]; then continue; fi
+      if [ -z "${check_pids[$idx]:-}" ]; then
+        if [ -n "$check_stop" ] || [ "$running" -ge "$jobs" ]; then break; fi
+        if ! script_check_groups_busy "${check_groups[$idx]}" "$busy"; then
+          start_check_worker "$idx"
+          running=$((running + 1))
+        fi
       fi
       busy+="${check_groups[$idx]} "
     done
     while [ "$head" -lt "$total" ]; do
-      if [ -z "${check_pids[$head]:-}" ]; then
-        [ -n "$check_stop" ] || break
-        head=$((head + 1))
-        continue
+      if [ -n "${check_statuses[$head]:-}" ]; then
+        finish_check_worker "$head"
+      elif [ -n "${check_pids[$head]:-}" ]; then
+        follow_check_worker "$head"
+        break
+      elif [ -z "$check_stop" ]; then
+        [ -n "${check_skips[$head]}" ] || break
+        printf '%s\n' "${check_skips[$head]}"
       fi
-      if [ "$streaming" != "$head" ]; then
-        exec 5<"$script_check_dir/w-$head/stdout" 6<"$script_check_dir/w-$head/stderr"
-        streaming=$head
-      fi
-      cat <&5
-      cat <&6 >&2
-      [ -n "${check_statuses[$head]:-}" ] || break
-      finish_check_worker "$head"
       head=$((head + 1))
     done
-    [ "$head" -ge "$total" ] || sleep 0.2
+    [ "$head" -lt "$total" ] || break
+    [ "$running" -gt 0 ] || continue
+    read -r idx ended_rc <&9
+    wait "${check_pids[$idx]}" || true
+    check_statuses[$idx]=$ended_rc running=$((running - 1))
+    if [ "$ended_rc" -ne 0 ] && [ "$idx" -ne "$head" ]; then
+      echo "FAILED while an earlier check still runs:" >&2
+      grep -hav -e '^::' -e '^SCRIPT_CHECK_TIME' "$script_check_dir/w-$idx/stdout" "$script_check_dir/w-$idx/stderr" >&2 || true
+    fi
   done
-  exec 5<&- 6<&-
+  exec 9>&-
   trap - INT TERM
 }
 
 run_registered_checks() {
-  local check_file first_rc=0 failures="" selected_shard="" script_check_select_fragment="" check_stop=""
+  local check_file first_rc=0 failures="" selected_shard="" selected_skip="" script_check_select_fragment="" check_stop=""
   local serial_group='# serial-group: ([a-z][a-z -]*)'
-  local -a check_queue=() check_shards=() check_groups=()
+  local -a check_queue=() check_shards=() check_groups=() check_skips=()
   if [ -n "$script_check_worker" ]; then
     check_files=("$script_check_worker")
   fi
@@ -481,12 +503,12 @@ run_registered_checks() {
     trap script_check_guard DEBUG
   fi
   for check_file in "${check_files[@]}"; do
-    selected_shard=""
+    selected_shard="" selected_skip=""
     # shellcheck source=/dev/null
     source "$check_file"
     if [ -n "$script_check_worker" ]; then exit 0; fi
     if [ -n "$selected_shard" ]; then
-      check_queue+=("$check_file") check_shards+=("$selected_shard")
+      check_queue+=("$check_file") check_shards+=("$selected_shard") check_skips+=("$selected_skip")
       if [[ "$(<"$check_file")" =~ $serial_group ]]; then
         check_groups+=("${BASH_REMATCH[1]}")
       else

@@ -38,12 +38,12 @@ verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
 verify_helper_hash scripts/ci/actions_supply_chain.rb 4b92249ff433d818b55f3b3211cba1f3ba679ec8d653371ccf09da70f38feb9a || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 66dc5c7c693903f15b6a039d8948cb63262568a7042c53eb913da94aaa2eba85 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb f195524e28ebbb870a692704fc3764de541622fbfac7bfab7414a97926fe0f7f || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 03c184bee96b93fbff86e9045695c0c91d20b2542d29b59d10a8009be78cecc7 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 10eddeff199fa93222e2f63d8a9dd5e19fa692bb78131ecbbe7f493e38b25049 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh 9e44c007d13eb616855d7773df67c40cf4cec8c1602a0064d977271b2be81145 || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 8c4a63cf7c6e80ad7b221241c593bf5ef4dddeb575a3438842920ecb3cbcead6 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb a650bceb0866caaceec342254e5afd4b2ab9c0815daccce68c252d5c5413fa3a || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -543,7 +543,7 @@ script_check_execution = effective_execution(
 )
 expected_script_check_execution = {
   "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-  "protected_step_inventory" => {"protected_indices" => [10]},
+  "protected_step_inventory" => {"protected_indices" => [8]},
   "shell_candidates" => {
     "step" => "bash",
     "job_defaults" => nil,
@@ -597,7 +597,7 @@ expected_script_check_execution = {
   ),
 }
 unless script_check_execution["protected_step_inventory"] == expected_script_check_execution["protected_step_inventory"]
-  warn "#{path}: Script checks protected step inventory changed; expected index [10], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
+  warn "#{path}: Script checks protected step inventory changed; expected index [8], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
   exit 1
 end
 unless execution_contract(script_check_execution, expected_script_check_execution)
@@ -616,7 +616,7 @@ end
 PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   next if job_id == "scripts"
 
-  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, upload_action)
+  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, jobs, upload_action)
   unless raw_jobs.is_a?(Hash) && raw_jobs[job_id] == expected_raw_shard_job
     warn "#{path}: Script checks shard job #{job_id} must retain the exact fixed job surface (raw YAML scalars; checkout/setup/install/run inventory, action refs, timeout-minutes #{shard_timeout}, !cancelled(), no permissions/env/defaults/continue-on-error)"
     exit 1
@@ -642,15 +642,6 @@ script_swap = {"name" => "Ensure swap for the lib test build",
                "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"}
 unless script_steps.select { |step| step.is_a?(Hash) && step["name"] == script_swap["name"] } == [script_swap]
   warn "#{path}: Script checks must retain the hosted-only swap step"
-  exit 1
-end
-mingw_steps = [
-  {"id" => "mingw_image", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/runner-image"},
-  {"name" => "Cache MinGW packages", "if" => "runner.environment == 'github-hosted'", "uses" => PrNextestWiring.action_pin(jobs, "actions/cache"),
-   "with" => {"path" => "${{ runner.temp }}/mingw-apt/*.deb", "restore-keys" => "mingw-ubuntu-24.04-", "key" => "mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}"}},
-]
-unless script_steps.each_cons(2).count(mingw_steps) == 1
-  warn "#{path}: Script checks must retain the exact hosted MinGW package cache"
   exit 1
 end
 setup_specs = {
@@ -1169,7 +1160,7 @@ if action
   end
 end
 
-{pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts]}.each do |path, bounded|
+{pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts scripts_windows]}.each do |path, bounded|
   jobs = cached_yaml(path).fetch("jobs", {})
   bounded.each do |job_id|
     name = job_id == "scripts" ? "Setup sccache for lib inventory" : "Setup sccache"

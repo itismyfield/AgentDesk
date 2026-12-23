@@ -314,20 +314,37 @@ module PrNextestWiring
       },
     }
   end
-  def self.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, upload_action)
+  def self.expected_raw_shard_job(shard, expected_script_check_execution, script_gate, checkout_action, jobs, upload_action)
     env = expected_script_check_execution["step_env"]
       .reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }
       .merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
     env = env.merge("PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}") if shard == "guards"
-    timeout = shard == "contracts" ? "60" : "45"
+    env = env.merge("CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0") if shard == "windows"
+    timeout = {"contracts" => "60", "windows" => "12"}.fetch(shard, "45")
     depth = %w[guards contracts].include?(shard) ? "0" : "2"
+    windows_steps = if shard == "windows"
+      rust_action = action_pin(jobs.slice("rust_build"), "dtolnay/rust-toolchain")
+      rust_cache = action_pin(jobs.slice("rust_build"), "Swatinem/rust-cache")
+      mingw_cache = action_pin(jobs, "actions/cache")
+      [
+        {"id" => "mingw_image", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/runner-image"},
+        {"name" => "Cache MinGW packages", "if" => "runner.environment == 'github-hosted'", "uses" => mingw_cache,
+         "with" => {"path" => "${{ runner.temp }}/mingw-apt/*.deb", "restore-keys" => "mingw-ubuntu-24.04-", "key" => "mingw-ubuntu-24.04-${{ steps.mingw_image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/windows_cross_check.py') }}"}},
+        {"name" => "Install Rust toolchain", "uses" => rust_action, "with" => {"toolchain" => "1.94.1"}},
+        {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing", "with" => {"enabled" => "${{ runner.environment == 'github-hosted' }}"}},
+        {"name" => "Cache Cargo dependencies", "if" => "runner.environment == 'github-hosted'", "uses" => rust_cache, "env" => {"CARGO_BUILD_JOBS" => "2", "CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"}, "with" => {"cache-targets" => "true", "cache-bin" => "false", "shared-key" => "cargo-target-debug0-v1", "save-if" => "false"}},
+        {"name" => "Ensure swap", "if" => "runner.environment == 'github-hosted'", "uses" => "./.github/actions/ensure-swap"},
+      ]
+    else
+      []
+    end
     evidence_tail = shard == "guards" ? [{"name" => "Upload giant-file progress evidence", "if" => "always()", "continue-on-error" => "true", "timeout-minutes" => "10", "uses" => upload_action, "with" => {"path" => "target/giant-file-progress/evidence.json"}}] : []
     raw_job = {
       "name" => "Script checks runner (#{shard})", "needs" => "changes", "if" => script_gate,
       "runs-on" => SCRIPTS_RUNNER, "timeout-minutes" => timeout,
       "steps" => [
         {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => "false"}},
-        script_setup_step(shard),
+        *windows_steps, script_setup_step(shard),
         {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => env},
       ] + evidence_tail + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
     }

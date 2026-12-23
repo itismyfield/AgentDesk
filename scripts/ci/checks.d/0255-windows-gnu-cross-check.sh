@@ -1,4 +1,3 @@
-if run_check cargo "Windows GNU workspace compile"; then
-# serial-group: cargo-target
+if run_check windows "Windows GNU workspace compile"; then
 "$PYTHON" scripts/ci/windows_cross_check.py
 fi
