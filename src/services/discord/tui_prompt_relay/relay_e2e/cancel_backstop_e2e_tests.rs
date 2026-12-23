@@ -20,11 +20,17 @@ fn fixture_env_lock() -> SharedTestEnvLockGuard {
 }
 
 async fn harness() -> RelayE2eHarness {
+    harness_on(std::future::ready(None)).await
+}
+
+async fn harness_on(
+    storage: impl std::future::Future<Output = Option<sqlx::PgPool>>,
+) -> RelayE2eHarness {
     let h = RelayE2eHarness::start_inner_with_env_lock(
         super::ProviderStub::Success,
         true,
-        std::future::ready(None),
-        false,
+        storage,
+        true,
         fixture_env_lock(),
     )
     .await;
@@ -245,8 +251,21 @@ fn restart_delivers_persisted_input_once_without_a_turn_row() {
         return;
     }
     run_scenario(async {
-        let mut h = harness().await;
+        let mut database = None;
+        let storage = Box::pin(async {
+            let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            database = Some(fixture);
+            Some(pool)
+        });
+        let mut h = harness_on(storage).await;
+        let database = database.expect("an isolated PostgreSQL database");
+        let pool = h.shared.pg_pool.clone().expect("PG-backed runtime");
         super::registered_bootstrap_e2e::register_channel(&h);
+        let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+        let hosting = config.providers.entry("claude".into()).or_default();
+        hosting.tui_hosting = Some(false);
+        crate::config_live_reload::install(config);
         let base = recent_snowflake_base();
         let (active, queued) = (base | 41, base | 42);
         let (held, _) = hold_a_turn(&h, active).await;
@@ -257,7 +276,7 @@ fn restart_delivers_persisted_input_once_without_a_turn_row() {
         assert_eq!(persisted[0].message_id.get(), queued);
         abort_held_intake(held).await;
         h.answer_placeholders_immediately();
-        let mut shared = discord::make_shared_data_for_tests();
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let registry = Arc::new(discord::health::HealthRegistry::new());
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
         {
@@ -282,5 +301,7 @@ fn restart_delivers_persisted_input_once_without_a_turn_row() {
         discord::runtime_bootstrap::complete_active_reconcile(&shared).await;
         discord::spawn_turn_completion_idle_queue_listener(shared, CLAUDE);
         answered_once(&h).await;
+        pool.close().await;
+        database.drop().await;
     });
 }

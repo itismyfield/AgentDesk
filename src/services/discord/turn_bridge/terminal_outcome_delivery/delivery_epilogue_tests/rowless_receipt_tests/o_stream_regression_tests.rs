@@ -161,16 +161,11 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
     registry
         .register("codex".into(), driver.shared.clone())
         .await;
-    let snapshot = registry
+    let stall = registry
         .snapshot_watcher_state_for_provider(&ProviderKind::Codex, channel.get())
-        .await;
-    let snapshot = snapshot.expect("registered watcher snapshot");
-    assert_eq!(
-        snapshot.transcript_binding_stall == "o_drained_turn_open",
-        open,
-        "{}",
-        snapshot.transcript_binding_stall
-    );
+        .await
+        .map(|snapshot| snapshot.transcript_binding_stall);
+    assert_eq!(stall, open.then_some("o_drained_turn_open"));
 }
 
 async fn live_case(mut body: String, tool: bool, control: &str) {

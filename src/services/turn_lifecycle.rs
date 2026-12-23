@@ -170,8 +170,8 @@ async fn force_kill_turn_with_cancel_event<R: TurnStopPort>(
             };
             Some(lock)
         }
-        (Some(_), None) => return kept_by_host_guard(None),
-        (None, _) => None,
+        (Some(_), None) if !verdict.idle => return kept_by_host_guard(None),
+        _ => None,
     };
     force_kill_on_verdict(
         health_registry,
@@ -188,6 +188,7 @@ pub struct ForceKillVerdict<S> {
     execution: Option<KillExecution>,
     target: TurnLifecycleTarget,
     runtime: Option<Arc<S>>,
+    idle: bool,
 }
 
 impl<S> ForceKillVerdict<S> {
@@ -217,7 +218,6 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
                 .await
                 .ok()??;
             if selected.hosted.is_some()
-                || !selected.execution.active()
                 || source.2.as_deref()?.parse::<u64>().ok()? != channel.get()
                 || source
                     .3
@@ -235,10 +235,17 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
         } else {
             return None;
         };
-        let runtime = registry?
+        let registry = registry?;
+        if let Some(runtime) = registry.idle_runtime(provider, channel).await {
+            return Some((Some(runtime), None, true));
+        }
+        if execution.as_ref().is_some_and(|row| !row.active()) {
+            return None;
+        }
+        let runtime = registry
             .nameless_runtime_teardown(provider, channel, "turn_lifecycle_force_kill")
             .await?;
-        Some((Some(runtime), execution))
+        Some((Some(runtime), execution, false))
     }
     .await
     .unwrap_or_default();
@@ -246,6 +253,7 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
         target: target.clone(),
         runtime: judged.0,
         execution: judged.1,
+        idle: judged.2,
     }
 }
 
@@ -305,10 +313,9 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     // A force-kill runs on the verdict taken before it, so nothing here judges the host again.
     // A preserve stop judges the channel's turn before its first write and keeps a refused host.
     let keys = (health_registry, target.provider.as_ref(), target.channel_id);
-    let judged = match (
-        verdict.is_none() && !cleanup_policy.should_cleanup_tmux(),
-        keys,
-    ) {
+    let idle = verdict.as_ref().is_some_and(|verdict| verdict.idle);
+    let judges = idle || (verdict.is_none() && !cleanup_policy.should_cleanup_tmux());
+    let judged = match (judges, keys) {
         (true, (Some(registry), Some(provider), Some(channel))) => {
             let judged = registry.judge_provider_channel_stop(provider.as_str(), channel);
             Some(judged.await)
@@ -326,8 +333,12 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         }
         return result;
     }
+    if idle && !judged.as_ref().is_some_and(|judged| judged.idle()) {
+        return kept_by_host_guard(None);
+    }
     let tmux_session_observed = judged.as_ref().and_then(|judged| judged.session());
     let (approved, execution) = match verdict {
+        Some(_) if idle => (None, None),
         Some(verdict) => {
             let Some(runtime) = verdict.runtime else {
                 return kept_by_host_guard(None);
@@ -355,7 +366,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     if let (Some(registry), Some(provider), Some(channel_id)) =
         (health_registry, target.provider.as_ref(), target.channel_id)
     {
-        let runtime = if cleanup_tmux {
+        let runtime = if cleanup_tmux && !idle {
             let termination_reason_code = match cleanup_policy {
                 TmuxCleanupPolicy::CleanupSession {
                     termination_reason_code,

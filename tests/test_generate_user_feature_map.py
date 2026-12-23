@@ -732,6 +732,30 @@ class FeatureMapTests(unittest.TestCase):
                     user_feature_map_report.report(self.root, output, restored, self.push_event(broken))
                 self.assertFalse(output.exists())
 
+    def test_report_reads_retired_host_cells_only_in_the_base(self):
+        feature = self.rows["features"][0]
+        app, claim = feature["applicable"][0], self.scenario["feature_coverage"]["claims"][0]
+        app["host"] = claim["host"] = "tmux"
+        self.scenario["cells"] = ["claude-tui"]
+        self.save()
+        base = self.commit_snapshot("retired host")
+        removed = [gen.applicable_key(feature["feature_id"], app)]
+        removed += [gen.required_key(feature["feature_id"], app, op) for op in app["required_assertion_ids"]]
+        self.rows["removal_reasons"] = [{"key": key, "reason": f"제거 {key}"} for key in removed]
+        app["host"] = claim["host"] = "herdr"
+        self.scenario["cells"] = ["claude-herdr"]
+        self.save()
+        head = self.commit_snapshot("supported host")
+        user_feature_map_report.report(self.root, self.root / "push", head, self.push_event(base))
+        self.assertIn(f"- Removed `{removed[0]}`", (self.root / "push" / "summary.md").read_text())
+        app["host"] = claim["host"] = "tmux"
+        self.scenario["cells"] = ["claude-tui"]
+        self.rows["removal_reasons"] = []
+        self.save()
+        returned = self.commit_snapshot("retired host again")
+        with self.assertRaisesRegex(gen.MapError, "E-900.yaml: cells"):
+            user_feature_map_report.report(self.root, self.root / "again", returned, self.push_event(base))
+
     def landed_check(self):
         steps = workflow_jobs("ci-main.yml")["scripts_contracts"]["steps"]
         command = next(step["run"] for step in steps if step.get("name") == "Check landed user feature map")

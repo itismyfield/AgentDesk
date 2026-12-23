@@ -43,6 +43,7 @@ QUALIFIERS = {"turn_origin": {"managed", "native"},
               "output_path": {"legacy", "tui_o", "unspecified"}, "input_source": SOURCES,
               "execution_node": {"default", "preferred"}, "ownership": {"unowned", "bound"}}
 CELLS = {"claude-herdr": ("herdr", "claude"), "codex-herdr": ("herdr", "codex")}
+BASE_CELLS = {**CELLS, "claude-tui": ("tmux", "claude"), "codex-tui": ("tmux", "codex")}
 CLASSES = {"live", "fixture", "unsupported-known-gap", "retired"}
 
 
@@ -289,7 +290,7 @@ def check_ratchet(rows, index, baseline, assertion_options):
     return by_key
 
 
-def validate_claim(claim, scenario, index, assertion_options):
+def validate_claim(claim, scenario, index, assertion_options, known_cells):
     validate_tuple(claim)
     fid = claim.get("feature_id")
     require(isinstance(fid, str) and fid in index, "schema: unknown feature ID in claim")
@@ -299,7 +300,7 @@ def validate_claim(claim, scenario, index, assertion_options):
     require(key in apps, f"schema: claim outside applicable tuple: {fid}")
     cells = scenario.get("cells", [])
     require(isinstance(cells, list) and all(isinstance(c, str) for c in cells), "cells: list required")
-    pairs = {CELLS[c] for c in cells if c in CELLS}
+    pairs = {known_cells[c] for c in cells if c in known_cells}
     require((claim["host"], claim["provider"]) in pairs, "cells: claim host/provider outside explicit TUI cells")
     operations = string_list(claim.get("assertion_ids"), "claim assertion IDs")
     assertions = scenario.get("assertions", [])
@@ -322,7 +323,7 @@ def validate_claim(claim, scenario, index, assertion_options):
     return fid, key
 
 
-def scenario_claims(root, index, assertion_options):
+def scenario_claims(root, index, assertion_options, known_cells):
     claims = {}
     references = {}
     ids = set()
@@ -365,7 +366,7 @@ def scenario_claims(root, index, assertion_options):
                 references.setdefault(fid, []).append({"scenario_id": sid, "scope": reference["scope"], "needs_live": True})
             seen = set()
             for claim in entries:
-                fid, key = validate_claim(claim, scenario, index, assertion_options)
+                fid, key = validate_claim(claim, scenario, index, assertion_options, known_cells)
                 require((fid, key) not in seen, "schema: duplicate feature claim")
                 seen.add((fid, key))
                 live = category == "live" and not retired
@@ -413,7 +414,8 @@ def generate(root: Path, base_ref: str, *, assertion_options=ASSERTION_OPTIONS,
         )
         removals = check_ratchet(rows, index, baseline, assertion_options)
         tests = test_sources(root, index)
-    claims, counts, paths, references = scenario_claims(root, index, assertion_options)
+    known_cells = BASE_CELLS if allow_legacy_host_parity else CELLS
+    claims, counts, paths, references = scenario_claims(root, index, assertion_options, known_cells)
     report = {"schema_version": 1, "applicable": 0, "covered": 0, "missing": 0,
               "unsupported": 0, "by_feature": {}, "scenario_counts": counts,
               "source_hash": source_hash(root, paths, tests)}

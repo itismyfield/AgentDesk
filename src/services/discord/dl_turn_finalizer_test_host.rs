@@ -129,6 +129,8 @@ mod row_retirement_admission_tests {
                     crate::services::discord::make_shared_data_for_tests_with_storage(None);
                 let provider = ProviderKind::Codex;
                 let channel = ChannelId::new(648_540 + index as u64);
+                let hosted = [(channel.get(), "node-a")];
+                let _hosts = crate::config::session_hosts::force_for_test(Some("node-a"), &hosted);
                 busy(&shared, channel, Some("episode-a")).await;
                 drifted_row(channel, Some("episode-a"));
                 let deferred = Arc::new(std::sync::atomic::AtomicUsize::new(0));

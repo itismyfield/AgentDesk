@@ -91,6 +91,7 @@ pub trait PendingQueueView {
 
 pub trait TurnStopJudgement {
     fn host_refused(&self) -> bool;
+    fn idle(&self) -> bool;
     fn unobserved_reason(&self) -> Option<&'static str>;
     fn session(&self) -> Option<String>;
 }
@@ -142,6 +143,12 @@ pub trait TurnStopPort: Send + Sync {
         provider: &'a ProviderKind,
         channel_id: ChannelId,
         caller: &'a str,
+    ) -> BoxFuture<'a, Option<Arc<Self::Shared>>>;
+
+    fn idle_runtime<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        channel_id: ChannelId,
     ) -> BoxFuture<'a, Option<Arc<Self::Shared>>>;
 
     fn runtime_target_holds<'a>(
@@ -215,6 +222,14 @@ impl<T: TurnStopPort> TurnStopPort for Arc<T> {
         caller: &'a str,
     ) -> BoxFuture<'a, Option<Arc<Self::Shared>>> {
         (**self).nameless_runtime_teardown(provider, channel_id, caller)
+    }
+
+    fn idle_runtime<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        channel_id: ChannelId,
+    ) -> BoxFuture<'a, Option<Arc<Self::Shared>>> {
+        (**self).idle_runtime(provider, channel_id)
     }
 
     fn runtime_target_holds<'a>(
