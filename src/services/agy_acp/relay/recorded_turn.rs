@@ -81,8 +81,15 @@ pub trait RecordedObserver: Send {
 
 #[derive(Debug)]
 pub enum PromptFailure {
+    TimerWoken,
     Unsent(String),
     Held(String),
+}
+
+impl<T: Into<String>> From<T> for PromptFailure {
+    fn from(error: T) -> Self {
+        Self::Unsent(error.into())
+    }
 }
 
 pub async fn prompt_recorded(
@@ -129,11 +136,10 @@ pub async fn prompt_recorded(
             result = bounded_setup => result,
         }
     };
-    result.map_err(if handed_off {
-        PromptFailure::Held
-    } else {
-        PromptFailure::Unsent
-    })
+    match result {
+        Err(PromptFailure::Unsent(reason)) if handed_off => Err(PromptFailure::Held(reason)),
+        other => other,
+    }
 }
 
 fn error(e: impl std::fmt::Display) -> String {
@@ -207,7 +213,7 @@ async fn drive(
     observer: &mut impl RecordedObserver,
     handed_off: &mut bool,
     setup_done: tokio::sync::oneshot::Sender<()>,
-) -> Result<(), String> {
+) -> Result<(), PromptFailure> {
     let controller = launch
         .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
         .await
@@ -282,7 +288,7 @@ async fn drive(
                         system = fallback.as_ref().map(|(text, _)| text.as_str()).or(system);
                         None
                     }
-                    Err(error) => return Err(rpc::rpc_message(&error, "session/resume")),
+                    Err(error) => return Err(rpc::rpc_message(&error, "session/resume").into()),
                 }
             } else {
                 None
@@ -744,13 +750,13 @@ impl Scan {
         &self,
         expected: Option<&str>,
         launch: &RelayLaunch,
-    ) -> Result<Option<&'static str>, String> {
+    ) -> Result<Option<&'static str>, PromptFailure> {
         if let Some((key, active)) = self.parked {
             let (dir, header) = (launch.dir(), launch.header());
             if output::pending_timer(Path::new(&launch.plan().owner.runtime_root), dir, header)?
                 .is_some()
             {
-                return Ok(Some("timer_woken"));
+                return Err(PromptFailure::TimerWoken);
             }
             if active
                 && !self.ended
@@ -824,7 +830,7 @@ impl RelayLaunch {
     pub(crate) async fn inspect_resident_setup(
         &self,
         expected: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PromptFailure> {
         let mut scan = Scan::new();
         let mut prefix = Prefix::open(self.dir(), self.header()).map_err(error)?;
         let end = prefix.durable_end().map_err(error)?;
@@ -844,7 +850,9 @@ impl RelayLaunch {
         {
             let _ = super::super::retire_quiet(self.dir(), self.header().clone(), end).await;
         }
-        Err(scan.report(self.dir(), self.header(), expected, condition))
+        Err(scan
+            .report(self.dir(), self.header(), expected, condition)
+            .into())
     }
 }
 
@@ -852,7 +860,7 @@ async fn settle(
     launch: &RelayLaunch,
     driver: &mut Driver<'_>,
     expected: Option<&str>,
-) -> Result<ResidentSetup, String> {
+) -> Result<ResidentSetup, PromptFailure> {
     let mut scan = Scan::new();
     let mut end = driver.controller.barrier().end;
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -872,7 +880,9 @@ async fn settle(
             end = next;
             continue;
         }
-        return Err(scan.report(launch.dir(), launch.header(), expected, reason));
+        return Err(scan
+            .report(launch.dir(), launch.header(), expected, reason)
+            .into());
     }
 }
 
@@ -2422,7 +2432,7 @@ for line in sys.stdin:
                     break;
                 }
             }
-            assert_eq!(relay.launch.inspect_resident_setup(first.bound.as_deref()).await.unwrap_err(), "activity_not_quiet");
+            assert!(matches!(relay.launch.inspect_resident_setup(first.bound.as_deref()).await, Err(PromptFailure::Unsent(reason)) if reason == "activity_not_quiet"));
             let next = || RecordedRequest {
                 key: TurnKey {id: NonZeroU64::new(20).unwrap(), nonce: Uuid::new_v4(), ..relay.key},
                 prompt: "followup",
@@ -2773,7 +2783,7 @@ for frame in s.makefile("rb"):
             assert_eq!(recovered.output.body,expected_body);
             assert!(matches!(recovered.terminal, Some((_,output::RecordedTerminal::Stop(output::StopReason::EndTurn)))));
             assert_eq!(snapshot(&relay,relay.key).output.body, "parent answer");
-            assert_eq!(relay.launch.inspect_resident_setup(Some(SESSION)).await.unwrap_err(), "timer_woken");
+            assert!(matches!(relay.launch.inspect_resident_setup(Some(SESSION)).await, Err(PromptFailure::TimerWoken)));
             assert_eq!(relay.accepted("session/prompt"),2);
             crate::services::tui_o::writer::agy_delivery::recovery_tests::check_timer_settlement(
                 root.path(), &recovered, expected_body

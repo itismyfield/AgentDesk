@@ -14,11 +14,12 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg, retire_pg,
 };
+pub use crate::services::agy_acp::relay::launch::PromptFailure as ProduceFailure;
 use crate::services::agy_acp::{
     self,
     plan::{Driver, ExecutionPlan, RecordedStdio},
     relay::{
-        launch::{PromptFailure, RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded},
+        launch::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded},
         output::RecordedPrompt,
     },
 };
@@ -331,12 +332,14 @@ pub(super) async fn inspect_bound(
     current: &HostedObservation,
     launch: &RelayLaunch,
     selector: Option<&str>,
-) -> Result<Option<HostedObservation>, String> {
+) -> Result<Option<HostedObservation>, ProduceFailure> {
     match launch.inspect_resident_setup(selector).await {
         Ok(()) => Ok(None),
-        Err(reason) if matches!(reason.as_str(), "relay_ended" | "socket_unavailable") => {
+        Err(ProduceFailure::Unsent(reason))
+            if matches!(reason.as_str(), "relay_ended" | "socket_unavailable") =>
+        {
             let HostedRecord::Known(record) = &current.record else {
-                return Err(reason);
+                return Err(reason.into());
             };
             let expected = record.clone();
             if !tokio::task::spawn_blocking(move || {
@@ -345,9 +348,12 @@ pub(super) async fn inspect_bound(
             .await
             .map_err(problem)?
             {
-                return Err(reason);
+                return Err(reason.into());
             }
-            retire(pool, current, record).await.map(Some)
+            retire(pool, current, record)
+                .await
+                .map(Some)
+                .map_err(Into::into)
         }
         Err(reason) => Err(reason),
     }
@@ -387,7 +393,7 @@ pub async fn prepare_recorded(
     request: &ProviderTurnRequest,
     context: ProviderExecutionContext,
     admission: PendingAdmission<'_>,
-) -> Result<(Placement, TurnHost), String> {
+) -> Result<(Placement, TurnHost), ProduceFailure> {
     let provider = ProviderKind::Antigravity;
     if request.provider != provider {
         return Err("agy recorded placement has another provider".into());
@@ -548,12 +554,6 @@ pub struct ApprovedTurn<'a> {
     pub transcript: &'a super::TranscriptSource,
 }
 
-#[derive(Debug)]
-pub enum ProduceFailure {
-    Unsent(String),
-    Held(String),
-}
-
 pub async fn produce_recorded(
     turn: ApprovedTurn<'_>,
     port: &impl LiveTransport,
@@ -576,39 +576,35 @@ pub async fn produce_recorded(
         (plan.execution_nonce, turn.inputs, Some(turn.transcript)),
         turn.origin,
     )
-    .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
+    .map_err(problem)?;
     let channel = turn.lease.key.destination.get();
     let cancel = turn.request.cancel.clone();
-    let mut handed_off = false;
-    match launch_and_prompt(turn, port, delivery, &mut live, &mut handed_off).await {
-        Ok(plan) => Ok(plan),
-        Err(error)
-            if !handed_off
-                && !crate::services::provider::cancel_requested(cancel.as_deref())
-                && matches!(
-                    error.as_str(),
-                    "relay_ended"
-                        | "socket_unavailable"
-                        | "timer_woken"
-                        | "pending_rpc"
-                        | "activity_not_quiet"
-                        | "session_mismatch"
-                        | "setup_incomplete"
-                        | "cli_launch_failed"
-                        | "agy recorded turn awaits custody recovery"
-                ) =>
-        {
-            live.discard_unsent()
-                .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
-            Err(ProduceFailure::Unsent(error))
-        }
-        Err(error) if !handed_off => {
-            tracing::warn!(channel, %error, "agy recorded prompt failed before send");
-            live.seal_unsent()
-                .map_err(|error| ProduceFailure::Unsent(problem(error)))
-        }
-        Err(error) => Err(ProduceFailure::Held(error)),
+    let failure = match launch_and_prompt(turn, port, delivery, &mut live).await {
+        Ok(plan) => return Ok(plan),
+        Err(failure) => failure,
+    };
+    let retry = match &failure {
+        ProduceFailure::TimerWoken => true,
+        ProduceFailure::Unsent(reason) => matches!(
+            reason.as_str(),
+            "relay_ended"
+                | "socket_unavailable"
+                | "pending_rpc"
+                | "activity_not_quiet"
+                | "session_mismatch"
+                | "setup_incomplete"
+                | "cli_launch_failed"
+                | "agy recorded turn awaits custody recovery"
+        ),
+        ProduceFailure::Held(_) => return Err(failure),
+    };
+    if retry && !crate::services::provider::cancel_requested(cancel.as_deref()) {
+        live.discard_unsent().map_err(problem)?;
+        return Err(failure);
     }
+    tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
+    live.seal_unsent()
+        .map_err(|error| ProduceFailure::Unsent(problem(error)))
 }
 
 pub(super) async fn launch_bound(
@@ -679,8 +675,7 @@ async fn launch_and_prompt(
     port: &impl LiveTransport,
     delivery: &impl DeliveryLease,
     live: &mut LiveReplay<'_>,
-    handed_off: &mut bool,
-) -> Result<Plan, String> {
+) -> Result<Plan, ProduceFailure> {
     if crate::services::provider::cancel_requested(turn.request.cancel.as_deref()) {
         return Err("agy recorded turn cancelled before launch".into());
     }
@@ -754,18 +749,10 @@ async fn launch_and_prompt(
         (turn.gate, turn.epoch.get()),
         &mut observer,
     )
-    .await
-    .map_err(|error| match error {
-        PromptFailure::Unsent(error) => error,
-        PromptFailure::Held(error) => {
-            *handed_off = true;
-            error
-        }
-    })?;
-    *handed_off = true;
+    .await?;
     observer
         .plan
-        .ok_or_else(|| "agy output awaits a terminal seal".into())
+        .ok_or_else(|| ProduceFailure::Held("agy output awaits a terminal seal".into()))
 }
 
 fn problem(error: impl std::fmt::Debug) -> String {

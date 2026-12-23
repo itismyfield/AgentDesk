@@ -3504,7 +3504,7 @@ IFS= read -r stop
                 Err(ProduceFailure::Unsent(_))
             ));
             assert!(
-                matches!(producer::inspect_bound(pool,&row,&reopen,Some(&selector)).await,Err(reason) if reason=="session_mismatch")
+                matches!(producer::inspect_bound(pool,&row,&reopen,Some(&selector)).await,Err(ProduceFailure::Unsent(reason)) if reason=="session_mismatch")
             );
         }
         await_within(running, WAIT_CAP).await.unwrap().unwrap();

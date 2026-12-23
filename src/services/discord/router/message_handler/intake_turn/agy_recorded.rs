@@ -336,7 +336,8 @@ impl Candidate {
             launch_context,
             (&transition, gateway, HERDR_OWNER_PORT),
         )
-        .await?;
+        .await
+        .map_err(recorded_failure)?;
         if self
             .planned_resume
             .is_some_and(|planned| planned != placement.resumes())
@@ -446,6 +447,13 @@ impl Start {
     }
 }
 
+fn recorded_failure(failure: ProduceFailure) -> SetupError {
+    match failure {
+        ProduceFailure::TimerWoken => SetupError::TimerWoken,
+        ProduceFailure::Unsent(reason) | ProduceFailure::Held(reason) => SetupError::Failed(reason),
+    }
+}
+
 impl Handoff {
     pub(super) async fn run(
         self,
@@ -467,7 +475,7 @@ impl Handoff {
             Start::Headless(tx) => tx.take(),
         };
         let attempted = std::time::Instant::now();
-        let unsent = async |error: String| {
+        let unsent = async |error: SetupError| {
             tracing::warn!(channel, %error, "agy prompt failed before send");
             projection.recorded_prompt_ended(lease);
             if gate.current().epoch() == Some(epoch.get())
@@ -484,7 +492,7 @@ impl Handoff {
                     &self.state,
                     &self.cancel,
                     attempted.elapsed(),
-                    error.into(),
+                    error,
                 )
                 .await;
             projection.note_released(lease).await;
@@ -495,7 +503,7 @@ impl Handoff {
             channel: channel.to_string(),
         };
         if let Err(error) = start.spend(&target, &self.request.prompt, &self.cancel) {
-            return unsent(format!("{error:?}")).await;
+            return unsent(format!("{error:?}").into()).await;
         }
         let leases = ChannelLeases::from_shared(shared.clone());
         let Some(pool) = shared.pg_pool.as_ref() else {
@@ -522,8 +530,8 @@ impl Handoff {
         .await;
         let plan = match plan {
             Ok(plan) => plan,
-            Err(ProduceFailure::Unsent(error)) => return unsent(error).await,
             Err(ProduceFailure::Held(error)) => return Err(Internal(error)),
+            Err(failure) => return unsent(recorded_failure(failure)).await,
         };
         let completed = finish_recorded(
             root,
@@ -1919,7 +1927,7 @@ mod tests {
                 &cancel,
                 Duration::from_secs(60),
                 if attempt % 2 == 0 {
-                    SetupError::from("timer_woken")
+                    recorded_failure(ProduceFailure::TimerWoken)
                 } else {
                     SetupError::PreviousTurnOpen
                 },

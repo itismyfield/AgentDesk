@@ -167,12 +167,7 @@ pub(in crate::services::discord::router::message_handler) enum SetupError {
 #[cfg(unix)]
 impl<T: Into<String>> From<T> for SetupError {
     fn from(error: T) -> Self {
-        let reason = error.into();
-        if reason == "timer_woken" {
-            Self::TimerWoken
-        } else {
-            Self::Failed(reason)
-        }
+        Self::Failed(error.into())
     }
 }
 
