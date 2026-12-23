@@ -3,10 +3,10 @@ use crate::services::session_host::try_with_tmux_source_authority;
 
 impl Context {
     pub(in crate::services::claude_tui::host_input::busy) fn read(&self) -> Reading {
-        if !self.target.execution_alive() {
+        if !self.target.alive() {
             return Reading::held(HeldReason::ExecutionDead);
         }
-        // The recorded process can still be alive after Herdr drops its pane.
+        // The recorded process can still be alive after its host drops the pane.
         if !self.target.present() {
             return Reading::held(HeldReason::PaneUnproven);
         }
@@ -31,7 +31,7 @@ impl Context {
         if !output_ready {
             return Reading::held(HeldReason::OutputNotReady);
         }
-        if !self.target.execution_alive() {
+        if !self.target.alive() {
             return Reading::held(HeldReason::ExecutionDead);
         }
         try_with_tmux_source_authority(&self.logical, |authority| {
@@ -80,7 +80,7 @@ impl Context {
             SpawnNonceMarker, observe_spawn_nonce_marker,
         };
         let current = || {
-            if !self.target.execution_alive()
+            if !self.target.alive()
                 || !matches!(observe_spawn_nonce_marker(&self.logical),
                     SpawnNonceMarker::Known(nonce) if nonce == self.nonce)
             {

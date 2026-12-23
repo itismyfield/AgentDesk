@@ -559,13 +559,13 @@ pub async fn close_expired_bound(
     }
     let pool = shared.pg_pool.as_ref().ok_or(not_closed)?;
     let row_held = async { current(pool, row).await.is_ok() && holds.await };
-    if let Some((core, fence)) = CoreExecution::of(record).zip(core_end::fence(record)) {
+    if let Some(core) = CoreExecution::of(record) {
         if !terminate_enabled() {
             return Err("expired_herdr_termination_disabled");
         }
         guard_child_close(pool, row).await.map_err(|_| not_closed)?;
-        let unsent = UnsentClose(Some(Arc::new(fence.map_err(|_| not_closed)?)));
-        if !row_held.await || core_end::end(core, unsent).await.is_err() {
+        let unsent = UnsentClose(Some(Arc::new(core.fence().map_err(|_| not_closed)?)));
+        if !row_held.await || end_core(core, unsent).await.is_err() {
             return Err(not_closed);
         }
         let retirement = retire_confirmed(pool, row, record).await;

@@ -461,7 +461,6 @@ mod herdr {
     };
     use crate::services::herdr_launch::{HerdrLaunchHost, OwnerPort};
     use crate::services::provider::ProviderKind;
-    use crate::services::session_host::HerdrTarget;
     use crate::services::session_host::{
         HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading,
     };
@@ -611,9 +610,9 @@ mod herdr {
             owner: &HostedOwner,
             record: &HostedExecution,
             source: &SourceId,
-            target: &HerdrTarget,
+            confirmed: &dyn Fn() -> bool,
         ) -> Result<bool, String> {
-            let reader = GateReader::of(record, target)?;
+            let reader = GateReader::of(record, confirmed)?;
             let attached = Handle::current().block_on(attach_launched_codex_herdr_source(
                 self.pool,
                 owner,
@@ -632,9 +631,9 @@ mod herdr {
             &self,
             owner: &HostedOwner,
             record: &HostedExecution,
-            target: &HerdrTarget,
+            confirmed: &dyn Fn() -> bool,
         ) -> Result<(), String> {
-            self.confirmed(owner, record, target)
+            self.confirmed(owner, record, confirmed)
         }
 
         fn save_settings_resume(
@@ -698,7 +697,7 @@ mod herdr {
         }
 
         fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String> {
-            let reader = GateReader::of(request.record, request.target)?;
+            let reader = GateReader::of(request.record, request.confirmed)?;
             let attached = Handle::current().block_on(attach_launched_herdr_source(
                 self.pool,
                 request.owner,
@@ -718,9 +717,9 @@ mod herdr {
             &self,
             owner: &HostedOwner,
             record: &HostedExecution,
-            target: &HerdrTarget,
+            confirmed: &dyn Fn() -> bool,
         ) -> Result<(), String> {
-            self.confirmed(owner, record, target)
+            self.confirmed(owner, record, confirmed)
         }
 
         fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {
@@ -766,9 +765,9 @@ mod herdr {
             &self,
             owner: &HostedOwner,
             record: &HostedExecution,
-            target: &HerdrTarget,
+            confirmed: &dyn Fn() -> bool,
         ) -> Result<(), String> {
-            let reader = GateReader::of(record, target)?;
+            let reader = GateReader::of(record, confirmed)?;
             let identity = crate::db::dispatched_session_canonical_identity::CanonicalSessionIdentity {
                 kind: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
                 discord_token_hash: &owner.discord_token_hash,
@@ -787,17 +786,20 @@ mod herdr {
         }
     }
 
-    /// The pane as its own gate reads it: the stored execution only when the gate's probe confirms
-    /// root, provider and nonce on one server; never a guess.
+    /// The pane as its own host reads it: the stored execution only when that host's probe
+    /// confirms its processes and nonce; never a guess.
     struct GateReader<'a> {
         endpoint: HerdrEndpointId,
         pane: &'a str,
         evidence: HerdrPaneEvidence,
-        target: &'a HerdrTarget,
+        confirmed: &'a dyn Fn() -> bool,
     }
 
     impl<'a> GateReader<'a> {
-        fn of(record: &'a HostedExecution, target: &'a HerdrTarget) -> Result<Self, String> {
+        fn of(
+            record: &'a HostedExecution,
+            confirmed: &'a dyn Fn() -> bool,
+        ) -> Result<Self, String> {
             let (Some(location), Some(expected)) = (&record.location, &record.expected) else {
                 return Err("herdr turn: the execution has no launch evidence".into());
             };
@@ -811,7 +813,7 @@ mod herdr {
                 endpoint: HerdrEndpointId::of(location),
                 pane: &location.pane_id,
                 evidence,
-                target,
+                confirmed,
             })
         }
     }
@@ -822,7 +824,7 @@ mod herdr {
         }
 
         fn read_pane(&self, pane_id: &str) -> HerdrPaneReading {
-            if pane_id == self.pane && self.target.execution_confirmed() {
+            if pane_id == self.pane && (self.confirmed)() {
                 return HerdrPaneReading::Present(self.evidence.clone());
             }
             HerdrPaneReading::Unreadable("the pane gate did not confirm the execution".into())

@@ -90,6 +90,12 @@ impl<'a> Execution<'a> {
     }
 }
 
+impl Key {
+    pub fn execution(&self) -> Option<Execution<'_>> {
+        Execution::target(self.host()?, self.owner(), self.execution_nonce()?)
+    }
+}
+
 impl Source {
     pub fn execution(&self) -> Option<Execution<'_>> {
         Execution::target(

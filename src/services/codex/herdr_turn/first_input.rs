@@ -6,8 +6,8 @@ use crate::services::session_host::with_tmux_source_authority;
 mod submitted {
     use crate::services::session_host::HerdrTarget;
 
-    pub struct Submitted {
-        pub(super) target: HerdrTarget,
+    pub struct Submitted<T = HerdrTarget> {
+        pub(super) target: T,
         pub(super) logged: tokio::sync::watch::Receiver<u64>,
         pub(super) hold_id: String,
     }
@@ -17,18 +17,18 @@ pub(super) use submitted::Submitted;
 #[cfg(any(test, feature = "test-support"))]
 pub use submitted::Submitted;
 
-pub(super) fn submit(
+pub(super) fn submit<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     nonce: &str,
-) -> Result<Option<Submitted>, String> {
+) -> Result<Option<Submitted<T>>, String> {
     let (logical, cancel) = (turn.owner.logical_key.as_str(), turn.cancel.as_deref());
     let at = (logical, turn.channel_id, nonce);
     write(
         at,
         cancel,
         (turn.prompt, turn.working_dir),
-        || gate(&current_record(turn, runtime, nonce)?),
+        || T::of(&current_record(turn, runtime, nonce)?),
         || restore_pending(turn.pool, &turn.owner, runtime, nonce),
     )
     .map_err(SubmissionError::into_legacy)
@@ -36,21 +36,21 @@ pub(super) fn submit(
 
 /// The first prompt through the owner waiting on this thread: it reserves the frame on the
 /// execution the launch recorded, binds its pane, and runs this write as its effect.
-pub(super) fn submit_owned(
+pub(super) fn submit_owned<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
     hook: crate::services::claude_tui::owner_input::LaunchHook,
     lineage: crate::services::claude_tui::owner_input::Lineage,
     record: &HostedExecution,
-) -> Result<Submitted, String> {
+) -> Result<Submitted<T>, String> {
     let nonce = record.execution_nonce.as_str();
     let location = record
         .location
         .as_ref()
         .ok_or("herdr turn: the execution has no pane")?;
     let (socket, pane) = (location.socket_addr.clone(), location.pane_id.clone());
-    let target = gate(record)?;
+    let target = T::of(record)?;
     let logical = turn.owner.logical_key.clone();
-    let attempt = serde_json::json!({"host":"herdr","owner":logical,"root":socket,
+    let attempt = serde_json::json!({"host":target.host(),"owner":logical,"root":socket,
         "execution_nonce":nonce});
     let source = serde_json::json!({"kind":"pre_source","expected_session_id":null,
         "expected_transcript":null,"binding_watermark":null});
@@ -122,13 +122,13 @@ fn read_pending(pool: &PgPool, owner: &HostedOwner, runtime: &Handle) -> HostedL
     runtime.block_on(load(pool, owner))
 }
 
-fn write(
+fn write<T: CodexSeat>(
     (logical, channel, nonce): (&str, u64, &str),
     cancel: Option<&CancelToken>,
     (prompt, working_dir): (&str, &str),
-    target: impl FnOnce() -> Result<HerdrTarget, String>,
+    target: impl FnOnce() -> Result<T, String>,
     restore: impl FnOnce() -> Result<(), String>,
-) -> Result<Option<Submitted>, SubmissionError> {
+) -> Result<Option<Submitted<T>>, SubmissionError> {
     let epoch = checked_epoch()?;
     let owned = crate::services::claude_tui::owner_input::active();
     let plan = if owned {
@@ -152,11 +152,7 @@ fn write(
             })?,
     );
     let target = target()?;
-    let screen = composer_ready(&target, cancel, COMPOSER_READY_WAIT, working_dir)
-        .inspect_err(|reason| crate::services::claude_tui::owner_input::vetoed(reason))?;
-    if owned {
-        owned_admission(&screen)?;
-    }
+    target.composer_ready(cancel, working_dir, owned)?;
     restore().inspect_err(|_| {
         if owned {
             crate::services::claude_tui::owner_input::vetoed("pending_restore_refused");
@@ -164,8 +160,9 @@ fn write(
     })?;
     crate::services::tui_prompt_dedupe::register_provider_session("codex", logical, logical);
     crate::services::tui_prompt_dedupe::register_codex_herdr_placeholder(logical, channel);
-    let hold_id = input_hold::record(logical, nonce, prompt, None)?;
-    if !write_guarded((logical, nonce), cancel, epoch, &target, &plan, None)? {
+    let hold_id = target.hold((logical, nonce), prompt, None)?;
+    let at = (logical, channel, nonce);
+    if !write_guarded(at, cancel, epoch, &target, &plan, None)? {
         return Ok(None);
     }
     Ok(Some(Submitted {
@@ -198,14 +195,14 @@ fn wait_for_source(
     }
 }
 
-pub(super) fn observe(
+pub(super) fn observe<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
     nonce: &str,
     created: bool,
     sender: Sender<StreamMessage>,
-    submitted: Submitted,
+    submitted: Submitted<T>,
 ) -> Result<(), String> {
     let logical = turn.owner.logical_key.as_str();
     let Submitted {
@@ -220,7 +217,7 @@ pub(super) fn observe(
         &context, &source,
     )?;
     let record = current_record(turn, runtime, nonce)?;
-    if !ports.attach(&turn.owner, &record, &source, &target)? {
+    if !ports.attach(&turn.owner, &record, &source, &|| target.confirmed())? {
         return Err(format!("herdr turn: codex execution {nonce} is not bound"));
     }
     crate::services::turn_host::seed_child(&context, turn.channel_id, &turn.endpoint);

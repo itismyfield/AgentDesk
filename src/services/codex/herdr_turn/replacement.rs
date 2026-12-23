@@ -72,7 +72,7 @@ struct Bound {
 
 pub struct ChangedOptions {
     bound: Arc<Bound>,
-    target: HerdrTarget,
+    pane: Option<HerdrTarget>,
     cancel: Option<Arc<CancelToken>>,
 }
 
@@ -81,8 +81,9 @@ impl ChangedOptions {
         &self.bound.row
     }
 
-    pub fn target(&self) -> &HerdrTarget {
-        &self.target
+    /// The Herdr pane the options changed for; `None` for an execution on a session core.
+    pub fn pane(&self) -> Option<&HerdrTarget> {
+        self.pane.as_ref()
     }
 
     pub(crate) fn cancelled(&self) -> bool {
@@ -90,7 +91,7 @@ impl ChangedOptions {
     }
 }
 
-pub(super) fn retire(
+pub(super) fn retire<T: Seat>(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
@@ -131,7 +132,7 @@ pub(super) fn retire(
         if cancel_requested(turn.cancel.as_deref()) {
             return Err(PROMPT_READY_CANCELLED_ERROR.into());
         }
-        let target = gate(record)?;
+        let target = T::of(record)?;
         let operation = if preserves_session(&reason) {
             let (_, source) = restart_intent::live_source(turn.channel_id, record)?;
             let root = home
@@ -154,7 +155,7 @@ pub(super) fn retire(
         let authority = match reason {
             LaunchOptionsMismatch::Changed(_) => CloseAuthority::Replacement(ChangedOptions {
                 bound: bound.clone(),
-                target: target.clone(),
+                pane: gate(record).ok(),
                 cancel: turn.cancel.clone(),
             }),
             _ => CloseAuthority::Operator,
@@ -163,7 +164,8 @@ pub(super) fn retire(
         let Err(failure) = runtime.block_on(retire) else {
             return Ok(bound.lease.clone());
         };
-        let still_bound = || ports.confirm_bound(&turn.owner, record, &target).is_ok();
+        let confirmed = || target.confirmed();
+        let still_bound = || ports.confirm_bound(&turn.owner, record, &confirmed).is_ok();
         let reason = match failure {
             RetireFailure::Refused(why) => why,
             RetireFailure::Unconfirmed(why) if operation.is_some() && still_bound() => why,

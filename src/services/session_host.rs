@@ -74,9 +74,7 @@ mod session_record;
 mod source_fence;
 mod submit;
 pub(crate) use submit::{HERDR_UNSENT, herdr_written};
-mod termination;
-#[cfg(unix)]
-pub(crate) use termination::terminate_herdr;
+pub(crate) mod termination;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod traits;

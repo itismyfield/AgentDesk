@@ -189,7 +189,7 @@ pub(super) async fn target_at(
     {
         return Err("pane cwd·agent·session_id가 채널 현재 값과 다릅니다".into());
     }
-    Ok((record.clone(), logical, native))
+    Ok(((**record).clone(), logical, native))
 }
 
 /// Asks the channel's running session to take `setting` and saves what it took while the transition

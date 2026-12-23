@@ -19,7 +19,7 @@ impl CloseAuthority {
         let _ = target;
         match self {
             #[cfg(unix)]
-            Self::Replacement(proof) => proof.target() == target && self.enabled(),
+            Self::Replacement(proof) => proof.pane() == Some(target) && self.enabled(),
             #[cfg(unix)]
             Self::Expired(proof) => &proof.target == target && self.enabled(),
             _ => self.enabled(),
@@ -68,7 +68,10 @@ impl CloseAuthority {
             Self::Replacement(proof) => {
                 use crate::services::provider::ProviderKind;
                 !proof.cancelled()
-                    && crate::services::turn_host::herdr_turn_switched_on_for(&ProviderKind::Codex)
+                    && (proof.pane().is_none()
+                        || crate::services::turn_host::herdr_turn_switched_on_for(
+                            &ProviderKind::Codex,
+                        ))
                     && crate::services::herdr_admission::check().is_ok()
             }
             #[cfg(unix)]
@@ -100,7 +103,8 @@ pub mod herdr_terminate {
     use crate::services::session_host::herdr_gate::placed_pending::{
         PlacedPendingClose, PlacedPendingRecovery,
     };
-    use crate::services::session_host::{HerdrTarget, TerminationFence, terminate_herdr};
+    use crate::services::session_host::termination::terminate_herdr;
+    use crate::services::session_host::{HerdrTarget, TerminationFence};
 
     mod contract;
 
@@ -153,9 +157,9 @@ pub mod herdr_terminate {
     ) -> HerdrTerminateResult {
         let target = match &authority {
             CloseAuthority::Operator => target,
-            CloseAuthority::Replacement(proof) => proof.target().clone(),
+            CloseAuthority::Replacement(proof) if proof.pane() == Some(&target) => target,
             CloseAuthority::Expired(proof) if proof.target == target => target,
-            CloseAuthority::Expired(_) => {
+            _ => {
                 return HerdrTerminateResult::Refused(TerminateRefusal::Gate(
                     crate::services::session_host::HerdrGateRefusal::OtherNonce,
                 ));

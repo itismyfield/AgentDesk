@@ -516,7 +516,7 @@ fn prepare(
     let native = observation.session_id().ok_or_else(unavailable)?;
     let target = observation.target().ok_or_else(unavailable)?;
     let source = observation.source().ok_or_else(unavailable)?;
-    let herdr = observation.herdr().ok_or_else(unavailable)?;
+    let pane = observation.pane().ok_or_else(unavailable)?;
     let mut registered = Registration::observed(
         mailbox,
         (provider.as_str(), origin, true),
@@ -536,7 +536,7 @@ fn prepare(
     }
     registered.attempt["source"] = source;
     registered.transcript = transcript.into();
-    registered.herdr = Some(herdr);
+    registered.pane = Some(pane);
     registered.until_done = None;
     registered.observation = Some(observation);
     Ok(registered)
@@ -618,7 +618,7 @@ fn recoverable_probe(
     front: Option<&Front>,
 ) -> Option<crate::services::claude_tui::host_input::busy::BusyProbe> {
     let guard = watch_guard(pool, host, mailbox.clone(), front)?;
-    Some(guard(if observation.herdr().is_some() {
+    Some(guard(if observation.pane().is_some() {
         observation.probe()
     } else {
         let alive = dead_bound::execution_alive(host)?;

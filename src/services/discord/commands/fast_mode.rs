@@ -107,11 +107,11 @@ pub(in crate::services::discord) async fn fast_save_notice(
         .await?;
     let endpoint = super::config::session_endpoint(shared, effective_provider, channel_id).await;
     if matches!(effective_provider, ProviderKind::Claude) && endpoint.is_some() {
-        use super::tui_passthrough::live_settings;
+        use super::tui_passthrough::herdr_settings;
         let store = settings_store_channel(channel_id, settings_channel).await;
         let mut applies = "다음 글부터 적용됩니다";
-        if !live_settings::dormant(shared, channel_id).await {
-            let applied = live_settings::fast(shared, token, (channel_id, store), None).await;
+        if !herdr_settings::dormant(shared, channel_id).await {
+            let applied = herdr_settings::fast(shared, token, (channel_id, store), None).await;
             if let Some((enabled, _)) = applied.map_err(std::io::Error::other)? {
                 return Ok(format!("fast mode를 `{enabled}`로 적용했습니다."));
             }

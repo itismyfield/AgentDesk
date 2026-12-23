@@ -18,7 +18,7 @@ pub(super) fn live_source(
         .map(|path| (path.clone(), row.session_id.clone()))
 }
 
-/// A Bound Herdr Codex row reads the binding its attach proved names the new source, so a binding
+/// A Bound Codex row reads the binding its attach proved names the new source, so a binding
 /// a clear left is never read; its row path stays empty until the turn ends, and tmux keeps it.
 pub(super) fn bound_codex_herdr(
     provider: &ProviderKind,
@@ -28,7 +28,7 @@ pub(super) fn bound_codex_herdr(
     let TurnHost::Hosted(plan) = host else {
         return None;
     };
-    if *provider != ProviderKind::Codex || bound_herdr(plan).is_none() {
+    if *provider != ProviderKind::Codex || bound_pane(plan).is_none() {
         return None;
     }
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session)

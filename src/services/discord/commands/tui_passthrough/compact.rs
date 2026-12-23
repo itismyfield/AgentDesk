@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{COMPACT, CompactAdapter, ProviderKind, SharedData, live_settings};
+use super::{COMPACT, CompactAdapter, ProviderKind, SharedData, herdr_settings};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::claude_tui::input::compact::{self, Outcome};
 use crate::services::session_host::host_decision::HostDecision;
@@ -28,7 +28,7 @@ pub(super) async fn prepare(
             endpoint_key,
             execution_node,
         } => {
-            let (record, owned_logical, native) = live_settings::target_at(
+            let (record, owned_logical, native) = herdr_settings::target_at(
                 shared,
                 provider,
                 channel,

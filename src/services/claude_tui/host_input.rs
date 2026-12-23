@@ -12,7 +12,7 @@ use super::startup_dialog::{TrustMenu, detect_claude_startup_dialog};
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::provider::session_probe::SessionLiveness;
-use crate::services::provider::{CancelToken, cancel_requested};
+use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
 use crate::services::session_host::{
     AuthorizedHostTarget, HERDR_UNSENT, HerdrGateRefusal, HerdrMutation, HerdrTarget, HostKey,
     HostKind, SubmitPayload,
@@ -33,6 +33,27 @@ pub enum InputRefusal {
     IdentityMismatch,
     Composer(crate::services::tui_input::submission::Refusal),
     Herdr(HerdrGateRefusal),
+}
+
+/// The running execution an input goes to, on whichever host runs it.
+pub trait HostedPane: Send + Sync {
+    /// The host's name, as rows and notices record it.
+    fn host(&self) -> &'static str;
+    /// Whether the recorded provider process still runs.
+    fn alive(&self) -> bool;
+    /// Whether the host still shows the pane.
+    fn present(&self) -> bool {
+        self.alive()
+    }
+    /// The screen on which an open dialog refuses an input, `Some(None)` while it is unreadable;
+    /// `None` for a host that types into a blocked session too.
+    fn dialog_screen(&self) -> Option<Option<String>> {
+        None
+    }
+    /// Pastes `frame` and presses Enter, once.
+    fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun;
+    /// Settles what an earlier input left behind, once a busy input was typed.
+    fn after_busy(&self, _session: &str) {}
 }
 
 pub trait MutationGate {
@@ -585,13 +606,25 @@ impl HerdrTrust {
         target: &HerdrTarget,
         cancel: Option<&CancelToken>,
     ) -> Result<(), String> {
+        self.poll_with(
+            || target.capture(-80),
+            |key| herdr_trust_key(target, key, cancel),
+        )
+    }
+
+    /// [`Self::poll`] over any host's screen and keys; `send` is `Ok(false)` when nothing was sent.
+    pub(crate) fn poll_with(
+        &mut self,
+        capture: impl Fn() -> Option<String>,
+        send: impl Fn(HostKey) -> Result<bool, String>,
+    ) -> Result<(), String> {
         use crate::services::claude_tui::startup_dialog::{
             ClaudeStartupDialog, workspace_trust_auto_accept_allowed,
         };
-        let Some(capture) = target.capture(-80) else {
+        let Some(shown) = capture() else {
             return Ok(());
         };
-        let Some(dialog) = detect_claude_startup_dialog(&capture) else {
+        let Some(dialog) = detect_claude_startup_dialog(&shown) else {
             return Ok(());
         };
         let ClaudeStartupDialog::WorkspaceTrust { workspace } = &dialog else {
@@ -600,24 +633,16 @@ impl HerdrTrust {
         if !workspace_trust_auto_accept_allowed(workspace, dirs::home_dir().as_deref()) {
             return Err("Claude refused workspace trust outside the operator home".into());
         }
-        let Some(menu) = TrustMenu::read(&capture) else {
+        let Some(menu) = TrustMenu::read(&shown) else {
             return Ok(());
         };
         if self.original.get_or_insert_with(|| dialog.clone()) != &dialog {
             return Err("Claude workspace changed during trust confirmation".into());
         }
-        let read = || {
-            target
-                .capture(-80)
-                .filter(|shown| detect_claude_startup_dialog(shown).as_ref() == Some(&dialog))
-        };
+        let read =
+            || capture().filter(|now| detect_claude_startup_dialog(now).as_ref() == Some(&dialog));
         self.attempts += 1;
-        self.confirmed = confirm_selection(
-            &menu,
-            read,
-            |key| herdr_trust_key(target, key, cancel),
-            super::startup_dialog::SETTLE,
-        )?;
+        self.confirmed = confirm_selection(&menu, read, send, super::startup_dialog::SETTLE)?;
         Ok(())
     }
 }
@@ -654,6 +679,23 @@ pub fn run_herdr(
 ) -> InputRun {
     let plan_target = InputTarget::Herdr(target.clone());
     run_plan(&plan_target, target, actions, cancel_token)
+}
+
+/// A Codex plan on a Herdr pane; only a confirmed write succeeds.
+#[cfg(unix)]
+pub(crate) fn run_codex_herdr(
+    target: &HerdrTarget,
+    actions: &[TuiInputAction],
+    cancel_token: Option<&CancelToken>,
+) -> PlanRun {
+    writer(
+        target.pane_id(),
+        target,
+        AuthorizedHostTarget::herdr(target),
+        cancel_token,
+        Protocol::Codex,
+    )
+    .run(actions, |_, _, _| Ok(()))
 }
 
 #[cfg_attr(not(test), allow(dead_code))]

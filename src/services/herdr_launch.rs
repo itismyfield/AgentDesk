@@ -434,14 +434,34 @@ pub async fn launch_herdr_session(
     launch_with_preparation(pool, launch, prepare, host, None).await
 }
 
+/// Builds the command of a prepared incarnation from the record its launch replaces.
+#[cfg(unix)]
+pub(crate) type Prepare<'a> =
+    Box<dyn FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HerdrLaunchCommand, String> + 'a>;
+
+/// Starts a prepared launch on the host its turn runs on.
+#[cfg(unix)]
+pub(crate) type Start<'a> = dyn Fn(
+        HerdrLaunch,
+        Prepare<'_>,
+        Option<ResumePreparation>,
+    ) -> Result<HerdrLaunchOutcome, HerdrLaunchError>
+    + 'a;
+
+/// Finds the host a launch starts on, before anything is retired for it.
+#[cfg(unix)]
+pub(crate) type Launcher<'a> = &'a dyn Fn() -> Result<Box<Start<'a>>, String>;
+
 #[cfg(unix)]
 pub(crate) async fn launch_from_predecessor(
     pool: &PgPool,
     launch: HerdrLaunch,
-    prepare: impl FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HerdrLaunchCommand, String>,
+    prepare: Prepare<'_>,
     host: Arc<dyn HerdrLaunchHost>,
+    preparation: Option<ResumePreparation>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    launch_as(pool, launch, (CHANNEL_OWNER, None), prepare, host, None).await
+    let authority = (CHANNEL_OWNER, None);
+    launch_as(pool, launch, authority, prepare, host, preparation).await
 }
 
 type ResumeRecheck = Box<dyn Fn(Option<&str>) -> bool + Send + Sync>;
@@ -528,72 +548,53 @@ pub async fn launch_herdr_session_as(
     .await
 }
 
-async fn launch_as(
+/// The row one launch replaces, read under the hint fence of its logical session.
+struct Open {
+    launching: clear_epoch::Launching,
+    endpoint: HerdrLaunchEndpoint,
+    fence: crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
+    observed: HostedObservation,
+}
+
+async fn open(
     pool: &PgPool,
-    launch: HerdrLaunch,
-    (identity, relay): (SessionIdentityKind, RecordedRelay),
-    prepare: impl FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HerdrLaunchCommand, String>,
-    host: Arc<dyn HerdrLaunchHost>,
-    preparation: Option<ResumePreparation>,
-) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    let launching =
-        clear_epoch::Launching::for_launch(&launch.owner).map_err(HerdrLaunchError::Prepare)?;
+    launch: &HerdrLaunch,
+    (identity, relay): (SessionIdentityKind, &RecordedRelay),
+    preparation: Option<&ResumePreparation>,
+) -> Result<Open, HerdrLaunchError> {
+    let owner = &launch.owner;
+    let launching = clear_epoch::Launching::for_launch(owner).map_err(HerdrLaunchError::Prepare)?;
     let endpoint = admit(launch.endpoint.as_ref())?.clone();
-    let planned = relay_plan(&relay);
-    if planned.is_some_and(|plan| {
-        (&plan.owner, plan.identity, &plan.endpoint) != (&launch.owner, identity, &endpoint)
+    if relay_plan(relay).is_some_and(|plan| {
+        (&plan.owner, plan.identity, &plan.endpoint) != (owner, identity, &endpoint)
     }) {
         return Err(HerdrLaunchError::Unsupported(RELAY_PLAN_DIFFERS));
     }
-    let preset_nonce = planned.map(RecordedStdio::nonce);
-    let owner = launch.owner;
     let fence = crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire_async(
         &owner.logical_key,
     )
     .await
     .map_err(HerdrLaunchError::Prepare)?;
-    let observed = match &preparation {
+    let observed = match preparation {
         Some(prep) => prep.observed.clone(),
-        None => load_row(pool, &owner, identity).await?,
+        None => load_row(pool, owner, identity).await?,
     };
-    if let HostedRecord::Known(record) = &observed.record
-        && let Some(location) = awaiting_evidence(record, &endpoint)
-    {
-        // A relay plan probes only its own execution; another's pane is left as it is.
-        if preset_nonce
-            .as_ref()
-            .is_some_and(|nonce| *nonce != record.execution_nonce)
-        {
-            return Err(HerdrLaunchError::Occupied(Some(record.state)));
-        }
-        let grant = host
-            .grants()
-            .load(&endpoint, &record.execution_nonce)
-            .await
-            .map_err(HerdrLaunchError::GrantUnavailable)?
-            .ok_or_else(|| HerdrLaunchError::Prepare("pending grant missing".into()))?;
-        let granted = grant
-            .witness_for(&endpoint, &record.execution_nonce)
-            .map_err(|why| HerdrLaunchError::Prepare(format!("{why:?}")))?
-            .clone();
-        let endpoint = endpoint.clone();
-        let current = on_blocking_thread(&host, move |host| host.current_witness(&endpoint)).await;
-        if current != Some(Ok(granted.clone())) {
-            return Err(HerdrLaunchError::Prepare(
-                "server_replaced: pending grant witness changed".into(),
-            ));
-        }
-        host.remember_grant(grant);
-        let witness = granted;
-        drop(fence);
-        return probe_again(pool, (&owner, identity), record, location, witness, &host).await;
-    }
-    match &observed.record {
+    Ok(Open {
+        launching,
+        endpoint,
+        fence,
+        observed,
+    })
+}
+
+/// A new execution takes a row that holds none, after its retired predecessor's hold is gone.
+async fn vacant(launch: &HerdrLaunch, observed: &HostedRecord) -> Result<(), HerdrLaunchError> {
+    match observed {
         HostedRecord::Legacy => {}
         HostedRecord::Known(record) if record.state == HostedState::Retired => {
             #[cfg(unix)]
             {
-                retired_hold::before_fresh(&owner, record).await?;
+                retired_hold::before_fresh(&launch.owner, record).await?;
             }
             #[cfg(not(unix))]
             return Err(HerdrLaunchError::RetiredHold(
@@ -603,14 +604,106 @@ async fn launch_as(
         HostedRecord::Known(record) => return Err(HerdrLaunchError::Occupied(Some(record.state))),
         HostedRecord::Unknown(_) => return Err(HerdrLaunchError::Occupied(None)),
     }
-    let create_permit = host
-        .create_permit(&endpoint)
-        .await
+    if (launch.child.as_ref()).is_some_and(|plan| !plan.admits(observed)) {
+        return Err(HerdrLaunchError::Prepare(
+            "child predecessor changed".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The parent of a child launch and the writer policy its binding context names.
+fn child_policy(
+    launch: &HerdrLaunch,
+    endpoint: &HerdrLaunchEndpoint,
+    recorded: bool,
+) -> Result<Option<(u64, String)>, HerdrLaunchError> {
+    let Some(child) = &launch.child else {
+        return Ok(None);
+    };
+    let owner = &launch.owner;
+    let parent = child
+        .check(owner, endpoint)
         .map_err(HerdrLaunchError::Prepare)?;
+    let has_native = launch.expected_native_session_id.is_some();
+    let valid_intent = match owner.provider.as_str() {
+        "claude" => !launch.resume && has_native,
+        "codex" => launch.resume == has_native,
+        _ => false,
+    };
+    let channel = launch.channel_id.map(|channel| channel.to_string());
+    if !valid_intent || channel.as_ref() != Some(&owner.channel_id) || recorded {
+        return Err(HerdrLaunchError::Prepare("invalid child launch".into()));
+    }
+    let policy = BindingContext::thread_parent_policy(&owner.provider, parent);
+    Ok(Some((parent, policy)))
+}
+
+/// What a launch reserves its row with.
+struct Reservation<'a> {
+    host: HostKind,
+    identity: SessionIdentityKind,
+    relay: &'a RecordedRelay,
+    /// A child's writer policy.
+    policy: Option<String>,
+    /// The parent execution a child's tab was planned beside, read again right before the create.
+    beside: Option<Option<HostedExecution>>,
+}
+
+/// A launch whose Pending row, markers and epoch are in place, before anything is created.
+pub(crate) struct Reserved {
+    pub owner: HostedOwner,
+    pub endpoint: HerdrLaunchEndpoint,
+    pub command: HerdrLaunchCommand,
+    /// Held until this launch and its create worker are both done, so no resolver judges it.
+    pub in_flight: Arc<unplaced::LaunchInFlight>,
+    pub checked: clear_epoch::Checked,
+    _launching: clear_epoch::Launching,
+}
+
+/// Reserves a launch on a session core, whose sessions stand alone: no pane is probed or placed.
+#[cfg(unix)]
+pub(crate) async fn reserve_alone(
+    pool: &PgPool,
+    launch: HerdrLaunch,
+    prepare: Prepare<'_>,
+    preparation: Option<ResumePreparation>,
+    host: HostKind,
+) -> Result<Reserved, HerdrLaunchError> {
+    let open = open(pool, &launch, (CHANNEL_OWNER, &None), preparation.as_ref()).await?;
+    vacant(&launch, &open.observed.record).await?;
+    let child = child_policy(&launch, &open.endpoint, false)?;
+    let how = Reservation {
+        host,
+        identity: CHANNEL_OWNER,
+        relay: &None,
+        policy: child.map(|(_, policy)| policy),
+        beside: None,
+    };
+    reserve(pool, launch, open, how, prepare, preparation).await
+}
+
+async fn reserve(
+    pool: &PgPool,
+    launch: HerdrLaunch,
+    open: Open,
+    how: Reservation<'_>,
+    prepare: impl FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HerdrLaunchCommand, String>,
+    preparation: Option<ResumePreparation>,
+) -> Result<Reserved, HerdrLaunchError> {
+    let Open {
+        launching,
+        endpoint,
+        fence,
+        observed,
+    } = open;
+    let (identity, beside) = (how.identity, how.beside);
+    let planned = relay_plan(how.relay);
+    let preset_nonce = planned.map(RecordedStdio::nonce);
     let expected_native = launch.expected_native_session_id.as_deref();
     #[cfg(unix)]
     let resume_start = codex_resume::prepare(
-        &owner,
+        &launch.owner,
         &observed,
         launch.resume,
         expected_native,
@@ -627,36 +720,14 @@ async fn launch_as(
     let channel_id = planned
         .and_then(|plan| plan.owner.channel_id.parse().ok())
         .or(launch.channel_id);
-    let child = launch.child;
-    if child
-        .as_ref()
-        .is_some_and(|plan| !plan.admits(&observed.record))
-    {
-        return Err(HerdrLaunchError::Prepare(
-            "child predecessor changed".into(),
-        ));
-    }
-    let (placement, parent_bound, policy) = for_launch(
-        pool,
-        (&owner, &endpoint),
-        &host,
-        child.as_ref(),
-        Some(create_permit.witness()),
-        (
-            launch.resume,
-            channel_id,
-            planned.is_some(),
-            expected_native.is_some(),
-        ),
-    )
-    .await?;
+    let (owner, child) = (launch.owner, launch.child);
     let incarnation = herdr_incarnation(
         &owner,
         channel_id,
         expected_native,
         launch.resume,
         launch.provider_root,
-        (resume_start, preset_nonce, policy),
+        (resume_start, preset_nonce, how.policy),
     )
     .map_err(HerdrLaunchError::Prepare)?;
     let command = prepare(&incarnation, &observed.record).map_err(HerdrLaunchError::Prepare)?;
@@ -672,9 +743,8 @@ async fn launch_as(
         ));
     }
     let nonce = incarnation.context.execution_nonce.clone();
-    // Held until this call and its create worker are both done, so no resolver judges it meanwhile.
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
-    let pending = prepared::pending(owner.clone(), &nonce, &relay);
+    let pending = prepared::pending(owner.clone(), &nonce, how.relay);
     let root = incarnation.context.provider_root.as_deref();
     let installed = match &preparation {
         Some(prep) if !(prep.recheck)(None) => Ok(HostedCasOutcome::Stale),
@@ -704,7 +774,8 @@ async fn launch_as(
     }
     // The new execution is held until a reconcile admits it; an earlier admission ends here.
     crate::services::tui_prompt_dedupe::install_herdr_execution(&owner.logical_key, &nonce);
-    let markers = record_herdr_host_marker(&owner.logical_key).map_err(HerdrLaunchError::Marker);
+    let markers =
+        record_host_marker(&owner.logical_key, how.host).map_err(HerdrLaunchError::Marker);
     // Hooks and binding events name an execution by its spawn nonce marker, as on tmux.
     #[cfg(unix)]
     let markers = markers.and_then(|()| {
@@ -739,13 +810,12 @@ async fn launch_as(
     if preparation.is_some() || child.is_some() {
         let (pool, owner, nonce) = (pool.clone(), owner.clone(), nonce.clone());
         let endpoint = endpoint.clone();
-        let parent_bound = parent_bound.as_ref().and_then(|(record, _)| record.clone());
         checked.1 = Some(Box::new(move || {
             let current = tokio::runtime::Handle::current().block_on(async {
                 if let Some(child) = &child {
                     let Ok(parent) = child.check(&owner, &endpoint) else { return false };
-                    let Ok(record) = parent_execution(&pool, &owner, &endpoint, parent).await else { return false };
-                    if parent_bound != record { return false; }
+                    if let Some(beside) = &beside
+                        && parent_execution(&pool, &owner, &endpoint, parent).await.as_ref() != Ok(beside) { return false; }
                 }
                 (match &preparation {None=>true, Some(preparation)=>resume_plan::clear_generation_pg(&pool, &owner).await.ok() == Some(preparation.plan.clear_generation)})
                     && matches!(load_row(&pool, &owner, identity).await, Ok(row)
@@ -758,6 +828,86 @@ async fn launch_as(
                     .is_none_or(|prep| (prep.recheck)(Some(&nonce)))
         }));
     }
+    Ok(Reserved {
+        owner,
+        endpoint,
+        command,
+        in_flight,
+        checked,
+        _launching: launching,
+    })
+}
+
+async fn launch_as(
+    pool: &PgPool,
+    launch: HerdrLaunch,
+    (identity, relay): (SessionIdentityKind, RecordedRelay),
+    prepare: impl FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HerdrLaunchCommand, String>,
+    host: Arc<dyn HerdrLaunchHost>,
+    preparation: Option<ResumePreparation>,
+) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
+    let open = open(pool, &launch, (identity, &relay), preparation.as_ref()).await?;
+    if let HostedRecord::Known(record) = &open.observed.record
+        && let Some(location) = awaiting_evidence(record, &open.endpoint)
+    {
+        // A relay plan probes only its own execution; another's pane is left as it is.
+        if relay_plan(&relay).is_some_and(|plan| plan.nonce() != record.execution_nonce) {
+            return Err(HerdrLaunchError::Occupied(Some(record.state)));
+        }
+        let grant = host
+            .grants()
+            .load(&open.endpoint, &record.execution_nonce)
+            .await
+            .map_err(HerdrLaunchError::GrantUnavailable)?
+            .ok_or_else(|| HerdrLaunchError::Prepare("pending grant missing".into()))?;
+        let granted = grant
+            .witness_for(&open.endpoint, &record.execution_nonce)
+            .map_err(|why| HerdrLaunchError::Prepare(format!("{why:?}")))?
+            .clone();
+        let endpoint = open.endpoint.clone();
+        let current = on_blocking_thread(&host, move |host| host.current_witness(&endpoint)).await;
+        if current != Some(Ok(granted.clone())) {
+            return Err(HerdrLaunchError::Prepare(
+                "server_replaced: pending grant witness changed".into(),
+            ));
+        }
+        host.remember_grant(grant);
+        let witness = granted;
+        drop(open.fence);
+        let owner = (&launch.owner, identity);
+        return probe_again(pool, owner, record, location, witness, &host).await;
+    }
+    vacant(&launch, &open.observed.record).await?;
+    let create_permit = host
+        .create_permit(&open.endpoint)
+        .await
+        .map_err(HerdrLaunchError::Prepare)?;
+    let mut how = Reservation {
+        host: HostKind::Herdr,
+        identity,
+        relay: &relay,
+        policy: None,
+        beside: None,
+    };
+    let mut placement = HerdrPlacement::Workspace;
+    let recorded = relay_plan(&relay).is_some();
+    if let Some((parent, policy)) = child_policy(&launch, &open.endpoint, recorded)? {
+        let (owner, witness) = (&launch.owner, create_permit.witness());
+        let beside = checked(pool, owner, &open.endpoint, &host, parent, witness)
+            .await
+            .map_err(HerdrLaunchError::Prepare)?;
+        (placement, how.beside) = (beside.0, Some(beside.1));
+        how.policy = Some(policy);
+    }
+    let Reserved {
+        owner,
+        endpoint,
+        command,
+        in_flight,
+        checked,
+        _launching,
+    } = reserve(pool, launch, open, how, prepare, preparation).await?;
+    let nonce = in_flight.nonce().to_owned();
 
     let prepared::Created {
         witness,
@@ -1057,9 +1207,9 @@ fn herdr_incarnation(
     PreparedIncarnation::create(context).map_err(|error| format!("create binding context: {error}"))
 }
 
-fn record_herdr_host_marker(logical_key: &str) -> Result<(), String> {
+fn record_host_marker(logical_key: &str, host: HostKind) -> Result<(), String> {
     let path = session_host::session_temp_path(logical_key, HOST_KIND_TEMP_EXT);
-    std::fs::write(&path, HostKind::Herdr.as_str()).map_err(|error| format!("{path}: {error}"))
+    std::fs::write(&path, host.as_str()).map_err(|error| format!("{path}: {error}"))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1158,52 +1308,6 @@ async fn checked(
         None => HerdrPlacement::Workspace,
     };
     Ok((placement, Some(record)))
-}
-
-async fn for_launch(
-    pool: &PgPool,
-    (owner, endpoint): (&HostedOwner, &HerdrLaunchEndpoint),
-    host: &Arc<dyn HerdrLaunchHost>,
-    child: Option<&ChildLaunchPlan>,
-    peer: Option<&ServerWitness>,
-    (resume, channel_id, recorded, has_native): (bool, Option<u64>, bool, bool),
-) -> Result<
-    (
-        HerdrPlacement,
-        Option<(Option<HostedExecution>, ServerWitness)>,
-        Option<String>,
-    ),
-    HerdrLaunchError,
-> {
-    let Some(child) = child else {
-        return Ok((HerdrPlacement::Workspace, None, None));
-    };
-    let parent = child
-        .check(owner, endpoint)
-        .map_err(HerdrLaunchError::Prepare)?;
-    let valid_intent = match owner.provider.as_str() {
-        "claude" => !resume && has_native,
-        "codex" => resume == has_native,
-        _ => false,
-    };
-    if !valid_intent
-        || channel_id.map(|channel| channel.to_string()).as_ref() != Some(&owner.channel_id)
-        || recorded
-    {
-        return Err(HerdrLaunchError::Prepare("invalid child launch".into()));
-    }
-    let witness = peer.ok_or_else(|| HerdrLaunchError::Prepare("no parent peer".into()))?;
-    let (placement, record) = checked(pool, owner, endpoint, host, parent, witness)
-        .await
-        .map_err(HerdrLaunchError::Prepare)?;
-    Ok((
-        placement,
-        Some((record, witness.clone())),
-        Some(BindingContext::thread_parent_policy(
-            &owner.provider,
-            parent,
-        )),
-    ))
 }
 
 fn pane_location(endpoint: &HerdrLaunchEndpoint, pane_id: String) -> HostedLocation {

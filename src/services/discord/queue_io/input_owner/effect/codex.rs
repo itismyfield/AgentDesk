@@ -1,12 +1,13 @@
 //! Owned Codex delivery on either host, with physical refusals kept apart from uncertain writes.
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::{Cause, Completion, Leaf, NoKey, Wait, refused};
 use crate::services::claude_tui::busy_inject::Screen;
+use crate::services::claude_tui::host_input::HostedPane;
 use crate::services::claude_tui::{busy_inject, owner_input};
 use crate::services::codex_tui::busy_inject as codex_inject;
 use crate::services::discord::queue_io::human_input::CodexLedger;
-use crate::services::session_host::HerdrTarget;
 
 /// One input as main's Codex busy transaction takes it, whichever host the pane runs on.
 pub struct CodexInput {
@@ -76,11 +77,10 @@ impl CodexInput {
     }
 }
 
-/// A busy Codex pane on Herdr: the owner's adapter on the execution's gate, held to the physical
-/// pane its execution runs on.
+/// A busy Codex pane: the owner's adapter on its execution, held to the physical pane it runs on.
 pub struct BusyCodexHerdr {
-    pub target: HerdrTarget,
-    /// The pane's physical writer `socket_path#pane_id`, as the Herdr gate names it.
+    pub target: Arc<dyn HostedPane>,
+    /// The pane's physical writer `socket_path#pane_id`, as its host names it.
     pub writer: String,
     pub input: CodexInput,
 }
@@ -98,16 +98,16 @@ impl BusyCodexHerdr {
             }
             let busy = crate::services::codex::herdr_turn::busy::inject;
             let target = self.target.clone();
-            let probe = move || match target.capture_ansi(-80) {
-                Some(capture) if codex_inject::screen::delivery_veto(&capture).is_none() => {
-                    Screen::Ready
-                }
-                Some(_) => Screen::Blocked,
-                None => Screen::Unknown,
+            let vetoed = |screen: &str| codex_inject::screen::delivery_veto(screen).is_some();
+            let probe = move || match target.dialog_screen() {
+                Some(Some(capture)) if vetoed(&capture) => Screen::Blocked,
+                Some(None) => Screen::Unknown,
+                Some(Some(_)) | None => Screen::Ready,
             };
-            Ok(self
-                .input
-                .run(|request, ledger| busy(&self.target, request, ledger), probe))
+            Ok(self.input.run(
+                |request, ledger| busy(self.target.as_ref(), request, ledger),
+                probe,
+            ))
         })
     }
 }

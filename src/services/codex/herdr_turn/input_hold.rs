@@ -49,7 +49,7 @@ pub(super) fn admit_next(
     let receipt = |held: &HoldRecord| match row.state {
         HostedState::Pending => first_prompt_source(held).is_some_and(|source| {
             ports
-                .attach(&turn.owner, row, &source, &target)
+                .attach(&turn.owner, row, &source, &|| target.execution_confirmed())
                 .unwrap_or_else(|error| {
                     tracing::warn!(logical, %error, "herdr turn: delivered codex prompt not bound");
                     false

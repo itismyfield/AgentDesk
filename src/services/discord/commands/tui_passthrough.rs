@@ -3,7 +3,7 @@ use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
 mod compact;
-pub(super) mod live_settings;
+pub(super) mod herdr_settings;
 
 use super::super::{Context, Error, SharedData, check_auth};
 use super::config::{effective_provider_for_channel, fallback_channel_name_for_feature_toggle};
@@ -52,7 +52,7 @@ pub(super) async fn effort_save_notice(
     }
     let (saved, applies) = match save_dormant_effort(shared, token, channel_id, level).await {
         Some(saved) => (saved, "다음 글부터 적용됩니다"),
-        None => match live_settings::effort(shared, token, channel_id, level).await {
+        None => match herdr_settings::effort(shared, token, channel_id, level).await {
             Ok(true) => return format!("effort를 `{level}`로 적용했습니다."),
             Ok(false) => (
                 save(shared, token, channel_id, provider, level).await,
@@ -75,7 +75,7 @@ async fn save_dormant_effort(
 ) -> Option<std::io::Result<bool>> {
     let transition = shared.session_transition_locks.lock(channel);
     let _transition = transition.lock().await;
-    if !live_settings::dormant(shared, channel).await {
+    if !herdr_settings::dormant(shared, channel).await {
         return None;
     }
     let save = super::config::update_channel_effort;
@@ -731,4 +731,4 @@ mod host_guard_tests {
 }
 
 #[cfg(test)]
-mod live_settings_tests;
+mod herdr_settings_tests;

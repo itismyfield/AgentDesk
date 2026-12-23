@@ -132,7 +132,8 @@ pub async fn recover_ended_with_transition(
         return Err(Refused("restart turn changed under transition".into()));
     }
     let shut = target.as_ref().map(HerdrTarget::termination_fence);
-    let fence = match shut.or_else(|| core_end::fence(record)) {
+    let core = || CoreExecution::of(record).map(|core| core.fence());
+    let fence = match shut.or_else(core) {
         Some(shut) => Arc::new(shut.map_err(|error| Refused(format!("restart fence: {error:?}")))?),
         None => {
             let probe = herdr_endpoints()

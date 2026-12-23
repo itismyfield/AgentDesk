@@ -8,12 +8,13 @@ use std::sync::{Arc, Mutex};
 use super::StreamingTurn;
 use crate::services::claude::herdr_turn::retry_probe::{self, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
+use crate::services::claude_tui::host_input::HostedPane;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
 use crate::services::claude_tui::{busy_inject, owner_input as scope};
 use crate::services::codex_tui::input::submission::owned_prompt_frame as codex_herdr_frame;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::queue_io::decision_drain;
-use crate::services::discord::queue_io::input_owner::claude_handoff::bound_herdr;
+use crate::services::discord::queue_io::input_owner::claude_handoff::bound_pane;
 use crate::services::discord::queue_io::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
@@ -28,7 +29,6 @@ use crate::services::discord::queue_io::input_owner::{
     delay_notice, held_watch, ingress, pump, restart_seed, start, target,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::HerdrTarget;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_host::TurnHost;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
@@ -54,8 +54,8 @@ pub(super) struct Registration {
     attempt: serde_json::Value,
     sources: Vec<String>,
     transcript: PathBuf,
-    /// A Herdr pane's gate and its physical writer `socket_path#pane_id`.
-    herdr: Option<(HerdrTarget, String)>,
+    /// The Bound pane and its physical writer `socket_path#pane_id`.
+    pane: Option<(Arc<dyn HostedPane>, String)>,
     author: String,
     name: String,
     clock: Clock,
@@ -72,7 +72,7 @@ pub(super) type UntilDone = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 impl Registration {
     /// A front's registration read from what its turn observes: host verdict, tmux spawn marker or
-    /// Bound Herdr row, live transcript. Without a live execution under the channel's account it is
+    /// Bound row, live transcript. Without a live execution under the channel's account it is
     /// Absent, whatever `busy`.
     pub(super) fn observed(
         mailbox: ChannelMailboxHandle,
@@ -92,19 +92,19 @@ impl Registration {
         original: &PendingQueueItem,
         (until_done, _read): (Option<UntilDone>, Option<bool>),
     ) -> Result<Self, Failure> {
-        let herdr = match host {
-            TurnHost::Hosted(plan) => bound_herdr(plan),
+        let pane = match host {
+            TurnHost::Hosted(plan) => bound_pane(plan),
             _ => None,
         };
         // A pane kept after its process exited is no live execution; an unknown answer refuses.
-        let alive = herdr.is_some();
+        let alive = pane.is_some();
         let phase = match (alive, busy) {
             (false, _) => target::Phase::Absent,
             (true, true) => target::Phase::Busy,
             (true, false) => target::Phase::Idle,
         };
         // An Absent attempt's target and source are the created execution's, set by its launch.
-        let target = match (&herdr, phase) {
+        let target = match (&pane, phase) {
             (_, target::Phase::Absent) => Value::Null,
             (Some((_, _, target)), _) => target.clone(),
             (None, _) => return Err(unobserved()),
@@ -133,7 +133,7 @@ impl Registration {
                 "target":target,"source":source}),
             sources,
             transcript: live.map_or_else(PathBuf::new, |(path, _)| path.into()),
-            herdr: herdr.map(|(pane, writer, _)| (pane, writer)),
+            pane: pane.map(|(pane, writer, _)| (pane, writer)),
             author: original.author_id.to_string(),
             name: format!("discord:{}", original.author_id),
             clock: std::sync::Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
@@ -1634,7 +1634,7 @@ fn run(
                 nonce,
                 text: turn.prompt.into(),
             };
-            let Some((target, writer)) = r.herdr else {
+            let Some((target, writer)) = r.pane else {
                 return Err(Failure::before_key("owner Herdr input without a pane"));
             };
             let leaf = BusyCodexHerdr {

@@ -2,7 +2,7 @@
 use super::super::fresh_notice::{Lost, announce_herdr};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
-use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
+use crate::services::herdr_launch::{ResumePreparation, Start, launch_from_predecessor};
 use crate::services::session_host;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, same_file};
 use crate::services::tui_prompt_dedupe::{binding_context as context, binding_events as events};
@@ -309,14 +309,27 @@ pub(super) fn launch_planned(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn HerdrTurnPorts,
-    child: Option<(
-        crate::services::herdr_launch::ChildLaunchPlan,
-        Option<(u64, u64)>,
-    )>,
+    child: Option<dispatch::Child>,
 ) -> Result<Attached, String> {
+    let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
+    launch_on(turn, runtime, ports, child, &|launch, prepare, resume| {
+        let host = host.clone();
+        runtime.block_on(launch_from_predecessor(
+            turn.pool, launch, prepare, host, resume,
+        ))
+    })
+}
+
+/// [`launch_planned`] on the host `start` creates the execution on.
+pub(crate) fn launch_on<T: Seat>(
+    turn: &HerdrTurn<'_>,
+    runtime: &Handle,
+    ports: &dyn HerdrTurnPorts,
+    child: Option<dispatch::Child>,
+    start: &Start<'_>,
+) -> Result<Attached<T>, String> {
     use crate::db::dispatched_sessions::provider_resume_fence;
     let deadline = chrono::Utc::now() + chrono::TimeDelta::seconds(180);
-    let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
     let working_dir = Path::new(turn.working_dir);
     let hook_endpoint = turn
         .hook_endpoint
@@ -433,7 +446,7 @@ pub(super) fn launch_planned(
             .map_err(|e| launch_error("fresh_session", e))?
             .session_id
     };
-    let prepare = |prepared: &PreparedIncarnation| {
+    let prepare = |prepared: &PreparedIncarnation, _: &HostedRecord| {
         // A greeting's own execution is known before its Pending row or pane can exist.
         crate::services::claude_tui::owner_input::record_successor(
             &prepared.context.execution_nonce,
@@ -549,8 +562,7 @@ pub(super) fn launch_planned(
     };
     // Subscribe before the create so SessionStart cannot pass unseen.
     let mut hooks = ports.hook_events();
-    let launch = launch_with_preparation(turn.pool, launch, prepare, host, Some(preparation));
-    let outcome = runtime.block_on(launch);
+    let outcome = start(launch, Box::new(prepare), Some(preparation));
     if let Ok(HerdrLaunchOutcome::Launched {
         execution_nonce,
         evidence: Err(EvidenceGap::NoneYet),
@@ -567,7 +579,7 @@ pub(super) fn launch_planned(
         ));
     }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
-    session_started(
+    session_started::<T>(
         turn,
         runtime,
         &mut hooks,

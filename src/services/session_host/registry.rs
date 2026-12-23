@@ -2,21 +2,33 @@
 //! execution answers. A new host is one arm of `core_host`.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
 use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
+use super::herdr_gate::{admit_recorded, close_recorded};
 use super::model::{
-    HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostSessionRef,
+    HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
+    HostSessionRef, SubmitAck, TerminateOutcome, TerminateRequest,
 };
 use super::traits::InteractiveSessionHost;
-use super::{PaneReading, herdr_endpoints};
+#[cfg(unix)]
+use super::{
+    HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading, ServerWitness,
+    SocketHerdrReader,
+};
+use super::{HerdrGateRefusal, PaneReading, TerminationFence, herdr_endpoints};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedObservation, HostedRecord, ProcessStamp,
+    HostedExecution, HostedLocation, HostedObservation, HostedRecord, ProcessStamp,
 };
 use crate::services::claude::herdr_stop_restored::Composer;
 use crate::services::herdr_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
+use crate::services::tui_input::writer_lease;
+
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+const EXIT_POLL: Duration = Duration::from_millis(50);
 
 /// The session core of `kind` behind `socket`; `Ok(None)` names a host that is not one.
 #[cfg(unix)]
@@ -91,8 +103,17 @@ pub fn live_process(
 /// One recorded execution on the session core that runs it.
 pub struct CoreExecution {
     host: Box<dyn InteractiveSessionHost>,
-    handle: String,
+    at: HostedLocation,
+    nonce: String,
     root: Option<ProcessStamp>,
+}
+
+/// Why an execution did not end; only `Refused` proves it was left as it was.
+#[derive(Debug)]
+pub enum NotEnded {
+    Refused(String),
+    StillRuns,
+    Unanswered,
 }
 
 impl CoreExecution {
@@ -104,7 +125,8 @@ impl CoreExecution {
         let host = core_host(kind, Path::new(&at.socket_addr)).ok()??;
         here.then(|| Self {
             host,
-            handle: at.pane_id.clone(),
+            at: at.clone(),
+            nonce: record.execution_nonce.clone(),
             root: (record.expected.as_ref()).map(|expected| expected.root.clone()),
         })
     }
@@ -116,7 +138,66 @@ impl CoreExecution {
     pub fn session(&self) -> HostSessionRef<'_> {
         HostSessionRef {
             kind: self.host.kind(),
-            name: &self.handle,
+            name: &self.at.pane_id,
+        }
+    }
+
+    /// The one writer lane of this session, as an input's owner names it.
+    pub fn writer(&self) -> String {
+        format!("{}#{}", self.at.socket_addr, self.at.pane_id)
+    }
+
+    /// Pastes `text` and presses Enter once, for the owner that holds this session and while no
+    /// close of it can start. A refusal proves that nothing was typed.
+    pub fn submit(&self, text: &str) -> Result<SubmitAck, HostError> {
+        let kind = self.host.kind().as_str();
+        let send = || Ok(self.host.submit_input(self.session(), text));
+        let owned = || writer_lease::content(kind, &self.writer(), send);
+        let refused = |why| SubmitAck {
+            mutation: HostMutation::Refused(HostRefusal::Precondition(why)),
+            turn: None,
+            started: None,
+        };
+        match admit_recorded(&self.at, &self.nonce, owned) {
+            Ok(Ok(sent)) => sent,
+            Ok(Err(why)) => Ok(refused(why)),
+            Err(why) => Ok(refused(format!("{why:?}"))),
+        }
+    }
+
+    /// Shuts out every input, so the execution can be ended.
+    pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
+        close_recorded(&self.at, &self.nonce)
+    }
+
+    /// Ends the session and waits until its process is gone.
+    pub fn end(&self) -> Result<(), NotEnded> {
+        match self.liveness() {
+            HostLiveness::DeadOrAbsent => return Ok(()),
+            HostLiveness::ProbeError => {
+                return Err(NotEnded::Refused("session host did not answer".into()));
+            }
+            HostLiveness::Live => {}
+        }
+        let request = TerminateRequest {
+            reason: "execution ended by AgentDesk",
+            cleanup_record: true,
+        };
+        match self.host.terminate(self.session(), &request) {
+            Ok(TerminateOutcome::Refused(why)) => {
+                return Err(NotEnded::Refused(format!("{why:?}")));
+            }
+            Err(error) => return Err(NotEnded::Refused(format!("{error:?}"))),
+            Ok(_) => {}
+        }
+        let deadline = Instant::now() + EXIT_WAIT;
+        loop {
+            match self.liveness() {
+                HostLiveness::DeadOrAbsent => return Ok(()),
+                _ if Instant::now() < deadline => std::thread::sleep(EXIT_POLL),
+                HostLiveness::Live => return Err(NotEnded::StillRuns),
+                HostLiveness::ProbeError => return Err(NotEnded::Unanswered),
+            }
         }
     }
 
@@ -174,7 +255,7 @@ pub fn execution_host(
         let handle = pane.pane_id().to_owned();
         return Some((Box::new(pane), handle));
     };
-    Some((core.host, core.handle))
+    Some((core.host, core.at.pane_id))
 }
 
 pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
@@ -279,74 +360,60 @@ pub async fn retire(
 }
 
 #[cfg(unix)]
-pub use reader::reader_of;
+struct CoreReader {
+    endpoint: HerdrEndpointId,
+    core: CoreExecution,
+    running: HerdrPaneEvidence,
+}
+
+/// The reader of the stored execution on its own host, `None` when this node reaches none.
+#[cfg(unix)]
+pub fn reader_of(record: &HostedExecution) -> Option<Box<dyn HerdrExecutionReader + Send + Sync>> {
+    let Some(core) = CoreExecution::of(record) else {
+        return Some(Box::new(SocketHerdrReader::of(record)?));
+    };
+    let expected = record.expected.as_ref()?;
+    Some(Box::new(CoreReader {
+        endpoint: HerdrEndpointId::of(&core.at),
+        core,
+        running: HerdrPaneEvidence {
+            binding_nonce: Some(expected.binding_nonce.clone()),
+            root: Some(expected.root.clone()),
+            provider_process: Some(expected.provider_process.clone()),
+            agent_session_id: None,
+        },
+    }))
+}
 
 #[cfg(unix)]
-mod reader {
-    use std::os::unix::net::UnixStream;
-
-    use super::super::herdr::provenance::socket_peer;
-    use super::super::{
-        HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading, ServerWitness,
-        SocketHerdrReader,
-    };
-    use super::{CoreExecution, HostLiveness, HostedExecution};
-
-    struct CoreReader {
-        endpoint: HerdrEndpointId,
-        core: CoreExecution,
-        running: HerdrPaneEvidence,
+impl HerdrExecutionReader for CoreReader {
+    fn endpoint(&self) -> Option<&HerdrEndpointId> {
+        Some(&self.endpoint)
     }
 
-    /// The reader of the stored execution on its own host, `None` when this node reaches none.
-    pub fn reader_of(
-        record: &HostedExecution,
-    ) -> Option<Box<dyn HerdrExecutionReader + Send + Sync>> {
-        let Some(core) = CoreExecution::of(record) else {
-            return Some(Box::new(SocketHerdrReader::of(record)?));
-        };
-        let expected = record.expected.as_ref()?;
-        Some(Box::new(CoreReader {
-            endpoint: HerdrEndpointId::of(record.location.as_ref()?),
-            core,
-            running: HerdrPaneEvidence {
-                binding_nonce: Some(expected.binding_nonce.clone()),
-                root: Some(expected.root.clone()),
-                provider_process: Some(expected.provider_process.clone()),
-                agent_session_id: None,
-            },
-        }))
+    fn read_pane(&self, handle: &str) -> HerdrPaneReading {
+        if handle != self.core.at.pane_id {
+            return HerdrPaneReading::Unreadable("not the recorded session".into());
+        }
+        match self.core.liveness() {
+            HostLiveness::Live => HerdrPaneReading::Present(self.running.clone()),
+            HostLiveness::DeadOrAbsent => HerdrPaneReading::Missing,
+            HostLiveness::ProbeError => {
+                HerdrPaneReading::Unreadable("the session core did not answer".into())
+            }
+        }
     }
 
-    impl HerdrExecutionReader for CoreReader {
-        fn endpoint(&self) -> Option<&HerdrEndpointId> {
-            Some(&self.endpoint)
-        }
-
-        fn read_pane(&self, handle: &str) -> HerdrPaneReading {
-            if handle != self.core.session().name {
-                return HerdrPaneReading::Unreadable("not the recorded session".into());
-            }
-            match self.core.liveness() {
-                HostLiveness::Live => HerdrPaneReading::Present(self.running.clone()),
-                HostLiveness::DeadOrAbsent => HerdrPaneReading::Missing,
-                HostLiveness::ProbeError => {
-                    HerdrPaneReading::Unreadable("the session core did not answer".into())
-                }
-            }
-        }
-
-        fn read_pane_with_peer(&self, handle: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
-            let socket = std::path::PathBuf::from(&self.endpoint.socket_addr);
-            let peer = UnixStream::connect(&socket)
-                .ok()
-                .and_then(|stream| socket_peer(&stream).ok())
-                .map(|(pid, start)| ServerWitness {
-                    socket,
-                    pid,
-                    start: start.identity,
-                });
-            (self.read_pane(handle), peer)
-        }
+    fn read_pane_with_peer(&self, handle: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
+        let socket = PathBuf::from(&self.endpoint.socket_addr);
+        let peer = std::os::unix::net::UnixStream::connect(&socket)
+            .ok()
+            .and_then(|stream| super::herdr::provenance::socket_peer(&stream).ok())
+            .map(|(pid, start)| ServerWitness {
+                socket,
+                pid,
+                start: start.identity,
+            });
+        (self.read_pane(handle), peer)
     }
 }

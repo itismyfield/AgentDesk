@@ -1,16 +1,16 @@
 #![cfg(unix)]
+use std::sync::Arc;
+
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+use crate::services::claude_tui::host_input::HostedPane;
 use crate::services::claude_tui::host_input::busy::{self, BusyObservation, BusyState};
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
+use adk_runtime::services::session_host::registry::CoreExecution;
 
-/// A Bound Herdr row's gated pane, physical writer and attempt target.
-pub fn bound_herdr(
+/// A Bound row's pane on the host that runs it, its physical writer and attempt target.
+pub fn bound_pane(
     plan: &HerdrTurnPlan,
-) -> Option<(
-    crate::services::session_host::HerdrTarget,
-    String,
-    serde_json::Value,
-)> {
+) -> Option<(Arc<dyn HostedPane>, String, serde_json::Value)> {
     let HostedRecord::Known(record) = &plan.row.as_ref()?.record else {
         return None;
     };
@@ -18,7 +18,10 @@ pub fn bound_herdr(
         .location
         .as_ref()
         .filter(|_| record.state == HostedState::Bound)?;
-    let pane = crate::services::session_host::herdr_endpoints().target(record)?;
+    let pane: Arc<dyn HostedPane> = match CoreExecution::of(record) {
+        Some(core) => Arc::new(core),
+        None => Arc::new(crate::services::session_host::herdr_endpoints().target(record)?),
+    };
     let target = serde_json::json!({"host":at.host,"owner":record.owner.logical_key,"root":at.socket_addr,"execution_nonce":record.execution_nonce});
     Some((pane, format!("{}#{}", at.socket_addr, at.pane_id), target))
 }
@@ -56,7 +59,7 @@ pub fn observe_busy(
     {
         return BusyObservation::only(BusyState::Held);
     }
-    let Some(target) = bound_herdr(plan) else {
+    let Some(target) = bound_pane(plan) else {
         return BusyObservation::only(BusyState::Held);
     };
     busy::observe_herdr(

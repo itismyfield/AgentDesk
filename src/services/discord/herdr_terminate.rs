@@ -1,7 +1,6 @@
 //! Explicit termination of one Herdr execution, by the operator route, a user clear or an HTTP
 //! force cancel, and the close of an execution no row records.
 mod authority;
-mod core_end;
 pub(super) use authority::guard_child_close;
 pub mod http_force;
 mod idle_cleanup;
@@ -38,7 +37,7 @@ use adk_runtime::services::session_host::EXTERNAL_OWNED;
 use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
-use adk_runtime::services::session_host::registry::CoreExecution;
+use adk_runtime::services::session_host::registry::{CoreExecution, NotEnded};
 use adk_runtime::services::session_host::{HerdrTarget, herdr_endpoints};
 use futures::FutureExt;
 use sqlx::PgPool;
@@ -376,6 +375,20 @@ pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
         Err(TerminationResult::ProviderSurvivedClose) => ExecutionEnd::ProviderAlive,
         Err(_) => ExecutionEnd::Unconfirmed,
     }
+}
+
+/// Ends an execution on a session core through its host, proven by its process.
+async fn end_core(core: CoreExecution, unsent: UnsentClose) -> Result<(), TerminationResult> {
+    use TerminationResult::{Indeterminate, ProviderSurvivedClose, Refused};
+    let ended = match tokio::task::spawn_blocking(move || core.end()).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(NotEnded::Refused(why))) => return Err(Refused(why)),
+        Ok(Err(NotEnded::StillRuns)) => Err(ProviderSurvivedClose),
+        Ok(Err(NotEnded::Unanswered)) => Err(Indeterminate("session host did not answer".into())),
+        Err(error) => Err(Indeterminate(error.to_string())),
+    };
+    unsent.disarm();
+    ended
 }
 
 const RETIRE_CAS_RETRIES: usize = 3;
@@ -835,7 +848,7 @@ async fn terminate_with_scope(
             }
             CloseTarget::Retired => {}
             CloseTarget::Core(core) => {
-                core_end::end(core, unsent).await?;
+                end_core(core, unsent).await?;
                 retire_confirmed(pool, &row, record).await?;
             }
             CloseTarget::Recorded(target) => {
@@ -959,12 +972,13 @@ impl CloseTarget {
             return Err(Refused("unknown execution".into()));
         };
         let retired = record.state == HostedState::Retired;
-        let core = CoreExecution::of(record).zip(core_end::fence(record));
-        let (target, fence) = if let Some((core, fence)) = core {
+        let (target, fence) = if let Some(core) = CoreExecution::of(record) {
             if matches!(proof, ExplicitProof::Idle(_)) {
                 return Err(Refused("idle cleanup is unavailable on this host".into()));
             }
-            let fence = fence.map_err(|error| Refused(format!("{error:?}")))?;
+            let fence = core
+                .fence()
+                .map_err(|error| Refused(format!("{error:?}")))?;
             let target = if retired {
                 CloseTarget::Retired
             } else {
@@ -1340,11 +1354,22 @@ pub(crate) async fn close_execution(
     if !authority.enabled() {
         return Err(TerminationResult::Disabled);
     }
+    if let Some(core) = CoreExecution::of(record) {
+        let fence = Arc::new(core.fence().map_err(|e| Refused(format!("{e:?}")))?);
+        let unsent = UnsentClose(Some(fence.clone()));
+        if !holds.await {
+            return Err(Refused("row changed under fence".into()));
+        }
+        end_core(core, unsent).await?;
+        return Ok(fence);
+    }
     let target = match &authority {
         CloseAuthority::Operator => herdr_endpoints()
             .target(record)
             .ok_or_else(|| Refused("missing launch evidence".into()))?,
-        CloseAuthority::Replacement(proof) => proof.target().clone(),
+        CloseAuthority::Replacement(proof) => {
+            (proof.pane().cloned()).ok_or_else(|| Refused("missing launch evidence".into()))?
+        }
         CloseAuthority::Expired(_) => return Err(Refused("missing expiry target".into())),
     };
     close_target_execution(record, target, holds, authority).await

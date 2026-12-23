@@ -52,9 +52,13 @@ impl ChildReservation {
 }
 
 impl ChildExecution for ChildReservation {
-    fn check_pending(&self, attached: &Attached, publish: bool) -> Result<(), String> {
+    fn check_pending(
+        &self,
+        (nonce, seat): (&str, Option<&(String, String)>),
+        (native, transcript): (&str, &Path),
+        publish: bool,
+    ) -> Result<(), String> {
         let parent = self.parent()?;
-        let nonce = &attached.nonce;
         not_held(nonce)?;
         let HostedLookup::Found(row) = self.runtime.block_on(load(&self.pool, &self.owner)) else {
             return Err("child execution unreadable before input".into());
@@ -63,9 +67,9 @@ impl ChildExecution for ChildReservation {
             return Err("pending child execution missing".into());
         };
         if record.owner != self.owner
-            || record.execution_nonce != *nonce
+            || record.execution_nonce != nonce
             || record.state != HostedState::Pending
-            || physical(&record) != attached.physical
+            || physical(&record).as_ref() != seat
             || record.location.as_ref().is_none_or(|at| {
                 at.execution_node != self.endpoint.execution_node
                     || at.endpoint_config_key != self.endpoint.config_key
@@ -73,7 +77,7 @@ impl ChildExecution for ChildReservation {
                     || at.named_session != self.endpoint.herdr_session
             })
             || record.expected.as_ref().is_none_or(|expected| {
-                expected.binding_provider != "claude" || expected.binding_nonce != *nonce
+                expected.binding_provider != "claude" || expected.binding_nonce != nonce
             })
         {
             return Err("pending child execution changed".into());
@@ -86,7 +90,6 @@ impl ChildExecution for ChildReservation {
             || {
                 let context = execution_context("claude", nonce)?;
                 let home = context.provider_root.as_deref().and_then(Path::parent);
-                let native = &attached.session_id;
                 if self.owner.provider != "claude"
                     || self.owner.channel_id != self.channel.to_string()
                     || relation(self.channel) != (Relation::Child { parent })
@@ -94,18 +97,15 @@ impl ChildExecution for ChildReservation {
                     || context.tmux_session != *logical
                     || context.claude_thread_writer_parent() != Some(parent)
                     || context.owner_runtime_root != session_host::current_tmux_owner_marker()
-                    || context.expected_native_session_id.as_ref() != Some(native)
-                    || claude_transcript_path(&self.cwd, native, home)? != attached.transcript
+                    || context.expected_native_session_id.as_deref() != Some(native)
+                    || claude_transcript_path(&self.cwd, native, home)? != transcript
                     || session_host::execution_closing(nonce)
-                    || !matches!(observe_spawn_nonce_marker(logical), SpawnNonceMarker::Known(current) if current == *nonce)
-                    || !matches!(dedupe::herdr_listing(logical), Some((current, true)) if current == *nonce)
+                    || !matches!(observe_spawn_nonce_marker(logical), SpawnNonceMarker::Known(current) if current == nonce)
+                    || !matches!(dedupe::herdr_listing(logical), Some((current, true)) if current == nonce)
                 {
                     return Err("child source changed before input".into());
                 }
-                let path = attached
-                    .transcript
-                    .to_str()
-                    .ok_or("non-UTF8 child transcript")?;
+                let path = transcript.to_str().ok_or("non-UTF8 child transcript")?;
                 if publish {
                     events::record_pending(&Proposal {
                         channel_id: self.channel,
@@ -129,7 +129,7 @@ impl ChildExecution for ChildReservation {
                     event.channel_id == self.channel
                         && event.provider == "claude"
                         && event.tmux_session == *logical
-                        && event.execution_nonce.as_ref() == Some(nonce)
+                        && event.execution_nonce.as_deref() == Some(nonce)
                         && matches!(&event.new, BindingTarget::Pending {
                         payload_session_id, payload_transcript_path: Some(actual),
                     } if payload_session_id == native && actual == path)
@@ -209,7 +209,7 @@ pub mod regression_tests {
                 &self,
                 _: &HostedOwner,
                 _: &HostedExecution,
-                _: &HerdrTarget,
+                _: &dyn HerdrExecutionReader,
             ) -> Result<(), String> {
                 unreachable!()
             }
