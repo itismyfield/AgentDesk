@@ -59,7 +59,7 @@ async fn manual_delivery_posts_preserve_discord_length_rejection() {
     let content = "manual notification";
     let post = await_within(client.post_message(&channel, content), WAIT_CAP).await;
     let nonce_post = await_within(
-        client.post_message_with_nonce(&channel, content, "manual-length-test", true),
+        client.post_message_with_nonce(&channel, content, "manual-length-test"),
         WAIT_CAP,
     )
     .await;

@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 
 use super::http::classify_discord_post_error;
 use super::outbound::delivery::{deliver_outbound, first_raw_message_id};
-use super::outbound::message::{OutboundOperation, OutboundTarget};
+use super::outbound::message::{OutboundOperation};
 use super::outbound::{
     DeliveryResult, DiscordOutboundClient, DiscordOutboundMessage, DiscordOutboundPolicy,
     OutboundDeduper, shared_outbound_deduper,
@@ -103,7 +103,7 @@ async fn deliver_monitoring_status<C: DiscordOutboundClient>(
             format!("monitoring:no-idempotency:{}", channel_id.get()),
             "monitoring:no-idempotency:edit",
             content,
-            OutboundTarget::Channel(channel_id),
+            channel_id,
             policy,
         )
         .with_operation(OutboundOperation::Edit {
@@ -118,12 +118,12 @@ async fn deliver_monitoring_status<C: DiscordOutboundClient>(
                 uuid::Uuid::new_v4()
             ),
             content,
-            OutboundTarget::Channel(channel_id),
+            channel_id,
             policy,
         )
     };
 
-    match deliver_outbound(client, dedup, message, None).await {
+    match deliver_outbound(client, dedup, message).await {
         DeliveryResult::Sent { messages, .. } | DeliveryResult::Fallback { messages, .. } => {
             first_raw_message_id(&messages)
                 .as_deref()

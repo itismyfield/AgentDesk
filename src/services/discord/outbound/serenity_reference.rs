@@ -3,24 +3,16 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
-
 use super::delivery::{deliver_outbound, first_raw_message_id};
-use super::message::{DiscordOutboundMessage, OutboundReferenceContext, OutboundTarget};
+use super::message::{DiscordOutboundMessage, OutboundReferenceContext};
 use super::policy::DiscordOutboundPolicy;
-use super::transport::{outbound_fingerprint, parse_channel_id, post_serenity_message_with_nonce};
-use super::{DiscordOutboundClient, shared_outbound_deduper};
-use crate::domain::conversation::MessageRef;
+use super::transport::outbound_fingerprint;
+use super::shared_outbound_deduper;
 use crate::domain::outbound::result::DeliveryResult;
-use crate::services::discord::id_bridge::{conversation_from_discord, discord_message_from_ref};
-use crate::services::discord::{SharedData, rate_limit_wait};
+use crate::services::discord::gateway::{SerenityOutboundClient, parse_message_id};
+use crate::services::discord::SharedData;
 
 pub mod recovery_notice;
-
-struct SerenityReferenceOutboundClient {
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-}
 
 pub async fn send_referenced_lifecycle_notice(
     http: Arc<serenity::Http>,
@@ -31,7 +23,7 @@ pub async fn send_referenced_lifecycle_notice(
     correlation_id: String,
     semantic_event_id: String,
 ) -> Result<Option<MessageId>, String> {
-    let client = SerenityReferenceOutboundClient { http, shared };
+    let client = SerenityOutboundClient { http, shared };
     let nonce = referenced_lifecycle_notice_nonce(
         channel_id,
         reference_message_id,
@@ -42,15 +34,15 @@ pub async fn send_referenced_lifecycle_notice(
         correlation_id,
         semantic_event_id,
         content,
-        OutboundTarget::Channel(channel_id),
+        channel_id,
         DiscordOutboundPolicy::preserve_inline_content(),
     )
     .with_reference(OutboundReferenceContext::reply_to(
         channel_id,
         reference_message_id,
     ))
-    .with_create_nonce(nonce, true);
-    delivery_message_id(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)
+    .with_create_nonce(nonce);
+    delivery_message_id(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
 }
 
 /// A lifecycle notice for an input with no Discord message to reply to, under the same fixed
@@ -63,7 +55,7 @@ pub(in crate::services::discord) async fn send_unreferenced_lifecycle_notice(
     correlation_id: String,
     semantic_event_id: String,
 ) -> Result<Option<MessageId>, String> {
-    let client = SerenityReferenceOutboundClient { http, shared };
+    let client = SerenityOutboundClient { http, shared };
     let nonce = outbound_fingerprint(&[
         "unreferenced-lifecycle-notice",
         &channel_id.get().to_string(),
@@ -74,11 +66,11 @@ pub(in crate::services::discord) async fn send_unreferenced_lifecycle_notice(
         correlation_id,
         semantic_event_id,
         content,
-        OutboundTarget::Channel(channel_id),
+        channel_id,
         DiscordOutboundPolicy::preserve_inline_content(),
     )
-    .with_create_nonce(nonce, true);
-    delivery_message_id(deliver_outbound(&client, shared_outbound_deduper(), msg, None).await)
+    .with_create_nonce(nonce);
+    delivery_message_id(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
 }
 
 fn referenced_lifecycle_notice_nonce(
@@ -97,168 +89,23 @@ fn referenced_lifecycle_notice_nonce(
 }
 
 fn delivery_message_id(result: DeliveryResult) -> Result<Option<MessageId>, String> {
-    match result {
-        DeliveryResult::Sent { messages, .. } => first_raw_message_id(&messages)
-            .as_deref()
-            .map(parse_message_id)
-            .transpose(),
-        DeliveryResult::Duplicate {
-            existing_messages, ..
-        } => first_raw_message_id(&existing_messages)
-            .as_deref()
-            .map(parse_message_id)
-            .transpose(),
-        DeliveryResult::Fallback { messages, .. } => first_raw_message_id(&messages)
-            .as_deref()
-            .map(parse_message_id)
-            .transpose(),
-        DeliveryResult::Skip { .. } => Ok(None),
+    let messages = match result {
+        DeliveryResult::Sent { messages, .. }
+        | DeliveryResult::Fallback { messages, .. }
+        | DeliveryResult::Duplicate {
+            existing_messages: messages, ..
+        } => messages,
+        DeliveryResult::Skip { .. } => return Ok(None),
         DeliveryResult::TransientFailure { reason }
         | DeliveryResult::PermanentFailure { reason }
-        | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
-    }
-}
-
-impl DiscordOutboundClient for SerenityReferenceOutboundClient {
-    async fn post_message(
-        &self,
-        target_channel: &str,
-        content: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        rate_limit_wait(&self.shared, channel_id).await;
-        super::raw_output::request(
-            channel_id,
-            channel_id.send_message(
-                &self.http,
-                crate::services::discord::http::text_message()
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(dispatch_post_error)
-    }
-
-    async fn post_message_with_reference(
-        &self,
-        target_channel: &str,
-        content: &str,
-        reference_channel: &str,
-        reference_message: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        let (reference_channel_id, reference_message_id) =
-            parse_reference(reference_channel, reference_message)?;
-        rate_limit_wait(&self.shared, channel_id).await;
-        super::raw_output::request(
-            channel_id,
-            channel_id.send_message(
-                &self.http,
-                crate::services::discord::http::text_message()
-                    .reference_message(
-                        serenity::MessageReference::from((
-                            reference_channel_id,
-                            reference_message_id,
-                        ))
-                        .fail_if_not_exists(false),
-                    )
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(dispatch_post_error)
-    }
-
-    async fn post_message_with_nonce(
-        &self,
-        target_channel: &str,
-        content: &str,
-        nonce: &str,
-        enforce_nonce: bool,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        post_serenity_message_with_nonce(
-            &self.http,
-            &self.shared,
-            channel_id,
-            content,
-            None,
-            nonce,
-            enforce_nonce,
-        )
-        .await
-        .map_err(dispatch_post_error)
-    }
-
-    async fn post_message_with_reference_and_nonce(
-        &self,
-        target_channel: &str,
-        content: &str,
-        reference_channel: &str,
-        reference_message: &str,
-        nonce: &str,
-        enforce_nonce: bool,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        let (reference_channel_id, reference_message_id) =
-            parse_reference(reference_channel, reference_message)?;
-        post_serenity_message_with_nonce(
-            &self.http,
-            &self.shared,
-            channel_id,
-            content,
-            Some((reference_channel_id, reference_message_id)),
-            nonce,
-            enforce_nonce,
-        )
-        .await
-        .map_err(dispatch_post_error)
-    }
-}
-
-fn parse_reference(
-    raw_channel: &str,
-    raw_message: &str,
-) -> Result<(ChannelId, MessageId), DispatchMessagePostError> {
-    let reference = MessageRef {
-        conversation: conversation_from_discord(parse_channel_id(raw_channel)?),
-        raw: raw_message.to_owned(),
+        | DeliveryResult::ConfirmedMissing { reason } => return Err(reason),
     };
-    discord_message_from_ref(&reference).map_err(|error| {
-        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
-    })
-}
-
-fn parse_message_id(raw: &str) -> Result<MessageId, String> {
-    raw.parse::<u64>()
-        .map(MessageId::new)
-        .map_err(|error| format!("invalid Discord message id {raw}: {error}"))
-}
-
-fn dispatch_post_error(error: serenity::Error) -> DispatchMessagePostError {
-    let detail = crate::utils::redact::redact_known_secrets(&error.to_string());
-    let lowered = detail.to_ascii_lowercase();
-    let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
-        || lowered.contains("2000 or fewer in length")
-        || lowered.contains("length")
-    {
-        DispatchMessagePostErrorKind::MessageTooLong
-    } else {
-        DispatchMessagePostErrorKind::Other
-    };
-    DispatchMessagePostError::new(kind, detail)
+    first_raw_message_id(&messages).as_deref().map(parse_message_id).transpose()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::DiscordOutboundClient;
     use super::referenced_lifecycle_notice_nonce;
     use poise::serenity_prelude::{ChannelId, MessageId};
 
@@ -272,11 +119,12 @@ mod tests {
             r#"{"message":"401: Unauthorized","code":0}"#,
         )])
         .await;
-        let client = SerenityReferenceOutboundClient {
+        let client = SerenityOutboundClient {
             http: Arc::new(fixture::client(&mock)),
             shared: crate::services::discord::make_shared_data_for_tests_with_storage(None),
         };
         assert!(client.post_message("0", "body").await.is_err());
+        assert!(client.edit_message("7", "0", "body").await.is_err());
         assert!(mock.requests().is_empty());
         assert!(
             client
@@ -287,7 +135,7 @@ mod tests {
         assert!(mock.requests().is_empty());
         assert!(
             client
-                .post_message_with_reference_and_nonce("0", "body", "7", "42", "nonce", true)
+                .post_message_with_reference_and_nonce("0", "body", "7", "42", "nonce")
                 .await
                 .is_err()
         );
@@ -303,7 +151,7 @@ mod tests {
             assert!(
                 client
                     .post_message_with_reference_and_nonce(
-                        "7", "body", channel, message, "nonce", true
+                        "7", "body", channel, message, "nonce"
                     )
                     .await
                     .is_err()
@@ -326,9 +174,10 @@ mod tests {
             fixture::message(9001),
             fixture::message(9002),
             fixture::message(9003),
+            fixture::message(9004),
         ])
         .await;
-        let client = SerenityReferenceOutboundClient {
+        let client = SerenityOutboundClient {
             http: Arc::new(fixture::client(&mock)),
             shared: crate::services::discord::make_shared_data_for_tests_with_storage(None),
         };
@@ -347,19 +196,31 @@ mod tests {
                 .await
                 .unwrap();
             client
+                .post_message_with_nonce(&fixture::CHANNEL.to_string(), "body", "plain-nonce")
+                .await
+                .unwrap();
+            client
                 .post_message_with_reference_and_nonce(
                     &fixture::CHANNEL.to_string(),
                     "body",
                     &fixture::CHANNEL.to_string(),
                     "8001",
                     "nonce",
-                    true,
                 )
                 .await
                 .unwrap();
         }
         .await;
-        assert_eq!(mock.requests().len(), 3);
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 4);
+        let plain: serde_json::Value = serde_json::from_slice(&requests[2].1).unwrap();
+        assert_eq!(plain["nonce"], "plain-nonce");
+        assert_eq!(plain["enforce_nonce"], true);
+        let payload: serde_json::Value = serde_json::from_slice(&requests[3].1).unwrap();
+        assert_eq!(payload["nonce"], "nonce");
+        assert_eq!(payload["enforce_nonce"], true);
+        assert_eq!(payload["message_reference"]["message_id"], "8001");
+        assert_eq!(payload["message_reference"]["fail_if_not_exists"], false);
     }
 
     #[test]

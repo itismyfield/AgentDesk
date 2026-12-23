@@ -24,35 +24,6 @@ use crate::services::provider::ProviderKind;
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn send_message_with_backends_and_delivery_id_for_caller(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
-    pg_pool: Option<&PgPool>,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
-    delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-    options: ManualOutboundOptions,
-    caller_class: SendCallerClass,
-) -> (&'static str, String) {
-    send_message_with_backends_and_delivery_options_for_caller(
-        registry,
-        pg_pool,
-        target,
-        content,
-        source,
-        bot,
-        summary,
-        delivery_id,
-        options,
-        caller_class,
-    )
-    .await
-    .unwrap_or_else(std::convert::identity)
-}
-
 pub(super) fn production_manual_outbound_client(
     http: std::sync::Arc<serenity::Http>,
 ) -> SerenityManualOutboundClient {
@@ -235,7 +206,7 @@ fn rejects_untrusted_message_outbox_delivery_id(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_message_with_backends_and_delivery_options_for_caller(
+pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     target: &str,
@@ -300,12 +271,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
     // response body. That made enumerating the whitelist trivial and gave a
     // log-injection assist. The full label is preserved in `tracing::warn!`
     // for operators.
-    let source_allowed = if caller_class == SendCallerClass::LoopbackInternal {
-        is_allowed_send_source(source)
-    } else {
-        is_allowed_send_source_for(source, caller_class)
-    };
-    if !source_allowed {
+    if !is_allowed_send_source_for(source, caller_class) {
         tracing::warn!(
             source,
             bot,
@@ -370,8 +336,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                 // is then consumed by the thread/parent walk below.
                 let target_name = channel.clone().guild().map(|gc| gc.name.clone());
                 // First: byChannelName retry on the *target* channel itself.
-                if !authorized
-                    && crate::services::discord::settings::resolve_role_binding(
+                if crate::services::discord::settings::resolve_role_binding(
                         channel_id,
                         target_name.as_deref(),
                     )
@@ -487,15 +452,6 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         &options,
     )
     .await)
-}
-
-/// Backward-compatible label gate. New code paths should call
-/// [`is_allowed_send_source_for`] with an explicit caller-class. This wrapper
-/// behaves as if the call came from `LoopbackInternal` so existing in-process
-/// publishers (lifecycle notifier, headless turn, …) keep working without
-/// surface-level rewrites.
-fn is_allowed_send_source(source: &str) -> bool {
-    is_allowed_send_source_for(source, SendCallerClass::LoopbackInternal)
 }
 
 /// Issue #2047 Finding 7 — gate the `source` label by caller-class.
@@ -840,8 +796,8 @@ pub(in crate::services::discord::outbound) mod wire_support {
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
             return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"code":50013,"message":"receipt lost after acceptance"})),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({"code":0,"message":"receipt lost after acceptance"})),
             )
                 .into_response();
         }

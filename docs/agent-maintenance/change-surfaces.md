@@ -281,8 +281,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 
 ### `discord_outbound`
 
-- canonical_modules: `src/services/discord/outbound/{message,policy,result,decision,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/transport.rs`
-  (#1006 v3 domain types, pure planner, delivery implementation, shared
+- canonical_modules: `src/services/discord/outbound/{message,policy,result,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/transport.rs`
+  (#1006 v3 domain types, single-message delivery implementation, shared
   transport/dedup primitives, and the #3038 send-to-agent/manual outbound
   dispatch surface).
 - legacy_modules: none; `src/services/discord/outbound/legacy.rs` (removed) was removed
@@ -305,10 +305,11 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   worker. Interaction-token responses (`ctx.say`, `ComponentInteraction`) are
   the only allowed exception per #1175.
 - allowed_changes: `new_feature` only on the v3 `outbound/` submodules;
-  `extraction` from `formatting.rs` requires a contract update for ordered
-  chunk metadata.
+  `extraction` from `formatting.rs` requires preserving ordered chunk,
+  receipt and rollback contracts. Manual long payloads retain their outer
+  dedup reservation rather than using the deleted static split policy.
 - tests: per-module unit tests in
-  `outbound/{message,policy,decision,result}.rs`.
+  `outbound/{message,policy,result,delivery}.rs` and `outbound/manual_delivery/`.
 - related_issues: #1006, #1175, #1280.
 
 ### `task_notification_card_authority`

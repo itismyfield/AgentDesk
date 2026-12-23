@@ -1,15 +1,11 @@
 //! Discord outbound delivery domain (#1006).
 //!
-//! This directory module hosts the v3 outbound envelope, policy, planner,
-//! delivery implementation, result type, and shared transport/dedup
-//! primitives.
 
 use std::sync::OnceLock;
 pub mod bot_http;
 
 pub mod completed_turn_ledger; // #4564
 pub mod confirmation;
-pub mod decision;
 pub mod delivery;
 pub(in crate::services::discord) mod delivery_frontier_probe;
 pub mod delivery_record; // #3089 B0
@@ -46,10 +42,8 @@ pub mod turn_output_controller; // #3089 A1
 
 pub use crate::domain::outbound::port::DiscordOutboundClient;
 pub use crate::domain::outbound::result::{DeliveryResult, DiscordTransportReceipt};
-pub use decision::{
-    DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS,
-    DISCORD_MESSAGE_SAFE_CHARS as DISCORD_SAFE_LIMIT_CHARS,
-};
+pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
+pub const DISCORD_SAFE_LIMIT_CHARS: usize = 1900;
 pub use message::DiscordOutboundMessage;
 pub use policy::DiscordOutboundPolicy;
 pub use transport::{

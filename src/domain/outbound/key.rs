@@ -80,10 +80,6 @@ pub enum OutboundTargetKey {
     Channel {
         channel: OutboundChannelId,
     },
-    Thread {
-        parent: OutboundChannelId,
-        thread: OutboundChannelId,
-    },
 }
 
 impl OutboundTargetKey {
