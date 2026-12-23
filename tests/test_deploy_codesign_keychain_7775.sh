@@ -32,9 +32,8 @@ ln -s "$(command -v python3)" "$TMP_ROOT/tools/python3"
 cat >"$TMP_ROOT/stubs/security" <<'STUB'
 #!/bin/bash
 set -euo pipefail
-printf 'security' >>"$CASE_ROOT/argv"
-printf ' <%s>' "$@" >>"$CASE_ROOT/argv"
-printf '\n' >>"$CASE_ROOT/argv"
+argv=$(printf ' <%s>' "$@")
+printf 'security%s\n' "$argv" >>"$CASE_ROOT/argv"
 case "$1" in
     show-keychain-info) exit "$STUB_INFO_RC" ;;
     find-identity) printf '1) ABCDEF "%s"\n' "$AGENTDESK_CODESIGN_IDENTITY" ;;
@@ -57,9 +56,8 @@ STUB
 cat >"$TMP_ROOT/stubs/agent-op" <<'STUB'
 #!/bin/bash
 set -euo pipefail
-printf 'agent-op' >>"$CASE_ROOT/argv"
-printf ' <%s>' "$@" >>"$CASE_ROOT/argv"
-printf '\n' >>"$CASE_ROOT/argv"
+argv=$(printf ' <%s>' "$@")
+printf 'agent-op%s\n' "$argv" >>"$CASE_ROOT/argv"
 if [ "$STUB_NOISY" = 1 ]; then
     printf '%s\n' 'stub-password-7775-never-argv' >&2
 fi
@@ -69,9 +67,8 @@ STUB
 cat >"$TMP_ROOT/stubs/codesign" <<'STUB'
 #!/bin/bash
 set -euo pipefail
-printf 'codesign' >>"$CASE_ROOT/argv"
-printf ' <%s>' "$@" >>"$CASE_ROOT/argv"
-printf '\n' >>"$CASE_ROOT/argv"
+argv=$(printf ' <%s>' "$@")
+printf 'codesign%s\n' "$argv" >>"$CASE_ROOT/argv"
 case "$1" in
     -v)
         [ "${@: -1}" = "$CASE_ROOT/installed" ] || [ "$STUB_MATCHING" = 1 ] || [ -f "$CASE_ROOT/signed" ]

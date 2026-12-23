@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use adk_runtime::services::discord_http::HttpOutbound;
 use axum::{Json, Router, extract::State, routing::post};
 use serde_json::{Value, json};
 
@@ -9,7 +10,7 @@ use crate::domain::outbound::{
     first_raw_message_id,
 };
 use crate::services::discord::outbound::{
-    HttpOutboundClient, outbound_fingerprint, outbound_full_fingerprint,
+    install_engine_ports, outbound_fingerprint, outbound_full_fingerprint,
 };
 
 async fn create(State(posts): State<Arc<AtomicUsize>>, Json(_): Json<Value>) -> Json<Value> {
@@ -34,6 +35,7 @@ fn outbound_fingerprint_preserves_part_boundaries_and_full_digest_prefix() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn same_intent_from_two_http_clients_posts_once_and_replays_the_receipt() {
+    install_engine_ports();
     let posts = Arc::new(AtomicUsize::new(0));
     let app = Router::new()
         .route("/channels/{channel}/messages", post(create))
@@ -52,10 +54,10 @@ async fn same_intent_from_two_http_clients_posts_once_and_replays_the_receipt() 
             DiscordOutboundPolicy::review_notification(),
         )
     };
-    let first = HttpOutboundClient::new(reqwest::Client::new(), "token-a", base.clone())
+    let first = HttpOutbound::new(reqwest::Client::new(), "token-a", base.clone())
         .deliver(intent())
         .await;
-    let second = HttpOutboundClient::new(reqwest::Client::new(), "token-b", base)
+    let second = HttpOutbound::new(reqwest::Client::new(), "token-b", base)
         .deliver(intent())
         .await;
     server.abort();

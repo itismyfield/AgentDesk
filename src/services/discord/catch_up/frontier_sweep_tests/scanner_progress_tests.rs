@@ -262,6 +262,7 @@ async fn transferred_checkpoint_files_do_not_bypass_candidate_routing() {
             );
         }
         let candidate = CatchUpChannelCandidate {
+            thread_created_at: None,
             channel_id,
             fallback_name: None,
             checkpoint_path: None,

@@ -9,20 +9,16 @@ use serenity::{ChannelId, MessageId, UserId};
 use super::gateway_queue_owner::queued_intervention_request_owner;
 use super::outbound::delivery::{deliver_outbound, first_raw_message_id};
 use super::outbound::message::{
-    DiscordOutboundMessage, OutboundOperation, OutboundReferenceContext, OutboundTarget,
+    DiscordOutboundMessage, OutboundOperation, OutboundReferenceContext,
 };
 use super::outbound::policy::DiscordOutboundPolicy;
-use super::outbound::{
-    DiscordOutboundClient, parse_channel_id, post_serenity_message_with_nonce,
-    shared_outbound_deduper,
-};
+use super::outbound::{SerenityOutboundClient, parse_message_id, shared_outbound_deduper};
 use super::shared_state::{PortFuture, QueuedAdmission, QueuedRun};
 use super::turn_bridge::{auto_retry_with_history, release_retry_pending};
 use super::{
     Intervention, QueuedCardDisposition, QueuedCardTeardown, SharedData, formatting, queue_marker,
     queued_card_gate, rate_limit_wait, resolve_discord_bot_provider, validate_live_channel_routing,
 };
-use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::provider::ProviderKind;
 use formatting::ReplaceLongMessageOutcome;
@@ -32,8 +28,8 @@ mod outbound_messages;
 use self::outbound_messages::await_answer_flush_if_queued_notice;
 pub use self::outbound_messages::{
     ClassifiedOutboundEditError, ClassifiedOutboundPostError, edit_intake_placeholder,
-    edit_outbound_message, edit_outbound_message_classified, send_intake_placeholder,
-    send_outbound_message, send_outbound_message_with_nonce_classified,
+    edit_outbound_message_classified, send_intake_placeholder, send_outbound_message,
+    send_outbound_message_with_nonce_classified,
 };
 use outbound_messages::outbound_delivery_error;
 
@@ -277,12 +273,6 @@ pub struct DiscordGateway {
     live_turn: Option<LiveDiscordTurnContext>,
 }
 
-#[derive(Clone)]
-struct SerenityTurnOutboundClient {
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-}
-
 mod headless;
 mod headless_exact;
 pub use headless::HeadlessGateway;
@@ -304,13 +294,6 @@ impl DiscordGateway {
     }
 }
 
-fn parse_message_id(message_id: &str) -> Result<MessageId, String> {
-    message_id
-        .parse::<u64>()
-        .map(MessageId::new)
-        .map_err(|error| format!("invalid Discord message id {message_id}: {error}"))
-}
-
 fn outbound_policy() -> DiscordOutboundPolicy {
     DiscordOutboundPolicy::preserve_inline_content().without_idempotency()
 }
@@ -323,7 +306,7 @@ fn gateway_outbound_message(
         format!("gateway:{}", channel_id.get()),
         "gateway:no-idempotency",
         content,
-        OutboundTarget::Channel(channel_id),
+        channel_id,
         outbound_policy(),
     )
 }
@@ -333,148 +316,7 @@ fn task_card_outbound_message(
     content: &str,
     nonce: &str,
 ) -> DiscordOutboundMessage {
-    gateway_outbound_message(channel_id, content).with_create_nonce(nonce, true)
-}
-
-impl DiscordOutboundClient for SerenityTurnOutboundClient {
-    async fn post_message(
-        &self,
-        target_channel: &str,
-        content: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        rate_limit_wait(&self.shared, channel_id).await;
-        super::outbound::raw_output::request(
-            channel_id,
-            channel_id.send_message(
-                &self.http,
-                crate::services::discord::http::text_message()
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(super::http::classify_discord_post_error)
-    }
-
-    async fn post_message_with_reference(
-        &self,
-        target_channel: &str,
-        content: &str,
-        reference_channel: &str,
-        reference_message: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        let reference_channel_id = parse_channel_id(reference_channel)?;
-        let reference_message_id = parse_message_id(reference_message).map_err(|error| {
-            DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
-        })?;
-        rate_limit_wait(&self.shared, channel_id).await;
-        // Degrade to a normal (non-reply) send when the referenced message no
-        // longer exists. This also hardens every reply against a since-deleted
-        // target.
-        super::outbound::raw_output::request(
-            channel_id,
-            channel_id.send_message(
-                &self.http,
-                crate::services::discord::http::text_message()
-                    .reference_message(
-                        serenity::MessageReference::from((
-                            reference_channel_id,
-                            reference_message_id,
-                        ))
-                        .fail_if_not_exists(false),
-                    )
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(super::http::classify_discord_post_error)
-    }
-
-    async fn post_message_with_nonce(
-        &self,
-        target_channel: &str,
-        content: &str,
-        nonce: &str,
-        enforce_nonce: bool,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        post_serenity_message_with_nonce(
-            &self.http,
-            &self.shared,
-            channel_id,
-            content,
-            None,
-            nonce,
-            enforce_nonce,
-        )
-        .await
-        .map_err(super::http::classify_discord_post_error)
-    }
-
-    async fn post_message_with_reference_and_nonce(
-        &self,
-        target_channel: &str,
-        content: &str,
-        reference_channel: &str,
-        reference_message: &str,
-        nonce: &str,
-        enforce_nonce: bool,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        let reference_channel_id = parse_channel_id(reference_channel)?;
-        let reference_message_id = parse_message_id(reference_message).map_err(|error| {
-            DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
-        })?;
-        post_serenity_message_with_nonce(
-            &self.http,
-            &self.shared,
-            channel_id,
-            content,
-            Some((reference_channel_id, reference_message_id)),
-            nonce,
-            enforce_nonce,
-        )
-        .await
-        .map_err(super::http::classify_discord_post_error)
-    }
-
-    async fn edit_message(
-        &self,
-        target_channel: &str,
-        message_id: &str,
-        content: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
-        let message_id = parse_message_id(message_id).map_err(|error| {
-            DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
-        })?;
-        rate_limit_wait(&self.shared, channel_id).await;
-        super::outbound::raw_output::request(
-            channel_id,
-            channel_id.edit_message(
-                &self.http,
-                message_id,
-                serenity::EditMessage::new()
-                    .suppress_embeds(true)
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(super::http::classify_discord_post_error)
-    }
+    gateway_outbound_message(channel_id, content).with_create_nonce(nonce)
 }
 
 /// Drain non-head merged-source mappings, preserving the head and cards with surviving owners.
@@ -634,16 +476,14 @@ impl TurnGateway for DiscordGateway {
             ) {
                 return Err(SYNTHETIC_MESSAGE_EDIT_ERROR.to_string());
             }
-            let client = SerenityTurnOutboundClient {
+            let client = SerenityOutboundClient {
                 http: self.http.clone(),
                 shared: self.shared.clone(),
             };
             let msg = gateway_outbound_message(channel_id, content)
                 .with_operation(OutboundOperation::Edit { message_id });
-            outbound_delivery_error(
-                deliver_outbound(&client, shared_outbound_deduper(), msg, None).await,
-            )
-            .map(|_| ())
+            outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
+                .map(|_| ())
         })
     }
 
@@ -886,10 +726,6 @@ mod tests {
     fn task_notification_card_outbound_message_enforces_nonce_reconciliation() {
         let message = task_card_outbound_message(ChannelId::new(4_055), "card", "adktn123");
         assert_eq!(message.create_nonce.as_deref(), Some("adktn123"));
-        assert!(
-            message.enforce_nonce,
-            "ambiguous task-card retries must ask Discord to return the same message"
-        );
     }
 
     #[derive(Default)]
