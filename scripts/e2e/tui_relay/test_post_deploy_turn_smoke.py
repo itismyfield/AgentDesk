@@ -619,33 +619,33 @@ class UserVisibleTurnVerdict(unittest.TestCase):
 
     def test_cell_path_falls_back_to_herdr_default_endpoint_when_channel_is_unlisted(self):
         self.config.write_text(
-            "agents:\n"
-            "  - id: adk-claude-tui-e2e\n"
-            "    channels: {claude: {id: '1509350490461180105'}}\n"
-            "session_hosts:\n"
-            "  herdr:\n"
-            "    default_endpoint: mac-book-user\n"
-            "    channels: {}\n",
+            f"agents:\n"
+            f"  - id: adk-claude-tui-e2e\n"
+            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
+            f"session_hosts:\n"
+            f"  herdr:\n"
+            f"    default_endpoint: mac-book-user\n"
+            f"    channels: {{}}\n",
             encoding="utf-8",
         )
         output = io.StringIO()
         with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
             rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
-                                  "--channel-id", "1509350490461180105"])
+                                  "--channel-id", SAVED_CHANNEL])
         self.assertEqual((rc, output.getvalue().strip()), (0, "herdr"))
         self.config.write_text(
-            "agents:\n"
-            "  - id: adk-claude-tui-e2e\n"
-            "    channels: {claude: {id: '1509350490461180105'}}\n"
-            "session_hosts:\n"
-            "  herdr:\n"
-            "    channels: {}\n",
+            f"agents:\n"
+            f"  - id: adk-claude-tui-e2e\n"
+            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
+            f"session_hosts:\n"
+            f"  herdr:\n"
+            f"    channels: {{}}\n",
             encoding="utf-8",
         )
         output = io.StringIO()
         with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
             rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
-                                  "--channel-id", "1509350490461180105"])
+                                  "--channel-id", SAVED_CHANNEL])
         self.assertEqual((rc, output.getvalue().strip()), (2, ""))
 
 
