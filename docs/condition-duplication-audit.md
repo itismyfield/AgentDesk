@@ -27,7 +27,7 @@ TP는 같은 판정 복사 후보, FP는 의미가 다른 지역 값을 같은 �
 | 수리 후 | exact | 64 | 266 / 225 | 23 / 0 / 41 | 100.0% | 50.0% |
 | 수리 후 | normalized | 126 | 965 / 871 | 7 / 14 / 105 | 33.3% | 50.0% |
 
-기존 normalized FP 14군집은 서로 다른 정책의 로컬 bool/Option을 alpha 동치로 합친 사례다. 대표는 `9090fd016b10`(101곳, `src/cli/doctor/mailbox/observation.rs:45`), `406697d08cbe`(91곳, `src/cli/client.rs:646`), `c7e52521a68e`(80곳, `src/config/session_hosts/migration.rs:318`)다. exact의 let-chain 부분식 한 군집은 계속 불명이다.
+기존 normalized FP 14군집은 서로 다른 정책의 로컬 bool/Option을 alpha 동치로 합친 사례다. 대표는 `9090fd016b10`(101곳, `src/cli/doctor/mailbox/observation.rs:45`), `406697d08cbe`(91곳, `src/cli/client.rs`의 `cmd_status`), `c7e52521a68e`(80곳, `src/config/session_hosts/migration.rs:318`)다. exact의 let-chain 부분식 한 군집은 계속 불명이다.
 
 새로 추출된 군집:
 

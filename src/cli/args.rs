@@ -59,11 +59,6 @@ pub(crate) enum Commands {
     Guide(GuideArgs),
     #[command(about = "Force-kill a session through the loopback Full server")]
     ForceKill(ForceKillArgs),
-    /// Monitor status commands for Discord channels
-    Monitoring {
-        #[command(subcommand)]
-        action: MonitoringAction,
-    },
     /// intake_outbox operator tools (Phase 5 of intake-node-routing)
     IntakeOutbox {
         #[command(subcommand)]
@@ -74,16 +69,10 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: DiscordAction,
     },
-    /// Cherry-pick a worktree branch into main and optionally close its issue
-    CherryMerge(CherryMergeArgs),
     /// Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver
     ClaudeHookRelay(ClaudeHookRelayArgs),
     /// Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver
     CodexHookRelay(CodexHookRelayArgs),
-    /// Check if MCP tool(s) are registered in .claude/settings.json
-    Ismcptool(IsmcptoolArgs),
-    /// Add MCP tool permission(s) to .claude/settings.json
-    Addmcptool(AddmcptoolArgs),
     Status,
     /// Build + deploy dev + promote to release
     Deploy,
@@ -108,11 +97,6 @@ pub(crate) enum Commands {
     /// Show consolidated health snapshot of the current node (server status,
     /// dcserver pid, last deploy time, queue lag, Discord/disk/outbox).
     Health,
-    /// Compare release/main/dev state across every registered worker node
-    MachineCompare,
-    /// Time-windowed activity report: commits / closed issues / merged PRs /
-    /// deploys / incidents in a single table. Uses gh + git + AgentDesk API.
-    Activity(ActivityArgs),
     /// Herdr-hosted executions on this node: read-only status, and retire of an ended one
     Herdr(crate::cli::herdr::HerdrArgs),
     /// Ask the operator to decide, and read a Decision request
@@ -272,31 +256,6 @@ pub(crate) enum DiscordAction {
         /// Expected parent channel id
         #[arg(long)]
         expect_parent: String,
-    },
-}
-
-#[derive(Subcommand)]
-pub(crate) enum MonitoringAction {
-    /// Register or refresh a monitor status entry
-    Start {
-        /// Discord channel ID
-        #[arg(long)]
-        channel: u64,
-        /// Monitor key, stable across refreshes
-        #[arg(long)]
-        key: String,
-        /// Human-readable monitor description
-        #[arg(long)]
-        description: String,
-    },
-    /// Remove a monitor status entry
-    Stop {
-        /// Discord channel ID
-        #[arg(long)]
-        channel: u64,
-        /// Monitor key to remove
-        #[arg(long)]
-        key: String,
     },
 }
 
@@ -923,14 +882,10 @@ mod tests {
             "docs",
             "guide",
             "force-kill",
-            "monitoring",
             "intake-outbox",
             "discord",
-            "cherry-merge",
             "claude-hook-relay",
             "codex-hook-relay",
-            "ismcptool",
-            "addmcptool",
             "status",
             "deploy",
             "build-info",
@@ -941,8 +896,6 @@ mod tests {
             "doctor",
             "release-migrate-postgres",
             "health",
-            "machine-compare",
-            "activity",
             "herdr",
             "decision",
             "o",
