@@ -1293,22 +1293,24 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     .await
     .unwrap();
     let cancelled = message_id_with_age(5, Duration::from_secs(1800));
-    let outcome = super::super::mailbox_enqueue_intervention(
-        &shared,
-        &provider,
-        channel,
-        queued_intervention(cancelled, 0),
-    )
-    .await;
-    assert!(super::catch_up_enqueue_accepted(&outcome));
+    let cleared = message_id_with_age(6, Duration::from_secs(1200));
+    for id in [cancelled, cleared] {
+        let outcome = super::super::mailbox_enqueue_intervention(
+            &shared, &provider, channel, queued_intervention(id, usize::from(id == cleared)),
+        ).await;
+        assert!(super::catch_up_enqueue_accepted(&outcome));
+    }
     let result = super::super::queue_io::mailbox_cancel_queued_primary_message(
         &shared, &provider, channel, cancelled,
     )
     .await;
     assert!(result.persistence_error.is_none());
     assert_eq!(result.removed.unwrap().message_id, cancelled);
+    let report = super::super::queue_io::mailbox_cancel_all_waiting(&shared, &provider, channel).await;
+    assert!(report.error.is_none());
+    assert!(report.queued.iter().any(|input| input.id == cleared.get()));
     let api = TestCatchUpApi::new(
-        [cancelled, pending, done, expired_again, expired]
+        [cleared, cancelled, pending, done, expired_again, expired]
             .into_iter()
             .map(|id| discord_message(channel, id, HUMAN_ID, false, &format!("request {id}")))
             .collect(),
@@ -1326,35 +1328,8 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     db.drop().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg"
-    )) {
-        return;
-    }
-    let root = scoped_runtime_root();
-    let parent = 10_203_002;
-    let thread = ChannelId::new(message_id_with_age(1, Duration::from_secs(30 * 3600)).get());
+async fn active_agy_thread(parent: u64, thread: ChannelId) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
     let created = chrono::Utc::now() - chrono::Duration::hours(2);
-    write_role_map(
-        root.path(),
-        &ProviderKind::Antigravity,
-        ChannelId::new(parent),
-    );
-    let _boot = agy_boot(parent, "book");
-    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-        "agy_attachment",
-        "agy attachment",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
-    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = ProviderKind::Antigravity;
-    let archived = ChannelId::new(10_203_003);
-    let pending = message_id_with_age(4, Duration::from_secs(3700));
-    write_checkpoint(root.path(), &provider, archived, pending.get() - 1);
     let guild = serde_json::json!({"id":"42","name":"fixture","owner":true,"permissions":"0","features":[]});
     let threads = serde_json::json!({"threads":[{"id":thread.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11,
         "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,
@@ -1381,6 +1356,38 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             .ratelimiter_disabled(true)
             .build(),
     );
+    (http, server)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg() {
+    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg"
+    )) {
+        return;
+    }
+    let root = scoped_runtime_root();
+    let parent = 10_203_002;
+    let thread = ChannelId::new(message_id_with_age(1, Duration::from_secs(30 * 3600)).get());
+    write_role_map(
+        root.path(),
+        &ProviderKind::Antigravity,
+        ChannelId::new(parent),
+    );
+    let _boot = agy_boot(parent, "book");
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "agy_attachment",
+        "agy attachment",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Antigravity;
+    let archived = ChannelId::new(10_203_003);
+    let pending = message_id_with_age(4, Duration::from_secs(3700));
+    write_checkpoint(root.path(), &provider, archived, pending.get() - 1);
+    let (http, server) = active_agy_thread(parent, thread).await;
     let mut msg = discord_message(
         thread,
         message_id_with_age(2, Duration::from_secs(3600)),

@@ -614,20 +614,19 @@ async fn agy_new_thread_keeps_24h_window_after_first_input_defers() {
     let mut fx = Fixture::new().await;
     fx.provider = ProviderKind::Antigravity;
     let channel = ChannelId::new(id(1, 7200).get());
-    write_role_map(fx.root.path(), &fx.provider, channel);
     let parent = 10_203_006;
+    write_role_map(fx.root.path(), &fx.provider, ChannelId::new(parent));
     let _boot = agy_boot(parent, "book");
-    let thread = serde_json::from_value(serde_json::json!({
-        "id":channel.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11
-    })).unwrap();
-    assert!(crate::services::tui_o::cutover::boot_snapshot().unwrap().record_agy_thread(&thread));
+    let (http, server) = active_agy_thread(parent, channel).await;
     let held = id(2, 3600);
-    let api = StrictApi::new(&fx.shared)
+    let mut api = StrictApi::new(&fx.shared)
         .with_history(channel, vec![human(channel, held)])
         .with_hooks(held, &[Hook::Defer]);
+    api.discovery_http = Some(http);
     fx.sweep(&api).await;
-    assert!(fx.pending(channel).is_some());
+    assert_eq!(api.enqueue_log(), [(held.get(), false, Some(EnqueueRefusalReason::ActorUnreachable))]);
     assert!(accepted(&api).is_empty());
     fx.retry_sweep(&api, channel).await;
+    server.abort();
     assert_eq!(accepted(&api), [held.get()]);
 }

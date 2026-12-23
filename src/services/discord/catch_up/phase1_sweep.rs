@@ -95,14 +95,17 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     let agy_after = if provider == &ProviderKind::Antigravity
         && o_threads::agy_parent(channel_id.get()).is_some()
     {
+        use scan_progress::Origin::{ObservedFrontier, ExplicitDiscard};
         match stored {
-            Some((_, scan_progress::Origin::RecentLowerBound)) => None,
-            Some((after, _)) => Some(after),
-            None => (context
-                .scan_wall_time
-                .signed_duration_since(*channel_id.created_at())
-                <= chrono::Duration::seconds(AGY_WINDOW.as_secs() as i64))
-            .then_some(0),
+            Some((after, ObservedFrontier | ExplicitDiscard)) => Some(after),
+            _ => {
+                let created = crate::services::tui_o::cutover::with_boot_channels(|boot| {
+                    boot.and_then(|boot| boot.agy_thread_created_at(channel_id.get()))
+                }).unwrap_or_else(|| channel_id.created_at());
+                (context.scan_wall_time.signed_duration_since(*created)
+                    <= chrono::Duration::seconds(AGY_WINDOW.as_secs() as i64))
+                    .then_some(progress.unwrap_or(0))
+            }
         }
     } else {
         None
