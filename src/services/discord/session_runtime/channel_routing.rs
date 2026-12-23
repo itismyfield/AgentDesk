@@ -493,7 +493,14 @@ async fn resolve_channel_binding_status(
         return if is_dm { Unowned } else { direct };
     }
 
-    match timed_channel_read(http, channel_id, "policy_http_binding_fallback").await {
+    let read = timed_channel_read(http, channel_id, "policy_http_binding_fallback").await;
+    if let Ok(channel @ serenity::Channel::Guild(guild)) = &read
+        && is_actual_thread_kind(guild.kind)
+        && provider == &ProviderKind::Antigravity
+    {
+        record_thread_parent_read(channel_id, Ok(channel));
+    }
+    match read {
         Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => {
             channel.parent_id.map_or(Unowned, |parent| {
                 remember_thread_parent(channel_id, parent);

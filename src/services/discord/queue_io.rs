@@ -102,6 +102,30 @@ async fn release_waiting_front(
         .map_err(|error| format!("{error:?}"))
 }
 
+fn settle_cancelled(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    events: &[QueueExitEvent],
+    error: &mut Option<String>,
+) {
+    if provider != &ProviderKind::Antigravity {
+        return;
+    }
+    let ids = events
+        .iter()
+        .filter(|event| event.kind == QueueExitKind::Cancelled)
+        .flat_map(|event| {
+            let item = &event.intervention;
+            std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied())
+        })
+        .map(MessageId::get);
+    if let Err(reason) =
+        outbound::completed_turn_ledger::settle_agy_cancellations(channel.get(), ids)
+    {
+        error.get_or_insert(reason);
+    }
+}
+
 pub async fn mailbox_cancel_queued_primary_message(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -176,6 +200,13 @@ pub async fn cancel_queued_with_audit(
     };
     #[cfg(not(unix))]
     let result = cancel.await;
+    let mut result = result;
+    settle_cancelled(
+        provider,
+        channel_id,
+        &result.queue_exit_events,
+        &mut result.persistence_error,
+    );
     super::receipt_settle::settle_v2_drops(
         shared.pg_pool.as_ref(),
         &mailbox,
@@ -373,6 +404,7 @@ pub async fn mailbox_cancel_all_waiting(
             };
         }
     };
+    settle_cancelled(provider, channel_id, &events, &mut report.error);
     super::receipt_settle::settle_v2_drops(
         shared.pg_pool.as_ref(),
         &mailbox,
