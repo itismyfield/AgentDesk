@@ -3,7 +3,7 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::fs;
 use super::{
-    Arc, AtomicUsize, ChannelId, Duration, MessageId, Ordering, ProviderKind, SharedData, inflight,
+    Arc, AtomicUsize, ChannelId, Duration, MessageId, Ordering, ProviderKind, SharedData,
     runtime_store, single_message_panel,
 };
 
@@ -31,6 +31,15 @@ pub fn advance_last_message_checkpoint(
     checkpoint
 }
 
+pub fn persist_last_message_checkpoints(shared: &SharedData, provider: &ProviderKind) {
+    let ids = shared
+        .last_message_ids
+        .iter()
+        .map(|entry| (entry.key().get(), *entry.value()))
+        .collect();
+    runtime_store::save_all_last_message_ids(provider.as_str(), &ids);
+}
+
 pub fn single_message_panel_enabled() -> bool {
     single_message_panel::enabled()
 }
@@ -45,13 +54,6 @@ pub(super) fn env_duration_secs(var: &str, default_secs: u64) -> Duration {
 pub fn status_update_interval() -> Duration {
     static CACHED: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| env_duration_secs("AGENTDESK_STATUS_INTERVAL_SECS", 5))
-}
-
-pub fn inflight_state_allows_idle_tmux_repair_for_channel(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<bool> {
-    inflight::inflight_state_allows_idle_tmux_repair(provider, channel_id)
 }
 
 /// Consume a legacy deferred-restart signal.

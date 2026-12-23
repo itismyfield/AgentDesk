@@ -17,7 +17,7 @@ pub enum PolicyHost {
         endpoint: ChannelEndpoint,
         via_parent: Option<u64>,
     },
-    Tmux,
+    Unconfigured,
     /// An unresolved child: read as neither host.
     Unknown(&'static str),
 }
@@ -26,6 +26,15 @@ pub enum PolicyHost {
 pub fn parent_policy(channel: u64) -> PolicyHost {
     // The one raw boot read of this judgement.
     let boot = |channel: u64| herdr_endpoint(channel);
+    if let Some((endpoint, parent)) = super::adopted::by_channel(channel).and_then(|record| {
+        let parent = record.external()?.parent_channel_id.parse().ok()?;
+        Some((super::adopted::endpoint(&record)?, parent))
+    }) {
+        return PolicyHost::Herdr {
+            endpoint,
+            via_parent: Some(parent),
+        };
+    }
     if let Some(endpoint) = boot(channel) {
         return PolicyHost::Herdr {
             endpoint,
@@ -33,14 +42,14 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
         };
     }
     match relation(channel) {
-        Relation::NotChild => PolicyHost::Tmux,
+        Relation::NotChild => PolicyHost::Unconfigured,
         Relation::Unresolved => PolicyHost::Unknown("thread parent unresolved"),
         Relation::Child { parent } => match boot(parent) {
             Some(endpoint) => PolicyHost::Herdr {
                 endpoint,
                 via_parent: Some(parent),
             },
-            None => PolicyHost::Unknown("thread parent has no Herdr endpoint"),
+            None => PolicyHost::Unconfigured,
         },
     }
 }
@@ -60,25 +69,8 @@ pub(crate) fn local_child_executor(channel: u64) -> Option<String> {
 pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
     match parent_policy(channel) {
         PolicyHost::Herdr { via_parent, .. } => Ok(via_parent),
-        PolicyHost::Tmux => Ok(None),
+        PolicyHost::Unconfigured => Ok(None),
         PolicyHost::Unknown(reason) => Err(reason),
-    }
-}
-
-/// Whether boot policy routes neither `channel` nor its parent to Herdr. An unresolved child has
-/// not left: its policy is unknown, so what it holds for a Herdr host is kept.
-pub fn left_herdr(channel: u64) -> bool {
-    match parent_policy(channel) {
-        PolicyHost::Tmux => true,
-        PolicyHost::Herdr { .. } => false,
-        PolicyHost::Unknown(reason) => {
-            tracing::debug!(
-                channel_id = channel,
-                reason,
-                "host policy unknown: not left"
-            );
-            false
-        }
     }
 }
 
@@ -86,7 +78,7 @@ pub fn left_herdr(channel: u64) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Execution {
     Herdr(ChannelEndpoint),
-    Tmux,
+    NonTerminal,
     /// Nothing was judged for a thread whose parent runs Herdr, or its parent is unresolved; never
     /// shortened to tmux.
     Unknown,
@@ -100,7 +92,7 @@ impl Execution {
     pub fn endpoint(self) -> Option<ChannelEndpoint> {
         match self {
             Self::Herdr(endpoint) => Some(endpoint),
-            Self::Tmux | Self::Unknown => None,
+            Self::NonTerminal | Self::Unknown => None,
         }
     }
 }
@@ -123,7 +115,7 @@ pub fn reattach_route(channel: u64) -> Option<ReattachRoute> {
             endpoint,
             parent: via_parent,
         }),
-        PolicyHost::Tmux | PolicyHost::Unknown(_) => None,
+        PolicyHost::Unconfigured | PolicyHost::Unknown(_) => None,
     }
 }
 
@@ -168,7 +160,7 @@ pub fn current_execution_cached(channel: u64) -> Execution {
     match (claude, codex) {
         (Execution::Unknown, other) | (other, Execution::Unknown) => other,
         (herdr @ Execution::Herdr(_), _) | (_, herdr @ Execution::Herdr(_)) => herdr,
-        _ => Execution::Tmux,
+        _ => Execution::NonTerminal,
     }
 }
 
@@ -178,7 +170,7 @@ pub fn execution_for(channel: u64, provider: &ProviderKind) -> Execution {
             endpoint,
             via_parent: None,
         } => Execution::Herdr(endpoint),
-        PolicyHost::Tmux => Execution::Tmux,
+        PolicyHost::Unconfigured => Execution::NonTerminal,
         PolicyHost::Unknown(_) => Execution::Unknown,
         PolicyHost::Herdr {
             endpoint,
@@ -195,16 +187,6 @@ pub fn execution_for(channel: u64, provider: &ProviderKind) -> Execution {
             }
         }
     }
-}
-
-pub fn legacy_handoff_target(channel: u64) -> bool {
-    matches!(
-        parent_policy(channel),
-        PolicyHost::Herdr {
-            via_parent: None,
-            ..
-        }
-    )
 }
 
 /// Whether the execution a synchronous reader acts on runs on Herdr.

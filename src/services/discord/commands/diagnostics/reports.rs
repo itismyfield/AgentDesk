@@ -37,47 +37,26 @@ async fn fetch_raw_provider_session_id(
         })
 }
 
-fn normalized_pending_queue(queue: Vec<Intervention>) -> Vec<Intervention> {
-    normalized_pending_queue_at(queue, Instant::now())
-}
-
-fn normalized_pending_queue_at(mut queue: Vec<Intervention>, now: Instant) -> Vec<Intervention> {
-    // #4260: this diagnostics path operates on a throwaway CLONE of the live
-    // queue, so any overflow `queue_exit_events` the probe surfaces here are
-    // NOT real losses — the live evict paths already dead-letter + notify their
-    // own drops. Discard them (recording again would double-count).
-    if crate::services::discord::has_soft_intervention_at(&mut queue, now).has_pending {
-        queue
+fn channel_state(recovering: bool, active: bool) -> &'static str {
+    if recovering {
+        "recovering"
+    } else if active {
+        "working"
     } else {
-        Vec::new()
+        "idle"
     }
 }
 
-fn pending_queue_len(queue: &[Intervention]) -> usize {
-    normalized_pending_queue(queue.to_vec()).len()
-}
-
-fn normalize_pending_queues(
-    queues: std::collections::HashMap<ChannelId, Vec<Intervention>>,
-) -> std::collections::HashMap<ChannelId, Vec<Intervention>> {
-    normalize_pending_queues_at(queues, Instant::now())
-}
-
-fn normalize_pending_queues_at(
-    queues: std::collections::HashMap<ChannelId, Vec<Intervention>>,
-    now: Instant,
-) -> std::collections::HashMap<ChannelId, Vec<Intervention>> {
-    queues
-        .into_iter()
-        .filter_map(|(channel_id, queue)| {
-            let queue = normalized_pending_queue_at(queue, now);
-            if queue.is_empty() {
-                None
-            } else {
-                Some((channel_id, queue))
-            }
-        })
-        .collect()
+fn diagnostic_keys(
+    channel: Option<String>,
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> (Option<String>, Option<String>) {
+    let logical = channel.map(|name| provider.build_tmux_session_name(&name));
+    let key = logical
+        .as_deref()
+        .map(|name| build_namespaced_session_key(token_hash, provider, name));
+    (logical, key)
 }
 
 pub(in crate::services::discord) async fn build_health_report(
@@ -96,11 +75,11 @@ pub(in crate::services::discord) async fn build_health_report(
         .count();
     let queued_channel_count = mailbox_snapshots
         .values()
-        .filter(|snapshot| pending_queue_len(&snapshot.intervention_queue) > 0)
+        .filter(|snapshot| snapshot.queue_depth() > 0)
         .count();
     let queued_total: usize = mailbox_snapshots
         .values()
-        .map(|snapshot| pending_queue_len(&snapshot.intervention_queue))
+        .map(|snapshot| snapshot.queue_depth())
         .sum();
 
     let (session_path, session_id, session_channel_name, pending_uploads, session_count) = {
@@ -115,7 +94,7 @@ pub(in crate::services::discord) async fn build_health_report(
         )
     };
     let active_request = channel_snapshot.cancel_token.is_some();
-    let queued_count = pending_queue_len(&channel_snapshot.intervention_queue);
+    let queued_count = channel_snapshot.queue_depth();
 
     let runtime_root = crate::config::runtime_root();
     let current_release = runtime_root
@@ -145,19 +124,15 @@ pub(in crate::services::discord) async fn build_health_report(
         .values()
         .filter(|snapshot| snapshot.recovery_started_at.is_some())
         .count();
-    let watchers = shared.tmux_watchers.len();
-    let channel_watcher = shared.tmux_watchers.contains_key(&channel_id);
     let channel_recovering = channel_snapshot.recovery_started_at.is_some();
     let current_path_text =
         compact_path(session_path.unwrap_or_else(|| "(no session)".to_string()));
     let session_id_text = session_id.unwrap_or_else(|| "(none)".to_string());
     let session_id_short = shorten_session_identifier(&session_id_text);
-    let tmux_session_name =
-        session_channel_name.map(|name| provider.build_tmux_session_name(&name));
+    let (tmux_session_name, session_key) =
+        diagnostic_keys(session_channel_name, provider, &shared.token_hash);
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
     let tmux_name = tmux_session_name.as_deref();
-    let session_key =
-        tmux_name.map(|name| build_namespaced_session_key(&shared.token_hash, provider, name));
     let session_key_text = session_key.as_deref().unwrap_or("(none)");
     let raw_provider_session_id =
         fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
@@ -165,15 +140,7 @@ pub(in crate::services::discord) async fn build_health_report(
         raw_provider_session_id.unwrap_or_else(|| "(none)".to_string());
     let raw_provider_session_id_short = shorten_session_identifier(&raw_provider_session_id_text);
     let (tmux_alive, _) = diagnostic_pane(shared, provider, channel_id, tmux_name, false).await;
-    let channel_state = if channel_recovering {
-        "recovering"
-    } else if active_request {
-        "working"
-    } else if channel_watcher {
-        "watching"
-    } else {
-        "idle"
-    };
+    let channel_state = channel_state(channel_recovering, active_request);
     format!(
         "\
 **AgentDesk Health**
@@ -181,7 +148,7 @@ pub(in crate::services::discord) async fn build_health_report(
 - dcserver pid: `{}`
 - release: current `{}`, previous `{}`
 - runtime: sessions `{}`, active `{}`, queued `{}/{}`
-- bridge: watchers `{}`, recovering `{}`
+- bridge: recovering `{}`
 
 **This Channel**
 - state: `{}`
@@ -190,8 +157,8 @@ pub(in crate::services::discord) async fn build_health_report(
 - session_id: `{}`
 - raw_provider_session_id: `{}`
 - session_key: `{}`
-- tmux: `{}`
-- bridge: active `{}`, watcher `{}`
+- pane: `{}`
+- bridge: active `{}`
 - queue: interventions `{}`, uploads `{}`
 ",
         provider.as_str(),
@@ -202,7 +169,6 @@ pub(in crate::services::discord) async fn build_health_report(
         active_request_count,
         queued_channel_count,
         queued_total,
-        watchers,
         recovering_count,
         channel_state,
         queue_namespace,
@@ -212,7 +178,6 @@ pub(in crate::services::discord) async fn build_health_report(
         truncate_str(session_key_text, 96),
         tmux_alive,
         if active_request { "yes" } else { "no" },
-        if channel_watcher { "yes" } else { "no" },
         queued_count,
         pending_uploads
     )
@@ -238,31 +203,20 @@ pub(in crate::services::discord) async fn build_status_report(
     };
     let active_request = channel_snapshot.cancel_token.is_some();
     let active_owner = channel_snapshot.active_request_owner;
-    let queued_count = pending_queue_len(&channel_snapshot.intervention_queue);
+    let queued_count = channel_snapshot.queue_depth();
 
-    let tmux_session_name =
-        session_channel_name.map(|name| provider.build_tmux_session_name(&name));
+    let (tmux_session_name, session_key) =
+        diagnostic_keys(session_channel_name, provider, &shared.token_hash);
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
     let tmux_name = tmux_session_name.as_deref();
-    let session_key =
-        tmux_name.map(|name| build_namespaced_session_key(&shared.token_hash, provider, name));
     let session_key_text = session_key.as_deref().unwrap_or("(none)");
     let raw_provider_session_id =
         fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
     let raw_provider_session_id_text = raw_provider_session_id.as_deref().unwrap_or("없음");
     let (tmux_alive, live_cwd) =
         diagnostic_pane(shared, provider, channel_id, tmux_name, true).await;
-    let channel_watcher = shared.tmux_watchers.contains_key(&channel_id);
     let channel_recovering = channel_snapshot.recovery_started_at.is_some();
-    let channel_state = if channel_recovering {
-        "recovering"
-    } else if active_request {
-        "working"
-    } else if channel_watcher {
-        "watching"
-    } else {
-        "idle"
-    };
+    let channel_state = channel_state(channel_recovering, active_request);
     let owner_text = active_owner
         .map(|id| format!("<@{}>", id.get()))
         .unwrap_or_else(|| "(none)".to_string());
@@ -283,7 +237,7 @@ pub(in crate::services::discord) async fn build_status_report(
 {}
 - raw_provider_session_id: `{}`
 - session_key: `{}`
-- tmux: `{}`
+- pane: `{}`
 - owner: {}
 - queue: interventions `{}`, uploads `{}`
 - history: items `{}`, cleared `{}`
@@ -326,11 +280,7 @@ fn build_queue_report_sync(
             .unwrap_or_default()
     };
 
-    let total_in_memory: usize = if show_all {
-        queues.values().map(|queue| queue.len()).sum()
-    } else {
-        channels.iter().map(|(_, queue)| queue.len()).sum()
-    };
+    let total_in_memory: usize = channels.iter().map(|(_, queue)| queue.len()).sum();
 
     lines.push(format!(
         "**📋 Pending Queue{}**",
@@ -468,28 +418,19 @@ fn build_queue_report_sync(
 mod queue_report_tests {
     use super::*;
     use crate::services::discord::commands::control::parse_queued_message_id;
-    use crate::services::turn_orchestrator::{InterventionMode, SourceMessageQueuedGeneration};
+    use crate::services::discord::health::test_support::queued_at_generation;
+    use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
     use poise::serenity_prelude::{MessageId, UserId};
 
     fn queued_intervention(message_id: u64) -> Intervention {
         Intervention {
             author_id: UserId::new(2),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: 1,
-            source_message_ids: vec![MessageId::new(message_id)],
             source_message_queued_generations: vec![SourceMessageQueuedGeneration::new(
                 MessageId::new(message_id),
                 1,
             )],
-            source_text_segments: Vec::new(),
             text: "queued prompt".to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
+            ..queued_at_generation(message_id, 1)
         }
     }
 
@@ -580,6 +521,11 @@ mod queue_report_tests {
         assert_eq!(snapshot.queue_depth(), 1);
         assert!(snapshot.intervention_queue.is_empty());
 
+        let health = build_health_report(&shared, &provider, channel).await;
+        let status = build_status_report(&shared, &provider, channel).await;
+        assert!(health.contains("queued `1/1`"), "{health}");
+        assert!(health.contains("interventions `1`"), "{health}");
+        assert!(status.contains("interventions `1`"), "{status}");
         let report = build_queue_report(&shared, &provider, channel, false).await;
         assert_eq!(
             (
@@ -590,6 +536,24 @@ mod queue_report_tests {
             (true, true),
             "{report}"
         );
+        handle
+            .v2_request(|slot| {
+                let snapshot = &mut slot.as_mut().unwrap().snapshot;
+                for id in 1235..=1264 {
+                    let mut item = snapshot.items[0].clone();
+                    item.message_id = id;
+                    snapshot.items.push(item);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let full = build_queue_report(&shared, &provider, channel, false).await;
+        assert!(full.contains("In-memory: 31 item(s)"), "{full}");
+        assert!(
+            full.contains("message_id `1234`") && full.contains("`1264`"),
+            "{full}"
+        );
     }
 }
 
@@ -599,7 +563,7 @@ pub(in crate::services::discord) async fn build_queue_report(
     current_channel: ChannelId,
     show_all: bool,
 ) -> String {
-    let queues = normalize_pending_queues(mailbox_queue_snapshots(shared).await);
+    let queues = mailbox_queue_snapshots(shared).await;
     build_queue_report_sync(
         &queues,
         provider,

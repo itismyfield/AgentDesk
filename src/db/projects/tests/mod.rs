@@ -7,7 +7,9 @@ use uuid::Uuid;
 use super::control::{Action, act, own, repin, resume, stop};
 use super::items::{Item, ItemInput};
 use super::moving::{Move, transfer};
-use super::runs::{ItemView, NO_SEAT, Seat, choose, claim, consume, get, submit, views};
+use super::runs::{
+    ItemView, NO_SEAT, Open, Seat, change, choose, claim, consume, get, submit, views,
+};
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::pipeline::{ItemStatus, Outcome, Plan, Run, State};
@@ -88,7 +90,7 @@ impl Lab {
     async fn plan(&self, uid: Uuid) -> (Plan, Vec<Run>) {
         let seat = Seat {
             seat: true,
-            load: &|_, _| Ok(0),
+            load: &|_, _, _| Ok(0),
             ..NO_SEAT
         };
         runs::plan(&self.pool, &self.workspaces, uid, seat, ME)

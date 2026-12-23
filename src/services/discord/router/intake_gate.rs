@@ -2,12 +2,11 @@ use super::super::queue_reactions;
 use super::super::*;
 use super::intake_queue_transaction::{
     IntakeQueueCommitOptions, IntakeQueueCommitOutcome, IntakeQueueCommitSource,
-    IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest, SoftInterventionSpec,
+    IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest,
     commit_soft_intervention_transaction,
 };
 use crate::logging::intake_stage::{self, Span};
 
-mod busy_duplicate_notice;
 pub(super) mod busy_inject;
 mod busy_queue;
 mod component_events;
@@ -30,6 +29,7 @@ use gate::{
     should_start_attachment_only_turn, strip_leading_bot_mention,
 };
 use queue_effects::IntakeGateQueueEffects;
+pub(in crate::services::discord::router) use queue_effects::original_still_queued;
 pub(in crate::services::discord::router) use queue_effects::should_schedule_post_enqueue_idle_drain;
 use reply_context::build_reply_context;
 
@@ -452,6 +452,13 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
+            let deps = super::message_handler::IntakeDeps {
+                http: &ctx.http,
+                cache: Some(&ctx.cache),
+                ctx_for_chained_dispatch: Some(ctx),
+                shared: &data.shared,
+                token: &data.token,
+            };
             let attachments = super::message_handler::describe_attachments(new_message);
             let mut attachment_local_permit = None;
             let mut admitted_attachment_submission = None;
@@ -463,13 +470,6 @@ pub(in crate::services::discord) async fn handle_event(
                     None
                 };
                 let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
-                let deps = super::message_handler::IntakeDeps {
-                    http: &ctx.http,
-                    cache: Some(&ctx.cache),
-                    ctx_for_chained_dispatch: Some(ctx),
-                    shared: &data.shared,
-                    token: &data.token,
-                };
                 let submission = super::IntakeSubmission {
                     provider: data.provider.clone(),
                     request: super::IntakeRequest {
@@ -492,7 +492,6 @@ pub(in crate::services::discord) async fn handle_event(
                         preserve_on_cancel,
                     },
                     origin: super::IntakeOrigin::RawAttachment,
-                    preserve_on_cancel,
                     has_nonportable_uploads: false,
                     attachments: attachments.clone(),
                     preloaded_uploads: Vec::new(),
@@ -548,13 +547,7 @@ pub(in crate::services::discord) async fn handle_event(
                 crate::logging::intake_stage::mark(new_message.id.get(), "recv", None);
                 let attachments = Span::start(message, "attachments");
                 let prepared = super::prepare_admitted_live_attachments(
-                    &super::message_handler::IntakeDeps {
-                        http: &ctx.http,
-                        cache: Some(&ctx.cache),
-                        ctx_for_chained_dispatch: Some(ctx),
-                        shared: &data.shared,
-                        token: &data.token,
-                    },
+                    &deps,
                     permit,
                     channel_id,
                     effective_channel_id,
@@ -610,7 +603,6 @@ pub(in crate::services::discord) async fn handle_event(
                     ctx, new_message, data, channel_id, &cmd_text,
                 );
                 let handled = scope_intake_reads(false, command).await?;
-                // An unhandled command, such as a consent retry Herdr does not serve here, is chat.
                 if handled {
                     return Ok(());
                 }
@@ -618,34 +610,7 @@ pub(in crate::services::discord) async fn handle_event(
 
             // Auto-restore session (for threads, fall back to parent channel's session)
             let restore = Span::start(message, "restore");
-            auto_restore_session(&data.shared, channel_id, ctx).await;
-            if effective_channel_id != channel_id {
-                // Thread: if no session found for thread, try to bootstrap from parent
-                let needs_parent = {
-                    let d = data.shared.core.lock().await;
-                    !d.sessions.contains_key(&channel_id)
-                };
-                if needs_parent {
-                    auto_restore_session(&data.shared, effective_channel_id, ctx).await;
-                    // Clone parent session's path for the thread
-                    let parent_path = {
-                        let d = data.shared.core.lock().await;
-                        d.sessions
-                            .get(&effective_channel_id)
-                            .and_then(|s| s.current_path.clone())
-                    };
-                    if let Some(path) = parent_path {
-                        bootstrap_thread_session(
-                            &data.shared,
-                            channel_id,
-                            &path,
-                            &ctx.http,
-                            Some(&ctx.cache),
-                        )
-                        .await;
-                    }
-                }
-            }
+            super::intake_dispatch::restore_thread_session(&deps, ctx, channel_id, effective_channel_id).await;
 
             restore.finish("checked");
 
@@ -668,7 +633,6 @@ pub(in crate::services::discord) async fn handle_event(
             // A busy Claude TUI pane takes any admitted text before intake queues or starts it.
             let live = busy_inject::LiveText {
                 channel_id,
-                parent,
                 message: new_message,
                 text,
                 reply_context: reply_context.as_deref(),
@@ -686,7 +650,7 @@ pub(in crate::services::discord) async fn handle_event(
                 Err(_) => "unreadable",
             });
             let owner_custody = adoption != Ok(false);
-            if busy_inject::offered(ctx, data, &live, owner_custody).await {
+            if busy_inject::offered(ctx, data, &live).await {
                 return Ok(());
             }
 
@@ -717,27 +681,19 @@ pub(in crate::services::discord) async fn handle_event(
                 let enqueued = commit.accepted();
 
                 if !commit.accepted() {
-                    if busy_duplicate_notice::silence_if_already_queued(
-                        commit.refusal_reason(),
-                        new_message.id,
-                        channel_id,
-                    ) {
-                        return Ok(());
-                    }
-                    rate_limit_wait(&data.shared, channel_id).await;
-                    let _ = crate::services::discord::http::send_channel_message(&ctx.http, channel_id, "↪ 같은 메시지가 방금 이미 큐잉되어서 무시했어.")
-                        .await;
+                    super::enqueue_loss::notify_if_lost(
+                        &ctx.http,
+                        &data.shared,
+                        (channel_id, new_message.id),
+                        &commit.mailbox_outcome,
+                        "busy_active_turn",
+                    )
+                    .await;
                     return Ok(());
                 }
 
                 if is_shutting_down && commit.checkpoint_advanced() {
-                    let ids: std::collections::HashMap<u64, u64> = data
-                        .shared
-                        .last_message_ids
-                        .iter()
-                        .map(|entry| (entry.key().get(), *entry.value()))
-                        .collect();
-                    runtime_store::save_all_last_message_ids(data.provider.as_str(), &ids);
+                    bot_runtime::persist_last_message_checkpoints(&data.shared, &data.provider);
                 }
                 let has_blocking = crate::services::discord::mailbox_has_blocking_active_turn(
                     &data.shared,
@@ -761,17 +717,7 @@ pub(in crate::services::discord) async fn handle_event(
                     &mut queue_effects,
                     SoftInterventionCommitRequest {
                         source: IntakeQueueCommitSource::ReconcileGate,
-                        intervention: SoftInterventionSpec {
-                            channel_id,
-                            author_id: user_id,
-                            author_is_bot: new_message.author.bot,
-                            message_id: new_message.id,
-                            text: text.to_string(),
-                            reply_context: reply_context.clone(),
-                            has_reply_boundary,
-                            merge_consecutive,
-                            pending_uploads: upload_records.clone(),
-                        },
+                        intervention: busy_queue::spec(&live),
                         options: IntakeQueueCommitOptions {
                             pending_reaction: IntakeQueuePendingReactionPolicy::Static(
                                 queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
@@ -804,17 +750,7 @@ pub(in crate::services::discord) async fn handle_event(
                     &mut queue_effects,
                     SoftInterventionCommitRequest {
                         source: IntakeQueueCommitSource::DrainMode,
-                        intervention: SoftInterventionSpec {
-                            channel_id,
-                            author_id: user_id,
-                            author_is_bot: new_message.author.bot,
-                            message_id: new_message.id,
-                            text: text.to_string(),
-                            reply_context: reply_context.clone(),
-                            has_reply_boundary,
-                            merge_consecutive,
-                            pending_uploads: upload_records.clone(),
-                        },
+                        intervention: busy_queue::spec(&live),
                         options: IntakeQueueCommitOptions::default(),
                     },
                 )
@@ -840,13 +776,7 @@ pub(in crate::services::discord) async fn handle_event(
 
                 if is_shutting_down && commit.checkpoint_advanced() {
                     // Persist checkpoint to disk immediately during shutdown
-                    let ids: std::collections::HashMap<u64, u64> = data
-                        .shared
-                        .last_message_ids
-                        .iter()
-                        .map(|entry| (entry.key().get(), *entry.value()))
-                        .collect();
-                    runtime_store::save_all_last_message_ids(data.provider.as_str(), &ids);
+                    bot_runtime::persist_last_message_checkpoints(&data.shared, &data.provider);
                 }
                 return Ok(());
             }
@@ -856,17 +786,7 @@ pub(in crate::services::discord) async fn handle_event(
             if !direct && !active && pending.has_pending {
                 backlog = Some(SoftInterventionCommitRequest {
                     source: IntakeQueueCommitSource::IdleBacklog,
-                    intervention: SoftInterventionSpec {
-                        channel_id,
-                        author_id: user_id,
-                        author_is_bot: new_message.author.bot,
-                        message_id: new_message.id,
-                        text: text.to_string(),
-                        reply_context: reply_context.clone(),
-                        has_reply_boundary,
-                        merge_consecutive,
-                        pending_uploads: upload_records.clone(),
-                    },
+                    intervention: busy_queue::spec(&live),
                     options: IntakeQueueCommitOptions::idle_backlog(),
                 });
                 return Ok(());
@@ -905,13 +825,6 @@ pub(in crate::services::discord) async fn handle_event(
 
             let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
 
-            let deps = super::message_handler::IntakeDeps {
-                http: &ctx.http,
-                cache: Some(&ctx.cache),
-                ctx_for_chained_dispatch: Some(ctx),
-                shared: &data.shared,
-                token: &data.token,
-            };
             let preloaded_uploads = if upload_records_appended_to_session {
                 Vec::new()
             } else {
@@ -950,7 +863,6 @@ pub(in crate::services::discord) async fn handle_event(
                         preserve_on_cancel,
                     },
                     origin: super::IntakeOrigin::LiveMessage,
-                    preserve_on_cancel,
                     has_nonportable_uploads: false,
                     attachments: Vec::new(),
                     preloaded_uploads,

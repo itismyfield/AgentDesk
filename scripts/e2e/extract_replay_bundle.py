@@ -127,7 +127,9 @@ def discord_inputs(path, channel, since, until):
     inputs = {}
     intake = re.compile(r"\bintake_stage\s+msg_id=(\d+)\s+stage=hourglass\b")
     source = re.compile(rf"\bchannel_id={channel}\b")
+    sgr = re.compile(r"\x1b\[[0-9;]*m")
     for line in Path(path).read_text().splitlines():
+        line = sgr.sub("", line)
         found = intake.search(line)
         if found and source.search(line):
             recorded = instant(line.split(maxsplit=1)[0])

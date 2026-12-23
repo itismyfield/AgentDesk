@@ -57,17 +57,15 @@ echo '{"type":"result","subtype":"success","result":"ok","session_id":"fixture"}
                     (driver != "direct").then_some(name.as_str()),
                     None,
                     None,
-                    None,
                     Some("sonnet"),
                     Some(true),
                     effort,
                     Some(60),
                     300_000,
-                    None,
                 );
                 if driver == "managed" {
                     let error = result.unwrap_err();
-                    assert!(error.contains("requires the tui runtime"), "{error}");
+                    assert!(error.contains("require a configured Herdr host"), "{error}");
                     assert!(!capture.exists(), "{effort:?}");
                     continue;
                 }

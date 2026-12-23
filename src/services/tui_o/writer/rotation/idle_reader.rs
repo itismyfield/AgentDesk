@@ -110,6 +110,7 @@ impl<B: BindingEvents> Sources<B> {
         let now = Instant::now();
         let wall = SystemTime::now();
         self.last_wall.is_some_and(|last| wall < last)
+            || self.child_scan.is_some_and(|due| now >= due)
             || self
                 .readers
                 .iter()
@@ -134,18 +135,6 @@ impl<B: BindingEvents> Sources<B> {
         let Some(next) = self.rotation.successors.get(&reader.key) else {
             return false;
         };
-        #[cfg(unix)]
-        if self.provider == ShadowProvider::Codex
-            && next.proof.is_none()
-            && next.tmux_session.as_ref().is_some_and(|pane| {
-                crate::services::codex_tui::execution_end::attempt::bound_candidate_pending(
-                    self.channel,
-                    pane,
-                )
-            })
-        {
-            return true;
-        }
         if let Some(due) = reader.dormant {
             return now >= due;
         }

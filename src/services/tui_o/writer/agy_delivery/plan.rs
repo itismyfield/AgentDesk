@@ -2,7 +2,9 @@ use std::ops::Range;
 
 use sha2::{Digest, Sha256};
 
+use crate::db::turns::TerminalOutcome;
 use crate::domain::message_split::split_with_source_ranges;
+use crate::services::agy_acp::dialect::Dialect;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
@@ -23,6 +25,7 @@ pub struct Plan {
 /// The footer after a completed body; it reports progress, not the reply.
 pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
+pub(super) const STOPPED_FOOTER: &str = "-# 중단했습니다";
 pub(super) const DONE_SPLIT_VERSION: u32 = 2;
 pub(super) const STEERING_NOTICE: &str =
     "작업 중에 접수한 추가 입력 중 처리하지 못한 것이 있습니다. 자동으로 다시 보내지 않았습니다.";
@@ -36,6 +39,10 @@ pub struct Piece {
     pub output_origin: Option<Artifact>,
 }
 
+pub(super) fn failed_footer(dialect: Dialect) -> String {
+    format!("-# {} 실행 실패", dialect.label())
+}
+
 impl State {
     pub(crate) fn restore_plan(&self) -> Result<Plan, StoreError> {
         let (seal, recorded) = self.recorded_source()?;
@@ -43,6 +50,7 @@ impl State {
             seal,
             recorded.output_origin.as_ref(),
             recorded.footer.clone(),
+            recorded.usage,
         )
         .map_err(damage)?;
         self.validate_plan(plan.stamp())?;
@@ -58,10 +66,14 @@ impl Plan {
         }
     }
 
-    pub(super) fn outcome(&self) -> crate::db::turns::TerminalOutcome {
+    pub(super) fn outcome(&self) -> TerminalOutcome {
+        let shows = |text: &str| self.footer.payload.lines().next() == Some(text);
         match &self.recorded.terminal {
-            Terminal::Done { .. } => crate::db::turns::TerminalOutcome::Completed,
-            Terminal::Failed => crate::db::turns::TerminalOutcome::Failed,
+            Terminal::Done { .. } if shows(STOPPED_FOOTER) => TerminalOutcome::Cancelled,
+            Terminal::Done { .. } if !Dialect::ALL.iter().any(|d| shows(&failed_footer(*d))) => {
+                TerminalOutcome::Completed
+            }
+            _ => TerminalOutcome::Failed,
         }
     }
 
@@ -79,13 +91,14 @@ impl Plan {
 
     /// `output_origin` comes from the turn's original admission, including on replay.
     pub(crate) fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
-        Self::record(seal, output_origin, None)
+        Self::record(seal, output_origin, None, None)
     }
 
     pub(crate) fn record(
         seal: Seal,
         output_origin: Option<&Origin>,
         recorded_footer: Option<String>,
+        usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> Result<Self, &'static str> {
         let unsent = seal.last_seq == 0
             && matches!(&seal.terminal, Terminal::Failed)
@@ -182,6 +195,17 @@ impl Plan {
         });
         identity.update(legacy_fingerprint);
         identity.update(serde_json::to_vec(&output_origin).map_err(|_| "invalid agy origin")?);
+        if let Some(usage) = usage {
+            identity.update(b"agy-usage-v1");
+            for count in [
+                usage.input_tokens,
+                usage.cache_create_tokens,
+                usage.cache_read_tokens,
+                usage.output_tokens,
+            ] {
+                identity.update(count.to_be_bytes());
+            }
+        }
         Ok(Self {
             key: seal.key,
             last_seq: seal.last_seq,
@@ -192,6 +216,7 @@ impl Plan {
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),
                 footer: recorded_footer,
+                usage,
             },
             body,
             footer,

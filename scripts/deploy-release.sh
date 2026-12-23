@@ -43,7 +43,9 @@ fi
 # AGENTDESK_DEPLOY_NO_DETACH=1 (e.g. to stream logs in the foreground).
 if [[ "$(uname)" == "Darwin" \
       && "${AGENTDESK_DEPLOY_DETACHED:-0}" != "1" \
-      && "${AGENTDESK_DEPLOY_NO_DETACH:-0}" != "1" ]]; then
+      && "${AGENTDESK_DEPLOY_NO_DETACH:-0}" != "1" \
+      && "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" != "1" \
+      && -z "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_PEER_TARGET:-}" ]]; then
     _adk_deploy_log="${AGENTDESK_DEPLOY_LOG:-$HOME/.adk/release/logs/deploy-release.$$.log}"
     mkdir -p "$(dirname "$_adk_deploy_log")" 2>/dev/null || true
     AGENTDESK_DEPLOY_DETACHED=1 nohup "$0" "$@" >"$_adk_deploy_log" 2>&1 </dev/null &
@@ -129,8 +131,8 @@ case "$POST_DEPLOY_SMOKE_SCOPE" in
 esac
 POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"
 # Set before the health gates: their channels are the deploy-nonblocking reader alarms.
-POST_DEPLOY_SMOKE_RELAY_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL:-claude-tui}"
-POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL:-codex-tui}"
+POST_DEPLOY_SMOKE_RELAY_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL:-claude-herdr}"
+POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL:-codex-herdr}"
 # The Rust dcserver reads AGENTDESK_DCSERVER_LABEL for the plist Label; honor it first
 # so launchd Label and plist filename never diverge when the operator overrides one side.
 PLIST_REL="${AGENTDESK_DCSERVER_LABEL:-${AGENTDESK_PLIST_REL:-com.agentdesk.release}}"

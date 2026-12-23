@@ -68,7 +68,7 @@ fn native_source(fx: &Fixture, verified: bool) -> (String, HostedRecord) {
         crate::services::provider_auth_profile::DEFAULT_PROFILE_ID,
     )
     .unwrap();
-    (session, HostedRecord::Known(retired))
+    (session, HostedRecord::Known(Box::new(retired)))
 }
 
 fn set_clear(fx: &Fixture, row: &HostedRecord) -> fence::ResumeFence {

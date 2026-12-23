@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use poise::serenity_prelude::ChannelId;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::codex::herdr_turn::restart_intent::EffortResume;
 use crate::services::discord::SharedData;
+use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::effort_intent::{Cut, EffortRestart, Request};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
@@ -51,6 +54,30 @@ pub(in crate::services::discord) async fn cancel(
         .await
 }
 
+pub(super) fn prepared(
+    provider: &crate::services::provider::ProviderKind,
+    channel: ChannelId,
+    logical: &str,
+    operation: String,
+    native_session: String,
+    interrupted_episode: Option<String>,
+    herdr: Option<String>,
+) -> Request {
+    let bound = super::witness::bound(provider, channel.get(), logical);
+    Request {
+        operation,
+        native_session,
+        interrupted_episode,
+        desired_revision: chrono::Utc::now().timestamp_millis().max(0) as u64,
+        ready: false,
+        cut: Some(Cut {
+            tmux: logical.into(),
+            bind_nonce: bound.ok().flatten().map(|bound| bound.nonce().to_string()),
+            herdr,
+        }),
+    }
+}
+
 pub(in crate::services::discord) async fn record_herdr(
     shared: &SharedData,
     channel: ChannelId,
@@ -58,20 +85,15 @@ pub(in crate::services::discord) async fn record_herdr(
     native_session: String,
     interrupted_episode: Option<String>,
 ) -> Result<String, String> {
-    let logical = execution.owner.logical_key.clone();
-    let bound = super::witness::bound(&shared.provider, channel.get(), &logical);
-    let request = Request {
-        operation: uuid::Uuid::new_v4().simple().to_string(),
+    let request = prepared(
+        &shared.provider,
+        channel,
+        &execution.owner.logical_key,
+        uuid::Uuid::new_v4().simple().to_string(),
         native_session,
         interrupted_episode,
-        desired_revision: chrono::Utc::now().timestamp_millis().max(0) as u64,
-        ready: false,
-        cut: Some(Cut {
-            tmux: logical,
-            bind_nonce: bound.ok().flatten().map(|bound| bound.nonce().to_string()),
-            herdr: Some(execution.execution_nonce.clone()),
-        }),
-    };
+        Some(execution.execution_nonce.clone()),
+    );
     Ok(record(shared, channel, request).await?.operation)
 }
 
@@ -91,4 +113,36 @@ pub(in crate::services::discord) async fn herdr_resume(
             retired_nonce,
         })
     }))
+}
+
+pub(super) async fn owner_takes(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> bool {
+    use crate::services::discord::queue_io::input_owner::{ingress, origin::InputOrigin};
+    ingress::execution(provider, channel.get()).owner_takes(InputOrigin::HttpStart)
+        && matches!(ingress::adopt(shared, provider, channel).await, Ok(true))
+}
+
+pub(super) enum Step {
+    Admitted { told: bool },
+    Admitting { told: bool },
+    Unproven(String),
+    Cancelled,
+    Refused(String),
+}
+
+pub(super) async fn cancel_pending(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    operation: &str,
+) -> bool {
+    match cancel(shared, channel, operation.to_owned()).await {
+        Ok(cancelled) => cancelled,
+        Err(error) => {
+            tracing::warn!(channel_id = channel.get(), %error, "effort intent not cancelled");
+            false
+        }
+    }
 }

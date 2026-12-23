@@ -21,6 +21,7 @@ use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
 
 mod closed;
+pub use closed::ReplayEvidence;
 pub(crate) use closed::{Closed, ClosedEntry};
 pub(crate) mod cold_source;
 pub(crate) mod effort_restart;
@@ -29,6 +30,24 @@ pub(crate) mod effort_restart;
 pub mod previous_v2;
 pub(crate) mod retry_wait;
 pub mod rotation;
+
+#[derive(Clone, Copy, Debug)]
+pub enum DriveBlock {
+    HeadInjection,
+    StartClosing,
+    EffortRestart,
+    #[cfg(unix)]
+    OutstandingClaim,
+    #[cfg(unix)]
+    RetryWait,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+pub struct FrontState {
+    pub source: (u64, u64),
+    pub blocked: Option<DriveBlock>,
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(remote = "SnapshotV2")]
@@ -92,6 +111,8 @@ pub struct OwedDrop {
     pub message_id: u64,
     pub origins: Vec<String>,
     pub outcome: crate::db::turns::TerminalOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_reason: Option<String>,
     pub at_ms: u64,
 }
 

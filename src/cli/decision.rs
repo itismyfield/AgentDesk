@@ -23,7 +23,7 @@ pub(crate) enum DecisionCommand {
         /// Path of the request JSON, or `-` for stdin
         #[arg(
             long,
-            help = "Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner."
+            help = "Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. multiple: true lets the answer take any number of up to 25 options; recommended: true marks the options its 추천대로 button confirms."
         )]
         json_file: String,
     },
@@ -144,13 +144,7 @@ fn owned<T>(
 }
 
 fn read_body(path: &str) -> Result<Value, String> {
-    let text = match path {
-        "-" => std::io::read_to_string(std::io::stdin()),
-        path => std::fs::read_to_string(path),
-    };
-    let text = text.map_err(|error| format!("decision ask: cannot read {path}: {error}"))?;
-    let mut body: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("decision ask: {path} is not JSON: {error}"))?;
+    let mut body = super::utils::read_json(path, "decision ask")?;
     crate::services::discord::decisions::images::upload(&mut body, std::path::Path::new("."))?;
     Ok(body)
 }

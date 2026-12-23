@@ -6,76 +6,14 @@ mod compact;
 pub(super) mod herdr_settings;
 
 use super::super::{Context, Error, SharedData, check_auth};
-#[cfg(unix)]
-use super::config::provider_settings::ProviderSettingsExt;
 use super::config::{effective_provider_for_channel, fallback_channel_name_for_feature_toggle};
 
-#[derive(Debug, Clone, Copy)]
-enum ClaudeSlashPassthrough {
-    Compact,
-}
+const COMPACT: &str = "/compact";
 
-impl ClaudeSlashPassthrough {
-    const fn slash_name(self) -> &'static str {
-        match self {
-            Self::Compact => "/compact",
-        }
-    }
-
-    fn prompt(self) -> String {
-        match self {
-            Self::Compact => "/compact".to_string(),
-        }
-    }
-}
-
-/// #3305 SSOT: the slash commands AgentDesk passes through to the Claude TUI that
-/// complete LOCALLY (they render in the TUI but never start a model turn). Their
-/// transcript `<command-*>` echo otherwise tricks the idle relay into minting a
-/// synthetic external turn (⏳ anchor + inflight) that never finalizes — stranding
-/// the hourglass and FOREIGN-ABORTing the next injection (#3302 marker pollution).
-///
-/// The relay (`tui_prompt_relay`) consults this list to skip lifecycle (NOT the
-/// guidance note) for exactly these kinds, an ALLOW-list so any unknown / future
-/// command keeps full lifecycle by default (fail-safe). ONLY add a command here if
-/// it is genuinely local-completing: a pass-through that DOES start a model turn
-/// (e.g. anything `/loop`-shaped) MUST stay off this list or its turn loses its
-/// `⏳`→`✅` lifecycle. The `local_only_whitelist_matches_passthrough_command_set`
-/// anti-drift test pins this against the [`ClaudeSlashPassthrough`] variant set.
-/// `/cost` and `/context` stay listed: no longer passed through, they still
-/// complete locally when typed in the TUI.
-#[cfg(test)]
-pub(in crate::services::discord) const LOCAL_ONLY_SLASH_COMMANDS: [&str; 3] =
-    crate::services::tui_prompt_control::LOCAL_ONLY_SLASH_COMMANDS;
-
-/// #3500: local-completing slash commands that are NOT AgentDesk pass-throughs.
-/// These are Claude-NATIVE commands (e.g. `/model`) the idle relay only OBSERVES
-/// echoed in the pane transcript — they change local state and start NO model
-/// turn, so like [`LOCAL_ONLY_SLASH_COMMANDS`] they must SKIP the turn lifecycle.
-/// Otherwise the post-#3178 "SlashCommandControl == full active turn" rule mints a
-/// synthetic inflight that never finalizes (no model turn to complete it),
-/// stranding the mailbox so the next real message queues — the #3500 bug. They are
-/// intentionally absent from the [`ClaudeSlashPassthrough`] variant set (no
-/// pass-through handler), so they live here rather than in `LOCAL_ONLY_SLASH_COMMANDS`
-/// (which the `local_only_whitelist_matches_passthrough_command_set` anti-drift test
-/// pins to that variant set).
-#[cfg(test)]
-pub(in crate::services::discord) const OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS: &[&str] =
-    &crate::services::tui_prompt_control::OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS;
-
-/// #3305/#3500: whether `kind` (a canonical `slash_command_control_kind`, e.g.
-/// `/compact`) is a local-completing command that SKIPS the turn lifecycle — either
-/// an AgentDesk pass-through ([`LOCAL_ONLY_SLASH_COMMANDS`]) or a Claude-native
-/// observation-only command ([`OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS`]).
-#[cfg(test)]
-pub(in crate::services::discord) fn is_local_only_slash_command_kind(kind: &str) -> bool {
-    crate::services::tui_prompt_control::is_local_only_slash_command_kind(kind)
-}
-
-fn unsupported_notice(provider: &ProviderKind, command: ClaudeSlashPassthrough) -> String {
+fn unsupported_notice(provider: &ProviderKind) -> String {
     format!(
         "{} is only available for live Claude or Codex TUI channels. Current provider: {}.",
-        command.slash_name(),
+        COMPACT,
         provider.display_name(),
     )
 }
@@ -129,11 +67,10 @@ pub(super) async fn effort_save_notice(
             Err(error) => format!("effort 적용 미확인: {error}"),
         };
     }
-    match super::config::update_channel_effort(shared, token, channel_id, provider, level).await {
-        Ok(true) => saved_effort_notice(shared, provider, channel_id, level).await,
-        Ok(false) => format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다."),
-        Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
-    }
+    format!(
+        "effort를 바꾸지 않았습니다: {} 채널에 입력 호스트가 설정되지 않았습니다.",
+        provider.display_name()
+    )
 }
 
 async fn save_dormant_effort(
@@ -157,20 +94,6 @@ fn next_launch_notice(provider: &ProviderKind) -> &'static str {
         ProviderKind::Codex => "다음 Codex TUI 기동부터 적용합니다.",
         _ => "다음 새 턴 시작 때 같은 세션으로 TUI를 재기동해 적용합니다(맥락 유지).",
     }
-}
-
-/// Restarts the channel's TUI on its own session for the level just saved, and says what that
-/// did to the turn it was running.
-#[cfg(unix)]
-async fn saved_effort_notice(
-    shared: &std::sync::Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: poise::serenity_prelude::ChannelId,
-    level: &str,
-) -> String {
-    let saved = format!("effort를 `{level}`로 저장했습니다.");
-    let restart = super::effort_restart::restart(shared, provider, channel_id).await;
-    restart_notice(&saved, provider, restart)
 }
 
 /// What a restart after the saved level did, said after `saved`.
@@ -197,10 +120,9 @@ pub(super) fn restart_notice(
         } => format!(
             "{saved} 실행 중이던 TUI를 종료했고, 다음 입력부터 같은 세션에서 이 값으로 이어집니다(맥락 유지)."
         ),
-        Restart::Admitting { .. } => format!(
+        Restart::Admitting => format!(
             "{saved} 기존 TUI를 종료했습니다. 자동 이어하기 접수를 확인한 뒤 같은 세션으로 다시 시작합니다."
         ),
-        Restart::NotRunning => format!("{saved} 실행 중인 TUI가 없어 다음 기동부터 적용합니다."),
         Restart::Kept(reason) => format!(
             "{saved} 지금은 재기동하지 않았습니다: {reason}. {}",
             next_launch_notice(provider)
@@ -211,66 +133,18 @@ pub(super) fn restart_notice(
     }
 }
 
-#[cfg(not(unix))]
-async fn saved_effort_notice(
-    _: &std::sync::Arc<SharedData>,
-    provider: &ProviderKind,
-    _: poise::serenity_prelude::ChannelId,
-    level: &str,
-) -> String {
-    format!(
-        "effort를 `{level}`로 저장했습니다. {}",
-        next_launch_notice(provider)
-    )
-}
-
-/// A refusal for the legacy adapter, before it probes tmux by name.
-#[cfg(unix)]
-async fn passthrough_block(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: u64,
-    tmux_name: &str,
-    command: ClaudeSlashPassthrough,
-) -> Option<String> {
-    if let Err(error) = shared
-        .check_settings_owner(
-            provider,
-            poise::serenity_prelude::ChannelId::new(channel_id),
-        )
-        .await
-    {
-        return Some(error.to_string());
-    }
-    let refusal = super::super::admin_host_guard::channel_refusal;
-    if let Some(reason) = refusal(shared, provider, channel_id, tmux_name).await {
-        return Some(reason);
-    }
-    if crate::services::session_backend::process_session_pid(tmux_name).is_some() {
-        return Some(format!(
-            "현재 실행은 {} TUI pane이 아닙니다",
-            provider.display_name()
-        ));
-    }
-    let live = crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_name);
-    (!live).then(|| live_session_required_notice(provider, command))
-}
-
 #[cfg(any(unix, test))]
-fn prompt_ready_timeout_notice(provider: &ProviderKind, command: ClaudeSlashPassthrough) -> String {
-    let name = command.slash_name();
+fn prompt_ready_timeout_notice(provider: &ProviderKind) -> String {
+    let name = COMPACT;
     let provider = provider.display_name();
     format!(
         "{name} 명령을 전달하지 않았습니다. {provider}의 입력 준비를 기다리다 시간이 초과됐습니다. 자동 재시도하지 않으니 현재 작업이 끝난 뒤 {name} 명령을 다시 실행해 주세요."
     )
 }
 
-fn live_session_required_notice(
-    provider: &ProviderKind,
-    command: ClaudeSlashPassthrough,
-) -> String {
+fn live_session_required_notice(provider: &ProviderKind) -> String {
     let provider = provider.display_name();
-    let name = command.slash_name();
+    let name = COMPACT;
     format!(
         "{name} needs a live {provider} session for this channel. Start or resume the {provider} session first."
     )
@@ -293,13 +167,10 @@ impl CompactAdapter {
     }
 }
 
-fn provider_preflight_notice(
-    provider: &ProviderKind,
-    command: ClaudeSlashPassthrough,
-) -> Option<String> {
+fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
     CompactAdapter::for_provider(provider)
         .is_none()
-        .then(|| unsupported_notice(provider, command))
+        .then(|| unsupported_notice(provider))
 }
 
 async fn resolve_effective_provider_and_tmux_name(
@@ -327,27 +198,25 @@ async fn resolve_effective_provider_and_tmux_name(
     (effective_provider, tmux_name)
 }
 
-async fn run_passthrough(ctx: Context<'_>, command: ClaudeSlashPassthrough) -> Result<(), Error> {
+#[doc = "/compact — pass through the native /compact command to the live TUI."]
+#[poise::command(slash_command, rename = "compact")]
+pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ctx.author().id;
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
     }
 
-    log_command_received!(ctx.channel_id().get(), user_name, command.prompt());
+    log_command_received!(ctx.channel_id().get(), user_name, COMPACT);
 
     let (effective_provider, logical_name) = resolve_effective_provider_and_tmux_name(ctx).await;
-    if let Some(notice) = provider_preflight_notice(&effective_provider, command) {
+    if let Some(notice) = provider_preflight_notice(&effective_provider) {
         text_reply::say(ctx, notice).await?;
         return Ok(());
     }
 
     let Some(logical_name) = logical_name else {
-        text_reply::say(
-            ctx,
-            live_session_required_notice(&effective_provider, command),
-        )
-        .await?;
+        text_reply::say(ctx, live_session_required_notice(&effective_provider)).await?;
         return Ok(());
     };
     ctx.defer().await?;
@@ -357,13 +226,12 @@ async fn run_passthrough(ctx: Context<'_>, command: ClaudeSlashPassthrough) -> R
         &effective_provider,
         ctx.channel_id(),
         &logical_name,
-        command,
     )
     .await;
     #[cfg(not(unix))]
     let notice = {
         let _ = logical_name;
-        live_session_required_notice(&effective_provider, command)
+        live_session_required_notice(&effective_provider)
     };
     text_reply::say(ctx, notice).await?;
 
@@ -420,12 +288,6 @@ pub(in crate::services::discord) async fn cmd_effort(
     Ok(())
 }
 
-#[doc = "/compact — pass through the native /compact command to the live TUI."]
-#[poise::command(slash_command, rename = "compact")]
-pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
-    run_passthrough(ctx, ClaudeSlashPassthrough::Compact).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,26 +295,18 @@ mod tests {
 
     #[test]
     fn compact_preflight_allows_codex_and_claude_but_not_antigravity() {
-        let command = ClaudeSlashPassthrough::Compact;
-        assert_eq!(
-            provider_preflight_notice(&ProviderKind::Codex, command),
-            None
-        );
-        assert_eq!(
-            provider_preflight_notice(&ProviderKind::Claude, command),
-            None
-        );
+        assert_eq!(provider_preflight_notice(&ProviderKind::Codex), None);
+        assert_eq!(provider_preflight_notice(&ProviderKind::Claude), None);
         let provider = ProviderKind::Antigravity;
         assert_eq!(
-            provider_preflight_notice(&provider, command),
-            Some(unsupported_notice(&provider, command))
+            provider_preflight_notice(&provider),
+            Some(unsupported_notice(&provider))
         );
     }
 
     #[test]
     fn compact_readiness_timeout_explains_how_to_retry() {
-        let notice =
-            prompt_ready_timeout_notice(&ProviderKind::Claude, ClaudeSlashPassthrough::Compact);
+        let notice = prompt_ready_timeout_notice(&ProviderKind::Claude);
         assert!(
             notice.contains("/compact 명령을 전달하지 않았습니다."),
             "{notice}"
@@ -464,26 +318,17 @@ mod tests {
         );
     }
 
-    /// Every `ClaudeSlashPassthrough` variant in this file is a LOCAL-completing
-    /// command (none of them start a model turn), so the relay's lifecycle-skip
-    /// allow-list MUST equal the variant set exactly. This anti-drift guard fails
-    /// the build whenever a new pass-through is added without a deliberate decision
-    /// about its lifecycle: add it to `LOCAL_ONLY_SLASH_COMMANDS` only if it is
-    /// genuinely local-completing, otherwise this test stays RED until the author
-    /// confirms the lifecycle classification (see the const doc on `/loop`-shaped
-    /// commands, #3305).
     #[test]
     fn local_only_whitelist_matches_passthrough_command_set() {
-        // The full ClaudeSlashPassthrough surface.
-        let variants = [ClaudeSlashPassthrough::Compact];
-        let mut variant_names: BTreeSet<&str> =
-            variants.iter().map(|cmd| cmd.slash_name()).collect();
-        // Retired pass-throughs that still complete locally when typed in the TUI.
-        variant_names.extend(["/cost", "/context"]);
+        use crate::services::tui_prompt_control::{
+            LOCAL_ONLY_SLASH_COMMANDS, OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS,
+            is_local_only_slash_command_kind,
+        };
+        let variant_names = BTreeSet::from([COMPACT, "/cost", "/context"]);
         let whitelist: BTreeSet<&str> = LOCAL_ONLY_SLASH_COMMANDS.iter().copied().collect();
         assert_eq!(
             variant_names, whitelist,
-            "LOCAL_ONLY_SLASH_COMMANDS must equal the ClaudeSlashPassthrough variant set; \
+            "LOCAL_ONLY_SLASH_COMMANDS must equal the local-completing command set; \
              a new pass-through needs an explicit local-vs-model-turn lifecycle decision",
         );
         // Sanity: the kind predicate agrees with the const for both members and
@@ -524,11 +369,7 @@ mod host_guard_tests {
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
         };
-        use crate::services::claude_tui::{
-            input::compact::Outcome,
-            input::submission::tests::{ScriptedTmux, view},
-            readiness::tests::Rig,
-        };
+        use crate::services::claude_tui::input::compact::Outcome;
         use crate::services::discord::host_defer_gate::tests::map_channel;
         use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
         use crate::services::session_host::herdr_socket_rig_tests::{
@@ -563,7 +404,7 @@ mod host_guard_tests {
                 (provider.as_str()): {"id": parent.to_string(), "runtime": "tui"}
             }}],
             "session_hosts": {"herdr": {
-                "endpoints": {(KEY): {"execution_node": NODE, "socket_path": rig.socket(),
+                "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": rig.socket(),
                     "herdr_home": "/adk/herdr", "herdr_session": SESSION}},
                 "channels": {(parent.to_string()): KEY}
             }}
@@ -582,7 +423,7 @@ mod host_guard_tests {
             )
         };
         let _admission = admission();
-        let registry = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+        let registry = rig.thread_installer(NODE, KEY, SESSION);
         let install = move || {
             registry();
             std::mem::forget(crate::config::session_hosts::force_config_for_test(&config));
@@ -601,10 +442,11 @@ mod host_guard_tests {
         let codex_ready = "› \n\n  gpt-5.4 · Fast off · Context 100% left";
         let codex_draft = "› my unsent draft\n  • Working (esc to interrupt)\n\n  gpt-5.4 · Fast off · Context 100% left";
         let codex_staged = codex_draft.replace("\n\n", "/compact\n\n");
-        let ready = view("", false);
-        let tmux = ScriptedTmux::new(&ready);
-        tmux.set_dead(false);
-        tmux.enable_pinned_input();
+        let border = "─".repeat(160);
+        let ready = format!(
+            "\n{border}\n❯\u{a0}\n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+        );
+        let retired_transport = ScriptedTmux::install();
         runtime.block_on(await_within(async {
             let (db, pool) = postgres().await;
             let shared = shared_on(&pool).await;
@@ -656,7 +498,7 @@ mod host_guard_tests {
             };
             let mut expected = rig.expected(&nonce);
             expected.binding_provider = provider.as_str().into();
-            let record = HostedExecution {
+            let record = HostedExecution { ownership: Default::default(),
                 schema: 1, state: HostedState::Bound, execution_nonce: nonce.clone(),
                 expected: Some(expected),
                 location: Some(HostedLocation {
@@ -704,25 +546,22 @@ mod host_guard_tests {
             crate::services::turn_host::for_turn(Some(&pool), &provider, thread.get(), Some(&key)).await;
             assert!(crate::services::session_host::thread_host::runs_herdr(thread.get()));
 
-            let legacy = passthrough_block(&shared, &provider, thread.get(), &logical, ClaudeSlashPassthrough::Compact).await;
-            assert!(legacy.is_some(), "the old path refuses this Herdr execution");
             assert!(rig.sends().is_empty());
             if codex {
-                let command = ClaudeSlashPassthrough::Compact;
-                let foreign = compact::notice(&shared, &provider, thread, "foreign-pane", command).await;
+                let foreign = compact::notice(&shared, &provider, thread, "foreign-pane").await;
                 assert!(foreign.starts_with("/compact를 전달하지 않았어요"), "{foreign}");
                 assert!(compact::prepare(&shared, &provider, parent, &logical).await.is_err());
                 assert!(rig.sends().is_empty());
                 set_screen("Approval required\n› 1. Yes\ngpt-5.4 xhigh · /work");
-                let refusal = compact::notice(&shared, &provider, thread, &logical, command).await;
+                let refusal = compact::notice(&shared, &provider, thread, &logical).await;
                 assert!(!refusal.contains("전달했습니다"), "{refusal}");
                 assert!(rig.sends().is_empty());
-                assert!(tmux.sends().is_empty());
+                assert!(retired_transport.take_calls().is_empty());
                 set_screen(codex_draft);
                 rig.answer_after_send("pane.read", screen_reply(&codex_staged));
                 rig.answer_after_key("enter", "pane.read", screen_reply(codex_ready));
             }
-            let notice = compact::notice(&shared, &provider, thread, &logical, ClaudeSlashPassthrough::Compact).await;
+            let notice = compact::notice(&shared, &provider, thread, &logical).await;
             assert!(notice.contains("전달했습니다"), "{notice}");
             let sends = rig.sends();
             assert_eq!(sends.len(), 2);
@@ -732,7 +571,7 @@ mod host_guard_tests {
                 if codex { "\x1b[200~/compact\x1b[201~" } else { "/compact" }
             );
             assert_eq!(sends[1]["keys"], json!(["enter"]));
-            assert!(tmux.sends().is_empty());
+            assert!(retired_transport.take_calls().is_empty());
             if !codex {
                 assert_compact_relay(&shared, thread, &logical, &mock).await;
             }
@@ -779,26 +618,15 @@ mod host_guard_tests {
             assert!(matches!(approved.send(&shared, thread).await, Outcome::Refused(_)));
             assert_eq!(rig.sends(), sends, "replacement receives no key");
 
-            if codex {
-                let name = "compact-codex-tmux";
-                map_channel(&shared, tmux_channel, name).await;
-                let tmux_logical = provider.build_tmux_session_name(name);
-                let command = ClaudeSlashPassthrough::Compact;
-                let notice = compact::notice(&shared, &provider, tmux_channel, &tmux_logical, command).await;
-                assert!(notice.contains(&unsupported_notice(&provider, command)), "{notice}");
-                assert!(tmux.sends().is_empty());
-                assert_eq!(rig.sends(), sends);
-            } else {
-                let source = Rig::new();
-                source.assistant("previous turn finished");
-                source.terminal();
-                assert!(source.ready(), "the tmux fixture has a ready transcript");
-                let notice = compact::notice(&shared, &provider, tmux_channel, &source.session, ClaudeSlashPassthrough::Compact).await;
-                assert!(notice.contains("전달했습니다"), "{notice}");
-                assert_eq!(tmux.body(), "/compact");
-                assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
-                assert_eq!(rig.sends(), sends);
-            }
+            let name = "compact-unconfigured";
+            map_channel(&shared, tmux_channel, name).await;
+            let unconfigured = provider.build_tmux_session_name(name);
+            let notice = compact::notice(
+                &shared, &provider, tmux_channel, &unconfigured,
+            ).await;
+            assert!(notice.starts_with("/compact를 전달하지 않았어요"), "{notice}");
+            assert!(retired_transport.take_calls().is_empty());
+            assert_eq!(rig.sends(), sends);
 
             server.abort();
             pool.close().await;
@@ -849,8 +677,6 @@ mod host_guard_tests {
         ));
     }
 
-    // A passthrough to a kept session is refused before any tmux probe by its name; a
-    // legacy row, or no row yet, probes the pane as in main.
     #[tokio::test]
     async fn passthrough_is_refused_before_probing_a_kept_session_pg() {
         use poise::serenity_prelude::ChannelId;
@@ -879,26 +705,13 @@ mod host_guard_tests {
                 .await
                 .unwrap();
             tmux.take_calls();
-            let command = ClaudeSlashPassthrough::Compact;
-            let notice =
-                compact::notice(&shared, &provider, ChannelId::new(channel), &name, command).await;
+            let notice = compact::notice(&shared, &provider, ChannelId::new(channel), &name).await;
             let probes = tmux.take_calls();
-            if case.admitted() {
-                assert!(
-                    notice.contains(&live_session_required_notice(
-                        &ProviderKind::Claude,
-                        command
-                    )),
-                    "{case:?}: {notice}"
-                );
-                assert!(!probes.is_empty(), "{case:?}: main probes the pane");
-            } else {
-                assert!(
-                    notice.starts_with("/compact를 전달하지 않았어요"),
-                    "{case:?}: {notice}"
-                );
-                assert_eq!(probes, Vec::<String>::new(), "{case:?}: no tmux probe");
-            }
+            assert!(
+                notice.starts_with("/compact를 전달하지 않았어요"),
+                "{case:?}: {notice}"
+            );
+            assert!(probes.is_empty(), "{case:?}: no tmux probe");
         }
         let remote_channel = 1_479_671_302_839_000_000;
         let _remote = crate::config::session_hosts::force_for_test(
@@ -911,7 +724,6 @@ mod host_guard_tests {
             &provider,
             ChannelId::new(remote_channel),
             "foreign-pane",
-            ClaudeSlashPassthrough::Compact,
         )
         .await;
         assert!(

@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { ApiRequestError, request } from "./httpClient";
+import { ApiRequestError, request, type WireInput } from "./httpClient";
+import type * as Wire from "./generated/dashboardResponses";
 
 const selectionSchema = z.object({
-  ordinal: z.number(),
+  ordinals: z.array(z.number()),
   label: z.string().nullable(),
   selected_at: z.string(),
   source: z.string(),
@@ -16,11 +17,13 @@ const decisionSchema = z.object({
   created_at: z.string(),
   lifecycle: z.enum(["open", "selecting", "closed"]),
   selectable: z.boolean(),
+  multiple: z.boolean(),
   options: z.array(z.object({
     ordinal: z.number(),
     label: z.string(),
     detail: z.string(),
     recommendation_percent: z.number().nullable(),
+    recommended: z.boolean(),
   })),
   selection: selectionSchema.nullable(),
   delivery: z.string().nullable(),
@@ -53,6 +56,12 @@ const pairingSchema = z.object({
 const sessionSchema = z.object({ authenticated: z.boolean() });
 const refusalSchema = z.object({ context: z.object({ reason: z.string() }) });
 
+export type DecisionPageResponseInput = WireInput<typeof pageSchema, Wire.DecisionPageResponse>;
+export type DecisionDetailResponseInput = WireInput<typeof detailSchema, Wire.DecisionDetailResponse>;
+export type DecisionOpinionResponseInput = WireInput<typeof recordedSchema, Wire.DecisionOpinionResponse>;
+export type DecisionSelectionResponseInput = WireInput<typeof answeredSchema, Wire.DecisionSelectionResponse>;
+export type PairingResponseInput = WireInput<typeof pairingSchema, Wire.PairingResponse>;
+export type UserSessionResponseInput = WireInput<typeof sessionSchema, Wire.UserSessionResponse>;
 export type Decision = z.infer<typeof decisionSchema>;
 export type DecisionPage = z.infer<typeof pageSchema>;
 export type Answered = z.infer<typeof answeredSchema>;
@@ -71,8 +80,8 @@ export async function getDecision(id: string, signal?: AbortSignal): Promise<Dec
   return (await request(decisionPath(id), { ...QUIET, signal }, detailSchema)).decision;
 }
 
-export const selectOption = (id: string, ordinal: number) =>
-  request(`${decisionPath(id)}/selection`, post({ option_ordinal: ordinal }), answeredSchema);
+export const selectOptions = (id: string, ordinals: number[], multiple: boolean) =>
+  request(`${decisionPath(id)}/selection`, post(multiple ? { option_ordinals: ordinals } : { option_ordinal: ordinals[0] }), answeredSchema);
 
 export const sendOpinion = (id: string, text: string, key: string) =>
   request(`${decisionPath(id)}/opinions`, post({ text, idempotency_key: key }), recordedSchema);

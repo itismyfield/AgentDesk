@@ -6,11 +6,6 @@
 //! * [`verdict`] — `ReachabilityVerdict` type set; no composition, no threshold.
 //! * [`discovery`] — registry transcript resolution, fail-closed to
 //!   `Unknown{TranscriptUnresolved}`.
-//! * [`tail`] — bounded incremental reader (1 MiB/tick cap, file-identity
-//!   revalidation).
-//! * [`obligation`] — canonical `(generation, start, end, identity, reason)`
-//!   framing, checked against the golden
-//!   corpus in `tests/fixtures/relay_obligation/`.
 //!
 //! I14: nothing here may reach the inflight row — enforced by
 //! `scripts/check_reachability_row_independence.py` (lint, not a type proof).
@@ -22,7 +17,4 @@ pub(in crate::services::discord) mod coverage;
 pub(in crate::services::discord) mod discovery;
 pub(in crate::services::discord) mod ledger;
 pub(in crate::services::discord) mod ledger_ttl;
-pub(in crate::services::discord) mod obligation;
-pub(in crate::services::discord) mod observation;
-pub(in crate::services::discord) mod tail;
 pub(in crate::services::discord) mod verdict;

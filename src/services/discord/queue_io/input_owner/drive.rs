@@ -13,7 +13,7 @@ use tokio::time::{Instant, sleep_until};
 use super::hold_once;
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::logging::observation::Change;
-use crate::services::turn_orchestrator::queued_head::v2::DriveBlock;
+use crate::services::turn_orchestrator::queued_head::v2_types::DriveBlock;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 
@@ -524,6 +524,19 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                 }
             }
         }
+        if !is_held
+            && let Err(error) = &result
+            && error.proof().no_key()
+        {
+            let front = judged.clone();
+            let kept = drive.mailbox.v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                Ok(!owner.front_outstanding()
+                    && owner.hold_front(&front).is_ok()
+                    && owner.take_held(message))
+            });
+            is_held = kept.await.unwrap_or(false);
+        }
         tracing::info!(
             channel_id = drive.channel,
             message_id = message,
@@ -693,92 +706,21 @@ pub async fn grant_stalled_for_tests(mailbox: ChannelMailboxHandle, channel: u64
 pub mod test_clock {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
-    use tokio::sync::{mpsc, watch};
 
-    enum Clock {
-        Tokio(u64, tokio::time::Instant),
-        Handoff {
-            time: watch::Receiver<u64>,
-            armed: mpsc::UnboundedSender<u64>,
-        },
-    }
-
-    static CLOCKS: LazyLock<Mutex<HashMap<u64, Clock>>> = LazyLock::new(Mutex::default);
+    static CLOCKS: LazyLock<Mutex<HashMap<u64, (u64, tokio::time::Instant)>>> =
+        LazyLock::new(Mutex::default);
 
     /// Pins this channel's owner wall clock to the paused Tokio clock.
     pub fn pin(channel: u64, start_ms: u64) {
         CLOCKS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(channel, Clock::Tokio(start_ms, tokio::time::Instant::now()));
+            .insert(channel, (start_ms, tokio::time::Instant::now()));
     }
 
     pub(super) fn now(channel: u64) -> Option<u64> {
         let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let Clock::Tokio(start, at) = clocks.get(&channel)? else {
-            return None;
-        };
+        let (start, at) = clocks.get(&channel)?;
         Some(start + at.elapsed().as_millis() as u64)
-    }
-
-    pub(in crate::services::discord::queue_io::input_owner) fn handoff_now(
-        channel: u64,
-    ) -> Option<u64> {
-        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let Clock::Handoff { time, .. } = clocks.get(&channel)? else {
-            return None;
-        };
-        Some(*time.borrow())
-    }
-
-    pub struct HandoffClock {
-        channel: u64,
-        time: watch::Sender<u64>,
-        pub armed: mpsc::UnboundedReceiver<u64>,
-    }
-
-    impl HandoffClock {
-        pub fn advance_to(&self, now: u64) {
-            self.time.send_replace(now);
-        }
-    }
-
-    impl Drop for HandoffClock {
-        fn drop(&mut self) {
-            CLOCKS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&self.channel);
-        }
-    }
-
-    /// Advances handoff retries independently of the runtime clock used for PostgreSQL I/O.
-    pub fn handoff(channel: u64, start_ms: u64) -> HandoffClock {
-        let (time, clock) = watch::channel(start_ms);
-        let (armed, registration) = mpsc::unbounded_channel();
-        CLOCKS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(channel, Clock::Handoff { time: clock, armed });
-        HandoffClock {
-            channel,
-            time,
-            armed: registration,
-        }
-    }
-
-    pub(in crate::services::discord::queue_io::input_owner) fn handoff_wait(
-        channel: u64,
-        deadline: u64,
-    ) -> Option<impl Future<Output = bool>> {
-        let clocks = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        let Clock::Handoff { time, armed } = clocks.get(&channel)? else {
-            return None;
-        };
-        let (mut time, armed) = (time.clone(), armed.clone());
-        Some(async move {
-            let _ = armed.send(deadline);
-            time.wait_for(|now| *now >= deadline).await.is_ok()
-        })
     }
 }

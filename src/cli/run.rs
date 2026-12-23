@@ -68,6 +68,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Docs(_)
         | Commands::Guide(_)
         | Commands::Decision(_)
+        | Commands::Project(_)
         | Commands::ForceKill(_)
         | Commands::Discord { .. }
         | Commands::Status
@@ -359,13 +360,20 @@ pub(crate) fn execute(
             ConfigAction::Validate { path } => validate_config_file(&path),
             ConfigAction::SyncMcp => super::client::cmd_config_sync_mcp(),
         }),
-        Commands::Api(ApiArgs { method, path, body }) => {
-            exit_for_cli(super::client::cmd_api(&method, &path, body.as_deref()))
-        }
+        Commands::Api(ApiArgs {
+            method,
+            path,
+            body,
+            agent,
+        }) => exit_for_cli(super::client::cmd_api(
+            &method,
+            &path,
+            body.as_deref(),
+            agent.as_deref(),
+        )),
         Commands::Doctor(DoctorArgs {
             fix,
             allow_restart,
-            repair_sqlite_cache,
             allow_remote,
             profile,
         }) => {
@@ -383,7 +391,6 @@ pub(crate) fn execute(
                 fix,
                 json,
                 allow_restart,
-                repair_sqlite_cache,
                 allow_remote,
                 profile,
                 run_context: super::doctor::contract::RunContext::ManualCli,
@@ -400,6 +407,9 @@ pub(crate) fn execute(
         )),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
+        Commands::Project(command) => {
+            exit_for_cli(super::project::run(&super::client::api_base(), command))
+        }
         Commands::O(command) => exit_for_cli(super::o::run(command)),
         Commands::Health => exit_for_cli(super::client::cmd_health(json)),
     }

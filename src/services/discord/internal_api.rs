@@ -1,7 +1,7 @@
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
-use reqwest::Method;
+use reqwest::{Method, RequestBuilder};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -103,38 +103,33 @@ fn timing_header() -> reqwest::header::HeaderMap {
     headers
 }
 
+async fn send(
+    method: Method,
+    path: &str,
+    fill: impl FnOnce(RequestBuilder) -> RequestBuilder,
+) -> Result<reqwest::Response, String> {
+    let ctx = load_context()?;
+    let request = client()
+        .request(method, api_url(&ctx, path))
+        .header(reqwest::header::ORIGIN, api_origin(&ctx))
+        .header(reqwest::header::REFERER, api_origin(&ctx))
+        .headers(timing_header());
+    let sent = fill(request).send().await;
+    sent.map_err(|error| format!("direct runtime API {path}: {error}"))
+}
+
 async fn request_query<Q>(method: Method, path: &str, query: &Q) -> Result<Value, String>
 where
     Q: Serialize + ?Sized,
 {
-    let ctx = load_context()?;
-    let response = client()
-        .request(method, api_url(&ctx, path))
-        .query(query)
-        .header(reqwest::header::ORIGIN, api_origin(&ctx))
-        .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header())
-        .send()
-        .await
-        .map_err(|error| format!("direct runtime API {path}: {error}"))?;
-    read_response(response).await
+    read_response(send(method, path, |request| request.query(query)).await?).await
 }
 
 async fn request_body<B>(method: Method, path: &str, body: &B) -> Result<Value, String>
 where
     B: Serialize + ?Sized,
 {
-    let ctx = load_context()?;
-    let response = client()
-        .request(method, api_url(&ctx, path))
-        .json(body)
-        .header(reqwest::header::ORIGIN, api_origin(&ctx))
-        .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header())
-        .send()
-        .await
-        .map_err(|error| format!("direct runtime API {path}: {error}"))?;
-    read_response(response).await
+    read_response(send(method, path, |request| request.json(body)).await?).await
 }
 
 /// `GET /api/agents/{id}/input-result`; the id is a checked delegation worker id.
@@ -149,6 +144,41 @@ pub async fn stop_delegation(
 ) -> Result<Value, String> {
     let path = format!("/api/turns/{channel_id}/cancel");
     request_body(Method::POST, &path, fence).await
+}
+
+pub async fn end_channel_turn(channel: u64) -> Result<bool, String> {
+    let path = format!("/api/turns/{channel}/cancel");
+    let response = send(Method::POST, &path, |request| request).await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    read_response(response).await.map(|_| true)
+}
+
+pub async fn close_session(session_key: &str, reason: &str) -> Result<Value, String> {
+    let key = crate::services::session_forwarding::encode_path_segment(session_key);
+    let path = format!("/api/sessions/{key}/force-kill");
+    request_body(
+        Method::POST,
+        &path,
+        &serde_json::json!({ "reason": reason }),
+    )
+    .await
+}
+
+pub async fn artifact(hash: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let path = format!("/api/project-artifacts/{hash}");
+    let failed = |error: reqwest::Error| format!("direct runtime API {path}: {error}");
+    let response = send(Method::GET, &path, |request| request).await?;
+    let mut response = response.error_for_status().map_err(failed)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > limit {
+            return Err(format!("{hash} is larger than {limit} bytes"));
+        }
+    }
+    Ok(bytes)
 }
 
 pub async fn hook_session(
@@ -173,42 +203,6 @@ pub async fn hook_session_terminal(
         .await
         .map_err(|error| format!("terminal session hook: {error}"))?;
     read_response(response).await
-}
-
-pub async fn mark_session_idle_if_not_newer_live(
-    session_key: &str,
-    provider: &str,
-    agent_id: Option<&str>,
-    cutoff: chrono::DateTime<chrono::Utc>,
-) -> Result<bool, String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool else {
-        return Err("postgres pool unavailable".to_string());
-    };
-
-    let row = sqlx::query(
-        "UPDATE sessions
-            SET status = 'idle',
-                provider = $2,
-                agent_id = COALESCE(NULLIF(BTRIM($3::TEXT), ''), agent_id),
-                last_heartbeat = NOW()
-          WHERE session_key = $1
-            AND NOT (
-                lower(COALESCE(status, '')) IN ('turn_active', 'working')
-                AND last_heartbeat IS NOT NULL
-                AND last_heartbeat > $4
-            )
-          RETURNING session_key",
-    )
-    .bind(session_key)
-    .bind(provider)
-    .bind(agent_id)
-    .bind(cutoff)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|error| format!("mark session idle for {session_key}: {error}"))?;
-
-    Ok(row.is_some())
 }
 
 pub async fn delete_session(session_key: &str) -> Result<Value, String> {

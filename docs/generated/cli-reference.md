@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 32
-- Commands including nested subcommands: 59
+- Top-level commands: 33
+- Commands including nested subcommands: 66
 
 ## Global options
 
@@ -77,12 +77,19 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk herdr status`](#agentdesk-herdr-status) | Each local Herdr row, its pane as read now and the held inputs; changes nothing |  |
 | [`agentdesk herdr retire`](#agentdesk-herdr-retire) | Retire a channel's execution once its pane is gone or only its shell is left |  |
 | [`agentdesk herdr terminate`](#agentdesk-herdr-terminate) | Ask the local server to close one execution's pane and retire it; needs the live switch |  |
+| [`agentdesk herdr adopt`](#agentdesk-herdr-adopt) | Bind an externally started Claude or Codex pane to an unused thread |  |
+| [`agentdesk herdr unbind`](#agentdesk-herdr-unbind) | Release an adopted pane; its process keeps running |  |
+| [`agentdesk herdr list-adopted`](#agentdesk-herdr-list-adopted) | List adopted panes and their threads |  |
 | [`agentdesk herdr probe-user-default`](#agentdesk-herdr-probe-user-default) | Check the execution user's own herdr server once; reads no AgentDesk config or database |  |
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
 | [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
 | [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the recipient under the request |  |
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
+| [`agentdesk project`](#agentdesk-project) |  |  |
+| [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
+| [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
+| [`agentdesk project ask`](#agentdesk-project-ask) | Ask the operator before a stage starts |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
 
@@ -557,10 +564,11 @@ Usage: `agentdesk config sync-mcp`
 
 Call any API endpoint (curl replacement)
 
-Usage: `agentdesk api <METHOD> <PATH> [BODY]`
+Usage: `agentdesk api [OPTIONS] <METHOD> <PATH> [BODY]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
+| `--agent <ID>` | `String` |  | Send this agent ID in X-Agent-Id |
 | `<METHOD>` | `String` |  | HTTP method (GET, POST, PATCH, PUT, DELETE) |
 | `<PATH>` | `String` |  | API path (e.g. /api/health) |
 | `[BODY]` | `String` |  | Optional JSON body |
@@ -575,7 +583,6 @@ Usage: `agentdesk doctor [OPTIONS]`
 |---|---|---|---|
 | `--fix` | flag |  | Apply safe local repairs before running diagnostics |
 | `--allow-restart` | flag |  | Allow doctor --fix to restart the dcserver service |
-| `--repair-sqlite-cache` | flag |  | Allow doctor --fix to run SQLite schema repair and remove stale SQLite cache files |
 | `--allow-remote` | flag |  | Allow sending configured auth tokens to a non-loopback AGENTDESK_API_URL |
 | `--profile <PROFILE>` | `quick`, `deep`, `security` |  | Restrict checks to a profile |
 
@@ -604,6 +611,9 @@ Subcommands:
 - `status` — Each local Herdr row, its pane as read now and the held inputs; changes nothing
 - `retire` — Retire a channel's execution once its pane is gone or only its shell is left
 - `terminate` — Ask the local server to close one execution's pane and retire it; needs the live switch
+- `adopt` — Bind an externally started Claude or Codex pane to an unused thread
+- `unbind` — Release an adopted pane; its process keeps running
+- `list-adopted` — List adopted panes and their threads
 - `probe-user-default` — Check the execution user's own herdr server once; reads no AgentDesk config or database
 
 ### `agentdesk herdr status`
@@ -634,6 +644,39 @@ Usage: `agentdesk herdr terminate [OPTIONS]`
 | `--execution-nonce <EXECUTION_NONCE>` (required) | `String` |  | Execution nonce the row must still record |
 | `--reason <REASON>` (required) | `String` |  | Why it is terminated, kept in the server's result log |
 | `--verify-by-pane` | flag |  | With the channel's `.host_kind` marker absent, verify the pane alone: its root shell, provider and binding nonce must be the recorded ones |
+
+### `agentdesk herdr adopt`
+
+Bind an externally started Claude or Codex pane to an unused thread
+
+Usage: `agentdesk herdr adopt [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--node <NODE>` | `String` |  | Node running the pane; defaults to this node |
+| `--endpoint <ENDPOINT>` | `String` |  | Herdr endpoint key; needed when the node has several |
+| `--pane-id <PANE_ID>` | `String` |  | conflicts with `session_id` |
+| `--session-id <SESSION_ID>` | `String` |  | Provider session id that exactly one live pane runs |
+| `--thread <THREAD>` | `u64` |  | Unused Discord thread id (conflicts with `parent_channel`) |
+| `--parent-channel <PARENT_CHANNEL>` | `u64` |  | Channel in which a new thread is created |
+| `--name <NAME>` | `String` |  | Name of the new thread |
+
+### `agentdesk herdr unbind`
+
+Release an adopted pane; its process keeps running
+
+Usage: `agentdesk herdr unbind [OPTIONS] <THREAD>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<THREAD>` | `u64` |  |  |
+| `--force-offline` | flag |  | Settle the database only, for a node that cannot answer |
+
+### `agentdesk herdr list-adopted`
+
+List adopted panes and their threads
+
+Usage: `agentdesk herdr list-adopted`
 
 ### `agentdesk herdr probe-user-default`
 
@@ -666,7 +709,7 @@ Usage: `agentdesk decision ask [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. |
+| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. recipient: Discord user ID to mention and take the answer from, the owner or one of the posting bot's allowed_user_ids; omit for the owner. multiple: true lets the answer take any number of up to 25 options; recommended: true marks the options its 추천대로 button confirms. |
 
 ### `agentdesk decision get`
 
@@ -700,6 +743,43 @@ Usage: `agentdesk decision close <REQUEST> <CONCLUSION>`
 |---|---|---|---|
 | `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
 | `<CONCLUSION>` | `String` |  |  |
+
+## `agentdesk project`
+
+Usage: `agentdesk project <COMMAND>`
+
+Subcommands:
+
+- `run` — Read or submit one run
+- `artifact` — Store a file a run made
+- `ask` — Ask the operator before a stage starts
+
+### `agentdesk project run`
+
+Read or submit one run
+
+Usage: `agentdesk project run`
+
+### `agentdesk project artifact`
+
+Store a file a run made
+
+Usage: `agentdesk project artifact`
+
+### `agentdesk project ask`
+
+Ask the operator before a stage starts
+
+Usage: `agentdesk project ask [OPTIONS] <PROJECT> <ITEM> <FILE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--stage <STAGE>` (required) | `String` |  |  |
+| `--key <KEY>` | `String` | `` | Element key of a repeated stage |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `<FILE>` | `String` |  | JSON path or - for stdin: {question, options: [{key, label}]} |
 
 ## `agentdesk o`
 

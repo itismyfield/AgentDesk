@@ -3,12 +3,12 @@
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
     channel_clear_api, cluster, decision_api, decision_inbox, decisions, dispatched_sessions,
-    health_api, monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api,
-    queued_inputs_api, request_actor::DashboardState, transcript_rotation, user_session,
+    health_api, monitoring, projects, prompt_audit, protected_api_domain, provider_cli_api,
+    queue_api, queued_inputs_api, request_actor::DashboardState, transcript_rotation, user_session,
 };
 use axum::{
     Router,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
@@ -63,8 +63,8 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(dispatched_sessions::force_kill_session),
             )
             .route(
-                "/sessions/{session_key}/kill-tmux",
-                post(dispatched_sessions::kill_tmux_session),
+                "/sessions/{session_key}/idle-cleanup",
+                post(dispatched_sessions::cleanup_idle_session),
             )
             .route(
                 "/sessions/idle-cleanup-candidates",
@@ -155,9 +155,24 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .merge(decision_inbox_routes().with_state(dashboard.clone()))
             .merge(user_session_routes().with_state(dashboard))
             .merge(herdr_routes()),
-        state,
+        state.clone(),
     )
     .merge(handoff)
+    .merge(project_runs(state))
+}
+
+pub(crate) fn project_runs(state: AppState) -> ApiRouter {
+    let routes = Router::new()
+        .route("/project-runs", get(projects::runs::list))
+        .route("/project-runs/{run}", get(projects::runs::get))
+        .route("/project-runs/{run}/result", post(projects::runs::submit))
+        .route("/project-artifacts", put(projects::artifacts::put))
+        .route("/project-artifacts/{hash}", get(projects::artifacts::get))
+        .route(
+            "/projects/{id}/items/{item}/ask",
+            post(projects::items::ask),
+        );
+    protected_api_domain(routes.with_state(projects::Site::from(&state)), state)
 }
 
 fn decision_inbox_routes() -> Router<DashboardState> {
@@ -193,9 +208,18 @@ fn user_session_routes() -> Router<DashboardState> {
 fn herdr_routes() -> ApiRouter {
     let routes = Router::new();
     #[cfg(unix)]
-    let routes = routes.route(
-        "/herdr/terminate",
-        post(super::super::herdr_terminate::terminate),
-    );
+    let routes = routes
+        .route(
+            "/herdr/terminate",
+            post(super::super::herdr_terminate::terminate),
+        )
+        .route(
+            "/sessions/adopt-external",
+            post(super::super::herdr_terminate::adopt).get(super::super::herdr_terminate::list),
+        )
+        .route(
+            "/sessions/adopt-external/{thread_id}",
+            delete(super::super::herdr_terminate::unbind),
+        );
     routes
 }

@@ -203,7 +203,8 @@ pub(crate) async fn admit_queued_intake(
             reason:
                 reason @ (crate::services::cluster::intake_router_hook::IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
                 | crate::services::cluster::intake_router_hook::IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
-                | crate::services::cluster::intake_router_hook::IntakeBlockedReason::AttachmentUnavailable { .. }),
+                | crate::services::cluster::intake_router_hook::IntakeBlockedReason::AttachmentUnavailable { .. }
+                | crate::services::cluster::intake_router_hook::IntakeBlockedReason::ExternalSessionUnbound),
         } => {
             // A queued local-path upload can never become portable through
             // retry. Notify once and consume it instead of front-requeueing it
@@ -502,7 +503,6 @@ fn queued_submission(
             preserve_on_cancel: intervention.preserve_on_cancel(),
         },
         origin: IntakeOrigin::QueuedDrain((intervention.created_at, intervention.queued_route())),
-        preserve_on_cancel: intervention.preserve_on_cancel(),
         has_nonportable_uploads: intervention
             .pending_uploads
             .iter()

@@ -14,7 +14,7 @@ use crate::services::session_backend::{
 };
 #[path = "transcript_lines/tool_transcript.rs"]
 mod tool_transcript;
-use tool_transcript::NativeRun;
+use tool_transcript::{NativeRun, tool_id};
 #[path = "transcript_lines/native_codex.rs"]
 mod native_codex;
 use native_codex::process_native_codex_messages;
@@ -59,7 +59,6 @@ pub struct WatcherToolState {
     codex_rollout: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
     native_codex_enabled: bool,
     native_run: Option<NativeRun>,
-    pub summary_outcome: crate::services::discord::turn_end_summary::WatcherOutcome,
 }
 
 impl WatcherToolState {
@@ -77,7 +76,6 @@ impl WatcherToolState {
             codex_rollout: Default::default(),
             native_codex_enabled: false,
             native_run: None,
-            summary_outcome: Default::default(),
         }
     }
 
@@ -88,16 +86,6 @@ impl WatcherToolState {
     fn record_placeholder_events_from_json(&mut self, value: &serde_json::Value) {
         self.placeholder_events.extend(events_from_json(value));
         self.status_events.extend(status_events_from_json(value));
-    }
-
-    pub(in crate::services::discord) fn take_placeholder_events(
-        &mut self,
-    ) -> Vec<RecentPlaceholderEvent> {
-        std::mem::take(&mut self.placeholder_events)
-    }
-
-    pub(in crate::services::discord) fn take_status_events(&mut self) -> Vec<StatusEvent> {
-        std::mem::take(&mut self.status_events)
     }
 
     fn set_current_tool_line(&mut self, next_tool_line: Option<String>) {
@@ -244,7 +232,6 @@ fn scan_watcher_lines_for_turn(
             if tool_state.observe_native_claude_record(&val) {
                 continue;
             }
-            tool_state.summary_outcome.observe(&val);
             if event_type == "user" && watcher_user_event_is_prompt_boundary(&val) {
                 if outcome.soft_terminal_candidate || !full_response.trim().is_empty() {
                     if !outcome.soft_terminal_candidate {
@@ -261,30 +248,7 @@ fn scan_watcher_lines_for_turn(
             match event_type {
                 "assistant" => {
                     if let Some(message) = val.get("message") {
-                        if let Some(model) = message.get("model").and_then(|value| value.as_str()) {
-                            state.last_model = Some(model.to_string());
-                        }
-                        if let Some(usage) = message.get("usage") {
-                            state.saw_per_message_usage = true;
-                            state.accum_input_tokens = usage
-                                .get("input_tokens")
-                                .and_then(|value| value.as_u64())
-                                .unwrap_or(0);
-                            state.accum_cache_read_tokens = usage
-                                .get("cache_read_input_tokens")
-                                .and_then(|value| value.as_u64())
-                                .unwrap_or(0);
-                            state.accum_cache_create_tokens = usage
-                                .get("cache_creation_input_tokens")
-                                .and_then(|value| value.as_u64())
-                                .unwrap_or(0);
-                            state.accum_output_tokens = state.accum_output_tokens.saturating_add(
-                                usage
-                                    .get("output_tokens")
-                                    .and_then(|value| value.as_u64())
-                                    .unwrap_or(0),
-                            );
-                        }
+                        state.observe_assistant_usage(&val, None);
                         if let Some(content) = message.get("content") {
                             if let Some(arr) = content.as_array() {
                                 for block in arr {

@@ -29,7 +29,6 @@ impl<B: BindingEvents> Sources<B> {
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
-    /// An actor over `writer` with nothing owed, no transition receiver and no verified log.
     pub fn new_for_test(
         writer: ChannelWriter<P, L, A>,
         deriver: UnitDeriver,
@@ -44,12 +43,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             verified: None,
             sources,
             bindings,
-            transitions: transition::Transitions::new(None, watch::channel(false).1),
             notice: None,
             waiting: Waiting::default(),
             clock: (tokio::time::Instant::now(), chrono::Utc::now()),
-            scope_hold: None,
-            boot_previous_nonce: None,
         }
     }
 
@@ -151,6 +147,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.deliver_owed(progress, false).await;
     }
 
+    pub async fn expire_sources_for_test(&mut self, now: std::time::SystemTime) {
+        self.expire_sources(now).await;
+    }
+
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {
         self.progress()
     }
@@ -164,8 +164,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.undelivered(asked)
     }
 
-    pub fn transition_queue_debt_for_test(&mut self) -> usize {
-        self.obligations().unwrap().owed
+    pub fn spool_queue_debt_for_test(&mut self) -> usize {
+        self.writer
+            .posts_in_flight()
+            .expect("the channel's POSTs in flight are not counted");
+        let retry = usize::from(self.writer.has_local_retry());
+        let queued = if self.sources.transition_provider() == ShadowProvider::Claude
+            && self.notice_raw_independent()
+        {
+            0
+        } else {
+            self.owed.len() + self.notice_debt_open()
+        };
+        queued + retry
     }
 
     pub fn read_sources_for_test(&mut self) -> Vec<UnitKey> {
@@ -173,6 +184,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     pub fn collect_settled_for_test(&mut self) {
-        self.collect_settled();
+        self.collect_settled(self.utc_now().into(), true);
     }
 }

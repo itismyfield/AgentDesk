@@ -12,9 +12,6 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, validate
 
 
-NO_OPT_IN_PREPARE_SHA256 = '4bbfa3565f8abd7b1363d84bcfa9359453b426672404c9fc64fca88a7783d744'
-
-
 class ClaudeLoginTests(TestCase):
     def setUp(self):
         self.fixture = declarations.InstanceDeclarationTests()
@@ -23,26 +20,6 @@ class ClaudeLoginTests(TestCase):
         home = self.fixture.home
         self.login = {'mode': 'default_active', 'account_slot': 3, 'login_home': str(home),
                       'config_dir': str(home / '.claude'), 'cli': str(home / '.local/share/claude/versions/fixture')}
-
-    def _prepare_golden(self, manifest):
-        root = Path(manifest['root'])
-        replacements = [(str(root), '<root>'), (str(self.fixture.worktree), '<worktree>'),
-                        (str(self.fixture.home), '<home>'), (manifest['instance_id'], '<uuid>'),
-                        (manifest['instance_id'].replace('-', ''), '<uuid-hex>'),
-                        (manifest['head'], '<head>'), (str(manifest['api']['port']), '<api>'),
-                        (str(manifest['postgres']['port']), '<pg>')]
-        def normalize(value):
-            for original, replacement in replacements:
-                value = value.replace(original, replacement)
-            return value
-        entries = []
-        for path in sorted(root.rglob('*')):
-            metadata = path.lstat()
-            self.assertFalse(path.is_symlink())
-            entries.append([str(path.relative_to(root)), stat.S_IMODE(metadata.st_mode),
-                            'directory' if path.is_dir() else normalize(path.read_text())])
-        snapshot = {'files': entries, 'env': {key: normalize(value) for key, value in child_environment(manifest, {}).items()}}
-        return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
 
     def test_explicit_prepare_seeds_only_private_nonsecret_claude_state(self):
         manifest = self.fixture.prepare(claude_login=self.login)
@@ -93,12 +70,21 @@ class ClaudeLoginTests(TestCase):
     def test_log_capture_without_opt_in_does_not_read_or_create_any_file(self):
         from scripts.dev_instance import driver
         manifest = self.fixture.prepare()
-        before = self._prepare_golden(manifest)
-        with patch.object(driver, '_open_parent', side_effect=AssertionError('must not read')):
+        root = Path(manifest['root'])
+        source = root/'logs/dcserver.stdout.log'
+        source.write_text('private diagnostic')
+
+        def files():
+            return {path: (path.lstat().st_mode, path.read_bytes() if path.is_file() else None)
+                    for path in root.rglob('*')}
+
+        before = files()
+        with patch('os.open', side_effect=AssertionError('must not open files')), \
+                patch('io.open', side_effect=AssertionError('must not open files')), \
+                patch('builtins.open', side_effect=AssertionError('must not open files')):
             self.assertIsNone(driver.preserve_instance_log(manifest))
             self.assertIsNone(driver.preserve_instance_log({}))
-        self.assertEqual(self._prepare_golden(manifest), before)
-        self.assertEqual(before, NO_OPT_IN_PREPARE_SHA256)
+        self.assertEqual(files(), before)
         changed = {**manifest, 'claude_login': self.login, 'root': str(self.fixture.home/'outside')}
         with self.assertRaises(InstanceError):
             driver.preserve_instance_log(changed)
@@ -147,10 +133,16 @@ class ClaudeLoginTests(TestCase):
             with self.subTest(field=key):self.assertNotIn(value, text)
         self.assertEqual(text.count('<redacted>'), len(fields))
 
-    def test_no_opt_in_preserves_original_prepare_files_and_environment_golden(self):
+    def test_no_opt_in_leaves_claude_profile_empty_and_isolated(self):
         manifest = self.fixture.prepare()
-        self.assertFalse(list(Path(manifest['root']).rglob('.claude.json')))
-        self.assertEqual(self._prepare_golden(manifest), NO_OPT_IN_PREPARE_SHA256)
+        root = Path(manifest['root'])
+        profile = root/'home/.adk/profiles/claude/test-claude'
+        self.assertFalse(list(root.rglob('.claude.json')))
+        self.assertFalse(list(profile.iterdir()))
+        self.assertFalse(list((root/'credential').iterdir()))
+        env = child_environment(manifest, {})
+        self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(profile))
+        self.assertNotIn('AGENTDESK_CLAUDE_PATH', env)
 
     def test_opt_in_binds_manifest_receipt_and_only_claude_catalog(self):
         m = self.fixture.prepare(claude_login=self.login)
@@ -436,6 +428,38 @@ class ClaudeLoginTests(TestCase):
             self.assertEqual((code, blocked['status'], (self.fixture.base / '.gateway.lease').exists(),
                               (root / 'runtime/agentdesk').exists()), (4, 'BLOCKED', False, False))
         return up
+
+    def test_codex_standalone_release_is_admitted_only_in_the_slot_hosts_installation(self):
+        from scripts.dev_instance.config import codex_slot_dir, host_codex_login
+
+        home = self.fixture.home
+        root = self.fixture.base / self.fixture.instance_id
+        slot = codex_slot_dir(home, 1)
+        slot.mkdir(mode=0o700, parents=True)
+        (slot / "auth.json").write_bytes(b"synthetic test login")
+        (slot / "auth.json").chmod(0o600)
+        release = ".codex/packages/standalone/releases/0.179.0/bin/codex"
+        cli = home / release
+        cli.parent.mkdir(parents=True)
+        cli.write_bytes(bytes.fromhex("7f454c46"))
+        cli.chmod(0o700)
+        launcher = home / ".local/bin/codex"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.symlink_to(cli)
+        with patch('scripts.dev_instance.config.discover_codex_cli', return_value=str(cli)):
+            login = host_codex_login(home, 1, root)
+        for location in (home / ".codex/tmp/bin/codex", home / "other" / release,
+                         cli.with_name("codex-wrapper"), cli.parent.parent / "codex",
+                         cli.parent.parent.parent / ".cache/bin/codex"):
+            location.parent.mkdir(parents=True, exist_ok=True)
+            location.write_bytes(cli.read_bytes())
+            location.chmod(0o700)
+            with self.subTest(path=location), self.assertRaises(InstanceError):
+                self.fixture.prepare(codex_login={**login, "cli": str(location)})
+        manifest = self.fixture.prepare(codex_login=login)
+        self.assertEqual(host_codex_login(home, 1, root), login)
+        self.assertEqual(child_environment(manifest, {})["AGENTDESK_CODEX_PATH"], str(cli))
+        self.assertEqual(validate(self.fixture.base, root.name, {})["codex_login"], login)
 
     def test_codex_test_slot_blocks_until_login_and_isolates_codex_home(self):
         import contextlib

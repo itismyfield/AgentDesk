@@ -109,23 +109,7 @@ async fn retire_child(
         return Err("another writer generation hosts the child".into());
     }
     // An absent actor or a stale poll is no proof that nothing is owed.
-    let owed = readiness
-        .undelivered_after(channel, OWED_READ_LIMIT)
-        .await
-        .ok_or("no fresh read of what the child writer owes")?;
-    let debt = [
-        owed.owed,
-        owed.notice_owed,
-        owed.prepared,
-        owed.unsealed,
-        owed.uncaptured,
-        owed.binding_pending,
-        owed.verified_work,
-        owed.posting,
-    ];
-    if debt.iter().any(|count| *count != 0) {
-        return Err(format!("the child writer still owes output: {debt:?}"));
-    }
+    no_debt(channel).await?;
     let kept = {
         let mut kept = locked(&KEPT);
         match kept.get(&channel) {
@@ -144,5 +128,38 @@ async fn retire_child(
     match snapshot.commit_child_retirement(&ticket)? {
         true => Ok(stopped),
         false => Err("an input superseded the retirement".into()),
+    }
+}
+
+async fn no_debt(channel: u64) -> Result<(), String> {
+    let owed = process_readiness()
+        .undelivered_after(channel, OWED_READ_LIMIT)
+        .await
+        .ok_or("no fresh read of what the child writer owes")?;
+    let debt = [
+        owed.owed,
+        owed.notice_owed,
+        owed.prepared,
+        owed.unsealed,
+        owed.uncaptured,
+        owed.binding_pending,
+        owed.verified_work,
+        owed.posting,
+    ];
+    if debt.iter().any(|count| *count != 0) {
+        return Err(format!("the child writer still owes output: {debt:?}"));
+    }
+    Ok(())
+}
+
+pub async fn drained(channel: u64, limit: Duration) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        match no_debt(channel).await {
+            Err(_) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            settled => return settled,
+        }
     }
 }

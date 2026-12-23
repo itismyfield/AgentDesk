@@ -122,11 +122,6 @@ pub(super) fn reconcile_tool_arm_locals_after_guarded_save(
     // `merge_stream_response_progress` for the offset) then REWINDS the durable
     // row to the pre-save value.
     // * `response_sent_offset` — rewinding it resends already-delivered text.
-    // * `any_tool_used` / `has_post_tool_text` — the writer that puts a value the
-    //   loop never saw onto the row is `persist_watcher_stream_progress_locked`
-    //   (`inflight/watcher_state.rs:131-132`), which writes both flags
-    //   unconditionally and touches no relay-authority field, so the strict
-    //   fence's `authority_changed` never trips and the save returns `Saved`.
     *response_sent_offset = inflight_state.response_sent_offset;
     *bridge_confirmed_response_sent_offset =
         crate::services::discord::turn_bridge::retry_state::bridge_confirmed_response_sent_offset_seed(

@@ -46,6 +46,7 @@ const DORMANT_POLL: Duration = Duration::from_secs(60);
 pub const LINEAGE_SCAN_CAP_BYTES: u64 = 256 << 20;
 const PENDING_BIND_ALARM_SECS: i64 = 60;
 
+mod adopted_children;
 #[path = "rotation/claude_boundary.rs"]
 mod claude_boundary;
 #[path = "rotation/clear_end.rs"]
@@ -71,6 +72,7 @@ pub(super) mod reader_count;
 mod readers;
 mod replay_order;
 mod scoped;
+mod spool_retention;
 pub(crate) mod transition;
 pub(super) use super::binding::bound_source;
 use fork_lineage::Lineage;
@@ -107,6 +109,7 @@ pub struct Sources<B> {
     checkpoint: Option<u64>,
     current: Current,
     view_tail: u64,
+    spool_expiry: Option<SystemTime>,
     rotation: Rotation,
     /// Every attached source, in bind order.
     readers: Vec<Reader>,
@@ -137,6 +140,7 @@ pub struct Sources<B> {
     reader_config: Option<ReaderConfig>,
     producer_absent: bool,
     last_wall: Option<SystemTime>,
+    child_scan: Option<Instant>,
     validation: Option<Validation>,
     #[cfg(any(test, feature = "test-support"))]
     jobs_started: usize,
@@ -238,6 +242,7 @@ impl<B: BindingEvents> Sources<B> {
             checkpoint: None,
             current: Current::Unknown,
             view_tail: 0,
+            spool_expiry: None,
             rotation: Rotation::default(),
             readers: Vec::new(),
             suspension: super::suspension::Suspension::default(),
@@ -261,6 +266,7 @@ impl<B: BindingEvents> Sources<B> {
             reader_config: None,
             producer_absent: false,
             last_wall: None,
+            child_scan: None,
             validation: None,
             #[cfg(any(test, feature = "test-support"))]
             jobs_started: 0,
@@ -462,6 +468,7 @@ impl<B: BindingEvents> Sources<B> {
                 });
             }
         }
+        self.current = Current::of(Some(&logged), self.checkpoint);
         Ok(Some(seq))
     }
 
@@ -640,6 +647,7 @@ impl<B: BindingEvents> Sources<B> {
         };
         let reopened = changed.is_some() && !first;
         self.commit_event(writer, event, changed, refined, history)?;
+        self.current = Current::Known(new.clone());
         if was_refined {
             self.prefix_seen.remove(&key);
             self.refined.push(new.clone());
@@ -815,39 +823,6 @@ impl<B: BindingEvents> Sources<B> {
             .count();
         writer.reconcile_boundary_pending(count);
     }
-
-    /// Sources whose segments may be collected, with how many to keep; parked readers and
-    /// undecided or pending boundaries keep their spool.
-    pub fn collectable(&self, deriver: &UnitDeriver) -> Vec<(SourceId, usize)> {
-        let decided = |reader: &&Reader| {
-            let link = self.rotation.link(&reader.source);
-            link.is_none_or(|link| matches!(link.boundary, Boundary::Owed { .. }))
-        };
-        let settled = |reader: &&Reader| match reader.retired_watch {
-            Some(_) => !deriver.needs_rows_of(&reader.source),
-            None => !deriver.has_unsealed(),
-        };
-        let keep = |reader: &Reader| {
-            usize::from(reader.pending.is_none() && reader.retired_watch.is_none())
-        };
-        let readers = self
-            .readers
-            .iter()
-            .filter(|reader| !reader.parked && !self.refined.contains(&reader.source))
-            .filter(|reader| {
-                reader.retired_watch.is_none()
-                    || !self.rotation.links.values().any(|link| {
-                        link.parent.as_ref() == Some(&reader.source)
-                            || link
-                                .hot_candidate
-                                .as_ref()
-                                .is_some_and(|candidate| candidate.parent == reader.source)
-                    })
-            })
-            .filter(decided)
-            .filter(settled);
-        readers.map(|r| (r.source.clone(), keep(r))).collect()
-    }
 }
 #[cfg(any(test, feature = "test-support"))]
 pub mod probe {
@@ -861,6 +836,14 @@ pub mod probe {
         let reader = sources.readers.iter().find(|r| r.source == *source);
         reader.map(|r| r.rotated_at)
     }
+    pub(crate) fn reading_count<B>(sources: &Sources<B>) -> usize {
+        sources
+            .readers
+            .iter()
+            .filter(|reader| reader.reading())
+            .count()
+    }
+
     pub fn reading<B>(sources: &Sources<B>, source: &SourceId) -> bool {
         sources
             .readers

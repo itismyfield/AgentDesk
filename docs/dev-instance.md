@@ -169,8 +169,10 @@ lease를 남기지 않는다. 등록된 인스턴스는 이 경우에도 `down`�
 없이 **선언된 부모 자체**에 한 번 보낸다(Claude는 `channels[0]`, Codex는
 `channels[1]`). 임의 채널 ID는 받지 않으며 직접 입력이 실패해도 스레드로 다시 보내지 않는다.
 
-한 인스턴스 실행에서 신원 접수는 한 번만 가능하다. 두 경로를 확인할 때는 새 인스턴스에서
-아래 명령을 한 번 실행한다. Codex는 `--provider codex`와 준비 단계의 `--codex-login`을 쓴다.
+같은 인스턴스에서 Claude 다음에 Codex를 확인할 수 있다. 드라이버는 실행할 때마다
+현재 실행의 nonce로 keeper에 `witness`를 요청해 새 pane 소켓까지 검증한다. 응답이
+없거나 소켓 신원이 다르면 입력을 보내지 않는다. 한 공급자의 부모와 스레드를 모두
+확인하려면 아래처럼 실행한다. Codex는 `--provider codex`와 준비 단계의 `--codex-login`을 쓴다.
 
 ```sh
 python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --input-target both

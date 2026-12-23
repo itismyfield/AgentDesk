@@ -1,5 +1,7 @@
 use super::*;
-use crate::config::session_hosts::EndpointMode;
+use crate::services::herdr_launch::policy::{
+    LaunchGrantStore, PermitFuture, UserDefaultCreateRequest,
+};
 use crate::services::herdr_launch::test_support::{
     launch_with_operator_preparation, load_channel_row,
 };
@@ -14,7 +16,6 @@ use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::claude::herdr_turn::{
     AttachRequest, HerdrTurn, HerdrTurnPorts, launched_source_for_test,
 };
-use crate::services::claude::session_handoff::{EarlierExecution, ExitSend, Liveness};
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
 use crate::services::claude_tui::readiness;
 use crate::services::provider::{CancelToken, ProviderKind, session_prompt};
@@ -26,14 +27,23 @@ use tokio::sync::broadcast;
 
 struct CodexHost(FakeHost);
 impl HerdrLaunchHost for CodexHost {
-    fn mode(&self, e: &HerdrLaunchEndpoint) -> EndpointMode {
-        self.0.mode(e)
+    fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
+        self.0.create_permit(endpoint)
     }
-    fn restore_resume(&self, e: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.0.restore_resume(e)
+    fn grants(&self) -> &dyn LaunchGrantStore {
+        self.0.grants()
     }
-    fn create(&self, r: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.0.create(r)
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        self.0.current_witness(endpoint)
+    }
+    fn remember_grant(
+        &self,
+        grant: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
+    ) {
+        self.0.remember_grant(grant)
+    }
+    fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
+        self.0.create_user_default(request)
     }
     fn launch_evidence(&self, p: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         self.0.launch_evidence(p).map(|mut e| {
@@ -424,18 +434,6 @@ struct ResumePorts {
     hooks: broadcast::Sender<HookEvent>,
 }
 
-struct Ended;
-
-impl EarlierExecution for Ended {
-    fn liveness(&mut self) -> Liveness {
-        Liveness::Ended
-    }
-
-    fn send_exit(&mut self) -> ExitSend {
-        panic!("the retired predecessor needs no exit")
-    }
-}
-
 impl HerdrTurnPorts for ResumePorts {
     fn child(
         &self,
@@ -479,10 +477,6 @@ impl HerdrTurnPorts for ResumePorts {
         _: &HerdrTarget,
     ) -> Result<(), String> {
         panic!("no SessionStart arrived")
-    }
-
-    fn earlier_tmux<'a>(&self, _: &'a str) -> Box<dyn EarlierExecution + 'a> {
-        Box::new(Ended)
     }
 
     fn auth_overlay(&self, _: &str) -> Result<ProviderAuthOverlay, String> {
@@ -642,35 +636,43 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         std::fs::write(context_file, serde_json::to_vec(&context).unwrap()).unwrap();
     }
 
-    let row = record(&owner, N0, HostedState::Retired);
+    let rig = matches!(drift, ResumeDrift::FreshDelivered).then(HerdrRig::start);
+    let mut target = endpoint();
+    let mut row = record(&owner, N0, HostedState::Retired);
+    if let Some(rig) = &rig {
+        target.socket_addr = rig.socket().display().to_string();
+        row.location
+            .as_mut()
+            .unwrap()
+            .socket_addr
+            .clone_from(&target.socket_addr);
+    }
     seed_row(pool, (!legacy).then(|| wire(&row))).await;
     let row = if legacy {
         HostedRecord::Legacy
     } else {
-        HostedRecord::Known(row)
+        HostedRecord::Known(Box::new(row))
     };
-    let delivering = matches!(drift, ResumeDrift::FreshDelivered);
+    let delivering = rig.is_some();
     let mut host = FakeHost::created(if delivering { PANE } else { "resume-pane" });
     if matches!(
         drift,
         ResumeDrift::AfterPendingTarget | ResumeDrift::AfterPendingOwner
     ) {
-        let calls = AtomicUsize::new(0);
         let (pool, binding, log) = (pool.clone(), binding.clone(), log.clone());
-        host.on_restore = Box::new(move || {
-            if calls.fetch_add(1, Ordering::SeqCst) != 1 {
-                return;
-            }
-            let raw = run(stored(&pool)).unwrap();
-            assert_eq!(raw["state"], "pending");
-            assert_ne!(raw["execution_nonce"], N0);
-            if matches!(drift, ResumeDrift::AfterPendingTarget) {
-                let mut next = binding.clone();
-                next["seq"] = 2.into();
-                std::fs::write(&log, format!("{binding}\n{next}\n")).unwrap();
-            } else {
-                run(replace_hosted_owner(&pool));
-            }
+        host.on_grant = Box::new(move || {
+            tokio::task::block_in_place(|| {
+                let raw = run(stored(&pool)).unwrap();
+                assert_eq!(raw["state"], "pending");
+                assert_ne!(raw["execution_nonce"], N0);
+                if matches!(drift, ResumeDrift::AfterPendingTarget) {
+                    let mut next = binding.clone();
+                    next["seq"] = 2.into();
+                    std::fs::write(&log, format!("{binding}\n{next}\n")).unwrap();
+                } else {
+                    run(replace_hosted_owner(&pool));
+                }
+            })
         });
     }
     let host = Arc::new(host);
@@ -741,7 +743,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         pool,
         owner,
         channel_id: channel,
-        endpoint: endpoint(),
+        endpoint: target,
         row: Some(&row),
         prompt: "original",
         working_dir: cwd.to_str().unwrap(),
@@ -754,9 +756,9 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         hook_endpoint: Some("http://127.0.0.1:9".into()),
         cancel: None,
     };
-    if delivering {
+    if let Some(rig) = rig {
         assert_ne!(pinned.dev, source.dev);
-        deliver_after_reboot(turn, &mut ports).await;
+        deliver_after_reboot(turn, &mut ports, rig).await;
         events::forget_channel_for_tests(channel);
         events::set_test_root(old_log_root.as_deref());
         return pinned;
@@ -1024,18 +1026,24 @@ struct RebootDelivery {
 }
 
 impl HerdrLaunchHost for RebootDelivery {
-    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> EndpointMode {
-        self.host.mode(endpoint)
+    fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
+        self.host.create_permit(endpoint)
     }
-
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
-        self.host.restore_resume(endpoint)
+    fn grants(&self) -> &dyn LaunchGrantStore {
+        self.host.grants()
     }
-
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.host.create(request)
+    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+        self.host.current_witness(endpoint)
     }
-
+    fn remember_grant(
+        &self,
+        grant: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
+    ) {
+        self.host.remember_grant(grant)
+    }
+    fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
+        self.host.create_user_default(request)
+    }
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         use crate::services::claude_tui::transcript_tail::claude_transcript_path;
         use crate::services::tui_prompt_dedupe::binding_context::context_path;
@@ -1116,20 +1124,15 @@ impl RebootDelivery {
     }
 }
 
-async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts) {
+async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts, rig: HerdrRig) {
     use crate::services::claude::fresh_notice::posted_for_tests;
     use crate::services::claude::herdr_turn::dispatch::execute;
     use crate::services::claude_tui::owner_input;
 
     readiness::initialize();
-    let rig = HerdrRig::start();
     let ep = &turn.endpoint;
-    let _registry = rig.registry_as_on_this_thread(
-        &ep.execution_node,
-        &ep.config_key,
-        Path::new(&ep.socket_addr),
-        &ep.herdr_session,
-    );
+    let _registry =
+        rig.registry_as_on_this_thread(&ep.execution_node, &ep.config_key, &ep.herdr_session);
     rig.show_panes(&[]);
     let idle = include_str!("../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt");
     rig.answer(

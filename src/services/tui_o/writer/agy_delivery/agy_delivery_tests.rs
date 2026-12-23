@@ -103,7 +103,7 @@ impl Fixture {
 }
 
 #[derive(Default)]
-pub(super) struct Wire {
+pub(crate) struct Wire {
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
     pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
     calls: AtomicUsize,
@@ -112,6 +112,7 @@ pub(super) struct Wire {
     history_failed: AtomicBool,
     unavailable: Mutex<Option<(NonZeroU64, bool)>>,
     next: Mutex<Option<Post>>,
+    lose_ack_for: Mutex<Option<String>>,
     minted: Mutex<Option<NonZeroU64>>,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     blocked: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -151,6 +152,14 @@ impl Wire {
     }
 }
 
+pub(crate) fn contents(wire: &Wire) -> Vec<String> {
+    let messages = wire.messages.lock().unwrap();
+    messages
+        .iter()
+        .map(|message| message.content.clone())
+        .collect()
+}
+
 impl Transport for Wire {
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         self.alarms.clone()
@@ -168,12 +177,10 @@ impl Transport for Wire {
         }
         let message = {
             let mut wire = self.messages.lock().unwrap();
-            let message = self
-                .minted
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap_or(id(1000 + wire.len() as u64));
+            let message = self.minted.lock().unwrap().take().unwrap_or_else(|| {
+                let unused = wire.iter().map(|sent| sent.id.get() + 1);
+                id(unused.fold(1000 + wire.len() as u64, u64::max))
+            });
             wire.push(Evidence {
                 id: message,
                 channel,
@@ -188,6 +195,15 @@ impl Transport for Wire {
         let block = self.blocked.lock().unwrap().take();
         if let Some(block) = block {
             let _ = block.await;
+        }
+        if self
+            .lose_ack_for
+            .lock()
+            .unwrap()
+            .take_if(|text| text == &piece.payload)
+            .is_some()
+        {
+            return Post::Unknown("ack missing".into());
         }
         outcome.unwrap_or(Post::Created(message))
     }
@@ -281,7 +297,7 @@ impl LiveTransport for Wire {
     }
 }
 
-pub(super) struct Delivery;
+pub(crate) struct Delivery;
 
 impl DeliveryLease for Delivery {
     type Held = ();
@@ -290,9 +306,22 @@ impl DeliveryLease for Delivery {
     }
 }
 
+pub(crate) struct Settled;
+
+impl Projection for Settled {
+    async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+        Ok(QueueEvidence::CheckedEmpty)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Effects {
     usage_pool: Option<sqlx::PgPool>,
+    delivered_usage: Cell<Option<crate::db::turns::TurnTokenUsage>>,
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -314,6 +343,19 @@ impl Effects {
 impl Projection for Effects {
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         self.usage_pool.as_ref()
+    }
+
+    fn confirm_delivery(
+        &self,
+        _: TurnLease,
+        _: (Uuid, &[String], Option<&TranscriptSource>),
+        _: crate::db::turns::TerminalOutcome,
+        _: Option<&str>,
+        _: (&[u64], [u8; 32]),
+        usage: Option<crate::db::turns::TurnTokenUsage>,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.delivered_usage.set(usage);
+        std::future::ready(Ok(()))
     }
 
     fn apply(
@@ -824,6 +866,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         },
         None,
         Some("-# 완료".into()),
+        None,
     )
     .unwrap();
     Journal::live_recorded(root, lease, (execution, &[], None), None, false)
@@ -850,18 +893,17 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     );
 
     let pane = Fixture::new();
-    assert!(
-        LiveReplay::reserve_recorded(
-            pane.root.path(),
-            &gate,
-            epoch,
-            lease,
-            (execution, &[], None),
-            None
-        )
-        .is_err()
-    );
-    assert!(!pane.dir().exists());
+    LiveReplay::reserve_recorded(
+        pane.root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap();
+    assert!(holds_recorded(pane.root.path(), key, execution).unwrap());
+    drop(pane.open_store());
 
     record_custody_scan(root, [7]);
     assert!(!idle_clear(root, 7, execution));
@@ -1015,6 +1057,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             },
             None,
             Some(super::plan::FAILED_FOOTER.into()),
+            None,
         )
         .unwrap();
         drop(
@@ -1947,6 +1990,13 @@ esac"#])
     }, WAIT_CAP).await
 }
 
+const RECORDED_USAGE: crate::db::turns::TurnTokenUsage = crate::db::turns::TurnTokenUsage {
+    input_tokens: 120,
+    cache_create_tokens: 0,
+    cache_read_tokens: 32,
+    output_tokens: 9000,
+};
+
 fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) {
     use crate::services::tui_o::store::agy_delivery::Journal;
 
@@ -1977,6 +2027,7 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
         },
         None,
         Some(DONE_FOOTER.into()),
+        Some(RECORDED_USAGE),
     )
     .unwrap();
     assert_eq!(plan.body.len(), 20);
@@ -2132,6 +2183,7 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
         body
     );
     assert_eq!(posts[20].content, DONE_FOOTER);
+    assert_eq!(effects.delivered_usage.get(), Some(RECORDED_USAGE));
     assert_eq!(
         effects.calls.borrow().as_slice(),
         &[
@@ -2163,6 +2215,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
         },
         None,
         Some(footer.into()),
+        None,
     )
     .unwrap();
     let mut store = fixture.open_store();
@@ -3039,12 +3092,13 @@ mod pending {
     };
     use crate::services::herdr_launch::unplaced::{ChannelPane, QUIET};
     use crate::services::herdr_launch::{
-        EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint,
-        HerdrLaunchHost, OwnerPort, workspace_marker,
+        EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
+        workspace_marker,
     };
+    use crate::services::session_host::policy::permit::create_for_test;
     use crate::services::session_host::{
         EvidenceGap, HerdrEndpoint, HerdrRegistry, HostKind, HostRecover, HostRecovery,
-        RestoreResume, RestoreUnverified, ServerWitness, SocketHerdrReader,
+        RestoreUnverified, ServerWitness, SocketHerdrReader,
         herdr_for_test::{
             contract::{HerdrOutcome, HerdrTransport, ServerHello, Witnessed, WriteAdmission},
             model::{HERDR_PROTOCOL, HerdrCall, HerdrRequest, HerdrResult},
@@ -3066,6 +3120,8 @@ mod pending {
     use uuid::Uuid;
 
     struct Host {
+        fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
+        witness: ServerWitness,
         first: HerdrCreateOutcome,
         revoke_during_bind: Option<Arc<OwnershipGate>>,
         creates: AtomicUsize,
@@ -3073,17 +3129,23 @@ mod pending {
     }
 
     impl HerdrLaunchHost for Host {
-        fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
-            crate::config::session_hosts::EndpointMode::LegacyDedicated
+        fn create_permit<'a>(
+            &'a self,
+            endpoint: &'a HerdrLaunchEndpoint,
+        ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
+            Box::pin(async move { Ok(create_for_test(endpoint.clone(), self.witness.clone())) })
+        }
+        fn current_witness(&self, _: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
+            Ok(self.witness.clone())
+        }
+        fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
+            &self.fixture_grants
         }
 
-        fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
-            RestoreResume::Off {
-                witness: ServerWitness::for_test(1),
-            }
-        }
-
-        fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+        fn create_user_default(
+            &self,
+            _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
+        ) -> HerdrCreateOutcome {
             if self.creates.fetch_add(1, SeqCst) == 0 {
                 return self.first.clone();
             }
@@ -3098,6 +3160,8 @@ mod pending {
             }
             let mut evidence = test_support::expected(&probe.execution_nonce, 123);
             evidence.binding_provider = probe.provider.clone();
+            evidence.root.start = start_text(ServerWitness::for_test(1).start);
+            evidence.provider_process.start = evidence.root.start.clone();
             Ok(evidence)
         }
 
@@ -3106,7 +3170,7 @@ mod pending {
             _: &HerdrLaunchEndpoint,
             _: &str,
         ) -> Result<ServerWitness, String> {
-            Ok(ServerWitness::for_test(1))
+            Ok(self.witness.clone())
         }
 
         fn channel_panes(
@@ -3292,7 +3356,7 @@ mod pending {
             .await
         {
             HostedLookup::Found(row) => match row.record {
-                HostedRecord::Known(record) => record,
+                HostedRecord::Known(record) => *record,
                 other => panic!("missing execution: {other:?}"),
             },
             other => panic!("missing channel row: {other:?}"),
@@ -3871,12 +3935,7 @@ IFS= read -r stop
             .enable_all()
             .on_thread_start(move || {
                 let registry = HerdrRegistry::with_transport(configured.clone(), fake.clone())
-                    .with_reads((
-                        |transport, _| RestoreResume::Off {
-                            witness: transport.server_witness().unwrap(),
-                        },
-                        fake.clone(),
-                    ));
+                    .with_reads((Ok(fake.witness.clone()), fake.clone()));
                 std::mem::forget(force_for_test(registry));
             })
             .build()
@@ -3918,7 +3977,8 @@ IFS= read -r stop
                     .execute(&pool).await.unwrap();
                 let gate = Arc::new(OwnershipGate::default());
                 let epoch = gate.acquired();
-                let host = Arc::new(Host { first: create, revoke_during_bind: stale.then(|| gate.clone()),
+                let host = Arc::new(Host { fixture_grants: Default::default(), witness: ServerWitness::for_test(1),
+                    first: create, revoke_during_bind: stale.then(|| gate.clone()),
                     creates: AtomicUsize::new(0), reads: AtomicUsize::new(0) });
                 if index>=5 {
                     Box::pin(successor_input(&pool,&root,&owner,&endpoint,host,&placed,index)).await;
@@ -4084,6 +4144,8 @@ IFS= read -r stop
         drop(runtime);
         drop(live);
     }
+
+    mod prepared_tests;
 }
 
 mod thinking_translation;

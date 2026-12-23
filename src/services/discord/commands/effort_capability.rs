@@ -7,8 +7,7 @@ const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub(in crate::services::discord) struct Capability {
     levels: Vec<String>,
-    unavailable: Option<String>,
-    unknown: Option<String>,
+    reason: Option<String>,
     /// Whether Claude ultra can turn on. Asked only when ultra is at stake: asking runs the CLI.
     ultra: Option<Box<dyn Fn() -> Result<bool, String> + Send>>,
 }
@@ -28,7 +27,7 @@ impl Capability {
         }
         // A reason about ultra, or about a channel with no levels at all, answers only for those.
         let reason = (level == "ultra" || self.levels.is_empty())
-            .then(|| self.unknown.as_ref().or(self.unavailable.as_ref()))
+            .then(|| self.reason.as_ref())
             .flatten();
         Err(reason.cloned().unwrap_or_else(|| {
             format!(
@@ -64,8 +63,7 @@ impl Capability {
 pub(in crate::services::discord) fn refused(reason: String) -> Capability {
     Capability {
         levels: Vec::new(),
-        unavailable: Some(reason),
-        unknown: None,
+        reason: Some(reason),
         ultra: None,
     }
 }
@@ -119,8 +117,7 @@ pub(in crate::services::discord) fn for_model(
 fn claude(ultra: impl Fn() -> Result<bool, String> + Send + 'static) -> Capability {
     Capability {
         levels: CLAUDE_LEVELS.into_iter().map(str::to_string).collect(),
-        unavailable: None,
-        unknown: None,
+        reason: None,
         ultra: Some(Box::new(ultra)),
     }
 }
@@ -129,14 +126,12 @@ fn codex(efforts: Result<Vec<String>, String>) -> Capability {
     match efforts {
         Ok(levels) => Capability {
             levels,
-            unavailable: None,
-            unknown: None,
+            reason: None,
             ultra: None,
         },
         Err(reason) => Capability {
             levels: Vec::new(),
-            unavailable: None,
-            unknown: Some(reason),
+            reason: Some(reason),
             ultra: None,
         },
     }

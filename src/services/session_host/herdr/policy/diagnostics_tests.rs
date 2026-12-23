@@ -30,8 +30,7 @@ fn doctor_uses_the_selected_boot_socket_when_raw_config_omits_the_default() {
     let _boot = session_hosts::force_for_test(
         Some("doctor-default-node"),
         &[(7309, "doctor-default-node")],
-    )
-    .with_mode(EndpointMode::UserDefault);
+    );
     let mut config = crate::config::Config::default();
     config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());
     let endpoint = config
@@ -50,17 +49,5 @@ fn doctor_uses_the_selected_boot_socket_when_raw_config_omits_the_default() {
         doctor_evidence(&config)["doctor-default-node-endpoint"]["stderr"],
         "resolved stderr",
         "doctor_omitted_socket_uses_selected_boot_observation_contract"
-    );
-    config
-        .session_hosts
-        .herdr
-        .endpoints
-        .get_mut("doctor-default-node-endpoint")
-        .unwrap()
-        .mode = EndpointMode::LegacyDedicated;
-    assert_eq!(
-        doctor_evidence(&config),
-        json!({}),
-        "legacy_doctor_still_returns_before_selected_boot_observation_contract"
     );
 }

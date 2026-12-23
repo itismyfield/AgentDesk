@@ -17,9 +17,8 @@ use crate::services::tui_o::store::ledger::{PieceOutcome, prepared_payloads_for_
 use crate::services::tui_o::store::{InitSource, Initialized, OStore, STORE_DIR_NAME, StoreConfig};
 use crate::services::tui_o::writer::WriterAlarm;
 use crate::services::tui_o::writer::actor::Undelivered;
-use crate::services::tui_o::writer::binding::ChannelBindingLog;
-use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease, Posts};
-use crate::services::tui_o::writer::host::{self, Custody, HostIo, HostParts, OwedView, Readiness};
+use crate::services::tui_o::writer::host::test_io::BindingLogHost;
+use crate::services::tui_o::writer::host::{self, HostParts, OwedView, Readiness};
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding, binding_events};
 
 /// Hang guard only: a wait that runs out fails the test without deciding it.
@@ -33,60 +32,9 @@ const RESTART_OUTPUT: &str = "the restarted writer's own new output";
 #[path = "herdr_terminate_o_real_tests.rs"]
 mod real;
 
-/// The gateway side of an O writer host over the real binding log; posts outlive restarts.
-struct Gateway {
-    posts: Arc<Posts>,
-    alarms: Alarms,
-}
-
-impl HostIo for Gateway {
-    type Port = Posts;
-    type Lease = AnyLease;
-    type Alarms = Alarms;
-    type Bindings = ChannelBindingLog;
-
-    fn port(&self) -> impl std::future::Future<Output = Arc<Posts>> + Send {
-        std::future::ready(Arc::clone(&self.posts))
-    }
-
-    fn lease(&self) -> AnyLease {
-        AnyLease
-    }
-
-    fn alarms(&self) -> Alarms {
-        self.alarms.clone()
-    }
-
-    fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<ChannelBindingLog> {
-        Arc::new(ChannelBindingLog::new(channel, provider))
-    }
-
-    fn activation_facts(
-        &self,
-        _: u64,
-        _: ShadowProvider,
-    ) -> impl std::future::Future<
-        Output = Result<crate::services::tui_o::writer::activation::ActivationFacts, String>,
-    > + Send {
-        std::future::ready(Ok(Default::default()))
-    }
-
-    fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
-        Ok(Custody::Free)
-    }
-
-    fn intake_busy(&self, _: u64) -> impl std::future::Future<Output = bool> + Send {
-        std::future::ready(false)
-    }
-
-    fn relaying(&self, _: u64) -> bool {
-        false
-    }
-}
-
 /// The channel's O writer host as the gateway runs it, started and stopped whole.
 struct OHost {
-    gateway: Arc<Gateway>,
+    gateway: Arc<BindingLogHost>,
     gate: Arc<OwnershipGate>,
     readiness: Arc<Readiness>,
     running: Vec<host::ManagedWriterHandle>,
@@ -96,12 +44,8 @@ impl OHost {
     fn new() -> Self {
         let gate = Arc::new(OwnershipGate::default());
         gate.acquired();
-        let gateway = Arc::new(Gateway {
-            posts: Arc::default(),
-            alarms: Alarms::default(),
-        });
         Self {
-            gateway,
+            gateway: Arc::default(),
             gate,
             readiness: Arc::default(),
             running: Vec::new(),

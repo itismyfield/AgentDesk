@@ -303,31 +303,24 @@ fn status_panel_turn_completed_renders_foreground_completion() {
 
 #[test]
 fn multiline_activity_marker_stays_on_first_header_and_out_of_answer_footer() {
-    use super::super::{
-        placeholder_sweeper::is_message_still_placeholder as probe,
-        single_message_panel::compose_footer_status_block as compose,
-    };
+    use super::super::single_message_panel::compose_footer_status_block as compose;
     let marker = super::super::formatting::PLACEHOLDER_PROBE_MARKER;
-    for (index, panel) in multiline_panels_for_probe_tests().into_iter().enumerate() {
+    let panels = super::probe_fixtures_tests::multiline_panels_for_probe_tests();
+    for (index, panel) in panels.into_iter().enumerate() {
         let prefix = ["🧵 subagent 실행 중", "🧬 workflow 실행 중"][index % 2];
         let first_line = panel.lines().next().unwrap();
         assert!(first_line.ends_with(marker), "{panel:?}");
         assert_eq!(panel.matches(marker).count(), 1);
-        assert!(probe(&panel));
         let visible = format!("-# {prefix} (first\n-# second)\n-# time");
         assert_eq!(panel.replace(marker, ""), visible);
         let footer = compose("⠸", &panel);
         assert!(!footer.contains(marker), "{footer:?}");
-        assert!(!probe(&footer));
-        assert!(!probe(&format!("실제 답변\n{footer}")));
     }
 }
 
 #[test]
 fn status_panel_marker_preserves_terminal_status_after_codex_task() {
-    use super::super::{
-        formatting::PLACEHOLDER_PROBE_MARKER, placeholder_sweeper::is_message_still_placeholder,
-    };
+    use super::super::formatting::PLACEHOLDER_PROBE_MARKER;
     for kind in [CompletedKind::Foreground, CompletedKind::Background] {
         for stale_task in [false, true] {
             let mut snapshot = StatusPanelState::default();
@@ -340,7 +333,6 @@ fn status_panel_marker_preserves_terminal_status_after_codex_task() {
             }
             let panel = render_status_panel(snapshot, &ProviderKind::Codex, "time".into(), None);
             assert!(!panel.contains(PLACEHOLDER_PROBE_MARKER), "{panel:?}");
-            assert!(!is_message_still_placeholder(&panel), "{panel:?}");
             assert!(panel.starts_with("-# ✅"), "{panel:?}");
         }
     }
@@ -361,7 +353,6 @@ fn status_panel_marker_preserves_terminal_status_after_codex_task() {
                 .unwrap()
                 .ends_with(PLACEHOLDER_PROBE_MARKER)
         );
-        assert!(is_message_still_placeholder(&panel));
     }
 }
 
@@ -369,7 +360,7 @@ fn status_panel_marker_preserves_terminal_status_after_codex_task() {
 fn status_panel_marker_survives_utf16_truncation_and_costs_four_units() {
     use super::super::formatting::{PLACEHOLDER_PROBE_MARKER, discord_message_units};
     let mut snapshot = StatusPanelState::default();
-    snapshot.task = Some(TaskPanelSnapshot {
+    snapshot.task = Some(super::task_panel::TaskPanelSnapshot {
         dispatch_id: "fixture".into(),
         card_id: None,
         dispatch_type: None,
@@ -860,8 +851,10 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
     // TUI-direct paths now make right after `create_session`).
     crate::services::tmux_common::spawn_markers::write_spawn_nonce(&tmux_name)
         .expect("tui spawn 1 nonce");
-    let key1 = crate::services::discord::tmux::session_panel_instance_key(&tmux_name)
-        .expect("tui spawn 1 must produce an instance key");
+    let key1 = crate::services::discord::turn_bridge::panel_lifecycle::session_panel_instance_key(
+        &tmux_name,
+    )
+    .expect("tui spawn 1 must produce an instance key");
     assert!(events.set_session_panel_lifecycle_event(
         channel_id,
         Some(&key1),
@@ -873,8 +866,10 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
     // TUI-direct spawn #2 (same tmux name) mints a DISTINCT nonce → distinct key.
     crate::services::tmux_common::spawn_markers::write_spawn_nonce(&tmux_name)
         .expect("tui spawn 2 nonce");
-    let key2 = crate::services::discord::tmux::session_panel_instance_key(&tmux_name)
-        .expect("tui spawn 2 must produce an instance key");
+    let key2 = crate::services::discord::turn_bridge::panel_lifecycle::session_panel_instance_key(
+        &tmux_name,
+    )
+    .expect("tui spawn 2 must produce an instance key");
     assert_ne!(
         key1, key2,
         "a new TUI-direct spawn must change the instance key (fresh nonce)"
@@ -2151,7 +2146,7 @@ fn status_panel_subagent_summary_attaches_only_to_matching_slot() {
 
     // The matching subagent gets the Done summary and is marked done.
     assert!(
-        finisher_line.contains("Done (12 tools · 5k tokens · 30s)"),
+        finisher_line.contains("완료 (도구 12회 · 5k 토큰 · 30초)"),
         "matching subagent must carry the Done summary, got: {finisher_line}"
     );
     assert!(
@@ -2163,7 +2158,7 @@ fn status_panel_subagent_summary_attaches_only_to_matching_slot() {
     // done/fail marker. The unrelated block + the aggregate must never mis-route
     // here via the last-unfinished fallback.
     assert!(
-        !worker_line.contains("Done ("),
+        !worker_line.contains("완료 ("),
         "running subagent must not get a stray Done summary, got: {worker_line}"
     );
     assert!(
@@ -2280,7 +2275,7 @@ fn status_events_json_async_launch_ack_does_not_close_background_subagent() {
         .find(|line| line.contains("bgworker Launch ack record reconstruction"))
         .unwrap_or_else(|| panic!("background subagent slot missing in: {rendered}"));
     assert!(
-        !line.contains('✓') && !line.contains('✗') && !line.contains("Done ("),
+        !line.contains('✓') && !line.contains('✗') && !line.contains("완료 ("),
         "background subagent must stay running on async launch ack, got: {line}"
     );
 }
@@ -2357,7 +2352,7 @@ fn status_panel_async_agent_subagent_survives_turn_boundary_after_launch_ack() {
         "the carried background subagent must still render under Subagents: {next_turn}"
     );
     assert!(
-        !line.contains('✓') && !line.contains('✗') && !line.contains("Done ("),
+        !line.contains('✓') && !line.contains('✗') && !line.contains("완료 ("),
         "the carried background subagent is still running (no terminal marker): {line}"
     );
 }
@@ -2405,7 +2400,7 @@ fn status_panel_async_completion_with_accounting_still_finalizes_subagent() {
         .expect("completed subagent should render in the completion footer");
     let line = footer_line_containing(&block, "asyncworker Completion accounting");
     assert!(
-        line.contains("Done (12 tools · 5k tokens · 30s)") && line.contains('✓'),
+        line.contains("완료 (도구 12회 · 5k 토큰 · 30초)") && line.contains('✓'),
         "completion with accounting must still finalize, got: {line}"
     );
 }
@@ -2475,7 +2470,7 @@ fn status_panel_background_ack_only_unmatched_id_waits_for_matching_completion()
         .expect("completed background subagent should render in the completion footer");
     let done_line = footer_line_containing(&block, "bgworker Background fallback guard");
     assert!(
-        done_line.contains("Done (3 tools · 1.2k tokens · 42s)"),
+        done_line.contains("완료 (도구 3회 · 1.2k 토큰 · 42초)"),
         "matching summary completion must attach accounting, got: {done_line}"
     );
     assert!(
@@ -2561,7 +2556,7 @@ fn status_panel_batched_multi_subagent_summaries_land_on_own_slots() {
     // A's aggregate lands on A's slot (tuA), B's on B's slot (tuB) — NOT both on
     // the first block.
     assert!(
-        alpha_line.contains("Done (12 tools · 5k tokens · 30s)"),
+        alpha_line.contains("완료 (도구 12회 · 5k 토큰 · 30초)"),
         "alpha must carry its OWN summary, got: {alpha_line}"
     );
     assert!(
@@ -2569,7 +2564,7 @@ fn status_panel_batched_multi_subagent_summaries_land_on_own_slots() {
         "alpha must be marked done, got: {alpha_line}"
     );
     assert!(
-        beta_line.contains("Done (81 tools · 28.8k tokens · 19m)"),
+        beta_line.contains("완료 (도구 81회 · 28.8k 토큰 · 19분)"),
         "beta must carry its OWN summary, got: {beta_line}"
     );
     assert!(
@@ -2646,7 +2641,7 @@ fn status_panel_batched_record_level_aggregate_closes_all_parallel_subagents() {
         );
     }
     assert!(
-        footer_line_containing(&block, "alpha Scout A").contains("Done (7 tools"),
+        footer_line_containing(&block, "alpha Scout A").contains("완료 (도구 7회"),
         "record-level aggregate belongs to the first id-bearing block, got: {block}"
     );
     // The unrelated ordinary tool result must not fabricate a subagent entry.

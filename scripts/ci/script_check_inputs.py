@@ -94,12 +94,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "dashboard/package-lock.json",
         "dashboard/pnpm-lock.yaml",
     ),
-    "hrot transition sender surface": (
-        "scripts/check_hrot_sender_surface.py",
-        "scripts/check_o_shadow_write_zero.py",
-        "tests/test_hrot_sender_surface.py",
-        *RUST_SCAN_INPUTS,
-    ),
     "Destructive call-site per-file ratchet (#5071 T3-A4)": (
         "scripts/check_destructive_call_site_ratchet.py",
         "scripts/ci/tmux_boundary.py",
@@ -124,7 +118,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/crate_split/cfg_test_attach.tsv",
         "scripts/crate_split/extract_cfg_test_attach.py",
         "tests/test_crate_cfg_test.py",
-        "tests/fixtures/herdr_writer/**",
         "crates/**",
         *RUST_SCAN_INPUTS,
     ),

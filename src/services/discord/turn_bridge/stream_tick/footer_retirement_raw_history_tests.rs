@@ -5,7 +5,11 @@ use crate::services::discord::turn_bridge::stream_tick::{
     provider_output_guard_test_support::CapturingGateway,
     runtime,
 };
-use crate::services::discord::{SharedData, gateway::TurnGateway, inflight::InflightTurnState};
+use crate::services::discord::{
+    SharedData,
+    gateway::{DiscordGateway, TurnGateway},
+    inflight::InflightTurnState,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{BodyClaim, test_override};
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -56,13 +60,8 @@ async fn drive(
     let (mut tool, mut prev_tool, mut tool_name, mut tool_summary) = (tool, None, None, None);
     let (mut tool_used, mut post_tool, mut frozen, mut tmux_offset) =
         (tool.is_some(), false, Vec::new(), None);
-    let (
-        mut watcher_channel,
-        mut watcher_owns,
-        mut watcher_available,
-        mut watcher_pin,
-        mut standby,
-    ) = (channel, false, false, None, false);
+    let (mut watcher_channel, mut watcher_owns, mut watcher_available, mut standby) =
+        (channel, false, false, false);
     let (mut panel, mut generation, mut expected_message) = (None, 0, (18, 0));
     let (mut pending, mut created, mut pending_open, mut pending_retarget, mut active) =
         (None, None, None, None, None);
@@ -106,7 +105,7 @@ async fn drive(
         watcher_owner_channel_id: &mut watcher_channel,
         watcher_owns_assistant_relay: &mut watcher_owns,
         watcher_relay_available_for_turn: &mut watcher_available,
-        watcher_delivery_pin: &mut watcher_pin,
+
         standby_relay_owns_output: &mut standby,
         status_panel_msg_id: &mut panel,
         status_panel_generation: &mut generation,
@@ -162,11 +161,12 @@ async fn failed_rollover_records_the_freeze_and_restored_body_but_not_the_anchor
     ])
     .await;
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let gateway =
-        crate::services::discord::tui_prompt_relay::bridge_gateway::terminal_notice_test_gateway(
-            Arc::new(observation::client(&mock)),
-            shared.clone(),
-        );
+    let gateway = Arc::new(DiscordGateway::new(
+        Arc::new(observation::client(&mock)),
+        shared.clone(),
+        ProviderKind::Claude,
+        None,
+    ));
     drive(
         shared,
         &ProviderKind::Claude,

@@ -26,6 +26,7 @@ pub fn hash(token: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 pub enum PairingState {
     Pending,
     Approved,
@@ -37,6 +38,7 @@ pub enum PairingState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 pub enum DmState {
     Pending,
     Sent,
@@ -44,6 +46,7 @@ pub enum DmState {
 }
 
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 pub struct Pairing {
     pub pairing_id: Uuid,
     pub display_code: String,

@@ -38,7 +38,7 @@ impl<'a> TurnSettings<'a> {
     }
 
     fn compare(&self, nonce: &str) -> Result<(), LaunchOptionsMismatch> {
-        evidence::judge_snapshot(self.logical, &self.snapshot, Some(nonce))
+        evidence::judge_snapshot(self.logical, &self.snapshot, nonce)
             .inspect_err(|why| why.log(self.logical, "Codex Herdr cannot reuse this execution"))
     }
 
@@ -51,6 +51,9 @@ impl<'a> TurnSettings<'a> {
         &self,
         record: &'r HostedExecution,
     ) -> Result<Option<Replacement<'r>>, String> {
+        if record.external().is_some() {
+            return Ok(None);
+        }
         match self.compare(&record.execution_nonce) {
             Ok(()) => Ok(None),
             Err(LaunchOptionsMismatch::Foreign) => {

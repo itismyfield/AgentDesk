@@ -14,6 +14,8 @@ use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 
 struct RetiredCodex {
+    _hosts: crate::config::session_hosts::ForcedSessionHosts,
+    socket: HerdrRig,
     rig: Rig,
     key: String,
     execution: HostedExecution,
@@ -32,10 +34,20 @@ impl RetiredCodex {
             live,
         )
         .await;
+        let socket = HerdrRig::start();
+        rig.config
+            .session_hosts
+            .herdr
+            .endpoints
+            .values_mut()
+            .next()
+            .unwrap()
+            .socket_path = socket.socket().into();
         let agent = &mut rig.config.agents[0];
         agent.provider = "codex".into();
         let channel = agent.channels.get("claude").unwrap().clone();
         agent.channels = crate::config::AgentChannels::new().with("codex", channel);
+        let hosts = crate::config::session_hosts::force_config_for_test(&rig.config);
         crate::config_live_reload::install(rig.config.clone());
         std::fs::write(
             crate::runtime_layout::config_file_path(rig.root.path()),
@@ -93,6 +105,8 @@ impl RetiredCodex {
             std::fs::write(path, value).unwrap();
         }
         Self {
+            _hosts: hosts,
+            socket,
             rig,
             key,
             execution,
@@ -144,16 +158,12 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
     let channel = rig.channel;
     let provider = ProviderKind::Codex;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
-    // Both presence and cleanup use the default socket under the fixture's isolated TMUX_TMPDIR.
-    let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
-    let trace = ChannelProbeTrace::new(channel.get());
     let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
-    let socket = HerdrRig::start();
+    let socket = &fixture.socket;
     let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
     let _registry = socket.registry_as_on_this_thread(
         &endpoint.execution_node,
         &endpoint.key,
-        &endpoint.socket_path,
         &endpoint.herdr_session,
     );
     let input = queued_input();
@@ -222,7 +232,7 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
         assert_eq!(after.reason, "no_session");
         assert_eq!(
             fixture.current().await,
-            HostedRecord::Known(fixture.execution.clone())
+            HostedRecord::Known(Box::new(fixture.execution.clone()))
         );
         let taken = crate::services::discord::mailbox_take_next_automatic_intervention(
             &rig.shared,
@@ -253,7 +263,6 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
             "the drained input must leave the durable queue"
         );
     });
-    assert!(trace.calls() > 0, "the real absence inventory gate ran");
     let logical = &fixture.execution.owner.logical_key;
     assert!(!marker_path(logical, tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT).exists());
     assert_eq!(
@@ -279,8 +288,12 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
     let parent = id + 10_000;
     let mut fixture = RetiredCodex::new(id).await;
     let rig = &mut fixture.rig;
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+    let _hosts = crate::config::session_hosts::force_at_for_test(
+        Some("test-node"),
+        &[(parent, "test-node")],
+        fixture.socket.socket(),
+        None,
+    );
     let _relation = force_relation_for_test(id, Relation::Child { parent });
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
@@ -335,19 +348,6 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
         tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
     ))
     .unwrap();
-    let unreadable =
-        crate::services::platform::tmux::session_inventory::test_support::ChannelCommand::new(
-            id,
-            "/bin/false".into(),
-        );
-    assert_eq!(
-        activity_now(&rig.shared, &provider, rig.channel)
-            .await
-            .reason,
-        "session_probe_failed"
-    );
-    assert!(take().await.intervention.is_none());
-    drop(unreadable);
     let ready = reading_now(&rig.shared, &provider, rig.channel).await;
     assert_eq!(
         (ready.observed.activity, ready.observed.reason),

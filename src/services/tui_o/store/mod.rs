@@ -101,6 +101,7 @@ pub enum InitOrigin {
     /// A Claude takeover of a transcript bound before its first output; turn mode waits for that
     /// execution to end.
     LateClaudeTakeover,
+    ExternalAdopted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +150,10 @@ impl StoreError {
             detail,
             io: None,
         })
+    }
+
+    pub(in crate::services::tui_o) fn would_block(&self) -> bool {
+        matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
     }
 }
 
@@ -262,7 +267,11 @@ impl OStore {
         let empty = init.sources.iter().all(|source| source.delivery_start == 0);
         let prelaunch = init.initial_binding_seq.is_some() && empty;
         match origin {
-            Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) => {}
+            Ok(
+                InitOrigin::LateCodexTakeover
+                | InitOrigin::LateClaudeTakeover
+                | InitOrigin::ExternalAdopted,
+            ) => {}
             Ok(InitOrigin::Fresh) if prelaunch => {}
             _ => return,
         }

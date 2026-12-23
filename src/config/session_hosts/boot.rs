@@ -4,11 +4,9 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndpointMode {
-    #[default]
-    LegacyDedicated,
     UserDefault,
 }
 
@@ -37,7 +35,6 @@ pub struct HerdrSection {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointConfig {
-    #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub mode: EndpointMode,
     pub execution_node: String,
     #[serde(default)]
@@ -108,14 +105,6 @@ pub(crate) fn recorded_channel_endpoint(
 ) -> Option<ChannelEndpoint> {
     with_boot(|boot| {
         let boot = boot?;
-        if boot
-            .config()
-            .tmux_channels
-            .iter()
-            .any(|id| id.parse() == Ok(channel))
-        {
-            return None;
-        }
         let endpoint = boot.herdr_endpoint(channel).or_else(|| {
             (logical_channel != channel)
                 .then(|| boot.herdr_endpoint(logical_channel))

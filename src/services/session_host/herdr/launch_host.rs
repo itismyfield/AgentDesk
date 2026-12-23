@@ -1,5 +1,3 @@
-//! Socket launch adapter; legacy E7 and user-default permits remain separate.
-
 mod placement;
 
 use super::policy::grant_store::GrantRestoration;
@@ -7,7 +5,6 @@ use super::policy::permit::{
     CreatePermit, ExistingMutationEvidence, ExistingMutationPermit, LaunchAdmissionGrant,
 };
 use super::policy::{LocalChecker, PeerSource, ProofCache, Unverified, peer::SocketPeerSource};
-use crate::config::session_hosts::EndpointMode;
 use crate::services::herdr_launch::policy::{PermitFuture, UserDefaultCreateRequest};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -17,7 +14,7 @@ use std::time::Duration;
 
 use super::contract::{self, CreatedPane, HerdrTransport, ServerWitness, WriteAdmission};
 use super::model::{HerdrCall, HerdrEndpoint, HerdrRequest, LAUNCH_TOKEN};
-use super::observe::{self, RESTORE_RESUME_NOT_OFF, RestoreResume, RestoreUnverified};
+use super::observe::RestoreUnverified;
 use super::pane_probe::{
     self, EvidenceGap, HostOs, PROVIDER_WINDOW, PaneProcesses, ProbeRequest, ProcessOs,
 };
@@ -26,8 +23,8 @@ use super::wire::LineJsonFraming;
 use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
 use crate::services::herdr_launch::unplaced::{ChannelPane, Residue, candidate_label};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
-    HerdrPlacement, launch_command_eligible, workspace_marker,
+    EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, HerdrPlacement,
+    launch_command_eligible, workspace_marker,
 };
 use crate::services::session_host::herdr_gate::residue;
 use crate::services::session_host::model::HostMutation;
@@ -64,7 +61,6 @@ pub struct SocketHerdrLaunchHost {
     grants: Mutex<GrantCache>,
     grant_store: super::policy::grant_store::FileGrantStore,
     next_id: AtomicU64,
-    read_restore: fn(&HerdrSocketTransport, &HerdrEndpoint) -> RestoreResume,
     os: Box<dyn ProcessOs>,
     provider_window: Duration,
 }
@@ -180,7 +176,6 @@ fn peer_source(socket: &Path, transport: &Arc<HerdrSocketTransport>) -> Arc<dyn 
     Arc::new(source)
 }
 
-/// The same peer source a launch host gives consent, for a one-off read-only probe of `socket`.
 pub(crate) fn probe_source(socket: &Path) -> Result<Arc<dyn PeerSource>, String> {
     let endpoint = HerdrEndpoint::new("probe", "probe", socket, "probe")
         .map_err(|error| format!("herdr probe socket {}: {error:?}", socket.display()))?;
@@ -229,7 +224,6 @@ impl SocketHerdrLaunchHost {
             grants: Mutex::new(grants),
             grant_store: super::policy::boot_grants::store(),
             next_id: AtomicU64::new(1),
-            read_restore: observe::read_restore_resume,
             os: Box::new(HostOs),
             provider_window: PROVIDER_WINDOW,
         }
@@ -285,6 +279,28 @@ impl SocketHerdrLaunchHost {
         (checked, observation)
     }
 
+    pub async fn admit_external(
+        &self,
+        launch: &HerdrLaunchEndpoint,
+        nonce: &str,
+        witness: &ServerWitness,
+    ) -> Result<LaunchAdmissionGrant, String> {
+        let proof = self.observe_policy(launch).await?;
+        let grant = CreatePermit::new(launch.clone(), proof)
+            .map_err(|why| format!("{why:?}"))?
+            .grant(nonce);
+        if grant.witness_for(launch, nonce) != Ok(witness) {
+            return Err("server changed while it was admitted".into());
+        }
+        Ok(grant)
+    }
+
+    pub async fn keep_grant(&self, grant: LaunchAdmissionGrant) -> Result<(), String> {
+        self.grants().save(grant.clone()).await?;
+        self.remember_grant(grant);
+        Ok(())
+    }
+
     /// Remember settled admission observations per server/config incarnation; strict targets
     /// still decide whether the observation actually proved this server's startup policy.
     pub async fn prepare_existing_policy(
@@ -293,9 +309,6 @@ impl SocketHerdrLaunchHost {
         nonce: &str,
     ) -> Result<(), Unverified> {
         let (endpoint, transport) = self.endpoint(launch).ok_or(Unverified::Peer)?;
-        if endpoint.mode() != EndpointMode::UserDefault {
-            return Ok(());
-        }
         let evidence = self.mutation_evidence(endpoint, nonce)?;
         let transport = transport.clone();
         let current = tokio::task::spawn_blocking(move || transport.server_witness())
@@ -383,10 +396,6 @@ impl SocketHerdrLaunchHost {
             })
             .and_then(|index| self.sources.get(index))
             .cloned()
-    }
-
-    pub fn consent_source(&self, endpoint: &HerdrLaunchEndpoint) -> Option<Arc<dyn PeerSource>> {
-        self.source(endpoint)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -526,15 +535,6 @@ impl SocketHerdrLaunchHost {
         self
     }
 
-    /// Test seam: replaces the E7 read every endpoint check goes through.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_read_restore_for_test(
-        &mut self,
-        read: fn(&HerdrSocketTransport, &HerdrEndpoint) -> RestoreResume,
-    ) {
-        self.read_restore = read;
-    }
-
     /// Test seam: replaces the process table and the provider window the pane probe reads.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_process_os_for_test(&mut self, os: Box<dyn ProcessOs>, window: Duration) {
@@ -554,32 +554,11 @@ impl SocketHerdrLaunchHost {
         self.endpoints.pop()
     }
 
-    /// Test seam: a create that skips the launch admission, as an admitted create runs.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn create_eligible_for_test(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.create_eligible(request)
-    }
-
     fn call(&self, request: HerdrRequest) -> HerdrCall {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         HerdrCall {
             id: format!("adk-launch-{id}"),
             request,
-        }
-    }
-
-    /// E7 read afresh, and it must name the server the caller's reading named: a new
-    /// server that also reads `Off` is not the one this launch was checked against.
-    fn still_off(
-        &self,
-        (endpoint, transport): &(HerdrEndpoint, Arc<HerdrSocketTransport>),
-        witness: &ServerWitness,
-    ) -> Result<(), String> {
-        match (self.read_restore)(transport, endpoint) {
-            RestoreResume::Off { witness: now } if now == *witness => Ok(()),
-            other => Err(format!(
-                "{RESTORE_RESUME_NOT_OFF}: {other:?}, checked {witness:?}"
-            )),
         }
     }
 
@@ -712,20 +691,6 @@ impl SocketHerdrLaunchHost {
             other => unconfirmed(format!("command input: {other:?}")),
         }
     }
-    fn create_eligible(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        self.create_checked(
-            PaneCommand {
-                placement: &request.placement,
-                endpoint: &request.endpoint,
-                label: &request.label,
-                nonce: &request.nonce,
-                cwd: &request.cwd,
-                command: &request.command,
-                witness: &request.restore_off_witness,
-            },
-            |configured, witness| self.still_off(configured, witness),
-        )
-    }
 }
 
 impl HerdrLaunchHost for SocketHerdrLaunchHost {
@@ -745,15 +710,10 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         }
     }
 
-    fn mode(&self, launch: &HerdrLaunchEndpoint) -> EndpointMode {
-        self.endpoint(launch)
-            .map_or(EndpointMode::LegacyDedicated, |(e, _)| e.mode())
-    }
-
     fn create_permit<'a>(&'a self, launch: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         Box::pin(async move {
-            if self.mode(launch) != EndpointMode::UserDefault {
-                return Err("endpoint mode is not user_default".into());
+            if self.endpoint(launch).is_none() {
+                return Err("endpoint is not configured".into());
             }
             // A start only makes a server answer; the policy below still decides the permit.
             super::autostart::spawn::ensure(launch).await;
@@ -841,22 +801,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         )
     }
 
-    fn restore_resume(&self, launch: &HerdrLaunchEndpoint) -> RestoreResume {
-        match self.endpoint(launch) {
-            Some((endpoint, transport)) => (self.read_restore)(transport, endpoint),
-            None => RestoreResume::Unverified(RestoreUnverified::NotBootstrapped),
-        }
-    }
-
-    /// Create, check the pane's cwd, read E7 again, then type the command with Enter, each
-    /// sent only to the server E7 named; the launch itself never removes or retries the pane.
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
-        if let Err(detail) = launch_command_eligible(&request.cwd, &request.command) {
-            return HerdrCreateOutcome::NotSent(detail);
-        }
-        self.create_eligible(request)
-    }
-
     /// The pane probe over the location's configured socket and this host's process table.
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         let location = &probe.location;
@@ -873,6 +817,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             return Err(EvidenceGap::UnknownEndpoint);
         };
         let request = ProbeRequest {
+            external: false,
             provider: &probe.provider,
             nonce: &probe.execution_nonce,
             launched_at: probe.launched_at,
@@ -885,8 +830,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         probed
     }
 
-    /// LegacyDedicated: a fresh E7 `Off` reading. UserDefault: the server execution `nonce`'s grant
-    /// or the startup proof admits, as for any write to an existing pane.
     fn unplaced_witness(
         &self,
         launch: &HerdrLaunchEndpoint,
@@ -894,12 +837,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
     ) -> Result<ServerWitness, String> {
         let configured = self.endpoint(launch).ok_or("endpoint is not configured")?;
         let (endpoint, transport) = configured;
-        if endpoint.mode() != EndpointMode::UserDefault {
-            return match (self.read_restore)(transport, endpoint) {
-                RestoreResume::Off { witness } => Ok(witness),
-                other => Err(format!("{RESTORE_RESUME_NOT_OFF}: {other:?}")),
-            };
-        }
         let evidence = self.mutation_evidence(endpoint, nonce);
         let evidence = evidence.map_err(|why| format!("mutation evidence: {why:?}"))?;
         let current = transport

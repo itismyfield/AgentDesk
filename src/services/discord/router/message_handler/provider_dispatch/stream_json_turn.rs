@@ -29,8 +29,6 @@ pub(in crate::services::discord::router::message_handler) struct AgyForeground {
     session_key: String,
     ready: Option<ReadyWriter>,
     imessage: Result<Option<ImessageSource>, &'static str>,
-    /// `None` starts the installed `agy acp`.
-    acp_launch: Option<agy_acp::Launch>,
 }
 
 #[derive(Clone)]
@@ -80,7 +78,6 @@ impl AgyForeground {
             // Writer selection supplies this permit once the agy reader is wired.
             ready: None,
             imessage: Ok(None),
-            acp_launch: None,
         })
     }
 
@@ -127,7 +124,6 @@ impl AgyForeground {
             imessage: exact
                 .then_some(Some(claim.source))
                 .ok_or("agy iMessage claim is not durable or exact"),
-            acp_launch: None,
         })
     }
 
@@ -194,26 +190,8 @@ fn execute_request(
     request: ProviderTurnRequest,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    if execution_plan(dialect, turn).driver == Driver::Acp
-        && let Some(input) = &turn.agy_foreground
-    {
-        if cfg!(unix) && input.acp_launch.is_none() {
-            return Err("agy recorded admission did not reach its writer".into());
-        }
-
-        let request = ProviderTurnRequest {
-            session: None,
-            ..request
-        };
-        let mut spool = input.reserve(turn, &request)?;
-        let acp = agy_acp::AcpTurn {
-            destination: turn.channel_id,
-            request,
-            shared_session: turn.session_id,
-            launch: input.acp_launch.clone(),
-            spool: spool.as_mut(),
-        };
-        return agy_acp::run_turn(acp, sender);
+    if execution_plan(dialect, turn).driver == Driver::Acp {
+        return Err("agy recorded admission did not reach its writer".into());
     }
     if matches!(dialect, StreamJsonDialectId::Agy)
         && let Some(input) = &turn.agy_foreground
@@ -249,11 +227,7 @@ fn acp_eligible(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool 
     matches!(dialect, StreamJsonDialectId::Agy)
         && turn.registration_origin == Some(false)
         && registered
-        && crate::services::agy_acp::plan::allows_input(
-            true,
-            turn.provider,
-            turn.dispatch_type.is_some(),
-        )
+        && crate::services::agy_acp::plan::allows_input(true, turn.provider, false)
 }
 
 pub(super) fn request(turn: &StreamingTurn<'_>) -> Result<ProviderTurnRequest, String> {

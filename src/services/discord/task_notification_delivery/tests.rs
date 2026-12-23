@@ -10,48 +10,106 @@ use super::response_chunks::{
 };
 use super::*;
 
+fn visible(content: &str) -> std::borrow::Cow<'_, str> {
+    crate::domain::outbound::alert_origin::strip_operational_alert_origin(content).0
+}
+
 #[test]
-fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
-    for (status, summary, expected) in [
-        (
-            "failed",
-            "Background command failed",
-            "-# ❌ Background command failed",
-        ),
-        ("stopped", "", "-# 🛑 Task stopped"),
-        ("completed", "", "-# ✅ Task completed"),
-        (
-            "completed",
-            "&lt;tool-use-id&gt; private",
-            "-# ✅ Task completed",
-        ),
-        ("", "", "-# 📋 Task notification"),
-        (
-            "completed",
-            "Background command &quot;two\nlines&quot; ``` done",
-            "-# ✅ Background command \"two lines\" ` ` ` done",
-        ),
+fn finished_background_notice_never_becomes_a_turn() {
+    const PROVIDER_BOT: u64 = 2002;
+    for (status, ending) in [
+        ("completed", "completed (exit code 0)"),
+        ("failed", "failed with exit code 1"),
+        ("killed", "was stopped"),
     ] {
         let event = TaskCardEvent::from_task_prompt(
+            4_912,
+            "claude",
+            "fixture",
+            &format!(
+                "<task-notification><task-id>t</task-id><status>{status}</status><summary>Background command \"short task\" {ending}</summary></task-notification>"
+            ),
+        );
+        for line in [event.footer_only_marker_content(), event.payload.render(1)] {
+            assert!(
+                !crate::services::discord::turn_admission::is_allowed_turn_sender(
+                    &[PROVIDER_BOT],
+                    None,
+                    PROVIDER_BOT,
+                    true,
+                    &line,
+                ),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
+    let event = |status: &str, summary: &str| {
+        TaskCardEvent::from_task_prompt(
             4912,
             "claude",
             "fixture",
             &format!(
                 "<task-notification><task-id>one</task-id><status>{status}</status><summary>{summary}</summary></task-notification>"
             ),
-        );
-        assert_eq!(event.footer_only_marker_content(), expected);
-    }
-    let event = TaskCardEvent::from_task_prompt(
-        4912,
-        "claude",
-        "fixture",
-        &format!(
-            "<task-notification><status>failed</status><summary>{}</summary></task-notification>",
-            "🦀".repeat(3000),
+        )
+    };
+    for (status, summary, expected) in [
+        (
+            "failed",
+            "Background command failed",
+            "-# ❌ Background command failed",
         ),
-    );
-    let marker = event.footer_only_marker_content();
+        (
+            "completed",
+            r#"Background command "빌드" completed (exit code 0)"#,
+            "-# ✅ 끝남 · 빌드",
+        ),
+        (
+            "killed",
+            r#"Background command "빌드" was stopped by Claude"#,
+            "-# 🛑 멈춤 · 빌드",
+        ),
+        ("stopped", "", "-# 🛑 작업 멈춤"),
+        ("completed", "", "-# ✅ 작업 완료"),
+        (
+            "completed",
+            "&lt;tool-use-id&gt; private",
+            "-# ✅ 작업 완료",
+        ),
+        ("", "", "-# 📋 작업 알림"),
+        (
+            "completed",
+            "Background command &quot;two\nlines&quot; ``` done",
+            "-# ✅ Background command \"two lines\" ` ` ` done",
+        ),
+    ] {
+        assert_eq!(
+            visible(&event(status, summary).footer_only_marker_content()),
+            expected
+        );
+    }
+    for (code, expected) in [
+        (1, "❌ 실패 · 빌드 (코드 1)"),
+        (139, "❌ 실패 · 빌드 (코드 139)"),
+        (130, "🛑 멈춤 · 빌드"),
+        (137, "🛑 멈춤 · 빌드"),
+        (143, "🛑 멈춤 · 빌드"),
+        (144, "🛑 멈춤 · 빌드"),
+    ] {
+        let summary = format!(r#"Background command "빌드" failed with exit code {code}"#);
+        let event = event("failed", &summary);
+        assert_eq!(
+            visible(&event.footer_only_marker_content()),
+            format!("-# {expected}")
+        );
+        assert_eq!(visible(&event.payload.render(1)), format!("-# {expected}"));
+    }
+    let marker = event("failed", &"🦀".repeat(3000)).footer_only_marker_content();
+    let marker = visible(&marker);
     assert!(marker.starts_with("-# ❌ "));
     assert_eq!(marker.lines().count(), 1);
     assert!(marker.chars().count() <= 603);
@@ -1168,15 +1226,19 @@ async fn durable_response_fence_is_exact_and_survives_stale_ownership_pg() {
     assert_eq!(watcher_existing.card_message_id, confirmed.message_id);
     assert_eq!(watcher_existing.event_key, delivered_event.event_key());
     assert_eq!(watcher_existing.card_bot_key, "notify");
-    let recovered_event = TaskCardEvent::from_recovered_terminal(
-        delivered_event.scope.channel_id,
-        &delivered_event.scope.provider,
-        &delivered_event.scope.session_key,
-        TaskNotificationKind::Background,
-        &turn_key,
-    );
-    assert_ne!(recovered_event.event_key(), delivered_event.event_key());
-    let recovered_event = recovered_event.with_persisted_event_key(&watcher_existing.event_key);
+    let mut recovered_scope = delivered_event.scope.clone();
+    recovered_scope.event_key = watcher_existing.event_key.clone();
+    let recovered_event = TaskCardEvent {
+        scope: recovered_scope,
+        task_id: None,
+        tool_use_id: None,
+        kind: TaskNotificationKind::Background.as_str().to_string(),
+        payload: TaskCardPayload::Task(super::super::tui_task_card::TaskNotification {
+            status: Some("completed".to_string()),
+            summary: Some("Recovered task completion".to_string()),
+            ..Default::default()
+        }),
+    };
     let ResponseDeliveryClaimOutcome::Owned(watcher_claim) = watcher_existing.outcome else {
         panic!("watcher must own the expired response claim")
     };
@@ -1186,9 +1248,6 @@ async fn durable_response_fence_is_exact_and_survives_stale_ownership_pg() {
             .is_err(),
         "the stale sink token must not commit the watcher-owned response"
     );
-    // Model the production UnknownReference branch after restart: repair must
-    // address the rich sink event row and use its persisted notify-bot pin,
-    // never the synthetic `turn:<response>` scope.
     let replacement = replace_confirmed_missing_card(
         Some(&pool),
         &clients,

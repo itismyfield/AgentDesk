@@ -482,7 +482,7 @@ mod tests {
                 AuthorityMarker::Rebind => assert!(durable.rebind_origin),
                 AuthorityMarker::Watcher => assert_eq!(
                     durable.effective_relay_owner_kind(),
-                    crate::services::discord::inflight::RelayOwnerKind::Watcher,
+                    crate::services::discord::inflight::RelayOwnerKind::Unknown,
                 ),
                 AuthorityMarker::Standby => assert_eq!(
                     durable.effective_relay_owner_kind(),

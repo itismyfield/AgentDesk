@@ -207,6 +207,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) notice_missing: std::collections::HashSet<UnitKey>,
     pub(super) boot: super::boot::Trace,
     pub(super) stale_backlog: Option<StaleProgress>,
+    pub(super) undecided: std::collections::HashSet<UnitKey>,
     pub(super) suspension: super::suspension::Suspension,
     channel: u64,
     store: ChannelStore,
@@ -271,6 +272,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             notice_missing: Default::default(),
             boot: super::boot::Trace::new(channel, None, 0, 0),
             stale_backlog: None,
+            undecided: Default::default(),
             suspension: super::suspension::Suspension::default(),
             channel,
             store,
@@ -482,6 +484,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             Some(detail) => Err(self.stop(WriterAlarm::LedgerViolation { detail })),
             None => {
                 if let Some((serial, msg_id)) = posted {
+                    self.alarms.unresolved_cleared(self.channel);
                     self.boot.posted(self.store.ledger(), serial, msg_id);
                     note_posted(self.channel, msg_id);
                     if let Some(piece) = self.store.ledger().piece(serial)

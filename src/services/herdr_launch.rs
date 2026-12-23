@@ -23,11 +23,8 @@ mod prepared;
 pub mod retire;
 pub mod retired_hold;
 pub mod runtime_marker;
-mod tmux_permit;
-pub use tmux_permit::TmuxCreatePermit;
 pub mod unplaced;
 
-use crate::config::session_hosts::EndpointMode;
 use policy::{LaunchGrantStore, PermitFuture, UserDefaultCreateRequest};
 
 use std::path::{Path, PathBuf};
@@ -50,8 +47,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
-pub(crate) use crate::services::session_host::RESTORE_RESUME_NOT_OFF;
-use crate::services::session_host::{self, EvidenceGap, HostKind, RestoreResume, ServerWitness};
+use crate::services::session_host::{self, EvidenceGap, HostKind, ServerWitness};
 use crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel;
 use crate::services::tui_o::store::OStore;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -63,8 +59,6 @@ pub use owner_port::OwnerPort;
 pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
 #[cfg(any(test, feature = "test-support"))]
 pub const ENDPOINT_MISSING_FOR_TEST: &str = ENDPOINT_MISSING;
-#[cfg(unix)]
-pub(crate) use tmux_permit::HERDR_NOT_ADMITTED;
 pub const RELAY_PLAN_DIFFERS: &str = "relay plan names another owner, kind or endpoint";
 /// The row kind of a channel's canonical owner: every launch but a planned relay's.
 const CHANNEL_OWNER: SessionIdentityKind = SessionIdentityKind::DiscordChannel;
@@ -114,8 +108,6 @@ pub fn o_writer_ready(channel: u64, kind: RuntimeHandoffKind) -> bool {
 /// O owns the channel's output, its writer accepts work, and its store holds a binding
 /// checkpoint, which only a found baseline or an applied binding writes; the store is not opened.
 fn o_ready_at(runtime_root: Option<&Path>, channel: u64, kind: RuntimeHandoffKind) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    READINESS_READS.with(|reads| reads.set(reads.get() + 1));
     o_owns_seeded(runtime_root, channel, kind, || writer_accepts(channel))
 }
 
@@ -145,19 +137,6 @@ fn writer_accepts(channel: u64) -> bool {
         return answer;
     }
     crate::services::tui_o::writer::host::channel_accepts(channel)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HerdrCreateRequest {
-    pub placement: HerdrPlacement,
-    pub endpoint: HerdrLaunchEndpoint,
-    /// Display label to set once the workspace records the execution token.
-    pub label: String,
-    pub nonce: String,
-    pub cwd: PathBuf,
-    pub command: String,
-    /// The server that read resume-on-restore off just before; only it may get the create.
-    pub restore_off_witness: ServerWitness,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,7 +175,6 @@ pub struct EvidenceProbe {
 
 /// Herdr calls of one launch. They run on a blocking thread with no DB transaction open.
 pub trait HerdrLaunchHost: Send + Sync {
-    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> EndpointMode;
     fn create_permit<'a>(&'a self, _: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         Box::pin(async { Err("user-default policy source unavailable".into()) })
     }
@@ -227,9 +205,6 @@ pub trait HerdrLaunchHost: Send + Sync {
         HerdrCreateOutcome::NotSent("user-default create adapter unavailable".into())
     }
 
-    /// A fresh read of the endpoint server's effective resume-on-restore; never cached.
-    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume;
-    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome;
     /// Root shell and provider of the pane as launch evidence, from reads only, or why not.
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap>;
     /// The server an unplaced launch's panes are read and removed on, under that endpoint's write
@@ -324,7 +299,6 @@ pub enum HerdrLaunchError {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static WRITER_ACCEPTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    static READINESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Stands in for the writer's readiness on this thread until dropped.
@@ -367,11 +341,6 @@ pub async fn retire_unsent_for_test(
     retire_unsent(pool, (owner, CHANNEL_OWNER), nonce, error).await
 }
 
-#[cfg(test)]
-pub(crate) fn readiness_reads_on_this_thread() -> usize {
-    READINESS_READS.with(std::cell::Cell::get)
-}
-
 /// An O store sealed over `channels` with no checkpoint yet, as a writer's first start leaves it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn o_store_for_test(
@@ -407,17 +376,6 @@ fn admit(endpoint: Option<&HerdrLaunchEndpoint>) -> Result<&HerdrLaunchEndpoint,
         .filter(|e| filled([&e.execution_node, &e.config_key, &e.herdr_session]))
         .filter(|e| Path::new(&e.socket_addr).is_absolute())
         .ok_or(HerdrLaunchError::Unsupported(ENDPOINT_MISSING))
-}
-
-/// E7: a server that resumes agents on restore could relaunch behind the stored execution.
-async fn restore_off_witness(
-    host: &Arc<dyn HerdrLaunchHost>,
-    endpoint: &HerdrLaunchEndpoint,
-) -> Option<ServerWitness> {
-    let endpoint = endpoint.clone();
-    on_blocking_thread(host, move |host| host.restore_resume(&endpoint))
-        .await?
-        .admitted_witness()
 }
 
 /// The initial create label and the legacy label for workspaces that predate launch metadata.
@@ -588,16 +546,6 @@ async fn launch_as(
         return Err(HerdrLaunchError::Unsupported(RELAY_PLAN_DIFFERS));
     }
     let preset_nonce = planned.map(RecordedStdio::nonce);
-    let mode = host.mode(&endpoint);
-    let admitted = if mode == EndpointMode::LegacyDedicated {
-        Some(
-            restore_off_witness(&host, &endpoint)
-                .await
-                .ok_or(HerdrLaunchError::Unsupported(RESTORE_RESUME_NOT_OFF))?,
-        )
-    } else {
-        None
-    };
     let owner = launch.owner;
     let fence = crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire_async(
         &owner.logical_key,
@@ -618,31 +566,25 @@ async fn launch_as(
         {
             return Err(HerdrLaunchError::Occupied(Some(record.state)));
         }
-        let witness = match admitted {
-            Some(witness) => witness,
-            None => {
-                let grant = host
-                    .grants()
-                    .load(&endpoint, &record.execution_nonce)
-                    .await
-                    .map_err(HerdrLaunchError::GrantUnavailable)?
-                    .ok_or_else(|| HerdrLaunchError::Prepare("pending grant missing".into()))?;
-                let granted = grant
-                    .witness_for(&endpoint, &record.execution_nonce)
-                    .map_err(|why| HerdrLaunchError::Prepare(format!("{why:?}")))?
-                    .clone();
-                let endpoint = endpoint.clone();
-                let current =
-                    on_blocking_thread(&host, move |host| host.current_witness(&endpoint)).await;
-                if current != Some(Ok(granted.clone())) {
-                    return Err(HerdrLaunchError::Prepare(
-                        "server_replaced: pending grant witness changed".into(),
-                    ));
-                }
-                host.remember_grant(grant);
-                granted
-            }
-        };
+        let grant = host
+            .grants()
+            .load(&endpoint, &record.execution_nonce)
+            .await
+            .map_err(HerdrLaunchError::GrantUnavailable)?
+            .ok_or_else(|| HerdrLaunchError::Prepare("pending grant missing".into()))?;
+        let granted = grant
+            .witness_for(&endpoint, &record.execution_nonce)
+            .map_err(|why| HerdrLaunchError::Prepare(format!("{why:?}")))?
+            .clone();
+        let endpoint = endpoint.clone();
+        let current = on_blocking_thread(&host, move |host| host.current_witness(&endpoint)).await;
+        if current != Some(Ok(granted.clone())) {
+            return Err(HerdrLaunchError::Prepare(
+                "server_replaced: pending grant witness changed".into(),
+            ));
+        }
+        host.remember_grant(grant);
+        let witness = granted;
         drop(fence);
         return probe_again(pool, (&owner, identity), record, location, witness, &host).await;
     }
@@ -661,15 +603,10 @@ async fn launch_as(
         HostedRecord::Known(record) => return Err(HerdrLaunchError::Occupied(Some(record.state))),
         HostedRecord::Unknown(_) => return Err(HerdrLaunchError::Occupied(None)),
     }
-    let create_permit = if mode == EndpointMode::UserDefault {
-        Some(
-            host.create_permit(&endpoint)
-                .await
-                .map_err(HerdrLaunchError::Prepare)?,
-        )
-    } else {
-        None
-    };
+    let create_permit = host
+        .create_permit(&endpoint)
+        .await
+        .map_err(HerdrLaunchError::Prepare)?;
     let expected_native = launch.expected_native_session_id.as_deref();
     #[cfg(unix)]
     let resume_start = codex_resume::prepare(
@@ -704,10 +641,7 @@ async fn launch_as(
         (&owner, &endpoint),
         &host,
         child.as_ref(),
-        create_permit
-            .as_ref()
-            .map(|permit| permit.witness())
-            .or(admitted.as_ref()),
+        Some(create_permit.witness()),
         (
             launch.resume,
             channel_id,
@@ -833,12 +767,7 @@ async fn launch_as(
         pool,
         (&owner, identity),
         &endpoint,
-        (
-            command,
-            relay,
-            placement,
-            parent_bound.map(|(_, peer)| peer),
-        ),
+        (command, relay, placement),
         &host,
         create_permit,
         (&in_flight, checked),
@@ -967,7 +896,7 @@ async fn retire_own_pending_as(
                 && record.execution_nonce == nonce
                 && record.location.as_ref() == placed
                 && record.expected.is_none()
-                && expected_pending.is_none_or(|expected| expected == record) =>
+                && expected_pending.is_none_or(|expected| *expected == **record) =>
         {
             if require_relay_inactive && owner.provider == "antigravity" {
                 #[cfg(unix)]
@@ -1183,7 +1112,7 @@ pub async fn parent_execution(
         {
             Ok(None)
         }
-        HostedState::Bound if record.expected.is_some() => Ok(Some(record)),
+        HostedState::Bound if record.expected.is_some() => Ok(Some(*record)),
         _ => Err("parent execution not verified".into()),
     }
 }
@@ -1408,7 +1337,7 @@ impl ChildLaunchPlan {
             HostedRecord::Known(record)
                 if record.state == HostedState::Retired
                     && record.owner == *owner
-                    && unsent.as_ref().is_none_or(|proof| &proof.record == record) => {}
+                    && unsent.as_ref().is_none_or(|proof| proof.record == **record) => {}
             _ => return Err("child predecessor is not eligible".into()),
         }
         let permit = if ready(channel, writer_kind(&owner.provider)) {

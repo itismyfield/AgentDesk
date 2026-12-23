@@ -292,6 +292,7 @@ impl LegacyPermit {
         state: &ForwardCallerContext,
         execution: &KillExecution,
         pool: &PgPool,
+        caller: forwarding::AuditCaller,
     ) -> Result<(), Reply> {
         if !execution.active() {
             return Err(changed());
@@ -363,7 +364,8 @@ impl LegacyPermit {
                 .sign(&serde_json::to_vec(&scope).map_err(|_| denied())?)
                 .as_ref(),
         );
-        let request = request
+        let request = caller
+            .forward(request)
             .header("content-type", FORWARD_MEDIA)
             .json(&Signed { scope, signature });
         Err(forwarding::forward_json_response(request, "force-kill", &target).await)

@@ -9,8 +9,8 @@ pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
 pub use runtime_settings::{
-    ExecutionIdentityMode, ProviderConfig, PublicationPermitMode, RelayVerdictSource,
-    RuntimeSettingsConfig, default_provider_tui_hosting,
+    ProviderConfig, PublicationPermitMode, RelayVerdictSource, RuntimeSettingsConfig,
+    default_provider_tui_hosting,
 };
 /// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -29,7 +29,7 @@ use agent_channels::{default_true, is_default};
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
 mod channel_alias;
-pub use channel_alias::resolve_channel_alias;
+pub use channel_alias::{channel_snowflake, resolve_channel_alias};
 pub mod runtime_profile;
 pub mod test_instance;
 pub use runtime_profile::{ClusterConfig, ClusterIntakeRoutingConfig, RuntimeProfile};
@@ -69,7 +69,7 @@ pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
 pub mod workspaces;
-pub use workspaces::{ProjectsConfig, WorkspaceConfig};
+pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
 
 /// The last validated daemon config; absent until boot installs it.
 /// This read never loads a file or installs fallback defaults.
@@ -173,8 +173,6 @@ pub struct Config {
 pub struct DataConfig {
     #[serde(default = "default_data_dir")]
     pub dir: PathBuf,
-    #[serde(default = "default_db_name")]
-    pub db_name: String,
 }
 
 enum_labels!(
@@ -368,73 +366,6 @@ mod runtime_hook_registry_config_tests {
     }
 
     #[test]
-    fn execution_identity_mode_defaults_legacy_and_round_trips() {
-        let default = RuntimeSettingsConfig::default();
-        assert_eq!(
-            default.execution_identity_mode,
-            ExecutionIdentityMode::Legacy
-        );
-        assert!(
-            !serde_yaml::to_string(&default)
-                .expect("serialize default runtime")
-                .contains("execution_identity_mode")
-        );
-
-        let absent: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(
-            absent.execution_identity_mode,
-            ExecutionIdentityMode::Legacy
-        );
-        assert!(
-            !absent
-                .execution_identity_mode
-                .records_identity_observations()
-        );
-        assert!(
-            !absent
-                .execution_identity_mode
-                .denies_on_incarnation_mismatch()
-        );
-        // #5399: the default consumes no comparison, so it reads no marker.
-        assert!(!absent.execution_identity_mode.consults_spawn_nonce());
-        assert!(
-            ExecutionIdentityMode::Observe.consults_spawn_nonce()
-                && ExecutionIdentityMode::Enforce.consults_spawn_nonce(),
-            "a mode that counts or refuses must keep its read"
-        );
-        assert!(is_default(&absent));
-
-        for mode in [
-            ExecutionIdentityMode::Legacy,
-            ExecutionIdentityMode::Observe,
-            ExecutionIdentityMode::Enforce,
-        ] {
-            let yaml = format!(
-                "execution_identity_mode: {}\n",
-                serde_yaml::to_value(mode)
-                    .expect("serialize mode")
-                    .as_str()
-                    .expect("mode serializes as a string")
-            );
-            let parsed: RuntimeSettingsConfig =
-                serde_yaml::from_str(&yaml).expect("parse execution identity mode");
-            assert_eq!(parsed.execution_identity_mode, mode);
-            assert_eq!(
-                is_default(&parsed),
-                mode == ExecutionIdentityMode::Legacy,
-                "a non-Legacy mode must keep the runtime section serialized"
-            );
-            assert_eq!(
-                serde_yaml::from_str::<RuntimeSettingsConfig>(
-                    &serde_yaml::to_string(&parsed).expect("serialize runtime")
-                )
-                .expect("reparse runtime"),
-                parsed
-            );
-        }
-    }
-
-    #[test]
     #[rustfmt::skip]
     fn publication_permit_modes_are_additive_and_default_legacy() {
         let default = RuntimeSettingsConfig::default();
@@ -571,14 +502,6 @@ fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("agentdesk")
 }
-fn default_db_name() -> String {
-    // Post-Postgres-cutover the canonical database name is used only by the
-    // doctor's legacy on-disk artifact checks (see
-    // `src/cli/doctor/orchestrator.rs::stale_zero_byte_db_candidates`). The
-    // `.db` extension matches the candidates the doctor already scans for
-    // and avoids legacy SQLite filename literals in production sources.
-    "agentdesk.db".into()
-}
 fn default_cluster_heartbeat_interval_secs() -> u64 {
     10
 }
@@ -675,7 +598,6 @@ impl Default for DataConfig {
     fn default() -> Self {
         Self {
             dir: default_data_dir(),
-            db_name: default_db_name(),
         }
     }
 }

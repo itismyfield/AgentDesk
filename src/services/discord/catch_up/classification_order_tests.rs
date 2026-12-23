@@ -211,8 +211,16 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
 fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
     use CatchUpClassification::NotAllowed;
 
+    let finished =
+        crate::services::discord::task_notification_delivery::TaskCardEvent::from_task_prompt(
+            4_912,
+            "claude",
+            "fixture",
+            "<task-notification><task-id>t</task-id><status>completed</status><summary>Background command \"short task\" completed (exit code 0)</summary></task-notification>",
+        )
+        .footer_only_marker_content();
     for (text, age_secs) in [
-        "-# ✅ Background command \"short task\" completed (exit code 0)",
+        finished.as_str(),
         "-# ⌨️ first \\*\\*bold\\*\\*\n-# second\n-# third",
         "-# ⌨️ tui direct input\n```\nfirst **bold**\nsecond\nthird\n```",
     ]
@@ -319,7 +327,7 @@ type ScriptedHistoryFetches = Mutex<VecDeque<Result<Vec<serenity::Message>, Stri
 
 struct TestCatchUpApi {
     http: Option<Arc<serenity::Http>>,
-    expired: Mutex<Vec<(ChannelId, usize)>>,
+    expired: Mutex<Vec<(ChannelId, u64)>>,
     current_user_id: Option<u64>,
     messages: Vec<serenity::Message>,
     phase2_messages: Option<Vec<serenity::Message>>,
@@ -465,8 +473,13 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         })
     }
 
-    fn agy_expired(&self, channel: ChannelId, count: usize) -> BoxFuture<'_, ()> {
-        Box::pin(async move { self.expired.lock().unwrap().push((channel, count)) })
+    fn reply_to_expired<'a>(&'a self, original: &'a serenity::Message) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.expired
+                .lock()
+                .unwrap()
+                .push((original.channel_id, original.id.get()))
+        })
     }
 
     fn record_too_old_dead_letter<'a>(
@@ -1323,7 +1336,10 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     for _ in 0..2 {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
         assert_eq!(queued_sources(&shared, channel).await, [pending]);
-        assert_eq!(*api.expired.lock().unwrap(), [(channel, 2)]);
+        assert_eq!(
+            *api.expired.lock().unwrap(),
+            [(channel, expired.get()), (channel, expired_again.get())]
+        );
         assert_eq!(
             api.dead_letters.lock().unwrap()[0].message_id,
             Some(expired.to_string())

@@ -2,7 +2,7 @@
 
 Base: `08ee40ee4e9be20a4be7a9322a7e632b7ded77bc`.
 The issue's measured revision `54cee749fefe691d992d5a9f8abebf6377b0be42`
-has identical versions of `rehydration.rs`, `codex_tui_restore.rs`,
+has identical versions of `rehydration.rs`, [T3 이전 codex tui restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/codex_tui_restore.rs),
 `guarded_persist.rs`, and `tui_prompt_dedupe/runtime_binding.rs`.
 
 The periodic caller is `codex_idle_rollout::spawn_codex_idle_rollout_relay`.
@@ -20,7 +20,7 @@ source binding. Therefore the issue's observed log frequency alone does not
 establish a durable row deletion or prove the cause of `Missing`.
 
 The direct-resume helper is consumed by startup recovery in
-`watchers/lifecycle/restore.rs`. A live, unpaused watcher with the same output
+[T3 이전 restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/restore.rs). A live, unpaused watcher with the same output
 path is skipped before its commit step. At commit,
 `try_claim_watcher_for_host` atomically refuses an existing equivalent
 watcher; a paused/cancelled watcher or a changed output path can cancel and

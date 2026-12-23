@@ -1,17 +1,16 @@
 //! A user clear commits in memory whatever its writes do, and reports what did not land.
+use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
-use super::{
-    ClearReport, clear_channel_session_state, clear_channel_session_state_with_session_key,
-};
+use super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{DiscordSession, SharedData, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
-use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
+use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 pub(super) const SESSION_ID: &str = "provider-session-6233";
 const CHANNEL_NAME: &str = "adk-6233-clear-persist";
@@ -19,19 +18,8 @@ const CHANNEL_NAME: &str = "adk-6233-clear-persist";
 fn queued(message_id: u64) -> Intervention {
     Intervention {
         author_id: UserId::new(1),
-        author_is_bot: false,
-        message_id: MessageId::new(message_id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(message_id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: "restored backlog".to_string(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(message_id)
     }
 }
 
@@ -85,10 +73,7 @@ async fn clear(
     channel_id: ChannelId,
 ) -> anyhow::Result<ClearReport> {
     let http = Arc::new(serenity::Http::new(""));
-    clear_channel_session_state_with_session_key(
-        &http, shared, provider, channel_id, "/clear", None,
-    )
-    .await
+    clear_channel_session_state(&http, shared, provider, channel_id, "/clear").await
 }
 
 pub(super) async fn session_state(
@@ -373,25 +358,12 @@ pub(super) async fn trap_boundary_writes(pool: &sqlx::PgPool, trap: Trap) {
 
 const RETRY_LANDED: &str = "⚠️ 일부 저장이 처음에 실패했지만 재시도로 완료했어요.";
 
-/// A boundary that fails twice still leaves the session reset and the process ended; one that
-/// lands on its retry says so; a pool that cannot even begin a transaction is one more failed write.
 #[test]
-fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() {
+fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
     let root = tempfile::tempdir().expect("scratch runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    #[cfg(unix)]
-    let _tmux = crate::services::discord::health::test_support::MissingSessionTmux::new_after_shared_test_env_lock();
-    let provider = ProviderKind::Claude;
+    let provider = ProviderKind::Antigravity;
     let channel_id = ChannelId::new(6_233_106);
-    let session_name = provider.build_tmux_session_name(CHANNEL_NAME);
-    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::services::session_backend::insert_process_session(
-        session_name.clone(),
-        crate::services::session_backend::SessionHandle::TestProcess {
-            pid: 6_233_106,
-            alive: alive.clone(),
-        },
-    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -426,10 +398,6 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         );
         assert_eq!(queue_len(&shared, channel_id).await, 0);
         assert_eq!(session_state(&shared, channel_id).await, (None, true));
-        assert!(
-            !alive.load(Ordering::SeqCst),
-            "the managed process is reset"
-        );
         assert!(boundary_rows(&pool, channel_id).await.is_empty());
         assert_eq!(soft_clear_notifications(&pool, channel_id).await, 0);
 
@@ -451,6 +419,18 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         let unreachable =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(closed));
         seed_session(&unreachable, channel_id).await;
+        #[cfg(unix)]
+        let _rest = {
+            use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+            let mock = discord_mock::DiscordMockState::new();
+            mock.allow_guild_channel(channel_id.get(), CHANNEL_NAME);
+            let (proxy, _, _) = discord_mock::start(mock).await;
+            let text_channel_read = serenity::HttpBuilder::new("test-token")
+                .proxy(proxy)
+                .ratelimiter_disabled(true)
+                .build();
+            crate::services::discord::rest_for_test(Arc::new(text_channel_read))
+        };
         let report = clear(unreachable.clone())
             .await
             .expect("a clear always commits");
@@ -460,7 +440,6 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         pool.close().await;
         db.drop().await;
     });
-    crate::services::session_backend::remove_process_session(&session_name);
 }
 
 #[cfg(unix)]

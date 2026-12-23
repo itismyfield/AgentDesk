@@ -1,4 +1,4 @@
-use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
+use crate::services::provider::ProviderKind;
 
 pub(in crate::services::discord) const DISCORD_CHANNEL_IDENTITY_KIND: &str = "discord_channel";
 pub(in crate::services::discord) const SCHEDULED_SNAPSHOT_IDENTITY_KIND: &str =
@@ -35,15 +35,6 @@ pub(in crate::services::discord) fn identity_for_session_key<'a>(
 pub(super) fn thread_channel_id(channel_name: &str) -> Option<u64> {
     let (_, id) = crate::services::provider::parse_thread_channel_name(channel_name)?;
     id.parse().ok()
-}
-
-pub(super) fn thread_channel_id_for_watched_session(
-    provider: &ProviderKind,
-    tmux_session_name: &str,
-) -> Option<u64> {
-    let (_, channel) = parse_provider_and_channel_from_tmux_name(tmux_session_name)
-        .filter(|(observed, _)| observed == provider)?;
-    thread_channel_id(&channel)
 }
 
 #[cfg(test)]
@@ -113,29 +104,6 @@ mod tests {
             identity_for_session_key(key, &ProviderKind::Claude, "discord_0123456789abcdef", true)
                 .expect("namespaced locator matches");
         assert_eq!(identity.identity_kind, SCHEDULED_SNAPSHOT_IDENTITY_KIND);
-    }
-
-    #[test]
-    fn watcher_thread_id_requires_a_provider_matched_legacy_thread_segment() {
-        let codex = super::ProviderKind::Codex;
-        for (name, expected) in [
-            ("dm-100000000000000081", None),
-            ("lane-100000000000000081", None),
-            ("lane-t100000000000000081", Some(100000000000000081)),
-        ] {
-            let session = codex.build_tmux_session_name(name);
-            assert_eq!(
-                super::thread_channel_id_for_watched_session(&codex, &session),
-                expected
-            );
-            assert_eq!(
-                super::thread_channel_id_for_watched_session(
-                    &super::ProviderKind::Claude,
-                    &session
-                ),
-                None
-            );
-        }
     }
 }
 

@@ -3,7 +3,7 @@ pub use super::missing::read_missing_producer;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::binding::{
-    BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
+    BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget, ChannelBindingLog,
 };
 use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 
@@ -35,17 +35,52 @@ pub async fn wait_for_missing_evidence(
     claim.release();
 }
 
-pub async fn wait_metadata(
-    store: &ChannelStore,
-    alarms: &impl AlarmSink,
-    stopping: &watch::Receiver<bool>,
-) -> bool {
-    match super::fresh_input::wait_metadata(store, alarms, stopping).await {
-        Ok(ready) => ready,
-        Err(reason) => {
-            super::hold(alarms, store.init().channel, reason);
-            false
-        }
+#[derive(Default)]
+pub struct BindingLogHost {
+    pub posts: Arc<Posts>,
+    pub alarms: Alarms,
+}
+
+impl HostIo for BindingLogHost {
+    type Port = Posts;
+    type Lease = AnyLease;
+    type Alarms = Alarms;
+    type Bindings = ChannelBindingLog;
+
+    fn port(&self) -> impl Future<Output = Arc<Posts>> + Send {
+        std::future::ready(Arc::clone(&self.posts))
+    }
+
+    fn lease(&self) -> AnyLease {
+        AnyLease
+    }
+
+    fn alarms(&self) -> Alarms {
+        self.alarms.clone()
+    }
+
+    fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<ChannelBindingLog> {
+        Arc::new(ChannelBindingLog::new(channel, provider))
+    }
+
+    fn activation_facts(
+        &self,
+        _: u64,
+        _: ShadowProvider,
+    ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
+        std::future::ready(Ok(Default::default()))
+    }
+
+    fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
+        Ok(Custody::Free)
+    }
+
+    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    fn relaying(&self, _: u64) -> bool {
+        false
     }
 }
 
@@ -177,6 +212,7 @@ pub struct TestHost {
     /// Legacy's mailbox work and watcher emission for every channel; idle by default.
     pub(crate) busy: std::sync::atomic::AtomicBool,
     pub(crate) relaying: std::sync::atomic::AtomicBool,
+    pub permit: Mutex<Option<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>>>,
 }
 
 impl TestHost {
@@ -198,6 +234,7 @@ impl TestHost {
             custody: Mutex::default(),
             busy: Default::default(),
             relaying: Default::default(),
+            permit: Mutex::default(),
         })
     }
 }
@@ -210,6 +247,14 @@ impl HostIo for TestHost {
 
     fn port(&self) -> impl Future<Output = Arc<Posts>> + Send {
         std::future::ready(Arc::clone(&self.posts))
+    }
+
+    fn execution_permit(
+        &self,
+        _: u64,
+    ) -> Option<Result<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>, String>>
+    {
+        locked(&self.permit).clone().map(Ok)
     }
 
     fn lease(&self) -> AnyLease {

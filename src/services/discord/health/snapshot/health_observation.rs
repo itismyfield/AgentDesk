@@ -20,6 +20,8 @@ use super::super::{HealthRegistry, ProviderEntry};
 use super::{
     DiscordHealthSnapshot, HealthStatus, relay_active_turn, trace_relay_health_classification,
 };
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::hold_once;
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
@@ -285,12 +287,10 @@ pub(super) async fn channel_entries<'s>(
             };
             #[cfg(unix)]
             let reachability = relay_verdict.report();
-            // Only a legacy relay-stall candidate needs a live pane observation.
             let can_be_desynced = session.desynced;
             if can_be_desynced
                 && !binding_stall::o_owns(channel.get())
                 && let Some(name) = relay_health.tmux_session.as_deref()
-                && crate::services::discord::host_liveness::local_tmux(name, None)
                 && Instant::now() < deadline
             {
                 relay_health.tmux_alive = timeout_at(
@@ -309,6 +309,8 @@ pub(super) async fn channel_entries<'s>(
                 has_cancel_token: mailbox_has_cancel_token,
                 // The owner's queue, as a cancel's `queued_remaining` counts it.
                 queue_depth: snapshot.queue_depth(),
+                #[cfg(unix)]
+                front_wait: hold_once::front_wait(snapshot, channel.get()),
                 queue_holds_input: queue_holds_input(
                     held.as_ref().and_then(Option::as_ref),
                     channel,
@@ -396,6 +398,8 @@ pub(super) async fn relay_thread_proof_for_channel(
     current_channel_has_live_evidence: bool,
     deadline: Option<Instant>,
 ) -> (RelayThreadProofSnapshot, Option<MailboxObservationFailure>) {
+    use crate::services::session_host::thread_host::{Execution, current_execution_cached};
+
     let (thread_channel_id, parent_channel_id) = super::thread_pair(shared, channel_id);
 
     let mut unanswered = None;
@@ -409,7 +413,10 @@ pub(super) async fn relay_thread_proof_for_channel(
             match thread_mailbox {
                 Ok(thread_mailbox) => {
                     thread_mailbox.cancel_token.is_some()
-                        || shared.tmux_watchers.contains_key(&thread_channel)
+                        || matches!(
+                            current_execution_cached(thread_channel.get()),
+                            Execution::Herdr(_)
+                        )
                 }
                 // An unanswered read proves nothing either way, so it cannot make the proof stale.
                 Err(failure) => {

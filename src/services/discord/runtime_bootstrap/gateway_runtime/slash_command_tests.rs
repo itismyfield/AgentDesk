@@ -544,7 +544,7 @@ fn registered_cwd_autocomplete_only_shows_the_authorized_current_channel() {
 
 #[test]
 fn registered_session_autocomplete_reads_scoped_transcripts_and_caps_results_pg() {
-    isolated(session_catalog_fixture(Network::default(), false));
+    isolated(session_catalog_fixture(Network::default(), false, false));
 }
 
 #[test]
@@ -555,10 +555,17 @@ fn slow_session_discovery_returns_partial_results_before_the_shared_deadline_pg(
             ..Default::default()
         },
         true,
+        false,
     ));
 }
 
-async fn session_catalog_fixture(network: Network, slow: bool) {
+#[cfg(unix)]
+#[test]
+fn registered_resume_autocomplete_finds_nameless_herdr_channel_by_row_identity_pg() {
+    isolated(session_catalog_fixture(Network::default(), false, true));
+}
+
+async fn session_catalog_fixture(network: Network, slow: bool, hosted: bool) {
     let database = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
     let root = tempfile::tempdir().unwrap();
@@ -606,9 +613,57 @@ async fn session_catalog_fixture(network: Network, slow: bool) {
     )
     .await
     .unwrap();
-    sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, cwd) VALUES ($1, 'claude', 'disconnected', $2, $3)")
-            .bind(key).bind(discord_mock::CHANNEL_ID.to_string()).bind(cwd.to_str().unwrap())
-            .execute(&pool).await.unwrap();
+    let _hosts = hosted.then(|| {
+        crate::config::session_hosts::force_for_test(
+            Some("resume-autocomplete-node"),
+            &[(discord_mock::CHANNEL_ID, "resume-autocomplete-node")],
+        )
+    });
+    if hosted {
+        crate::services::discord::inflight::seed_session_row_hashed(
+            &pool,
+            &key,
+            discord_mock::CHANNEL_ID,
+            &data.shared.token_hash,
+            None,
+        )
+        .await;
+        sqlx::query("UPDATE sessions SET cwd = $2, status = 'disconnected' WHERE session_key = $1")
+            .bind(&key)
+            .bind(cwd.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        data.shared.core.lock().await.sessions.clear();
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        assert!(
+            crate::services::discord::adk_session::build_adk_session_key(
+                &data.shared,
+                channel,
+                &data.provider,
+                None
+            )
+            .await
+            .is_none()
+        );
+        assert_eq!(
+            crate::services::discord::session_locator::current_row(
+                &pool,
+                &data.shared.token_hash,
+                &data.provider,
+                channel.get()
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+            key
+        );
+    } else {
+        sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, cwd) VALUES ($1, 'claude', 'disconnected', $2, $3)")
+                .bind(key).bind(discord_mock::CHANNEL_ID.to_string()).bind(cwd.to_str().unwrap())
+                .execute(&pool).await.unwrap();
+    }
     let rig = Rig::network("example-cc", network).await;
     let _delay = slow.then(|| {
         crate::services::session_resume::catalog::delay_previews_for_tests(
@@ -759,7 +814,6 @@ mod usage_footer_tests;
 
 const EFFORT_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
-/// Local TUI hosting for both providers and a Codex home whose metadata lists three models.
 fn effort_fixture(work: impl std::future::Future<Output = ()>) {
     let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
@@ -778,7 +832,13 @@ fn effort_fixture(work: impl std::future::Future<Output = ()>) {
         let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         let _home = set("CODEX_HOME", home.path());
         let _config = set("AGENTDESK_CONFIG", &home.path().join("missing.yaml"));
-        let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some(&local),
+            &[(discord_mock::CHANNEL_ID, &local)],
+        );
+        let _codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
         let levels = |count: usize| -> Vec<Value> {
             let listed = EFFORT_LEVELS[..count].iter();
             listed.map(|effort| json!({"effort": effort})).collect()
@@ -837,14 +897,12 @@ impl Rig {
     }
 }
 
-/// The saved level, its pending relaunch, and the level on disk.
-async fn effort_state(data: &Data) -> (Option<String>, bool, Option<String>) {
+async fn effort_state(data: &Data) -> (Option<String>, Option<String>) {
     let key = discord_mock::CHANNEL_ID.to_string();
     let settings = data.shared.settings.read().await;
     let stored = crate::services::discord::settings::load_bot_settings(&data.token);
     (
         settings.channel_effort_levels.get(&key).cloned(),
-        settings.channel_relaunch_pending.contains(&key),
         stored.channel_effort_levels.get(&key).cloned(),
     )
 }
@@ -858,10 +916,17 @@ fn effort_model(data: &Data, model: &str) {
 // The suggestions are the channel model's levels, and the command accepts a level exactly when
 // it is suggested; a refused level changes nothing, in memory or on disk.
 #[test]
-fn effort_suggestions_and_command_agree_on_each_codex_model() {
+fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
     effort_fixture(async {
+        let database = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = database.connect_and_migrate().await;
         let rig = Rig::new_for_channel("example-cdx").await;
-        let data = data(ProviderKind::Codex);
+        let data = Data {
+            shared: crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            )),
+            ..data(ProviderKind::Codex)
+        };
         data.shared.settings.write().await.owner_user_id = Some(42);
         effort_model(&data, "gpt-6-luna");
         let said = rig.effort(&data, "ultra").await;
@@ -869,7 +934,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
             said,
             "effort를 바꾸지 않았습니다: 현재 채널 모델은 effort `ultra`를 지원하지 않습니다. 모델은 그대로 유지됩니다."
         );
-        assert_eq!(effort_state(&data).await, (None, false, None));
+        assert_eq!(effort_state(&data).await, (None, None));
         let model = data
             .shared
             .overrides
@@ -885,7 +950,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
         assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
         assert!(said.contains("다음 기동부터 적용"), "{said}");
         let ultra = Some("ultra".to_string());
-        assert_eq!(effort_state(&data).await, (ultra.clone(), true, ultra));
+        assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
         let read = crate::services::discord::commands::channel_model_and_effort;
         let channel = ChannelId::new(discord_mock::CHANNEL_ID);
         let (_, launched) = read(&data.shared, &ProviderKind::Codex, channel).await;
@@ -915,7 +980,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
                         "{model}/{level}: {said}"
                     );
                     let saved = Some(level.to_string());
-                    assert_eq!(effort_state(&data).await, (saved.clone(), true, saved));
+                    assert_eq!(effort_state(&data).await, (saved.clone(), saved));
                 } else {
                     assert!(
                         said.starts_with("effort를 바꾸지 않았습니다"),
@@ -927,7 +992,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
         }
         // The channel still holds the last level its listed models took.
         let held = Some("xhigh".to_string());
-        assert_eq!(effort_state(&data).await, (held.clone(), true, held));
+        assert_eq!(effort_state(&data).await, (held.clone(), held));
         effort_model(&data, "gpt-6-luna");
         assert_eq!(rig.effort_choices(&data, "M").await, ["medium", "max"]);
         assert_eq!(rig.effort_choices(&data, "x").await, ["xhigh"]);
@@ -944,6 +1009,8 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
         }
         data.shared.settings.write().await.owner_user_id = Some(7);
         assert!(rig.effort_choices(&data, "").await.is_empty());
+        pool.close().await;
+        database.drop().await;
     });
 }
 
@@ -968,7 +1035,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         assert_eq!(rig.effort_choices(&data, "").await, five);
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("확인하지 못했습니다"), "{said}");
-        assert_eq!(effort_state(&data).await, (None, false, None));
+        assert_eq!(effort_state(&data).await, (None, None));
         assert!(!dir.path().join("runs").exists(), "nothing was run");
 
         session(
@@ -984,10 +1051,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
         let ultra = Some("ultra".to_string());
-        assert_eq!(
-            effort_state(&data).await,
-            (ultra.clone(), true, ultra.clone())
-        );
+        assert_eq!(effort_state(&data).await, (ultra.clone(), ultra.clone()));
         let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
         assert!(runs.contains("--model\nclaude-opus-4-8\n"), "{runs}");
 
@@ -998,9 +1062,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         assert_eq!(rig.effort_choices(&data, "u").await, Vec::<String>::new());
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("ultra를 지원하지 않아"), "{said}");
-        assert_eq!(effort_state(&data).await, (ultra.clone(), true, ultra));
-        let said = rig.effort(&data, "high").await;
-        assert!(said.contains("effort를 `high`로 저장했습니다"), "{said}");
+        assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
     });
 }
 

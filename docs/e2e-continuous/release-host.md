@@ -27,12 +27,12 @@ tick job은 그대로 둔다. 끌 때 돌던 실행이 끝나며 켜짐으로 �
  "resource": {"guild": "<id>", "parents": ["<claude 채널>", "<codex 채널>"], "bot_set": ["<bot id>"]},
  "driver": ["/usr/bin/env", "python3", "-m", "scripts.e2e.continuous.smoke_driver", "--config", "<이 파일>"],
  "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex", "E-51/herdr"],
- "reservation": {"P": {"claude": {"turns": 3, "tokens": 300000, "time_s": 150}}},
+ "reservation": {"P": {"claude": {"turns": 4, "tokens": 400000, "time_s": 150}}},
  "budget": {"claude": {"daily_turns": 36, "daily_tokens": 2880000, "daily_time_s": 1800}},
  "occurrence_contracts": {"E-50": {"busy_basis": null, "placement": null, "operation": "clear_and_turns", "occurrence": 1}},
  "required_assertions": {"E-50": ["turns_delivered_once"]},
  "release_host": {"base_url": "http://127.0.0.1:8791", "binary": "<release>/bin/agentdesk",
-                  "runtime_root": "<release>/runtime", "server_log": "<release>/logs/dcserver.stdout.log",
+                  "runtime_root": "<release>/runtime",
                   "deploy_lock": "<release>/runtime/deploy-release.lock",
                   "cells": {"claude-herdr": {"channel_id": "<id>", "deadline_s": 120, "turn_tokens": 100000},
                             "codex-herdr": {"channel_id": "<id>", "deadline_s": 150, "turn_tokens": 40000}}}}
@@ -61,7 +61,8 @@ manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr`
 - 채널 lease를 상속받지 못했거나, 켜지 않은 칸이거나, 셀이 idle이 아니면 입력 없이 거절한다(턴 0, 토큰 0).
 - **idle 증명·하네스·판정은 서버가 실제로 그 채널을 돌리는 host를 따른다.** 서버가 Herdr로 받는 채널이면 하네스 셀은
   `<provider>-herdr`이고, preflight는 `/api/health/detail`의 Herdr 블록과 릴리스 바이너리의 `herdr status`로 입력 hold가
-  0인지 본다. 판정도 Herdr detail·CLI 증거가 있어야 PASS다. 관측한 host가 계획한 칸과 다르면 `HOST_MISMATCH`,
+  0인지 본다. 판정도 Herdr detail·CLI 증거가 있어야 PASS다. 서버의 Herdr 채널 목록에 없는 채널은 host를
+  `unconfigured`로 읽는다. 관측한 host가 계획한 칸과 다르면 `HOST_MISMATCH`,
   Herdr endpoint가 하나로 정해지지 않으면 `HERDR_ENDPOINT_AMBIGUOUS`로 입력 전에 거절한다.
   이 경로는 서버 상태가 `healthy`일 때만 idle로 본다(degraded 사유 허용 목록 없음).
 - **하네스는 driver 프로세스 안에서 돈다.** 채널 lease를 가진 프로세스가 곧 입력을 보내는 프로세스다. driver가 죽으면
@@ -83,7 +84,6 @@ manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr`
   예산 gate가 실제로 입력을 막은 경우만 빠진 턴을 `UNEVALUABLE`로 완화하고, 모든 입력이 나간 뒤 본 전달 실패는 `FAIL`이다.
 - 실행 뒤에도 host를 다시 읽어 `actual_occurrence_key`에 싣는다. 실행 중 바뀌면 계획 key와 어긋나 PASS가 되지 않는다.
 - 실행 중 서버 head·boot·binary가 바뀌면 `SERVER_CHANGED_DURING_RUN`이다.
-- 서버 로그 발췌는 판정 계수만 읽고 지운다. 그 구간에는 다른 채널의 로그도 들어 있기 때문이다.
 
 ## 관측 불가와 실패
 
@@ -92,8 +92,7 @@ manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr`
 | 관측 | 분류 |
 | --- | --- |
 | 조회 전송 실패(`TimeoutError`, URL error, HTTP 5xx, 재시도 소진)로 시나리오가 끊김 | `UNEVALUABLE` / `UNOBSERVED_TRANSPORT` |
-| 시나리오는 통과했는데 서버 로그가 교체돼 발췌가 없음 | `UNEVALUABLE` / `UNOBSERVED_SERVER_LOG` |
-| 같은 본문이 두 번 이상 전달된 것을 봄(위 둘과 겹쳐도) | `FAIL` |
+| 같은 본문이 두 번 이상 전달된 것을 봄(위와 겹쳐도) | `FAIL` |
 | 전송 오류 없이 본문이 기한 안에 오지 않음 | `FAIL` |
 | 예산 gate가 남은 입력을 막아 시나리오가 끝까지 가지 못함(중복 전달·입력 거절을 본 경우는 `FAIL`) | `UNEVALUABLE` / gate 사유 |
 
@@ -103,6 +102,12 @@ manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr`
 
 알리기만 한다. 배포를 멈추거나 되돌리지 않는다. 비PASS 결과는 `summary.json`에 남고 `E2E_CHECK`로 보인다.
 operator에게 직접 보내는 전송은 아직 없다.
+
+## agy 배포·상시 셀 계약 (#8120)
+
+agy는 E-50/E-51과 별도 시험 instance에서 돈다. 전용 셀 호스트에서 `AGENTDESK_E2E_AGY_CONFIG`로 설정 파일을 지정하거나 기본 전용 설정을 둔다. 켜진 셀의 `profile.channels`에는 시험 채널 ID 하나가 필요하다. `runner.resource.parents`는 같은 ID 하나, `bot_set`은 프로필의 시험 agy 봇을 포함해야 한다. `runner.cell`과 프로필 이름은 같아야 하며, `agy-acp`는 시험 입력자 `human_user`도 선언한다. `runner.rotation_interval_s`는 1~86,400초다. 권장 43,200초 설정에서 E-66이 12시간마다 대상이 되며 예산·임대·배포 락은 그대로 적용된다.
+
+배포 후크는 E-65 요청을 넣고 tick은 배포 락이 풀린 뒤 짧은 답·긴 분할 답·후속 답을 검증한다. `SUBMITTED`는 PASS가 아니다. 응답 누락·복제·미종료는 배포 head와 함께 `state_dir/results/deploy-<stamp>.json`에 FAIL로 남는다. 요청 시 명시한 파일이 없거나 선언한 채널·주기가 유효하지 않으면 배포 증거 로그에 `E-65=FAIL`을 남기며 배포를 되돌리지 않는다. 대상이 아닌 호스트나 명시적으로 꺼 둔 셀에는 입력하지 않는다.
 
 ## agy ACP 장기 턴 배포 확인 (#9802)
 

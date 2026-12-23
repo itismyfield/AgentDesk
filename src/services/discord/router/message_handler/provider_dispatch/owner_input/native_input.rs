@@ -121,30 +121,37 @@ impl Producer {
         leaf: effect::Leaf,
     ) -> Result<effect::Completion, Failure> {
         let producer = Arc::new(self);
-        let owners = producer
-            .shared
-            .restart
-            .native_channel_owners
-            .get()
-            .ok_or_else(|| Failure::before_key("native channel owner not active"))?;
-        let owner = owners
-            .channel(producer.key.channel_id.get())
+        let submitted = async {
+            let owners = producer
+                .shared
+                .restart
+                .native_channel_owners
+                .get()
+                .ok_or_else(|| Failure::before_key("native channel owner not active"))?;
+            let owner = owners
+                .channel(producer.key.channel_id.get())
+                .await
+                .map_err(Failure::before_key)?;
+            pump::submit_channel_front(
+                mailbox,
+                front,
+                prepared,
+                producer.intent.clone(),
+                clock,
+                producer.wrap_channel(leaf, owner.clone()),
+                owner,
+            )
             .await
-            .map_err(Failure::before_key)?;
-        let completion = pump::submit_channel_front(
-            mailbox,
-            front,
-            prepared,
-            producer.intent.clone(),
-            clock,
-            producer.wrap_channel(leaf, owner.clone()),
-            owner,
-        )
-        .await?;
-        if matches!(completion, effect::Completion::NotSent(_)) {
+        }
+        .await;
+        let unsent = match &submitted {
+            Ok(completion) => matches!(completion, effect::Completion::NotSent(_)),
+            Err(failure) => failure.proof().no_key(),
+        };
+        if unsent {
             producer.unwind().await;
         }
-        Ok(completion)
+        submitted
     }
 }
 
@@ -193,7 +200,7 @@ mod tests;
 /// A restarted owner re-adopts the channel's V2 queue, settles a head whose window passed,
 /// projects history and posts owed notices, then wakes its drive.
 pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
-    use crate::services::discord::queue_io::input_owner::recovery;
+    use crate::services::discord::queue_io::input_owner::{notice::HttpSource, recovery};
     use crate::services::tui_input::human_frame::history::v2::Registry;
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
     let queue = crate::services::turn_orchestrator::v2_queue;
@@ -212,7 +219,10 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
         };
         let mailbox = shared.mailbox(channel);
         let at = (shared.provider.as_str(), channel.get(), now);
-        recovery::recover_owner(&mailbox, queue, history, shared.pg_pool.as_ref(), at).await?;
+        let http = || shared.serenity_http_or_token_fallback();
+        let notices = shared.pg_pool.as_ref();
+        let notices = notices.map(|pool| (pool, Some(&http as HttpSource<'_>)));
+        recovery::recover_owner(&mailbox, queue, history, notices, at).await?;
         if let Some(owners) = owners {
             let owner = owners.channel(channel.get()).await?;
             owners.recover_source_grants(channel.get(), &owner).await?;
@@ -232,7 +242,6 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
                 shared, channel,
             )
             .await;
-            claude_handoff::recover(shared.clone(), channel);
             crate::services::discord::commands::effort_restart::resume_owed(shared, channel).await;
             if native {
                 crate::services::discord::turn_finalizer::active_supply::resume_at_boot(

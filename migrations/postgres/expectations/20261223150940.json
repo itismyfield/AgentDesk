@@ -1,0 +1,7 @@
+[
+  "not_null_column:decision_requests.multiple",
+  "not_null_column:decision_publications.draft",
+  "not_null_column:decision_options.recommended",
+  "column:decision_input_events.option_ordinals",
+  "!column:decision_input_events.option_ordinal"
+]

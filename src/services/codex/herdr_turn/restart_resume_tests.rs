@@ -160,7 +160,7 @@ mod greeting {
         let nonce = source_ref.execution_nonce.clone();
         let mut record = HostedExecution::pending(owner, nonce, source_ref);
         record.state = HostedState::Retired;
-        HostedRecord::Known(record)
+        HostedRecord::Known(Box::new(record))
     }
 
     /// Starts the ended rollout and, optionally, a predecessor whose output is still draining.
@@ -307,6 +307,31 @@ mod greeting {
         dedupe::release_herdr_execution(&logical, nonce);
         let _ = dedupe::clear_tmux_runtime_binding(&logical);
         (source, line)
+    }
+
+    #[test]
+    fn fresh_start_selects_its_hook_source_not_a_newer_direct_rollout() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let runtime = crate::config::runtime_root().unwrap();
+        let _bindings = BindingRoot::enter(&runtime);
+        let nonce = "223344556677889900aabbccddeeff11";
+        let (source, _) = record_source(&runtime, nonce, None, |_| None);
+        let other_id = uuid::Uuid::new_v4().to_string();
+        let other = source
+            .path
+            .with_file_name(format!("rollout-{other_id}.jsonl"));
+        let now = chrono::Utc::now() + chrono::Duration::seconds(1);
+        let header = serde_json::json!({
+            "type":"session_meta", "timestamp":now, "payload":{
+                "id":other_id,"timestamp":now,"source":"cli","cwd":"/tmp","originator":"codex_cli_rs"
+            }
+        });
+        std::fs::write(&other, format!("{header}\n")).unwrap();
+        assert_ne!(source.path, other);
+        let current = verified_start(CHANNEL, &owner().logical_key, nonce).unwrap();
+        assert_eq!(current, (source, 0));
+        assert!(verified_start(CHANNEL, &owner().logical_key, ENDED_NONCE).is_err());
+        assert!(verified_start(CHANNEL, "foreign-logical-key", nonce).is_err());
     }
 
     fn launch(row: &HostedRecord, greeting: bool) -> HerdrLaunch {
@@ -493,7 +518,7 @@ mod greeting {
                 DispatchProfile::Full,
                 None,
                 None::<&()>,
-                case != "ordinary",
+                true,
             )
             .await
             .unwrap();
@@ -578,7 +603,10 @@ mod greeting {
                 .lines()
                 .find(|line| line.starts_with("exec "))
                 .unwrap();
-            let fallback = matches!(case, "behind" | "unplanned" | "missing" | "pruned");
+            let fallback = matches!(
+                case,
+                "behind" | "ordinary" | "unplanned" | "missing" | "pruned"
+            );
             let history = fallback || case == "vacant";
             assert_eq!(argv.contains("[직전 세션"), fallback, "{case}");
             assert_eq!(
@@ -602,7 +630,19 @@ mod greeting {
                 }
             }
             options_kept_for_test(&turn, &nonce).unwrap();
+            let (send, confirmed) = std::sync::mpsc::channel();
+            session_prompt::on_fresh_launch_with_recovery(&token, move |_, pairs| {
+                let _ = send.send(pairs);
+            });
             session_prompt::observe(&token, "new-turn-session");
+            assert_eq!(
+                confirmed.try_recv().ok().flatten(),
+                match case {
+                    "empty" => None,
+                    _ => history.then_some(1),
+                },
+                "{case}"
+            );
             drop(scope);
             let expected = format!("{case}:{history}");
             tokio::time::timeout(std::time::Duration::from_secs(5), async {

@@ -455,7 +455,7 @@ async fn unplaced(
                 HostedState::Pending
                     if record.location.is_none()
                         && record.expected.is_none()
-                        && expected.is_none_or(|expected| expected == record) =>
+                        && expected.is_none_or(|expected| *expected == **record) =>
                 {
                     Ok(true)
                 }

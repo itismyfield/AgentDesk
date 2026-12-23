@@ -3,7 +3,8 @@
 use crate::config;
 use serde_json::Value;
 
-mod transport;
+pub(super) mod transport;
+pub use transport::cmd_api;
 pub(crate) use transport::get_json_at;
 use transport::request_json;
 pub(crate) use transport::{LOCAL_POST_READ, get_local_with, post_local_with};
@@ -126,10 +127,6 @@ fn post_json(path: &str, body: Option<Value>) -> Result<Value, String> {
 
 pub(crate) fn post_json_value(path: &str, body: Value) -> Result<Value, String> {
     post_json(path, Some(body))
-}
-
-fn api_call(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
-    request_json(method, path, body)
 }
 
 fn summarize_discord_health(health: &Value) -> String {
@@ -539,13 +536,6 @@ pub fn cmd_config_sync_mcp() -> Result<(), String> {
     } else {
         Err(format!("MCP sync failed for {}", failures.join(", ")))
     }
-}
-
-/// `agentdesk api <method> <path> [body]`
-pub fn cmd_api(method: &str, path: &str, body: Option<&str>) -> Result<(), String> {
-    let value = api_call(method, path, body)?;
-    print_json(&value);
-    Ok(())
 }
 
 /// `agentdesk deploy`

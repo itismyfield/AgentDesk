@@ -22,6 +22,15 @@ def fixture_json(root,relative,value):
     path.write_text(json.dumps(value));path.chmod(0o600)
 
 
+def keeper_fixture(test, root, record):
+    from scripts.dev_instance import keeper
+    owner = {'state': 'RUNNING', 'nonce': record['nonce'], 'root': str(root), 'purpose': 'gateway', 'sockets': {}}
+    fixture_json(root, keeper.OWNER_FILE, owner)
+    stub = mock.patch.object(keeper, 'request', autospec=True, return_value=owner)
+    test.addCleanup(stub.stop)
+    return stub.start()
+
+
 def lifecycle_fixture(channel, mid, provider, ids, prompt):
     sent = dict(id=mid, channel_id=channel, author={'id': ids['notify_bot_token']}, content=prompt,
                 reactions=[{'count': 1, 'emoji': {'name': '✅', 'id': None}}])
@@ -57,7 +66,7 @@ class DriverTests(unittest.TestCase):
                        'port':self.manifest['api']['port'],'binary_sha256':'a'*64,
                        'live_ready':True,'verified':True,'identities':self.observed}
         self.write_record()
-        fixture_json(self.root, 'runtime/resources-owner.json', {'sockets':{}})
+        self.keeper = keeper_fixture(self, self.root, self.record)
         self.reads = []
         self.claude_transcripts = []
         def transcripts(url, deadline, **options):
@@ -92,6 +101,42 @@ class DriverTests(unittest.TestCase):
         driver, _, _ = self.modules()
         return driver.run(self.fixture.base,self.root.name,'claude',10,
                           identity_request=self.request, **kwargs)
+
+    def test_second_admission_requires_fresh_keeper_witness_for_new_pane_socket(self):
+        import os
+        import socket
+        _, gate, _ = self.modules()
+        def admit():
+            return gate.admit(self.fixture.base, self.root.name, time.monotonic() + 10, request=self.request)
+
+        self.assertEqual(admit().observed, self.observed)
+        pane = self.root / 'tmp/cc-socks/987654.sock'
+        pane.parent.mkdir(mode=0o700)
+        with socket.socket(socket.AF_UNIX) as endpoint:
+            cwd = Path.cwd()
+            try:
+                os.chdir(pane.parent)
+                endpoint.bind(pane.name)
+            finally:
+                os.chdir(cwd)
+            current = pane.lstat()
+            witness = {**self.keeper.return_value, 'sockets': {str(pane): [current.st_dev, current.st_ino]}}
+            self.keeper.return_value = witness
+            self.assertEqual(admit().observed, self.observed)
+            self.assertEqual(self.keeper.call_count, 2)
+            for call in self.keeper.call_args_list:
+                self.assertEqual(call.args, (self.root, self.record['nonce'], 'witness'))
+                self.assertTrue(0 < call.kwargs['timeout'] <= 10)
+            self.reads.clear()
+            for fields in ({'sockets': {}}, {'sockets': {str(pane): [current.st_dev, current.st_ino + 1]}},
+                           {'root': str(pane.parent)}, {'nonce': str(uuid.uuid4())}, {'state': 'HOLD'}):
+                with self.subTest(fields=fields), self.assertRaises(gate.IdentityRefused):
+                    self.keeper.return_value = {**witness, **fields}
+                    admit()
+            self.keeper.side_effect = EOFError()
+            with self.assertRaises(gate.IdentityRefused):
+                admit()
+            self.assertFalse(self.reads)
 
     def test_codex_identity_refusal_reports_safe_reason(self):
         driver, _, _ = self.modules()
@@ -314,8 +359,8 @@ class DriverTests(unittest.TestCase):
         return Fake()
 
     def observe_lifecycle(self, fault=None, *, provider='claude', stop_text='중지할 활성 턴이 없어요.',
-                          clear_text='세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.',
-                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh'):
+                          clear_text='세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.', request_seconds=0,
+                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None):
         from types import SimpleNamespace
 
         driver, _, rest = self.modules()
@@ -328,14 +373,18 @@ class DriverTests(unittest.TestCase):
         steps = ('first_turn', 'followup_turn', 'stop', 'clear', 'post_clear_turn')
         sent, inputs, posts, records = [], {}, {}, []
         clock, visible_at = [1000.0], {}
-        read_failures = set()
+        if failed_reads is None:
+            failed_reads = []
+
+        def read_fault(source):
+            phase = steps[len(sent) - 1]
+            if fault == (phase, source + '_outage') or (not failed_reads and fault == (phase, source + '_once')):
+                failed_reads.append(clock[0])
+                raise ConnectionResetError(f'synthetic {source} read loss')
 
         def transcript(url, deadline, *, max_body_bytes):
             self.assertEqual(url, manifest['api']['self_url'] + f'/api/agents/{provider}/transcripts?limit=10')
-            phase = steps[len(sent) - 1]
-            if fault == (phase, 'read_once') and phase not in read_failures:
-                read_failures.add(phase)
-                raise ConnectionResetError('synthetic transcript read loss')
+            read_fault('transcript')
             return {'agent_id': provider, 'transcripts': records}
 
         def discord(role, method, path, body=None):
@@ -391,19 +440,32 @@ class DriverTests(unittest.TestCase):
                 return inputs[mid]
             self.assertEqual(role, 'command')
             if '?after=' in path:
+                read_fault('messages')
                 mid = path.partition('?after=')[2].split('&')[0]
                 return posts[mid] if clock[0] >= visible_at[mid] else []
+            read_fault('original')
             return inputs[path.rsplit('/', 1)[1]]
 
+        def open_request(request, timeout):
+            clock[0] += request_seconds
+            role = request.get_header('Authorization').removeprefix('Bot FAKE_SENTINEL_').removesuffix('_bot_token')
+            path = request.full_url.removeprefix('https://discord.com/api/v10')
+            data = discord(role, request.get_method(), path, json.loads(request.data or 'null'))
+            response = io.BytesIO(json.dumps(data).encode())
+            response.status = 200
+            return response
+
+        opener = contextlib.nullcontext(SimpleNamespace(open=open_request))
         with mock.patch.object(driver, 'admit', return_value=admitted), \
+             mock.patch.object(rest, '_transport', return_value=opener), \
              mock.patch.object(driver, 'request_json', side_effect=transcript), \
              mock.patch.object(driver, 'preserve_instance_log', return_value={'status': 'SAVED'}), \
              mock.patch.object(driver.time, 'monotonic', side_effect=lambda: clock[0]), \
              mock.patch.object(driver.time, 'sleep', side_effect=lambda d: clock.__setitem__(0, clock[0] + d)):
             result = driver.run(self.fixture.base, self.root.name, provider, timeout,
-                                rest_factory=lambda a, d: rest.Client(a, d, request=discord))
-        if fault and fault[1] == 'read_once':
-            self.assertEqual(read_failures, {fault[0]})
+                                rest_factory=lambda a, d: rest.Client(a, d, request=None if request_seconds else discord))
+        if fault and fault[1].endswith('_once'):
+            self.assertEqual(len(failed_reads), 1)
         return result, sent
 
     def test_thread_lifecycle_fail_closed(self):
@@ -479,11 +541,58 @@ class DriverTests(unittest.TestCase):
     def test_thread_lifecycle_recovers_evidence_read_without_resending(self):
         for phase in ('followup_turn', 'post_clear_turn'):
             with self.subTest(phase=phase):
-                result, sent = self.observe_lifecycle((phase, 'read_once'), provider='codex')
+                result, sent = self.observe_lifecycle((phase, 'transcript_once'), provider='codex')
                 self.assertEqual(result['status'], 'OBSERVED')
                 self.assertEqual(result['transmission_attempts'], 6)
                 self.assertEqual(len(sent), 5)
                 self.assertIs(result['lifecycle_steps'][phase]['ok'], True)
+
+    def test_thread_lifecycle_retries_discord_read_and_observes_reply(self):
+        for phase in ('first_turn', 'followup_turn', 'stop', 'clear', 'post_clear_turn'):
+            sources = ('messages',) if phase in ('stop', 'clear') else ('messages', 'original')
+            for source in sources:
+                with self.subTest(phase=phase, source=source):
+                    result, sent = self.observe_lifecycle((phase, source + '_once'), provider='codex')
+                    self.assertEqual(result['status'], 'OBSERVED')
+                    step = result['lifecycle_steps'][phase]
+                    self.assertTrue(step['ok'])
+                    self.assertEqual((result if phase == 'first_turn' else step)['read_errors'], 1)
+                    self.assertEqual((len(sent), result['transmission_attempts'], result['transmissions']), (5, 6, 6))
+
+    def test_thread_lifecycle_read_outage_is_unevaluable_at_deadline(self):
+        for phase, source, sent_count in (
+                ('followup_turn', 'messages', 2), ('followup_turn', 'transcript', 2), ('stop', 'messages', 3),
+                ('clear', 'messages', 4), ('post_clear_turn', 'original', 5)):
+            with self.subTest(phase=phase, source=source):
+                failures = []
+                delay = 0 if source == 'messages' else 1
+                result, sent = self.observe_lifecycle((phase, source + '_outage'), provider='codex', timeout=3,
+                                                      failed_reads=failures, evidence_delays={phase: delay})
+                self.assertTrue(result['status'].startswith('UNEVALUABLE('), result['status'])
+                step = result['lifecycle_steps'][phase]
+                self.assertFalse(step['ok'])
+                self.assertIn(f'{source} read loss', step['observation_error'])
+                self.assertEqual(failures, [1000.0 + index for index in range(delay, 3)])
+                self.assertEqual(step['read_errors'], len(failures))
+                self.assertEqual((len(sent), result['transmissions']), (sent_count, sent_count + 1))
+
+    def test_thread_lifecycle_deadline_cutoff_after_clean_poll_stays_fail(self):
+        for reason, delay, timeout, status, errors in (
+                ('absent', 0, 4.5, 'FAIL(followup_turn)', None),
+                ('absent', 0, 3, 'UNEVALUABLE(followup_turn)', 1),
+                ('transcript_outage', 1, 6, 'UNEVALUABLE(followup_turn)', 2)):
+            with self.subTest(reason=reason, timeout=timeout):
+                result, _ = self.observe_lifecycle(('followup_turn', reason), timeout=timeout, request_seconds=.5,
+                                                   evidence_delays={'followup_turn': delay})
+                step = result['lifecycle_steps']['followup_turn']
+                self.assertEqual((result['status'], step.get('read_errors')), (status, errors))
+                self.assertEqual('observation_error' in step, errors is not None)
+
+    def test_thread_lifecycle_recovers_read_without_masking_rejected_reply(self):
+        result, sent = self.observe_lifecycle(('stop', 'messages_once'), stop_text='중지 실패')
+        self.assertEqual(result['status'], 'FAIL(stop)')
+        self.assertEqual(result['lifecycle_steps']['stop']['text'], '중지 실패')
+        self.assertEqual(len(sent), 3)
 
     def test_thread_lifecycle_gets_remaining_time_after_first_turn(self):
         delays = {'first_turn': 250, 'followup_turn': 100, 'stop': 10, 'clear': 10, 'post_clear_turn': 120}
@@ -1180,7 +1289,7 @@ class AgyDriverAdmissionTests(unittest.TestCase):
                   'verified':True, 'identities':[{'name':name, 'application_id':ids[name], **identity._credential(root, name)[0]}
                                                  for name in sorted(ids)]}
         fixture_json(root, 'runtime/instance-run.json', record)
-        fixture_json(root, 'runtime/resources-owner.json', {'sockets':{}})
+        keeper_fixture(self, root, record)
         def request(answer):
             def call(url, deadline, token=None):
                 if url.endswith('/users/@me'):

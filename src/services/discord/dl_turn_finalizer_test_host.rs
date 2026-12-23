@@ -6,10 +6,6 @@ mod decision_drain_tests;
 #[path = "turn_finalizer/finalize/tests/residue_tests.rs"]
 mod residue_tests;
 
-#[cfg(unix)]
-#[path = "queue_io/input_owner/claude_handoff/tests/actual_close_tests.rs"]
-mod claude_handoff_tests;
-
 #[cfg(test)]
 mod row_retirement_admission_tests {
     // Turns admitted around a drifted-row retirement.
@@ -133,6 +129,8 @@ mod row_retirement_admission_tests {
                     crate::services::discord::make_shared_data_for_tests_with_storage(None);
                 let provider = ProviderKind::Codex;
                 let channel = ChannelId::new(648_540 + index as u64);
+                let hosted = [(channel.get(), "node-a")];
+                let _hosts = crate::config::session_hosts::force_for_test(Some("node-a"), &hosted);
                 busy(&shared, channel, Some("episode-a")).await;
                 drifted_row(channel, Some("episode-a"));
                 let deferred = Arc::new(std::sync::atomic::AtomicUsize::new(0));

@@ -7,7 +7,6 @@ hold already posted HOLD_DONE before that send, C fails as inconclusive.
 """
 
 GAP = "#8128 U"
-# Herdr's sent-key reply (turn_bridge/tmux_runtime/codex_stop_delivery.rs); key delivery is not settlement.
 STOPPING = "중지 키를 보냈어요. 작업 종료 기록을 기다려요."
 INTERRUPTED = "⏹ 중단"
 NO_ACTIVE = "중지할 활성 턴이 없어요."

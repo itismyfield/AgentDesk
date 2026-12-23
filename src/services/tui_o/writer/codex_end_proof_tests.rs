@@ -177,6 +177,29 @@ impl Fixture {
             .commit(codex_hop(2, Some(&self.old), &self.new, &self.new_context));
     }
 
+    fn restart_end(&self, open_after: u64) {
+        use crate::services::tui_o::store::restart_end as store_end;
+
+        let bytes = std::fs::read(&self.old_path).unwrap();
+        let end = store_end::RestartEnd {
+            end_id: uuid::Uuid::new_v4().simple().to_string(),
+            channel: CHANNEL,
+            provider: ShadowProvider::Codex,
+            tmux_session: "tmux".into(),
+            execution_nonce: self.old_context.execution_nonce.clone(),
+            binding_seq: 1,
+            source: self.old.clone(),
+            cutoff: bytes.len() as u64,
+            prefix_hash: hex::encode(Sha256::digest(&bytes)),
+            open_after,
+            native_turn_id: Some("t".into()),
+        };
+        assert_eq!(
+            store_end::append(self.harness._runtime.path(), &end),
+            Ok(store_end::Appended::Durable)
+        );
+    }
+
     fn engine(&self, configured: bool, at: SystemTime) -> ReaderEngine {
         let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, self.bindings.clone());
         if configured {
@@ -438,7 +461,7 @@ async fn exercise_herdr_codex_clear(
         CHANNEL,
         &owner,
         &endpoint,
-        Some(&HostedRecord::Known(execution)),
+        Some(&HostedRecord::Known(Box::new(execution))),
         &fixture.new_context,
         &fixture.new,
     );
@@ -619,7 +642,7 @@ async fn codex_end_only_and_mismatched_identity_evidence_never_prove_a_hop() {
 #[tokio::test(start_paused = true)]
 async fn physical_end_seals_only_released_codex_body_once() {
     use crate::services::tui_o::shadow::{CapturedRecord, IDENTITY_VERSION, UnitKind};
-    use crate::services::tui_o::store::{restart_end as store_end, spool::source_key};
+    use crate::services::tui_o::store::spool::source_key;
 
     let _contexts = contexts();
     let started = |turn| {
@@ -691,24 +714,7 @@ async fn physical_end_seals_only_released_codex_body_once() {
             );
         }
 
-        let bytes = std::fs::read(&fixture.old_path).unwrap();
-        let end = store_end::RestartEnd {
-            end_id: uuid::Uuid::new_v4().simple().to_string(),
-            channel: CHANNEL,
-            provider: ShadowProvider::Codex,
-            tmux_session: "tmux".into(),
-            execution_nonce: fixture.old_context.execution_nonce.clone(),
-            binding_seq: 1,
-            source: fixture.old.clone(),
-            cutoff: bytes.len() as u64,
-            prefix_hash: hex::encode(Sha256::digest(&bytes)),
-            open_after,
-            native_turn_id: Some("t".into()),
-        };
-        assert_eq!(
-            store_end::append(fixture.harness._runtime.path(), &end),
-            Ok(store_end::Appended::Durable)
-        );
+        fixture.restart_end(open_after);
         super::super::restart_end::refresh(
             &mut writer,
             &mut deriver,
@@ -763,6 +769,82 @@ async fn physical_end_seals_only_released_codex_body_once() {
             .unwrap();
         assert!(owed.is_empty());
         assert_eq!(fixture.harness.port.posts(), [text]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_finishes_only_the_async_body_a_restart_end_started_posting() {
+    use super::super::recovery_tests::{header_version, payloads, segments};
+    use crate::services::tui_o::shadow::CODEX_ASYNC_MESSAGE_VERSION;
+    use crate::services::tui_o::writer::pieces::owed_coord_key;
+
+    let _contexts = contexts();
+    for (length, pieces) in [(2001, 2), (4001, 3)] {
+        let fixture = Fixture::new();
+        let now = SystemTime::now();
+        let (mut sources, mut writer, mut deriver, mut owed) = fixture.engine(false, now);
+        let opener = codex_line(serde_json::json!({
+            "type": "event_msg", "payload": {"type": "task_started", "turn_id": "t"}
+        }));
+        let open_after = fixture.old_path.metadata().unwrap().len() + opener.len() as u64;
+        append(&fixture.old_path, &opener);
+        for (id, text) in [
+            ("call_started", "a".repeat(length)),
+            ("call_waiting", "never sent".into()),
+        ] {
+            let message = codex_line(serde_json::json!({
+                "type": "event_msg", "payload": {"type": "item_completed", "turn_id": "t",
+                    "item": {"type": "AgentMessage", "id": id, "delivery": "async",
+                        "content": [{"type": "Text", "text": text}]}}
+            }));
+            append(&fixture.old_path, &message);
+        }
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        let planned = payloads(&owed);
+        assert_eq!(planned.len(), pieces + 1);
+        assert_eq!(writer.deliver(&owed.pop_front().unwrap()).await, Step::Done);
+        drop((sources, writer, deriver));
+        for segment in segments(&fixture.harness) {
+            header_version(&segment, Some(CODEX_ASYNC_MESSAGE_VERSION - 1));
+        }
+        fixture.restart_end(open_after);
+
+        for settled in [false, true] {
+            let mut writer = fixture.harness.writer();
+            let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+            super::super::restart_end::refresh(
+                &mut writer,
+                &mut deriver,
+                fixture.bindings.as_ref(),
+                ShadowProvider::Codex,
+            )
+            .await
+            .unwrap();
+            let mut sources =
+                Sources::new(CHANNEL, ShadowProvider::Codex, fixture.bindings.clone());
+            let mut owed = VecDeque::new();
+            sources
+                .resume_at(&mut writer, &mut deriver, &mut owed, now)
+                .unwrap();
+            let mut left: Vec<_> = (1..pieces as u32)
+                .map(|index| ("call_started", Some(index)))
+                .chain([("call_waiting", None)])
+                .collect();
+            if settled {
+                left.clear();
+            }
+            let found: Vec<_> = owed
+                .iter()
+                .filter_map(owed_coord_key)
+                .map(|(key, index)| (key.native_key.as_str(), index))
+                .collect();
+            assert_eq!(found, left);
+            assert!(!deriver.has_unsealed());
+            deliver_all(&mut writer, &mut owed).await;
+        }
+        assert_eq!(fixture.harness.port.posts(), planned[..pieces]);
     }
 }
 

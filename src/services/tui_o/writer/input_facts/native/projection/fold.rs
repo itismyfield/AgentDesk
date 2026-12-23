@@ -1,4 +1,7 @@
 //! The evidence reduction: one pass over a prefix's facts that settles each registered input.
+use super::super::enqueued::{
+    Input, Stage, finish_taken, match_dequeue, matching_inputs, settle_removed,
+};
 use super::*;
 use std::collections::HashMap;
 
@@ -29,61 +32,8 @@ impl BodyIndex {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Waiting,
-    Taken,
-    Attached,
-    Running,
-    Removed,
-}
-struct Input {
-    body: Vec<String>,
-    owner: Option<usize>,
-    start: u64,
-    stage: Stage,
-    fifo: bool,
-    command: bool,
-    absorbed: bool,
-    absorbed_range: Option<(u64, u64)>,
-    pending: Option<PendingMembership>,
-}
-
-#[derive(Clone)]
-struct PendingMembership {
-    range: (u64, u64),
-    row: Option<String>,
-}
-
-#[derive(Clone)]
-struct Member {
-    absorbed_range: Option<(u64, u64)>,
-    run: Run,
-    range: (u64, u64),
-    row: Option<String>,
-}
-
-impl Member {
-    fn close(
-        &self,
-        registration: &Registration,
-        range: (u64, u64),
-        disposition: Disposition,
-    ) -> Evidence {
-        Evidence {
-            namespace: registration.namespace.clone(),
-            ticket: registration.ticket.clone(),
-            run: Some(self.run.clone()),
-            range: (self.range.1, range.1),
-            absorbed_range: self.absorbed_range,
-            membership_range: Some(self.range),
-            membership_row: self.row.clone(),
-            closer_range: Some(range),
-            disposition,
-            supersedes: None,
-            raw: None,
-        }
-    }
+fn exact(record: &Fact) -> Option<&str> {
+    record.receipt.as_ref()?.hashes.last().map(String::as_str)
 }
 
 fn replacement(record: &Fact) -> Option<&[String]> {
@@ -147,7 +97,7 @@ pub(super) fn reduce(
     }
     let mut bodies = BodyIndex::default();
     let mut fifo_head = 0;
-    let mut inputs: Vec<Input> = vec![];
+    let mut inputs: Vec<Input<'_, Vec<String>>> = vec![];
     let mut run: Option<Run> = None;
     let mut last_boundary = 0;
     let mut member: Vec<Option<Member>> = vec![None; registered.len()];
@@ -158,6 +108,7 @@ pub(super) fn reduce(
     for (index, record) in records.iter().chain(closer).enumerate() {
         if let Some(Event::Prompt { hashes, .. }) = &record.event
             && !record.meta
+            && (!record.notification || replacement(record).is_some())
         {
             for (i, owned) in member.iter().enumerate() {
                 if let Some(owned) = owned
@@ -285,7 +236,9 @@ pub(super) fn reduce(
                     }
                     if partial_refusal.is_none() {
                         last_boundary = range.1;
-                        run = None;
+                        if let Some(closing) = run.take() {
+                            finish_taken(&mut inputs, closing.start);
+                        }
                     }
                 }
             }
@@ -303,11 +256,7 @@ pub(super) fn reduce(
                             }))
                 })
                 .collect();
-            if candidates.len() == 1 {
-                candidates.first().copied()
-            } else {
-                None
-            }
+            (candidates.len() == 1).then(|| candidates[0])
         };
         let Some(event) = &record.event else {
             continue;
@@ -318,6 +267,7 @@ pub(super) fn reduce(
                     .filter(|&i| windows[i].unique_enqueue(records, &enqueues, body));
                 bodies.push(inputs.len(), body);
                 inputs.push(Input {
+                    exact: exact(record).map(Into::into),
                     body: body.clone(),
                     owner,
                     start: record.range.0,
@@ -334,16 +284,35 @@ pub(super) fn reduce(
                 while inputs.get(fifo_head).is_some_and(|input| !input.fifo) {
                     fifo_head += 1;
                 }
-                if let Some(input) = inputs.get_mut(fifo_head) {
+                let mut taken = fifo_head;
+                if let Some(next) = records.get(index + 1)
+                    && next.range.0 == record.range.1
+                    && matches!(next.event, Some(Event::Prompt { .. }))
+                    && let Some(body) = exact(next)
+                {
+                    let accepts =
+                        |owner: usize| windows[owner].accepts_row(registered[owner], next);
+                    taken += match_dequeue(
+                        &mut inputs[fifo_head..],
+                        (body, next.range.1),
+                        accepts,
+                        &registered,
+                        &mut results,
+                    );
+                }
+                if let Some(input) = inputs.get_mut(taken) {
                     input.fifo = false;
                     if input.stage == Stage::Waiting {
-                        input.stage = Stage::Taken;
+                        input.stage = Stage::Taken(record.range.0);
                     }
                 }
             }
             Event::WithdrawAll => {
                 for input in &mut inputs {
-                    if matches!(input.stage, Stage::Waiting | Stage::Taken | Stage::Attached) {
+                    if matches!(
+                        input.stage,
+                        Stage::Waiting | Stage::Taken(_) | Stage::Attached
+                    ) {
                         settle_removed(
                             input,
                             record.range.1,
@@ -363,7 +332,7 @@ pub(super) fn reduce(
                     .filter(|&at| {
                         matches!(
                             inputs[at].stage,
-                            Stage::Waiting | Stage::Taken | Stage::Attached
+                            Stage::Waiting | Stage::Taken(_) | Stage::Attached
                         )
                     })
                     .collect();
@@ -419,26 +388,14 @@ pub(super) fn reduce(
                 {
                     continue;
                 }
-                let matches: Vec<_> = bodies
-                    .candidates(body)
-                    .into_iter()
-                    .filter(|&at| {
-                        let i = &inputs[at];
-                        i.stage != Stage::Removed
-                            && if absorption {
-                                !i.absorbed
-                            } else if command {
-                                !i.command
-                            } else {
-                                matches!(i.stage, Stage::Taken | Stage::Attached)
-                            }
-                    })
-                    .collect();
-                let at = if let [at] = matches.as_slice() {
-                    Some(*at)
-                } else {
-                    None
-                };
+                let matches = matching_inputs(
+                    &mut inputs,
+                    bodies.candidates(body),
+                    absorption,
+                    command,
+                    exact(record),
+                );
+                let at = (matches.len() == 1).then(|| matches[0]);
                 let owner = receipt
                     .or_else(|| {
                         at.and_then(|at| inputs[at].owner)
@@ -514,6 +471,7 @@ pub(super) fn reduce(
                     // A confirmed command may be the only input row before the run starts.
                     bodies.push(inputs.len(), body);
                     inputs.push(Input {
+                        exact: None,
                         body: body.clone(),
                         owner: Some(owner),
                         start: record.range.0,
@@ -611,29 +569,4 @@ pub(super) fn reduce(
         .filter_map(|(i, proof)| proof.filter(|_| registered[i].candidate))
         .collect();
     Ok(Analysis { evidence, barriers })
-}
-
-fn settle_removed(
-    input: &mut Input,
-    end: u64,
-    registered: &[&Registration],
-    results: &mut [Option<Evidence>],
-    disposition: Disposition,
-) {
-    if let Some(owner) = input.owner {
-        results[owner] = Some(Evidence {
-            namespace: registered[owner].namespace.clone(),
-            ticket: registered[owner].ticket.clone(),
-            run: None,
-            range: (input.start, end),
-            absorbed_range: None,
-            membership_range: None,
-            membership_row: None,
-            closer_range: None,
-            disposition,
-            supersedes: None,
-            raw: None,
-        });
-    }
-    input.stage = Stage::Removed;
 }

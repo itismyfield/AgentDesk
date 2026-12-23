@@ -8,7 +8,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     wait_out_row_lock_pg,
 };
 use crate::db::dispatched_sessions::{DeleteSessionResult, apply_session_delete_pg};
-use crate::services::tmux_turn_liveness::cleanup_host::cleanup_row_deletable;
 
 pub async fn delete_session_by_key_pg(
     pool: &PgPool,
@@ -36,12 +35,11 @@ async fn judge_session_delete_pg(
 }
 
 fn refuse_kept_row(row: &CleanupRow) -> Result<(), String> {
-    if cleanup_row_deletable(row) {
+    if row.record_deletable() {
         return Ok(());
     }
     Err(format!(
-        "session {} keeps a live, unowned or unreadable hosted execution record \
-         or a non-tmux host marker",
+        "session {} keeps a live, unowned or unreadable hosted execution record",
         row.id
     ))
 }

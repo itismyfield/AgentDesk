@@ -18,6 +18,19 @@ impl InputAttempt {
     }
 }
 
+impl PreparedPayload {
+    pub fn native_episode(
+        &self,
+        primary: u64,
+    ) -> Result<Option<crate::services::tui_input::human_frame::history::v2::native::Episode>, String>
+    {
+        let intent: crate::services::tui_input::human_frame::history::v2::native::Intent =
+            serde_json::from_value(self.attribution["native_intent"].clone())
+                .map_err(|error| error.to_string())?;
+        intent.episode(primary)
+    }
+}
+
 impl Owner {
     pub fn native_intent(
         &self,
@@ -28,14 +41,8 @@ impl Owner {
             .head_injection
             .as_ref()
             .ok_or("no reserved native input")?;
-        let value = &input
-            .payload
-            .as_ref()
-            .ok_or("no native payload")?
-            .attribution["native_intent"];
-        let intent: crate::services::tui_input::human_frame::history::v2::native::Intent =
-            serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-        intent.episode(input.identity.primary)
+        let payload = input.payload.as_ref().ok_or("no native payload")?;
+        payload.native_episode(input.identity.primary)
     }
 
     pub(super) fn fenced(&self, item: &PendingQueueItem) -> bool {
@@ -107,9 +114,10 @@ pub(crate) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> 
     snapshot.namespace = Some(namespace.into());
     validate_source_bindings(&snapshot)?;
     // Released unarmed, every member still holds the queued bind its reserve kept.
-    snapshot
-        .head_injection
-        .take_if(|head| head.phase == HeadPhase::Reserved);
+    let released = (snapshot.head_injection).take_if(|head| head.phase == HeadPhase::Reserved);
+    if let Some(attempt) = released.and_then(|head| head.attempt) {
+        snapshot.drop_attempt_binds(&attempt);
+    }
     Ok(snapshot)
 }
 

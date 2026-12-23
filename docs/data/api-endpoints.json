@@ -90,8 +90,7 @@
           "observation_status": "observed"
         },
         "server_up": true,
-        "status": "healthy",
-        "watcher_count": 0
+        "status": "healthy"
       },
       "scenario": "happy",
       "status": 200
@@ -1985,7 +1984,7 @@
   },
   {
     "category": "agents",
-    "description": "List completed turn transcripts for an agent in descending created_at/id order. next_before is an opaque cursor (null at the end). Optional model, cost_usd, parent_turn_id, child_turn_ids and event exec_ms, tokens, queued_ms, waiting_ms are omitted without matching evidence. events=summary returns events=[] with event_summary counts for tools, errors and thinking; the first summary page also lists up to 50 agent-wide channels from the last 90 days, with nullable name and parent_channel_id. ETag and Cache-Control: no-cache support If-None-Match (304). Invalid before or events returns 400 with context.reason=invalid_cursor or invalid_events; missing agent returns 404 agent_not_found.",
+    "description": "List completed turn transcripts for an agent in descending created_at/id order. next_before is an opaque cursor (null at the end). Optional model, cost_usd, parent_turn_id, child_turn_ids and event exec_ms, tokens, queued_ms, waiting_ms are omitted without matching evidence. Codex commands and MCP calls are task events with their own span_id, offset_ms and exec_ms. events=summary returns events=[] with event_summary counts for tools, errors and thinking; the first summary page also lists up to 50 agent-wide channels from the last 90 days, with nullable name and parent_channel_id. ETag and Cache-Control: no-cache support If-None-Match (304). Invalid before or events returns 400 with context.reason=invalid_cursor or invalid_events; missing agent returns 404 agent_not_found.",
     "method": "GET",
     "params": {
       "before": {
@@ -2043,7 +2042,7 @@
   },
   {
     "category": "agents",
-    "description": "Report which execution consumed an accepted input and how that execution ended (contract input-result-v1). The answer comes only from owner records: the input owner's queue file (consumption=accepted, execution_id null), the running execution's inflight row on any of the agent's bound channels or the recorded channel of its delegation (terminal null), then the committed receipt in turns or turns_archive (the receipt wins). consumption=consumed does not prove the model read a cancelled input. Terminal outcome (string completed, cancelled, failed or empty) and confirmed_at (RFC 3339 string) report receipt facts. Terminal final_answer_text (string), final_answer_source (string) and final_answer_boundary (object) are all null unless a completed receipt has a verified final answer. The transcript must match the receipt's turn_id, the destination channel encoded in that turn_id (the receipt channel_id for a non-Discord turn_id) and provider and must not name a different agent. Prefer live over archive; do not fall back through a mismatched live row or choose among duplicate archive rows. Sources: agy_terminal_result and claude_terminal_result use a single valid non-blank Result; codex_terminal_message uses the final Assistant verified by the single successful Result. The boundary object contains turn_id (string), result_event_index (zero-based integer) and, for Codex only, assistant_event_index (zero-based integer). A no-reply marker, error, absent or ambiguous evidence never supplies an answer. Terminal status (string success, partial, failed or cancelled) is distinct from receipt outcome. Failed and cancelled receipts win; completed gives success only with a verified answer; completed without one and empty give partial. answer_absence_reason (string or null) says why there is no answer: not_completed, record_missing, record_mismatch, result_missing, result_ambiguous, result_unverified or no_reply. A verified worker declaration may report partial, failed or cancelled; blocked or unresolved work is partial absent explicit failure or cancellation. summary is a string or null (declared summary, or the verified plain final answer); artifacts is an array of strings or objects and unresolved_items is an array of strings (both default to []). blocked is a worker-declared boolean or null (the worker status blocked also sets it true); next_human_action is a worker-declared string or null. attempted_methods is an array of strings (default []). Failed, cancelled and empty receipts keep the fields of the last structured declaration the worker left in that turn, never plain text. Origins are accepted from any source (turn/start origin_id, turn/deliver origin_id with delivery=started). 404 origin_not_found when no owner record names the input (a delivery status alone is not one), 404 agent_not_found, 503 input_result_unavailable when a required owner record cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
+    "description": "Report which execution consumed an accepted input and how that execution ended (contract input-result-v1). The answer comes only from owner records: the input owner's queue file (consumption=accepted, execution_id null), the running execution's inflight row on any of the agent's bound channels or the recorded channel of its delegation (terminal null), then the committed receipt in turns or turns_archive (the receipt wins). An input kept unsent (readiness cap, rejected start or a proven-unsent refusal) returns consumption=retained and its retained_reason; execution_id, turn_id and terminal are null. This is not an executed failure or a request to resend. consumption=consumed does not prove the model read a cancelled input. Terminal outcome (string completed, cancelled, failed or empty) and confirmed_at (RFC 3339 string) report receipt facts. Terminal final_answer_text (string), final_answer_source (string) and final_answer_boundary (object) are all null unless a completed receipt has a verified final answer. The transcript must match the receipt's turn_id, the destination channel encoded in that turn_id (the receipt channel_id for a non-Discord turn_id) and provider and must not name a different agent. Prefer live over archive; do not fall back through a mismatched live row or choose among duplicate archive rows. Sources: agy_terminal_result and claude_terminal_result use a single valid non-blank Result; codex_terminal_message uses the final Assistant verified by the single successful Result. The boundary object contains turn_id (string), result_event_index (zero-based integer) and, for Codex only, assistant_event_index (zero-based integer). A no-reply marker, error, absent or ambiguous evidence never supplies an answer. Terminal status (string success, partial, failed or cancelled) is distinct from receipt outcome. Failed and cancelled receipts win; completed gives success only with a verified answer; completed without one and empty give partial. answer_absence_reason (string or null) says why there is no answer: not_completed, record_missing, record_mismatch, result_missing, result_ambiguous, result_unverified or no_reply. A verified worker declaration may report partial, failed or cancelled; blocked or unresolved work is partial absent explicit failure or cancellation. summary is a string or null (declared summary, or the verified plain final answer); artifacts is an array of strings or objects and unresolved_items is an array of strings (both default to []). blocked is a worker-declared boolean or null (the worker status blocked also sets it true); next_human_action is a worker-declared string or null. attempted_methods is an array of strings (default []). Failed, cancelled and empty receipts keep the fields of the last structured declaration the worker left in that turn, never plain text. Origins are accepted from any source (turn/start origin_id, turn/deliver origin_id with delivery=started). 404 origin_not_found when no owner record names the input (a delivery status alone is not one), 404 agent_not_found, 503 input_result_unavailable when a required owner record cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
     "error_example": {
       "request": {
         "path": {
@@ -2756,7 +2755,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Force-kill a session without retrying a legacy dispatch. The Full loopback CLI uses a boot-bound permit that preserves Herdr executions. With the P11 terminate switch on, a regular request retires a Claude/Codex Herdr execution the session row owns before disconnecting the session; the reply adds `termination` with `lifecycle_path: herdr-terminate`.",
+    "description": "Terminate a verified session execution without retrying its dispatch. The Full loopback CLI uses a boot-bound permit for exact nonterminal Process execution only; it does not retire Herdr sessions. An authorized regular HTTP request can retire an exact Claude/Codex Herdr execution when the terminate switch is enabled. Success on that path reports lifecycle_path=herdr-terminate and termination.result=retired; the historical tmux_killed field is false and is not termination evidence.",
     "example": {
       "request": {
         "body": {
@@ -2767,68 +2766,21 @@
         }
       },
       "response": {
-        "killed": true,
+        "inflight_cleared": true,
+        "lifecycle_path": "herdr-terminate",
         "ok": true,
-        "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01"
+        "queue_preserved": true,
+        "termination": {
+          "detail": "retired",
+          "result": "retired"
+        },
+        "tmux_killed": false
       },
       "scenario": "happy",
       "status": 200
     },
     "method": "POST",
     "path": "/api/sessions/{session_key}/force-kill",
-    "subcategory": "sessions"
-  },
-  {
-    "category": "dispatches",
-    "description": "Kill only the tmux process for an idle session while preserving the session row and provider resume metadata.",
-    "error_example": {
-      "request": {
-        "path": {
-          "session_key": "provider:missing"
-        }
-      },
-      "response": {
-        "error": "session not found"
-      },
-      "scenario": "error",
-      "status": 404
-    },
-    "example": {
-      "request": {
-        "body": {
-          "reason": "idle 6시간 초과 — 자동 정리"
-        },
-        "path": {
-          "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01"
-        }
-      },
-      "response": {
-        "active_dispatch_id": null,
-        "ok": true,
-        "session_row_preserved": true,
-        "tmux_killed": true,
-        "tmux_session_name": "AgentDesk-example-channel-01",
-        "tmux_was_alive": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "reason": {
-        "description": "Human-readable reason recorded in termination audit.",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "session_key": {
-        "description": "Session key in legacy host:tmux_name or namespaced provider/token/host:tmux_name form",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/sessions/{session_key}/kill-tmux",
     "subcategory": "sessions"
   },
   {
@@ -2893,14 +2845,14 @@
       "response": {
         "auto_selected": false,
         "in_memory_rebound": true,
-        "lifecycle_path": "canonical",
+        "lifecycle_path": "herdr-retired",
         "ok": true,
         "previous_cwd": "~/.adk/release/worktrees/claude-adk-cc-20260723-054531",
         "previous_session_id": "00000000-0000-4000-8000-000000000001",
         "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01",
         "target_cwd": "~/.adk/release/worktrees/claude-adk-cc-20260723-050333",
         "target_session_id": "00000000-0000-4000-8000-000000000003",
-        "tmux_killed": true
+        "tmux_killed": false
       },
       "scenario": "happy",
       "status": 200
@@ -3878,7 +3830,7 @@
   {
     "category": "queue",
     "curl_example": "curl -X POST 'http://localhost:8791/api/turns/example-id-19d-03/cancel?force=false'",
-    "description": "Cancel the active turn in a channel. Default (force=false) requests the preserve path: drain the channel mailbox while leaving the live tmux session and tool subprocesses (cargo, claude CLI, …) alone — the usual meaning of 'queue 정리'. NOTE: this is best-effort, not a hard guarantee. The underlying C-c → SIGKILL → child cleanup can still take the tmux session down as a side effect (e.g. the Claude TUI wrapper exits when `claude` exits). The authoritative side-effect signal is `tmux_killed=true` in the response; treat that flag as the source of truth regardless of `lifecycle_path` (canonical, runtime-fallback, and direct-fallback paths can all report `tmux_killed=true` on the preserve route — `lifecycle_path` only describes which cleanup route ran, not whether tmux survived). force=true tears the tmux session down and SIGKILLs the entire child PID tree; the turn will not complete gracefully. Reserve force=true for explicit recovery (#1196). With the P11 terminate switch on, force=true on this channel's Claude/Codex Herdr execution retires it through the terminate service instead, and the reply adds `termination` with `lifecycle_path: herdr-terminate`. Always inspect `tmux_killed`, `lifecycle_path`, `queue_preserved`, and `inflight_cleared` to learn what actually happened. `queue_preserved` is nullable: true means measured preservation, false means measured loss, null means unmeasured (formerly true). `queue_disk_present_before/after` are nullable file-existence readings; null means unknown (formerly false). `queue_loss_recorded=true` proves no removal; any unrecorded captured loss is false, and recorded removals or incomplete evidence are null. Force purges with dead-lettered items and preserve calls without a health registry therefore return null. `queued_remaining` uses only depth measured after the last drain/purge attempt; refused hydration (including three purge-closed refusals), unreachable purge, and a purge that finds no global mailbox mirror yield null unless a later guard measured depth. A failed empty save reports the actor post-rollback depth, with `queue_purged=0`; an unreachable purge reports `queue_purged=null`. Clients must accept null without treating it as preservation or absence. See src/server/routes/queue_api.rs::cancel_turn and src/services/queue.rs::QueueService::cancel_turn.",
+    "description": "Cancel the active turn in a channel. By default (force=false), request a stop with queued inputs preserved; a live Herdr turn uses the hosted stop path. With force=true, an eligible Claude/Codex Herdr execution can be retired when termination is enabled, or an exact nonterminal Process execution can be stopped. Unverified execution does not authorize a kill. For Herdr retirement read lifecycle_path=herdr-terminate and termination.result=retired, not the historical tmux_killed field. On the normal cancel path, inspect mailbox_foreground_free and inflight_cleared to confirm completion. `queue_preserved` is nullable: true means measured preservation, false means measured loss, null means unmeasured (formerly true). `queue_disk_present_before/after` are nullable file-existence readings; null means unknown (formerly false). `queue_loss_recorded=true` proves no removal; any unrecorded captured loss is false, and recorded removals or incomplete evidence are null. Force purges with dead-lettered items and preserve calls without a health registry therefore return null. `queued_remaining` uses only depth measured after the last drain/purge attempt; refused hydration (including three purge-closed refusals), unreachable purge, and a purge that finds no global mailbox mirror yield null unless a later guard measured depth. A failed empty save reports the actor post-rollback depth, with `queue_purged=0`; an unreachable purge reports `queue_purged=null`. Clients must accept null without treating it as preservation or absence. See src/server/routes/queue_api.rs::cancel_turn and src/services/queue.rs::QueueService::cancel_turn.",
     "error_example": {
       "request": {
         "path": {
@@ -3945,7 +3897,7 @@
       },
       "force": {
         "default": false,
-        "description": "false (default): drain mailbox and request the preserve path (live tmux session + tool subprocesses kept alive on a best-effort basis; `tmux_killed=true` in the response indicates the session died as a side effect). true: SIGKILL the tmux session and child PID tree; in-flight cargo/claude subprocesses are terminated.",
+        "description": "false (default): request a stop while preserving queued inputs. true: request exact execution termination; unavailable or changed execution evidence is refused.",
         "location": "query",
         "required": false,
         "type": "boolean"
@@ -4787,7 +4739,190 @@
   },
   {
     "category": "dispatches",
-    "description": "Reset a stale busy session to idle only when it has no active dispatch and an expired heartbeat.",
+    "curl_example": "curl -X POST http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"node\": \"node-b\", \"pane_id\": \"w1:p2\", \"parent_channel_id\": \"100000000000000001\"}'",
+    "description": "Bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "error_example": {
+      "request": {
+        "body": {
+          "node": "node-b",
+          "pane_id": "w1:p2",
+          "parent_channel_id": "100000000000000001"
+        }
+      },
+      "response": {
+        "detail": "the pane is already bound to a thread",
+        "ok": false,
+        "result": "source_already_bound"
+      },
+      "scenario": "error",
+      "status": 409
+    },
+    "example": {
+      "request": {
+        "body": {
+          "node": "node-b",
+          "pane_id": "w1:p2",
+          "parent_channel_id": "100000000000000001"
+        }
+      },
+      "response": {
+        "adoption": {
+          "endpoint": "default",
+          "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "node": "node-b",
+          "pane_id": "w1:p2",
+          "parent_channel_id": "100000000000000001",
+          "provider": "claude",
+          "session_id": "11111111-2222-4333-8444-555555555555",
+          "state": "bound",
+          "thread_id": "100000000000000002"
+        },
+        "connected": true,
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "endpoint": {
+        "description": "Herdr endpoint key; needed when the node has several",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "name": {
+        "description": "Name of the created thread; only with parent_channel_id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "node": {
+        "description": "Node running the pane; defaults to this node",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "pane_id": {
+        "description": "Herdr pane id; exactly one of pane_id and session_id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "parent_channel_id": {
+        "description": "Channel in which a new thread is created; exactly one of parent_channel_id and thread_id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "session_id": {
+        "description": "Provider session id that exactly one live pane runs",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "thread_id": {
+        "description": "Unused Discord thread id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/adopt-external",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "curl_example": "curl http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
+    "description": "List adopted sessions of every node, bound and released. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "example": {
+      "request": {},
+      "response": {
+        "adoptions": [
+          {
+            "endpoint": "default",
+            "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+            "node": "node-b",
+            "pane_id": "w1:p2",
+            "parent_channel_id": "100000000000000001",
+            "provider": "claude",
+            "session_id": "11111111-2222-4333-8444-555555555555",
+            "state": "bound",
+            "thread_id": "100000000000000002"
+          }
+        ],
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {},
+    "path": "/api/sessions/adopt-external",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "curl_example": "curl -X DELETE http://localhost:8791/api/sessions/adopt-external/100000000000000002 -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
+    "description": "Release an adopted session on its owner node after its accepted input and output settle; the process keeps running and the thread is never reused. `force_offline=true` settles the database only, for a node that cannot answer. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "error_example": {
+      "request": {
+        "path": {
+          "thread_id": "100000000000000002"
+        }
+      },
+      "response": {
+        "detail": "stop the thread's turn first",
+        "ok": false,
+        "result": "turn_in_progress"
+      },
+      "scenario": "error",
+      "status": 409
+    },
+    "example": {
+      "request": {
+        "path": {
+          "thread_id": "100000000000000002"
+        }
+      },
+      "response": {
+        "adoption": {
+          "endpoint": "default",
+          "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "node": "node-b",
+          "pane_id": "w1:p2",
+          "parent_channel_id": "100000000000000001",
+          "provider": "claude",
+          "session_id": "11111111-2222-4333-8444-555555555555",
+          "state": "retired",
+          "thread_id": "100000000000000002"
+        },
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "DELETE",
+    "params": {
+      "force_offline": {
+        "description": "Settle the database without the owner node",
+        "location": "query",
+        "required": false,
+        "type": "boolean"
+      },
+      "thread_id": {
+        "description": "Adopted Discord thread id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/adopt-external/{thread_id}",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Look up a stale session without changing it. Until execution end can be verified by the terminal host, returns reconciled=false and reason=no_terminal_host_witness.",
     "method": "POST",
     "params": {
       "session_key": {
@@ -5424,7 +5559,7 @@
   {
     "category": "queue",
     "curl_example": "curl -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" \"$ADK_URL/api/campaigns/release-a\"",
-    "description": "Read the canonical checkpoint before resuming after clear, compaction, quota interruption, or provider/session replacement. Each node has nullable `phase`, `phase_entered_at` and `attempts`. `phase` is null when no structured phase is recorded. The server sets `phase_entered_at` to the UTC checkpoint time on entry to a non-null phase, including at creation. It stays unchanged on same-phase saves and other edits, and is null after clearing the phase or when a legacy node lacks a timestamp. `attempts` is null when no repair count is recorded, 0 when counting has started and no repair legs have been counted, and increments on each entry into `repair`. Recorded running state is not proof of a live process; check `live` (node id -> card, dispatch, session and queue status of the node's issue card), where `running` means a session is mid-turn on it now. `issue_drift` lists completed nodes whose linked issue is open. The response carries a strong `ETag` (hash of the whole body, so live/issue_drift changes count) and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body. launch_order and priority_stall are read-only, deterministically ranked by priority slot, descending nonnull ROI, descending newly unblocked direct successors, then node ID.",
+    "description": "Read the canonical checkpoint before resuming after clear, compaction, quota interruption, or provider/session replacement. Each node has nullable `phase`, `phase_entered_at` and `attempts`. `phase` is null when no structured phase is recorded. The server sets `phase_entered_at` to the UTC checkpoint time on entry to a non-null phase, including at creation. It stays unchanged on same-phase saves and other edits, and is null after clearing the phase or when a legacy node lacks a timestamp. `attempts` is null when no repair count is recorded, 0 when counting has started and no repair legs have been counted, and increments on each entry into `repair`. Recorded running state is not proof of a live process; check `live` (node id -> card, dispatch, session and queue status of the node's issue card), where `running` means a session is mid-turn on it now. `issue_drift` lists completed nodes whose linked issue is open. The response carries a strong `ETag` (hash of the whole body, so live/issue_drift changes count) and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body. launch_order and priority_stall are read-only, deterministically ranked by priority slot, descending nonnull ROI, descending newly unblocked direct successors, then node ID. gates lists every node that has dependencies or waits for a person: required_inputs, the satisfied_inputs among them under the launch_order rule, and awaiting_human while an active campaign's node is blocked on a human or an undecided decision.",
     "example": {
       "request": {
         "path": {
@@ -5443,6 +5578,7 @@
           "title": "Release A",
           "updated_at": "2026-09-20T00:00:00Z"
         },
+        "gates": [],
         "issue_drift": [],
         "launch_order": [],
         "live": {},
@@ -6240,7 +6376,7 @@
   },
   {
     "category": "agents",
-    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. When omitted, the server calculates percentages through decision_gate; if temporarily unavailable, the server can publish first and fill them in on the same post later. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The post mentions the recipient, or the owner when recipient is omitted. The first valid choice (button, number or option name) by the recipient or the owner is stored and delivered to the requesting agent's current session once; any other message of theirs in the thread is delivered as an opinion. The delivered input names who answered, and nobody else's answer is recorded. With record_only true nothing is delivered to any session: the choice closes the request, which is archived and locked, and choice and opinions are only recorded for GET /api/decisions/{id}; target may then be omitted and the agent's own channel is used. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. When omitted, the server calculates percentages through decision_gate; if temporarily unavailable, the server can publish first and fill them in on the same post later. With multiple true the post lists the options under one menu with three buttons that confirm the picked, the recommended or no options; numbers joined by commas in a reply count as the same choice, no percentages are calculated or accepted, and nothing is delivered before a confirmation. The body cannot name a category, forum, operator or result. campaign_wait binds the request to one campaign node wait, so the owner's approval shows that node as wait_satisfied in GET /api/campaigns only while the node still matches the binding; it cannot be combined with recipient or multiple. 400 invalid fields, campaign_wait_invalid, decision_owner_required, target_required; 403 caller_not_allowed, recipient_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long or invalid images; 503 decision_store_unavailable, decision_bot_unavailable (a recipient cannot be checked without the posting bot). Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
@@ -6332,8 +6468,14 @@
         "required": false,
         "type": "array"
       },
+      "multiple": {
+        "description": "true: the answer may take any number of the options, or none",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "options": {
-        "description": "Two to five of {label, key?, detail?, recommendation_percent?}",
+        "description": "Two to five of {label, key?, detail?, recommendation_percent?}; with multiple, 1 to 25 of {label, key?, detail?, recommended?}",
         "location": "body",
         "required": true,
         "type": "array"
@@ -6379,7 +6521,7 @@
   },
   {
     "category": "agents",
-    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, recipient when one was named, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_option is the one-based number of the choice and delivery its input state; opinions lists each admitted opinion's state without its text; a record_only request has no delivery, and each of its opinions carries its text instead. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, recipient when one was named, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_options lists the one-based numbers of the choice, null before one and empty when nothing was chosen; selected_option is that number when multiple is false. delivery is the choice's input state; opinions lists each admitted opinion's state without its text; a record_only request has no delivery, and each of its opinions carries its text instead. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "path": {
@@ -6417,6 +6559,7 @@
         "logical_channel_id": "example-id-19d-03",
         "moderated_at": null,
         "moderation_error": null,
+        "multiple": false,
         "ok": true,
         "opinions": [],
         "options": [
@@ -6439,6 +6582,7 @@
         "request_id": "00000000-0000-4000-8000-000000000002",
         "selected_at": null,
         "selected_option": null,
+        "selected_options": null,
         "target_channel_id": "example-id-19d-03",
         "title": "오늘 배포할까요?"
       },
@@ -6649,7 +6793,7 @@
   },
   {
     "category": "agents",
-    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed or null), options, selection ({ordinal, label, selected_at, selected_by, source} or null; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
+    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, multiple, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed or null), options, selection ({ordinal, ordinals, label, selected_at, selected_by, source} or null; ordinals lists the chosen option numbers and is empty with a null label when nothing was chosen, ordinal is null when multiple; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
     "method": "GET",
     "params": {
       "status": {
@@ -6689,7 +6833,7 @@
   },
   {
     "category": "agents",
-    "description": "Record the owner's choice. The dashboard and Discord share one record and the first choice wins. 201 {recorded: true, lifecycle, selection}; 200 with recorded false when the same option was already chosen; 409 already_selected with context.selection when another option was; 409 decision_closed or decision_not_published. Requires a connected owner device: 403 user_session_required (the server token or X-Agent-Id alone is not enough) or owner_required; 400 actor_ambiguous when both a session and a registered X-Agent-Id are sent. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 422 option_not_found.",
+    "description": "Record the owner's choice. The dashboard and Discord share one record and the first choice wins. 201 {recorded: true, lifecycle, selection}; 200 with recorded false when the same options were already chosen; 409 already_selected with context.selection when others were; 409 decision_closed or decision_not_published. Requires a connected owner device: 403 user_session_required (the server token or X-Agent-Id alone is not enough) or owner_required; 400 actor_ambiguous when both a session and a registered X-Agent-Id are sent. Requires an Origin that matches Host (403 origin_mismatch). 404 decision_not_found, 400 invalid_body unless exactly one of the two option fields is sent, 422 option_not_found for an unknown or repeated number or for anything but one option when multiple is false.",
     "method": "POST",
     "params": {
       "request_id": {
@@ -6699,10 +6843,16 @@
         "type": "string"
       },
       "option_ordinal": {
-        "description": "One-based option number",
+        "description": "One-based option number; send this or option_ordinals",
         "location": "body",
-        "required": true,
+        "required": false,
         "type": "integer"
+      },
+      "option_ordinals": {
+        "description": "One-based option numbers of a multiple decision; an empty list chooses nothing",
+        "location": "body",
+        "required": false,
+        "type": "array"
       }
     },
     "path": "/api/decision-inbox/{request_id}/selection"
@@ -6868,7 +7018,7 @@
   },
   {
     "category": "queue",
-    "description": "Registered tools of one workspace: argv, lane providers, resource, measures, failure classes, price and batch size, plus the shared resource limits.",
+    "description": "Registered tools of one workspace: argv, lane providers, resource, measures, failure classes, price, batch size and params, plus the shared resource limits. Every tool has params: each declared key maps to permitted JSON values; an empty list accepts any value.",
     "method": "GET",
     "params": {
       "id": {
@@ -6890,7 +7040,7 @@
   },
   {
     "category": "queue",
-    "description": "Create a project with its first pipeline definition. 422 `pipeline_invalid` lists every `{at, code, detail}` in `context.problems`; 422 `decision_target_missing` when the decision agent has no Discord channel. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Create a project with its first pipeline definition. 422 `pipeline_invalid` lists every `{at, code, detail}` in `context.problems`; 422 `decision_target_missing` when the decision agent has no Discord channel inside a category; 409 `decision_target_unknown` when Discord cannot be asked. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "pipeline": {
@@ -6932,7 +7082,7 @@
   },
   {
     "category": "queue",
-    "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. A new `decision_agent` is checked as on creation. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
       "expected_revision": {
@@ -6968,7 +7118,7 @@
   },
   {
     "category": "queue",
-    "description": "Save a new definition revision after checking it against the workspace tools. Started items keep the revision they pinned. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Save or preview a revision after validating registered tools, measures, and run.with or skip_if.with parameters. Unknown keys and disallowed values return 422 pipeline_invalid with the location, code and parameter name. Returns dry_run, revision (current for previews), new_definition_items (unpinned, not cancelled), and old_definition_items (pinned, not done or cancelled). Both counts exclude evaluations. No item is repinned by a save. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PUT",
     "params": {
       "definition": {
@@ -7274,7 +7424,133 @@
   },
   {
     "category": "queue",
-    "description": "Stop a project. Reserved runs settle as `not_started`; the project is `stopped` once no run is open. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Start one ready stage that `coord` owns and get its run; a repeated call answers the open run. 409 `stage_owned_by_server` or `stage_not_ready`. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "key": {
+        "description": "Stage instance.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "stage": {
+        "description": "Stage id.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}/runs",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Ask the operator before a stage starts; the stage waits for the answer. 409 `stage_not_ready` unless the project runs and the item can start; 422 `stage_not_waiting` once the stage has begun. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "key": {
+        "description": "Stage instance.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "options": {
+        "description": "`{key, label}` choices, two or more.",
+        "location": "body",
+        "required": true,
+        "type": "array"
+      },
+      "question": {
+        "description": "Question for the operator.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "stage": {
+        "description": "Stage id.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}/ask",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "List judge evaluation results, and per judge stage how often a person accepted what it failed or redid what it passed.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/evals",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Run one agent judge, or the triage role, over samples with known answers. The candidate judges every sample, whatever level its item has. A sample expected to pass needs `proof` of an issue closed 7 days ago, or `judged_by` when it has no issue, and never one reopened or followed up. 422 `sample_invalid` names the sample that cannot be used. The answer carries the batch id; the result appears under GET. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "POST",
+    "params": {
+      "candidate": {
+        "description": "Candidate of the stage's role.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      },
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "samples": {
+        "description": "`{item, reports, expected, proof}`; `stuck` instead of a judged result for triage.",
+        "location": "body",
+        "required": true,
+        "type": "array"
+      },
+      "stage": {
+        "description": "Stage the judge decides.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/evals",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Stop a project. Reserved runs settle as `not_started`; the project is `stopped` once no run is open and the sessions of its threads are closed. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "id": {
@@ -7322,7 +7598,7 @@
   },
   {
     "category": "queue",
-    "description": "Set who starts a stage. Unconsumed reservations of the former owner are released. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Set who starts a stage. Unconsumed reservations of the former owner are released. 409 `judge_not_evaluated` when `server` would run a judge without a passing evaluation. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PUT",
     "params": {
       "id": {
@@ -7418,7 +7694,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one stage run without its submission token.",
+    "description": "Read one stage run without its submission token, with `work`: the task, criteria, inputs, earlier failures and the report form.",
     "method": "GET",
     "params": {
       "run": {
@@ -7487,5 +7763,63 @@
     },
     "path": "/api/project-artifacts/{hash}",
     "subcategory": "projects"
+  },
+  {
+    "category": "dispatches",
+    "description": "Request guarded idle cleanup on the owner of the bound Herdr execution. The owner rechecks the idle threshold, execution identity, mailbox occupancy and child sessions before disconnecting the row with its resume selector preserved. An unverified owner or newly active execution is never closed.",
+    "error_example": {
+      "request": {
+        "body": {},
+        "path": {
+          "session_key": "provider:missing"
+        }
+      },
+      "response": {
+        "error": "session not found"
+      },
+      "scenario": "error",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "body": {
+          "reason": "idle 6시간 초과 — 자동 정리"
+        },
+        "path": {
+          "session_key": "claude/hash123/mac-mini:AgentDesk-example-channel-01"
+        }
+      },
+      "response": {
+        "hosted_terminated": true,
+        "ok": true,
+        "session_row_disconnected": true,
+        "session_row_preserved": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "minimum_idle_minutes": {
+        "description": "Optional stricter minimum age; cannot shorten the policy threshold.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "reason": {
+        "description": "Human-readable reason recorded in termination audit.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "session_key": {
+        "description": "Primary dispatched session key",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/sessions/{session_key}/idle-cleanup",
+    "subcategory": "sessions"
   }
 ]

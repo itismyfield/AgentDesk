@@ -1,4 +1,5 @@
 use crate::services::provider::ProviderRuntimeExt;
+#[cfg(target_os = "macos")]
 mod fd_headroom;
 #[cfg(target_os = "macos")]
 mod fd_usage;
@@ -37,7 +38,6 @@ pub(crate) struct DoctorOptions {
     pub(crate) fix: bool,
     pub(crate) json: bool,
     pub(crate) allow_restart: bool,
-    pub(crate) repair_sqlite_cache: bool,
     pub(crate) allow_remote: bool,
     pub(crate) profile: Option<DoctorProfile>,
     pub(crate) run_context: RunContext,
@@ -439,22 +439,6 @@ fn highest_reason_fix_safety(reasons: &[health::ClassifiedReason]) -> FixSafety 
         .unwrap_or(FixSafety::ReadOnly)
 }
 
-fn stale_zero_byte_db_candidates(
-    runtime_root: &std::path::Path,
-    canonical_db_path: &std::path::Path,
-) -> Vec<PathBuf> {
-    crate::compat::legacy_db_paths::LEGACY_LOCAL_DB_FILENAMES
-        .iter()
-        .map(|name| runtime_root.join(name))
-        .filter(|candidate| candidate != canonical_db_path)
-        .filter(|candidate| {
-            fs::metadata(candidate)
-                .map(|meta| meta.is_file() && meta.len() == 0)
-                .unwrap_or(false)
-        })
-        .collect()
-}
-
 mod herdr_policy;
 use herdr_policy::build_core_checks;
 
@@ -644,7 +628,7 @@ pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, 
     let cfg = report_config();
     let mut actions = Vec::new();
     if options.fix {
-        actions = fix_apply::apply_safe_fixes(&cfg, &options);
+        actions = fix_apply::apply_safe_fixes(&cfg);
         let pre_fix_snapshot = fetch_health_snapshot(&options);
         actions.extend(apply_service_fix(&pre_fix_snapshot, &options));
         actions.extend(apply_stale_mailbox_fixes(&pre_fix_snapshot, &options));
@@ -811,7 +795,6 @@ mod profile_filter_tests {
             fix: false,
             json: true,
             allow_restart: false,
-            repair_sqlite_cache: false,
             allow_remote: false,
             profile: None,
             run_context: RunContext::ManualCli,

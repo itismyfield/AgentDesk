@@ -1,29 +1,30 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Duration, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
-use super::error::Result;
+use super::error::{ProjectError, Result};
 use super::events::{Place, record};
 use super::items::{self, Item};
 use super::{
-    Control, Project, ProjectStatus, Workspaces, conflict, find, invalid, lock, missing, pipelines,
-    share, write,
+    Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, share, write,
 };
 use crate::config::WorkspaceConfig;
+use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::{
     Candidate, Case, Definition, Desk, Executor, ItemStatus, Owner, Plan, Run, Stage, StageView,
-    State,
+    State, Tool,
 };
 
 const TOKEN: &str = "token";
-const TOOL_HASH: &str = "tool_hash";
+pub const TOOL_HASH: &str = "tool_hash";
 
-pub type Load<'a> = dyn Fn(&Stage, &Candidate) -> Result<usize, &'static str> + Sync + 'a;
+pub type Seats = BTreeMap<String, u32>;
+pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str> + Sync + 'a;
 
 #[derive(Clone, Copy)]
 pub struct Seat<'a> {
@@ -37,7 +38,7 @@ pub const NO_SEAT: Seat<'static> = Seat {
     owner: Owner::Server,
     only: None,
     seat: false,
-    load: &|_, _| Err("seat"),
+    load: &|_, _, _| Err("seat"),
 };
 
 pub struct Open {
@@ -196,12 +197,13 @@ impl Open {
         }
     }
 
-    pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
+    fn startable(&self) -> bool {
         use ItemStatus::{Cancelled, Draft, Waiting};
-        let running = self.project.control == Control::Running;
-        let live = running && self.project.status == ProjectStatus::Active;
-        let held = matches!(self.item.status, Cancelled | Draft | Waiting);
-        if !live || held || self.item.eval.is_some() {
+        self.project.live() && !matches!(self.item.status, Cancelled | Draft | Waiting)
+    }
+
+    pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
+        if !self.startable() || self.item.eval.is_some() && seat.only.is_none() {
             return Plan::default();
         }
         if self.workspace.is_none() {
@@ -209,9 +211,15 @@ impl Open {
             self.item.status_reason = Some(json!({"waiting": reason}));
             return Plan::default();
         }
+        let sample = self.item.eval.is_some();
+        let ours = BTreeMap::new();
         let plan = self.case.plan(&Desk {
             owner: seat.owner,
-            owners: &self.project.stage_owners,
+            owners: if sample {
+                &ours
+            } else {
+                &self.project.stage_owners
+            },
             only: seat.only,
             seat: seat.seat && !self.blocked,
             load: seat.load,
@@ -230,7 +238,7 @@ impl Open {
         if !plan.waiting.is_empty() {
             reason.insert("waiting".to_owned(), json!(plan.waiting));
         }
-        if !plan.shadow.is_empty() {
+        if !plan.shadow.is_empty() && !sample {
             reason.insert("shadow".to_owned(), json!(plan.shadow));
         }
         if self.blocked {
@@ -250,13 +258,7 @@ impl Open {
         }
         let known: HashMap<Uuid, &Run> = self.stored.iter().map(|run| (run.id, run)).collect();
         for run in &mut self.case.runs {
-            let call = match &run.executor {
-                Executor::Tool(call) => Some(&call.tool),
-                Executor::Agent(by) => by.lane.as_ref(),
-                Executor::Decision => None,
-            };
-            let hash = call.zip(self.workspace.as_ref());
-            let hash = hash.and_then(|(name, by)| by.tool_hash(name));
+            let hash = self.workspace.as_ref().and_then(|by| tag(by, run));
             if let Some(hash) = hash.filter(|_| !known.contains_key(&run.id)) {
                 run.evidence[TOOL_HASH] = json!(hash);
             }
@@ -361,6 +363,59 @@ pub async fn views(
     Ok(opened.into_iter().map(Open::view).collect())
 }
 
+pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> Result<Vec<Open>> {
+    let mut conn = pool.acquire().await?;
+    let mut opened = Vec::new();
+    for project in super::list(pool).await? {
+        let items: Vec<Json<Item>> = sqlx::query_scalar(
+            "SELECT to_jsonb(i) FROM project_items i
+             WHERE project_id = $1 AND ($2 AND status IN ('ready', 'running', 'needs_decision')
+                 OR EXISTS (SELECT 1 FROM stage_runs r
+                            WHERE r.item_uid = i.uid AND r.state <> 'settled'))
+             ORDER BY eval IS NOT NULL, priority NULLS LAST, roi DESC NULLS LAST,
+                 (SELECT COUNT(*) FROM project_item_deps e WHERE e.depends_on_uid = i.uid) DESC, id",
+        )
+        .bind(&project.id)
+        .bind(project.live())
+        .fetch_all(&mut *conn)
+        .await?;
+        let items = items.into_iter().map(|item| item.0).collect();
+        match load(&mut conn, &project, items, workspaces).await {
+            Ok(found) => opened.extend(found),
+            Err(error) => tracing::warn!(project = %project.id, %error, "project not read"),
+        }
+    }
+    Ok(opened)
+}
+
+pub async fn look(pool: &PgPool, workspaces: &Workspaces, run: Uuid) -> Result<Open> {
+    let uid = item_of(pool, run).await?;
+    let mut tx = pool.begin().await?;
+    let open = open(&mut tx, uid, false, workspaces).await?;
+    tx.rollback().await?;
+    Ok(open)
+}
+
+pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
+    let rows: Vec<(Json<Run>, String)> = sqlx::query_as(concat!(
+        "SELECT to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex')),
+                w.workspace_id
+         FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+         JOIN projects p ON p.id = i.project_id
+         JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
+         JOIN projects w ON w.id = v.project_id
+         WHERE r.owner = 'server' AND (r.node_id IS NULL OR r.node_id = $1)
+           AND (r.executor->>'type' = 'tool' OR r.executor->>'lane' IS NOT NULL)
+           AND (r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
+        due!(),
+        ") ORDER BY i.priority NULLS LAST, r.reserved_at"
+    ))
+    .bind(node)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(run, by)| (run.0, by)).collect())
+}
+
 pub async fn plan(
     pool: &PgPool,
     workspaces: &Workspaces,
@@ -392,7 +447,7 @@ pub async fn next(
         let seat = Seat {
             owner,
             seat: true,
-            load: &|_, _| Ok(0),
+            load: &|_, _, _| Ok(0),
             ..NO_SEAT
         };
         let plan = open.replan(seat);
@@ -401,6 +456,10 @@ pub async fn next(
         tx.rollback().await?;
     }
     Ok(runs)
+}
+
+fn not_ready() -> ProjectError {
+    conflict("stage_not_ready", "지금 시작할 수 있는 단계가 아닙니다.")
 }
 
 pub async fn claim(
@@ -425,7 +484,7 @@ pub async fn claim(
         owner: Owner::Coord,
         only: Some((stage, key)),
         seat: true,
-        load: &|_, _| Ok(0),
+        load: &|_, _, _| Ok(0),
     });
     let run = open
         .case
@@ -433,8 +492,7 @@ pub async fn claim(
         .iter()
         .find(|run| plan.reserved.contains(&run.id));
     let Some(run) = run.cloned() else {
-        let refused = conflict("stage_not_ready", "지금 시작할 수 있는 단계가 아닙니다.");
-        return Err(refused.with_context("waiting", plan.waiting));
+        return Err(not_ready().with_context("waiting", plan.waiting));
     };
     open.replan(NO_SEAT);
     open.save(&mut tx, actor).await?;
@@ -464,11 +522,48 @@ pub async fn change<T>(
     Ok((done, plan))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asked {
+    pub stage: String,
+    #[serde(default)]
+    pub key: String,
+    pub question: String,
+    pub options: Vec<AskOption>,
+}
+
+pub async fn ask(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    uid: Uuid,
+    asked: Asked,
+    actor: &str,
+) -> Result<Run> {
+    let ask = |open: &mut Open| {
+        if !open.startable() {
+            return Err(not_ready());
+        }
+        let place = (&*asked.stage, &*asked.key);
+        Ok(open.case.ask(place, asked.question, asked.options)?)
+    };
+    let (id, _) = change(pool, workspaces, uid, false, actor, ask).await?;
+    get(pool, id).await
+}
+
 pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<Uuid>> {
     let rows = sqlx::query_scalar(
         "SELECT uid FROM project_items i WHERE project_id = $1 AND EXISTS (
              SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
          ORDER BY uid",
+    );
+    Ok(rows.bind(project).fetch_all(conn).await?)
+}
+
+pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<String>> {
+    let rows = sqlx::query_scalar(
+        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
+         JOIN sessions s ON r.evidence->>'thread_id' IN (s.thread_channel_id, s.channel_id)
+         WHERE i.project_id = $1 AND s.status NOT IN ('disconnected', 'aborted')",
     );
     Ok(rows.bind(project).fetch_all(conn).await?)
 }
@@ -480,7 +575,9 @@ pub async fn close_down(pool: &PgPool, id: &str) -> Result<()> {
     }
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
-    if project.control != Control::Stopping || !busy(&mut tx, id).await?.is_empty() {
+    let busy = busy(&mut tx, id).await?;
+    let sessions = sessions(&mut tx, id).await?;
+    if project.control != Control::Stopping || !busy.is_empty() || !sessions.is_empty() {
         return Ok(());
     }
     project.control = Control::Stopped;
@@ -538,6 +635,23 @@ pub async fn choose(
     change(pool, workspaces, uid, true, actor, choose).await
 }
 
+pub fn tag(by: &WorkspaceConfig, run: &Run) -> Option<String> {
+    by.tool_hash(run.executor.tool()?)
+}
+
+pub fn registered<'a>(by: &'a WorkspaceConfig, run: &Run) -> Option<&'a Tool> {
+    let same = run.evidence[TOOL_HASH] == json!(tag(by, run)?);
+    by.tools.get(run.executor.tool()?).filter(|_| same)
+}
+
+pub async fn home(by: impl PgExecutor<'_>, run: &Run) -> Result<(Value, String)> {
+    let home = sqlx::query_as(
+        "SELECT r.definition, p.workspace_id
+         FROM project_pipeline_revisions r JOIN projects p ON p.id = r.project_id WHERE r.id = $1",
+    );
+    Ok(home.bind(run.pipeline_revision_id).fetch_one(by).await?)
+}
+
 #[derive(sqlx::FromRow)]
 struct Mate {
     id: Uuid,
@@ -568,10 +682,25 @@ async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mat
     Ok(mates.fetch_all(conn).await?)
 }
 
+pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run) -> Result<bool> {
+    let Some(resource) = &run.resource else {
+        return Ok(true);
+    };
+    let held: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
+         WHERE resource = $1 AND resource_held",
+    )
+    .bind(resource)
+    .fetch_one(by)
+    .await?;
+    let limit = seats.get(resource);
+    Ok(limit.is_none_or(|limit| held < i64::from(*limit)))
+}
+
 pub async fn consume(
     pool: &PgPool,
     workspaces: &Workspaces,
-    seats: &BTreeMap<String, u32>,
+    seats: &Seats,
     id: Uuid,
     node: &str,
 ) -> Result<Vec<Run>> {
@@ -581,32 +710,19 @@ pub async fn consume(
         let refused = conflict("stage_owned_by_coord", "이 실행은 코디가 맡습니다.");
         return Err(refused.with_context("stage", lead.stage_id));
     }
-    let (name, lane) = match &lead.executor {
-        Executor::Tool(call) => (Some(&call.tool), false),
-        Executor::Agent(by) => (by.lane.as_ref(), true),
-        Executor::Decision => return Err(invalid("decision_needs_choice", lead.stage_id)),
-    };
-    let (definition, workspace): (Value, String) = sqlx::query_as(
-        "SELECT r.definition, p.workspace_id
-         FROM project_pipeline_revisions r JOIN projects p ON p.id = r.project_id WHERE r.id = $1",
-    )
-    .bind(lead.pipeline_revision_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    if lead.executor == Executor::Decision {
+        return Err(invalid("decision_needs_choice", lead.stage_id));
+    }
+    let (definition, workspace) = home(&mut *tx, &lead).await?;
     let definition = pipelines::parse(&definition)?;
-    let tool = workspaces.get(&workspace).zip(name).filter(|(by, name)| {
-        let hash = by.tool_hash(name);
-        hash.is_some_and(|hash| lead.evidence[TOOL_HASH] == json!(hash))
-    });
-    let tool = tool.and_then(|(by, name)| by.tools.get(name));
+    let (by, name) = (workspaces.get(&workspace), lead.executor.tool());
+    let tool = by.and_then(|by| registered(by, &lead));
     if tool.is_none() && name.is_some() {
         let refused = conflict("tool_changed", "등록 도구가 예약할 때와 다릅니다.");
         return Err(refused.with_context("tool", name));
     }
-    let most = tool
-        .and_then(|tool| tool.batch_max)
-        .filter(|_| !lane)
-        .unwrap_or(1);
+    let most = tool.and_then(|tool| tool.batch_max);
+    let most = most.filter(|_| lead.agent().is_none()).unwrap_or(1);
     let mates = mates(&mut tx, id, most).await?;
     let mut projects: Vec<_> = mates.iter().map(|mate| &mate.project_id).collect();
     projects.sort();
@@ -651,18 +767,9 @@ pub async fn consume(
         if early && runs.len() < most as usize {
             return Ok(Vec::new());
         }
-        if let Some(resource) = &lead.resource {
-            let held: i64 = sqlx::query_scalar(
-                "SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
-                 WHERE resource = $1 AND resource_held",
-            )
-            .bind(resource)
-            .fetch_one(&mut *tx)
-            .await?;
-            let limit = seats.get(resource).copied().unwrap_or_default();
-            if held >= i64::from(limit) {
-                return Ok(Vec::new());
-            }
+        let limited = lead.resource.iter().all(|name| seats.contains_key(name));
+        if !limited || !free(&mut *tx, seats, &lead).await? {
+            return Ok(Vec::new());
         }
         let batch = (most > 1).then(Uuid::new_v4);
         for run in &mut runs {

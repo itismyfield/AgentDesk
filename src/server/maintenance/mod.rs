@@ -198,6 +198,13 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             },
         ),
         job(
+            "storage.project_files",
+            DAY,
+            80,
+            WorkerLocal,
+            crate::services::project_engine::retention::sweep,
+        ),
+        job(
             "campaign.land_node_prune",
             HOUR,
             0,
@@ -380,7 +387,14 @@ async fn run_job_once(
     write_metric(store, record, "last_status", "running").await;
     write_metric(store, record, "last_started_ms", &millis(Utc::now())).await;
 
-    let result = (job.run)(pg_pool.clone()).await;
+    let timeout = 10 * MINUTE;
+    let result = tokio::time::timeout(timeout, (job.run)(pg_pool.clone()))
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "maintenance job timed out after {timeout:?}"
+            ))
+        });
     let duration_ms = duration_millis_i64(start.elapsed());
     let records = Records::load(store).await;
     let bumped = |field| {
@@ -634,6 +648,23 @@ mod registry_membership_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn run_job_once_cancels_overdue_job_and_records_failure() {
+        let pool = PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
+        let store = MemoryStore::default();
+        let job = job("slow", DAY, 0, WorkerLocal, |_| async {
+            tokio::time::sleep(HOUR).await;
+            Ok(())
+        });
+        let start = tokio::time::Instant::now();
+        run_job_once(&pool, &job, job.name, &store).await;
+        assert!(start.elapsed() < HOUR);
+        let rows = store.load().await.unwrap();
+        assert_eq!(rows[&kv_key(job.name, "last_status")], "error");
+        assert!(rows[&kv_key(job.name, "last_error")].contains("timed out"));
+        assert_eq!(rows[&kv_key(job.name, "failure_count")], "1");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_scheduler_loop_runs_only_the_jobs_of_its_scope() {
         for (job_scope, loop_scope, runs) in [
             (WorkerLocal, WorkerLocal, 1),
@@ -744,6 +775,7 @@ mod registry_membership_tests {
                 "storage.frame_evidence_prune",
                 "tui_o_nightly_replay",
                 "rate_limit.codex_footer_quota",
+                "storage.project_files",
             ]
         );
     }

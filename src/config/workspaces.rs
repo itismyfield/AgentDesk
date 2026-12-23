@@ -20,6 +20,7 @@ pub struct ProjectsConfig {
 pub struct JudgeEval {
     pub min_samples: u32,
     pub min_agreement: f64,
+    pub max_false_pass: f64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -50,13 +51,15 @@ impl Default for JudgeEval {
         Self {
             min_samples: 15,
             min_agreement: 0.8,
+            max_false_pass: 0.2,
         }
     }
 }
 
 impl WorkspaceConfig {
     pub fn tool_hash(&self, name: &str) -> Option<String> {
-        let tool = self.tools.get(name)?;
+        let mut tool = serde_json::to_value(self.tools.get(name)?).ok()?;
+        tool.as_object_mut()?.remove("params");
         Some(digest(&(&self.tools_dir, tool)))
     }
 
@@ -73,11 +76,14 @@ pub(super) fn validate(
     projects: &ProjectsConfig,
     workspaces: &BTreeMap<String, WorkspaceConfig>,
 ) -> anyhow::Result<()> {
-    let agreement = projects.judge_eval.min_agreement;
-    ensure!(
-        (0.0..=1.0).contains(&agreement),
-        "projects.judge_eval.min_agreement takes 0 to 1"
-    );
+    let eval = &projects.judge_eval;
+    for (field, share) in [
+        ("min_agreement", eval.min_agreement),
+        ("max_false_pass", eval.max_false_pass),
+    ] {
+        let fits = (0.0..=1.0).contains(&share);
+        ensure!(fits, "projects.judge_eval.{field} takes 0 to 1");
+    }
     for (name, seats) in &projects.resources {
         ensure!(*seats > 0, "projects.resources.{name} takes 1 or more");
     }

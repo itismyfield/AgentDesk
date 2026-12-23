@@ -32,6 +32,13 @@ type MintedMessages = std::collections::BTreeMap<u64, MintedMessage>;
 type NonceMessages = std::collections::HashMap<(u64, u64, String), Value>;
 type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlashEndpoint {
+    Callback,
+    Followup,
+    Original,
+}
+
 #[derive(Debug)]
 pub(super) struct SlashExchange {
     pub(super) bot: u64,
@@ -39,6 +46,7 @@ pub(super) struct SlashExchange {
     pub(super) channel: u64,
     pub(super) deferred: bool,
     pub(super) reply: Option<String>,
+    pub(super) original: Option<Value>,
 }
 
 /// How the mock answers a non-placeholder POST.
@@ -172,7 +180,7 @@ impl DiscordMockState {
         }
     }
 
-    fn slash_route(&self, path: &str) -> Option<(&'static str, bool, u64)> {
+    fn slash_route(&self, path: &str) -> Option<(&'static str, SlashEndpoint, u64)> {
         self.slash
             .lock()
             .unwrap()
@@ -184,9 +192,16 @@ impl DiscordMockState {
                         exchange.interaction
                     )
                 {
-                    Some((token, true, exchange.bot))
+                    Some((token, SlashEndpoint::Callback, exchange.bot))
                 } else if path == format!("/api/v10/webhooks/{}/{token}", exchange.bot) {
-                    Some((token, false, exchange.bot))
+                    Some((token, SlashEndpoint::Followup, exchange.bot))
+                } else if path
+                    == format!(
+                        "/api/v10/webhooks/{}/{token}/messages/@original",
+                        exchange.bot
+                    )
+                {
+                    Some((token, SlashEndpoint::Original, exchange.bot))
                 } else {
                     None
                 }
@@ -196,7 +211,7 @@ impl DiscordMockState {
     async fn answer_slash(
         &self,
         token: &'static str,
-        deferred: bool,
+        endpoint: SlashEndpoint,
         request: Request<Body>,
     ) -> Response {
         let body = axum::body::to_bytes(request.into_body(), 64 * 1024).await;
@@ -205,14 +220,60 @@ impl DiscordMockState {
             .and_then(|body| serde_json::from_slice(&body).ok());
         let mut exchanges = self.slash.lock().unwrap();
         let exchange = exchanges.get_mut(token).expect("registered slash exchange");
-        if deferred
+        if endpoint == SlashEndpoint::Original
+            && let Some(original) = exchange.original.clone()
+        {
+            exchange.reply = Some(original["id"].as_str().unwrap().into());
+            return Json(original).into_response();
+        }
+        if endpoint == SlashEndpoint::Callback
+            && let Some(payload) = &payload
+        {
+            let data = &payload["data"];
+            if payload["type"] == 4
+                && !exchange.deferred
+                && exchange.original.is_none()
+                && data["components"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+            {
+                let mut card = discord_message_json(self.message_id(), "");
+                card["channel_id"] = json!(exchange.channel.to_string());
+                card["author"] = discord_user_json(exchange.bot, "queue-bot", true);
+                card["embeds"] = data["embeds"].clone();
+                card["components"] = data["components"].clone();
+                self.seed_history_message(card.clone());
+                exchange.original = Some(card);
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            if payload["type"] == 7
+                && exchange.reply.is_none()
+                && let Some(card) = &mut exchange.original
+            {
+                for field in ["content", "embeds", "components"] {
+                    if let Some(value) = data.get(field) {
+                        card[field] = value.clone();
+                    }
+                }
+                self.history
+                    .lock()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|m| m["id"] == card["id"])
+                    .unwrap()
+                    .clone_from(card);
+                exchange.reply = Some(card["content"].as_str().unwrap().into());
+                return StatusCode::NO_CONTENT.into_response();
+            }
+        }
+        if endpoint == SlashEndpoint::Callback
             && !exchange.deferred
             && payload.as_ref().is_some_and(|value| value["type"] == 5)
         {
             exchange.deferred = true;
             return StatusCode::NO_CONTENT.into_response();
         }
-        if !deferred
+        if endpoint == SlashEndpoint::Followup
             && exchange.deferred
             && exchange.reply.is_none()
             && let Some(content) = payload.as_ref().and_then(|value| value["content"].as_str())
@@ -286,11 +347,11 @@ impl DiscordMockState {
         });
     }
 
-    pub(crate) fn add_thread_kind(&self, thread: u64, parent: u64, kind: u8) {
+    pub(crate) fn add_thread_kind(&self, thread: u64, parent: impl Into<Option<u64>>, kind: u8) {
         self.threads
             .lock()
             .expect("threads")
-            .insert(thread, thread_channel_json(thread, parent, kind));
+            .insert(thread, thread_channel_json(thread, parent.into(), kind));
         self.allow_channel(thread);
     }
 
@@ -339,12 +400,12 @@ pub(crate) fn guild_discovery_response(path: &str) -> Option<Value> {
         .then(|| json!({"threads": [], "members": [], "has_more": false}))
 }
 
-fn thread_channel_json(id: u64, parent: u64, kind: u8) -> Value {
+fn thread_channel_json(id: u64, parent: Option<u64>, kind: u8) -> Value {
     json!({
         "id": id.to_string(),
         "type": kind,
         "guild_id": GUILD_ID.to_string(),
-        "parent_id": parent.to_string(),
+        "parent_id": parent.map(|id| id.to_string()),
         "name": "busy-thread"
     })
 }
@@ -501,8 +562,9 @@ impl DiscordMockState {
 async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path();
-    if method == Method::POST
-        && let Some((token, deferred, bot)) = state.slash_route(path)
+    if let Some((token, endpoint, bot)) = state.slash_route(path)
+        && ((endpoint == SlashEndpoint::Original && method == Method::GET)
+            || (endpoint != SlashEndpoint::Original && method == Method::POST))
     {
         if request.headers().get("authorization").is_some_and(|auth| {
             let sent = auth
@@ -515,7 +577,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             return StatusCode::UNAUTHORIZED.into_response();
         }
         state.record(json!({"method":method.as_str(),"uri":request.uri().to_string(),"bot":bot}));
-        return state.answer_slash(token, deferred, request).await;
+        return state.answer_slash(token, endpoint, request).await;
     }
     let public = (method == Method::GET && matches!(path, "/" | "/api/v10/gateway"))
         || (method == Method::POST && path == "/api/v10/interactions/9379/fixture/callback");

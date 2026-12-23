@@ -56,7 +56,8 @@ class ReleasePackagingTests(unittest.TestCase):
         (cls.seed / guide).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / guide, cls.seed / guide)
         for args in [["init", "-q"], ["add", "."],
-                     ["-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "-qm", "fixture"]]:
+                     ["-c", "user.name=Release Test", "-c", "user.email=release@example.invalid",
+                      "-c", "maintenance.auto=false", "commit", "-qm", "fixture"]]:
             subprocess.run(["git", "-C", str(cls.seed), *args], check=True, capture_output=True)
         # These local files must never leak into packages, even under assets.
         (cls.seed / "agentdesk.yaml").write_text("private configuration")
@@ -288,6 +289,8 @@ class ReleasePackagingTests(unittest.TestCase):
             "{{bot.name}}": "p" * 32,
             "{{bot.command}}": "command",
             "{{bot.notify}}": "notify",
+            "{{#if channel.cards}}": "",
+            "{{/if}}": "",
         }
         rendered = guide
         for name, value in values.items():

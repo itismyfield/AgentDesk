@@ -17,6 +17,11 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let shared = shared.clone();
     let provider = provider.clone();
     let running = Arc::new(Mutex::new(HashSet::new()));
+    #[cfg(unix)]
+    crate::services::resident_loops::spawn_resident(
+        format!("{}:external_settle", provider.as_str()),
+        settle_external(shared.clone(), pool.clone(), provider.clone()),
+    );
     crate::services::resident_loops::spawn_resident(
         format!("{}:owner_cleanup", provider.as_str()),
         async move {
@@ -112,7 +117,17 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
 }
 
 const TICK: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+const EXTERNAL_SETTLE: Duration = Duration::from_secs(10);
 const MAX_PRESSURE_SKIPS: u32 = 3;
+
+#[cfg(unix)]
+async fn settle_external(shared: Arc<SharedData>, pool: sqlx::PgPool, provider: ProviderKind) {
+    loop {
+        time::sleep(EXTERNAL_SETTLE).await;
+        crate::services::discord::external_adopt::settle_ended(&shared, &pool, &provider).await;
+    }
+}
 
 async fn local_control(shared: &SharedData, provider: &ProviderKind) {
     loop {
@@ -547,10 +562,16 @@ mod tests {
         let channel = 73369320;
         let binding =
             super::super::super::commands::control::execution_cleanup::tests::native(channel);
-        let fake = crate::services::provider_teardown::test_support::FakeTmux::install(
-            binding["owner"].as_str().unwrap(),
-        );
-        fake.fail_kills();
+        let owner = binding["owner"].as_str().unwrap().to_owned();
+        let (locked, held) = std::sync::mpsc::sync_channel(1);
+        let (allow, release) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            crate::services::session_host::with_tmux_source_authority(&owner, |_| {
+                locked.send(()).unwrap();
+                let _ = release.recv_timeout(crate::test_support::wait::WAIT_CAP);
+            })
+        });
+        crate::test_support::wait::recv_within(&held, crate::test_support::wait::WAIT_CAP);
         let fx = Fixture::with_native(channel, Some(binding)).await;
         let config:crate::config::Config=serde_json::from_value(serde_json::json!({"server":{},"cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-b"},"agents":[{"id":"custody-agent","name":"owner","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],"tui_o":{"writer":{"channels":[channel]}}})).unwrap();
         let _selection =
@@ -591,11 +612,8 @@ mod tests {
         .await
         .expect("the first physical normal end must fail without claiming success");
         assert_ne!(failed.routing_cleanup_state, "ended");
-        let owner = failed.routing_cleanup.native.as_ref().unwrap()["owner"]
-            .as_str()
-            .unwrap();
-        let recovered = crate::services::provider_teardown::test_support::FakeTmux::install(owner);
-        recovered.become_missing_after_kill();
+        allow.send(()).unwrap();
+        crate::test_support::wait::join_within(holder, crate::test_support::wait::WAIT_CAP);
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if fx.row().await.routing_cleanup_state == "ended" {
@@ -612,12 +630,6 @@ mod tests {
             failed.routing_cleanup.operation
         );
         assert!(ended.routing_cleanup_attempts > failed.routing_cleanup_attempts);
-        assert!(
-            recovered
-                .take_calls()
-                .iter()
-                .any(|call| call.starts_with("kill-session"))
-        );
         tokio::time::timeout(Duration::from_secs(10),async{
             loop{
                 let target:Option<String>=sqlx::query_scalar("SELECT target_instance_id FROM intake_outbox WHERE channel_id=$1 AND routing_state='admitted' AND status='pending'").bind(channel.to_string()).fetch_optional(&fx.pool).await.unwrap();

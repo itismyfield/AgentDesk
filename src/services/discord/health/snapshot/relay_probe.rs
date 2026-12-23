@@ -92,15 +92,7 @@ impl ChannelRelayVerdict {
                     Ok(false)
                 )
             });
-        let no_owner = || {
-            entry
-                .shared
-                .tmux_watchers
-                .authoritative_session_bindings(channel)
-                .is_empty()
-        };
-        let owner_unrecorded =
-            locally_idle && !session.attached && session.tmux_session.is_none() && no_owner();
+        let owner_unrecorded = locally_idle && !session.attached && session.tmux_session.is_none();
         let executor_witness = if owner_unrecorded {
             ExecutorWitness::Absent
         } else {
@@ -116,21 +108,7 @@ impl ChannelRelayVerdict {
         );
         let now_epoch_ms = probe.now_epoch_ms;
         let (verdict, output_evidence) = observe_relay_health(probe);
-        let legacy = observes_legacy_relay(channel, provider_kind, owner_unrecorded, || {
-            use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
-
-            session.attached
-                || (!owner_unrecorded
-                    && entry
-                        .shared
-                        .tmux_watchers
-                        .authoritative_session_bindings(channel)
-                        .iter()
-                        .any(|binding| {
-                            read_host_kind_marker(&binding.tmux_session_name)
-                                == HostKindMarker::Known(HostKind::Tmux)
-                        }))
-        });
+        let legacy = observes_legacy_relay(channel, provider_kind, owner_unrecorded);
         let cell = e2e_cells.contains(channel);
         if governs
             && legacy
@@ -152,8 +130,7 @@ impl ChannelRelayVerdict {
                 session,
                 deadline,
             )
-            .await
-            && (!owner_unrecorded || no_owner());
+            .await;
         let governs =
             operational_relay && !matches!(provider_kind, Some(ProviderKind::Antigravity));
         if idle {
@@ -191,7 +168,6 @@ fn observes_legacy_relay(
     channel: ChannelId,
     provider: Option<&ProviderKind>,
     owner_unrecorded: bool,
-    carries_legacy_output: impl FnOnce() -> bool,
 ) -> bool {
     use crate::services::session_host::thread_host::{self, Execution};
 
@@ -202,11 +178,11 @@ fn observes_legacy_relay(
         return true;
     };
     match thread_host::execution_for(channel.get(), provider) {
-        Execution::Herdr(_) => carries_legacy_output(),
+        Execution::Herdr(_) => false,
         Execution::Unknown if owner_unrecorded => {
             !matches!(thread_host::herdr_parent(channel.get()), Ok(Some(_)))
         }
-        Execution::Tmux | Execution::Unknown => true,
+        Execution::NonTerminal | Execution::Unknown => true,
     }
 }
 
@@ -282,14 +258,14 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn nonlegacy_herdr_and_idle_children_do_not_vote_but_legacy_custody_does() {
+    async fn idle_herdr_children_abstain_but_active_unwitnessed_children_vote() {
         use crate::config::{RelayVerdictSource, session_hosts::force_for_test};
         use crate::services::discord::health::{
             build_health_snapshot, reachability::composite::set_relay_verdict_source_for_tests,
         };
         use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
         use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-        use crate::services::session_host::{record_tmux_host_marker, thread_host};
+        use crate::services::session_host::thread_host;
 
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let _source = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
@@ -320,16 +296,9 @@ mod tests {
         assert!(!votes(&idle, parent));
         assert!(!votes(&idle, child));
 
-        let name = "legacy-parent-8959";
-        record_tmux_host_marker(name);
-        assert!(
-            shared
-                .tmux_watchers
-                .restore_owner_channel_for_tmux_session(name, parent)
-        );
         nameless_turn(&shared, child).await;
         let active = build_health_snapshot(&registry).await;
-        assert!(votes(&active, parent));
+        assert!(!votes(&active, parent));
         assert!(votes(&active, child));
 
         thread_host::record_judged(child.get(), &ProviderKind::Claude, Some(false));

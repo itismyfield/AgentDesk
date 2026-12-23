@@ -63,7 +63,7 @@ pub(super) fn execution_complete(
         return false;
     };
     let mut found = false;
-    for state in states {
+    for state in states.into_iter().filter(|state| !state.autonomous()) {
         if !state.is_terminal()
             || (state.ended == Some(Stage::Complete) && state.restore_plan().is_err())
         {
@@ -107,7 +107,7 @@ pub async fn recover_custody(
     let execution = header.execution_nonce;
     let states = survey(root, channel)?;
     let mut settled = true;
-    for state in states {
+    for state in states.into_iter().filter(|state| !state.autonomous()) {
         let Some(live) = state
             .live
             .as_ref()
@@ -166,14 +166,20 @@ pub async fn recover_custody(
                 }
             }
             if let Some(prompt) = prompt {
-                activity
-                    .capture(root, &prompt.output, prompt.terminal.as_ref())
-                    .map_err(failed("activity capture held"))?;
                 if prompt.terminal.is_none() {
+                    activity
+                        .capture(root, &prompt.output, None)
+                        .map_err(failed("activity capture held"))?;
                     activity
                         .apply_translations(&mut translations)
                         .map_err(failed("thinking edit held"))?;
                 } else {
+                    let (cards, thoughts) =
+                        resumed_cards(root, channel, &prompt, &mut activity.changes());
+                    activity
+                        .record(cards)
+                        .map_err(failed("activity capture held"))?;
+                    translations.start(thoughts);
                     let source = live.transcript.as_ref();
                     let times = source
                         .and_then(|source| {
@@ -190,6 +196,7 @@ pub async fn recover_custody(
                         .zip(prompt.terminal_at)
                         .filter(|(started, ended)| started <= ended);
                     let quota = if times.is_some()
+                        && !prompt.output.dialect.streams()
                         && let Some(pool) = projection.usage_pool()
                         && source.is_some_and(|source| source.default_usage_profile)
                         && crate::services::discord::runtime_store::usage_footer::enabled(
@@ -293,21 +300,33 @@ impl RecordedObserver for ResumedTurn<'_> {
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
-        let terminal = prompt.terminal.as_ref();
-        let mut cards = visible_cards(self.root, self.channel, &prompt.output, terminal);
-        cards.retain_mut(|card| self.changes.retain(card));
+        let (cards, thoughts) = resumed_cards(self.root, self.channel, prompt, &mut self.changes);
         if cards.is_empty() {
             return Ok(());
         }
-        let thoughts = cards
-            .iter()
-            .filter(|card| card.thought && card.show)
-            .map(|card| &card.activity)
-            .map(|card| (card.ordinal, card.piece, card.payload.clone()))
-            .collect();
         self.translations.start(thoughts);
         self.hand_over(ResumedStep::Cards(cards))
     }
+}
+
+pub(super) fn resumed_cards(
+    root: &Path,
+    channel: u64,
+    prompt: &RecordedPrompt,
+    changes: &mut CardChanges,
+) -> (Vec<VisibleCard>, Vec<ThoughtPiece>) {
+    let terminal = prompt.terminal.as_ref();
+    let mut cards = visible_cards(root, channel, &prompt.output, terminal);
+    let mut thoughts = Vec::new();
+    cards.retain_mut(|card| {
+        let changed = changes.retain(card);
+        if changed && card.thought && card.show {
+            let activity = &card.activity;
+            thoughts.push((activity.ordinal, activity.piece, activity.payload.clone()));
+        }
+        changed || terminal.is_some()
+    });
+    (cards, thoughts)
 }
 
 async fn deliver_resumed(
@@ -362,6 +381,12 @@ pub struct Unfinished {
 }
 
 pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
+    let mut turns = unfinished_all(root, channel)?;
+    turns.retain(|turn| !turn.lease.key.is_autonomous(turn.execution));
+    Ok(turns)
+}
+
+pub fn unfinished_all(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
     Ok(survey(root, channel)?
         .into_iter()
         .filter(|state| !state.is_terminal())
@@ -469,7 +494,7 @@ pub async fn close_for_clear(
     channel: u64,
     expected_exec: Uuid,
 ) -> Result<(), StoreError> {
-    for turn in unfinished(root, channel)?
+    for turn in unfinished_all(root, channel)?
         .into_iter()
         .filter(|turn| turn.execution == expected_exec)
     {

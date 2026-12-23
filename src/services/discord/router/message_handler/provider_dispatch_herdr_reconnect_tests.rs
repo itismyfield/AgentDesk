@@ -16,7 +16,7 @@ fn restart_hosts(fx: &Fixture, channel: u64) -> crate::config::Config {
         "agents": [{"id":"strategy", "name":"Strategy", "channels": {
             "claude": {"id": channel.to_string(), "runtime":"tui"}}}],
         "session_hosts": {"herdr": {
-            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
+            "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": fx.rig.socket(),
                 "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
             "channels": {(channel.to_string()): KEY}}}
     }))
@@ -713,7 +713,7 @@ fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
         reconnect_counts()
     };
     assert_eq!(first.scope(restart), published);
-    let install_registry = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+    let install_registry = fx.rig.thread_installer(NODE, KEY, SESSION);
     let read = std::thread::spawn(move || {
         assert_eq!(first.scope(reconnect_counts), published);
         assert_eq!(other.scope(reconnect_counts), ReconnectCounts::default());
@@ -746,6 +746,36 @@ fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
     assert_eq!(fx.rig.sends().len(), 2);
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     release_herdr_execution(fx.logical(), &nonce);
+}
+
+#[test]
+fn the_running_relay_reconnects_a_pane_its_first_pass_could_not_read_pg() {
+    use crate::services::discord::tui_prompt_relay::spawn_claude_idle_transcript_relay;
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    let fx = Fixture::new("relay-reconnect", None);
+    let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+    forget_launched_process(&fx, &nonce);
+    fx.rig.answer("session.snapshot", json!({"type": "ok"}));
+    let snapshots = || {
+        let requests = fx.rig.requests();
+        let reads = requests
+            .iter()
+            .filter(|request| request["method"] == "session.snapshot");
+        reads.count()
+    };
+    let before = snapshots();
+    let shared = restarted_runtime(&fx);
+    let runtime = first_input_runtime(&fx, restart_hosts(&fx, CHANNEL));
+    runtime.block_on(async { spawn_claude_idle_transcript_relay(shared) });
+    let ended = AtomicBool::new(false);
+    assert!(wait_for(&ended, "the first pass", || snapshots() > before));
+    assert!(dedupe::runtime_binding_for_tmux_session(fx.logical()).is_none());
+    fx.rig.show_panes(&[PANE]);
+    assert!(wait_for(&ended, "a later pass", || {
+        dedupe::runtime_binding_for_tmux_session(fx.logical()).is_some()
+    }));
+    assert!(dedupe::herdr_execution_listed(fx.logical()));
 }
 
 /// The launched execution's own SessionStart(clear) Pending of `cleared`, as its hook logs it
@@ -799,7 +829,7 @@ pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
 
 fn first_input_runtime(fx: &Fixture, config: crate::config::Config) -> tokio::runtime::Runtime {
     use crate::services::tui_prompt_dedupe::binding_events;
-    let install = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+    let install = fx.rig.thread_installer(NODE, KEY, SESSION);
     let root = binding_events::test_root();
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -817,7 +847,7 @@ fn first_input_runtime(fx: &Fixture, config: crate::config::Config) -> tokio::ru
 fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
     use crate::services::discord::ChannelId;
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
-    use crate::services::discord::turn_presence::activity::unbound::herdr_bound;
+    use crate::services::discord::turn_presence::activity::admitted_session;
     use crate::services::tui_prompt_dedupe as dedupe;
 
     let fx = Fixture::new("own-clear", None);
@@ -835,7 +865,7 @@ fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
     assert!(!runtime.block_on(first_input_waits(&shared, &provider, channel)));
     let admitted = || {
         fx.rt
-            .block_on(herdr_bound::admitted(&shared, &provider, channel))
+            .block_on(admitted_session(&shared, &provider, channel))
     };
     assert_eq!(admitted().as_deref(), Some(fx.logical()));
     let _entered = fx.rt.enter();
@@ -871,6 +901,7 @@ fn bound_for_first_input(fx: &Fixture, nonce: &str) -> HostedExecution {
     );
     crate::services::claude_tui::readiness::test_support::pre_source(fx.logical(), &transcript);
     HostedExecution {
+        ownership: Default::default(),
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.into(),

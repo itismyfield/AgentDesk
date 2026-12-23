@@ -111,9 +111,7 @@ impl Fixture {
                         None,
                         None,
                         None,
-                        None,
                         0,
-                        None,
                     ),
                     ProviderKind::Codex => crate::services::codex::execute_command_streaming(
                         "fixture prompt",
@@ -129,8 +127,6 @@ impl Fixture {
                         None,
                         None,
                         None,
-                        None,
-                        true,
                     ),
                     _ => unreachable!(),
                 },

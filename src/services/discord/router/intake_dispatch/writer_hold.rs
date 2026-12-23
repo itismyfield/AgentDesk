@@ -8,24 +8,27 @@ pub(crate) async fn admit_text_intake(
     let request = &submission.request;
     let channel = request.channel_id.get();
     let routing = crate::logging::intake_stage::Span::start(request.user_msg_id.get(), "route");
-    let decision = if adk_runtime::services::remote_agent_mailbox::local_input_excluded(
+    let decision = match adk_runtime::services::remote_agent_mailbox::local_input_excluded(
         deps.shared.pg_pool.as_ref(),
         channel,
         request.user_msg_id.get(),
     )
     .await
     {
-        IntakeAdmission::WriterBlocked {
+        Ok(true) => IntakeAdmission::WriterBlocked {
             cause: "local_input_excluded",
             reason: IntakeBlockedReason::RoutingDependencyFailed {
                 detail: crate::config::remote_agents::LOCAL_BLOCKED.into(),
             },
-        }
-    } else if let Some(remote) = intake_route::unread_writer(submission.provider.as_str(), channel)
-    {
-        leave_unread(remote)
-    } else {
-        super::admission::admit_after_remote_check(deps, submission).await
+        },
+        Err(_) => IntakeAdmission::Transient(
+            super::TransientIntake::Postgres("remote mailbox history"),
+            Vec::new(),
+        ),
+        Ok(false) => match intake_route::unread_writer(submission.provider.as_str(), channel) {
+            Some(remote) => leave_unread(remote),
+            None => super::admission::admit_after_remote_check(deps, submission).await,
+        },
     };
     let reason =
         |value: &dyn std::fmt::Debug| Some(format!("channel_id={channel} reason={value:?}"));

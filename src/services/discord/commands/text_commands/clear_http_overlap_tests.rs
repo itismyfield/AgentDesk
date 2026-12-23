@@ -1,6 +1,7 @@
 //! A text `!clear` overlapping a forced HTTP cancel of the channel's Herdr execution: the clear
 //! discards the waiting input it finds once, and the cancel records only what its purge removed.
 
+use crate::services::discord::health::test_support::queued_for_process;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -18,9 +19,7 @@ use crate::services::discord::krx_session_host_test_host::herdr_termination_rig 
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData, inflight, queue_persistence_context};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{
-    Intervention, InterventionMode, load_channel_pending_queue_for_tests,
-};
+use crate::services::turn_orchestrator::{Intervention, load_channel_pending_queue_for_tests};
 
 const CHANNEL: u64 = 6_772_301;
 const AUTH: &str = "c2-clear-overlap";
@@ -37,20 +36,8 @@ fn channel() -> ChannelId {
 
 fn input(id: u64, text: &str) -> Intervention {
     Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
         text: text.into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..queued_for_process(id)
     }
 }
 
@@ -401,6 +388,7 @@ mod channel_clear_api {
     use crate::services::discord::herdr_terminate::test_turn;
     use crate::services::discord::host_defer_gate::tests::map_channel;
     use crate::services::discord::shared_state::test_rest;
+    use crate::services::provider_hosting::ForcedHosting;
 
     const CHANNEL: u64 = 8_979_001;
     const AUTH: &str = "i8979-channel-clear";
@@ -427,6 +415,7 @@ mod channel_clear_api {
     #[tokio::test]
     async fn http_clear_runs_the_text_clear_path_on_running_and_idle_channels_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
+        let _hosting = ForcedHosting::non_terminal("claude");
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =

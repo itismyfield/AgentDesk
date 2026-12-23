@@ -208,7 +208,8 @@ pub fn reconnect_restarted_herdr_with_shared(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
 ) {
-    reconnect_pass(shared, provider, &pass_store(), false);
+    crate::logging::pg_census::path("turn_presence.rehydrate")
+        .in_scope(|| reconnect_pass(shared, provider, &pass_store(), false));
 }
 pub fn reconnect_restarted_herdr_forced(shared: &Arc<SharedData>, provider: &ProviderKind) {
     reconnect_pass(shared, provider, &pass_store(), true);
@@ -351,6 +352,9 @@ fn reconnect_pass(
             after.insert(row.session_id(), fresh((Reconnect::Unknown, None)));
             continue;
         };
+        if record.external().is_some() && record.state == HostedState::Retired {
+            continue;
+        }
         if record.state == HostedState::Retired {
             if runtime.block_on(root_replaced::recover_retired(actor, pool, row, None))
                 == Recovery::Retired
@@ -409,7 +413,7 @@ fn reconnect_pass(
         {
             quiet
                 .admitted
-                .push((id, record.clone(), route, result.reconnect));
+                .push((id, (**record).clone(), route, result.reconnect));
         }
         after.insert(row.session_id(), result);
     }

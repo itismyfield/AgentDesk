@@ -64,6 +64,43 @@ fn summaries(work: &[Derived]) -> Vec<&PieceWork> {
 }
 
 #[test]
+fn claude_api_quota_surfaces_in_the_failed_footer_not_in_quoted_answers() {
+    for (api_error, text, error, quota) in [
+        (
+            true,
+            "API Error: Server is temporarily limiting requests (not your usage limit) · The usage limit has been reached",
+            None,
+            true,
+        ),
+        (
+            true,
+            "HTTP 429: Server is temporarily limiting requests (not your usage limit)",
+            None,
+            false,
+        ),
+        (
+            false,
+            "API Error: The usage limit has been reached",
+            None,
+            false,
+        ),
+        (false, "Partial answer", Some("quota_exceeded"), true),
+    ] {
+        let mut derive = enabled(ShadowProvider::Claude, inputs(None));
+        let row = record(json!({"type":"assistant","uuid":"err","apiBlockIndex":0,
+            "isApiErrorMessage":api_error,"message":{"id":"id","content":[{"type":"text","text":text}]}}));
+        let work = derive.derive(&row);
+        assert_eq!(pieces(&work)[0].payload, text);
+        let work = derive.derive(&record(
+            json!({"type":"result","is_error":error.is_some(),"errors":[],"result":error}),
+        ));
+        let footer = &summaries(&work)[0].payload;
+        assert_eq!(footer.contains("계정 사용량 한도"), quota, "{footer}");
+        assert_eq!(footer.contains("계정으로 전환"), quota, "{footer}");
+    }
+}
+
+#[test]
 fn codex_footer_uses_matching_rollout_settings_and_kst_end_date() {
     let mut derive = enabled(ShadowProvider::Codex, inputs(None));
     derive.derive(&record(json!({"type":"turn_context","payload":{
@@ -170,4 +207,26 @@ fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
     old.enter_source(&source);
     assert!(old.derive_with_version(&start, 11).is_empty());
     assert!(old.derive_with_version(&own, 11).is_empty());
+}
+
+#[test]
+fn only_the_first_turn_after_a_context_restore_reports_its_pair_count() {
+    const RESTORED: u64 = 8_452_007;
+    let at = |seconds| {
+        (chrono::Utc::now() + chrono::Duration::seconds(seconds))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let mut derive =
+        UnitDeriver::new(RESTORED, ShadowProvider::Codex).with_turn_summary(inputs(None));
+    let mut turn = |id: &str, seconds: i64| {
+        derive.derive(&event("task_started", Some(id), Some(&at(seconds))));
+        derive.derive(&codex_body(&format!("{id}-answer")));
+        let work = derive.derive(&event("task_complete", Some(id), Some(&at(seconds + 1))));
+        summaries(&work)[0].payload.clone()
+    };
+    crate::services::turn_summary_line::recovery::publish("codex", RESTORED, 3);
+    let line = "\n-# (최근 대화 3개를 읽어들였습니다)";
+    assert!(!turn("older", -60).contains(line));
+    assert!(turn("first", 10).ends_with(line));
+    assert!(!turn("second", 20).contains("최근 대화"));
 }

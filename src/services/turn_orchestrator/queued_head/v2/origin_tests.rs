@@ -269,6 +269,13 @@ async fn a_repeated_notice_never_owes_a_settled_refusal_again_pg() {
         settle().await;
         assert!(owed(&on_disk(&path)).is_empty(), "{veto}");
         let first: chrono::DateTime<chrono::Utc> = confirmed(message).await;
+        let kept: Option<String> =
+            sqlx::query_scalar("SELECT retained_reason FROM turns WHERE turn_id = $1")
+                .bind(format!("discord:{channel}:{message}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, Some(format!("known_not_sent: vetoed: {veto}")));
         for _ in 0..2 {
             tell(key.clone()).await.unwrap();
             assert_eq!(owed(&on_disk(&path)), [], "{veto}");
@@ -278,4 +285,76 @@ async fn a_repeated_notice_never_owes_a_settled_refusal_again_pg() {
     }
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn an_original_answered_before_is_told_once_and_a_clear_ends_it_after_a_restart() {
+    let _root = TestRuntimeRootGuard::new();
+    for (channel, sources, uploads) in [
+        (7_340_331, json!([31]), json!([])),
+        (7_340_332, json!([31, 32]), json!(["upload"])),
+    ] {
+        let (handle, _) = owner(&ChannelMailboxRegistry::default(), channel).await;
+        let mut item = serde_json::to_value(original(channel, 31)).unwrap();
+        item["source_message_ids"] = sources;
+        item["pending_uploads"] = uploads;
+        let item = serde_json::from_value(item).unwrap();
+        let ticket = "ticket-31".to_owned();
+        let admitted = handle.v2_admit_ticket_with_context(item, ticket, provenance(Some("o-31")));
+        admitted.await.unwrap();
+        let told = handle.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let attempt = AttemptIdentity {
+                nonce: "answered".into(),
+                provider: "claude".into(),
+                target: TargetIdentity {
+                    host: "herdr".into(),
+                    owner: "answered".into(),
+                    root: "/test".into(),
+                    execution_nonce: "run".into(),
+                },
+                source: AttemptSource::PreSource {
+                    expected_session_id: None,
+                    expected_transcript: None,
+                    binding_watermark: None,
+                },
+            };
+            let payload = PreparedPayload {
+                frame: "frame".into(),
+                digest: "digest".into(),
+                attribution: json!({}),
+                followers: Vec::new(),
+            };
+            let key = owner.reserve(attempt, payload)?;
+            let now = chrono::Utc::now().timestamp_millis() as u64;
+            owner.retain_settled(&key, &[(31, "BelowFloor".into())], now)?;
+            let kept = owner.json()?["retained_inputs"].clone();
+            assert_eq!(kept.as_array().map(Vec::len), Some(1), "{kept}");
+            assert_eq!(kept[0]["notice"]["enqueued"], false);
+            assert!(owner.front().is_none());
+            owner.attemptless_notice_enqueued(key.identity)
+        });
+        told.await.unwrap();
+        drop(handle);
+
+        let (handle, path) = owner(&ChannelMailboxRegistry::default(), channel).await;
+        assert_eq!(
+            on_disk(&path)["retained_inputs"][0]["notice"]["enqueued"],
+            true
+        );
+        assert!(!matches!(waiting(channel, "o-31"), Some(Waiting::Accepted)));
+        let cleared = handle.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            assert!(owner.front().is_none());
+            let channel = ChannelId::new(channel);
+            let (fence, settled) = owner.capture_native_clear(&ctx(), channel, |_| false)?;
+            let request = uuid::Uuid::new_v4();
+            owner.remove_native_clear(&ctx(), channel, request, &fence, &settled)
+        });
+        cleared.await.unwrap();
+        let disk = on_disk(&path);
+        let kept = disk["retained_inputs"].as_array();
+        assert!(kept.is_none_or(Vec::is_empty), "{disk}");
+        assert!(!matches!(waiting(channel, "o-31"), Some(Waiting::Accepted)));
+    }
 }

@@ -6,7 +6,7 @@ const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42'
 /// An endpoint whose paths are written as YAML strings; a temp dir path is absolute everywhere.
 fn endpoint(node: &str, socket: &str, home: &str) -> String {
     format!(
-        "{{execution_node: {node}, socket_path: {socket}, herdr_home: {home}, herdr_session: agentdesk}}"
+        "{{mode: user_default, execution_node: {node}, socket_path: {socket}, herdr_home: {home}, herdr_session: agentdesk}}"
     )
 }
 
@@ -37,7 +37,8 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
     let socket_path = root.path().join("herdr").join("agentdesk.sock");
     let socket = serde_json::to_string(&socket_path).unwrap();
     let home = serde_json::to_string(&root.path().join("herdr")).unwrap();
-    let mini = format!("{{mini: {}}}", endpoint("mac-mini", &socket, &home));
+    let node = if cfg!(unix) { "mac-mini" } else { "mac-book" };
+    let mini = format!("{{mini: {}}}", endpoint(node, &socket, &home));
     let config = load(root.path(), &herdr(&mini, "{'41': mini, '42': mini}")).unwrap();
     let boot = BootSessionHosts::from_config(&config).unwrap();
     assert_eq!(boot.local_node(), Some("mac-mini"));
@@ -48,13 +49,12 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
     let bound = boot.herdr_endpoint(41).unwrap();
     assert_eq!(
         (bound.key.as_str(), bound.execution_node.as_str()),
-        ("mini", "mac-mini")
+        ("mini", node)
     );
     assert_eq!(bound.socket_path, socket_path);
     assert!(boot.herdr_endpoint(43).is_none());
 
     let relative = endpoint("mac-mini", "herdr.sock", &home);
-    let relative_home = endpoint("mac-mini", &socket, "herdr");
     let no_node = endpoint("' '", &socket, &home);
     let cases = [
         ("channel 0", herdr(&mini, "{'0': mini}")),
@@ -65,10 +65,6 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
         (
             "relative socket",
             herdr(&format!("{{mini: {relative}}}"), "{}"),
-        ),
-        (
-            "relative home",
-            herdr(&format!("{{mini: {relative_home}}}"), "{}"),
         ),
         ("empty node", herdr(&format!("{{mini: {no_node}}}"), "{}")),
         (
@@ -123,7 +119,7 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
         std::fs::write(
             &path,
             format!(
-                "server: {{}}\ndata:\n  dir: {data_dir}\nproviders: {providers}\n\
+                "server: {{}}\ndata:\n  dir: {data_dir}\ncluster: {{instance_id: 'mac-book'}}\nproviders: {providers}\n\
                  agents:\n  - id: keys-fixture\n    name: Keys fixture\n    channels:\n      claude: {{id: '41'}}\n      codex: {{id: '42'}}\n"
             ),
         )
@@ -132,7 +128,7 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
         load_from_path(&path).unwrap()
     };
     let herdr_endpoint = EndpointConfig {
-        mode: EndpointMode::LegacyDedicated,
+        mode: EndpointMode::UserDefault,
         execution_node: "mac-mini".into(),
         socket_path: root.path().join("herdr.sock"),
         herdr_home: root.path().join("herdr"),
@@ -204,4 +200,19 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
         }
     }
     assert!(mismatched.is_empty(), "{mismatched:#?}");
+}
+
+#[test]
+fn tmux_session_assignments_reject_nonempty_legacy_config() {
+    for raw in ["{}", r#"{"tmux_channels":[]}"#] {
+        let hosts = serde_json::from_str::<SessionHostsConfig>(raw).unwrap();
+        assert!(configured_assignments(&hosts).is_ok());
+    }
+    let hosts = serde_json::from_str::<SessionHostsConfig>(r#"{"tmux_channels":["41"]}"#).unwrap();
+    let error = configured_assignments(&hosts).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("tmux session hosting has been retired")
+    );
 }

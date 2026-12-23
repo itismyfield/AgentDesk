@@ -82,8 +82,10 @@ impl Restitution {
         let offered = queued(OFFERED);
         match self {
             Self::RequeueFront => drop(
-                discord::mailbox_requeue_intervention_front(shared, provider, channel, offered)
-                    .await,
+                discord::queue_dispatch::mailbox_requeue_intervention_front(
+                    shared, provider, channel, offered,
+                )
+                .await,
             ),
             Self::MergeQueueItems => {
                 let items = vec![offered];

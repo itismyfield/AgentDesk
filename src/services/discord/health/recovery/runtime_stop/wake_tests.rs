@@ -5,14 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::super::stop_judgement::judged_finish_tests::{Channel, claude, run};
-use crate::services::discord::health::HealthRegistry;
+use super::super::stop_judgement::judged_finish_tests::{Channel, claude, force_kill, run};
 use crate::services::discord::health::test_support::WakeHook;
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::{self as discord, inflight};
 use crate::services::provider::CancelToken;
-use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -52,10 +50,6 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
     for (id, case) in cases {
         run(async move {
             let shared = discord::make_shared_data_for_tests();
-            let registry = Arc::new(HealthRegistry::new());
-            registry
-                .register("claude".to_string(), shared.clone())
-                .await;
             let channel = ChannelId::new(id);
             let judged = Arc::new(CancelToken::new());
             let user_msg = MessageId::new(id + 1);
@@ -101,21 +95,9 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
             let mut events =
                 discord::turn_completion_events::subscribe_turn_completion_events(&shared);
 
-            let target = TurnLifecycleTarget {
-                provider: Some(claude()),
-                channel_id: Some(channel),
-                tmux_name: String::new(),
-            };
-            let kill = crate::services::turn_lifecycle::force_kill_turn;
-            let result = kill(
-                Some(registry.as_ref()),
-                &target,
-                "stop_wake",
-                "stop_wake_force",
-            )
-            .await;
-            assert!(
-                !result.host_guard_kept(),
+            let result = force_kill(&shared, channel).await;
+            assert_eq!(
+                result.lifecycle_path, "runtime-fallback",
                 "{case:?}: the judged turn was stopped"
             );
             assert!(

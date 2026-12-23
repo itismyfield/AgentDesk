@@ -598,7 +598,7 @@ class AutonomousDispatchTests(unittest.TestCase):
         args = Namespace(queue_runtime_root=self.root, transcript_root=self.root, final_refetches=1)
         with patch.object(driver.source_compare, "get_json", return_value=self.identity), \
              patch.object(driver.time, "sleep"), patch.object(driver, "assert_cell_idle", return_value={}):
-            record = driver.run_one_cell(scenario=scenario, cell="claude-tui", channel_id="123",
+            record = driver.run_one_cell(scenario=scenario, cell="claude-pipe", channel_id="123",
                                          client=client, run_id="fixture", dry_run=False, args=args)
         self.assertEqual(record["autonomous_background_turn"]["task_id"], "task-1")
         self.assertTrue(record["assertions"][0]["passed"])
@@ -608,8 +608,8 @@ class AutonomousDispatchTests(unittest.TestCase):
         with patch.object(driver.urllib.request, "urlopen", side_effect=AssertionError("unexpected network")):
             loaded = {cell: driver.load_scenarios(scenarios, cell=cell) for cell in driver.SUPPORTED_CELLS}
         self.assertTrue(all(loaded.values()))
-        self.assertIn("E-53", {scenario["id"] for scenario in loaded["claude-tui"]})
-        self.assertIn("E-36", {scenario["id"] for scenario in loaded["claude-tui"]})
+        self.assertIn("E-53", {scenario["id"] for scenario in loaded["claude-herdr"]})
+        self.assertIn("E-36", {scenario["id"] for scenario in loaded["claude-herdr"]})
 
     def test_health_and_autonomous_schema_still_reject_unknown_options(self):
         for kind, action, params in (("steps", "assert_health", {"require_status": ["healthy"]}),
@@ -650,7 +650,7 @@ class FinalSnapshotDriverTests(unittest.TestCase):
                     "assertions": specs if specs is not None else [{"completion_per_turn": {"exact": 1, "marker": self.MARKER}}]}
         args = Namespace(queue_runtime_root="/offline-denied", final_refetches=1)
         with patch.object(driver.time, "sleep"), patch.object(driver, "assert_cell_idle", side_effect=idle):
-            record = driver.run_one_cell(scenario=scenario, cell="claude-tui", channel_id="123",
+            record = driver.run_one_cell(scenario=scenario, cell="claude-pipe", channel_id="123",
                                         client=client, run_id="fixture", dry_run=False, args=args)
         return record, requests
 
@@ -739,26 +739,6 @@ class FinalSnapshotDriverTests(unittest.TestCase):
         result = {"assertions": []}
         driver._merge_record_into_result(result, record)
         self.assertFalse(result["revalidated_after_idle"][0]["passed"])
-
-    def test_actual_captured_full_page_is_not_mistaken_for_complete(self):
-        from argparse import Namespace
-        rows = [message(mid, "plain body") for mid in range(100, 200)]
-        response = Mock(status=200, headers={}, read=Mock(return_value=json.dumps(rows).encode()))
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        client = driver.discord.DiscordClient("http://offline.invalid", captures=[], capture_after_id="99")
-        scenario = {"id": "captured-full", "agent_mode": "none", "coverage_class": "fixture",
-                    "steps": [], "assertions": []}
-        with patch.object(driver.urllib.request, "urlopen", return_value=response) as get, \
-             patch.object(driver.discord.DiscordClient, "send_control", return_value={"id": "100"}), \
-             patch.object(driver.time, "sleep"), \
-             self.assertRaisesRegex(driver.HarnessEvidenceError, "captured snapshot incomplete"):
-            driver.run_one_cell(scenario=scenario, cell="claude-tui", channel_id="123", client=client,
-                                run_id="fixture", dry_run=False,
-                                args=Namespace(queue_runtime_root="/offline-denied", final_refetches=1))
-        self.assertEqual(get.call_count, 1)
-        self.assertEqual(len(client.captures[0]["pages"][0]["messages"]), 100)
-
 
 class SourceCompareGapTests(unittest.TestCase):
     RUN = "20261109T223903Z-99211-E-51-codex-tui"

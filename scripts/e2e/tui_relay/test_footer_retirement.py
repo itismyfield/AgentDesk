@@ -140,7 +140,7 @@ class FooterRetirementTests(unittest.TestCase):
             scenario = driver.yaml.safe_load(next(directory.glob(f"E-{number}-*.yaml")).read_text())
             driver.validate_scenario_schema(scenario)
             self.assertTrue(scenario["durable_delivery_probe"])
-            self.assertEqual(scenario["cells"], ["claude-pipe", "claude-tui"])
+            self.assertEqual(scenario["cells"], ["claude-pipe"])
             summary = next(spec["turn_summary_after_body"] for spec in scenario["assertions"]
                            if "turn_summary_after_body" in spec)
             self.assertEqual(summary["output_owner"], owner)

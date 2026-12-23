@@ -189,7 +189,7 @@ fn owner_outcome(cases: &[(Case, u64)]) {
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+            .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
             .enable_all()
             .build()
             .unwrap();
@@ -302,11 +302,11 @@ fn owner_outcome(cases: &[(Case, u64)]) {
                     let pool = db.connect_and_migrate().await;
                     let namespace = snapshot["namespace"].as_str().unwrap();
                     let first =
-                        retained_notice::enqueue(&pool, "claude", channel, namespace, entry)
+                        retained_notice::enqueue(&pool, "claude", channel, namespace, entry, None)
                             .await
                             .unwrap();
                     let repeated =
-                        retained_notice::enqueue(&pool, "claude", channel, namespace, entry)
+                        retained_notice::enqueue(&pool, "claude", channel, namespace, entry, None)
                             .await
                             .unwrap();
                     assert_eq!(
@@ -440,7 +440,7 @@ fn held_front_wakes_once_cleared(proven: bool) {
     readiness::test_support::daemon_restart(&logical);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
         .enable_all()
         .build()
         .unwrap();

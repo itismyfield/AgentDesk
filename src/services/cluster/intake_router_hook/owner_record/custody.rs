@@ -1,5 +1,6 @@
 //! Shared custody is acknowledged only after the full regular delivery commits.
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
 use crate::db::intake_outbox::IntakeOutboxRow;
 use crate::db::replay_disposition::write;
 use crate::services::cluster::attachment_transfer::{store, uploads::BundleRef};
@@ -61,11 +62,11 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
         return Err(invalid("bundle is not an input source"));
     }
     let canonical = canonical(p, &id, sources);
-    let receipt = write::register_or_reuse(pool, &canonical, &p.forwarded_by_instance_id)
-        .await
-        .map_err(invalid)?;
     let mut tx = pool.begin().await?;
     lock(&mut tx, &id).await?;
+    let receipt = write::register_or_reuse_on_tx(&mut tx, &canonical, &p.forwarded_by_instance_id)
+        .await
+        .map_err(invalid)?;
     if let Some(row) =
         sqlx::query_scalar::<_, i64>("SELECT id FROM intake_outbox WHERE routing_receipt_id=$1")
             .bind(receipt.id)
@@ -88,6 +89,20 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
     {
         return Err(invalid("home or owner changed before staging"));
     }
+    if let Some(adopted) =
+        external::load_external_by_thread_pg(&mut *tx, id.raw_channel_id()).await?
+    {
+        let node = &p.target_instance_id;
+        let bound = owner.is_some_and(|owner| {
+            owner.status == "active"
+                && owner.owner_instance_id == *node
+                && matches!(&adopted.record, HostedRecord::Known(record) if record.adopted_by(
+                    id.provider(), id.raw_channel_id(), node, owner.generation))
+        });
+        if !bound {
+            return Err(invalid("external session is no longer bound"));
+        }
+    }
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('agentdesk.attachment-bundles.v1')::BIGINT)",
     )
@@ -101,17 +116,8 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
         }
     }
     let key = format!("routing:{}", receipt.id);
-    let AdmissionOutcome::Inserted { outbox_id } = insert_admission_savepoint(
-        &mut tx,
-        p,
-        AdmissionKind::Held,
-        "",
-        0,
-        &p.target_instance_id,
-        &key,
-        1,
-    )
-    .await?
+    let AdmissionOutcome::Inserted { outbox_id } =
+        insert_admission_savepoint(&mut tx, p, &p.target_instance_id, &key, 1).await?
     else {
         return Err(invalid("input already has another admission"));
     };
@@ -206,7 +212,7 @@ pub async fn promote(
             new_generation
         }
         Some(old) if old.status == "active" && old.owner_instance_id == target => old.generation,
-        _ => match acquire_owner_in_tx(&mut tx, &id, target, |_| true).await? {
+        _ => match acquire_owner_in_tx(&mut tx, &id, target).await? {
             AcquireOutcome::AcquiredLocal { generation } => generation,
             _ => return Ok(false),
         },

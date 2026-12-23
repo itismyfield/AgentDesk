@@ -152,6 +152,10 @@ pub(super) fn classify_injected_prompt_with(
     }
 }
 
+pub(super) fn is_agent_message_prompt(prompt: &str) -> bool {
+    starts_with_xmlish_tag(prompt, "agent-message")
+}
+
 /// The same classification, told whether the transcript marks the prompt's row as a scheduled
 /// fire. Only a prompt that would otherwise be a typed input becomes scheduled.
 pub fn classify_injected_prompt_with_origin(

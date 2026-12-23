@@ -87,8 +87,6 @@ mod enum_label_macros;
 mod bootstrap;
 mod cli;
 mod cluster_join;
-// Legacy path shims remain available while runtime-layout migrations settle.
-pub(crate) use adk_engine::compat;
 // Config helpers are shared by CLI/server/tests, with some provider-onboarding
 // helpers only called from rollout flows.
 use adk_runtime::config;
@@ -249,7 +247,6 @@ pub fn run_from_args() -> Result<()> {
     config::test_instance::initialize().map_err(anyhow::Error::msg)?;
     services::process_boot::initialize();
     services::discord::outbound::install_engine_ports();
-    services::discord::install_codex_absence_reader();
     // A failure-marker handoff restarts this executable as a short-lived writer.
     // Dispatch it before Clap so no public/hidden CLI surface is needed and the
     // writer can outlive the one-shot hook relay process that launched it.
@@ -296,8 +293,6 @@ mod ke_routines_tests;
 mod ke_services_test_host;
 #[cfg(all(test, unix))]
 mod ke_services_unix_test_host;
-#[cfg(test)]
-mod krx_claude_tests;
 #[cfg(test)]
 mod krx_config_tests;
 #[cfg(all(test, unix))]

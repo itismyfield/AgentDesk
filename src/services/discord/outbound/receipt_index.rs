@@ -137,31 +137,6 @@ pub enum CoverageProvenance {
 }
 
 impl ReceiptIndexRead {
-    pub fn settles_transcript(
-        self,
-        provider: &ProviderKind,
-        name: &str,
-        generation: i64,
-        eof: u64,
-    ) -> bool {
-        if eof == 0 {
-            return self.no_pending_delivery();
-        }
-        let Self::Ready(mut index) = self else {
-            return false;
-        };
-        index.frontier = index.frontier.filter(|prefix| {
-            prefix.end <= eof
-                && !index.receipt_ranges.keys().any(|key| {
-                    key.generation_mtime_ns == generation
-                        && (&key.provider != provider || key.tmux_session_name != name)
-                })
-        });
-        generation > 0
-            && !index.delivery_claimed
-            && index.covers(provider, name, generation, (0, eof))
-    }
-
     pub fn no_pending_delivery(&self) -> bool {
         match self {
             Self::Ready(index) => !index.delivery_claimed,
@@ -388,18 +363,10 @@ fn project_frontier(frontier: &DeliveredCommit) -> Option<FrontierPrefix> {
 }
 
 /// Admit a receipt and place it under its projection key, or reject it.
-///
-/// The three conjuncts restate `ConfirmedDeliveryReceipt::is_authoritative`,
-/// which is private to `delivery_record`; this slice may not widen that module's
-/// surface, so the predicate is mirrored instead of called. Keep the two in step
-/// if the record module's definition of an authoritative receipt changes.
 fn project_receipt(
     receipt: &ConfirmedDeliveryReceipt,
 ) -> Option<(ReceiptProjectionKey, (u64, u64))> {
-    if !receipt.source.is_authoritative()
-        || receipt.delivery_channel_id != receipt.source.delivery_channel_id
-        || receipt.message_id == 0
-    {
+    if !receipt.is_authoritative() {
         return None;
     }
     Some((

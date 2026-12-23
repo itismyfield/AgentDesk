@@ -75,6 +75,43 @@ async fn a_row_is_held_only_while_its_granted_server_is_replaced_or_absent_pg() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_external_session_never_starts_or_recovers_its_server_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::externally_owned;
+    let fx = Fx::new(make_shared_data_for_tests_with_storage).await;
+    let transcript = fx.home.join("projects/work/s.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "{}\n").unwrap();
+    fx.insert(|record| *record = externally_owned(record, &transcript, "s"))
+        .await;
+    let listener = UnixListener::bind(fx.socket()).unwrap();
+    let current = fx.current();
+    fx.grant(ServerWitness {
+        pid: current.pid + 1,
+        ..current
+    });
+    let before = ensured_on_this_thread();
+    let replaced = fx.hold().await;
+    drop(listener);
+    std::fs::remove_file(fx.socket()).unwrap();
+    let absent = fx.hold().await;
+    request(&fx.shared, &ProviderKind::Claude, ChannelId::new(CHANNEL));
+    poll_within(
+        async || {
+            Claim::take(CHANNEL)
+                .map(drop)
+                .ok_or_else(|| "recovery still runs".to_owned())
+        },
+        WAIT_CAP,
+        "Herdr server-replacement request",
+    )
+    .await
+    .unwrap();
+    assert_eq!(ensured_on_this_thread(), before, "a server was asked for");
+    assert_eq!((replaced, absent), (None, None));
+    fx.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn herdr_server_replacement_failure_is_warned_pg() {
     let fx = Fx::new(make_shared_data_for_tests_with_storage).await;
     fx.bound().await;

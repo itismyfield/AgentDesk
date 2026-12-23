@@ -123,6 +123,7 @@ def revival_paths(root):
 
 
 EXPECTED = {
+    "external_adopt.rs": {"iter": 1},
     "health/snapshot.rs": {"get": 1, "iter": 1},
     "reaction_lifecycle.rs": {"declare": 1, "into_iter": 1, "iter": 1},
     "router/message_handler/intake_turn/adk_thread.rs": {"contains_key": 1, "insert": 1, "iter": 1, "retain": 1},
@@ -148,7 +149,6 @@ RELEASES = {
     },
     "kick_thread_parents_after_turn_release": {
         "turn_finalizer/finalize.rs": 1,
-        "turn_finalizer/cleanup/terminal_release.rs": 1,
         "health/recovery.rs": 1,
         "turn_finalizer/guarded_finish_residue.rs": 1,
         "turn_finalizer/cleanup/already_finalized.rs": 1,
@@ -233,10 +233,10 @@ class Census(unittest.TestCase):
             "letSome(preloaded_uploads)=admitted.await?else{returnOk(IntakeExecution::Executed);};",
             body,
         )
-        resolve = root.index("letroute=adk_thread::resolve(shared,channel_id,queued);letchannel_id=route.target;", body)
+        resolve = root.index("letroute=adk_thread::resolve(shared,channel_id,queued);", body)
         binding = root.index(
             "letSome(resolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
-            "(original_channel_id,&mutpending_uploads,taken),).awaitelse{"
+            "(&mutpending_uploads,taken),).awaitelse{"
             "returnpre_admission_control::handled_locally(owner).await;};",
             body,
         )
@@ -252,7 +252,7 @@ class Census(unittest.TestCase):
         order = (admitted, resolve, binding, claim, published, observed)
         self.assertEqual(order, tuple(sorted(order)))
         self.assertIn("letIntakeRequest{intake_outbox_id,channel_id,", root[body:admitted])
-        self.assertIn("letoriginal_channel_id=channel_id;", root[body:admitted])
+        self.assertNotIn("letchannel_id=route.target;", root)
         self.assertNotIn("handle_text_message_" + "admitted", root)
         self.assertNotIn("intake_gate::" + "ledger", root)
 

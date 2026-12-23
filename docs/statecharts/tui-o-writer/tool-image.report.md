@@ -84,8 +84,8 @@ Writer paths below are relative to `src/services/tui_o/writer/`.
 
 | Model transition | Code coordinates |
 |---|---|
-| `Init` | `actor/publishing.rs:32`, `actor/fresh_resume.rs:156`, `pieces.rs:97` |
-| `Restart`, `Flip` | `actor/publishing.rs:197`, `actor/fresh_resume.rs:113`, `rotation/missing_park.rs:6`. Binary rollback uses the model's earlier commit rule. |
+| `Init` | `actor/publishing.rs:32`, `actor/fresh_resume.rs`, `pieces.rs:97` |
+| `Restart`, `Flip` | `actor/publishing.rs:197`, `actor/fresh_resume.rs`, `rotation/missing_park.rs:6`. Binary rollback uses the model's earlier commit rule. |
 | `Open` | `deliver.rs:228`, `deliver/prepared.rs:58` |
 | `Capture` | `rotation/retained_capture.rs:74`, `src/services/tui_o/store/spool.rs:549` |
 | `OldCommit` | `pieces.rs:273`, `pieces.rs:582`, `deliver.rs:471`. The earlier-binary variant derives with image delivery disabled. |

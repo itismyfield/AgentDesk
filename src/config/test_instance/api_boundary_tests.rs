@@ -184,10 +184,17 @@ fn instance_api_and_monitoring_stay_on_receipt_endpoint() {
             "POST",
             monitoring,
             Some(&json!({ "key": key, "description": description }).to_string()),
+            None,
         )
     };
     register("instance-proof", "private registration").unwrap();
-    crate::cli::client::cmd_api("DELETE", &format!("{monitoring}/instance-proof"), None).unwrap();
+    crate::cli::client::cmd_api(
+        "DELETE",
+        &format!("{monitoring}/instance-proof"),
+        None,
+        None,
+    )
+    .unwrap();
     assert!(crate::cli::client::get_json_at(&endpoint, "/api/redirect").is_err());
     assert!(register("redirect", "redirect").is_err());
     let requests =
@@ -274,7 +281,6 @@ fn instance_service_management_refuses_before_fake_programs() {
             fix: true,
             json: true,
             allow_restart: true,
-            repair_sqlite_cache: true,
             allow_remote: true,
             profile: None,
             run_context: doctor::contract::RunContext::ManualCli,
