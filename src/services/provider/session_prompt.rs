@@ -20,6 +20,7 @@ struct State {
     success: bool,
     saved: bool,
     on_fresh: Vec<OnFresh>,
+    fallback_pairs: Option<usize>,
 }
 
 pub(crate) struct Capture {
@@ -89,6 +90,10 @@ impl CancelToken {
         scope.success();
     }
 
+    pub(crate) fn observe_native_session(&self, session: &str) {
+        observe(self, session);
+    }
+
     pub(crate) fn claude_fallback_instructions(
         &self,
         system: Option<&str>,
@@ -134,6 +139,12 @@ impl CancelToken {
             prompt.push_str("\n\n");
         }
         prompt.push_str(&reference);
+        capture
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .fallback_pairs = Some(pairs);
+        crate::services::turn_summary_line::recovery::publish(&capture.provider, channel, pairs);
         Some((prompt, pairs))
     }
 }
@@ -224,13 +235,14 @@ fn observe_launch(token: &CancelToken, session: &str, recovery_pairs: Option<usi
             let mut state = capture.state.lock().unwrap_or_else(|p| p.into_inner());
             state.session = Some(session.into());
             let observers = std::mem::take(&mut state.on_fresh);
+            let recovery_pairs = recovery_pairs.or(state.fallback_pairs);
             state
                 .launch
                 .as_ref()
                 .filter(|_| !observers.is_empty())
-                .map(|(text, _)| (text.clone(), observers))
+                .map(|(text, _)| (text.clone(), observers, recovery_pairs))
         };
-        if let Some((prompt, observers)) = confirmed {
+        if let Some((prompt, observers, recovery_pairs)) = confirmed {
             for observer in observers {
                 observer(&prompt, recovery_pairs);
             }

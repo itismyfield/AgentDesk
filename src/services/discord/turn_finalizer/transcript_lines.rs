@@ -261,30 +261,7 @@ fn scan_watcher_lines_for_turn(
             match event_type {
                 "assistant" => {
                     if let Some(message) = val.get("message") {
-                        if let Some(model) = message.get("model").and_then(|value| value.as_str()) {
-                            state.last_model = Some(model.to_string());
-                        }
-                        if let Some(usage) = message.get("usage") {
-                            state.saw_per_message_usage = true;
-                            state.accum_input_tokens = usage
-                                .get("input_tokens")
-                                .and_then(|value| value.as_u64())
-                                .unwrap_or(0);
-                            state.accum_cache_read_tokens = usage
-                                .get("cache_read_input_tokens")
-                                .and_then(|value| value.as_u64())
-                                .unwrap_or(0);
-                            state.accum_cache_create_tokens = usage
-                                .get("cache_creation_input_tokens")
-                                .and_then(|value| value.as_u64())
-                                .unwrap_or(0);
-                            state.accum_output_tokens = state.accum_output_tokens.saturating_add(
-                                usage
-                                    .get("output_tokens")
-                                    .and_then(|value| value.as_u64())
-                                    .unwrap_or(0),
-                            );
-                        }
+                        state.observe_assistant_usage(&val, None);
                         if let Some(content) = message.get("content") {
                             if let Some(arr) = content.as_array() {
                                 for block in arr {
