@@ -277,7 +277,7 @@ class SweepReuse(Fixture):
                     zipfile.write(path, path.relative_to(self.dir))
         return data.getvalue()
 
-    def invoke(self, mode, *, bundle=None):
+    def invoke(self, mode, *, bundle=None, rerun_during_verification=False):
         self.output.write_text("")
         data = self.bundle() if bundle is None else bundle
         name = "nextest-reuse-" + self.TREE
@@ -311,6 +311,8 @@ class SweepReuse(Fixture):
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
             zips = {"actions/artifacts/8/zip": data}
+            if rerun_during_verification and "/attempts/" in endpoint:
+                github["actions/runs/7"] = {**self.run, "run_attempt": self.run["run_attempt"] + 1}
             return zips[endpoint] if endpoint in zips else json.dumps(github[endpoint]).encode()
 
         self.out = io.StringIO()
@@ -363,6 +365,15 @@ class SweepReuse(Fixture):
         self.run["run_attempt"] = 4
         self.assertEqual(self.invoke("main"), "", self.out.getvalue())
         self.assertIn("worker evidence came from another attempt", self.out.getvalue())
+
+    def test_reuse_rejects_a_run_that_was_rerun_during_verification(self):
+        self.run["run_attempt"] = 2
+        self.prepare_sweep()
+        for mode, reused in (("pr", "mode=full\n"), ("main", "matched=true\n")):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(mode, rerun_during_verification=True), "", self.out.getvalue())
+                self.assertIn("source run changed during verification", self.out.getvalue())
+                self.assertEqual(self.invoke(mode), reused, self.out.getvalue())
 
     def test_pr_reuses_a_complete_twenty_worker_sweep(self):
         self.prepare_sweep(workers=20)
