@@ -141,7 +141,7 @@ struct QuietPass {
     node: String,
     root: Option<std::path::PathBuf>,
     endpoints: &'static crate::services::session_host::herdr_registry::HerdrRegistry,
-    admitted: Vec<(u64, HostedExecution, ReattachRoute, Reconnect)>,
+    admitted: Vec<(u64, Box<HostedExecution>, ReattachRoute, Reconnect)>,
 }
 
 type PassStore = Arc<Mutex<Pass>>;
