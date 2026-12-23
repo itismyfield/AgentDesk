@@ -2359,20 +2359,20 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
         key,
         revision: id(1),
     };
-    let source = (Uuid::new_v4(), &[][..], None);
+    let execution = Uuid::new_v4();
+    let source = (execution, &[][..], None);
     let wire = Wire::default();
     wire.own(900, "earlier answer");
     let mut live =
         LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, source, None).unwrap();
-    for (ordinal, payload) in ["thinking", "tool ✓"].into_iter().enumerate() {
-        let card = RenderedActivity {
-            ordinal,
-            piece: 0,
-            body_offset: 0,
-            payload: payload.into(),
-        };
-        live.queue(card, true).unwrap();
-    }
+    let card = |ordinal, payload: &str| RenderedActivity {
+        ordinal,
+        piece: 0,
+        body_offset: 0,
+        payload: payload.into(),
+    };
+    live.queue(card(0, "thinking"), true).unwrap();
+    live.queue(card(1, "tool ✓"), true).unwrap();
     wire.lose_next();
     live.drain_all(&wire, &Delivery).await.unwrap();
     wire.drop_last();
@@ -2391,15 +2391,31 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
         progress = live.drain_all(&wire, &Delivery).await.unwrap();
     }
     assert_eq!(progress, Progress::Complete);
-    let sent = |wire: &Wire| {
-        let messages = wire.messages.lock().unwrap();
-        messages[1..]
-            .iter()
-            .map(|m| m.content.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(sent(&wire), ["thinking", "tool ✓"]);
+    let content = |message: &Evidence| message.content.clone();
+    let sent: Vec<_> = wire.messages.lock().unwrap().iter().map(content).collect();
+    assert_eq!(sent, ["earlier answer", "thinking", "tool ✓"]);
     assert_eq!(wire.posts(), 3);
+
+    live.queue(card(2, "later"), true).unwrap();
+    wire.lose_next();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    wire.drop_last();
+    wire.lose_next();
+    for _ in 0..3 {
+        tokio::time::advance(SECOND_PASS_AFTER).await;
+        live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    wire.drop_last();
+    assert_eq!(wire.posts(), 5);
+    drop(live);
+    clear_post_alarm(&wire, key, None);
+    let mut live =
+        LiveReplay::open_recorded(root.path(), &gate, epoch, lease, execution, None).unwrap();
+    for _ in 0..4 {
+        tokio::time::advance(SECOND_PASS_AFTER).await;
+        live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    assert_eq!(wire.posts(), 5, "a restart grants no second repost");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2440,6 +2456,17 @@ async fn lost_body_piece_is_posted_again_once_unless_history_is_ambiguous() {
             Progress::UnconfirmedPost(_)
         ));
     }
+    let full = io::ErrorKind::StorageFull;
+    let fault = fault::plant(&fixture.dir(), fault::Step::Write, full, Some(1));
+    tokio::time::advance(SECOND_PASS_AFTER).await;
+    let failed = replay.advance(&wire, &Delivery, &effects).await;
+    assert!(matches!(failed, Err(Error::Store(_))));
+    drop((fault, replay));
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, gate, epoch, &plan).unwrap();
+    for _ in 0..2 {
+        look(&mut replay).await;
+    }
     assert_eq!(wire.posts(), 2);
     assert_eq!(look(&mut replay).await, Progress::More);
     wire.lose_next();
@@ -2451,6 +2478,13 @@ async fn lost_body_piece_is_posted_again_once_unless_history_is_ambiguous() {
             look(&mut replay).await,
             Progress::UnconfirmedPost(_)
         ));
+    }
+    drop(replay);
+    clear_post_alarm(&wire, fixture.key, None);
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, gate, epoch, &plan).unwrap();
+    for _ in 0..4 {
+        look(&mut replay).await;
     }
     assert_eq!(wire.posts(), 3, "a piece is posted again only once");
     wire.messages.lock().unwrap().push(landed);

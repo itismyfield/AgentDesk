@@ -72,7 +72,7 @@ fn post_held(
     Ok(Progress::UnconfirmedPost(incident))
 }
 
-type LostPost = ((TurnKey, u64), u64, Option<ProbeSession>);
+type LostPost = ((TurnKey, u64), u64, ProbeSession);
 
 static LOST_POSTS: Mutex<Vec<LostPost>> = Mutex::new(Vec::new());
 
@@ -454,7 +454,10 @@ impl<'a> Replay<'a> {
                 match confirmed.await {
                     Ok(Some(id)) => id,
                     Ok(None) => {
-                        return self.commit(|state| state.attempt = Some(Attempt::Prepared));
+                        return self.commit(|state| {
+                            state.attempt = Some(Attempt::Prepared);
+                            state.reposted.push(serial);
+                        });
                     }
                     Err(Error::PostEvidence { ambiguous, reason }) => {
                         return post_held(
@@ -481,6 +484,7 @@ impl<'a> Replay<'a> {
         let result = self.commit(|state| {
             let receipt = Receipt { message, bot };
             state.attempt = None;
+            state.reposted.retain(|post| *post != serial);
             if footer {
                 state.footer = Some(receipt);
                 state.ended = Some(Stage::Settle);
@@ -587,8 +591,9 @@ async fn confirm_piece(
             if candidate.is_none() {
                 let reader = HistoryReader(port, bot);
                 let proof = proven_absent(reader, piece, (serial, epoch), (floor, own), state);
-                let known = anchored || !state.receipts.is_empty();
-                if !(known && guarded(gate, epoch, proof, || Ok(())).await?) {
+                let allowed =
+                    (anchored || !state.receipts.is_empty()) && !state.reposted.contains(&serial);
+                if !(allowed && guarded(gate, epoch, proof, || Ok(())).await?) {
                     return Err(Error::PostEvidence {
                         ambiguous: false,
                         reason: "matching_message_missing",
@@ -686,21 +691,21 @@ async fn proven_absent(
     let slot = (turn, serial);
     let saved = {
         let mut lost = lost();
-        match lost.iter().position(|(at, ..)| *at == slot) {
-            Some(at) if lost[at].2.is_none() => return false,
-            at => at.map(|at| lost.swap_remove(at)),
-        }
+        let at = lost.iter().position(|(at, ..)| *at == slot);
+        at.map(|at| lost.swap_remove(at))
     };
     let mut session = match saved {
-        Some((_, begun, Some(session))) if begun == epoch => session,
-        _ => ProbeSession::new(scope, proof_ids.clone(), tokio::time::Instant::now()),
+        Some((_, begun, session)) if begun == epoch => session,
+        _ => ProbeSession::new(scope, Vec::new(), tokio::time::Instant::now()),
     };
     session.update_proof_ids(&proof_ids);
     let absent = matches!(
         session.advance(&reader, &run, &snapshot).await,
         Pass::Absent(_)
     );
-    lost().push((slot, epoch, (!absent).then_some(session)));
+    if !absent {
+        lost().push((slot, epoch, session));
+    }
     absent
 }
 

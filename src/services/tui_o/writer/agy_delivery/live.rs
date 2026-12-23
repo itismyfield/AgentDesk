@@ -599,6 +599,7 @@ impl<'a> LiveReplay<'a> {
                         Ok(None) => {
                             return self.commit(|state| {
                                 activity_write(state, index).attempt = Attempt::Prepared;
+                                state.reposted.push(serial);
                             });
                         }
                         Ok(_) => return held(true, "receipt_already_used"),
@@ -614,6 +615,7 @@ impl<'a> LiveReplay<'a> {
             }
         };
         let result = self.commit(|state| {
+            state.reposted.retain(|post| *post != serial);
             let card = activity_card(state, index);
             card.payload = pending.payload;
             card.receipt = Some(Receipt { message, bot });
