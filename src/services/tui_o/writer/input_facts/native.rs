@@ -363,6 +363,7 @@ mod projection {
                 range: raw.range(),
                 row: None,
                 meta: false,
+                notification: false,
                 event: None,
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
