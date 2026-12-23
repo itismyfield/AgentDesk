@@ -590,7 +590,13 @@ async fn confirm_piece(
             }
             if candidate.is_none() {
                 let reader = HistoryReader(port, bot);
-                let proof = proven_absent(reader, piece, (serial, epoch), (floor, own), state);
+                let proof = Box::pin(proven_absent(
+                    reader,
+                    piece,
+                    (serial, epoch),
+                    (floor, own),
+                    state,
+                ));
                 let allowed =
                     (anchored || !state.receipts.is_empty()) && !state.reposted.contains(&serial);
                 if !(allowed && guarded(gate, epoch, proof, || Ok(())).await?) {
