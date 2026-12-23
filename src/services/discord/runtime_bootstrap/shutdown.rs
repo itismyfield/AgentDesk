@@ -11,7 +11,7 @@ pub(super) fn run_bot_spawn_sigterm_handler(
     tokio::spawn(async move {
         #[cfg(unix)]
         {
-            let Some(boundaries) = source.wait().await else {
+            let Some(before_final) = source.wait().await else {
                 return;
             };
             let ts = chrono::Local::now().format("%H:%M:%S");
@@ -19,14 +19,7 @@ pub(super) fn run_bot_spawn_sigterm_handler(
 
             shared_for_signal.restart.legacy_sigterm();
 
-            let (after_initial, before_final) = boundaries;
-            persist_sigterm_state_with_boundaries(
-                &shared_for_signal,
-                &provider_for_shutdown,
-                after_initial,
-                before_final,
-            )
-            .await;
+            persist_sigterm_state(&shared_for_signal, &provider_for_shutdown, before_final).await;
 
             // Drain before releasing the slot: a peer may consume the last slot.
             let exit_status =
@@ -83,7 +76,6 @@ enum SigtermSource {
 #[cfg(all(test, unix))]
 pub(super) struct SigtermForTest {
     pub(super) signal: tokio::sync::oneshot::Receiver<()>,
-    pub(super) after_initial: Boundary,
     pub(super) before_final: Boundary,
 }
 
@@ -108,8 +100,7 @@ impl SigtermSource {
 
     /// Resolves with the persistence boundaries once the signal arrives; `None` means never.
     #[cfg(unix)]
-    async fn wait(self) -> Option<(Boundary, Boundary)> {
-        let none = || -> (Boundary, Boundary) { (Box::new(|| {}), Box::new(|| {})) };
+    async fn wait(self) -> Option<Boundary> {
         match self {
             // A peer handler may have taken the signal while this runtime was still booting.
             Self::Os(sigterm) => {
@@ -122,12 +113,12 @@ impl SigtermSource {
                     }
                     () = super::boot_sigterm::signalled(&mut mark) => {}
                 }
-                Some(none())
+                Some(Box::new(|| {}))
             }
             #[cfg(all(test, unix))]
             Self::Test(test) => {
                 test.signal.await.ok()?;
-                Some((test.after_initial, test.before_final))
+                Some(test.before_final)
             }
         }
     }
@@ -138,52 +129,35 @@ thread_local! {
     pub(super) static SIGTERM_FOR_TEST: std::cell::RefCell<Option<SigtermForTest>> = const { std::cell::RefCell::new(None) };
 }
 
-async fn persist_sigterm_state_with_boundaries(
+pub(super) async fn drain_and_save(
     shared: &SharedData,
     provider: &ProviderKind,
-    after_initial: impl FnOnce(),
-    before_final: impl FnOnce(),
-) -> [crate::services::turn_orchestrator::RestartDrainAllResult; 2] {
-    // Save queues and catch-up checkpoints before network I/O can block shutdown.
-
-    let initial_drain = mailbox_restart_drain_all(shared, provider).await;
-    let queue_count = initial_drain.queued_count;
-    if !initial_drain.persistence_errors.is_empty() {
+    phase: &str,
+) -> crate::services::turn_orchestrator::RestartDrainAllResult {
+    let drain = mailbox_restart_drain_all(shared, provider).await;
+    let queue_count = drain.queued_count;
+    if !drain.persistence_errors.is_empty() {
         tracing::error!(
-            failures = initial_drain.persistence_errors.len(),
-            "SIGTERM initial drain observed pending-queue persistence failure(s)"
+            failures = drain.persistence_errors.len(),
+            "{phase} observed pending-queue persistence failure(s)"
         );
     }
     if queue_count > 0 {
-        let ts3 = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!("  [{ts3}] 📋 mailbox persisted {queue_count} pending queue item(s)");
+        tracing::info!(phase, queue_count, "mailbox persisted pending queue items");
     }
-
-    // Persist last_message_ids for catch-up polling after restart
     bot_runtime::persist_last_message_checkpoints(shared, provider);
+    drain
+}
 
-    after_initial();
-
+async fn persist_sigterm_state(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    before_final: impl FnOnce(),
+) -> [crate::services::turn_orchestrator::RestartDrainAllResult; 2] {
+    let initial = drain_and_save(shared, provider, "SIGTERM initial drain").await;
     before_final();
-
-    // Re-save queues and checkpoints to capture turns finishing during the initial pass.
-    let final_drain_block = {
-        let final_drain = mailbox_restart_drain_all(shared, provider).await;
-        let queue_count = final_drain.queued_count;
-        if !final_drain.persistence_errors.is_empty() {
-            tracing::error!(
-                failures = final_drain.persistence_errors.len(),
-                "SIGTERM final drain observed pending-queue persistence failure(s)"
-            );
-        }
-        if queue_count > 0 {
-            let ts4 = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!("  [{ts4}] 📋 mailbox final drain: {queue_count} pending queue item(s)");
-        }
-        final_drain
-    };
-    bot_runtime::persist_last_message_checkpoints(shared, provider);
-    [initial_drain, final_drain_block]
+    let final_drain = drain_and_save(shared, provider, "SIGTERM final drain").await;
+    [initial, final_drain]
 }
 
 async fn finish_gateway_backend<E, F>(
@@ -237,16 +211,12 @@ async fn finish_gateway_backend<E, F>(
 
 /// Run the gateway backend and clear its waiter intent before diagnostics or
 /// lease release so peers stop handing back to a stopped backend.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_bot_run_gateway_backend(
     mut client: serenity::Client,
     provider_for_error: &ProviderKind,
     gateway_waiter: Option<GatewayWaiterGuard>,
     gateway_lease_task: Option<GatewayLeaseTask>,
-    startup_reconcile_remaining_for_client_start: Arc<std::sync::atomic::AtomicUsize>,
-    startup_doctor_started_for_client_start: Arc<std::sync::atomic::AtomicBool>,
-    health_registry_for_client_start: Arc<health::HealthRegistry>,
-    api_port: u16,
+    reconcile: Arc<ReconcileBarrier>,
 ) {
     let gateway_backend_task = tokio::spawn(async move { client.start().await });
     finish_gateway_backend(
@@ -254,12 +224,7 @@ pub(super) async fn run_bot_run_gateway_backend(
         provider_for_error,
         gateway_waiter,
         gateway_lease_task,
-        run_startup_diagnostic_after_reconcile_barrier(
-            startup_reconcile_remaining_for_client_start,
-            startup_doctor_started_for_client_start,
-            health_registry_for_client_start,
-            api_port,
-        ),
+        reconcile.arrive(None),
     )
     .await;
 }

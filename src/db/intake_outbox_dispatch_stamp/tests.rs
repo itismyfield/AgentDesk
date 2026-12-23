@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::intake_outbox_delivery_proof::{list_stale_dispatched, settle_dispatched_unknown};
+use crate::db::intake_outbox_delivery_proof::SettlementPhase;
 use crate::db::test_postgres_db::TestPostgresDb;
 use chrono::{DateTime, Duration, Utc};
 
@@ -87,17 +87,16 @@ async fn dispatched_row_is_reclaimed_by_sweep_pg() {
         .unwrap();
     let cutoff = now - Duration::minutes(30);
     assert_eq!(
-        list_stale_dispatched(&pool, cutoff, 10)
+        SettlementPhase::Dispatched
+            .stale(&pool, cutoff, 10)
             .await
-            .unwrap()
-            .into_iter()
-            .map(|row| row.id)
-            .collect::<Vec<_>>(),
+            .unwrap(),
         vec![id]
     );
     let mut transaction = pool.begin().await.unwrap();
     assert!(
-        settle_dispatched_unknown(&mut transaction, id, cutoff, now - Duration::seconds(30))
+        SettlementPhase::Dispatched
+            .settle(&mut transaction, id, cutoff, now - Duration::seconds(30))
             .await
             .unwrap()
     );

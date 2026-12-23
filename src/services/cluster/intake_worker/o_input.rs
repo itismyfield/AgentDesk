@@ -112,7 +112,7 @@ pub(super) mod scope_key {
 
 pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
     row: &IntakeOutboxRow,
-    (execute, waits): (ExecuteIntakeTurn<S, T>, CheckpointWaits),
+    execute: ExecuteIntakeTurn<S, T>,
     http: &Arc<serenity::http::Http>,
     shared: &Arc<S>,
     token: &str,
@@ -120,7 +120,7 @@ pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
 ) -> Result<IntakeExecution, Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(not(unix))]
-    let _ = (row, waits);
+    let _ = row;
     execute(
         http,
         shared,
@@ -129,8 +129,6 @@ pub(super) async fn execute_before_effects<S, T: From<WorkerTurn>>(
             request,
             #[cfg(unix)]
             proof: BeforeEffects::issue(scope_key::WorkerScopeKey(()), row),
-            #[cfg(unix)]
-            waits,
         }
         .into(),
         uploads,
