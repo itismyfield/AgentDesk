@@ -204,7 +204,11 @@ pub(crate) async fn ask_for_run(pool: &PgPool, question: Question) -> Result<(),
     let channels = (question.channel_id, question.channel_id);
     let capability = hex::encode(rand::random::<[u8; 32]>());
     let stored = store(pool, &ask, channels, &capability).await;
-    stored.map(drop).map_err(|error| format!("{error:?}"))
+    let (_, created, _) = stored.map_err(|error| format!("{error:?}"))?;
+    if created {
+        runtime::wake();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

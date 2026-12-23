@@ -101,6 +101,7 @@ pub async fn create(
         let item = ItemInput {
             id: format!("eval-{}-{index}", &batch.simple().to_string()[..8]),
             closes_issue: false,
+            level: sample.item.level.or(input.candidate.level.clone()),
             ..sample.item
         };
         let item = items::add(&mut tx, &project, item, actor)

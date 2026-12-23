@@ -210,9 +210,15 @@ impl Open {
             self.item.status_reason = Some(json!({"waiting": reason}));
             return Plan::default();
         }
+        let sample = self.item.eval.is_some();
+        let ours = BTreeMap::new();
         let plan = self.case.plan(&Desk {
             owner: seat.owner,
-            owners: &self.project.stage_owners,
+            owners: if sample {
+                &ours
+            } else {
+                &self.project.stage_owners
+            },
             only: seat.only,
             seat: seat.seat && !self.blocked,
             load: seat.load,
@@ -231,7 +237,7 @@ impl Open {
         if !plan.waiting.is_empty() {
             reason.insert("waiting".to_owned(), json!(plan.waiting));
         }
-        if !plan.shadow.is_empty() {
+        if !plan.shadow.is_empty() && !sample {
             reason.insert("shadow".to_owned(), json!(plan.shadow));
         }
         if self.blocked {

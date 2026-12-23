@@ -205,7 +205,7 @@ async fn follow(
         let stopped = item.status_reason.as_ref().map(|by| &by["cancelled"]);
         let action = match item.status {
             ItemStatus::Done if open && item.closes_issue => {
-                restart(pool, workspaces, &item, child).await?;
+                restart(pool, workspaces, &item, child, item.id == own).await?;
                 continue;
             }
             ItemStatus::Cancelled if open && stopped == Some(&json!(CLOSED)) => {
@@ -218,11 +218,7 @@ async fn follow(
                 Action::Cancel { reason }
             }
             _ if item.id == own => {
-                let changes = changes(&item, child);
-                if !changes.is_empty() {
-                    let from = item.revision;
-                    control::patch(pool, workspaces, at, from, changes, ACTOR).await?;
-                }
+                adopt(pool, workspaces, &item, child).await?;
                 continue;
             }
             _ => continue,
@@ -250,6 +246,15 @@ fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     changes
 }
 
+async fn adopt(pool: &PgPool, workspaces: &Workspaces, item: &Item, child: &Child) -> Result<()> {
+    let changes = changes(item, child);
+    if !changes.is_empty() {
+        let at = (&*item.project_id, &*item.id);
+        control::patch(pool, workspaces, at, item.revision, changes, ACTOR).await?;
+    }
+    Ok(())
+}
+
 async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> Result<bool> {
     let closed = child
         .changed("ClosedEvent")
@@ -269,7 +274,13 @@ async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> Result<bool> {
     Ok(!calling)
 }
 
-async fn restart(pool: &PgPool, workspaces: &Workspaces, item: &Item, child: &Child) -> Result<()> {
+async fn restart(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    item: &Item,
+    child: &Child,
+    own: bool,
+) -> Result<()> {
     let Some(reopened) = child.changed("ReopenedEvent") else {
         return Ok(());
     };
@@ -299,8 +310,10 @@ async fn restart(pool: &PgPool, workspaces: &Workspaces, item: &Item, child: &Ch
         reason: format!("{REOPENED} {}", said.map_or("", |by| &*by.body)),
     };
     let at = (&*item.project_id, &*item.id);
-    control::act(pool, workspaces, at, &redo, ACTOR).await?;
-    control::repin(pool, workspaces, at, ACTOR, REOPENED).await?;
+    if own {
+        adopt(pool, workspaces, item, child).await?;
+    }
+    control::restart(pool, workspaces, at, &redo, ACTOR).await?;
     Ok(())
 }
 

@@ -6,7 +6,7 @@ use poise::serenity_prelude::{
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Engine, end, excused, mark, work};
+use super::{Engine, end, excused, mark, work, working};
 use crate::config::Config;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
@@ -26,6 +26,12 @@ fn origin(run: &Run) -> String {
         0 => format!("project-run:{}", run.id),
         turn => format!("project-run:{}:{turn}", run.id),
     }
+}
+
+fn seated(slots: &mut usize) -> bool {
+    let free = *slots > 0;
+    *slots -= usize::from(free);
+    free
 }
 
 fn thread_of(run: &Run) -> Option<u64> {
@@ -72,7 +78,8 @@ fn allowed(pool: &PgPool, run: &Run) -> RoutineInputClaim {
             "SELECT EXISTS (SELECT 1 FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
              JOIN projects p ON p.id = i.project_id
              WHERE r.id = $1 AND r.state <> 'settled' AND p.control = 'running'
-               AND r.control_epoch = $2 AND p.control_epoch = $2)",
+               AND r.control_epoch = $2 AND p.control_epoch = $2
+               AND (r.started_at IS NOT NULL OR r.evidence->'released' IS DISTINCT FROM 'true'))",
         );
         let pool = pool.clone();
         Box::pin(async move { Ok(live.bind(id).bind(epoch).fetch_one(&pool).await?) })
@@ -95,11 +102,8 @@ impl Engine {
         if excused(run) {
             return Ok(());
         }
-        if run.state == State::Reserved {
-            if *slots == 0 {
-                return Ok(());
-            }
-            *slots -= 1;
+        if run.state == State::Reserved && !seated(slots) {
+            return Ok(());
         }
         let running = open.project.control == Control::Running;
         if evidence["turn_id"].is_null() {
@@ -131,6 +135,9 @@ impl Engine {
         } else {
             ("결과를 받지 못했습니다. 지금 결과를 내세요.", true)
         };
+        if !working(run) && !seated(slots) {
+            return Ok(());
+        }
         mark(&self.pool, config, run, |run, _| {
             run.evidence["turn"] = json!(run.evidence["turn"].as_u64().unwrap_or_default() + 1);
             run.evidence["turn_id"] = Value::Null;

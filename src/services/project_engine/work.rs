@@ -41,10 +41,13 @@ pub(super) fn past<'a>(
 }
 
 pub(super) fn feedback(case: &Case, run: &Run) -> Vec<Value> {
-    let same = |old: &&Run| old.worked() && old.input_digest == run.input_digest;
-    let mut rounds = past(case, run).rev().filter(same);
-    let last = rounds.find(|old| !old.ended(Outcome::Errored));
-    let failures = last.iter().flat_map(|old| old.failures.iter().flatten());
+    let judged = |old: &&Run| old.worked() && !old.ended(Outcome::Errored);
+    let mut rounds = past(case, run).rev().filter(judged);
+    let mut same = rounds.clone();
+    let last = same.find(|old| old.input_digest == run.input_digest);
+    let latest = last.or(rounds.next());
+    let failures = latest.iter().flat_map(|old| old.failures.iter().flatten());
+    let failures = failures.filter(|failure| last.is_some() || failure.from.is_none());
     let mut listed: Vec<_> = failures.map(|failure| json!(failure)).collect();
     let since = last.map_or(0, |old| old.attempt);
     let granted = |old: &&Run| old.attempt > since && old.ended(Outcome::Granted);
@@ -95,6 +98,7 @@ fn artifact(made: &Artifact, api: &str) -> Value {
 fn inputs(case: &Case, run: &Run, api: &str) -> Value {
     let (names, stage) = (&run.input.candidates, case.definition.stage(&run.stage_id));
     let judged = stage.and_then(Stage::judges);
+    let several = stage.is_some_and(|stage| case.definition.by_draft(stage));
     let mut inputs = json!({});
     for by in &run.input.refs {
         let own = judged == Some(&*by.stage);
@@ -114,7 +118,7 @@ fn inputs(case: &Case, run: &Run, api: &str) -> Value {
             if !by.key.is_empty() && by.key != run.instance_key {
                 place = &mut place[&by.key];
             }
-            if own && names.len() > 1 {
+            if own && several {
                 place = &mut place[&draft.name];
             }
             place[&by.output] = artifact(made, api);
@@ -181,14 +185,6 @@ fn form(case: &Case, stage: &Stage, run: &Run) -> Value {
         return json!({"status": "ok", "pick": "retry_stage | return_to | wait", "stage": "",
             "key": "", "reason": "고른 이유"});
     }
-    let several = |fill: Value, field: &str| {
-        let names = run
-            .input
-            .candidates
-            .iter()
-            .map(|name| (name.clone(), fill.clone()));
-        json!({"status": "ok", field: names.collect::<Map<_, _>>(), "pick": "", "reason": ""})
-    };
     match &stage.part {
         Part::Maker(maker) => {
             let outputs = maker
@@ -208,9 +204,13 @@ fn form(case: &Case, stage: &Stage, run: &Run) -> Value {
                 .map(|by| json!({"id": by["id"], "pass": true, "reason": "떨어지면 이유"}))
                 .collect();
             let classes: Vec<_> = stage.on_fail.keys().collect();
-            let mut form = match run.input.candidates.len() {
-                0 | 1 => json!({"status": "ok", "criteria": marks}),
-                _ => several(json!({"criteria": marks}), "candidates"),
+            let mut form = if case.definition.by_draft(stage) {
+                let names = run.input.candidates.iter();
+                let drafts = names.map(|name| (name.clone(), json!({"criteria": marks})));
+                let drafts = drafts.collect::<Map<_, _>>();
+                json!({"status": "ok", "candidates": drafts, "pick": "", "reason": ""})
+            } else {
+                json!({"status": "ok", "criteria": marks})
             };
             form["failures"] = json!([{"class": classes, "keys": [], "reasons": ["떨어진 이유"]}]);
             form

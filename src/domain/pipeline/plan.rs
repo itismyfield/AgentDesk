@@ -238,8 +238,7 @@ impl Case {
         }
         let ask = match &stage.run {
             Work::Decision { decision } => {
-                let maker = self.definition.made_by(stage);
-                let several = maker.is_some_and(|maker| maker.drafts() > 1);
+                let several = self.definition.by_draft(stage);
                 let names = slot.input.iter().flat_map(|input| &input.candidates);
                 let options = decision.options(names.filter(|_| several));
                 Some(Ask::new(decision.ask.clone(), options))

@@ -452,6 +452,10 @@ impl Definition {
         stage.judges().map_or(Some(stage), |id| self.stage(id))
     }
 
+    pub fn by_draft(&self, stage: &Stage) -> bool {
+        self.made_by(stage).is_some_and(|maker| maker.drafts() > 1)
+    }
+
     pub(super) fn each<'a>(&'a self, stage: &'a Stage) -> Option<(&'a str, &'a str)> {
         let maker = self.made_by(stage)?.maker()?;
         maker.each.as_deref()?.split_once('.')

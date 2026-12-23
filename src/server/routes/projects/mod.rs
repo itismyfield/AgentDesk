@@ -12,13 +12,13 @@ use axum::extract::{FromRequestParts, Path, Query};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::{Extension, Json};
-use poise::serenity_prelude::ChannelId;
+use poise::serenity_prelude::{self as serenity, ChannelId};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres};
 
-use adk_discord::services::discord::session_runtime::resolve_channel_category;
+use adk_discord::services::discord::session_runtime::timed_channel_read;
 
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
 use super::respond::{Reply, ok, strict_body};
@@ -178,10 +178,15 @@ impl Scope {
                 let unknown = |by| conflict("decision_target_unknown", format!("{by}"));
                 let target = target.map_err(|by| error(unknown(by)))?;
                 let (http, channel) = (&target.owner_http, ChannelId::new(*channel));
-                resolve_channel_category(http, None, channel)
-                    .await
-                    .1
-                    .is_some()
+                match timed_channel_read(http, channel, "decision_target").await {
+                    Ok(read) => read.guild().is_some_and(|by| by.parent_id.is_some()),
+                    Err(serenity::Error::Http(gone))
+                        if gone.status_code() == Some(StatusCode::NOT_FOUND) =>
+                    {
+                        false
+                    }
+                    Err(by) => return Err(error(unknown(by.into()))),
+                }
             }
             (route, _) => route.is_some(),
         };
