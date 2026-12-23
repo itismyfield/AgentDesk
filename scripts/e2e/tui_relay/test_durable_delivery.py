@@ -525,22 +525,18 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         self.assertEqual(row["id"], "E-50")
 
     def test_e50_phase_deadline_is_sixty_seconds_per_scenario_turn(self):
-        armed = []
-
-        def arm(seconds, _label_getter):
-            armed.append(seconds)
-
-        with tempfile.TemporaryDirectory() as output, \
-                patch.object(driver, "_arm_phase_deadline", side_effect=arm), \
-                patch.object(driver.lease, "acquire", side_effect=RuntimeError("stop after arming")):
-            argv = [
-                "run_tui_relay.py", "--cell", "claude-pipe", "--channel-id", "99",
-                "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                "--filter", "E-50", "--phase-deadline-per-turn-s", "60", "--output", output,
-            ]
-            with patch.object(sys, "argv", argv):
-                driver.main()
-        self.assertEqual(armed, [300])
+        for cell, seconds in (("claude-pipe", 240), ("claude-herdr", 300)):
+            with self.subTest(cell=cell), tempfile.TemporaryDirectory() as output, \
+                    patch.object(driver, "_arm_phase_deadline", return_value=None) as arm, \
+                    patch.object(driver.lease, "acquire", side_effect=RuntimeError("stop after arming")):
+                argv = [
+                    "run_tui_relay.py", "--cell", cell, "--channel-id", "99",
+                    "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
+                    "--filter", "E-50", "--phase-deadline-per-turn-s", "60", "--output", output,
+                ]
+                with patch.object(sys, "argv", argv):
+                    driver.main()
+                self.assertEqual([call.args[0] for call in arm.call_args_list], [seconds])
 
 
 if __name__ == "__main__":
