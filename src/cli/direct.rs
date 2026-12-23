@@ -3,11 +3,9 @@ use axum::{
     extract::{Path, Query},
     http::StatusCode,
 };
-use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::cluster_join::{PostgresTarget, RunnerJoin, tailnet_origin, valid_id};
 use crate::config::{
@@ -15,7 +13,6 @@ use crate::config::{
 };
 use crate::server::routes::AppState;
 use crate::services::cluster::node_registry;
-use crate::services::git::GitCommand;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::{io::Write, time::Duration};
 
@@ -208,16 +205,6 @@ fn route_json(status: StatusCode, Json(value): Json<Value>) -> Result<Value, Str
             status.as_u16(),
         ))
     }
-}
-
-pub(super) fn maybe_infer_repo_from_git() -> Option<String> {
-    let repo_dir = crate::services::git::resolve_repo_dir()?;
-    let output = GitCommand::new()
-        .repo(repo_dir)
-        .args(["config", "--get", "remote.origin.url"])
-        .run_output()
-        .ok()?;
-    crate::services::git::parse_github_repo_from_remote(&String::from_utf8_lossy(&output.stdout))
 }
 
 async fn build_app_state(with_health_registry: bool) -> Result<AppState, String> {
@@ -596,217 +583,6 @@ pub(crate) async fn cmd_discord_read(
             .await
             .map_err(|error| error.message().to_string())?;
     let value = route_json(status, body)?;
-    print_json(&value);
-    Ok(())
-}
-
-#[derive(Clone, Debug, Default)]
-struct WorktreeEntry {
-    path: String,
-    branch: Option<String>,
-}
-
-fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
-    let mut entries = Vec::new();
-    let mut current = WorktreeEntry::default();
-    for line in text.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
-            current.path = path.to_string();
-        } else if let Some(branch) = line.strip_prefix("branch ") {
-            current.branch = Some(
-                branch
-                    .strip_prefix("refs/heads/")
-                    .unwrap_or(branch)
-                    .to_string(),
-            );
-        } else if line.trim().is_empty() {
-            if !current.path.is_empty() {
-                entries.push(current.clone());
-            }
-            current = WorktreeEntry::default();
-        }
-    }
-    if !current.path.is_empty() {
-        entries.push(current);
-    }
-    entries
-}
-
-fn git_output(dir: &str, args: &[&str]) -> Result<String, String> {
-    GitCommand::new()
-        .repo(dir)
-        .args(args)
-        .run_text()
-        .map(|stdout| stdout.trim().to_string())
-        .map_err(|error| format!("git {}: {error}", args.join(" ")))
-}
-
-fn extract_issue_numbers(text: &str) -> Vec<String> {
-    static ISSUE_RE: OnceLock<Regex> = OnceLock::new();
-    let regex = ISSUE_RE.get_or_init(|| Regex::new(r"#(\d+)").expect("valid issue regex"));
-    let mut issues = BTreeSet::new();
-    for capture in regex.captures_iter(text) {
-        if let Some(issue) = capture.get(1) {
-            issues.insert(issue.as_str().to_string());
-        }
-    }
-    issues.into_iter().collect()
-}
-
-fn maybe_restore_stash(main_worktree: &str, stash_created: bool) -> Result<Option<String>, String> {
-    if !stash_created {
-        return Ok(None);
-    }
-    let output = GitCommand::new()
-        .repo(main_worktree)
-        .args(["stash", "pop"])
-        .run_output();
-    match output {
-        Ok(_) => Ok(Some("stash restored".to_string())),
-        Err(error) if error.status_code().is_none() => Err(format!("git stash pop: {error}")),
-        Err(error) => {
-            let stderr = error.stderr_text();
-            if stderr.is_empty() {
-                Ok(Some(
-                    "stash created but restore needs manual check".to_string(),
-                ))
-            } else {
-                Ok(Some(format!(
-                    "stash created but restore reported conflicts: {stderr}"
-                )))
-            }
-        }
-    }
-}
-
-pub(crate) fn cmd_cherry_merge(branch: &str, close_issue: bool) -> Result<(), String> {
-    let repo_dir = crate::services::git::resolve_repo_dir()
-        .ok_or_else(|| "could not resolve AgentDesk repo dir".to_string())?;
-    let worktree_output = git_output(&repo_dir, &["worktree", "list", "--porcelain"])?;
-    let worktrees = parse_worktree_list(&worktree_output);
-
-    let source = worktrees
-        .iter()
-        .find(|entry| entry.branch.as_deref() == Some(branch))
-        .cloned();
-    let main_worktree = worktrees
-        .iter()
-        .find(|entry| matches!(entry.branch.as_deref(), Some("main") | Some("master")))
-        .cloned()
-        .or_else(|| worktrees.first().cloned())
-        .ok_or_else(|| "could not locate main worktree".to_string())?;
-
-    let main_branch = main_worktree
-        .branch
-        .clone()
-        .unwrap_or_else(|| "main".to_string());
-    let branch_range = format!("{main_branch}..{branch}");
-    let commits_output = git_output(
-        &main_worktree.path,
-        &["rev-list", "--reverse", &branch_range],
-    )?;
-    let commits: Vec<String> = commits_output
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect();
-    if commits.is_empty() {
-        return Err(format!("no commits to cherry-pick from branch '{branch}'"));
-    }
-
-    let has_local_changes =
-        !git_output(&main_worktree.path, &["status", "--porcelain"])?.is_empty();
-    let stash_created = if has_local_changes {
-        git_output(
-            &main_worktree.path,
-            &[
-                "stash",
-                "push",
-                "-u",
-                "-m",
-                &format!("agentdesk cherry-merge {branch}"),
-            ],
-        )?;
-        true
-    } else {
-        false
-    };
-
-    let cherry_pick_result = git_output(
-        &main_worktree.path,
-        &std::iter::once("cherry-pick")
-            .chain(commits.iter().map(String::as_str))
-            .collect::<Vec<_>>(),
-    );
-    if let Err(error) = cherry_pick_result {
-        let _ = git_output(&main_worktree.path, &["cherry-pick", "--abort"]);
-        let stash_note = maybe_restore_stash(&main_worktree.path, stash_created)?;
-        let mut response = json!({
-            "ok": false,
-            "branch": branch,
-            "main_branch": main_branch,
-            "error": error,
-        });
-        if let Some(stash_note) = stash_note {
-            response["stash"] = json!(stash_note);
-        }
-        print_json(&response);
-        return Err("cherry-pick failed; main worktree rollback attempted".to_string());
-    }
-
-    git_output(&main_worktree.path, &["push", "origin", &main_branch])?;
-
-    let close_issue_result = if close_issue {
-        let log = git_output(&main_worktree.path, &["log", "--format=%s", &branch_range])?;
-        let issues = extract_issue_numbers(&log);
-        if issues.len() == 1 {
-            let repo_id = maybe_infer_repo_from_git()
-                .ok_or_else(|| "could not infer repo for gh issue close".to_string())?;
-            let issue_number = issues[0]
-                .parse::<i64>()
-                .map_err(|e| format!("invalid issue number '{}': {e}", issues[0]))?;
-            crate::github::close_issue(&repo_id, issue_number)?;
-            Some(json!({
-                "repo": repo_id,
-                "issue_number": issue_number,
-                "closed": true,
-            }))
-        } else {
-            Some(json!({
-                "closed": false,
-                "reason": "issue number could not be inferred uniquely from branch commits",
-                "candidates": issues,
-            }))
-        }
-    } else {
-        None
-    };
-
-    let worktree_removed = source
-        .filter(|source| source.path != main_worktree.path)
-        .is_some_and(|source| {
-            crate::services::git::worktree_cleanup::cleanup(
-                std::path::Path::new(&source.path),
-                crate::services::git::worktree_cleanup::Removal::Git(
-                    std::path::Path::new(&repo_dir),
-                    true,
-                    None,
-                ),
-            )
-            .is_ok()
-        });
-
-    let stash_note = maybe_restore_stash(&main_worktree.path, stash_created)?;
-    let value = json!({
-        "ok": true,
-        "branch": branch,
-        "main_branch": main_branch,
-        "commits": commits,
-        "worktree_removed": worktree_removed,
-        "closed_issue": close_issue_result,
-        "stash": stash_note,
-    });
     print_json(&value);
     Ok(())
 }
