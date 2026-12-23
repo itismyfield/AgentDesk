@@ -925,6 +925,7 @@ async fn seven_day_spool_gc_is_historical_source_only_and_keeps_ledger_and_origi
         }
         age_segments(&h, &latest, 8);
         let before = std::fs::read(ledger_path(&h)).unwrap();
+        let expected_cursor = h.channel().cursor(&old).unwrap().clone();
         let mut actor = resume_gc_actor(&h, &bindings);
         assert!(actor.owed_for_test().is_empty());
         if hole {
@@ -936,7 +937,7 @@ async fn seven_day_spool_gc_is_historical_source_only_and_keeps_ledger_and_origi
         let store = actor.writer_mut_for_test().store();
         if expired {
             assert_eq!(store.retained_segments(&old), 0, "missing={missing} hole={hole}");
-            assert!(store.cursor(&old).unwrap().retired);
+            assert_eq!(store.cursor(&old).unwrap(), &expected_cursor);
         } else {
             assert_eq!(store.retained_segments(&old), 2, "last segment still young");
         }
@@ -996,15 +997,16 @@ async fn recent_retired_orphan_spool_is_collected_without_a_reader_but_latest_is
         panic!("missing historical batch");
     };
     store.append_spool(&batch, &capture.prefix_hash()).unwrap();
-    store.backfill_replay(&old, (0, 0, 0), &[]).unwrap();
     store.set_retired(&old, true).unwrap();
     store.set_retired(&latest, true).unwrap();
     drop(writer);
     age_segments(&h, &old, 1);
     age_segments(&h, &latest, 8);
     let before = std::fs::read(ledger_path(&h)).unwrap();
+    let mut writer = h.writer();
+    writer.store().backfill_replay(&old, (0, 0, 0), &[]).unwrap();
     let mut actor = super::super::super::actor::Actor::new_for_test(
-        h.writer(), deriver, sources, bindings.clone()
+        writer, deriver, sources, bindings.clone()
     );
     actor.collect_settled_for_test();
     assert!(!actor.writer_for_test().is_stopped());
@@ -1076,4 +1078,93 @@ async fn old_spool_gc_respects_undecided_boundaries_and_provisional_parent_pins(
         assert_eq!([&a, &b, &c].map(|source| store.retained_segments(source)), [1, 1, 1], "hot={hot}");
         assert!(h.port.posts().is_empty());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_writer_collects_at_the_seven_day_threshold_without_a_new_input() {
+    use std::time::{SystemTime, Duration};
+    use super::super::super::actor::run_channel_at;
+
+    let (h, old, latest, bindings) = spool_gc_fixture(false).await;
+    let now = SystemTime::now();
+    for (segment, _) in age_segments(&h, &old, 8) {
+        std::fs::File::open(segment).unwrap()
+            .set_modified(now - Duration::from_secs(7 * 86400 - 4)).unwrap();
+    }
+    let before = std::fs::read(ledger_path(&h)).unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(run_channel_at(
+        h.writer(), ShadowProvider::Claude, bindings.clone(), stopped, now.into(),
+    ));
+    polls(2).await;
+    assert!(h.channel().retained_segments(&old) > 0, "the last segment is too young");
+    polls(5).await;
+    let store = h.channel();
+    assert!(!store.cursor(&old).unwrap().retired, "before the ordinary retirement window");
+    assert_eq!(store.retained_segments(&old), 0, "age crossed without new input or binding");
+    assert_eq!(store.retained_segments(&latest), 1);
+    assert_eq!(h.port.posts(), ["old answer", "latest answer"]);
+    assert!(std::fs::read(ledger_path(&h)).unwrap().starts_with(&before));
+    drop(store);
+    halt(stop, task).await;
+    let (stop, task) = spawn_with(h.writer(), ShadowProvider::Claude, bindings);
+    polls(3).await;
+    assert_eq!(h.port.posts(), ["old answer", "latest answer"]);
+    halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_single_segment_can_be_collected_to_accept_a_pending_active_batch() {
+    use super::super::super::actor::Actor;
+    use crate::services::tui_o::writer::progress::Publisher;
+
+    let (h, path, source, bindings) = started(b"");
+    let (mut sources, mut writer, mut deriver, mut owed) =
+        reader_engine(&h, bindings.clone(), None);
+    let body = "x".repeat(800);
+    append(&path, &[row("one", &body), turn_end()].concat());
+    sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+    while let Some(work) = owed.pop_front() {
+        assert_eq!(writer.deliver(&work).await, Step::Done);
+    }
+    let cap = writer.store().spool_bytes();
+    writer.store().set_limits_for_test(u64::MAX, cap);
+    let before = writer.store().cursor(&source).unwrap().clone();
+    assert_eq!(writer.store().retained_segments(&source), 1);
+    append(&path, &[row("two", "pending answer"), turn_end()].concat());
+    sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+    assert_eq!(h.alarms.taken(), [WriterAlarm::SpoolFull]);
+    assert!(owed.is_empty());
+    assert_eq!(writer.store().cursor(&source).unwrap(), &before);
+    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings);
+    actor.collect_settled_for_test();
+    assert_eq!(actor.writer_mut_for_test().store().retained_segments(&source), 0);
+    assert_eq!(actor.writer_mut_for_test().store().cursor(&source).unwrap(), &before);
+    actor.read_sources_for_test();
+    actor.deliver_owed_for_test(&Publisher::new(CHANNEL)).await;
+    assert_eq!(h.port.posts(), [body, "pending answer".into()]);
+    assert_eq!(actor.writer_mut_for_test().store().retained_segments(&source), 1);
+    assert!(!actor.writer_for_test().is_stopped());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_binding_prevents_age_gc_from_using_an_outdated_current_source() {
+    let (h, old, latest, bindings) = spool_gc_fixture(false).await;
+    age_segments(&h, &old, 8);
+    let mut actor = resume_gc_actor(&h, &bindings);
+    bindings.commit(bound(
+        3, Some(&latest),
+        BindingTarget::Pending {
+            payload_session_id: "returning".into(),
+            payload_transcript_path: latest.path.with_file_name("returning.jsonl"),
+        },
+        BindingCause::Resume, None,
+    ));
+    actor.collect_settled_for_test();
+    assert!(actor.writer_mut_for_test().store().retained_segments(&old) > 0);
+    actor.read_sources_for_test();
+    actor.collect_settled_for_test();
+    assert!(actor.writer_mut_for_test().store().retained_segments(&old) > 0);
+    assert!(!actor.writer_for_test().is_stopped());
+    assert_eq!(h.port.posts(), ["old answer", "latest answer"]);
 }
