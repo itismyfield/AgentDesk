@@ -524,7 +524,6 @@ pub async fn resolve_channel_name(
     })
 }
 
-/// Name from a live Discord read; a thread gets its synthetic name under the parent.
 pub async fn fallback_channel_name(
     http: &Arc<serenity::Http>,
     channel_id: serenity::ChannelId,
