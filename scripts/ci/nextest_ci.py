@@ -40,7 +40,6 @@ PLAN_VERSION = 2
 WORKER_VERSION = 1
 VERDICT_VERSION = 1
 POLICY_VERSION = 1
-# Every plan warns this many days before a policy entry expires and fails the plan.
 POLICY_EXPIRY_WARNING_DAYS = 7
 MAX_WORKERS = 32
 # nextest starts one process per test; this per-test cost keeps zero-duration tests spread out.
@@ -54,8 +53,6 @@ POLICY_KEYS = {"scope", "binary-id", "test", "issue", "expires", "reason"}
 FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESULT")
 RETRY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
 CASE_CHILD_TAGS = ("skipped", "failure", "error", *RETRY_TAGS)
-# policy: only the retry policy entries get one retry. all-once: every test gets one retry and a retry
-# pass is green but listed as FLAKY.
 RETRY_MODES = ("policy", "all-once")
 
 
@@ -712,7 +709,6 @@ def cmd_audit(args):
     Path(args.summary_out).write_text(summary)
     print(summary)
     if verdict["retry_pass"]:
-        # One workflow warning annotation naming every FLAKY test; %0A is an escaped newline.
         names = "%0A".join(r["id"] for r in verdict["retry_pass"])
         print(f"::warning title=FLAKY tests passed only on retry ({len(verdict['retry_pass'])})::{names}")
     return 0 if verdict["verdict"] == "pass" else 1
@@ -867,7 +863,6 @@ def cmd_base_diff(args):
     return 1 if missing else 0
 
 
-# The plan and JUnit readers that nextest_required reuses.
 _SELF = argparse.Namespace(load_plan=load_plan, _reported_cases=_reported_cases, PlanError=PlanError, _junit_root=_junit_root, _cases=_cases,
                            classify=classify, lpt=lpt, audit_worker=audit_worker, load_universe=load_universe,
                            _sha256_file=_sha256_file)
