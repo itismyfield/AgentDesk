@@ -269,6 +269,13 @@ async fn a_repeated_notice_never_owes_a_settled_refusal_again_pg() {
         settle().await;
         assert!(owed(&on_disk(&path)).is_empty(), "{veto}");
         let first: chrono::DateTime<chrono::Utc> = confirmed(message).await;
+        let kept: Option<String> =
+            sqlx::query_scalar("SELECT retained_reason FROM turns WHERE turn_id = $1")
+                .bind(format!("discord:{channel}:{message}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, Some(format!("known_not_sent: vetoed: {veto}")));
         for _ in 0..2 {
             tell(key.clone()).await.unwrap();
             assert_eq!(owed(&on_disk(&path)), [], "{veto}");

@@ -337,6 +337,7 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     let confirmed = chrono::DateTime::parse_from_rfc3339(confirmed).unwrap();
     assert_eq!(confirmed, at);
     check_retained_cap(&app, &pool, &handle, channel).await;
+    check_rejected_start(&app, &handle, channel).await;
 
     pool.close().await;
     let (status, body) = local_get(&app, uri).await;
@@ -433,6 +434,44 @@ async fn check_retained_cap(
     assert_eq!(failure["execution_id"], execution);
     assert_eq!(failure["terminal"]["outcome"], "failed");
     assert!(failure.get("retained_reason").is_none());
+}
+
+#[cfg(unix)]
+async fn check_rejected_start(
+    app: &Router,
+    handle: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    channel: u64,
+) {
+    use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind;
+    let id = 8_000_000_000_000_340_603_u64;
+    let original = serde_json::from_value(
+        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
+        "channel_id":channel,"queued_generation":7,"text":"rejected"}),
+    )
+    .unwrap();
+    let context =
+        json!({"origin":"headless","metadata":{"human_input":{"origin_id":"G-rejected"}}});
+    handle
+        .v2_admit_ticket_with_context(original, "rejected".into(), context)
+        .await
+        .unwrap();
+    let kept = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        let front = owner.front().ok_or("no front")?;
+        owner.grant_front(&front)?;
+        owner.claim_turn(id, &front).ok_or("no claim")?;
+        let number = owner.claim_number();
+        let kind = StartFailureKind::ProviderUnsupported;
+        let members = std::slice::from_ref(&front.1);
+        owner.start_failed(&front, number, members, None, kind, "fixture")
+    });
+    assert_eq!(kept.await.unwrap(), Some(true));
+    let uri = "/agents/owed-agent/input-result?origin_id=G-rejected";
+    let (status, body) = local_get(app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["consumption"], "retained", "{body}");
+    assert_eq!(body["retained_reason"], "start_rejected: fixture", "{body}");
+    assert_eq!(body["terminal"], Value::Null, "{body}");
 }
 
 /// The body the agy headless codec reports as its terminal `Done`, from a real stream.
