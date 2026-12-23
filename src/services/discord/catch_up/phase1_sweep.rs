@@ -3,6 +3,8 @@ use std::ops::ControlFlow;
 use super::retry_state::rebase_retry_to_scan_progress;
 use super::*;
 
+const AGY_WINDOW: Duration = Duration::from_secs(24 * 3600);
+
 #[derive(Default)]
 pub(super) struct Phase1ChannelOutcome {
     pub(super) recovered: usize,
@@ -90,10 +92,30 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         }
     }
 
+    let agy_after = if provider == &ProviderKind::Antigravity
+        && o_threads::agy_parent(channel_id.get()).is_some()
+    {
+        match stored {
+            Some((_, scan_progress::Origin::RecentLowerBound)) => None,
+            Some((after, _)) => Some(after),
+            None => (context
+                .scan_wall_time
+                .signed_duration_since(*channel_id.created_at())
+                <= chrono::Duration::seconds(AGY_WINDOW.as_secs() as i64))
+            .then_some(0),
+        }
+    } else {
+        None
+    };
     let messages = fetch_messages(
         context,
         candidate,
         fetch_mode,
+        if agy_after == Some(0) {
+            AGY_WINDOW
+        } else {
+            context.max_age
+        },
         retry_state,
         incomplete_recent_channels,
     )
@@ -166,18 +188,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         scan_checkpoint,
         &messages,
         MessageEvidence {
-            agy_after: match stored {
-                Some((
-                    after,
-                    scan_progress::Origin::ObservedFrontier
-                    | scan_progress::Origin::ExplicitDiscard,
-                )) if provider == &ProviderKind::Antigravity
-                    && o_threads::agy_parent(channel_id.get()).is_some() =>
-                {
-                    Some(after)
-                }
-                _ => None,
-            },
+            agy_after,
             known_snapshot: &known_snapshot,
             known_arms: &known_arms,
             existing_ids: &existing_ids,
@@ -320,6 +331,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     candidate: &CatchUpChannelCandidate,
     fetch_mode: CatchUpFetchMode,
+    max_age: Duration,
     retry_state: Option<CatchUpRetryState>,
     incomplete_recent_channels: &mut HashSet<ChannelId>,
 ) -> ControlFlow<(), Vec<serenity::Message>> {
@@ -328,7 +340,6 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     let provider = context.deps.provider;
     let scan_wall_time = context.scan_wall_time;
     let channel_id = candidate.channel_id;
-    let max_age = context.max_age;
     // Fetch messages after the saved cursor when one exists. Configured
     // channels can legitimately have no last_message checkpoint yet (for
     // example after `/clear` or stale-checkpoint pruning), so fall back to a
@@ -591,7 +602,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
         let held = evidence.agy_after.is_some_and(|after| msg.id.get() > after);
         let max_age = if held {
-            Duration::from_secs(24 * 3600)
+            AGY_WINDOW
         } else if phase2_range.is_some_and(|(first, last)| (first..=last).contains(&msg.id.get())) {
             context
                 .max_age

@@ -117,9 +117,15 @@ pub fn worker_required(provider: &str) -> bool {
     })
 }
 
-pub(crate) fn is_agy_home(provider: &str, channel: &str) -> bool {
-    provider == crate::services::provider::ProviderKind::Antigravity.as_str()
-        && channel.parse().ok().and_then(agy_parent).is_some()
+pub(crate) fn agy_home_instance(provider: &str, channel: &str, leader: &str) -> Option<String> {
+    if provider != crate::services::provider::ProviderKind::Antigravity.as_str() {
+        return None;
+    }
+    super::with_boot_channels(|boot| {
+        let boot = boot.filter(|b| b.agy_acp_enabled())?;
+        boot.agy_target(channel.parse().ok()?)?;
+        Some(boot.configured_id().unwrap_or(leader).to_owned())
+    })
 }
 
 pub fn agy_parent(channel: u64) -> Option<u64> {

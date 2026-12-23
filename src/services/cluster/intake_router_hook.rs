@@ -284,8 +284,17 @@ async fn resolve_target(
     }
 
     let blocked = |reason| apply_observe_mode(ctx.mode, IntakeRouterDecision::Blocked { reason });
-    let agy_home = intake_route::is_agy_home(ctx.provider, ctx.channel_id);
-    let owner = if check_owner && !agy_home {
+    let agy_home =
+        intake_route::agy_home_instance(ctx.provider, ctx.channel_id, ctx.leader_instance_id);
+    if let Some(owner_instance_id) = agy_home
+        .as_ref()
+        .filter(|id| id.as_str() != ctx.leader_instance_id)
+    {
+        return Err(blocked(IntakeBlockedReason::RemoteOWriter {
+            owner_instance_id: owner_instance_id.clone(),
+        }));
+    }
+    let owner = if check_owner && agy_home.is_none() {
         session_owner::resolve(
             pool,
             ctx.provider,
@@ -385,7 +394,7 @@ async fn resolve_target(
         | SessionOwnerResolution::LiveForeignIncompatible { .. } => {
             unreachable!("owner fail-safe outcomes return before the open-route fence")
         }
-        SessionOwnerResolution::NoOwner if agy_home => {
+        SessionOwnerResolution::NoOwner if agy_home.is_some() => {
             if let Some(blocked) =
                 check_required_target(pool, ctx, ctx.leader_instance_id, &requirements).await
             {
