@@ -209,9 +209,7 @@ mod tests {
     use super::*;
 
     fn round_trip(message: &Value) -> Inbound {
-        let mut line = Vec::new();
-        rpc::write_line(&mut line, message).unwrap();
-        assert_eq!(line.pop(), Some(b'\n'));
+        let line = serde_json::to_vec(message).unwrap();
         rpc::parse(&line).expect("framed message parses")
     }
 

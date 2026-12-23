@@ -63,8 +63,8 @@ impl Recording {
         let mut state = self.relay.state.0.lock().unwrap();
         let epoch = self.epoch;
         for message in messages {
-            let mut raw = Vec::new();
-            rpc::write_line(&mut raw, message).unwrap();
+            let mut raw = serde_json::to_vec(message).unwrap();
+            raw.push(b'\n');
             if message.get("method").is_some() && message.get("id").is_some() {
                 let id = &message["id"];
                 let key = if message["method"] == "session/prompt" {
@@ -244,16 +244,13 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
     let accepted = {
         let mut state = log.relay.state.0.lock().unwrap();
         let intent = state.intent(log.epoch, prompt_intent(key)).unwrap();
-        let mut bytes = Vec::new();
-        rpc::write_line(
-            &mut bytes,
-            &rpc::request(
-                2,
-                "session/prompt",
-                wire::prompt_params(&session.to_string(), "exact"),
-            ),
-        )
+        let mut bytes = serde_json::to_vec(&rpc::request(
+            2,
+            "session/prompt",
+            wire::prompt_params(&session.to_string(), "exact"),
+        ))
         .unwrap();
+        bytes.push(b'\n');
         state
             .accept(
                 log.epoch,

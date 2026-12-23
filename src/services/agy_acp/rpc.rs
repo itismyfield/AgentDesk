@@ -121,11 +121,3 @@ pub(super) fn response(id: &Value, result: Value) -> Value {
 pub(super) fn error_response(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
-
-#[cfg(test)]
-pub(super) fn write_line(writer: &mut impl std::io::Write, message: &Value) -> std::io::Result<()> {
-    let mut line = serde_json::to_vec(message)?;
-    line.push(b'\n');
-    writer.write_all(&line)?;
-    writer.flush()
-}
