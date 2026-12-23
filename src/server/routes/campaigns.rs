@@ -231,6 +231,7 @@ pub async fn get(
         .map_err(error)?;
     let stale = stale_nodes(&campaign, chrono::Utc::now(), &judged);
     let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
+    let gates = campaigns::priority::gates(&campaign, &stale);
     let body = serialized(&CampaignDetailResponse {
         campaign: &campaign,
         live,
@@ -238,6 +239,7 @@ pub async fn get(
         stale: &stale,
         launch_order,
         priority_stall,
+        gates,
     })?;
     Ok(revalidated_json(&headers, body))
 }

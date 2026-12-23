@@ -48,7 +48,7 @@ All routes are under `/api` and use the same protected admin middleware as
 | --- | --- | --- |
 | GET | `/campaigns?limit=100&offset=0` | `{campaigns: Campaign[], live, issue_drift, stale, limit, offset}`; latest updated first, limit 1–500; `view=summary` drops node `details`/`evidence`/`evidence_records`/`findings` and marks the campaign `nodes_partial: true` |
 | POST | `/campaigns` | HTTP 201 `{campaign}`; optional client ID, otherwise UUID; existing ID returns 409 |
-| GET | `/campaigns/{id}` | `{campaign, live, issue_drift, stale, launch_order, priority_stall}`; missing ID returns 404 |
+| GET | `/campaigns/{id}` | `{campaign, live, issue_drift, stale, launch_order, priority_stall, gates}`; missing ID returns 404 |
 | PUT | `/campaigns/{id}` | `{campaign}`; requires `expected_revision`, replaces complete aggregate |
 | DELETE | `/campaigns/{id}` | `{deleted: id, deleted_revisions: n}`; removes the campaign and its revision history; active campaign or unverified managed rollout returns 409, missing ID returns 404 |
 | PATCH | `/campaigns/{id}/nodes/{node_id}` | `{campaign}`; requires `expected_revision`, updates only supplied fields of an existing node |
@@ -309,6 +309,14 @@ uses that same order over the existing stale entries for nodes with explicit
 priority, retaining their reasons and adding the three rank fields. Neither
 projection writes the ledger or changes auto-queue scheduling. Both are
 included when hashing the detail GET's ETag and rejected as write fields.
+
+`gates` lists every node that has dependencies or waits for a person, in ledger
+order. `required_inputs` are its dependencies and `satisfied_inputs` the ones
+that release it under the `launch_order` rule, so a finished dependency with an
+open hold or repair is still missing. `awaiting_human` is true while an active
+campaign's node is blocked on `human`, or on a `decision` that is neither
+approved nor rejected. A paused campaign still lists its inputs but waits for
+nobody. `gates` is part of the same ETag and never written to the ledger.
 
 ## Managed verification after an approved rollout
 
