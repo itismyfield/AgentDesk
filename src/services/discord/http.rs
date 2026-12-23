@@ -325,7 +325,7 @@ pub async fn edit_channel_message(
 ) -> serenity::Result<Message> {
     let edit = channel_edit_builder(Some(content), None).map_err(serenity::Error::Other)?;
     let edit = edit.flags(link_preview_flags(carries_body.then_some(channel)));
-    request(channel, channel.edit_message(http, id, edit)).await
+    dispatch_edit_payload(http, channel, id, serde_json::to_value(edit)?).await
 }
 
 pub async fn channel_message_value(
@@ -381,7 +381,15 @@ pub async fn dispatch_channel_edit(
     message_id: MessageId,
     edit: impl serde::Serialize,
 ) -> serenity::Result<Message> {
-    let payload = without_link_previews(edit)?;
+    dispatch_edit_payload(http, channel_id, message_id, without_link_previews(edit)?).await
+}
+
+async fn dispatch_edit_payload(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    payload: serde_json::Value,
+) -> serenity::Result<Message> {
     if let Some(content) = payload["content"].as_str() {
         let len = content.chars().count();
         if len > DISCORD_CONTENT_HARD_CAP_UNITS {

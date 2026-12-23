@@ -197,10 +197,7 @@ pub async fn edit_message_with_retry<G: TurnGateway + ?Sized>(
 ) -> Result<(), String> {
     let mut last_err = String::new();
     for attempt in 0..EDIT_RETRY_MAX_ATTEMPTS {
-        match gateway
-            .edit_message(channel_id, message_id, content, false)
-            .await
-        {
+        match TurnGateway::edit_message(gateway, channel_id, message_id, content, false).await {
             Ok(()) => return Ok(()),
             Err(err) => {
                 let category = classify_edit_error(&err);

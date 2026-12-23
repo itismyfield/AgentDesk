@@ -154,8 +154,12 @@ mod placeholder_tests {
                     );
                     let body = "answer https://example.com";
                     for channel in [parent, thread] {
-                        let id = gateway.send_message(channel, body, true).await.unwrap();
-                        gateway.edit_message(channel, id, body, true).await.unwrap();
+                        let id = TurnGateway::send_message(&gateway, channel, body, true)
+                            .await
+                            .unwrap();
+                        TurnGateway::edit_message(&gateway, channel, id, body, true)
+                            .await
+                            .unwrap();
                     }
                     let card = send_outbound_message_with_nonce_classified(
                         http.clone(),
@@ -169,9 +173,10 @@ mod placeholder_tests {
                     edit_outbound_message_classified(http, shared, thread, card, body)
                         .await
                         .unwrap();
-                    let control = gateway.send_message(thread, body, false).await.unwrap();
-                    gateway
-                        .edit_message(thread, control, body, false)
+                    let control = TurnGateway::send_message(&gateway, thread, body, false)
+                        .await
+                        .unwrap();
+                    TurnGateway::edit_message(&gateway, thread, control, body, false)
                         .await
                         .unwrap();
                     let requests = mock.requests();

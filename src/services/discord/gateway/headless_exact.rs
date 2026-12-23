@@ -45,8 +45,7 @@ impl TurnGateway for HeadlessExactGateway {
         content: &'a str,
         agent_text: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
-        self.presentation()
-            .send_message(channel, content, agent_text)
+        TurnGateway::send_message(self.presentation(), channel, content, agent_text)
     }
     fn edit_message<'a>(
         &'a self,
@@ -55,8 +54,7 @@ impl TurnGateway for HeadlessExactGateway {
         content: &'a str,
         agent_text: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
-        self.presentation()
-            .edit_message(channel, message, content, agent_text)
+        TurnGateway::edit_message(self.presentation(), channel, message, content, agent_text)
     }
     fn delete_message<'a>(
         &'a self,

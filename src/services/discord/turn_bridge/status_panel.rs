@@ -429,9 +429,8 @@ pub(super) async fn migrate_separate_status_panel_to_footer<G: TurnGateway + ?Si
         return true;
     }
     let migration_notice = "🔁 상태 패널이 통합 패널로 이전되었습니다.";
-    if let Err(error) = gateway
-        .edit_message(channel_id, old_id, migration_notice, false)
-        .await
+    if let Err(error) =
+        TurnGateway::edit_message(gateway, channel_id, old_id, migration_notice, false).await
     {
         tracing::warn!(
             "[turn_bridge] failed to finalize migrated separate status panel {} in channel {}: {}",

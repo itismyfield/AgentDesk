@@ -84,14 +84,14 @@ pub(super) async fn handle_recovery_retry(
                 user_text_owned.clone(),
             );
             // Only a queued retry replaces the placeholder with the continue notice.
-            let _ = gateway
-                .edit_message(
-                    channel_id,
-                    current_msg_id,
-                    "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.",
-                    false,
-                )
-                .await;
+            let _ = TurnGateway::edit_message(
+                gateway.as_ref(),
+                channel_id,
+                current_msg_id,
+                "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.",
+                false,
+            )
+            .await;
         }
         full_response = String::new();
     }
