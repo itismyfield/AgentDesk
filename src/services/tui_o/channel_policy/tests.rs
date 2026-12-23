@@ -466,3 +466,38 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
         assert_eq!(kinds[&id], SelectedChannelKind::Agy);
     }
 }
+
+#[test]
+fn agy_acp_standby_leaves_channel_and_thread_unread() {
+    use crate::services::tui_o::cutover::{intake_route, test_override};
+    let name = concat!(
+        module_path!(),
+        "::agy_acp_standby_leaves_channel_and_thread_unread"
+    );
+    if !test_override::isolated_binding_case(name) {
+        return;
+    }
+    for (local, preferred, enabled, expected) in [
+        ("book", "book", true, None),
+        ("mini", "mini", true, None),
+        ("mini", "book", false, None),
+        ("mini", "book", true, Some("book")),
+    ] {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster":{"enabled":true,"instance_id":local,"gateway_preferred_instance_id":preferred},
+            "agents":[{"id":"one","name":"One","channels":{"agy":"50"}}],
+            "agy_acp":{"enabled":enabled},
+            "tui_o":{"writer":{"channels":[50],"all_tui":false}}
+        })).unwrap();
+        crate::services::agy_acp::install(&config);
+        let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+        for channel in [50, 51] {
+            let writer = intake_route::unread_writer("antigravity", channel);
+            assert_eq!(writer.as_ref().map(|w| w.owner.as_str()), expected);
+            for provider in ["claude", "codex"] {
+                assert!(intake_route::unread_writer(provider, channel).is_none());
+            }
+        }
+    }
+}

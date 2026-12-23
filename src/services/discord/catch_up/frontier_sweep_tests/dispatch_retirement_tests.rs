@@ -553,3 +553,87 @@ async fn i7441a2_failed_or_corrupt_dispatch_proof_rescans() {
         );
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_receipt_retry_without_progress_does_not_replay_old_input_pg() {
+    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::agy_receipt_retry_without_progress_does_not_replay_old_input_pg"
+    )) {
+        return;
+    }
+    let mut fx = Fixture::new().await;
+    fx.provider = ProviderKind::Antigravity;
+    let channel = ChannelId::new(10_203_005);
+    write_role_map(fx.root.path(), &fx.provider, channel);
+    let _boot = agy_boot(channel.get(), "book");
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "agy_retry_history",
+        "untrusted retry offset",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let scan_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    set_receipt_scan_pool(&mut fx, &scan_pool).await;
+    let old = id(1, 3600);
+    let api = StrictApi::new(&fx.shared).with_history(channel, vec![human(channel, old)]);
+    let busy = scan_pool.acquire().await.unwrap();
+    fx.sweep(&api).await;
+    assert!(fx.pending(channel).is_some());
+    assert!(accepted(&api).is_empty());
+    drop(busy);
+    fx.retry_sweep(&api, channel).await;
+    assert!(api.fetch_log().iter().any(|(_, request, ids)| matches!(
+        request.cursor,
+        Some(CatchUpFetchCursor::After(_))
+    ) && ids.contains(&old.get())));
+    assert!(
+        accepted(&api).is_empty(),
+        "replayed historical input {:?}",
+        accepted(&api)
+    );
+    assert_eq!(progress::read(&fx.provider, channel), Some(old.get()));
+    scan_pool.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_new_thread_keeps_24h_window_after_first_input_defers() {
+    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::agy_new_thread_keeps_24h_window_after_first_input_defers"
+    )) {
+        return;
+    }
+    let mut fx = Fixture::new().await;
+    fx.provider = ProviderKind::Antigravity;
+    let channel = ChannelId::new(id(1, 7200).get());
+    let parent = 10_203_006;
+    write_role_map(fx.root.path(), &fx.provider, ChannelId::new(parent));
+    let _boot = agy_boot(parent, "book");
+    let (http, server) = active_agy_thread(parent, channel).await;
+    let held = id(2, 3600);
+    let mut api = StrictApi::new(&fx.shared)
+        .with_history(channel, vec![human(channel, held)])
+        .with_hooks(held, &[Hook::Defer]);
+    api.discovery_http = Some(http);
+    fx.sweep(&api).await;
+    assert_eq!(
+        api.enqueue_log(),
+        [(
+            held.get(),
+            false,
+            Some(EnqueueRefusalReason::ActorUnreachable)
+        )]
+    );
+    assert!(accepted(&api).is_empty());
+    fx.retry_sweep(&api, channel).await;
+    server.abort();
+    assert_eq!(accepted(&api), [held.get()]);
+}
