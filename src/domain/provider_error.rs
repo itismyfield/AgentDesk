@@ -1,4 +1,6 @@
+use regex::Regex;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 pub(crate) fn claude_result_error(row: &Value) -> Option<String> {
     if row["type"] != "result" || row["is_error"] != true {
@@ -90,24 +92,40 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
     ))
 }
 
-pub(crate) const TEMPORARY_USAGE_LIMIT_MARKER: &str = "not your usage limit";
+const TEMPORARY_USAGE_LIMIT_MARKER: &str = "not your usage limit";
 
-pub(crate) fn has_account_quota_marker(lowercase_message: &str) -> bool {
-    if lowercase_message.contains(TEMPORARY_USAGE_LIMIT_MARKER) {
-        return false;
-    }
-    [
-        "quota exceeded",
-        "quota exhausted",
-        "exceeded your current quota",
-        "insufficient_quota",
-        "resource_exhausted",
-        "usage limit",
-        "you've hit your limit",
-        "quota has been exceeded",
-    ]
-    .iter()
-    .any(|marker| lowercase_message.contains(marker))
+pub(crate) fn has_account_quota_marker(diagnostic: &str) -> bool {
+    static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?x)\b(?:
+            insufficient\s+quota|resource\s+exhausted
+            | (?:quota|(?:usage|session|weekly|monthly|account|spending)\s+limits?
+                |(?:your|account(?:'s)?|organization(?:'s)?)\s+rate\s+limits?)
+              \s+(?:(?:has\s+been|is|was)\s+)?(?:exceeded|exhausted|reached|depleted)
+            | (?:exceed(?:ed)?|hit|reached|exhausted)\s+
+              (?:your\s+(?:rate\s+)?limits?
+                |(?:your|the)\s+(?:(?:current\s+)?quota
+                  |(?:[a-z0-9]+\s+){0,4}usage\s+limits?
+                  |(?:account(?:'s)?|organization(?:'s)?|session|weekly|monthly|spending)\s+limits?
+                  |(?:account|organization)(?:'s)?\s+rate\s+limits?))
+            | rate\s+limit\s+exceeded\s+for\s+(?:your|this)\s+(?:account|organization)
+        )\b",
+        )
+        .expect("valid provider account limit pattern")
+    });
+    diagnostic
+        .to_ascii_lowercase()
+        .replace(['_', '-'], " ")
+        .replace('’', "'")
+        .split(TEMPORARY_USAGE_LIMIT_MARKER)
+        .any(|part| {
+            LIMIT.find_iter(part).any(|hit| {
+                !part[..hit.start()]
+                    .split_whitespace()
+                    .next_back()
+                    .is_some_and(|word| word == "not" || word.ends_with("n't"))
+            })
+        })
 }
 
 pub fn is_provider_outage(message: &str) -> bool {
